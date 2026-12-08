@@ -86,6 +86,7 @@ export type {
   ApplyPageLink,
   ApplyPause,
   ApplyPauseCode,
+  ApplyPrePressSnapshot,
   ApplyProposal,
   ApplySafetyHooks,
   ApplyStepPosition,

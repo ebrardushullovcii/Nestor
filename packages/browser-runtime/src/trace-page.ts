@@ -124,12 +124,18 @@ export function readVisibleVerificationInputs(elements?: Element[]) {
       .map((id) => root.getElementById(id)?.textContent)
       .join(" ");
   };
-  const labelOf = (element: HTMLInputElement) =>
-    [
+  const labelOf = (element: HTMLInputElement) => {
+    const labelTexts: Array<string | null | undefined> = [
       element.getAttribute("aria-label"),
       referencedText(element),
-      ...Array.from(element.labels ?? [], (label) => label.textContent),
-    ].join(" ");
+    ];
+    if (element.labels) {
+      for (let index = 0; index < element.labels.length; index += 1) {
+        labelTexts.push(element.labels[index]?.textContent);
+      }
+    }
+    return labelTexts.join(" ");
+  };
   const short = (element: HTMLInputElement) =>
     ["text", "tel", "number", "password"].includes(element.type) &&
     (element.maxLength === 1 ||
@@ -196,15 +202,20 @@ export function readVisibleVerificationInputs(elements?: Element[]) {
             break;
           }
           const segmented = peers.length > 1;
+          const childPromptParts: string[] = [];
+          for (let index = 0; index < parent.childNodes.length; index += 1) {
+            const node = parent.childNodes[index]!;
+            childPromptParts.push(
+              node instanceof Element && belongsToAnotherField(node, peers)
+                ? ""
+                : promptText(node),
+            );
+          }
           const prompt = [
             parent.getAttribute("aria-label"),
             referencedText(parent),
             segmented ? precedingPrompt(parent, peers) : "",
-            ...Array.from(parent.childNodes, (node) =>
-              node instanceof Element && belongsToAnotherField(node, peers)
-                ? ""
-                : promptText(node),
-            ),
+            ...childPromptParts,
             ...(segmented ? peers.map(referencedText) : []),
           ]
             .join(" ")
@@ -740,10 +751,7 @@ export function tracePageHands<T extends object>(page: Page, hands: T): T {
                 typeof arg === "string" && wasObservedInPrivateMailbox(arg),
             ));
         if (isSecretWrite) {
-          activeSecretWrites.set(
-            page,
-            (activeSecretWrites.get(page) ?? 0) + 1,
-          );
+          activeSecretWrites.set(page, (activeSecretWrites.get(page) ?? 0) + 1);
         }
         const releaseSecretWrite = () => {
           if (!isSecretWrite) return;

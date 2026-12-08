@@ -2,6 +2,7 @@ import {
   AI_ACCESS_MESSAGES,
   createDeterministicJobFinderAiClient,
 } from "@nestor/ai-providers";
+import type * as AiProviders from "@nestor/ai-providers";
 import type { ApplyBlocker } from "@nestor/browser-agent";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import {
@@ -124,7 +125,36 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["submitApplication"],
   onProgress:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["onProgress"],
+  usageCalls: null as null | {
+    calls: number;
+    inputTokens: number;
+    outputTokens: number;
+  },
 }));
+
+vi.mock("@nestor/ai-providers", async (importOriginal) => {
+  const actual = await importOriginal<typeof AiProviders>();
+  return {
+    ...actual,
+    createModelUsageRecorder: () => {
+      const inner = actual.createModelUsageRecorder();
+      return {
+        run: inner.run,
+        snapshot: () => {
+          const base = inner.snapshot();
+          if (!preparation.usageCalls) return base;
+          return {
+            ...base,
+            calls: base.calls + preparation.usageCalls.calls,
+            inputTokens: base.inputTokens + preparation.usageCalls.inputTokens,
+            outputTokens:
+              base.outputTokens + preparation.usageCalls.outputTokens,
+          };
+        },
+      };
+    },
+  };
+});
 
 // The run trace is evidence only; tests read what it was told to record.
 vi.mock("@nestor/core/run-trace", async (importOriginal) => {
@@ -1585,6 +1615,7 @@ afterEach(async () => {
   preparation.attachmentFieldKey = undefined;
   preparation.observedFieldKeys = undefined;
   preparation.recordAttachmentIdentity = false;
+  preparation.usageCalls = null;
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
@@ -10380,9 +10411,9 @@ it("retains Step 1 contact answers and attachment in review_json when a resumed 
       NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>
     >(async (_source, input) => {
       const control = submitObservation.controls[0]!;
-      expect(await input.veto({ observation: submitObservation, control })).toBe(
-        true,
-      );
+      expect(
+        await input.veto({ observation: submitObservation, control }),
+      ).toBe(true);
       return {
         outcome: "outcome_uncertain" as const,
         reason: "action_issued" as const,
@@ -10718,7 +10749,9 @@ it("prefers the employer ATS auxiliary URL, origin, answers, and CV over the agg
       fileName: "resume.pdf",
     }),
   ]);
-  expect(f.applications.getResumeArtifact(row.id, row.attempt)?.filePath).toBeTruthy();
+  expect(
+    f.applications.getResumeArtifact(row.id, row.attempt)?.filePath,
+  ).toBeTruthy();
 });
 
 it("falls back to handoffEntryUrl when an auxiliary ATS wizard is blocked at /apply/review and sanitizes nested credentials in fallback targets", async () => {
@@ -10736,7 +10769,8 @@ it("falls back to handoffEntryUrl when an auxiliary ATS wizard is blocked at /ap
   preparation.handoffEntryUrl = atsEntryUrl;
   preparation.answers = [];
   preparation.attachedField = null;
-  const instructions = "Verification blocked the review step. Finish in your browser.";
+  const instructions =
+    "Verification blocked the review step. Finish in your browser.";
   preparation.blocker = {
     code: "browser_blocked",
     requiresPerson: true,
@@ -10782,7 +10816,10 @@ it("falls back to handoffEntryUrl when an auxiliary ATS wizard is blocked at /ap
     nextActionLabel: "Open in my browser",
   };
   await f2.service.start();
-  f2.applications.applyJobs({ selection: { ids: f2.ids } }, "autonomous_submit");
+  f2.applications.applyJobs(
+    { selection: { ids: f2.ids } },
+    "autonomous_submit",
+  );
   await vi.waitFor(() => expect(f2.execute).toHaveBeenCalledTimes(1));
   const row2 = f2.applications.listApplications().rows[0]!;
   f2.releases.shift()!(
@@ -10798,4 +10835,1830 @@ it("falls back to handoffEntryUrl when an auxiliary ATS wizard is blocked at /ap
   expect(f2.applications.needsYou.list().rows[0]?.blockedUrl).toBe(
     "https://board.replica.test/jobs/438?returnTo=https%3A%2F%2Fauth.replica.test%2Fsignin",
   );
+});
+
+it("persists application_details immediately on confirmed submission and preserves submitted state, review_json, and queue progress on manual Stop", async () => {
+  const f = await setup(2);
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  const atsUrl = "https://apply.employer.test/roles/platform-engineer";
+  const control = {
+    identity: { ref: "submit", signature: "a".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit Application",
+    formIndex: 0,
+    action: {
+      origin: "https://apply.employer.test",
+      safePath: "/roles/platform-engineer",
+    },
+  };
+  const observation = {
+    identity: { id: "form-1", revision: 1, digest: "b".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: () =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        reason: "action_issued" as const,
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: observation.page,
+          pageAfter: observation.page,
+          urlChanged: false,
+          requestsObservedDuringAction: 1,
+          requestsAfterClick: [
+            {
+              method: "POST",
+              host: "apply.employer.test",
+              path: "/roles/platform-engineer/submit",
+              status: 200,
+              failure: null,
+              finalSubmit: true,
+            },
+          ],
+        },
+      }),
+  });
+
+  await f.service.start();
+  f.applications.applyJobs(
+    { selection: { ids: [f.ids[0]!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const appRow = f.applications.listApplications().rows[0]!;
+  const artifact = f.applications.getResumeArtifact(appRow.id, appRow.attempt)!;
+
+  const sent = await preparation.submitApplication!(
+    {
+      callId: "send-confirmed-before-stop",
+      actionRef: "submit",
+      actionLabel: "Submit Application",
+    },
+    {
+      observation: {
+        pageUrl: atsUrl,
+        headings: ["Platform Engineer"],
+        step: { label: null, index: null, total: null },
+        answeredFields: ["Full Name", "Email"],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      review: {
+        reviewFilled: [
+          {
+            fieldKey: `${atsUrl}||field:text:0|Full Name`,
+            ref: "c0",
+            label: "Full Name",
+            control: "text" as const,
+            questionKind: "other" as const,
+            at: "2026-12-08T01:40:00.000Z",
+            answer: {
+              value: "Alex Synthetic",
+              kind: "other" as const,
+              sourceId: "profile.fullName",
+              sourceKind: "profile" as const,
+              provenanceLabel: "your profile",
+              groundedIn: ["Profile full name"],
+            },
+          },
+          {
+            fieldKey: `${atsUrl}||field:email:1|Email`,
+            ref: "c1",
+            label: "Email",
+            control: "text" as const,
+            questionKind: "other" as const,
+            at: "2026-12-08T01:40:01.000Z",
+            answer: {
+              value: "alex@example.test",
+              kind: "other" as const,
+              sourceId: "profile.email",
+              sourceKind: "profile" as const,
+              provenanceLabel: "your profile",
+              groundedIn: ["Profile email"],
+            },
+          },
+        ],
+        reviewAttachments: [
+          {
+            fieldKey: `${atsUrl}||field:file:2|Resume / CV`,
+            controlLabel: "Resume / CV",
+            label: "Tailored CV",
+            fileName: artifact.fileName,
+            documentId: artifact.id,
+            ...(artifact.sha256 ? { savedSha256: artifact.sha256 } : {}),
+            at: "2026-12-08T01:40:00.000Z",
+          },
+        ],
+      },
+    },
+  );
+  expect(sent.outcome).toBe("outcome_uncertain");
+
+  const recorded = await preparation.recordSendOutcome!({
+    sendCallId: sent.sendCallId!,
+    outcome: "confirmed",
+    evidence: "Thank you for applying!",
+    pageUrl: atsUrl,
+  });
+  expect(recorded.recorded).toBe(true);
+  expect(recorded.content).toContain(
+    "The submission is confirmed; this call ID remains consumed and will never be replayed.",
+  );
+
+  // BEFORE finish() returns, application_details is ALREADY durably written.
+  const immediateWork = f.applications.getWork(appRow.id);
+  expect(immediateWork?.execution.state).toBe("submitted");
+  expect(immediateWork?.execution.outcome).toBe("submitted");
+  expect(immediateWork?.reviewCard?.pageUrl).toBe(atsUrl);
+  expect(
+    immediateWork?.reviewCard?.answers.map(({ question, answer }) => [
+      question,
+      answer,
+    ]),
+  ).toEqual([
+    ["Full Name", "Alex Synthetic"],
+    ["Email", "alex@example.test"],
+  ]);
+  expect(immediateWork?.reviewCard?.attachments).toEqual([
+    expect.objectContaining({
+      field: "Resume / CV",
+      fileName: artifact.fileName,
+      savedSha256: artifact.sha256,
+    }),
+  ]);
+
+  // Queue a second application, then manually press Stop on the first while
+  // its executeApplicationFlow promise is still open (simulating post-confirm Stop).
+  f.applications.applyJobs(
+    { selection: { ids: [f.ids[1]!] } },
+    "autonomous_submit",
+  );
+  await expect(f.service.stopApplication(appRow.id)).resolves.toBe(true);
+
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow.id)?.state).toBe("submitted"),
+  );
+  // First application keeps submitted state, verified PDF, and full review_json.
+  const afterStopWork = f.applications.getWork(appRow.id);
+  expect(afterStopWork?.execution.state).toBe("submitted");
+  expect(afterStopWork?.reviewCard?.pageUrl).toBe(atsUrl);
+  expect(afterStopWork?.reviewCard?.answers).toHaveLength(2);
+  expect(afterStopWork?.reviewCard?.attachments[0]?.savedSha256).toBe(
+    artifact.sha256,
+  );
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    `application_${appRow.id}_attempt_${appRow.attempt}`,
+  );
+  // Second application is claimed and starts cleanly right away.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+});
+
+it("heals a stopped row with a confirmed send-ledger receipt on startup and backfills application_details", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  const row = f.applications.claimNext()!;
+  const at = "2026-12-08T01:45:00.000Z";
+  const resumeArtifact = {
+    id: `resume_${row.jobId}`,
+    jobId: String(row.jobId),
+    source: "tailored_export" as const,
+    fileName: "resume.pdf",
+    sourceDocumentId: null,
+    exportArtifactId: null,
+    filePath: f.seed.profile.baseResume.storagePath!,
+    sha256: "ab".repeat(32),
+    approvedAt: at,
+  };
+  expect(
+    f.applications.setResumeArtifact(
+      row.id,
+      row.attempt,
+      resumeArtifact,
+      "digest-heal",
+    ),
+  ).toBe(true);
+  f.applications.saveAttemptProgress(row.id, row.attempt, {
+    pageUrl: "https://ats.employer.test/healed",
+    step: { label: null, index: null, total: null },
+    filledFields: ["Full Name"],
+    filledValues: [{ field: "Full Name", value: "Alex Synthetic" }],
+    uploadedFiles: [{ field: "Resume", fileName: "resume.pdf" }],
+  });
+  expect(f.applications.stop(row.id)).toBe(true);
+  const receipt = SubmissionOutcomeRecordSchema.parse({
+    id: `receipt_heal_${row.id}`,
+    preflightId: `pre_heal_${row.id}`,
+    idempotencyKey: `key_heal_${row.id}`,
+    authorityEnvelopeId: "env_heal",
+    authorityRevision: 1,
+    jobId: String(row.jobId),
+    applicationRecordId: `application_${row.id}`,
+    runId: `application_run_${row.id}`,
+    resultId: `application_${row.id}_attempt_${row.attempt}`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_heal",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://ats.employer.test",
+          safePath: "/healed",
+        },
+        artifactRefId: null,
+        summary: "Confirmed submitted.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  f.jobs
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+
+  await f.service.start();
+  expect(f.applications.getApplication(row.id)?.state).toBe("submitted");
+  const healedWork = f.applications.getWork(row.id);
+  expect(healedWork?.execution.state).toBe("submitted");
+  expect(healedWork?.reviewCard?.pageUrl).toBe(
+    "https://ats.employer.test/healed",
+  );
+  expect(healedWork?.reviewCard?.answers).toEqual([
+    expect.objectContaining({
+      question: "Full Name",
+      answer: "Alex Synthetic",
+    }),
+  ]);
+});
+
+it("resolves uncertain sends via reportSendByPerson with full details projection and page cleanup, sanitizes mailbox destinations, and preserves prior-attempt resume when a newer draft confirms an older send", async () => {
+  // Subcase 1 (P1 #2 service side): reportSendByPerson(id, true) on a real
+  // createSendGuards uncertain row still persists details, sets stage=applied,
+  // indexes resume_pdf_assets, returns true, and closes the retained page.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    const row = f.applications.claimNext()!;
+    const at = "2026-12-08T02:20:00.000Z";
+    const sha = "66".repeat(32);
+    expect(
+      f.applications.setResumeArtifact(
+        row.id,
+        row.attempt,
+        {
+          id: `resume_${row.jobId}_v1`,
+          jobId: String(row.jobId),
+          source: "tailored_export",
+          fileName: "v1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: f.seed.profile.baseResume.storagePath!,
+          sha256: sha,
+          approvedAt: at,
+        },
+        "digest-person-resolve",
+      ),
+    ).toBe(true);
+    f.applications.saveAttemptProgress(row.id, row.attempt, {
+      pageUrl: "https://ats.person-resolve.test/apply",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full Name"],
+      filledValues: [{ field: "Full Name", value: "Alex Person" }],
+      uploadedFiles: [],
+      sends: [
+        {
+          sendCallId: "key_person_uncertain",
+          observation: {
+            pageUrl: "https://ats.person-resolve.test/apply",
+            headings: [],
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Full Name"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          review: {
+            siteLabel: "Person Resolve Co",
+            pageUrl: "https://ats.person-resolve.test/apply",
+            answers: [
+              {
+                question: "Full Name",
+                answer: "Alex Person",
+                source: "your profile",
+                written: false,
+                groundedIn: [],
+              },
+            ],
+            attachments: [],
+            letter: null,
+            waitingOnYou: [],
+            preparedAt: at,
+          },
+        },
+      ],
+    });
+    const uncertain = SubmissionOutcomeRecordSchema.parse({
+      id: "out_person_uncertain",
+      preflightId: "pre_person",
+      idempotencyKey: "key_person_uncertain",
+      authorityEnvelopeId: "env_person",
+      authorityRevision: 1,
+      jobId: String(row.jobId),
+      applicationRecordId: `application_${row.id}`,
+      runId: `application_run_${row.id}`,
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.jobs
+      .sql(
+        "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "sk_person",
+        uncertain.idempotencyKey,
+        uncertain.preflightId,
+        JSON.stringify({
+          id: "sk_person",
+          idempotencyKey: uncertain.idempotencyKey,
+          preflightId: uncertain.preflightId,
+          authorityEnvelopeId: "env_person",
+          authorityRevision: 1,
+          jobId: String(row.jobId),
+          applicationRecordId: uncertain.applicationRecordId,
+          runId: uncertain.runId,
+          resultId: uncertain.resultId,
+          status: "outcome_uncertain",
+          outcome: "outcome_uncertain",
+          outcomeId: uncertain.id,
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(uncertain.id, String(row.jobId), JSON.stringify(uncertain));
+    expect(
+      f.applications.followSendLedger(row.id, row.attempt, uncertain),
+    ).toBe(true);
+
+    await expect(f.service.reportSendByPerson(row.id, true)).resolves.toBe(
+      true,
+    );
+    expect(f.applications.getApplication(row.id)?.state).toBe("submitted");
+    expect(f.jobs.getJob(row.jobId)?.stage).toBe("applied");
+    const work = f.applications.getWork(row.id);
+    expect(work?.execution.state).toBe("submitted");
+    expect(work?.reviewCard?.answers[0]?.answer).toBe("Alex Person");
+    expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+      "target_site",
+      `application_${row.id}_attempt_${row.attempt}`,
+    );
+  }
+
+  // Subcase 2 (P1 #1 + P1 #3 service side): Reconciling Attempt 1's send during
+  // Attempt 2 (which uses a newer draft PDF) keeps Attempt 1's resume & envelope
+  // on application_details, archives Attempt 2's PDF separately, and strips any
+  // private mailbox URL from evidence destination.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.seed.settings.applicationAutomationMode = "autonomous_submit";
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    const row1 = f.applications.claimNext()!;
+    const at = "2026-12-08T02:25:00.000Z";
+    const shaV1 = "77".repeat(32);
+    expect(
+      f.applications.setResumeArtifact(
+        row1.id,
+        1,
+        {
+          id: `resume_${row1.jobId}_v1`,
+          jobId: String(row1.jobId),
+          source: "tailored_export",
+          fileName: "attempt1-cv.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: f.seed.profile.baseResume.storagePath!,
+          sha256: shaV1,
+          approvedAt: at,
+        },
+        "digest-v1",
+      ),
+    ).toBe(true);
+    f.applications.saveAttemptProgress(row1.id, 1, {
+      pageUrl: "https://ats.cross-attempt.test/apply",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Summary"],
+      filledValues: [{ field: "Summary", value: "Sent on Attempt 1" }],
+      uploadedFiles: [],
+      sends: [
+        {
+          sendCallId: "send_attempt_1_prior",
+          observation: {
+            pageUrl: "https://ats.cross-attempt.test/apply",
+            headings: [],
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Summary"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          review: {
+            siteLabel: "Cross Attempt Co",
+            pageUrl: "https://ats.cross-attempt.test/apply",
+            answers: [
+              {
+                question: "Summary",
+                answer: "Sent on Attempt 1",
+                source: "your profile",
+                written: false,
+                groundedIn: [],
+              },
+            ],
+            attachments: [],
+            letter: null,
+            waitingOnYou: [],
+            preparedAt: at,
+          },
+        },
+      ],
+    });
+    const priorFailed = SubmissionOutcomeRecordSchema.parse({
+      id: "out_prior_failed",
+      preflightId: "pre_prior",
+      idempotencyKey: "send_attempt_1_prior",
+      authorityEnvelopeId: "env_attempt_1_orig",
+      authorityRevision: 1,
+      jobId: String(row1.jobId),
+      applicationRecordId: `application_${row1.id}`,
+      runId: `application_run_${row1.id}`,
+      resultId: `application_${row1.id}_attempt_1`,
+      outcome: "not_submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [],
+      retry: { eligible: false, blockReason: "policy_decision" },
+    });
+    f.jobs
+      .sql(
+        "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "sk_prior",
+        priorFailed.idempotencyKey,
+        priorFailed.preflightId,
+        JSON.stringify({
+          id: "sk_prior",
+          idempotencyKey: priorFailed.idempotencyKey,
+          preflightId: priorFailed.preflightId,
+          authorityEnvelopeId: "env_attempt_1_orig",
+          authorityRevision: 1,
+          jobId: String(row1.jobId),
+          applicationRecordId: priorFailed.applicationRecordId,
+          runId: priorFailed.runId,
+          resultId: priorFailed.resultId,
+          status: "resolved",
+          outcome: "not_submitted",
+          outcomeId: priorFailed.id,
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(priorFailed.id, String(row1.jobId), JSON.stringify(priorFailed));
+    f.applications.finishPreparation({
+      id: row1.id,
+      attempt: 1,
+      state: "failed",
+      error: "Failed on Attempt 1.",
+    });
+
+    await f.service.start();
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    const row2 = f.applications.getApplication(row1.id)!;
+    expect(row2.attempt).toBe(2);
+    const attempt2Artifact = f.applications.getResumeArtifact(row2.id, 2)!;
+    expect(attempt2Artifact.sha256).not.toBe(shaV1);
+
+    // Confirm Attempt 1's send while passing a private Gmail URL — destination
+    // must sanitize away mail.google.com, and details must bind Attempt 1's PDF!
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId: "send_attempt_1_prior",
+      outcome: "confirmed",
+      evidence: "Employer confirmation email found.",
+      pageUrl: "https://mail.google.com/mail/u/0/#inbox/secret123",
+    });
+    expect(recorded.recorded).toBe(true);
+
+    const immediateWork = f.applications.getWork(row2.id);
+    expect(immediateWork?.attempt).toBe(1);
+    expect(immediateWork?.resumeArtifact.sha256).toBe(shaV1);
+    expect(immediateWork?.authorityEnvelopeId).toBe("env_attempt_1_orig");
+    expect(immediateWork?.reviewCard?.answers[0]?.answer).toBe(
+      "Sent on Attempt 1",
+    );
+    // Attempt 2's newer draft PDF stays archived separately.
+    expect(f.applications.getResumeArtifact(row2.id, 2)?.sha256).toBe(
+      attempt2Artifact.sha256,
+    );
+
+    // Finish Attempt 2 cleanly and confirm mail.google.com never entered send_outcomes.
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row2.id)?.state).toBe("submitted"),
+    );
+    const receipt = f.applications.getSubmissionReceipt(row2.id)!;
+    expect(JSON.stringify(receipt)).not.toContain("mail.google.com");
+    const finalWork = f.applications.getWork(row2.id);
+    expect(finalWork?.resumeArtifact.sha256).toBe(shaV1);
+    expect(finalWork?.execution.state).toBe("submitted");
+    expect(finalWork?.reviewCard?.answers[0]?.answer).toBe("Sent on Attempt 1");
+  }
+
+  // Subcase 3 (Add-P1 #B + Prior #3 missing prior resume): Out-of-band
+  // recordSendOutcome with prePressSnapshot persists auxiliary answers & PDF
+  // immediately before Stop; missing prior-attempt PDF never substitutes Attempt 2's draft.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.seed.settings.applicationAutomationMode = "autonomous_submit";
+    await f.service.start();
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    const row = f.applications.getApplication(
+      f.applications.listApplications({}).rows[0]!.id,
+    )!;
+    const atsUrl = "https://ats.oob-persist.test/apply/99";
+    const oobSha = "99".repeat(32);
+
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId: "oob_aux_snapshot_send",
+      outcome: "confirmed",
+      evidence: "Application received on employer ATS.",
+      pageUrl: atsUrl,
+      prePressSnapshot: {
+        observation: {
+          pageUrl: atsUrl,
+          headings: ["Apply for Engineer"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full Name"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          reviewFilled: [
+            {
+              fieldKey: `${atsUrl}||text:name|Full Name`,
+              ref: "c0",
+              label: "Full Name",
+              control: "text" as const,
+              questionKind: "other" as const,
+              at: "2026-12-08T03:20:00.000Z",
+              answer: {
+                value: "Alex OOB",
+                kind: "other" as const,
+                sourceId: "profile.fullName",
+                sourceKind: "profile" as const,
+                provenanceLabel: "your profile",
+                groundedIn: ["Profile full name"],
+              },
+            },
+          ],
+          reviewAttachments: [
+            {
+              controlLabel: "Resume",
+              label: "Resume",
+              documentId: "doc_oob",
+              fileName: "oob-resume.pdf",
+              savedSha256: oobSha,
+              fieldKey: `${atsUrl}||file:resume|Resume`,
+              at: "2026-12-08T03:20:01.000Z",
+            },
+          ],
+          reviewObservedFieldKeys: [`${atsUrl}||text:name|Full Name`],
+        },
+      },
+    });
+    expect(recorded.recorded).toBe(true);
+
+    // Stop immediately before finish — durable details and progress sends must already hold aux answers & PDF!
+    await f.service.stopApplication(row.id);
+    const workAfterStop = f.applications.getWork(row.id);
+    expect(workAfterStop?.execution.state).toBe("submitted");
+    expect(workAfterStop?.reviewCard?.pageUrl).toBe(atsUrl);
+    expect(workAfterStop?.reviewCard?.answers[0]?.answer).toBe("Alex OOB");
+    expect(workAfterStop?.reviewCard?.attachments[0]?.fileName).toBe(
+      "oob-resume.pdf",
+    );
+    expect(workAfterStop?.reviewCard?.attachments[0]?.savedSha256).toBe(oobSha);
+  }
+});
+
+it("persists aux prePressSnapshot before ledger commit, protects prior-attempt destinations, prevents same-screen retained attachment refill, and updates usage atomically", async () => {
+  // 1) Out-of-band confirmation (!ledger AND existing ledger) writes prePressSnapshot
+  // to application_attempt_progress.sends BEFORE the ledger commit executes.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    const atsUrl = "https://ats.precommit.test/apply/11";
+    const oobSha = "aa".repeat(32);
+    let snapshotPresentBeforeRecord = false;
+    let snapshotPresentBeforeResolve = false;
+    let currentAppId = 0;
+
+    const spiedGuards = {
+      ...guards,
+      commitSubmissionOutcome: (
+        ...args: Parameters<typeof guards.commitSubmissionOutcome>
+      ) => {
+        const outcome = args[0].outcome;
+        if (outcome.outcome === "submitted" && currentAppId > 0) {
+          const progress = f.applications.getAttemptProgress(currentAppId, 1);
+          snapshotPresentBeforeRecord = Boolean(
+            progress?.sends?.some(
+              (entry) =>
+                entry.sendCallId === outcome.idempotencyKey &&
+                entry.review.answers[0]?.answer === "Pre-commit OOB",
+            ),
+          );
+        }
+        return guards.commitSubmissionOutcome(...args);
+      },
+      resolveSubmissionOutcome: (
+        ...args: Parameters<typeof guards.resolveSubmissionOutcome>
+      ) => {
+        const outcome = args[0].outcome;
+        if (outcome.outcome === "submitted" && currentAppId > 0) {
+          const progress = f.applications.getAttemptProgress(currentAppId, 1);
+          snapshotPresentBeforeResolve = Boolean(
+            progress?.sends?.some(
+              (entry) =>
+                entry.sendCallId === outcome.idempotencyKey &&
+                entry.review.answers[0]?.answer === "Pre-resolve OOB",
+            ),
+          );
+        }
+        return guards.resolveSubmissionOutcome(...args);
+      },
+    };
+    f.deps.authorityRepository = spiedGuards;
+    f.seed.settings.applicationAutomationMode = "autonomous_submit";
+    await f.service.start();
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    currentAppId = f.applications.listApplications({}).rows[0]!.id;
+
+    // 1a) Existing-ledger path: record waiting/uncertain first (no snapshot),
+    // then confirm with prePressSnapshot -> must write sends BEFORE resolveSubmissionOutcome!
+    const waiting = await preparation.recordSendOutcome!({
+      sendCallId: "existing_oob_key",
+      outcome: "uncertain",
+      evidence: "Submitted on aux tab, checking confirmation.",
+      pageUrl: atsUrl,
+    });
+    expect(waiting.recorded).toBe(true);
+    const resolved = await preparation.recordSendOutcome!({
+      sendCallId: waiting.sendCallId!,
+      outcome: "confirmed",
+      evidence: "Thank you banner visible.",
+      pageUrl: atsUrl,
+      prePressSnapshot: {
+        observation: {
+          pageUrl: atsUrl,
+          headings: ["Apply"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full Name"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          reviewFilled: [
+            {
+              fieldKey: `${atsUrl}||text:name|Full Name`,
+              ref: "c0",
+              label: "Full Name",
+              control: "text" as const,
+              questionKind: "other" as const,
+              at: "2026-12-08T04:15:00.000Z",
+              answer: {
+                value: "Pre-resolve OOB",
+                kind: "other" as const,
+                sourceId: "profile.fullName",
+                sourceKind: "profile" as const,
+                provenanceLabel: "your profile",
+                groundedIn: ["Profile"],
+              },
+            },
+          ],
+          reviewAttachments: [
+            {
+              controlLabel: "Resume",
+              label: "Resume",
+              documentId: "doc_pre_resolve",
+              fileName: "pre-resolve.pdf",
+              savedSha256: oobSha,
+              fieldKey: `${atsUrl}||file:resume|Resume`,
+              at: "2026-12-08T04:15:01.000Z",
+            },
+          ],
+          reviewObservedFieldKeys: [`${atsUrl}||text:name|Full Name`],
+        },
+      },
+    });
+    expect(resolved.recorded).toBe(true);
+    expect(snapshotPresentBeforeResolve).toBe(true);
+
+    // 1b) Brand-new !ledger path on a fresh job: writes sends BEFORE recordSubmissionOutcome!
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(currentAppId)?.state).toBe(
+        "submitted",
+      ),
+    );
+    const f2 = await setup(1);
+    const guards2 = createSendGuards(f2.jobs);
+    let app2Id = 0;
+    f2.deps.authorityRepository = {
+      ...guards2,
+      commitSubmissionOutcome: (
+        ...args: Parameters<typeof guards2.commitSubmissionOutcome>
+      ) => {
+        const outcome = args[0].outcome;
+        if (outcome.outcome === "submitted" && app2Id > 0) {
+          const progress = f2.applications.getAttemptProgress(app2Id, 1);
+          snapshotPresentBeforeRecord = Boolean(
+            progress?.sends?.some(
+              (entry) =>
+                entry.sendCallId === outcome.idempotencyKey &&
+                entry.review.answers[0]?.answer === "Pre-commit OOB",
+            ),
+          );
+        }
+        return guards2.commitSubmissionOutcome(...args);
+      },
+    };
+    f2.seed.settings.applicationAutomationMode = "autonomous_submit";
+    await f2.service.start();
+    f2.applications.applyJobs(
+      { selection: { ids: f2.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f2.execute).toHaveBeenCalledTimes(1));
+    app2Id = f2.applications.listApplications({}).rows[0]!.id;
+    const direct = await preparation.recordSendOutcome!({
+      sendCallId: "direct_oob_key",
+      outcome: "confirmed",
+      evidence: "Confirmed directly.",
+      pageUrl: atsUrl,
+      prePressSnapshot: {
+        observation: {
+          pageUrl: atsUrl,
+          headings: ["Apply"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full Name"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          reviewFilled: [
+            {
+              fieldKey: `${atsUrl}||text:name|Full Name`,
+              ref: "c0",
+              label: "Full Name",
+              control: "text" as const,
+              questionKind: "other" as const,
+              at: "2026-12-08T04:16:00.000Z",
+              answer: {
+                value: "Pre-commit OOB",
+                kind: "other" as const,
+                sourceId: "profile.fullName",
+                sourceKind: "profile" as const,
+                provenanceLabel: "your profile",
+                groundedIn: ["Profile"],
+              },
+            },
+          ],
+          reviewAttachments: [],
+          reviewObservedFieldKeys: [`${atsUrl}||text:name|Full Name`],
+        },
+      },
+    });
+    expect(direct.recorded).toBe(true);
+    expect(snapshotPresentBeforeRecord).toBe(true);
+    f2.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f2.applications.getApplication(app2Id)?.state).toBe("submitted"),
+    );
+  }
+
+  // 2) Confirming a prior attempt's send during Attempt 2 never adopts Attempt 2's
+  // active auxiliary tab URL into send_outcomes or jobs.apply_url.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.seed.settings.applicationAutomationMode = "autonomous_submit";
+    const attempt1AtsUrl = "https://ats.attempt1-origin.test/roles/101";
+    const attempt2OtherUrl = "https://other-ats.attempt2.test/different-role";
+    const at = "2026-12-08T04:17:00.000Z";
+
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    const row1 = f.applications.claimNext()!;
+    f.applications.setResumeArtifact(
+      row1.id,
+      1,
+      {
+        id: "r_prior_url_1",
+        jobId: String(row1.jobId),
+        source: "tailored_export",
+        fileName: "prior-url-1.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("prior-url-1.pdf"),
+        sha256: "33".repeat(32),
+        approvedAt: at,
+      },
+      "digest-prior-1",
+    );
+    f.applications.saveAttemptProgress(row1.id, 1, {
+      pageUrl: attempt1AtsUrl,
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full Name"],
+      uploadedFiles: [],
+      sends: [
+        {
+          sendCallId: "send_prior_url_1",
+          observation: {
+            pageUrl: attempt1AtsUrl,
+            headings: ["Apply"],
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Full Name"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          review: ApplicationReviewCardSchema.parse({
+            siteLabel: "Acme",
+            pageUrl: attempt1AtsUrl,
+            answers: [],
+            attachments: [],
+            letter: null,
+            waitingOnYou: [],
+            preparedAt: at,
+          }),
+        },
+      ],
+    });
+    const priorFailed = SubmissionOutcomeRecordSchema.parse({
+      id: "out_prior_url_1",
+      preflightId: "pre_prior_url_1",
+      idempotencyKey: "send_prior_url_1",
+      authorityEnvelopeId: "env_prior_1",
+      authorityRevision: 1,
+      jobId: String(row1.jobId),
+      applicationRecordId: `application_${row1.id}`,
+      runId: `application_run_${row1.id}`,
+      resultId: `application_${row1.id}_attempt_1`,
+      outcome: "not_submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: "ev_prior_url_1",
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: {
+            origin: "https://ats.attempt1-origin.test",
+            safePath: "/roles/101",
+          },
+          artifactRefId: null,
+          summary: "Submitted on Attempt 1.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "policy_decision" },
+    });
+    f.jobs
+      .sql(
+        "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "sk_prior_url_1",
+        priorFailed.idempotencyKey,
+        priorFailed.preflightId,
+        JSON.stringify({
+          id: "sk_prior_url_1",
+          idempotencyKey: priorFailed.idempotencyKey,
+          preflightId: priorFailed.preflightId,
+          authorityEnvelopeId: "env_prior_1",
+          authorityRevision: 1,
+          jobId: String(row1.jobId),
+          applicationRecordId: priorFailed.applicationRecordId,
+          runId: priorFailed.runId,
+          resultId: priorFailed.resultId,
+          status: "resolved",
+          outcome: "not_submitted",
+          outcomeId: priorFailed.id,
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(priorFailed.id, String(row1.jobId), JSON.stringify(priorFailed));
+    f.applications.finishPreparation({
+      id: row1.id,
+      attempt: 1,
+      state: "failed",
+      error: "Attempt 1 interrupted.",
+    });
+
+    await f.service.start();
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+
+    const confirmed = await preparation.recordSendOutcome!({
+      sendCallId: "send_prior_url_1",
+      outcome: "confirmed",
+      evidence: "Found Attempt 1 confirmation email.",
+      pageUrl: attempt2OtherUrl,
+    });
+    expect(confirmed.recorded).toBe(true);
+    expect(confirmed.priorAttempt).toBe(true);
+
+    const ledgerSubmitted = (
+      await guards.listSubmissionOutcomeRecords({ jobId: String(row1.jobId) })
+    ).find((entry) => entry.outcome === "submitted");
+    expect(ledgerSubmitted?.evidence[0]?.destination).toEqual({
+      origin: "https://ats.attempt1-origin.test",
+      safePath: "/roles/101",
+    });
+
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row1.id)?.state).toBe("submitted"),
+    );
+    const receipt = f.applications.getSubmissionReceipt(row1.id)!;
+    expect(receipt.evidence[0]?.destination).toEqual({
+      origin: "https://ats.attempt1-origin.test",
+      safePath: "/roles/101",
+    });
+    expect(f.jobs.getJob(row1.jobId)?.applyUrl).toBe(attempt1AtsUrl);
+  }
+
+  // 3) keptPage continuation on an unlabelled page: an explicit [] for
+  // prePress.review.reviewAttachments must NOT be refilled from retainedReview.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.seed.settings.applicationAutomationMode = "autonomous_submit";
+    f.browser.transferApplicationPageBinding.mockResolvedValue(true);
+
+    const pageUrl = "https://replica.test/jobs/0";
+    preparation.notReadyToSend = true;
+    preparation.finalUrl = pageUrl;
+    preparation.attachedField = "Resume";
+    preparation.attachmentFieldKey = `${pageUrl}||field:file:0|Resume`;
+    preparation.observedFieldKeys = [`${pageUrl}||field:text:0|Full Name`];
+    preparation.answers = [
+      {
+        fieldKey: `${pageUrl}||field:text:0|Full Name`,
+        question: "Full Name",
+        answer: "Alex Kept",
+        source: "your profile",
+        sourceId: "profile.fullName",
+        written: false,
+        groundedIn: [],
+      },
+    ];
+
+    await f.service.start();
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    const appRow = f.applications.listApplications().rows[0]!;
+    f.releases.shift()!(ready());
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(appRow.id)?.state).toBe("ready"),
+    );
+    expect(f.applications.getWork(appRow.id)?.reviewCard?.attachments).toEqual([
+      expect.objectContaining({ fileName: "resume.pdf" }),
+    ]);
+
+    // Attempt 2 resumes on the same keptPage (unlabelled step), excludes the
+    // sibling/other-frame upload (reviewAttachments: []), and confirms out-of-band.
+    preparation.attachedField = null;
+    preparation.attachmentFieldKey = undefined;
+    expect(f.service.retryPreparation(appRow.id)).toBe(true);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId: "kept_page_empty_attachments",
+      outcome: "confirmed",
+      evidence: "Submitted without excluded attachment.",
+      pageUrl,
+      prePressSnapshot: {
+        observation: {
+          pageUrl,
+          headings: ["Apply"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full Name"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          reviewFilled: [
+            {
+              fieldKey: `${pageUrl}||field:text:0|Full Name`,
+              ref: "c0",
+              label: "Full Name",
+              control: "text" as const,
+              questionKind: "other" as const,
+              at: "2026-12-08T04:18:00.000Z",
+              answer: {
+                value: "Alex Kept",
+                kind: "other" as const,
+                sourceId: "profile.fullName",
+                sourceKind: "profile" as const,
+                provenanceLabel: "your profile",
+                groundedIn: ["Profile"],
+              },
+            },
+          ],
+          reviewAttachments: [],
+          reviewObservedFieldKeys: [`${pageUrl}||field:text:0|Full Name`],
+        },
+      },
+    });
+    expect(recorded.recorded).toBe(true);
+    const work = f.applications.getWork(appRow.id);
+    expect(work?.reviewCard?.attachments).toEqual([]);
+    const progress = f.applications.getAttemptProgress(appRow.id, 2);
+    expect(progress?.sends?.[0]?.review.attachments).toEqual([]);
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(appRow.id)?.state).toBe("submitted"),
+    );
+  }
+
+  // 4) Legacy Attempt 1 usage (no Attempt 1 progress row) + Attempt 2 post-confirm
+  // usage updates commit atomically across application_attempt_progress and application_details.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.seed.settings.applicationAutomationMode = "autonomous_submit";
+    const at = "2026-12-08T04:19:00.000Z";
+
+    // Seed Attempt 1 with application_details usage (10 calls) and NO progress row.
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    const row1 = f.applications.claimNext()!;
+    f.applications.saveWork(row1.id, {
+      attempt: 1,
+      resumeArtifact: {
+        id: "r_legacy_usage_1",
+        jobId: String(row1.jobId),
+        source: "tailored_export",
+        fileName: "legacy-usage-1.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("legacy-usage-1.pdf"),
+        sha256: "44".repeat(32),
+        approvedAt: at,
+      },
+      execution: ApplyExecutionResultSchema.parse({
+        ...ready(),
+        applyUsageTotals: {
+          calls: 10,
+          unreportedCalls: 0,
+          inputTokens: 1_000,
+          outputTokens: 100,
+          cachedInputTokens: 0,
+          reasoningTokens: 0,
+          preparationAttempts: 1,
+        },
+      }),
+      reviewCard: ApplicationReviewCardSchema.parse({
+        siteLabel: "Acme",
+        pageUrl: "https://replica.test/jobs/0",
+        answers: [],
+        attachments: [],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      }),
+      authorityEnvelopeId: "env_legacy_1",
+      profileDigest: "digest-legacy-1",
+    });
+    f.applications.finishPreparation({
+      id: row1.id,
+      attempt: 1,
+      state: "failed",
+      error: "Legacy attempt failed.",
+    });
+    expect(f.applications.getAttemptProgress(row1.id, 1)).toBeNull();
+
+    // Attempt 2 starts, confirms with 3 calls -> total 13 calls in application_details.
+    await f.service.start();
+    preparation.usageCalls = { calls: 3, inputTokens: 300, outputTokens: 30 };
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId: "atomic_usage_send",
+      outcome: "confirmed",
+      evidence: "Confirmed.",
+      pageUrl: "https://replica.test/jobs/0",
+    });
+    expect(recorded.recorded).toBe(true);
+    expect(f.applications.getAttemptProgress(row1.id, 2)?.usage?.calls).toBe(3);
+    expect(
+      f.applications.getWork(row1.id)?.execution.applyUsageTotals?.calls,
+    ).toBe(13);
+
+    // Post-confirm turn (4 calls) updates BOTH tables atomically via onProgress.
+    preparation.usageCalls = { calls: 4, inputTokens: 450, outputTokens: 45 };
+    await preparation.onProgress?.({
+      step: 4,
+      note: "post-confirm turn",
+      progressSteps: 4,
+      elapsedMs: 25,
+    });
+    expect(f.applications.getAttemptProgress(row1.id, 2)?.usage?.calls).toBe(4);
+    expect(
+      f.applications.getWork(row1.id)?.execution.applyUsageTotals?.calls,
+    ).toBe(14);
+
+    // If application_details write fails mid-update, application_attempt_progress
+    // rolls back in the same transaction so progress never advances past details!
+    f.jobs
+      .sql(
+        `CREATE TEMP TRIGGER fail_details_update BEFORE UPDATE ON application_details
+         BEGIN SELECT RAISE(ABORT, 'simulated_details_write_failure'); END`,
+      )
+      .run();
+    preparation.usageCalls = { calls: 5, inputTokens: 600, outputTokens: 60 };
+    expect(() =>
+      preparation.onProgress?.({
+        step: 5,
+        note: "failing post-confirm turn",
+        progressSteps: 5,
+        elapsedMs: 30,
+      }),
+    ).toThrow(/simulated_details_write_failure/);
+    f.jobs.sql("DROP TRIGGER fail_details_update").run();
+
+    expect(f.applications.getAttemptProgress(row1.id, 2)?.usage?.calls).toBe(4);
+    expect(
+      f.applications.getWork(row1.id)?.execution.applyUsageTotals?.calls,
+    ).toBe(14);
+
+    // Stopping after the failed transaction transitions row state to 'stopped'
+    // BEFORE finally runs: lastPersistedUsageCalls was NOT bumped on rollback,
+    // and saveAttemptProgress accepts 'stopped' after confirmation, so finally
+    // retries and commits BOTH progress (5) and details (15) atomically!
+    await f.service.stopApplication(row1.id);
+    expect(f.applications.getApplication(row1.id)?.state).toBe("submitted");
+    expect(f.applications.getAttemptProgress(row1.id, 2)?.usage?.calls).toBe(5);
+    expect(
+      f.applications.getWork(row1.id)?.execution.applyUsageTotals?.calls,
+    ).toBe(15);
+
+    // Sub-check 4b: post-confirm rejection from executeApplicationFlow (provider error, !signal.aborted).
+    {
+      const fErr = await setup(1);
+      const guardsErr = createSendGuards(fErr.jobs);
+      fErr.deps.authorityRepository = guardsErr;
+      fErr.seed.settings.applicationAutomationMode = "autonomous_submit";
+      let rejectFlow!: (error: Error) => void;
+      fErr.execute.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFlow = reject;
+          }),
+      );
+      fErr.applications.applyJobs(
+        { selection: { ids: fErr.ids } },
+        "autonomous_submit",
+      );
+      const rowE1 = fErr.applications.claimNext()!;
+      fErr.applications.saveWork(rowE1.id, {
+        attempt: 1,
+        resumeArtifact: {
+          id: "r_legacy_err_1",
+          jobId: String(rowE1.jobId),
+          source: "tailored_export",
+          fileName: "legacy-err-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("legacy-err-1.pdf"),
+          sha256: "55".repeat(32),
+          approvedAt: at,
+        },
+        execution: ApplyExecutionResultSchema.parse({
+          ...ready(),
+          applyUsageTotals: {
+            calls: 10,
+            unreportedCalls: 0,
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            preparationAttempts: 1,
+          },
+        }),
+        reviewCard: ApplicationReviewCardSchema.parse({
+          siteLabel: "Acme",
+          pageUrl: "https://replica.test/jobs/0",
+          answers: [],
+          attachments: [],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        }),
+        authorityEnvelopeId: "env_legacy_err_1",
+        profileDigest: "digest-legacy-err-1",
+      });
+      fErr.applications.finishPreparation({
+        id: rowE1.id,
+        attempt: 1,
+        state: "failed",
+        error: "Legacy attempt failed.",
+      });
+      await fErr.service.start();
+      preparation.usageCalls = { calls: 3, inputTokens: 300, outputTokens: 30 };
+      fErr.applications.applyJobs(
+        { selection: { ids: fErr.ids } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() => expect(fErr.execute).toHaveBeenCalledTimes(1));
+
+      const sent = await preparation.recordSendOutcome!({
+        sendCallId: "provider_err_after_confirm",
+        outcome: "confirmed",
+        evidence: "Confirmed.",
+        pageUrl: "https://replica.test/jobs/0",
+      });
+      expect(sent.recorded).toBe(true);
+      expect(
+        fErr.applications.getWork(rowE1.id)?.execution.applyUsageTotals?.calls,
+      ).toBe(13);
+
+      // Post-confirm turn fails with a provider error before onProgress runs.
+      preparation.usageCalls = { calls: 5, inputTokens: 600, outputTokens: 60 };
+      rejectFlow(new Error("Provider 503 after confirmation"));
+      await vi.waitFor(() =>
+        expect(fErr.applications.getApplication(rowE1.id)?.state).toBe(
+          "submitted",
+        ),
+      );
+      expect(
+        fErr.applications.getAttemptProgress(rowE1.id, 2)?.usage?.calls,
+      ).toBe(5);
+      expect(
+        fErr.applications.getWork(rowE1.id)?.execution.applyUsageTotals?.calls,
+      ).toBe(15);
+    }
+
+    // Sub-check 4c: if the VERY FIRST confirmed-details transaction rolls back,
+    // stopping the row retries BOTH application_attempt_progress and
+    // application_details atomically in finally (never leaving details unwritten).
+    {
+      const fFirst = await setup(1);
+      const guardsFirst = createSendGuards(fFirst.jobs);
+      fFirst.deps.authorityRepository = guardsFirst;
+      fFirst.seed.settings.applicationAutomationMode = "autonomous_submit";
+      fFirst.applications.applyJobs(
+        { selection: { ids: fFirst.ids } },
+        "autonomous_submit",
+      );
+      const rowF1 = fFirst.applications.claimNext()!;
+      fFirst.applications.saveWork(rowF1.id, {
+        attempt: 1,
+        resumeArtifact: {
+          id: "r_legacy_first_1",
+          jobId: String(rowF1.jobId),
+          source: "tailored_export",
+          fileName: "legacy-first-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("legacy-first-1.pdf"),
+          sha256: "88".repeat(32),
+          approvedAt: at,
+        },
+        execution: ApplyExecutionResultSchema.parse({
+          ...ready(),
+          applyUsageTotals: {
+            calls: 10,
+            unreportedCalls: 0,
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            preparationAttempts: 1,
+          },
+        }),
+        reviewCard: ApplicationReviewCardSchema.parse({
+          siteLabel: "Acme",
+          pageUrl: "https://replica.test/jobs/0",
+          answers: [],
+          attachments: [],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        }),
+        authorityEnvelopeId: "env_legacy_first_1",
+        profileDigest: "digest-legacy-first-1",
+      });
+      fFirst.applications.finishPreparation({
+        id: rowF1.id,
+        attempt: 1,
+        state: "failed",
+        error: "Legacy attempt failed.",
+      });
+      await fFirst.service.start();
+      preparation.usageCalls = { calls: 3, inputTokens: 300, outputTokens: 30 };
+      fFirst.applications.applyJobs(
+        { selection: { ids: fFirst.ids } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() => expect(fFirst.execute).toHaveBeenCalledTimes(1));
+
+      // Force the VERY FIRST persistConfirmedSubmissionDetails transaction to roll back.
+      fFirst.jobs
+        .sql(
+          `CREATE TEMP TRIGGER fail_first_confirm_details BEFORE UPDATE ON application_details
+           BEGIN SELECT RAISE(ABORT, 'simulated_first_confirm_failure'); END`,
+        )
+        .run();
+      await expect(
+        preparation.recordSendOutcome!({
+          sendCallId: "first_write_rollback_send",
+          outcome: "confirmed",
+          evidence: "Confirmed.",
+          pageUrl: "https://replica.test/jobs/0",
+        }),
+      ).rejects.toThrow(/simulated_first_confirm_failure/);
+      fFirst.jobs.sql("DROP TRIGGER fail_first_confirm_details").run();
+      expect(fFirst.applications.getAttemptProgress(rowF1.id, 2)).toBeNull();
+
+      // Stopping transitions row state to 'stopped' before finally runs: finally
+      // must retry BOTH progress (3) and submitted details (13) atomically!
+      await fFirst.service.stopApplication(rowF1.id);
+      expect(fFirst.applications.getApplication(rowF1.id)?.state).toBe(
+        "submitted",
+      );
+      expect(
+        fFirst.applications.getAttemptProgress(rowF1.id, 2)?.usage?.calls,
+      ).toBe(3);
+      expect(
+        fFirst.applications.getWork(rowF1.id)?.execution.applyUsageTotals
+          ?.calls,
+      ).toBe(13);
+    }
+
+    // Sub-check 4d: when Attempt 2's confirmed receipt is already persisted and
+    // a later confirmation for Attempt 1's older receipt rolls back, finally
+    // declines Attempt 1's overwrite while STILL refreshing Attempt 2's details
+    // atomically with progress in the same transaction (4 progress / 14 total).
+    {
+      const fOlder = await setup(1);
+      const guardsOlder = createSendGuards(fOlder.jobs);
+      fOlder.deps.authorityRepository = guardsOlder;
+      fOlder.seed.settings.applicationAutomationMode = "autonomous_submit";
+      fOlder.applications.applyJobs(
+        { selection: { ids: fOlder.ids } },
+        "autonomous_submit",
+      );
+      const rowO1 = fOlder.applications.claimNext()!;
+      fOlder.applications.saveWork(rowO1.id, {
+        attempt: 1,
+        resumeArtifact: {
+          id: "r_older_rollback_1",
+          jobId: String(rowO1.jobId),
+          source: "tailored_export",
+          fileName: "older-rollback-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("older-rollback-1.pdf"),
+          sha256: "91".repeat(32),
+          approvedAt: at,
+        },
+        execution: ApplyExecutionResultSchema.parse({
+          ...ready(),
+          applyUsageTotals: {
+            calls: 10,
+            unreportedCalls: 0,
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            preparationAttempts: 1,
+          },
+        }),
+        reviewCard: ApplicationReviewCardSchema.parse({
+          siteLabel: "Acme",
+          pageUrl: "https://replica.test/jobs/0",
+          answers: [],
+          attachments: [],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        }),
+        authorityEnvelopeId: "env_older_1",
+        profileDigest: "digest-older-1",
+      });
+      const olderFailed = SubmissionOutcomeRecordSchema.parse({
+        id: "out_older_rb_1",
+        preflightId: "pre_older_rb_1",
+        idempotencyKey: "send_older_rb_1",
+        authorityEnvelopeId: "env_older_1",
+        authorityRevision: 1,
+        jobId: String(rowO1.jobId),
+        applicationRecordId: `application_${rowO1.id}`,
+        runId: `application_run_${rowO1.id}`,
+        resultId: `application_${rowO1.id}_attempt_1`,
+        outcome: "not_submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [],
+        retry: { eligible: false, blockReason: "policy_decision" },
+      });
+      fOlder.jobs
+        .sql(
+          "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          "sk_older_rb_1",
+          olderFailed.idempotencyKey,
+          olderFailed.preflightId,
+          JSON.stringify({
+            id: "sk_older_rb_1",
+            idempotencyKey: olderFailed.idempotencyKey,
+            preflightId: olderFailed.preflightId,
+            authorityEnvelopeId: "env_older_1",
+            authorityRevision: 1,
+            jobId: String(rowO1.jobId),
+            applicationRecordId: olderFailed.applicationRecordId,
+            runId: olderFailed.runId,
+            resultId: olderFailed.resultId,
+            status: "resolved",
+            outcome: "not_submitted",
+            outcomeId: olderFailed.id,
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+          }),
+        );
+      fOlder.jobs
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(olderFailed.id, String(rowO1.jobId), JSON.stringify(olderFailed));
+      fOlder.applications.finishPreparation({
+        id: rowO1.id,
+        attempt: 1,
+        state: "failed",
+        error: "Attempt 1 failed.",
+      });
+
+      await fOlder.service.start();
+      preparation.usageCalls = { calls: 3, inputTokens: 300, outputTokens: 30 };
+      fOlder.applications.applyJobs(
+        { selection: { ids: fOlder.ids } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() => expect(fOlder.execute).toHaveBeenCalledTimes(1));
+
+      // Attempt 2 confirms and persists its submitted details (3 progress / 13 total).
+      const newerConfirmed = await preparation.recordSendOutcome!({
+        sendCallId: "send_newer_rb_2",
+        outcome: "confirmed",
+        evidence: "Attempt 2 confirmed.",
+        pageUrl: "https://replica.test/jobs/0",
+      });
+      expect(newerConfirmed.recorded).toBe(true);
+      expect(
+        fOlder.applications.getWork(rowO1.id)?.execution.applyUsageTotals
+          ?.calls,
+      ).toBe(13);
+
+      // Next turn confirms Attempt 1's older receipt, and its progress/details tx rolls back.
+      preparation.usageCalls = { calls: 4, inputTokens: 450, outputTokens: 45 };
+      fOlder.jobs
+        .sql(
+          `CREATE TEMP TRIGGER fail_older_progress BEFORE UPDATE ON application_attempt_progress
+           BEGIN SELECT RAISE(ABORT, 'simulated_older_progress_rollback'); END`,
+        )
+        .run();
+      await expect(
+        preparation.recordSendOutcome!({
+          sendCallId: "send_older_rb_1",
+          outcome: "confirmed",
+          evidence: "Older attempt email found.",
+          pageUrl: "https://replica.test/jobs/0",
+        }),
+      ).rejects.toThrow(/simulated_older_progress_rollback/);
+      fOlder.jobs.sql("DROP TRIGGER fail_older_progress").run();
+
+      // Stopping runs finally: Attempt 1 overwrite is declined, AND Attempt 2's
+      // already-committed details refresh atomically with progress (4 / 14)!
+      await fOlder.service.stopApplication(rowO1.id);
+      expect(fOlder.applications.getApplication(rowO1.id)?.state).toBe(
+        "submitted",
+      );
+      expect(
+        fOlder.applications.getAttemptProgress(rowO1.id, 2)?.usage?.calls,
+      ).toBe(4);
+      const finalOlderWork = fOlder.applications.getWork(rowO1.id);
+      expect(finalOlderWork?.attempt).toBe(2);
+      expect(finalOlderWork?.execution.applyUsageTotals?.calls).toBe(14);
+    }
+
+    // 5) Check uncertain send preserves the earlier receipt's original
+    // snapshot/evidence destination instead of adopting the verification tab URL.
+    {
+      const fCheck = await setup(1);
+      const guardsCheck = createSendGuards(fCheck.jobs);
+      fCheck.deps.authorityRepository = guardsCheck;
+      const originalAtsUrl = "https://ats.original-check.test/roles/55";
+      const verificationOtherUrl = "https://portal.other-verify.test/status";
+
+      fCheck.applications.applyJobs(
+        { selection: { ids: fCheck.ids } },
+        "autonomous_submit",
+      );
+      const rowC = fCheck.applications.claimNext()!;
+      fCheck.applications.setResumeArtifact(
+        rowC.id,
+        1,
+        {
+          id: "r_check_dest_1",
+          jobId: String(rowC.jobId),
+          source: "tailored_export",
+          fileName: "check-dest-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("check-dest-1.pdf"),
+          sha256: "66".repeat(32),
+          approvedAt: at,
+        },
+        "digest-check-1",
+      );
+      fCheck.applications.saveAttemptProgress(rowC.id, 1, {
+        pageUrl: originalAtsUrl,
+        step: { label: null, index: null, total: null },
+        filledFields: ["Full Name"],
+        uploadedFiles: [],
+        sends: [
+          {
+            sendCallId: "send_check_dest_1",
+            observation: {
+              pageUrl: originalAtsUrl,
+              headings: ["Apply"],
+              step: { label: null, index: null, total: null },
+              answeredFields: ["Full Name"],
+              missingRequiredFields: [],
+              invalidFields: [],
+            },
+            review: ApplicationReviewCardSchema.parse({
+              siteLabel: "Acme",
+              pageUrl: originalAtsUrl,
+              answers: [],
+              attachments: [],
+              letter: null,
+              waitingOnYou: [],
+              preparedAt: at,
+            }),
+          },
+        ],
+      });
+      const uncertainRec = SubmissionOutcomeRecordSchema.parse({
+        id: "out_check_dest_1",
+        preflightId: "pre_check_dest_1",
+        idempotencyKey: "send_check_dest_1",
+        authorityEnvelopeId: "env_check_dest_1",
+        authorityRevision: 1,
+        jobId: String(rowC.jobId),
+        applicationRecordId: `application_${rowC.id}`,
+        runId: `application_run_${rowC.id}`,
+        resultId: `application_${rowC.id}_attempt_1`,
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [
+          {
+            id: "ev_check_dest_1",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.original-check.test",
+              safePath: "/roles/55",
+            },
+            artifactRefId: null,
+            summary: "Uncertain submit.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      fCheck.jobs
+        .sql(
+          "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          "sk_check_dest_1",
+          uncertainRec.idempotencyKey,
+          uncertainRec.preflightId,
+          JSON.stringify({
+            id: "sk_check_dest_1",
+            idempotencyKey: uncertainRec.idempotencyKey,
+            preflightId: uncertainRec.preflightId,
+            authorityEnvelopeId: "env_check_dest_1",
+            authorityRevision: 1,
+            jobId: String(rowC.jobId),
+            applicationRecordId: uncertainRec.applicationRecordId,
+            runId: uncertainRec.runId,
+            resultId: uncertainRec.resultId,
+            status: "outcome_uncertain",
+            outcome: "outcome_uncertain",
+            outcomeId: uncertainRec.id,
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+          }),
+        );
+      fCheck.jobs
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(uncertainRec.id, String(rowC.jobId), JSON.stringify(uncertainRec));
+      expect(
+        fCheck.applications.followSendLedger(rowC.id, 1, uncertainRec),
+      ).toBe(true);
+
+      await fCheck.service.start();
+      const checkPromise = fCheck.service.checkUncertainSend(rowC.id);
+      await vi.waitFor(() => expect(fCheck.execute).toHaveBeenCalledTimes(1));
+      const confirmedCheck = await preparation.recordSendOutcome!({
+        sendCallId: "send_check_dest_1",
+        outcome: "confirmed",
+        evidence: "Verified application on status portal.",
+        pageUrl: verificationOtherUrl,
+      });
+      expect(confirmedCheck.recorded).toBe(true);
+      fCheck.releases.shift()!();
+      await checkPromise;
+
+      const checkedReceipt = fCheck.applications.getSubmissionReceipt(rowC.id)!;
+      expect(checkedReceipt.evidence[0]?.destination).toEqual({
+        origin: "https://ats.original-check.test",
+        safePath: "/roles/55",
+      });
+      expect(fCheck.jobs.getJob(rowC.jobId)?.applyUrl).toBe(originalAtsUrl);
+    }
+
+    // 5b) Check uncertain send when uncertain receipt exists ONLY on the
+    // application row (baseReceipt, no send_keys row): still preserves its
+    // original destination instead of adopting the verification portal URL.
+    {
+      const fRowOnly = await setup(1);
+      const guardsRowOnly = createSendGuards(fRowOnly.jobs);
+      fRowOnly.deps.authorityRepository = guardsRowOnly;
+      const rowOnlyAtsUrl = "https://ats.row-only-check.test/roles/77";
+      const verifyPortalUrl = "https://portal.verify-row-only.test/status";
+
+      fRowOnly.applications.applyJobs(
+        { selection: { ids: fRowOnly.ids } },
+        "autonomous_submit",
+      );
+      const rowR = fRowOnly.applications.claimNext()!;
+      fRowOnly.applications.setResumeArtifact(
+        rowR.id,
+        1,
+        {
+          id: "r_row_only_1",
+          jobId: String(rowR.jobId),
+          source: "tailored_export",
+          fileName: "row-only-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("row-only-1.pdf"),
+          sha256: "77".repeat(32),
+          approvedAt: at,
+        },
+        "digest-row-only-1",
+      );
+      const rowOnlyUncertain = SubmissionOutcomeRecordSchema.parse({
+        id: "out_row_only_1",
+        preflightId: "pre_row_only_1",
+        idempotencyKey: "send_row_only_1",
+        authorityEnvelopeId: "env_row_only_1",
+        authorityRevision: 1,
+        jobId: String(rowR.jobId),
+        applicationRecordId: `application_${rowR.id}`,
+        runId: `application_run_${rowR.id}`,
+        resultId: `application_${rowR.id}_attempt_1`,
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [
+          {
+            id: "ev_row_only_1",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.row-only-check.test",
+              safePath: "/roles/77",
+            },
+            artifactRefId: null,
+            summary: "Uncertain row-only submit.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      expect(
+        fRowOnly.applications.followSendLedger(rowR.id, 1, rowOnlyUncertain),
+      ).toBe(true);
+
+      await fRowOnly.service.start();
+      const checkPromise = fRowOnly.service.checkUncertainSend(rowR.id);
+      await vi.waitFor(() => expect(fRowOnly.execute).toHaveBeenCalledTimes(1));
+      const confirmedRowOnly = await preparation.recordSendOutcome!({
+        sendCallId: "send_row_only_1",
+        outcome: "confirmed",
+        evidence: "Verified on portal.",
+        pageUrl: verifyPortalUrl,
+      });
+      expect(confirmedRowOnly.recorded).toBe(true);
+      fRowOnly.releases.shift()!();
+      await checkPromise;
+
+      const rowOnlyReceipt = fRowOnly.applications.getSubmissionReceipt(
+        rowR.id,
+      )!;
+      expect(rowOnlyReceipt.evidence[0]?.destination).toEqual({
+        origin: "https://ats.row-only-check.test",
+        safePath: "/roles/77",
+      });
+      expect(fRowOnly.jobs.getJob(rowR.jobId)?.applyUrl).toBe(rowOnlyAtsUrl);
+    }
+  }
 });

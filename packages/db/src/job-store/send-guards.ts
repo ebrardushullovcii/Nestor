@@ -15,6 +15,10 @@ import type {
   ApplicationAuthorityRepository,
   SendGuardState,
 } from "../application-authority-repository-types";
+import {
+  finalizeConfirmedSubmissionProjection,
+  invalidateEmployerFits,
+} from "./confirmed-submission-details";
 import type { JobStore } from "./job-store";
 
 /**
@@ -213,13 +217,13 @@ export function createSendGuards(store: JobStore): SendGuards {
     ...createApplicationAuthorityRepositoryMethods(
       stateStore,
       (state, previous, outcome, updatedAt) => {
-        const application = sql(`SELECT id, job_id FROM applications
+        const application = sql(`SELECT id, job_id, attempt FROM applications
           WHERE 'application_' || id = ? AND CAST(job_id AS TEXT) = ?
             AND submission_outcome_id = ? AND state IN ('submitted', 'uncertain', 'failed')`).get(
           outcome.applicationRecordId,
           outcome.jobId,
           previous.id,
-        ) as { id: number; job_id: number } | undefined;
+        ) as { id: number; job_id: number; attempt: number } | undefined;
         if (!application) return;
         const otherConfirmation = state.submissionIdempotencyRecords.find(
           (key) =>
@@ -240,17 +244,35 @@ export function createSendGuards(store: JobStore): SendGuards {
             : receipt.outcome === "outcome_uncertain"
               ? "uncertain"
               : "failed";
+        const submittedAtMs =
+          stateAfter === "submitted"
+            ? Date.parse(receipt.verifiedAt ?? receipt.attemptedAt)
+            : null;
         sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
           submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?`).run(
           stateAfter,
-          stateAfter === "submitted"
-            ? Date.parse(receipt.verifiedAt ?? receipt.attemptedAt)
-            : null,
+          submittedAtMs,
           Date.parse(updatedAt),
           receipt.id,
           JSON.stringify(receipt),
           application.id,
         );
+        if (stateAfter === "submitted") {
+          finalizeConfirmedSubmissionProjection({
+            store,
+            jobId: application.job_id,
+            applicationId: application.id,
+            fallbackAttempt: application.attempt,
+            receipt,
+            submittedAtMs: submittedAtMs ?? Date.parse(updatedAt),
+          });
+        }
+        const jobRow = sql("SELECT company FROM jobs WHERE id = ?").get(
+          application.job_id,
+        ) as { company: string } | undefined;
+        if (jobRow?.company) {
+          invalidateEmployerFits(store, jobRow.company, application.id);
+        }
         store.notify({
           cause: "application",
           stages: ["shortlisted", "resume", "applied"],

@@ -52,6 +52,8 @@ export interface TrackedAttemptedAttachment {
   privateMailbox?: true;
   /** Raw DOM control label on a non-private auxiliary tab (in-memory only for own_browser handoff). */
   nativeControlLabel?: string | undefined;
+  /** Raw DOM field key on a non-private auxiliary tab (in-memory only for form/frame scoping). */
+  nativeFieldKey?: string | undefined;
   /** Sanitized live tab URL path for same-URL comparison on auxiliary tabs (in-memory only). */
   tabPageUrl?: string | undefined;
   /** Sanitized live tab URL preserving posting query IDs for route comparison (in-memory only). */
@@ -140,6 +142,7 @@ export function buildTrackedAttemptedAttachment(input: {
   auxMeta?: AuxiliaryAttachmentReceiptMeta | undefined;
   privateMailbox?: boolean | undefined;
   nativeControlLabel?: string | undefined;
+  nativeFieldKey?: string | undefined;
   baselineChipCount?: number | undefined;
   baselineChipCounts?: PositiveFileMentionCounts | undefined;
   sameNameReplacementBaseline?: SameNameReplacementBaseline | undefined;
@@ -165,6 +168,9 @@ export function buildTrackedAttemptedAttachment(input: {
           ...(input.privateMailbox ? { privateMailbox: true as const } : {}),
           ...(!input.privateMailbox && input.nativeControlLabel
             ? { nativeControlLabel: input.nativeControlLabel }
+            : {}),
+          ...(!input.privateMailbox && input.nativeFieldKey
+            ? { nativeFieldKey: input.nativeFieldKey }
             : {}),
           ...(pageUrl ? { tabPageUrl: pageUrl } : {}),
           ...(!input.privateMailbox && sanitizeRecordedUrl(input.url)
@@ -1401,7 +1407,11 @@ export function buildAttachmentStateFact(input: {
   if (!observation) return "";
   const screen = screenKey(observation);
   const scopedAttachments = [...reviewAttachments.entries()]
-    .filter(([key]) => (attemptedAttachments.get(key)?.auxiliaryTabId ?? undefined) === activeTabId)
+    .filter(
+      ([key]) =>
+        (attemptedAttachments.get(key)?.auxiliaryTabId ?? undefined) ===
+        activeTabId,
+    )
     .map(([, entry]) => entry);
   const fileControls = privateAuxiliaryTab
     ? []
