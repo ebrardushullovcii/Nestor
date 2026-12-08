@@ -151,11 +151,18 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
     needsContextSync?: boolean;
     retryAt?: number;
     rateLimited?: boolean;
+    nextAttempt?: number;
   }) => {
     if (deps.lifetimeSignal.aborted) return;
     if (options?.needsContextSync) deferredContextSync = true;
     if (options?.retryAt && options.retryAt > rateLimitRetryAt) {
       rateLimitRetryAt = options.retryAt;
+    }
+    if (
+      options?.nextAttempt !== undefined &&
+      options.nextAttempt > rateLimitAttempts
+    ) {
+      rateLimitAttempts = options.nextAttempt;
     }
     if (options?.rateLimited) {
       rateLimitAttempts = Math.max(1, rateLimitAttempts);
@@ -216,6 +223,9 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
   return {
     get deferred() {
       return deferredForApply;
+    },
+    get rateLimitAttempts() {
+      return rateLimitAttempts;
     },
     isApplyActive,
     isRateLimited() {

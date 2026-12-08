@@ -46,9 +46,13 @@ export interface ModelRequestYieldControl {
   shouldYield: () => boolean;
   /** Optional subscription invoked immediately when yield becomes true. */
   onYield?: (wake: () => void) => () => void;
+  /** Initial retry attempt offset preserved across yields so backoff does not reset to 0. */
+  initialAttempt?: number;
 }
 
-const yieldControls = new AsyncLocalStorage<ModelRequestYieldControl>();
+const yieldControls = new AsyncLocalStorage<
+  ModelRequestYieldControl | undefined
+>();
 
 /**
  * Marks nested model requests as yieldable background work: before acquiring a
@@ -61,6 +65,15 @@ export function withModelRequestYield<T>(
   work: () => T,
 ): T {
   return yieldControls.run(control, work);
+}
+
+/**
+ * Clears any inherited background yield scope so non-background callbacks or
+ * workers (e.g. Apply workers started from synchronous store notifications)
+ * never inherit a caller's yield control.
+ */
+export function withoutModelRequestYield<T>(work: () => T): T {
+  return yieldControls.run(undefined, work);
 }
 
 export function currentModelRequestYield():

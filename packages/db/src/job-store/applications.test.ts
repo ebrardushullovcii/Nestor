@@ -5907,14 +5907,39 @@ it("shortlisting, pre-writer listing refresh, and submission never spuriously ma
   expect(staleOf(targetId)).toBe(0);
 
   // 2. Pre-writer live posting read (resumes.saveListing):
-  // - identical description with fullListingRead/resume facts leaves fit_stale=0
-  // - materially changed description marks fit_stale=4 (view-deferred: NOT in
-  //   unscoredJobIds during bulk writes, but promoted cleanly on viewport request)
+  // - flipping fullListingRead from absent/false -> true (even with identical text)
+  //   changes fit inputs, so it marks fit_stale=4 (view-deferred: NOT in unscoredJobIds
+  //   during bulk writes, promoted cleanly on viewport request)
+  // - once fullListingRead is already true and description/card text match, updating
+  //   resume-writer facts (e.g. keySkills) leaves fit_stale=0
+  // - materially changed description marks fit_stale=4 (view-deferred)
   const targetDetail = jobs.getJob(targetId)!;
   resumes.saveListing(targetId, targetDetail.description, {
     ...targetDetail.facts,
     fullListingRead: true,
     keySkills: ["TypeScript", "SQLite"],
+  });
+  expect(staleOf(targetId)).toBe(4);
+  expect(jobs.unscoredJobIds(100)).toEqual([]);
+  expect(jobs.requestDeferredFits([targetId])).toEqual([targetId]);
+  expect(staleOf(targetId)).toBe(1);
+  jobs.setFit([
+    {
+      id: targetId,
+      score: 80,
+      summary: "Rescored with verified fullListingRead",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  expect(staleOf(targetId)).toBe(0);
+
+  // Re-reading an already fullListingRead=true posting with unchanged text leaves fit_stale=0.
+  const fullTargetDetail = jobs.getJob(targetId)!;
+  resumes.saveListing(targetId, fullTargetDetail.description, {
+    ...fullTargetDetail.facts,
+    fullListingRead: true,
+    keySkills: ["TypeScript", "SQLite", "Node.js"],
   });
   expect(staleOf(targetId)).toBe(0);
   expect(jobs.unscoredJobIds(100)).toEqual([]);
@@ -5923,7 +5948,7 @@ it("shortlisting, pre-writer listing refresh, and submission never spuriously ma
     targetId,
     "Updated qualification: requires Kubernetes and distributed storage.",
     {
-      ...targetDetail.facts,
+      ...fullTargetDetail.facts,
       fullListingRead: true,
       keySkills: ["Kubernetes", "SQLite"],
     },

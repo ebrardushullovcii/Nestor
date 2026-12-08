@@ -5,6 +5,7 @@ import {
   getAiProviderAccessFailure,
   getRejectedModelRequest,
   isAiProviderAccessMessage,
+  withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 import {
@@ -4057,26 +4058,30 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       pumpAgain = true;
       return;
     }
-    pumping = (async () => {
-      while (!stopped && active.size < capacity() && !(await readPaused())) {
-        // While the AI account refuses calls, queued applications wait in
-        // the queue instead of each failing; the periodic check claims one.
-        if (access().status() === "blocked" && checksAllowed === 0) break;
-        if (!browserReady && deps.waitForBrowserReady) {
-          if (!applications.hasClaimableWork(rejectedRequests, factsRecheck()))
-            break;
-          await deps.waitForBrowserReady();
-          if (stopped || active.size >= capacity() || (await readPaused()))
-            break;
+    pumping = withoutModelRequestYield(() =>
+      (async () => {
+        while (!stopped && active.size < capacity() && !(await readPaused())) {
+          // While the AI account refuses calls, queued applications wait in
+          // the queue instead of each failing; the periodic check claims one.
           if (access().status() === "blocked" && checksAllowed === 0) break;
-          browserReady = true;
+          if (!browserReady && deps.waitForBrowserReady) {
+            if (
+              !applications.hasClaimableWork(rejectedRequests, factsRecheck())
+            )
+              break;
+            await deps.waitForBrowserReady();
+            if (stopped || active.size >= capacity() || (await readPaused()))
+              break;
+            if (access().status() === "blocked" && checksAllowed === 0) break;
+            browserReady = true;
+          }
+          if (access().status() === "blocked") checksAllowed--;
+          const row = applications.claimNext(rejectedRequests, factsRecheck());
+          if (!row) break;
+          void runClaimed(row, new AbortController());
         }
-        if (access().status() === "blocked") checksAllowed--;
-        const row = applications.claimNext(rejectedRequests, factsRecheck());
-        if (!row) break;
-        void runClaimed(row, new AbortController());
-      }
-    })()
+      })(),
+    )
       .catch((error) => {
         if (!stopped) onError(error);
       })
@@ -4274,7 +4279,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           waiting.set(row.id, row.attempt);
       unsubscribe = jobs.onChange((change) => {
         if (change.cause === "settings") {
-          void refreshDeclarationQuestions().catch(onError);
+          void withoutModelRequestYield(() =>
+            refreshDeclarationQuestions(),
+          ).catch(onError);
           wake();
           notifyActivityChange();
           return;

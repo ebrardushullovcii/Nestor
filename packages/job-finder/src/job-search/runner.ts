@@ -5,7 +5,6 @@ import {
   getRejectedModelRequest,
   isAiProviderAccessMessage,
   withModelProviderProgress,
-  withModelRequestYield,
 } from "@nestor/ai-providers";
 import { traceEvent } from "@nestor/core/run-trace";
 import { APP_AI_ACCESS } from "../internal/ai-access-watch";
@@ -1847,265 +1846,257 @@ export function createJobSearchRunner(
       const controller = new AbortController();
       const result = Promise.resolve()
         .then(() =>
-          withModelRequestYield(
-            {
-              shouldYield: () => !active && applyCoordinator.isApplyActive(),
-              onYield: (wake) => applyCoordinator.onYield(wake),
-            },
-            () =>
-              withProviderProgress(
-                async () => {
-                  const run = active;
-                  if (run && !run.record) await run.starting;
-                  const liveFits = run
-                    ? await abortable(run.ready, controller.signal)
-                    : null;
-                  let context: JobSearchContext;
-                  do {
-                    while (sentFits.paused)
-                      await abortable(sentFits.paused, controller.signal);
-                    context = await readFitContext(controller.signal);
-                  } while (sentFits.paused);
-                  const contextChanged = syncFitContextForView(context);
-                  applyCoordinator.clearContextSync();
-                  // Use the live queue, so recovery and discovery cannot score a job twice.
-                  if (run && !run.controller.signal.aborted && liveFits) {
-                    const before = liveFits.scored;
-                    enqueueSavedFits(liveFits, contextChanged, true);
-                    await liveFits.drain();
-                    if (liveFits.needsAnotherPass && !controller.signal.aborted)
-                      scheduleFit(
-                        FIT_RETRY_INITIAL_MS,
-                        liveFits.hadUnansweredJobs &&
-                          liveFits.scored === before,
-                      );
-                    return liveFits.scored - before;
-                  }
-                  // The last search's note was for that search only.
-                  const fitSettings = search
-                    ? { ...search.settings, note: "" }
-                    : undefined;
-                  const normalConcurrency = concurrency(
-                    deps.concurrency?.fit ?? deps.fitRequests?.(),
-                    6,
+          withProviderProgress(
+            async () => {
+              const run = active;
+              if (run && !run.record) await run.starting;
+              const liveFits = run
+                ? await abortable(run.ready, controller.signal)
+                : null;
+              let context: JobSearchContext;
+              do {
+                while (sentFits.paused)
+                  await abortable(sentFits.paused, controller.signal);
+                context = await readFitContext(controller.signal);
+              } while (sentFits.paused);
+              const contextChanged = syncFitContextForView(context);
+              applyCoordinator.clearContextSync();
+              // Use the live queue, so recovery and discovery cannot score a job twice.
+              if (run && !run.controller.signal.aborted && liveFits) {
+                const before = liveFits.scored;
+                enqueueSavedFits(liveFits, contextChanged, true);
+                await liveFits.drain();
+                if (liveFits.needsAnotherPass && !controller.signal.aborted)
+                  scheduleFit(
+                    FIT_RETRY_INITIAL_MS,
+                    liveFits.hadUnansweredJobs && liveFits.scored === before,
                   );
-                  let totalScored = 0;
-                  let needsAnotherPass = false;
-                  let hadUnansweredJobs = false;
+                return liveFits.scored - before;
+              }
+              // The last search's note was for that search only.
+              const fitSettings = search
+                ? { ...search.settings, note: "" }
+                : undefined;
+              const normalConcurrency = concurrency(
+                deps.concurrency?.fit ?? deps.fitRequests?.(),
+                6,
+              );
+              let totalScored = 0;
+              let needsAnotherPass = false;
+              let hadUnansweredJobs = false;
 
-                  // Search takes over dispatch at begin(). Startup and viewport-triggered
-                  // passes only drain READY_FOR_FIT rows, never waking a full-DB
-                  // background sweep, and yield completely while Apply workers are active.
-                  while (
-                    !controller.signal.aborted &&
-                    !fitRequestRejected &&
-                    !fitRefused
-                  ) {
-                    const ids = deps.store.unscoredJobIds(
+              // Search takes over dispatch at begin(). Startup and viewport-triggered
+              // passes only drain READY_FOR_FIT rows, never waking a full-DB
+              // background sweep, and yield completely while Apply workers are active.
+              while (
+                !controller.signal.aborted &&
+                !fitRequestRejected &&
+                !fitRefused
+              ) {
+                const ids = deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
+                if (!ids.length) break;
+                if (applyCoordinator.isApplyActive()) {
+                  applyCoordinator.defer({ remainingCount: ids.length });
+                  break;
+                }
+                const cooldownMs = applyCoordinator.remainingRateLimitDelayMs();
+                if (trigger === false && cooldownMs > 0) {
+                  await applyCoordinator.waitRateLimitBackoff(
+                    cooldownMs,
+                    controller.signal,
+                  );
+                  if (controller.signal.aborted) break;
+                  if (applyCoordinator.isApplyActive()) {
+                    const remainingAfterCooldown = deps.store.unscoredJobIds(
                       Number.MAX_SAFE_INTEGER,
-                    );
-                    if (!ids.length) break;
-                    if (applyCoordinator.isApplyActive()) {
-                      applyCoordinator.defer({ remainingCount: ids.length });
-                      break;
-                    }
-                    const cooldownMs =
-                      applyCoordinator.remainingRateLimitDelayMs();
-                    if (trigger === false && cooldownMs > 0) {
-                      await applyCoordinator.waitRateLimitBackoff(
-                        cooldownMs,
-                        controller.signal,
-                      );
-                      if (controller.signal.aborted) break;
-                      if (applyCoordinator.isApplyActive()) {
-                        const remainingAfterCooldown =
-                          deps.store.unscoredJobIds(
-                            Number.MAX_SAFE_INTEGER,
-                          ).length;
-                        if (remainingAfterCooldown > 0)
-                          applyCoordinator.defer({
-                            remainingCount: remainingAfterCooldown,
-                          });
-                        break;
-                      }
-                      continue;
-                    }
-                    recoveryRefreshRequested = false;
-                    const backgroundIds = new Set<number>(
-                      deps.store.backgroundFitJobIds(Number.MAX_SAFE_INTEGER),
-                    );
-
-                    const passController = new AbortController();
-                    const forwardAbort = () => passController.abort();
-                    controller.signal.addEventListener("abort", forwardAbort, {
-                      once: true,
-                    });
-                    let rateLimited: {
-                      retryAfterMs: number | null;
-                      message: string;
-                    } | null = null;
-                    let hardFailed = false;
-                    const fits = createFitQueue(
-                      deps,
-                      context,
-                      passController.signal,
-                      normalConcurrency,
-                      (count) => {
-                        if (count > 0) resetFitBackoff();
-                        if (count > 0 && !passController.signal.aborted)
-                          applyCoordinator.noteScored();
-                        totalScored += count;
-                        notify();
-                      },
-                      (error) => {
-                        if (getRejectedModelRequest(error)) {
-                          hardFailed = true;
-                          parkRejectedRequest();
-                          return;
-                        }
-                        const accessFailure = getAiProviderAccessFailure(error);
-                        if (accessFailure) {
-                          hardFailed = true;
-                          recoveryError =
-                            noteFitFailure(error) ?? accessFailure.message;
-                          notify();
-                          return;
-                        }
-                        const limitHit = getAiProviderRateLimit(error);
-                        if (limitHit) {
-                          rateLimited = limitHit;
-                          passController.abort();
-                          return;
-                        }
-                        hardFailed = true;
-                        recoveryError =
-                          noteFitFailure(error) ??
-                          "Some saved jobs could not be scored. Your progress is kept; retry fit to continue.";
-                        notify();
-                      },
-                      fitSettings,
-                      () => notify(),
-                      sentFits,
-                      {
-                        backgroundIds,
-                        laneLimit: createRecoveryFitLimit(
-                          deps.store,
-                          () =>
-                            applyCoordinator.isRateLimited() ||
-                            providerWaits.size > 0,
-                          applyCoordinator.isApplyActive,
-                        ),
-                      },
-                    );
-                    recoveryQueue = fits;
-                    recoveryBackgroundIds = backgroundIds;
-                    try {
-                      fits.refresh(ids, visibleIds, false);
-                      await fits.drain();
-                    } finally {
-                      passController.abort();
-                      controller.signal.removeEventListener(
-                        "abort",
-                        forwardAbort,
-                      );
-                      if (recoveryQueue === fits) {
-                        recoveryQueue = null;
-                        recoveryBackgroundIds = null;
-                      }
-                    }
-                    if (fits.needsAnotherPass) needsAnotherPass = true;
-                    if (fits.hadUnansweredJobs) hadUnansweredJobs = true;
-                    if (
-                      controller.signal.aborted ||
-                      hardFailed ||
-                      fitRequestRejected ||
-                      fitRefused
-                    ) {
-                      break;
-                    }
-                    if (rateLimited !== null) {
-                      const hit = rateLimited as {
-                        retryAfterMs: number | null;
-                        message: string;
-                      };
-                      const remainingCount = deps.store.unscoredJobIds(
-                        Number.MAX_SAFE_INTEGER,
-                      ).length;
-                      if (remainingCount === 0) break;
-                      const { attempt, delayMs, retryAt } =
-                        applyCoordinator.noteRateLimit(hit);
-                      if (applyCoordinator.isApplyActive()) {
-                        applyCoordinator.defer({
-                          remainingCount,
-                          retryAt,
-                          rateLimited: true,
-                        });
-                        break;
-                      }
-                      traceEvent("fit_background_rate_limit_backoff", {
-                        kind: "provider_http_429",
-                        attempt,
-                        delayMs,
-                        retryAfterMs: hit.retryAfterMs,
-                        remainingCount,
-                        reason: hit.message,
+                    ).length;
+                    if (remainingAfterCooldown > 0)
+                      applyCoordinator.defer({
+                        remainingCount: remainingAfterCooldown,
                       });
-                      await applyCoordinator.waitRateLimitBackoff(
-                        delayMs,
-                        controller.signal,
-                      );
-                      if (controller.signal.aborted) break;
-                      if (applyCoordinator.isApplyActive()) {
-                        const remainingAfterWait = deps.store.unscoredJobIds(
-                          Number.MAX_SAFE_INTEGER,
-                        ).length;
-                        if (remainingAfterWait > 0)
-                          applyCoordinator.defer({
-                            remainingCount: remainingAfterWait,
-                            retryAt,
-                            rateLimited: true,
-                          });
-                        break;
-                      }
-                      continue;
-                    }
-                    if (fits.yielded) {
-                      const remaining = deps.store.unscoredJobIds(
-                        Number.MAX_SAFE_INTEGER,
-                      ).length;
-                      if (remaining > 0)
-                        applyCoordinator.defer({
-                          remainingCount: remaining,
-                          retryAt: fits.yieldRetryAt,
-                          rateLimited: fits.yieldRateLimited,
-                        });
-                      break;
-                    }
-                    if (recoveryRefreshRequested) {
-                      recoveryRefreshRequested = false;
-                      continue;
-                    }
                     break;
                   }
-                  if (
-                    needsAnotherPass &&
-                    !controller.signal.aborted &&
-                    !applyCoordinator.deferred
-                  )
-                    scheduleFit(
-                      FIT_RETRY_INITIAL_MS,
-                      hadUnansweredJobs && totalScored === 0,
-                    );
-                  return totalScored;
-                },
-                () => {
-                  if (
-                    recovery?.controller === controller &&
-                    !controller.signal.aborted
-                  )
-                    parkRejectedRequest();
-                },
-              ),
+                  continue;
+                }
+                recoveryRefreshRequested = false;
+                const backgroundIds = new Set<number>(
+                  deps.store.backgroundFitJobIds(Number.MAX_SAFE_INTEGER),
+                );
+
+                const passController = new AbortController();
+                const forwardAbort = () => passController.abort();
+                controller.signal.addEventListener("abort", forwardAbort, {
+                  once: true,
+                });
+                let rateLimited: {
+                  retryAfterMs: number | null;
+                  message: string;
+                } | null = null;
+                let hardFailed = false;
+                const fits = createFitQueue(
+                  deps,
+                  context,
+                  passController.signal,
+                  normalConcurrency,
+                  (count) => {
+                    if (count > 0) resetFitBackoff();
+                    if (count > 0 && !passController.signal.aborted)
+                      applyCoordinator.noteScored();
+                    totalScored += count;
+                    notify();
+                  },
+                  (error) => {
+                    if (getRejectedModelRequest(error)) {
+                      hardFailed = true;
+                      parkRejectedRequest();
+                      return;
+                    }
+                    const accessFailure = getAiProviderAccessFailure(error);
+                    if (accessFailure) {
+                      hardFailed = true;
+                      recoveryError =
+                        noteFitFailure(error) ?? accessFailure.message;
+                      notify();
+                      return;
+                    }
+                    const limitHit = getAiProviderRateLimit(error);
+                    if (limitHit) {
+                      rateLimited = limitHit;
+                      passController.abort();
+                      return;
+                    }
+                    hardFailed = true;
+                    recoveryError =
+                      noteFitFailure(error) ??
+                      "Some saved jobs could not be scored. Your progress is kept; retry fit to continue.";
+                    notify();
+                  },
+                  fitSettings,
+                  () => notify(),
+                  sentFits,
+                  {
+                    backgroundIds,
+                    laneLimit: createRecoveryFitLimit(
+                      deps.store,
+                      () =>
+                        applyCoordinator.isRateLimited() ||
+                        providerWaits.size > 0,
+                      applyCoordinator.isApplyActive,
+                    ),
+                    yieldControl: {
+                      shouldYield: () =>
+                        !active && applyCoordinator.isApplyActive(),
+                      onYield: (wake) => applyCoordinator.onYield(wake),
+                      initialAttempt: applyCoordinator.rateLimitAttempts,
+                    },
+                  },
+                );
+                recoveryQueue = fits;
+                recoveryBackgroundIds = backgroundIds;
+                try {
+                  fits.refresh(ids, visibleIds, false);
+                  await fits.drain();
+                } finally {
+                  passController.abort();
+                  controller.signal.removeEventListener("abort", forwardAbort);
+                  if (recoveryQueue === fits) {
+                    recoveryQueue = null;
+                    recoveryBackgroundIds = null;
+                  }
+                }
+                if (fits.needsAnotherPass) needsAnotherPass = true;
+                if (fits.hadUnansweredJobs) hadUnansweredJobs = true;
+                if (
+                  controller.signal.aborted ||
+                  hardFailed ||
+                  fitRequestRejected ||
+                  fitRefused
+                ) {
+                  break;
+                }
+                if (rateLimited !== null) {
+                  const hit = rateLimited as {
+                    retryAfterMs: number | null;
+                    message: string;
+                  };
+                  const remainingCount = deps.store.unscoredJobIds(
+                    Number.MAX_SAFE_INTEGER,
+                  ).length;
+                  if (remainingCount === 0) break;
+                  const { attempt, delayMs, retryAt } =
+                    applyCoordinator.noteRateLimit(hit);
+                  if (applyCoordinator.isApplyActive()) {
+                    applyCoordinator.defer({
+                      remainingCount,
+                      retryAt,
+                      rateLimited: true,
+                    });
+                    break;
+                  }
+                  traceEvent("fit_background_rate_limit_backoff", {
+                    kind: "provider_http_429",
+                    attempt,
+                    delayMs,
+                    retryAfterMs: hit.retryAfterMs,
+                    remainingCount,
+                    reason: hit.message,
+                  });
+                  await applyCoordinator.waitRateLimitBackoff(
+                    delayMs,
+                    controller.signal,
+                  );
+                  if (controller.signal.aborted) break;
+                  if (applyCoordinator.isApplyActive()) {
+                    const remainingAfterWait = deps.store.unscoredJobIds(
+                      Number.MAX_SAFE_INTEGER,
+                    ).length;
+                    if (remainingAfterWait > 0)
+                      applyCoordinator.defer({
+                        remainingCount: remainingAfterWait,
+                        retryAt,
+                        rateLimited: true,
+                      });
+                    break;
+                  }
+                  continue;
+                }
+                if (fits.yielded) {
+                  const remaining = deps.store.unscoredJobIds(
+                    Number.MAX_SAFE_INTEGER,
+                  ).length;
+                  if (remaining > 0)
+                    applyCoordinator.defer({
+                      remainingCount: remaining,
+                      retryAt: fits.yieldRetryAt,
+                      rateLimited: fits.yieldRateLimited,
+                      nextAttempt: fits.yieldNextAttempt,
+                    });
+                  break;
+                }
+                if (recoveryRefreshRequested) {
+                  recoveryRefreshRequested = false;
+                  continue;
+                }
+                break;
+              }
+              if (
+                needsAnotherPass &&
+                !controller.signal.aborted &&
+                !applyCoordinator.deferred
+              )
+                scheduleFit(
+                  FIT_RETRY_INITIAL_MS,
+                  hadUnansweredJobs && totalScored === 0,
+                );
+              return totalScored;
+            },
+            () => {
+              if (
+                recovery?.controller === controller &&
+                !controller.signal.aborted
+              )
+                parkRejectedRequest();
+            },
           ),
         )
         .catch((error: unknown) => {

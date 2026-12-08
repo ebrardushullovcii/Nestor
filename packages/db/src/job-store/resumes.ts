@@ -933,23 +933,35 @@ export function createResumeStore(store: JobStore): ResumeStore {
       //   (fit_stale=4) so bulk resume writes never trigger unsolicited
       //   mid-wave fit_batch calls while viewport requests (prioritizeFit /
       //   requestDeferredFits) and explicit rescores still pick up the change.
-      const readListingCardText = (factsJson: string | null): string | null => {
-        if (!factsJson) return null;
+      const readFitListingFacts = (
+        factsJson: string | null,
+      ): {
+        listingCardText: string | null;
+        fullListingRead: boolean | null;
+      } => {
+        if (!factsJson) return { listingCardText: null, fullListingRead: null };
         try {
           const parsed: unknown = JSON.parse(factsJson);
-          if (
-            parsed &&
-            typeof parsed === "object" &&
-            "listingCardText" in parsed &&
-            typeof (parsed as { listingCardText?: unknown }).listingCardText ===
-              "string"
-          ) {
-            return (parsed as { listingCardText: string }).listingCardText;
+          if (parsed && typeof parsed === "object") {
+            const record = parsed as {
+              listingCardText?: unknown;
+              fullListingRead?: unknown;
+            };
+            return {
+              listingCardText:
+                typeof record.listingCardText === "string"
+                  ? record.listingCardText
+                  : null,
+              fullListingRead:
+                typeof record.fullListingRead === "boolean"
+                  ? record.fullListingRead
+                  : null,
+            };
           }
         } catch {
-          return null;
+          return { listingCardText: null, fullListingRead: null };
         }
-        return null;
+        return { listingCardText: null, fullListingRead: null };
       };
       store.transaction(() => {
         const prior = sql(
@@ -982,10 +994,12 @@ export function createResumeStore(store: JobStore): ResumeStore {
         ).get(jobId) as
           | { description: string | null; facts_json: string | null }
           | undefined;
+        const priorFacts = readFitListingFacts(prior.facts_json);
+        const updatedFacts = readFitListingFacts(updated?.facts_json ?? null);
         const listingContentChanged =
           (updated?.description ?? null) !== prior.description ||
-          readListingCardText(updated?.facts_json ?? null) !==
-            readListingCardText(prior.facts_json);
+          updatedFacts.listingCardText !== priorFacts.listingCardText ||
+          updatedFacts.fullListingRead !== priorFacts.fullListingRead;
         const nextFitStale =
           prior.stage === "applied" ||
           prior.hide_owner === "closed_listing" ||

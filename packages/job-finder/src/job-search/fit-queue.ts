@@ -1,5 +1,10 @@
 import { abortable } from "./async";
-import { getModelRequestYield } from "@nestor/ai-providers";
+import {
+  getModelRequestYield,
+  withModelRequestYield,
+  withoutModelRequestYield,
+  type ModelRequestYieldControl,
+} from "@nestor/ai-providers";
 import { listingFitPrefixFingerprint } from "@nestor/browser-agent";
 import { normalizeEmployerKey, speedLevelOf } from "@nestor/contracts";
 import { reportSelfLimitHit } from "@nestor/core";
@@ -164,6 +169,8 @@ export function createFitQueue(
     backgroundIds?: ReadonlySet<number>;
     /** Throttle all lanes while recovering from a provider rate limit. */
     laneLimit?: (lane: FitLane) => number | undefined;
+    /** Background yield control scoped strictly to provider fitJobs calls. */
+    yieldControl?: ModelRequestYieldControl;
   },
 ) {
   const pending = new Map<number, number>();
@@ -231,6 +238,28 @@ export function createFitQueue(
   let transportYielded = false;
   let yieldRetryAt = 0;
   let yieldRateLimited = false;
+  let yieldNextAttempt = 0;
+  const effectiveYieldControl: ModelRequestYieldControl = {
+    shouldYield: () =>
+      signal.aborted || Boolean(options?.yieldControl?.shouldYield()),
+    onYield: (wake) => {
+      const unsubOuter = options?.yieldControl?.onYield?.(wake);
+      if (signal.aborted) {
+        wake();
+        return () => {
+          unsubOuter?.();
+        };
+      }
+      signal.addEventListener("abort", wake, { once: true });
+      return () => {
+        signal.removeEventListener("abort", wake);
+        unsubOuter?.();
+      };
+    },
+    ...(options?.yieldControl?.initialAttempt !== undefined
+      ? { initialAttempt: options.yieldControl.initialAttempt }
+      : {}),
+  };
   let unsubscribeApplicationFits: (() => void) | undefined;
   const stopWatchingApplicationFits = () => {
     unsubscribeApplicationFits?.();
@@ -499,37 +528,40 @@ export function createFitQueue(
       let updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>;
       try {
         const request = abortable(
-          deps.engine.fitJobs({
-            jobs: asked.map((job) => {
-              const facts = companyHistory.get(
-                normalizeEmployerKey(job.company),
-              );
-              return {
-                ...job,
-                fit: null,
-                ...(facts ? { companyApplicationHistory: facts } : {}),
-              };
+          withModelRequestYield(effectiveYieldControl, () =>
+            deps.engine.fitJobs({
+              jobs: asked.map((job) => {
+                const facts = companyHistory.get(
+                  normalizeEmployerKey(job.company),
+                );
+                return {
+                  ...job,
+                  fit: null,
+                  ...(facts ? { companyApplicationHistory: facts } : {}),
+                };
+              }),
+              context: current,
+              signal: requests.signal,
+              prefixWarm,
+              onBatch: (fits) =>
+                withoutModelRequestYield(() => persist([...fits])),
+              ...(tracing
+                ? {
+                    onUsage: (usage) => {
+                      inputTokens = (inputTokens ?? 0) + usage.inputTokens;
+                      cachedInputTokens =
+                        (cachedInputTokens ?? 0) + usage.cachedInputTokens;
+                      reasoningTokens =
+                        (reasoningTokens ?? 0) + usage.reasoningTokens;
+                    },
+                  }
+                : {}),
+              ...(settings?.note ? { request: settings.note } : {}),
+              ...(settings?.postedWithin
+                ? { postedWithin: settings.postedWithin }
+                : {}),
             }),
-            context: current,
-            signal: requests.signal,
-            prefixWarm,
-            onBatch: (fits) => persist([...fits]),
-            ...(tracing
-              ? {
-                  onUsage: (usage) => {
-                    inputTokens = (inputTokens ?? 0) + usage.inputTokens;
-                    cachedInputTokens =
-                      (cachedInputTokens ?? 0) + usage.cachedInputTokens;
-                    reasoningTokens =
-                      (reasoningTokens ?? 0) + usage.reasoningTokens;
-                  },
-                }
-              : {}),
-            ...(settings?.note ? { request: settings.note } : {}),
-            ...(settings?.postedWithin
-              ? { postedWithin: settings.postedWithin }
-              : {}),
-          }),
+          ),
           requests.signal,
         );
         // A new queue can reuse a prefix warmed by an earlier queue.
@@ -539,9 +571,12 @@ export function createFitQueue(
         requests.signal.throwIfAborted();
         const yieldHit = getModelRequestYield(error);
         if (yieldHit) {
-          transportYielded = true;
-          yieldRetryAt = Math.max(yieldRetryAt, yieldHit.retryAt);
-          if (yieldHit.rateLimited) yieldRateLimited = true;
+          if (!signal.aborted) {
+            transportYielded = true;
+            yieldRetryAt = Math.max(yieldRetryAt, yieldHit.retryAt);
+            yieldNextAttempt = Math.max(yieldNextAttempt, yieldHit.nextAttempt);
+            if (yieldHit.rateLimited) yieldRateLimited = true;
+          }
           for (const job of asked) {
             if (!answered.has(job.id)) {
               seen.delete(job.id);
@@ -917,6 +952,9 @@ export function createFitQueue(
     },
     get yieldRateLimited() {
       return yieldRateLimited;
+    },
+    get yieldNextAttempt() {
+      return yieldNextAttempt;
     },
     enqueue(ids: readonly number[], enqueueOptions?: { fresh?: boolean }) {
       if (signal.aborted) return;

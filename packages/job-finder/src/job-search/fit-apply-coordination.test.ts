@@ -959,3 +959,271 @@ test("real provider transport HTTP 429 in background fit yields immediately when
     vi.unstubAllGlobals();
   }
 });
+
+test("Apply worker triggered synchronously during a background Fit store write never inherits Fit's yield scope", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "nestor-fit-als-isolation-"));
+  tempDirs.push(dir);
+  const importedPath = path.join(dir, "imported.txt");
+  writeFileSync(importedPath, "Synthetic base resume text");
+  const pdfPath = path.join(dir, "resume.pdf");
+  const pdfBytes = Buffer.from("%PDF-1.4 Synthetic resume");
+  writeFileSync(pdfPath, pdfBytes);
+  const pdfSha = createHash("sha256").update(pdfBytes).digest("hex");
+
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const resumes = createResumeStore(store);
+  const applications = createApplicationStore(store);
+  const context = createTestContext();
+  const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
+  store.syncFitContext(fingerprint, scoringFingerprint);
+
+  const [applyJobId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [makeFoundJob(1, { company: "Isolation Co" })],
+  }).added as [number];
+  store.setStage([applyJobId], "shortlisted");
+  resumes.startWriting(applyJobId, "original");
+  resumes.finishWriting(applyJobId, null);
+  resumes.approve(applyJobId, null);
+
+  const sharedFetch = vi.fn(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "apply-ok" } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    ),
+  );
+
+  vi.stubGlobal("fetch", sharedFetch);
+  try {
+    const aiClient = createOpenAiCompatibleJobFinderAiClient({
+      baseUrl: "https://als-isolation.example.test/v1",
+      apiKey: "synthetic-test-key",
+      model: "synthetic-model",
+      streaming: false,
+    });
+
+    const applyReplies: string[] = [];
+    const executeApplicationFlow = vi.fn<
+      NonNullable<BrowserSessionRuntime["executeApplicationFlow"]>
+    >(async () => {
+      const reply = await aiClient.chatWithTools(
+        [{ role: "user", content: "apply-turn" }],
+        [],
+        { reasoningTask: "apply" },
+      );
+      applyReplies.push(reply.content ?? "");
+      return ApplyExecutionResultSchema.parse({
+        state: "ready",
+        summary: "Ready",
+        detail: "Filled",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: "Open form",
+      });
+    });
+    const browser = {
+      executeApplicationFlow,
+      openSession: vi.fn(() => Promise.resolve({})),
+      focusApplicationPageBinding: vi.fn(() => Promise.resolve(false)),
+      focusRetainedApplicationPage: vi.fn(() => Promise.resolve(false)),
+      readApplicationPageBinding: vi.fn(() => Promise.resolve(null)),
+      reloadApplicationPageBinding: vi.fn(() => Promise.resolve()),
+      transferApplicationPageBinding: vi.fn(() => Promise.resolve(true)),
+      handApplicationPageToPerson: vi.fn(() => Promise.resolve({ ok: true })),
+      releaseApplicationPageBinding: vi.fn(() => Promise.resolve()),
+      readApplicationPageWithPerson: vi.fn(() => Promise.resolve(null)),
+    };
+    const seed = createSeed();
+    seed.profile.baseResume.storagePath = importedPath;
+    seed.profile.baseResume.sha256 = createHash("sha256")
+      .update("Synthetic base resume text")
+      .digest("hex");
+
+    const onError = vi.fn();
+    let allowApply = false;
+    const applicationService = createApplicationService({
+      jobs: store,
+      applications,
+      browser: browser as unknown as BrowserSessionRuntime,
+      aiClient,
+      documentManager: {
+        renderResumeArtifact: () =>
+          Promise.resolve({
+            fileName: "resume.pdf",
+            storagePath: pdfPath,
+            format: "pdf",
+            sha256: pdfSha,
+          }),
+      } as unknown as Parameters<
+        typeof createApplicationService
+      >[0]["documentManager"],
+      authorityRepository: createSendGuards(store),
+      readInputs: () =>
+        Promise.resolve({
+          profile: seed.profile,
+          settings: seed.settings,
+          searchPreferences: seed.searchPreferences,
+        }),
+      isPaused: () => Promise.resolve(!allowApply),
+      isHoldingCurrent: () => Promise.resolve(false),
+      authorizeSending: () => Promise.resolve(null),
+      concurrency: 1,
+      onError,
+    });
+    services.push(applicationService);
+    await applicationService.start();
+
+    // Queue applyJobId while paused so Apply waits until onBatch unpauses and writes fit -> store.notify -> ApplicationService.jobs.onChange -> wake()!
+    applications.applyJobs({ selection: { ids: [applyJobId] } });
+
+    const { engine, fitJobs } = createMockEngine();
+    fitJobs.mockImplementation(async ({ jobs, onBatch }) => {
+      // Unpause right before onBatch triggers store.setFit -> synchronous store.onChange -> ApplicationService.wake().
+      allowApply = true;
+      const updates: JobFitUpdate[] = jobs.map((job) => ({
+        id: job.id,
+        score: 88,
+        summary: "Good fit",
+        short: "Good fit",
+        reasons: [],
+        gaps: [],
+      }));
+      await onBatch?.(updates);
+      return updates;
+    });
+
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+      isApplyActive: () => applicationService.isActive(),
+      onApplyActivityChange: (listener) =>
+        applicationService.onActivityChange(listener),
+    });
+    runners.push(runner);
+
+    expect(await runner.scoreUnscored()).toBe(1);
+    await vi.waitFor(() =>
+      expect(executeApplicationFlow).toHaveBeenCalledTimes(1),
+    );
+    await vi.waitFor(() => expect(applyReplies).toEqual(["apply-ok"]));
+    expect(onError).not.toHaveBeenCalled();
+    expect(sharedFetch).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("runner.stop() prevents a provider-waiting Fit batch from making its first HTTP request after Stop", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
+  store.syncFitContext(fingerprint, scoringFingerprint);
+
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [makeFoundJob(1, { company: "Stop Wait Co" })],
+  });
+
+  const observedTags: string[] = [];
+  const sharedFetch = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) => {
+      const rawBody = typeof init?.body === "string" ? init.body : "{}";
+      const body = JSON.parse(rawBody) as {
+        messages?: { content?: string }[];
+      };
+      const tag = body.messages?.[0]?.content ?? "";
+      observedTags.push(tag);
+      if (tag === "prime-cooldown") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "15",
+            },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: `ok:${tag}` } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    },
+  );
+
+  vi.stubGlobal("fetch", sharedFetch);
+  try {
+    const aiClient = createOpenAiCompatibleJobFinderAiClient({
+      baseUrl: "https://stop-prewait.example.test/v1",
+      apiKey: "synthetic-test-key",
+      model: "synthetic-model",
+      streaming: false,
+    });
+
+    // Prime a 15-second cooldown on the shared ProviderRoute (then cancel the priming caller).
+    const primeAbort = new AbortController();
+    const prime = aiClient
+      .chatWithTools([{ role: "user", content: "prime-cooldown" }], [], {
+        reasoningTask: "apply",
+        signal: primeAbort.signal,
+      })
+      .catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(observedTags).toEqual(["prime-cooldown"]);
+    primeAbort.abort();
+    await prime;
+
+    const { engine, fitJobs } = createMockEngine();
+    fitJobs.mockImplementation(async ({ jobs, signal }) => {
+      await aiClient.chatWithTools(
+        [{ role: "user", content: "fit-first-http" }],
+        [],
+        { reasoningTask: "fit_batch", ...(signal ? { signal } : {}) },
+      );
+      return jobs.map((job) => ({
+        id: job.id,
+        score: 85,
+        summary: "Scored",
+        short: "Scored",
+        reasons: [],
+        gaps: [],
+      }));
+    });
+
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(runner);
+
+    // Start background fit while the route is in 15s cooldown -> Fit sits in pre-attempt wait with 0 HTTP calls yet.
+    const pass = runner.scoreUnscored();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fitJobs).toHaveBeenCalledTimes(1);
+    expect(observedTags).toEqual(["prime-cooldown"]);
+
+    // User presses Stop BEFORE Fit's first HTTP call fires -> Fit must yield immediately and NEVER send HTTP after Stop!
+    runner.stop();
+    expect(await pass).toBe(0);
+    expect(runner.status().fitRunning).toBe(false);
+
+    // Advance well past the 15s cooldown -> ZERO Fit HTTP requests fired!
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(observedTags).toEqual(["prime-cooldown"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

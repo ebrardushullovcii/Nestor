@@ -218,18 +218,20 @@ export class ModelRequestTimeoutError extends Error {
 export class ModelRequestYieldedError extends Error {
   readonly retryAt: number;
   readonly rateLimited: boolean;
+  readonly nextAttempt: number;
 
-  constructor(retryAt = 0, rateLimited = false) {
+  constructor(retryAt = 0, rateLimited = false, nextAttempt = 0) {
     super("Background model request yielded to higher-priority work.");
     this.name = "ModelRequestYieldedError";
     this.retryAt = retryAt;
     this.rateLimited = rateLimited;
+    this.nextAttempt = nextAttempt;
   }
 }
 
 export function getModelRequestYield(
   error: unknown,
-): { retryAt: number; rateLimited: boolean } | null {
+): { retryAt: number; rateLimited: boolean; nextAttempt: number } | null {
   const queue: unknown[] = [error];
   const visited = new Set<unknown>();
   while (queue.length) {
@@ -240,6 +242,7 @@ export function getModelRequestYield(
       return {
         retryAt: current.retryAt,
         rateLimited: current.rateLimited,
+        nextAttempt: current.nextAttempt,
       };
     }
     if (current instanceof AggregateError) {
@@ -1182,6 +1185,7 @@ async function performModelRequestAttempts(
   };
 
   const yieldControl = currentModelRequestYield();
+  const initialBackoffAttempt = Math.max(0, yieldControl?.initialAttempt ?? 0);
   let retryAt = 0;
   let rateLimitedOnThisCall = false;
   input.connection?.onTransportManaged();
@@ -1194,6 +1198,7 @@ async function performModelRequestAttempts(
         throw new ModelRequestYieldedError(
           Math.max(retryAt, route.retryAt),
           rateLimitedOnThisCall,
+          initialBackoffAttempt + attempt,
         );
       }
       const delay = Math.max(retryAt, route.retryAt) - Date.now();
@@ -1596,7 +1601,7 @@ async function performModelRequestAttempts(
         throw toError(normalized);
       }
       const delayMs = computeRetryDelayMs({
-        attempt,
+        attempt: initialBackoffAttempt + attempt,
         baseDelayMs,
         maxDelayMs,
         retryAfterMs: retry.retryAfterMs,
@@ -1619,6 +1624,7 @@ async function performModelRequestAttempts(
         throw new ModelRequestYieldedError(
           Math.max(retryAt, route.retryAt),
           rateLimitedOnThisCall,
+          initialBackoffAttempt + attempt + 1,
         );
       }
       emit({

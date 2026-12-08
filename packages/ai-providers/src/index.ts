@@ -36,5 +36,6 @@ export { modelConversationKeys } from "./model-request-identity";
 export {
   withModelProviderProgress,
   withModelRequestYield,
+  withoutModelRequestYield,
   type ModelRequestYieldControl,
 } from "./model-request-events";

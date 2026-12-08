@@ -1415,6 +1415,103 @@ describe("performModelRequest", () => {
       vi.useRealTimers();
     }
   });
+
+  test("preserves exponential backoff attempt offset across yields via nextAttempt and initialAttempt", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let shouldYield = false;
+      const yieldListeners = new Set<() => void>();
+      const triggerYield = () => {
+        shouldYield = true;
+        for (const wake of [...yieldListeners]) wake();
+      };
+
+      let calls = 0;
+      const fetchImpl = vi.fn(() => {
+        calls += 1;
+        if (calls <= 3) {
+          return Promise.resolve(
+            jsonResponse(
+              { error: { message: "rate limited without Retry-After" } },
+              { status: 429 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({ choices: [{ message: { content: "recovered" } }] }),
+        );
+      });
+
+      const sharedRoute = {
+        ...baseInput,
+        url: "https://backoff-offset.example.test/v1/chat/completions",
+        headers: { Authorization: "Bearer backoff-offset-key" },
+        streaming: false,
+        retryBaseDelayMs: 1_000,
+        retryMaxDelayMs: 20_000,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      };
+
+      // Pass 1: attempt 0 fails -> attempt 1 fails -> yield before attempt 2 -> nextAttempt === 2.
+      const pass1Delays: number[] = [];
+      const pass1 = withModelRequestYield(
+        {
+          shouldYield: () => shouldYield,
+          onYield: (wake) => {
+            yieldListeners.add(wake);
+            return () => {
+              yieldListeners.delete(wake);
+            };
+          },
+          initialAttempt: 0,
+        },
+        () =>
+          performModelRequest({
+            ...sharedRoute,
+            onEvent: (event) => {
+              if (event.type === "retry_scheduled")
+                pass1Delays.push(event.delayMs);
+            },
+          }),
+      ).catch((error: unknown) => error);
+
+      // Advance past attempt 0's backoff (<=2s) so attempt 1 runs and schedules attempt 2.
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(pass1Delays).toHaveLength(2);
+      triggerYield();
+      const yielded = await pass1;
+      expect(yielded).toBeInstanceOf(ModelRequestYieldedError);
+      const nextAttempt = (yielded as ModelRequestYieldedError).nextAttempt;
+      expect(nextAttempt).toBe(2);
+
+      // Pass 2 resumes with initialAttempt = 2: its first 429 schedules delay for attempt 2 (>= 4_000ms), not attempt 0 (<= 2_000ms).
+      shouldYield = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const pass2Delays: number[] = [];
+      const pass2 = withModelRequestYield(
+        {
+          shouldYield: () => shouldYield,
+          initialAttempt: nextAttempt,
+        },
+        () =>
+          performModelRequest({
+            ...sharedRoute,
+            onEvent: (event) => {
+              if (event.type === "retry_scheduled")
+                pass2Delays.push(event.delayMs);
+            },
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      const payload = await pass2;
+      expect(payload.choices?.[0]?.message?.content).toBe("recovered");
+      expect(pass2Delays).toHaveLength(1);
+      expect(pass2Delays[0]!).toBeGreaterThanOrEqual(4_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("retry timing", () => {
