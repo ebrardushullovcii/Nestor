@@ -140,6 +140,10 @@ const workspaceAliases = {
     currentDir,
     "../../packages/job-finder/src/tracker-commands.ts",
   ),
+  "@nestor/job-finder/daily-run": path.resolve(
+    currentDir,
+    "../../packages/job-finder/src/daily-run/index.ts",
+  ),
   "@nestor/job-finder/resumes": path.resolve(
     currentDir,
     "../../packages/job-finder/src/resumes/index.ts",

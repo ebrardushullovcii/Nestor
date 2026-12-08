@@ -125,6 +125,10 @@ const RELEASED_COLUMNS: Record<string, string> = {
   tracker_tags: "tag job_id",
   tracker_undo: "id at items_json",
   tracker_views: "id name filter_json sort",
+  daily_run_schedule:
+    "id enabled cadence time_local daily_send_cap next_run_at last_run_at active_cycle_id updated_at",
+  daily_run_cycles:
+    "id trigger status phase started_at finished_at search_id found_count shortlisted_count applied_count sent_count needs_you_count skipped_blocked_employers_count skipped_cap_count error",
 };
 
 /** Every table but SQLite's own and the full-text indexes' shadow tables. */

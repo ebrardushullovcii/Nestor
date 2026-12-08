@@ -2218,4 +2218,239 @@ describe("the ACTION NEEDED line on an application", () => {
     expect(copied).toContain("Expected pay\n76");
     expect(copied).not.toContain("Kotlin");
   });
+
+  it("splits active Applying from Ready to send, Needs you, and Could not apply chips and filters", async () => {
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [job(10), job(11), job(12), job(13)],
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    // ids[1] is already queued (Applying). Make added[0]=ready, added[1]=needs_you, added[2]=blocked, added[3]=failed.
+    applyWrites(added[0]!, "state = 'ready'");
+    applyWrites(added[1]!, "state = 'needs_you'");
+    applyWrites(added[2]!, "state = 'failed', disposition = 'blocked'");
+    applyWrites(added[3]!, "state = 'failed', error = 'Site timed out'");
+
+    renderScreen();
+    const group = await screen.findByRole("group", {
+      name: "Which applications",
+    });
+
+    await waitFor(() => {
+      expect(
+        within(group).getByRole("button", { name: /^Applying 1$/ }),
+      ).toBeTruthy();
+      expect(
+        within(group).getByRole("button", { name: /^Ready to send 1$/ }),
+      ).toBeTruthy();
+      expect(
+        within(group).getByRole("button", { name: /^Needs you 2$/ }),
+      ).toBeTruthy();
+      expect(
+        within(group).getByRole("button", { name: /^Could not apply 1$/ }),
+      ).toBeTruthy();
+      expect(
+        within(group).getByRole("button", { name: /^Applied 1$/ }),
+      ).toBeTruthy();
+    });
+
+    // Clicking Needs you shows only the 2 waiting items (never the queued Applying row).
+    fireEvent.click(within(group).getByRole("button", { name: /^Needs you 2$/ }));
+    const list = screen.getByRole("list", { name: "Applications" });
+    await waitFor(() => {
+      expect(within(list).getByText("Northfield 11")).toBeTruthy();
+      expect(within(list).getByText("Northfield 12")).toBeTruthy();
+      expect(within(list).queryByText("Northfield 2")).toBeNull();
+    });
+  });
+
+  it("supports single and bulk Archive and Restore on Could not apply while preserving receipts and hiding Move to", async () => {
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [job(20), job(21)],
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    applyWrites(added[0]!, "state = 'failed', error = 'Form closed'");
+    applyWrites(added[1]!, "state = 'stopped', posting_closed = 1");
+
+    renderScreen();
+    const group = await screen.findByRole("group", {
+      name: "Which applications",
+    });
+    const failedChip = await within(group).findByRole("button", {
+      name: /^Could not apply 2$/,
+    });
+    fireEvent.click(failedChip);
+
+    const list = screen.getByRole("list", { name: "Applications" });
+    await within(list).findByText("Northfield 20");
+
+    // Enter Select mode on Could not apply: Archive is offered, Move to… is NOT shown.
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Select all 2/i }),
+    );
+    const bulkBar = document.querySelector("[data-selection-bar]") as HTMLElement;
+    const bulkArchive = await within(bulkBar).findByRole("button", {
+      name: "Archive",
+    });
+    expect(within(bulkBar).queryByRole("combobox", { name: /Move .* to/i })).toBeNull();
+
+    fireEvent.click(bulkArchive);
+    await screen.findByText(/Archived 2 applications/i);
+
+    // Archived filter chip appears with count 2; opening it shows both rows with receipts intact + Restore.
+    const archivedChip = await screen.findByRole("button", {
+      name: /^Archived 2$/,
+    });
+    fireEvent.click(archivedChip);
+    await within(list).findByText("Northfield 20");
+    await within(list).findByText("Northfield 21");
+
+    // Open detail of archived row: banner notes receipts preserved and Restore brings it back.
+    fireEvent.click(within(list).getByText("Northfield 20"));
+    await screen.findByText(/Receipts, answers, and timeline are preserved/i);
+    const restoreBtn = screen.getByRole("button", { name: "Restore" });
+    fireEvent.click(restoreBtn);
+    await screen.findByText(/Restored application/i);
+
+    // Still 1 archived, and Northfield 20 is back in Could not apply.
+    await screen.findByRole("button", { name: /^Archived 1$/ });
+    expect(
+      createApplicationStore(store).forJobs([added[0]!, added[1]!]),
+    ).toHaveLength(2);
+  });
+
+  it("offers one-click Mark no reply on stale Quiet 14+ days rows inline, in bulk Select, and in detail header", async () => {
+    const tracker = createTrackerStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [job(30), job(31)],
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    const twentyDaysAgo = Date.now() - 20 * 86_400_000;
+    for (const id of added) {
+      store
+        .sql(
+          "UPDATE applications SET state = 'submitted', submitted_at = ?, updated_at = ? WHERE job_id = ?",
+        )
+        .run(twentyDaysAgo, twentyDaysAgo, id);
+      store
+        .sql("UPDATE tracker SET status = 'applied', status_at = ? WHERE job_id = ?")
+        .run(twentyDaysAgo, id);
+    }
+
+    renderScreen();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Quiet 14+ days" }),
+    );
+
+    const list = screen.getByRole("list", { name: "Applications" });
+    await within(list).findByText("Northfield 30");
+    await within(list).findByText("Northfield 31");
+
+    // One-click inline Mark no reply on Northfield 30 moves it directly without touching any <select>.
+    const inlineBtn = await within(list).findByRole("button", {
+      name: "Mark Northfield 30 as no reply",
+    });
+    fireEvent.click(inlineBtn);
+    await screen.findByText(/Moved to No reply/i);
+    expect(tracker.getRow(added[0]!)?.status).toBe("no_reply");
+
+    // Select remaining quiet row -> bulk Mark no reply button is available right in the bulk bar,
+    // AND detail header also exposes one-click Mark no reply.
+    expect(
+      screen.getByRole("region", { name: /Application to Northfield 31/i })
+        .querySelector("[data-mark-no-reply]"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Select all 1/i }),
+    );
+    const bulkBar = document.querySelector("[data-selection-bar]") as HTMLElement;
+    const bulkNoReply = await within(bulkBar).findByRole("button", {
+      name: "Mark no reply",
+    });
+    fireEvent.click(bulkNoReply);
+    await waitFor(() =>
+      expect(tracker.getRow(added[1]!)?.status).toBe("no_reply"),
+    );
+  });
+
+  it("folds empty hiring stages into More stages, keeps Save view unclipped, opens Columns in a portalled Popover before Sort, and renders aligned column headers", async () => {
+    renderScreen();
+    const filterBar = (await screen.findByRole("button", { name: "Save view" }))
+      .closest("[data-application-filters]") as HTMLElement;
+    expect(filterBar.className).toContain("flex-wrap");
+    expect(filterBar.className).not.toContain("overflow-x-auto");
+
+    // Zero-count hiring stages fold cleanly into More stages…
+    const moreStages = screen.getByRole("combobox", { name: "More stages" });
+    expect(within(moreStages).getByRole("option", { name: /Interview/ })).toBeTruthy();
+
+    // Columns appears BEFORE Sort in the toolbar, renders pinned aligned headers, and opens as a portalled dialog.
+    const columnsBtn = screen.getByRole("button", { name: "Columns" });
+    const sortSelect = screen.getByRole("combobox", { name: "Sort" });
+    expect(
+      columnsBtn.compareDocumentPosition(sortSelect) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const headers = document.querySelector("[data-list-column-headers]")!;
+    expect(headers).toBeTruthy();
+    expect(headers.closest("[data-locked-pane-scroll-region]")).toBeTruthy();
+    expect(headers.textContent).toContain("Company · Role");
+    expect(headers.textContent).toContain("Status · Since");
+
+    fireEvent.click(columnsBtn);
+    const popover = await screen.findByRole("dialog", {
+      name: "Columns and density",
+    });
+    expect(popover.getAttribute("data-slot")).toBe("popover");
+
+    // Unchecking Status updates the pinned column header live; Escape closes the popover.
+    fireEvent.click(within(popover).getByLabelText("Status"));
+    await waitFor(() => {
+      expect(headers.textContent).not.toContain("Status · Since");
+      expect(headers.textContent).toContain("Since");
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Columns and density" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("switches from Board to List layout when opening a saved Archived view so archived rows remain visible", async () => {
+    const tracker = createTrackerStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [job(40)],
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    applyWrites(added[0]!, "state = 'submitted', submitted_at = 1700000000000");
+    tracker.setStatus([added[0]!], "no_reply");
+    tracker.setArchived([added[0]!], true);
+    tracker.saveView("Old archive", { archived: true }, "recent");
+
+    renderScreen();
+    // Switch to Board layout first.
+    fireEvent.click(await screen.findByRole("button", { name: "Board" }));
+    expect(
+      await screen.findByRole("region", { name: "Applications by stage" }),
+    ).toBeTruthy();
+
+    // Open the saved Archived view -> layout switches to List and displays Northfield 40.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open view Old archive" }),
+    );
+    const list = await screen.findByRole("list", { name: "Applications" });
+    expect(await within(list).findByText("Northfield 40")).toBeTruthy();
+  });
 });

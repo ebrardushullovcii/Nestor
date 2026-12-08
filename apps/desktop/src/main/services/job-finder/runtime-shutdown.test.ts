@@ -1,6 +1,14 @@
-import { describe, expect, test, vi } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
+import type * as RuntimeModule from "./runtime";
 
 const calls: string[] = [];
+
+vi.mock("../daily-run", () => ({
+  rearmDailyRunForStartup: vi.fn(),
+  stopDailyRunScheduler: vi.fn(() => {
+    calls.push("stopDailyRunScheduler");
+  }),
+}));
 
 vi.mock("../applications", () => ({
   startApplicationService: vi.fn(),
@@ -38,16 +46,23 @@ vi.mock("../browser/load-embedded-browser", () => ({
 }));
 
 describe("Job Finder graceful shutdown ordering", () => {
+  let runtime: typeof RuntimeModule;
+
+  beforeAll(async () => {
+    runtime = await import("./runtime");
+  }, 30_000);
+
   test("beginJobFinderShutdown stops job search, applications, and resumes synchronously and blocks late runtime starts", async () => {
     calls.length = 0;
     const {
       beginJobFinderShutdown,
       setJobFinderRuntimeTestEnv,
       startJobFinderRuntime,
-    } = await import("./runtime");
+    } = runtime;
     try {
       beginJobFinderShutdown();
       expect(calls).toEqual([
+        "stopDailyRunScheduler",
         "beginJobSearchShutdown",
         "stopApplicationService",
         "stopResumeService",
@@ -62,9 +77,10 @@ describe("Job Finder graceful shutdown ordering", () => {
 
   test("shutdownJobFinderRuntime stops queues synchronously before suspending searches and closing the embedded browser", async () => {
     calls.length = 0;
-    const { shutdownJobFinderRuntime } = await import("./runtime");
+    const { shutdownJobFinderRuntime } = runtime;
     await shutdownJobFinderRuntime();
     expect(calls).toEqual([
+      "stopDailyRunScheduler",
       "beginJobSearchShutdown",
       "stopApplicationService",
       "stopResumeService",

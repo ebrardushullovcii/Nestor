@@ -37,9 +37,11 @@ const DRAG_TYPE = "application/x-nestor-job";
 /** While a card is dragged over a stage: the focus ring's colour and tint. */
 const DROP_TARGET_CLASS = "ring-2 ring-(--ring) bg-(--accent-tint)";
 
-/** Where a drop on this stage moves a card; Applying and Closed take none. */
+/** Where a drop on this stage moves a card; Apply-owned and Closed stages take none. */
 function dropStatus(group: Group): Exclude<TrackerStatus, "applying"> | null {
   return group.id === "applying" ||
+    group.id === "ready" ||
+    group.id === "needs_you" ||
     group.id === "not_sent" ||
     group.id === "closed"
     ? null
@@ -305,7 +307,7 @@ function BoardCard(props: {
         props.active &&
           "border-(--row-selected-bar) ring-1 ring-(--row-selected-bar)",
       )}
-      draggable={row.status !== "applying"}
+      draggable={row.status !== "applying" && row.status !== "not_sent"}
       onClick={() => props.onActivate(row.id)}
       onDragStart={(event) => {
         event.dataTransfer.setData(DRAG_TYPE, String(row.id));

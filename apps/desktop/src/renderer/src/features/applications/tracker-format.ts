@@ -25,6 +25,18 @@ export const STAGE_GROUPS: readonly {
   onlyWhenAny?: boolean;
 }[] = [
   { id: "applying", label: "Applying", statuses: ["applying"] },
+  {
+    id: "ready",
+    label: "Ready to send",
+    statuses: ["ready"],
+    onlyWhenAny: true,
+  },
+  {
+    id: "needs_you",
+    label: "Needs you",
+    statuses: ["needs_you"],
+    onlyWhenAny: true,
+  },
   // Apply could not finish it and nothing was sent: its own place, never
   // counted as "Applying".
   {
@@ -55,6 +67,14 @@ export const STAGE_DOT: Record<
     fill: "transparent",
     edge: "var(--chart-waiting)",
     ring: "dashed",
+  },
+  ready: {
+    fill: "transparent",
+    edge: "var(--primary-fill)",
+    ring: "solid",
+  },
+  needs_you: {
+    fill: "var(--warning-text)",
   },
   not_sent: {
     fill: "transparent",
@@ -94,6 +114,18 @@ export function shownGroups(counts: TrackerStatusCounts) {
   return STAGE_GROUPS.filter(
     (group) => !group.onlyWhenAny || countGroup(counts, group.statuses) > 0,
   );
+}
+
+/** True when an unarchived Applied row has gone quiet for at least `quietDays`. */
+export function isQuietAppliedRow(
+  row: Pick<TrackerRow, "status" | "statusAt" | "archivedAt">,
+  quietDays = 14,
+  nowMs = Date.now(),
+): boolean {
+  if (row.archivedAt || row.status !== "applied") return false;
+  const statusMs = Date.parse(row.statusAt);
+  if (!Number.isFinite(statusMs)) return false;
+  return statusMs <= nowMs - quietDays * 86_400_000;
 }
 
 /**

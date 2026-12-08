@@ -42,6 +42,7 @@ import { SEEN_CARDS_SCHEMA } from "./seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
 import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
 import { PROOF_BANK_BACKFILL_SCHEMA } from "./proof-bank-backfill";
+import { DAILY_RUN_SCHEMA } from "./daily-run";
 
 /**
  * The layout the store keeps from. A file from before it (an earlier
@@ -229,6 +230,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     table: "profile_proof_bank_provenance_meta",
     column: "version",
     definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  // Epoch ms when an inactive tracker row was archived out of the active view; NULL while active.
+  {
+    table: "tracker",
+    column: "archived_at",
+    definition: "INTEGER",
   },
 ];
 
@@ -1582,7 +1589,7 @@ export function reconcileLegacyJobStore(db: DatabaseSync): void {
   }
   if (hasTracker) {
     db.exec(
-      "UPDATE tracker_counts SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status);",
+      "UPDATE tracker_counts SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status AND tracker.archived_at IS NULL);",
     );
   }
 }
@@ -1604,8 +1611,17 @@ export function migrateTrackerStatuses(db: DatabaseSync): void {
     db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
   }
   try {
-    const columns =
-      "job_id, status, status_at, status_change_id, applied_at, next_at, next_title";
+    const existingColumns = new Set(
+      (
+        db.prepare("SELECT name FROM pragma_table_info('tracker')").all() as {
+          name: string;
+        }[]
+      ).map((col) => col.name),
+    );
+    const hasArchivedAt = existingColumns.has("archived_at");
+    const columns = hasArchivedAt
+      ? "job_id, status, status_at, status_change_id, applied_at, next_at, next_title, archived_at"
+      : "job_id, status, status_at, status_change_id, applied_at, next_at, next_title";
     db.exec(`
       ${TRACKER_TABLE.replace("IF NOT EXISTS tracker", "tracker_expanded")}
       INSERT INTO tracker_expanded (${columns}) SELECT ${columns} FROM tracker;
@@ -1647,6 +1663,7 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   ACTIVITY_CONTROL_SCHEMA,
   SEND_GUARDS_SCHEMA,
   PREPARED_FORMS_SCHEMA,
+  DAILY_RUN_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,
 ];

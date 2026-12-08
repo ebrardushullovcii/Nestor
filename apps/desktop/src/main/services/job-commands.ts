@@ -34,6 +34,28 @@ let closing = false;
 let startupScoreTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeStoreChanges: (() => void) | null = null;
 const subscribers = new Set<WebContents>();
+const searchStatusListeners = new Set<(status: JobSearchStatus) => void>();
+
+/** Subscribes main-process listeners to search status without starting a runner. */
+export function onJobSearchStatus(
+  listener: (status: JobSearchStatus) => void,
+): () => void {
+  searchStatusListeners.add(listener);
+  return () => {
+    searchStatusListeners.delete(listener);
+  };
+}
+
+/** Reads the active runner's status synchronously if loaded, otherwise SQLite's latest. */
+export function getCurrentJobSearchStatus(): JobSearchStatus {
+  if (searchService) return searchService.status();
+  return {
+    search: getJobStore().searches.latest(),
+    sources: [],
+    progress: null,
+    sourceRevision: 0,
+  };
+}
 
 function clearStartupScoreTimer(): void {
   if (startupScoreTimer) {
@@ -111,9 +133,16 @@ async function getSearchService(): Promise<JobSearchService> {
       // status is dropped with a warning rather than thrown into the runner.
       service.onStatus((status) => {
         const checked = JobSearchStatusSchema.safeParse(status);
-        if (checked.success)
+        if (checked.success) {
           broadcastToJobSubscribers(JOBS_SEARCH_STATUS_CHANNEL, checked.data);
-        else
+          for (const listener of [...searchStatusListeners]) {
+            try {
+              listener(checked.data);
+            } catch {
+              // Isolate main-process listener errors.
+            }
+          }
+        } else
           console.warn(
             "[Desktop] Dropped a malformed search status.",
             checked.error,

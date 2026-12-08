@@ -34,11 +34,26 @@ export const CLOSED_TRACKER_STATUSES: readonly TrackerStatus[] = [
 ];
 
 /**
- * What a list can filter and count by: every persisted tracker status
- * (`applying` counts only in-flight applications; `not_sent` counts unsent
- * terminal ones).
+ * What a list can filter and count by: every persisted tracker status plus the
+ * split of `applying` into active work (`applying`), filled forms waiting for
+ * the person's click (`ready`), and applications waiting on the person
+ * (`needs_you`: questions, sign-ins, blocked handoffs, or uncertain checks).
+ * Together these form an exact partition of all non-archived tracker rows.
  */
-export const trackerFilterStatusValues = [...trackerStatusValues] as const;
+export const trackerFilterStatusValues = [
+  "applying",
+  "ready",
+  "needs_you",
+  "not_sent",
+  "applied",
+  "replied",
+  "assessment",
+  "interview",
+  "offer",
+  "rejected",
+  "withdrawn",
+  "no_reply",
+] as const;
 export const TrackerFilterStatusSchema = z.enum(trackerFilterStatusValues);
 export type TrackerFilterStatus = z.infer<typeof TrackerFilterStatusSchema>;
 
@@ -77,6 +92,8 @@ export const TrackerFilterSchema = z
     due: z.boolean().default(false),
     /** Only `applied` ones with no news for this many days. */
     quietForDays: z.number().int().min(1).max(365).nullable().default(null),
+    /** When true, lists archived records instead of active ones. */
+    archived: z.boolean().default(false),
   })
   .strict();
 export type TrackerFilter = z.infer<typeof TrackerFilterSchema>;
@@ -124,6 +141,8 @@ export const TrackerRowSchema = z.object({
   /** The next interview or reminder still open, if any. */
   nextAt: z.string().nullable(),
   nextTitle: z.string().nullable(),
+  /** When this inactive row was archived out of the active queue; null while active. */
+  archivedAt: z.string().nullable().optional(),
   tags: z.array(z.string()),
 });
 export type TrackerRow = z.infer<typeof TrackerRowSchema>;
@@ -135,6 +154,8 @@ export interface TrackerPage {
   total: number;
   totalCapped: boolean;
   counts: TrackerStatusCounts;
+  /** Total archived applications (receipts, history and artifacts preserved). */
+  archivedCount?: number;
 }
 
 export const trackerEventKindValues = [
@@ -244,7 +265,7 @@ export const TRACKER_COMMANDS = {
   list_applications: {
     effect: "read",
     description:
-      "One page of applications with their status (applying, not_sent, applied, replied, assessment, interview, offer, rejected, withdrawn, no_reply), Apply's step while applying or not_sent, tags and the next interview or reminder. Filter by statuses, tag, text, due follow-ups or applications quiet for some days.",
+      "One page of applications with their status (applying, ready, needs_you, not_sent, applied, replied, assessment, interview, offer, rejected, withdrawn, no_reply), Apply's step while applying or not_sent, tags and the next interview or reminder. Filter by statuses, tag, text, due follow-ups, quiet applications, or archived: true for archived records.",
     input: TrackerListQuerySchema,
   },
   get_application: {
@@ -261,6 +282,17 @@ export const TRACKER_COMMANDS = {
       .object({
         selection: TrackerSelectionSchema,
         status: TrackerStatusSchema.exclude(["applying", "not_sent"]),
+      })
+      .strict(),
+  },
+  set_archived: {
+    effect: "local_write",
+    description:
+      "Archives inactive applications (Could not apply or Closed: rejected, withdrawn, no_reply) out of the active view while strictly preserving receipts, history and artifacts, or restores archived records (archived: false). Returns an undoId for undo_tracker_change.",
+    input: z
+      .object({
+        selection: TrackerSelectionSchema,
+        archived: z.boolean(),
       })
       .strict(),
   },
@@ -348,6 +380,7 @@ export interface TrackerCommandOutputs {
   list_applications: TrackerPage;
   get_application: TrackedApplication | null;
   set_status: { changed: number } & TrackerChange;
+  set_archived: { changed: number } & TrackerChange;
   undo_tracker_change: { changed: number; skipped: number };
   add_event: TrackerEvent & TrackerChange;
   update_event: TrackerEvent & TrackerChange;

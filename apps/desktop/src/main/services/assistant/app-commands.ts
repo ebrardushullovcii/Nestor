@@ -123,6 +123,12 @@ export function assistantAppCommands() {
               `Moved ${value.changed} ${value.changed === 1 ? "application" : "applications"} to ${TRACKER_STATUS_LABEL[input.status]}.`,
               context,
             ),
+          set_archived: (value, input, context) =>
+            trackerChange(
+              value,
+              `${input.archived ? "Archived" : "Restored"} ${value.changed} ${value.changed === 1 ? "application" : "applications"}.`,
+              context,
+            ),
           add_event: (value, input, context) =>
             trackerChange(
               value,

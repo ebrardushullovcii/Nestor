@@ -530,15 +530,16 @@ export function createApplicationStore(store: JobStore) {
              mode = excluded.mode, state = 'queued', queued_at = excluded.queued_at,
              updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0
            WHERE applications.state IN ('stopped', 'failed')
-             AND applications.submitted_at IS NULL RETURNING id, job_id`,
+             AND applications.submitted_at IS NULL
+             AND COALESCE(json_extract(applications.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain' RETURNING id, job_id`,
         ).all(mode, now, now, ...insertParams) as {
           id: number;
           job_id: number;
         }[];
         for (const { id, job_id } of result) {
           sql(
-            `UPDATE tracker SET status = 'applying', status_at = ?
-             WHERE job_id = ? AND status = 'withdrawn' AND applied_at IS NULL`,
+            `UPDATE tracker SET status = 'applying', status_at = ?, archived_at = NULL
+             WHERE job_id = ? AND status IN ('withdrawn', 'not_sent') AND applied_at IS NULL`,
           ).run(now, job_id);
           if (instruction)
             sql(`INSERT INTO application_instructions (application_id, conversation_id, mode)

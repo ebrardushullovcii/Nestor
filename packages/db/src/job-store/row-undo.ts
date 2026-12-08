@@ -25,7 +25,7 @@ export function createRowUndo(
     const { table, ...key } = target;
     const columns =
       table === "tracker"
-        ? "job_id, status, status_at, status_change_id"
+        ? "job_id, status, status_at, status_change_id, archived_at"
         : table === "job_sites"
           ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason"
           : "*";
@@ -41,6 +41,15 @@ export function createRowUndo(
   };
   const same = (a: Row | null, b: Row | null) =>
     JSON.stringify(a) === JSON.stringify(b);
+  // Pre-archive tracker undo snapshots lacked `archived_at`; treat missing
+  // `archived_at` as NULL so upgrading never skips untouched legacy rows.
+  const normalizeLegacyTrackerRow = (
+    table: Target["table"],
+    row: Row | null,
+  ): Row | null =>
+    table === "tracker" && row && !("archived_at" in row)
+      ? { ...row, archived_at: null }
+      : row;
   const changes = (undoId: number | null): Change[] => {
     const saved = store
       .sql(`SELECT items_json FROM ${options.journal} WHERE id = ?`)
@@ -83,19 +92,25 @@ export function createRowUndo(
         let skipped = 0;
         for (const item of [...items].reverse()) {
           const current = read(item.target);
+          const before = normalizeLegacyTrackerRow(
+            item.target.table,
+            item.before,
+          );
+          const after = normalizeLegacyTrackerRow(
+            item.target.table,
+            item.after,
+          );
           const siteColumns =
-            item.target.table === "job_sites" && item.before && item.after
-              ? Object.keys(item.before).filter(
-                  (column) => item.before![column] !== item.after![column],
+            item.target.table === "job_sites" && before && after
+              ? Object.keys(before).filter(
+                  (column) => before[column] !== after[column],
                 )
               : null;
           if (
             siteColumns
               ? !current ||
-                siteColumns.some(
-                  (column) => current[column] !== item.after![column],
-                )
-              : !same(current, item.after)
+                siteColumns.some((column) => current[column] !== after![column])
+              : !same(current, after)
           ) {
             skipped++;
             continue;
@@ -146,16 +161,16 @@ export function createRowUndo(
           }
           const jobId = item.before?.job_id ?? item.after?.job_id;
           if (typeof jobId === "number") ids.add(jobId);
-          if (siteColumns && item.before) {
+          if (siteColumns && before) {
             store
               .sql(
                 `UPDATE job_sites SET ${siteColumns.map((column) => `${column} = ?`).join(", ")} WHERE id = ?`,
               )
               .run(
-                ...siteColumns.map((column) => item.before![column]!),
-                item.before.id!,
+                ...siteColumns.map((column) => before[column]!),
+                before.id!,
               );
-          } else if (item.before === null) {
+          } else if (before === null) {
             store
               .sql(
                 `DELETE FROM ${table} WHERE ${Object.keys(key)
@@ -164,13 +179,13 @@ export function createRowUndo(
               )
               .run(...Object.values(key));
           } else {
-            const columns = Object.keys(item.before);
+            const columns = Object.keys(before);
             store
               .sql(
                 `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})
               ON CONFLICT DO UPDATE SET ${columns.map((column) => `${column} = excluded.${column}`).join(", ")}`,
               )
-              .run(...Object.values(item.before));
+              .run(...Object.values(before));
           }
           changed++;
         }

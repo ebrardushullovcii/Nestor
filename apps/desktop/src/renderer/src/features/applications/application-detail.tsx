@@ -7,7 +7,7 @@ import {
   type TrackerSelectionInput,
   type TrackerStatus,
 } from "@nestor/contracts";
-import { ExternalLink, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ExternalLink, Trash2, X } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 
 import { Button } from "@renderer/components/ui/button";
@@ -37,6 +37,7 @@ import {
   describeStatus,
   formatDay,
   formatWhen,
+  isQuietAppliedRow,
   OPEN_STATUSES,
   WORK_HINT,
 } from "./tracker-format";
@@ -228,6 +229,38 @@ export function useSetStatus() {
   };
 }
 
+export function isArchivableStatus(status: TrackerStatus): boolean {
+  return status === "not_sent" || CLOSED_TRACKER_STATUSES.includes(status);
+}
+
+/** Archives or restores inactive/closed applications while preserving receipts and history. */
+export function useSetArchived() {
+  const { showToast } = useToast();
+  const showChange = useTrackerChangeToast();
+  return async (selection: TrackerSelectionInput, archived: boolean) => {
+    try {
+      const result = await window.nestor.tracker.run("set_archived", {
+        selection,
+        archived,
+      });
+      showChange(
+        result.changed === 0
+          ? archived
+            ? "Nothing to archive (only inactive or closed applications can be archived)"
+            : "Nothing changed"
+          : archived
+            ? `${result.changed === 1 ? "Archived application" : `Archived ${result.changed} applications`} (receipts kept)`
+            : `${result.changed === 1 ? "Restored application" : `Restored ${result.changed} applications`}`,
+        result,
+      );
+      return result.changed;
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+      return 0;
+    }
+  };
+}
+
 /** One application: where it stands, what is next, and its history. */
 export function ApplicationDetail(props: {
   jobId: number | null;
@@ -247,7 +280,10 @@ export function ApplicationDetail(props: {
   const work = useApplicationWork(props.jobId);
   const { showToast } = useToast();
   const setStatus = useSetStatus();
+  const setArchived = useSetArchived();
   const showChange = useTrackerChangeToast();
+  const [archiving, setArchiving] = useState(false);
+  const [markingNoReply, setMarkingNoReply] = useState(false);
   const [drafts, setDrafts] = useState<Record<number, ApplicationDraft>>({});
   const [composer, setComposer] = useState(false);
   const { kind, title, body, due, place, tag } =
@@ -453,13 +489,62 @@ export function ApplicationDetail(props: {
           ) : null}
         </div>
 
+        {row.archivedAt ? (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-muted) px-3 py-2 text-sm"
+            data-archived-banner
+          >
+            <span className="min-w-0 text-foreground-soft">
+              Archived {formatDay(row.archivedAt)} · Receipts, answers, and
+              timeline are preserved.
+            </span>
+            <Button
+              data-restore-application
+              disabled={archiving}
+              onClick={() => {
+                setArchiving(true);
+                void setArchived({ ids: [job.id] }, false).finally(() =>
+                  setArchiving(false),
+                );
+              }}
+              size="toolbar"
+              type="button"
+              variant="outline"
+            >
+              <ArchiveRestore aria-hidden />
+              Restore
+            </Button>
+          </div>
+        ) : null}
+
         {applyOwned ? (
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
             {/* Stop rides on Apply's status line, quiet, so the forward
                 actions below keep one row. */}
-            <div className="flex min-h-6 min-w-0 items-center justify-between gap-3">
+            <div className="flex min-h-6 min-w-0 flex-wrap items-center justify-between gap-2">
               <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-              <StopApply details={work} />
+              <div className="flex items-center gap-2">
+                {!row.archivedAt && row.status === "not_sent" ? (
+                  <Button
+                    data-archive-application
+                    disabled={archiving}
+                    onClick={() => {
+                      setArchiving(true);
+                      void setArchived({ ids: [job.id] }, true).finally(() =>
+                        setArchiving(false),
+                      );
+                    }}
+                    size="toolbar"
+                    title="Archive out of the active queue (receipts and history are preserved)"
+                    type="button"
+                    variant="outline"
+                  >
+                    <Archive aria-hidden />
+                    Archive
+                  </Button>
+                ) : null}
+                <StopApply details={work} />
+              </div>
             </div>
             {row.work === "failed" ? (
               // One plain cause in the buttons' words, then "Nothing was
@@ -494,7 +579,24 @@ export function ApplicationDetail(props: {
           </div>
         ) : (
           <StageStatus
+            archived={Boolean(row.archivedAt)}
+            archiving={archiving}
+            canArchive={!row.archivedAt && isArchivableStatus(row.status)}
+            canMarkNoReply={isQuietAppliedRow(row)}
+            markingNoReply={markingNoReply}
+            onArchive={() => {
+              setArchiving(true);
+              void setArchived({ ids: [job.id] }, true).finally(() =>
+                setArchiving(false),
+              );
+            }}
             onChange={(next) => void setStatus({ ids: [job.id] }, next)}
+            onMarkNoReply={() => {
+              setMarkingNoReply(true);
+              void setStatus({ ids: [job.id] }, "no_reply").finally(() =>
+                setMarkingNoReply(false),
+              );
+            }}
             status={row.status}
           />
         )}
@@ -686,13 +788,20 @@ export function ApplicationDetail(props: {
 function StageStatus(props: {
   status: TrackerStatus;
   onChange: (status: Exclude<TrackerStatus, "applying" | "not_sent">) => void;
+  archived?: boolean;
+  canArchive?: boolean;
+  archiving?: boolean;
+  onArchive?: () => void;
+  canMarkNoReply?: boolean;
+  markingNoReply?: boolean;
+  onMarkNoReply?: () => void;
 }) {
   const closed = CLOSED_TRACKER_STATUSES.includes(props.status);
   const at = OPEN_STATUSES.indexOf(props.status);
   const id = useId();
   return (
     <div className="grid gap-2" data-application-stage>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <label
           className="w-12 shrink-0 text-(length:--text-small) text-foreground-soft"
           htmlFor={id}
@@ -702,7 +811,8 @@ function StageStatus(props: {
         <select
           // A form field in the detail: the field height and type, with the
           // shared inset chevron every select draws (globals.css).
-          className="h-10 w-48 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-field) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
+          className="h-10 w-48 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 text-(length:--text-field) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={props.archived}
           id={id}
           onChange={(event) =>
             props.onChange(
@@ -729,6 +839,33 @@ function StageStatus(props: {
             ))}
           </optgroup>
         </select>
+        {props.canMarkNoReply && props.onMarkNoReply ? (
+          <Button
+            data-mark-no-reply
+            disabled={props.markingNoReply}
+            onClick={props.onMarkNoReply}
+            size="toolbar"
+            title="Close as No reply (receipts and history are preserved)"
+            type="button"
+            variant="outline"
+          >
+            Mark no reply
+          </Button>
+        ) : null}
+        {props.canArchive && props.onArchive ? (
+          <Button
+            data-archive-application
+            disabled={props.archiving}
+            onClick={props.onArchive}
+            size="toolbar"
+            title="Archive out of the active queue (receipts and history are preserved)"
+            type="button"
+            variant="outline"
+          >
+            <Archive aria-hidden />
+            Archive
+          </Button>
+        ) : null}
       </div>
       <div className="grid gap-1">
         <ol

@@ -26,6 +26,7 @@ import type {
 import type {
   DesktopAssistantBridge,
   DesktopBrowserBridge,
+  DesktopDailyRunBridge,
   DesktopJobsBridge,
   DesktopProfileWorkflowBridge,
   ApplicationListPage,
@@ -90,6 +91,7 @@ declare global {
       browser: DesktopBrowserBridge;
       assistant: DesktopAssistantBridge;
       jobs: DesktopJobsBridge;
+      dailyRun: DesktopDailyRunBridge;
       resumes: DesktopResumesBridge;
       needsYou: DesktopNeedsYouBridge;
       tracker: DesktopTrackerBridge;

@@ -1128,6 +1128,8 @@ export function ListPane<Row extends { id: number }>(props: {
   renderSkeletonRow?: (index: number) => ReactNode;
   /** Filter, sort and other tools; shown in every mode. */
   toolbar?: ReactNode;
+  /** Optional column header strip rendered cleanly above the scrolling rows. */
+  columnHeaders?: ReactNode;
   /** The status row outside select mode; "N jobs" by default. */
   summary?: ReactNode;
   /** The list's bulk actions in select mode, main one first. */
@@ -1642,6 +1644,14 @@ export function ListPane<Row extends { id: number }>(props: {
           data-locked-pane-scroll-region
           ref={scrollRef}
         >
+          {props.columnHeaders && !showEmpty ? (
+            <div
+              className="sticky top-0 z-10 border-b border-(--surface-panel-border) bg-(--surface-muted)"
+              data-list-column-headers
+            >
+              {props.columnHeaders}
+            </div>
+          ) : null}
           {props.error && props.onRetry && !showEmpty && !showSkeleton ? (
             <ListReadError
               error={props.error}

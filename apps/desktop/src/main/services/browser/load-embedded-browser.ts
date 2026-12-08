@@ -34,6 +34,13 @@ export function attachEmbeddedBrowserWhenLoaded(window: BrowserWindow): void {
     });
 }
 
+/** Returns true only when the loaded embedded browser is latched closed by the person. */
+export async function isEmbeddedBrowserClosedByPerson(): Promise<boolean> {
+  if (!loading) return false;
+  const browser = await loading.catch(() => null);
+  return browser?.isClosedByPerson() ?? false;
+}
+
 /**
  * Closes the embedded browser if it was already loaded, without importing or
  * initializing it during shutdown.
