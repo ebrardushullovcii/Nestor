@@ -25,6 +25,7 @@ import {
 } from "./profile-merge";
 import { partitionStrengthsAndSkills } from "./profile-setup-strengths-partition";
 import {
+  buildEffectiveExperiencesForProofReconciliation,
   proofHasExplicitProvenance,
   sameProofPoint,
   sameProofProvenance,
@@ -659,7 +660,7 @@ function mergeImportedWorkEligibility(
 function findMatchingProofBankEntry(
   entries: readonly CandidateProfile["proofBank"][number][],
   incoming: CandidateProfile["proofBank"][number],
-  experiences: CandidateProfile["experiences"],
+  experiences: readonly CandidateProfile["experiences"][number][],
 ): CandidateProfile["proofBank"][number] | undefined {
   const matches = entries.filter((saved) =>
     sameProofPoint(saved, incoming, experiences),
@@ -692,6 +693,7 @@ function mergeProofBankEntries(
   extracted: CandidateProfile["proofBank"],
   experiences: CandidateProfile["experiences"],
   projects: CandidateProfile["projects"],
+  matchExperiences: CandidateProfile["experiences"] = experiences,
 ): CandidateProfile["proofBank"] {
   if (extracted.length === 0) {
     return existing;
@@ -700,7 +702,7 @@ function mergeProofBankEntries(
   const merged = [...existing];
   const usedIds = new Set(existing.map((entry) => entry.id));
   extracted.forEach((entry, index) => {
-    const match = findMatchingProofBankEntry(merged, entry, experiences);
+    const match = findMatchingProofBankEntry(merged, entry, matchExperiences);
     const baseId = `proof_${index}_${normalizeText(entry.title).replaceAll(" ", "_")}`;
     let id = match?.id ?? baseId;
     for (let suffix = 1; !match && usedIds.has(id); suffix += 1)
@@ -726,19 +728,31 @@ function mergeProofBankEntries(
       linkIds: uniqueExactIds([...(match?.linkIds ?? []), ...entry.linkIds]),
     };
     // Only link an experienceId from explicitly supplied employer/role fields.
-    // Never persist inferred provenance as saved fields on unattributed proofs.
+    // Never persist inferred provenance as saved fields on unattributed proofs,
+    // and never persist an unaccepted/synthetic experience ID or collapse when
+    // another stint for the same employer+role is arriving in the same import.
     const hasExplicitEmployerOrRole = Boolean(
       !baseRecord.experienceId &&
       (baseRecord.employerName?.trim() || baseRecord.roleTitle?.trim()),
     );
     const resolved = hasExplicitEmployerOrRole
-      ? resolveProofEntryProvenance(baseRecord, { experiences, projects })
+      ? resolveProofEntryProvenance(baseRecord, {
+          experiences: matchExperiences,
+          projects,
+        })
       : null;
+    const resolvedExperienceSaved = Boolean(
+      resolved?.experienceId &&
+      experiences.some(
+        (exp) => !exp.isDraft && exp.id === resolved.experienceId,
+      ),
+    );
     const record: CandidateProfile["proofBank"][number] =
       resolved &&
       resolved.source === "saved" &&
       resolved.attribution === "experience" &&
-      resolved.experienceId
+      resolved.experienceId &&
+      resolvedExperienceSaved
         ? {
             ...baseRecord,
             experienceId: resolved.experienceId,
@@ -891,6 +905,14 @@ function mergeResolvedSelectionIntoWorkspace(
     profile.projects,
     selection.projects,
   );
+  const proofMatchExperiences = buildEffectiveExperiencesForProofReconciliation(
+    mergedExperiences,
+    candidates.filter(
+      (candidate) =>
+        candidate.resolution === "needs_review" ||
+        candidate.resolution === "auto_applied",
+    ),
+  );
 
   return {
     profile: CandidateProfileSchema.parse({
@@ -971,6 +993,7 @@ function mergeResolvedSelectionIntoWorkspace(
         selection.proofBank,
         mergedExperiences,
         mergedProjects,
+        proofMatchExperiences,
       ),
       // A resume that says "EU citizen, no sponsorship needed" answers the two
       // questions every application form asks; saved answers are never

@@ -6,6 +6,7 @@ import {
   isFreshStartCandidateProfile,
   normalizeProofEntityName,
   normalizePublicLinkUrl,
+  type CandidateExperience,
   type CandidateProfile,
   type JobSearchPreferences,
   type ResumeDocumentBundle,
@@ -15,6 +16,7 @@ import {
 
 import {
   areEquivalentRecordCandidates,
+  buildEffectiveExperiencesForProofReconciliation,
   isClearlyResumeDateRange,
   isObject,
   sameProofPoint,
@@ -2251,6 +2253,7 @@ function linkCandidateMatchesWorkspace(
 function recordCandidateMatchesWorkspace(
   profile: CandidateProfile,
   candidate: ResumeImportFieldCandidate,
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): boolean {
   if (candidate.target.section === "experience") {
     return profile.experiences.some(
@@ -2288,7 +2291,7 @@ function recordCandidateMatchesWorkspace(
   if (candidate.target.section === "proof_point") {
     return profile.proofBank.some(
       (saved) =>
-        sameProofPoint(saved, candidate.value, profile.experiences) &&
+        sameProofPoint(saved, candidate.value, experiences) &&
         recordDetailsAlreadySaved(saved, candidate.value),
     );
   }
@@ -2324,11 +2327,12 @@ function candidateMatchesWorkspace(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
   candidate: ResumeImportFieldCandidate,
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): boolean {
   return (
     scalarValueMatchesWorkspace(profile, searchPreferences, candidate) ||
     listCandidateMatchesWorkspace(profile, searchPreferences, candidate) ||
-    recordCandidateMatchesWorkspace(profile, candidate)
+    recordCandidateMatchesWorkspace(profile, candidate, experiences)
   );
 }
 
@@ -2776,6 +2780,7 @@ function resolutionReasonForCandidate(
   searchPreferences: JobSearchPreferences,
   candidate: ResumeImportFieldCandidate,
   resolution: ResumeImportFieldCandidate["resolution"],
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): string {
   switch (resolution) {
     case "auto_applied":
@@ -2785,7 +2790,14 @@ function resolutionReasonForCandidate(
         ? "composite_confidence_recommended_abstain"
         : "insufficient_confidence_or_evidence";
     case "rejected":
-      if (candidateMatchesWorkspace(profile, searchPreferences, candidate)) {
+      if (
+        candidateMatchesWorkspace(
+          profile,
+          searchPreferences,
+          candidate,
+          experiences,
+        )
+      ) {
         return "already_matches_workspace_value";
       }
 
@@ -2836,6 +2848,7 @@ function applyCandidateResolution(
   candidate: ResumeImportFieldCandidate,
   resolution: ResumeImportFieldCandidate["resolution"],
   resolutionReasonOverride?: string,
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): ResumeImportFieldCandidate {
   const resolvedAt =
     resolution === "auto_applied" ? new Date().toISOString() : null;
@@ -2863,6 +2876,7 @@ function applyCandidateResolution(
         searchPreferences,
         candidate,
         resolution,
+        experiences,
       ),
     resolvedAt,
   });
@@ -3441,6 +3455,12 @@ export function reconcileCandidates(
     .filter((candidate) => candidate.target.key === "fullName")
     .map((candidate) => identityConflicts.get(candidate.id))
     .find((conflict): conflict is string => Boolean(conflict));
+  const effectiveExperiences = buildEffectiveExperiencesForProofReconciliation(
+    profile.experiences,
+    normalizedCandidates.filter(
+      (candidate) => recommendationForCandidate(candidate) !== "abstain",
+    ),
+  );
   const candidatesForGrouping: ResumeImportFieldCandidate[] = [];
 
   for (const candidate of normalizedCandidates) {
@@ -3486,13 +3506,22 @@ export function reconcileCandidates(
       continue;
     }
 
-    if (candidateMatchesWorkspace(profile, searchPreferences, candidate)) {
+    if (
+      candidateMatchesWorkspace(
+        profile,
+        searchPreferences,
+        candidate,
+        effectiveExperiences,
+      )
+    ) {
       resolved.push(
         applyCandidateResolution(
           profile,
           searchPreferences,
           candidate,
           "rejected",
+          undefined,
+          effectiveExperiences,
         ),
       );
       continue;
@@ -3537,7 +3566,7 @@ export function reconcileCandidates(
 
   for (const group of groupCandidatesForReconciliation(
     candidatesForGrouping,
-    profile.experiences,
+    effectiveExperiences,
   )) {
     const sorted = [...group].sort(
       (left, right) => candidateScore(right) - candidateScore(left),
@@ -3583,6 +3612,8 @@ export function reconcileCandidates(
             searchPreferences,
             candidate,
             resolution,
+            undefined,
+            effectiveExperiences,
           );
           recordGroupResolved.push(resolvedCandidate);
         });

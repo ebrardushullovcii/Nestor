@@ -103,13 +103,20 @@ function trimNullable(value: string | null | undefined): string | null {
 
 /**
  * Folds Latin/Greek/Cyrillic combining diacritics (U+0300–U+036F) while
- * leaving Japanese dakuten/handakuten (U+3099/U+309A) intact.
+ * leaving mathematical/comparison operators (`≠`, `≮`, `≯`, `≰`, `≱`),
+ * superscripts/fractions (`²`, `½`), and Japanese dakuten/handakuten intact.
  */
 function foldLatinDiacritics(value: string): string {
   return value
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/gu, "")
-    .normalize("NFKC");
+    .normalize("NFC")
+    .replace(
+      /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}][\u0300-\u036f]*/gu,
+      (segment) =>
+        segment
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/gu, "")
+          .normalize("NFC"),
+    );
 }
 
 /**
@@ -149,11 +156,13 @@ function normalizeMatchText(value: string | null | undefined): string {
   if (!value) return "";
   return foldLatinDiacritics(value)
     .replace(/\u2212/gu, "-")
+    .replace(/!=/gu, "≠")
     .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}%+#.\-$€£¥₹₩<>≤≥=≠±~≈]+/gu, " ")
+    .replace(/[^\p{L}\p{N}%+#.\-$€£¥₹₩<>≤≥≮≯≰≱=≠±~≈]+/gu, " ")
+    .replace(/\.+(?=\s|$)/gu, "")
     .replace(
-      /(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])-(?=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])/gu,
+      /(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])-(?=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])/gu,
       " ",
     )
     .replace(/(?:^|\s)[.#]+(?=\s|$)/gu, " ")
@@ -335,10 +344,12 @@ const RATE_DENOMINATOR_SOURCE =
 const CURRENCY_CODE_SOURCE =
   "usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb";
 
-const METRIC_PREFIX_OP_SOURCE = String.raw`<=|>=|[+\-\u2212<>≤≥±~≈]`;
+const UNAMBIGUOUS_PREFIX_OP_SOURCE = String.raw`<=|>=|!=|[<>≤≥≮≯≰≱=≠±~≈\u2212]`;
+const GUARDED_PREFIX_OP_SOURCE = String.raw`(?:${UNAMBIGUOUS_PREFIX_OP_SOURCE}|(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}+])[+\-])`;
+const POST_CURRENCY_PREFIX_OP_SOURCE = String.raw`(?:${UNAMBIGUOUS_PREFIX_OP_SOURCE}|[+\-])`;
 
 const METRIC_TOKEN_PATTERN = new RegExp(
-  String.raw`(?:(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])(${METRIC_PREFIX_OP_SOURCE})\s*)?(?:(?<![\p{Script=Latin}\p{N}])(${CURRENCY_CODE_SOURCE})(?:\s*(${METRIC_PREFIX_OP_SOURCE})\s*|\s*)|([$€£¥₹₩])\s*(?:(${METRIC_PREFIX_OP_SOURCE})\s*)?)|(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])(${METRIC_PREFIX_OP_SOURCE})\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(${CURRENCY_CODE_SOURCE}|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
+  String.raw`(?:(?:(${GUARDED_PREFIX_OP_SOURCE})\s*)?(?:(?<![\p{Script=Latin}\p{N}])(${CURRENCY_CODE_SOURCE})(?:\s*(${POST_CURRENCY_PREFIX_OP_SOURCE})\s*|\s*)|([$€£¥₹₩])\s*(?:(${POST_CURRENCY_PREFIX_OP_SOURCE})\s*)?)|(${GUARDED_PREFIX_OP_SOURCE})\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(${CURRENCY_CODE_SOURCE}|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
   "giu",
 );
 
@@ -346,7 +357,8 @@ function normalizeMetricPrefixOp(rawOp: string): string {
   return rawOp
     .replace(/\u2212/gu, "-")
     .replace(/≤/gu, "<=")
-    .replace(/≥/gu, ">=");
+    .replace(/≥/gu, ">=")
+    .replace(/!=/gu, "≠");
 }
 
 function normalizeMetricUnit(rawUnit: string): string {
@@ -593,6 +605,8 @@ interface CandidateMatchScore {
   experience?: CandidateExperience;
   project?: CandidateProject;
   exactSubstring: boolean;
+  exactClaimMatch: boolean;
+  overlappingClaim: boolean;
   bestUnitContainment: number;
   bestUnitShared: number;
   allRequiredMetricsMatch: boolean;
@@ -628,6 +642,8 @@ function scoreCandidatesAgainstProof(
     "kind" | "id" | "ownerKey" | "experience" | "project"
   > => {
     let exactMatch = false;
+    let exactClaimMatch = false;
+    let overlappingClaim = false;
     let bestUnitContainment = 0;
     let bestUnitShared = 0;
     let anyUnitMetricsAgree = false;
@@ -670,20 +686,17 @@ function scoreCandidatesAgainstProof(
         allowedTitles.has(normalizedTitle) ||
         titleIsPureMetric;
 
-      if (
-        supportingContextGrounded &&
-        heroMetricGrounded &&
-        titleGrounded &&
-        normalizedClaim.length > 0 &&
-        normalizedClaim === normalizedUnit
-      ) {
-        exactMatch = true;
+      if (normalizedClaim.length > 0 && normalizedClaim === normalizedUnit) {
+        exactClaimMatch = true;
+        if (supportingContextGrounded && heroMetricGrounded && titleGrounded) {
+          exactMatch = true;
+        }
       }
 
       // Token overlap on the claim is computed solely to fail closed when a
       // competing employer/project overlaps; it never grants attribution or
       // breaks ties between stints.
-      if (claimTokens.size >= 3) {
+      if (claimTokens.size >= 2) {
         let shared = 0;
         for (const token of claimTokens) {
           if (unitTokens.has(token)) shared += 1;
@@ -696,11 +709,19 @@ function scoreCandidatesAgainstProof(
           bestUnitContainment = containment;
           bestUnitShared = shared;
         }
+        if (
+          (claimTokens.size >= 3 && containment >= 0.55 && shared >= 3) ||
+          (claimTokens.size === 2 && containment === 1 && shared >= 2)
+        ) {
+          overlappingClaim = true;
+        }
       }
     }
 
     return {
       exactSubstring: exactMatch,
+      exactClaimMatch,
+      overlappingClaim,
       bestUnitContainment,
       bestUnitShared,
       allRequiredMetricsMatch: anyUnitMetricsAgree,
@@ -738,12 +759,19 @@ function scoreCandidatesAgainstProof(
       (part): part is string => Boolean(part?.trim()),
     );
     if (units.length === 0) continue;
+    const normalizedSummary = project.summary?.trim()
+      ? normalizeMatchText(project.summary)
+      : null;
     candidates.push({
       kind: "project",
       id: project.id,
       ownerKey: `project:${project.id}`,
       project,
-      ...scoreUnits(units, [normalizeMatchText(project.name)], null),
+      ...scoreUnits(
+        units,
+        [normalizeMatchText(project.name)],
+        normalizedSummary,
+      ),
     });
   }
 
@@ -967,8 +995,8 @@ export function resolveProofEntryProvenance(
     (candidate) =>
       candidate.ownerKey !== top1.ownerKey &&
       (candidate.strong ||
-        (candidate.bestUnitContainment >= 0.55 &&
-          candidate.bestUnitShared >= 3)),
+        candidate.exactClaimMatch ||
+        candidate.overlappingClaim),
   );
 
   if (blockedByOtherOwner) {

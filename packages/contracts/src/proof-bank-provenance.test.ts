@@ -1276,4 +1276,162 @@ describe("proof-bank provenance resolution", () => {
       label: "Twin Stints LLC",
     });
   });
+
+  it("preserves inequality, inline comparison, and hyphenated currency operators, blocks shared 2-token claims, and grounds project summary+outcome proofs", () => {
+    expect([...extractMetricTokens("Kept checkout errors ≠5%.")]).toEqual([
+      "≠5%",
+    ]);
+    expect([...extractMetricTokens("Kept checkout errors != 5%.")]).toEqual([
+      "≠5%",
+    ]);
+    expect([...extractMetricTokens("Kept checkout errors =5%.")]).toEqual([
+      "=5%",
+    ]);
+    expect([
+      ...extractMetricTokens("Kept API p95<300ms under peak load."),
+    ]).toEqual(["<300ms"]);
+    expect([...extractMetricTokens("Checkout margin USD-2M.")]).toEqual([
+      "-usd2m",
+    ]);
+    expect([...extractMetricTokens("Checkout margin USD 2M.")]).toEqual([
+      "usd2m",
+    ]);
+    expect([
+      ...extractMetricTokens("Sub-30ms response time across 2021-2023."),
+    ]).toEqual(["30ms", "2021", "2023"]);
+
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_ops",
+          companyName: "Cedar Ops",
+          title: "SRE",
+          summary: "Checkout margin USD 2M.",
+          achievements: [
+            "Kept checkout errors =5%.",
+            "Kept API p95<300ms under peak load.",
+            "Reduced batch query time to 300ms.",
+          ],
+        },
+        {
+          id: "exp_north",
+          companyName: "Northwind",
+          title: "Engineer",
+          achievements: ["Automated reconciliation."],
+        },
+        {
+          id: "exp_south",
+          companyName: "Southwind",
+          title: "Analyst",
+          achievements: ["Automated reconciliation."],
+        },
+        {
+          id: "exp_east",
+          companyName: "Eastwind",
+          title: "Architect",
+          achievements: ["Standardized telemetry."],
+        },
+        {
+          id: "exp_west",
+          companyName: "Westwind",
+          title: "Developer",
+          achievements: ["Standardized telemetry across billing pipelines."],
+        },
+      ],
+      projects: [
+        {
+          id: "proj_ledger",
+          name: "Ledger Engine",
+          role: "Creator",
+          summary: "Built distributed double-entry reconciliation engine.",
+          outcome: "Cut nightly settlement runtime by 45%.",
+        },
+      ],
+      proofBank: [
+        // 1. ≠5% must never match =5% (foldLatinDiacritics must not strip U+0338 from ≠).
+        {
+          id: "proof_neq_vs_eq",
+          title: "SRE",
+          claim: "Kept checkout errors ≠5%.",
+          heroMetric: "≠5%",
+        },
+        // 2. != 5% must also never match =5%.
+        {
+          id: "proof_ascii_neq_vs_eq",
+          title: "SRE",
+          claim: "Kept checkout errors != 5%.",
+          heroMetric: "!= 5%",
+        },
+        // 3. p95<300ms must never ground a bare 300ms heroMetric.
+        {
+          id: "proof_p95_bare_metric",
+          title: "SRE",
+          claim: "Kept API p95<300ms under peak load.",
+          heroMetric: "300ms",
+        },
+        // 4. Bare 300ms saved achievement must never ground a <300ms heroMetric.
+        {
+          id: "proof_bare_to_lt_metric",
+          title: "SRE",
+          claim: "Reduced batch query time to 300ms.",
+          heroMetric: "<300ms",
+        },
+        // 5. USD-2M supportingContext must never match USD 2M summary.
+        {
+          id: "proof_usd_hyphen_context",
+          title: "SRE",
+          claim: "Reduced batch query time to 300ms.",
+          heroMetric: "300ms",
+          supportingContext: "Checkout margin USD-2M.",
+        },
+        // 6. Short 2-token claim shared verbatim by two employers must stay unattributed even if title matches one employer's role.
+        {
+          id: "proof_shared_two_token_exact",
+          title: "Engineer",
+          claim: "Automated reconciliation.",
+        },
+        // 7. Short 2-token claim whose tokens are fully contained in a competing employer's achievement must stay unattributed.
+        {
+          id: "proof_shared_two_token_subset",
+          title: "Architect",
+          claim: "Standardized telemetry.",
+        },
+        // 8. Fully grounded project proof (title=name, claim=outcome, supportingContext=summary) must infer project provenance cleanly.
+        {
+          id: "proof_grounded_project_summary_outcome",
+          title: "Ledger Engine",
+          claim: "Cut nightly settlement runtime by 45%.",
+          heroMetric: "45%",
+          supportingContext:
+            "Built distributed double-entry reconciliation engine.",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    for (const index of [0, 1, 2, 3, 4, 5, 6]) {
+      expect(resolved[index]?.provenance).toMatchObject({
+        attribution: "unattributed",
+        source: "none",
+        experienceId: null,
+        projects: [],
+      });
+    }
+    expect(resolved[7]?.provenance).toMatchObject({
+      attribution: "project",
+      source: "inferred",
+      explicit: false,
+      experienceId: null,
+      employerName: null,
+      projects: [
+        {
+          id: "proj_ledger",
+          name: "Ledger Engine",
+          role: "Creator",
+        },
+      ],
+      label: "Project: Ledger Engine",
+    });
+  });
 });

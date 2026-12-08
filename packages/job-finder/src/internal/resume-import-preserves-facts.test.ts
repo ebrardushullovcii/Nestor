@@ -1359,6 +1359,8 @@ describe("resume import preserves saved facts", () => {
           title: "Canary rollout",
           claim: "Rolled out automated canary verification.",
           experienceId: "exp_orchid_stint_1",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
         }),
         id: "cand_samerun_stint1",
         target: {
@@ -1418,6 +1420,243 @@ describe("resume import preserves saved facts", () => {
     ).toBe(true);
     expect(
       canaryProofs.some((entry) => entry.experienceId === "exp_orchid_stint_1"),
+    ).toBe(true);
+  });
+
+  test("keeps employer+role-only proofs separate when a second stint for the same employer+role arrives in the same import", () => {
+    const base = savedProfile();
+    const singleStintProfile: CandidateProfile = {
+      ...base,
+      experiences: [
+        {
+          id: "exp_orchid_stint_1",
+          companyName: "Orchid",
+          companyUrl: null,
+          title: "Staff Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2020-01",
+          endDate: "2021-12",
+          isCurrent: false,
+          isDraft: false,
+          summary: "Earlier Orchid stint.",
+          achievements: ["Cut deploy rollbacks by 40%."],
+          skills: ["TypeScript"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_stint_1",
+          title: "Deploy reliability",
+          claim: "Cut deploy rollbacks by 40%.",
+          heroMetric: "40%",
+          supportingContext: null,
+          experienceId: "exp_orchid_stint_1",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+      ],
+    };
+
+    const incomingCandidates = [
+      {
+        ...candidate("experience", "record", {
+          companyName: "Orchid",
+          title: "Staff Engineer",
+          startDate: "2023-06",
+          endDate: null,
+          isCurrent: true,
+          summary: "Returned to Orchid for platform reliability.",
+          achievements: ["Cut deploy rollbacks by 40%."],
+          skills: ["TypeScript"],
+        }),
+        id: "cand_incoming_stint_2",
+        target: {
+          section: "experience" as const,
+          key: "record",
+          recordId: "exp_orchid_stint_2",
+        },
+        confidence: 0.95,
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+      {
+        ...candidate("proof_point", "record", {
+          title: "Deploy reliability",
+          claim: "Cut deploy rollbacks by 40%.",
+          heroMetric: "40%",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
+          linkIds: ["link_stint_2"],
+        }),
+        id: "cand_incoming_unscoped_proof",
+        target: {
+          section: "proof_point" as const,
+          key: "record",
+          recordId: "proof_incoming_unscoped",
+        },
+        confidence: 0.9,
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+      {
+        ...candidate("proof_point", "record", {
+          title: "Incident drills",
+          claim: "Ran quarterly failover drills across regions.",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
+        }),
+        id: "cand_incoming_drill_unscoped",
+        target: {
+          section: "proof_point" as const,
+          key: "record",
+          recordId: "proof_drill_unscoped",
+        },
+        confidence: 0.95,
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+      {
+        ...candidate("proof_point", "record", {
+          title: "Incident drills",
+          claim: "Ran quarterly failover drills across regions.",
+          experienceId: "exp_orchid_stint_1",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
+        }),
+        id: "cand_incoming_drill_stint1",
+        target: {
+          section: "proof_point" as const,
+          key: "record",
+          recordId: "proof_drill_stint1",
+        },
+        confidence: 0.85,
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+    ];
+
+    const reconciled = reconcileCandidates(
+      singleStintProfile,
+      createSeed().searchPreferences,
+      incomingCandidates,
+      undefined,
+      { readByModel: true },
+    );
+
+    // Incoming employer+role-only proof matching saved Stint 1's claim must NOT
+    // be silently rejected as already_matches_workspace_value when Stint 2 is
+    // arriving in the same import, and the two same-run drill proofs must NOT
+    // collapse onto Stint 1.
+    const surviving = reconciled.filter(
+      (item) => item.resolution !== "rejected",
+    );
+    expect(surviving.map((item) => item.id).sort()).toEqual([
+      "cand_incoming_drill_stint1",
+      "cand_incoming_drill_unscoped",
+      "cand_incoming_stint_2",
+      "cand_incoming_unscoped_proof",
+    ]);
+    expect(
+      surviving.find((item) => item.id === "cand_incoming_drill_unscoped")
+        ?.value,
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Staff Engineer",
+    });
+
+    // Accepting the proof BEFORE accepting pending Stint 2 must still keep
+    // Stint 1 untouched and leave the new proof with experienceId: null.
+    const proofAcceptedFirst = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: singleStintProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: surviving.map((item) =>
+        item.id === "cand_incoming_unscoped_proof"
+          ? { ...item, resolution: "auto_applied" as const }
+          : { ...item, resolution: "needs_review" as const },
+      ),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    expect(
+      proofAcceptedFirst.proofBank.find(
+        (entry) => entry.id === "proof_stint_1",
+      ),
+    ).toMatchObject({
+      experienceId: "exp_orchid_stint_1",
+      linkIds: [],
+    });
+    expect(
+      proofAcceptedFirst.proofBank.find((entry) =>
+        entry.linkIds.includes("link_stint_2"),
+      ),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Staff Engineer",
+      linkIds: ["link_stint_2"],
+    });
+
+    // Accepting both Stint 2 and all proofs adds Stint 2 and preserves distinct
+    // stint-pinned and employer+role-only proofs without collapsing them.
+    const allAccepted = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: singleStintProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: surviving.map((item) => ({
+        ...item,
+        resolution: "auto_applied" as const,
+      })),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    expect(allAccepted.experiences).toHaveLength(2);
+    expect(
+      allAccepted.proofBank.filter(
+        (entry) => entry.title === "Deploy reliability",
+      ),
+    ).toHaveLength(2);
+    expect(
+      allAccepted.proofBank.find((entry) => entry.id === "proof_stint_1"),
+    ).toMatchObject({
+      experienceId: "exp_orchid_stint_1",
+      linkIds: [],
+    });
+    expect(
+      allAccepted.proofBank.find((entry) =>
+        entry.linkIds.includes("link_stint_2"),
+      ),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Staff Engineer",
+      linkIds: ["link_stint_2"],
+    });
+    const drillProofs = allAccepted.proofBank.filter(
+      (entry) => entry.title === "Incident drills",
+    );
+    expect(drillProofs).toHaveLength(2);
+    expect(
+      drillProofs.some(
+        (entry) =>
+          entry.experienceId === null &&
+          entry.employerName === "Orchid" &&
+          entry.roleTitle === "Staff Engineer",
+      ),
+    ).toBe(true);
+    expect(
+      drillProofs.some((entry) => entry.experienceId === "exp_orchid_stint_1"),
     ).toBe(true);
   });
 });

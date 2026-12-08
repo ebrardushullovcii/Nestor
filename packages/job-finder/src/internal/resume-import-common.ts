@@ -605,6 +605,85 @@ export function sameProofProvenance(
   );
 }
 
+/**
+ * Combines saved experiences with distinct incoming experience candidates from
+ * the current import run so proof reconciliation and merging never treat an
+ * employer+role as unique when a second stint is arriving in the same import.
+ */
+export function buildEffectiveExperiencesForProofReconciliation(
+  savedExperiences: readonly CandidateExperience[],
+  candidates: readonly ResumeImportFieldCandidate[],
+): CandidateExperience[] {
+  const effective: CandidateExperience[] = [...savedExperiences];
+
+  for (const candidate of candidates) {
+    if (
+      candidate.target.section !== "experience" ||
+      candidate.target.key !== "record" ||
+      !isObject(candidate.value)
+    ) {
+      continue;
+    }
+
+    const companyName =
+      typeof candidate.value.companyName === "string"
+        ? candidate.value.companyName.trim()
+        : "";
+    if (!companyName) {
+      continue;
+    }
+
+    const title =
+      typeof candidate.value.title === "string"
+        ? candidate.value.title.trim()
+        : "";
+    const id =
+      (typeof candidate.value.id === "string" && candidate.value.id.trim()) ||
+      candidate.target.recordId?.trim() ||
+      `incoming_${candidate.id}`;
+    const incomingRecord: CandidateExperience = {
+      id,
+      companyName,
+      companyUrl: null,
+      title: title || null,
+      employmentType: null,
+      location:
+        typeof candidate.value.location === "string"
+          ? candidate.value.location.trim() || null
+          : null,
+      workMode: [],
+      startDate:
+        typeof candidate.value.startDate === "string"
+          ? candidate.value.startDate.trim() || null
+          : null,
+      endDate:
+        typeof candidate.value.endDate === "string"
+          ? candidate.value.endDate.trim() || null
+          : null,
+      isCurrent: Boolean(candidate.value.isCurrent),
+      isDraft: Boolean(candidate.value.isDraft),
+      summary: null,
+      achievements: [],
+      skills: [],
+      domainTags: [],
+      peopleManagementScope: null,
+      ownershipScope: null,
+    };
+
+    const alreadyTracked = effective.some(
+      (existing) =>
+        existing.id.trim() === incomingRecord.id.trim() ||
+        areEquivalentExperienceRecords(existing, incomingRecord) ||
+        areEquivalentExperienceStubs(existing, incomingRecord),
+    );
+    if (!alreadyTracked) {
+      effective.push(incomingRecord);
+    }
+  }
+
+  return effective;
+}
+
 /** Two reads of the same language, link, project or certificate. */
 function sameRecordField(left: unknown, right: unknown, key: string): boolean {
   const leftText = recordFieldText(left, key);
