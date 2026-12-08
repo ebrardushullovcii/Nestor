@@ -91,11 +91,45 @@ export interface SeenListingCard {
   verdict: "unrelated" | "related";
 }
 
+export interface RoleScreenWorkPlaces {
+  location?: string | null;
+  currentCity?: string | null;
+  currentRegion?: string | null;
+  currentCountry?: string | null;
+  citizenshipCountries?: readonly string[];
+  workEligibility?: {
+    authorizedWorkCountries: readonly string[];
+    requiresVisaSponsorship?: boolean | null;
+    willingToRelocate?: boolean | null;
+    preferredRelocationRegions?: readonly string[];
+    remoteEligible?: boolean | null;
+    workAuthorizationInOwnWords?: string | null;
+    limitedWorkPermissions?: readonly {
+      country: string;
+      conditions: string;
+      requiresFutureSponsorship?: boolean | null;
+    }[];
+  };
+  locations?: readonly string[];
+  excludedLocations?: readonly string[];
+  workModes?: readonly string[];
+  remoteCountsAsAnyLocation?: boolean;
+  spokenLanguages?: readonly {
+    language: string;
+    proficiency?: string | null;
+    notes?: string | null;
+  }[];
+  countryOptionFallbacks?: readonly SavedOptionFallback[];
+  savedAnswers?: readonly SavedFitAnswer[];
+}
+
 export interface RoleScreenGoals {
   targetRoles: readonly string[];
   relatedRoles: readonly string[];
   strategy: "target_roles" | "related_roles" | "wide_net";
   request?: string;
+  /** Where the person lives, may work, speaks languages and would move. */
+  workPlaces?: RoleScreenWorkPlaces;
 }
 
 export interface SourceInventory {
@@ -124,6 +158,18 @@ export interface SourceInventory {
    * cards so far are kept; it is our failure, so the source is tried again.
    */
   cutShort?: boolean;
+  /**
+   * Listings observed on the source that were skipped during collection because
+   * their parsed posting date was strictly older than the active postedWithin
+   * cutoff.
+   */
+  outsideWindowCount?: number;
+  /**
+   * Collection stopped cleanly at a chronological date-window or Quick-refresh
+   * already-seen boundary rather than walking every historical archive page.
+   * Restored queued cards from an earlier run are not assumed deleted from the site.
+   */
+  stoppedAtBoundary?: boolean;
 }
 
 /**

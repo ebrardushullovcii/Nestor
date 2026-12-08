@@ -5918,3 +5918,66 @@ test("viewport deferred fit enqueue does not consume the fresh discovery lead ba
     vi.useRealTimers();
   }
 });
+
+test("runner records collector outsideWindowCount, passes seenUrls, and preserves restored cards on stoppedAtBoundary", async () => {
+  const { runner, context, engine, store } = setup();
+  context.sources = context.sources.slice(0, 1);
+  const target = context.sources[0]!;
+  const recentDate = new Date(Date.now() - 86_400_000).toISOString();
+  const freshCard = {
+    ...card(target.id, "Fresh Backend Engineer"),
+    postedAt: recentDate,
+  };
+  const seenCard = card(target.id, "Previously Screened Engineer");
+  store.rememberSeenCards([
+    {
+      url: seenCard.url,
+      cardFingerprint: seenCard.cardFingerprint,
+      roleGoalsKey: "test-key",
+      verdict: "unrelated",
+    },
+  ]);
+
+  let seenLookupResult: readonly string[] | undefined;
+  engine.collectSource.mockImplementation((input) => {
+    seenLookupResult = input.seenUrls?.(
+      [{ url: seenCard.url, cardFingerprint: seenCard.cardFingerprint }],
+      "test-key",
+    );
+    return Promise.resolve({
+      cards: [freshCard],
+      pagesRead: 3,
+      complete: true,
+      outsideWindowCount: 14,
+      stoppedAtBoundary: true,
+      notes: [
+        "1 listings collected; 3 page addresses attempted; all in-window pages covered.",
+      ],
+    });
+  });
+  engine.screenCards.mockImplementation(({ cards, onRelated }) =>
+    Promise.resolve().then(async () => {
+      await onRelated?.([...cards]);
+      return { related: [...cards], seen: [], skipped: 0 };
+    }),
+  );
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((item) => ({ ...found(item), postedAt: recentDate })),
+      failures: [],
+    }),
+  );
+
+  const started = await runner.start({ depth: "quick", postedWithin: "week" });
+  const done = await finished(runner);
+  const row = createSearchSourcesStore(store).get(started.id, target.id);
+
+  expect(done.search?.state).toBe("done");
+  expect(seenLookupResult).toEqual([seenCard.url]);
+  expect(row).toMatchObject({
+    state: "done",
+    found: 1,
+    added: 1,
+  });
+  expect(row?.message).toContain("14 older than your 7-day filter");
+});

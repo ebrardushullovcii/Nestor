@@ -46,6 +46,7 @@ import {
 } from "../agent/contracts";
 import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import { createPageTools } from "../page-tools";
+import { buildSharedEligibilityGuidance } from "../shared-eligibility";
 import { withBrowserPermissions } from "../browser-permission-policy";
 import {
   applyExtractedSearchRejection,
@@ -412,7 +413,12 @@ export function buildExtractionSelectionContext(
       purpose:
         "Collect genuine vacancy cards in the requested scope. Keep the real listing URL, not a login, account, error, or blog/article redirect; a login link may carry its intended listing destination. Full listing reads, role screening and fit scoring happen after this inventory.",
       person: wherePersonCanWork(config),
+      locations: config.searchPreferences.locations,
+      excludedLocations: config.searchPreferences.excludedLocations,
+      workModes: config.searchPreferences.workModes,
+      remoteRule: describeRemoteHandling(config),
       eligibilityGuidance: SEARCH_ELIGIBILITY_GUIDANCE,
+      sharedEligibilityRules: buildSharedEligibilityGuidance(),
       sourceInstructions: config.promptContext.siteInstructions ?? [],
     });
   const profile = config.userProfile;
@@ -921,11 +927,23 @@ async function runJobSearchAgentPrivate(
     // A mechanical read that fails (an ad frame detaching mid-read, a page
     // changing under the reader) is our failure, not the source's end: the
     // model observes the page itself next, and is told if that read fails.
+    const windowDays = configuredRecencyWindowDays(config);
+    const postedWithinCutoffMs =
+      windowDays !== null ? now().getTime() - windowDays * MS_PER_DAY : null;
     const inventory = await collectRenderedInventory({
       page: input.page,
       hands,
       source: { id: config.source, label: siteLabel },
       ...(input.signal ? { signal: input.signal } : {}),
+      ...(postedWithinCutoffMs !== null
+        ? { postedWithinCutoffMs, postedWithinDays: windowDays }
+        : {}),
+      ...(config.promptContext.searchRequest?.depth
+        ? { depth: config.promptContext.searchRequest.depth }
+        : {}),
+      ...(config.lookupKnownUrls
+        ? { lookupKnownUrls: config.lookupKnownUrls }
+        : {}),
       allowUrl: (url) => isAllowedUrl(url, config.navigationPolicy).valid,
       onPage: async (cards, { visitedUrls, pendingUrls, finished }) => {
         for (const card of cards) {
@@ -942,6 +960,7 @@ async function runJobSearchAgentPrivate(
             easyApplyEligible: false,
             salaryText: null,
             discoveredAt: now().toISOString(),
+            ...(card.postedAt ? { postedAt: card.postedAt } : {}),
             detailQuality: "card_only",
             ...(card.closed
               ? {
@@ -1828,7 +1847,10 @@ async function runJobSearchAgentPrivate(
       const notes = [
         observedDateSummary,
         savedListingsSkipped > 0
-          ? `${savedListingsSkipped} already-saved listing${savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader; only new listings need reading. Continue through the remaining pages for new jobs.`
+          ? config.promptContext.searchRequest?.depth === "quick" &&
+            found.length === 0
+            ? `${savedListingsSkipped} already-saved listing${savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader; all observed listings on this page were already saved. On a newest-first board in Quick search, you can stop with coverageComplete: true if remaining pages only hold older already-seen listings.`
+            : `${savedListingsSkipped} already-saved listing${savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader; only new listings need reading. Continue through the remaining pages for new jobs.`
           : null,
         pageRead.unreadParts > 0
           ? `${pageRead.unreadParts} part${pageRead.unreadParts === 1 ? "" : "s"} of this page could not be read: ${pageRead.readFailures.join("; ")}. Reading the page again tries ${pageRead.unreadParts === 1 ? "it" : "them"} again.`

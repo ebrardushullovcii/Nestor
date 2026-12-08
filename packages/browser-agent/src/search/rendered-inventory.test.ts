@@ -142,9 +142,12 @@ test("a redirect consumes the queued and canonical results URLs", async () => {
   let current = start;
   const next = (url: string) => `<a rel="next" href="${url}">Next page</a>`;
   input.page.url = () => current;
-  input.page.content = () => Promise.resolve(
-    current === start ? card(1) + next(queued) + next(landed) : card(2) + next(queued),
-  );
+  input.page.content = () =>
+    Promise.resolve(
+      current === start
+        ? card(1) + next(queued) + next(landed)
+        : card(2) + next(queued),
+    );
   const navigate = vi.fn<ApplyPageHands["navigate"]>((url) => {
     expect(current).toBe(start);
     expect(url).toBe(queued);
@@ -178,7 +181,10 @@ test("an unchanged card batch with a stuck loading flag returns partial inventor
       clicked = true;
       return Promise.resolve({ ok: true, observedValue: "clicked" });
     };
-    input.hands.observe = async () => ({ ...await observe(), loading: clicked });
+    input.hands.observe = async () => ({
+      ...(await observe()),
+      loading: clicked,
+    });
     input.hands.wait = vi.fn<ApplyPageHands["wait"]>(
       (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     );
@@ -299,4 +305,140 @@ test("a rendered page with published vacancies that have no address of their own
   expect(result?.notes.join(" ")).toContain(
     "2 published vacancies on https://example.test/jobs have no address of their own",
   );
+});
+
+test("collectRenderedInventory stops append-mode Load more cleanly when chronological batches pass postedWithin", async () => {
+  const MS_PER_DAY = 86_400_000;
+  const nowMs = Date.now();
+  const iso = (daysAgo: number) =>
+    new Date(nowMs - daysAgo * MS_PER_DAY).toISOString();
+  const datedCard = (id: number, daysAgo: number) =>
+    `<article class="job"><p class="company">Example</p><h2><a href="/vacancy/${id}">Engineer ${id}</a></h2><time datetime="${iso(daysAgo)}">${daysAgo}d</time></article>`;
+  const batches = [
+    [datedCard(1, 1), datedCard(2, 2)],
+    [datedCard(3, 12), datedCard(4, 15)],
+    [datedCard(5, 20), datedCard(6, 25)],
+    [datedCard(7, 30)],
+  ];
+  let batchCount = 1;
+  const page = {
+    url: () => "https://example.test/jobs",
+    content: () =>
+      Promise.resolve(
+        batches.slice(0, batchCount).flat().join("") +
+          "<button>Show more roles</button>",
+      ),
+  };
+  const clickElement = vi.fn(() => {
+    batchCount++;
+    return Promise.resolve({ ok: true });
+  });
+  const hands = {
+    observe: () =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          {
+            url: page.url(),
+            title: "Jobs",
+            bodyText: "Open jobs",
+            headings: [],
+            links: [],
+            controls: [],
+            clickables: [],
+            openedTabs: [],
+            loading: false,
+            validationErrors: [],
+            stepLabel: null,
+            actions: [
+              {
+                index: 0,
+                label: "Show more roles",
+                visible: true,
+                disabled: false,
+              },
+            ],
+          },
+          "2026-12-08T00:00:00Z",
+        ),
+      ),
+    clickElement,
+    wait: vi.fn(() => Promise.resolve()),
+  } as unknown as ApplyPageHands;
+
+  const result = await collectRenderedInventory({
+    page,
+    hands,
+    source: { id: "s", label: "Example" },
+    postedWithinCutoffMs: nowMs - 7 * MS_PER_DAY,
+    postedWithinDays: 7,
+    depth: "quick",
+    allowUrl: () => true,
+    onPage: () => Promise.resolve(),
+  });
+
+  // Stopped after batch 3 (2 consecutive expired batches) without clicking into batch 4.
+  expect(clickElement).toHaveBeenCalledTimes(2);
+  expect(result).toMatchObject({
+    complete: true,
+    stoppedAtBoundary: true,
+    outsideWindowCount: 4,
+    pagesRead: 3,
+  });
+  expect(result?.cards.map((c) => c.title)).toEqual([
+    "Engineer 1",
+    "Engineer 2",
+  ]);
+});
+
+test("collectRenderedInventory defers multi-directory hubs without selectDirectories instead of blindly crawling every category", async () => {
+  const html = `<main>
+    <section class="jobs">
+      <article class="job"><p class="company">Acme</p><h2><a href="/vacancy/1">Backend Engineer</a></h2><p>Remote</p></article>
+      <a href="/categories/engineering">View all Engineering jobs</a>
+    </section>
+    <section class="jobs">
+      <article class="job"><p class="company">Beta</p><h2><a href="/vacancy/2">Account Executive</a></h2><p>Remote</p></article>
+      <a href="/categories/sales">View all Sales jobs</a>
+    </section>
+  </main>`;
+  const page = {
+    url: () => "https://example.test/remote-jobs",
+    content: () => Promise.resolve(html),
+  };
+  const navigate = vi.fn();
+  const hands = {
+    observe: () =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          {
+            url: page.url(),
+            title: "Remote Jobs",
+            bodyText: "Remote jobs",
+            headings: [],
+            links: [],
+            controls: [],
+            clickables: [],
+            openedTabs: [],
+            loading: false,
+            validationErrors: [],
+            stepLabel: null,
+            actions: [],
+          },
+          "2026-12-08T00:00:00Z",
+        ),
+      ),
+    navigate,
+  } as unknown as ApplyPageHands;
+
+  const result = await collectRenderedInventory({
+    page,
+    hands,
+    source: { id: "s", label: "Example" },
+    allowUrl: () => true,
+    onPage: () => Promise.resolve(),
+  });
+
+  expect(navigate).not.toHaveBeenCalled();
+  expect(result?.complete).toBe(false);
+  expect(result?.notes.join(" ")).toContain("Multiple category directories");
 });

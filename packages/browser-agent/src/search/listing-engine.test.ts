@@ -7,12 +7,16 @@ import {
   type SeenListingCard,
 } from "@nestor/contracts";
 import {
+  buildRoleScreenWorkPlaces,
   collectSource,
   listingInventoryReady,
   fitJobs,
   readListings,
+  roleGoalsKey,
   screenCards,
+  selectRelevantDirectories,
 } from "./listing-engine";
+import { SHARED_WORK_ELIGIBILITY_RULES } from "../shared-eligibility";
 import {
   readInventoryHtml,
   readListingHtml,
@@ -3614,4 +3618,258 @@ test("page_read passes resolvedLandingUrl and redirect facts so non-posting logi
   );
   expect(result.jobs).toHaveLength(1);
   expect(result.jobs[0]?.applyUrl).toBeNull();
+});
+
+test("collectSource stops paginated HTTP boards cleanly at the postedWithin boundary without jumping to trailing archive pages", async () => {
+  const MS_PER_DAY = 86_400_000;
+  const nowMs = Date.now();
+  const iso = (daysAgo: number) =>
+    new Date(nowMs - daysAgo * MS_PER_DAY).toISOString();
+  const pageHtml = (
+    pageNum: number,
+    cards: Array<{ id: number; daysAgo: number }>,
+  ) =>
+    `<main>` +
+    cards
+      .map(
+        ({ id, daysAgo }) =>
+          `<article class="job"><p class="company">Co ${id}</p><h2><a href="/jobs/${id}">Software Engineer ${id}</a></h2><p>Remote</p><time datetime="${iso(daysAgo)}">${daysAgo}d</time></article>`,
+      )
+      .join("") +
+    `<nav aria-label="Pagination">` +
+    `<a href="/jobs?page=${pageNum + 1}" rel="next">Next</a>` +
+    `<a href="/jobs?page=201">201</a><a href="/jobs?page=202">202</a>` +
+    `</nav></main>`;
+
+  const pages = new Map<string, string>([
+    [
+      "https://board.example/jobs",
+      pageHtml(1, [
+        { id: 1, daysAgo: 1 },
+        { id: 2, daysAgo: 3 },
+      ]),
+    ],
+    [
+      "https://board.example/jobs?page=2",
+      pageHtml(2, [
+        { id: 3, daysAgo: 10 },
+        { id: 4, daysAgo: 12 },
+      ]),
+    ],
+    [
+      "https://board.example/jobs?page=3",
+      pageHtml(3, [
+        { id: 5, daysAgo: 16 },
+        { id: 6, daysAgo: 19 },
+      ]),
+    ],
+    [
+      "https://board.example/jobs?page=4",
+      pageHtml(4, [{ id: 7, daysAgo: 25 }]),
+    ],
+  ]);
+  const visited: string[] = [];
+  const inventory = await collectSource({
+    source: {
+      id: "board",
+      label: "Board",
+      url: "https://board.example/jobs",
+    },
+    postedWithinCutoffMs: nowMs - 7 * MS_PER_DAY,
+    postedWithinDays: 7,
+    depth: "quick",
+    readPage: (url) => {
+      visited.push(url);
+      return Promise.resolve({
+        finalUrl: url,
+        html: pages.get(url) ?? "<main></main>",
+      });
+    },
+  });
+
+  expect(visited).toEqual([
+    "https://board.example/jobs",
+    "https://board.example/jobs?page=2",
+    "https://board.example/jobs?page=3",
+  ]);
+  expect(inventory).toMatchObject({
+    complete: true,
+    requiresBrowser: false,
+    stoppedAtBoundary: true,
+    outsideWindowCount: 4,
+    pagesRead: 3,
+  });
+  expect(inventory.cards.map((c) => c.title)).toEqual([
+    "Software Engineer 1",
+    "Software Engineer 2",
+  ]);
+});
+
+test("collectSource uses model-led selectRelevantDirectories on multi-directory hubs and drops unselected preview cards", async () => {
+  const hubHtml = `<main>
+    <section class="jobs">
+      <h2>Programming</h2>
+      <article class="job"><p class="company">Northwind</p><h2><a href="/jobs/eng-preview">Backend Engineer</a></h2><p>Anywhere</p></article>
+      <a href="/categories/programming">View all Programming jobs</a>
+    </section>
+    <section class="jobs">
+      <h2>Customer Support</h2>
+      <article class="job"><p class="company">SupportCo</p><h2><a href="/jobs/support-preview">Support Specialist</a></h2><p>USA Only</p></article>
+      <a href="/categories/customer-support">View all Customer Support jobs</a>
+    </section>
+  </main>`;
+  const programmingHtml = `<main>
+    <article class="job"><p class="company">Northwind</p><h2><a href="/jobs/eng-full-1">Staff Platform Engineer</a></h2><p>Worldwide Remote</p></article>
+  </main>`;
+  const visited: string[] = [];
+  const dirClient: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(() =>
+      Promise.resolve({
+        content: JSON.stringify({ keep: [0] }),
+      }),
+    ),
+  };
+
+  const inventory = await collectSource({
+    source: {
+      id: "hub",
+      label: "Hub",
+      url: "https://hub.example/remote-jobs",
+    },
+    readPage: (url) => {
+      visited.push(url);
+      if (url === "https://hub.example/remote-jobs")
+        return Promise.resolve({ finalUrl: url, html: hubHtml });
+      if (url === "https://hub.example/categories/programming")
+        return Promise.resolve({ finalUrl: url, html: programmingHtml });
+      throw new Error(`Unexpected unselected directory crawl: ${url}`);
+    },
+    selectDirectories: (directories) =>
+      selectRelevantDirectories({
+        client: dirClient,
+        goals: {
+          targetRoles: ["Software Engineer"],
+          relatedRoles: ["Backend Engineering"],
+          strategy: "related_roles",
+          request: "",
+        },
+        directories,
+      }),
+  });
+
+  expect(visited).toEqual([
+    "https://hub.example/remote-jobs",
+    "https://hub.example/categories/programming",
+  ]);
+  expect(inventory.complete).toBe(true);
+  expect(inventory.cards.map((c) => c.title)).toEqual([
+    "Backend Engineer",
+    "Staff Platform Engineer",
+  ]);
+  expect(inventory.cards.some((c) => c.title === "Support Specialist")).toBe(
+    false,
+  );
+});
+
+test("screenCards embeds shared eligibility rules, locationHint, and workPlaces into screening and invalidates roleGoalsKey when eligibility changes", async () => {
+  const personA = CandidateProfileSchema.parse({
+    id: "cand-1",
+    currentLocation: "Tirana, Albania",
+    currentCountry: "Albania",
+    citizenshipCountries: ["Albania"],
+    yearsExperience: 5,
+    baseResume: {
+      id: "resume-1",
+      fileName: "resume.txt",
+      uploadedAt: "2026-12-01T00:00:00Z",
+      textContent: "Software Engineer",
+    },
+    workEligibility: {
+      authorizedWorkCountries: ["Albania"],
+      requiresVisaSponsorship: true,
+      willingToRelocate: true,
+      preferredRelocationRegions: ["United Kingdom"],
+      remoteEligible: true,
+    },
+  });
+  const personB = CandidateProfileSchema.parse({
+    ...personA,
+    workEligibility: {
+      ...personA.workEligibility,
+      preferredRelocationRegions: ["United Kingdom", "Germany"],
+    },
+  });
+  const goalsA = {
+    targetRoles: ["Software Engineer"],
+    relatedRoles: ["Full-Stack"],
+    strategy: "related_roles" as const,
+    request: "",
+    workPlaces: buildRoleScreenWorkPlaces({
+      profile: personA,
+      searchPreferences: {
+        locations: ["Remote"],
+        excludedLocations: [],
+        workModes: ["remote"],
+      },
+      remoteCountsAsAnyLocation: true,
+    }),
+  };
+  const goalsB = {
+    ...goalsA,
+    workPlaces: buildRoleScreenWorkPlaces({
+      profile: personB,
+      searchPreferences: {
+        locations: ["Remote"],
+        excludedLocations: [],
+        workModes: ["remote"],
+      },
+      remoteCountsAsAnyLocation: true,
+    }),
+  };
+  expect(roleGoalsKey(goalsA)).not.toBe(roleGoalsKey(goalsB));
+
+  let capturedSystem = "";
+  let capturedUser = "";
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>((messages) => {
+      capturedSystem = String(messages[0]?.content ?? "");
+      capturedUser = String(messages[1]?.content ?? "");
+      return Promise.resolve({
+        content: JSON.stringify({
+          keep: [
+            { index: 0, verdict: 1 },
+            { index: 1, verdict: 0 },
+          ],
+        }),
+      });
+    }),
+  };
+
+  const result = await screenCards({
+    client,
+    goals: goalsA,
+    cards: [
+      {
+        ...card("Senior Software Engineer", "worldwide"),
+        text: "Senior Software Engineer\nAcme",
+        locationHint: "Remote - Worldwide",
+      },
+      {
+        ...card("Senior Software Engineer", "de-onsite"),
+        text: "Senior Software Engineer\nLocal GmbH",
+        locationHint: "Onsite - Rostock, Germany (EU permit required)",
+      },
+    ],
+  });
+
+  for (const rule of SHARED_WORK_ELIGIBILITY_RULES) {
+    expect(capturedSystem).toContain(rule);
+  }
+  expect(capturedUser).toContain('"workPlaces"');
+  expect(capturedUser).toContain('"United Kingdom"');
+  expect(capturedUser).toContain("Location: Remote - Worldwide");
+  expect(capturedUser).toContain("Location: Onsite - Rostock, Germany");
+  expect(result.related.map((c) => c.url)).toEqual([
+    "https://board.example/worldwide",
+  ]);
 });

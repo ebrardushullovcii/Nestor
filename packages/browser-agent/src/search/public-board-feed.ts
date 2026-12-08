@@ -8,6 +8,7 @@ import type {
 import { htmlToPlainText } from "./listing-detail-extraction";
 import { collectAtsFeed } from "./ats-public-feed";
 import { fingerprint } from "./listing-html";
+import { createPaginationWindowTracker } from "./pagination-exhaustion";
 
 /** Provider protocols live here; orchestration never contains individual board rules. */
 const SOURCE_CAPABILITY_RULES = [
@@ -263,6 +264,15 @@ export async function collectPublicFeed(
     source: { id: string; label: string; url: string };
     onPage?: (cards: ListingCard[]) => Promise<void> | void;
     pageLog?: IndexPageLog;
+    postedWithinCutoffMs?: number | null;
+    postedWithinDays?: number | null;
+    depth?: "quick" | "thorough";
+    knownUrls?: (
+      urls: readonly string[],
+    ) => readonly string[] | Promise<readonly string[]>;
+    seenUrls?: (
+      cards: readonly ListingCard[],
+    ) => readonly string[] | Promise<readonly string[]>;
   },
 ): Promise<SourceInventory | null> {
   const ats = await collectAtsFeed(input);
@@ -270,12 +280,24 @@ export async function collectPublicFeed(
   const feed = publicBoardFeed(input.source.url);
   if (!feed) return null;
   const cards = new Map<string, ListingCard>();
+  const seenInRun = new Set<string>();
+  const tracker = createPaginationWindowTracker({
+    ...(input.postedWithinCutoffMs !== undefined
+      ? { postedWithinCutoffMs: input.postedWithinCutoffMs }
+      : {}),
+    ...(input.postedWithinDays !== undefined
+      ? { postedWithinDays: input.postedWithinDays }
+      : {}),
+    ...(input.depth ? { depth: input.depth } : {}),
+  });
   let employer: Awaited<ReturnType<typeof readFeedEmployer>> | undefined;
   let pagesRead = 0;
   let resumed = false;
   let next: string | null = feed.url;
   let incomplete: string | null = null;
   let cutShort = false;
+  let stoppedAtBoundary = false;
+  let stopNote: string | null = null;
   try {
     while (next) {
       input.signal?.throwIfAborted();
@@ -301,14 +323,35 @@ export async function collectPublicFeed(
         pagesRead++;
       }
       const pageCards = employer ? feedCards(rows, input.source, employer) : [];
-      const freshCards = pageCards.filter((card) => !cards.has(card.url));
-      if (pageCards.length && !freshCards.length) {
+      const freshRaw = pageCards.filter((card) => !seenInRun.has(card.url));
+      if (pageCards.length && !freshRaw.length) {
         incomplete = "The provider returned a page of listings already read.";
         break;
       }
+      for (const card of freshRaw) seenInRun.add(card.url);
+      let knownSet: Set<string> | undefined;
+      if (
+        input.depth === "quick" &&
+        (input.knownUrls || input.seenUrls) &&
+        pageCards.length > 0
+      ) {
+        const urls = pageCards.map((card) => card.url);
+        const [knownList, seenList] = await Promise.all([
+          input.knownUrls ? input.knownUrls(urls) : [],
+          input.seenUrls ? input.seenUrls(pageCards) : [],
+        ]);
+        knownSet = new Set([...knownList, ...seenList]);
+      }
+      const evaluation = tracker.evaluatePage(pageCards, knownSet);
+      const keepUrls = new Set(evaluation.keepCards.map((card) => card.url));
+      const freshCards = freshRaw.filter((card) => keepUrls.has(card.url));
       if (freshCards.length) await input.onPage?.(freshCards);
-      for (const card of pageCards) cards.set(card.url, card);
-      if (feed.pageSize && rows.length === feed.pageSize) {
+      for (const card of evaluation.keepCards) cards.set(card.url, card);
+      if (evaluation.stopReason) {
+        stoppedAtBoundary = true;
+        stopNote = evaluation.stopNote;
+        next = null;
+      } else if (feed.pageSize && rows.length === feed.pageSize) {
         const pageUrl = new URL(current);
         const offset = Number(pageUrl.searchParams.get("skip"));
         pageUrl.searchParams.set("skip", String(offset + rows.length));
@@ -316,18 +359,20 @@ export async function collectPublicFeed(
       } else next = null;
       // Use the exact API request as the key: redirects can reuse a final
       // address across requests with different pagination parameters.
-      if (cards.size || resumed)
+      if (seenInRun.size || resumed)
         input.pageLog?.record(current, current, next ? [next] : []);
     }
   } catch (error) {
     input.signal?.throwIfAborted();
-    if (!cards.size && !resumed) throw error;
+    if (!seenInRun.size && !resumed) throw error;
     incomplete =
       (error instanceof Error ? error.message : String(error)) ||
       "The next provider page could not be read.";
     cutShort = true;
   }
-  const complete = !incomplete && (cards.size > 0 || resumed);
+  const outsideWindowCount = tracker.outsideWindowCount;
+  const complete =
+    !incomplete && (seenInRun.size > 0 || outsideWindowCount > 0 || resumed);
   return {
     cards: [...cards.values()],
     lane: "http",
@@ -337,8 +382,11 @@ export async function collectPublicFeed(
     ...(resumed ? { resumed: true } : {}),
     requiresBrowser: !complete,
     ...(cutShort ? { cutShort: true } : {}),
+    ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
+    ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
     notes: [
-      `${cards.size} listings collected from the public provider feed; ${complete ? "all reported listings covered" : (incomplete ?? "coverage incomplete: no listings were read")}.`,
+      `${cards.size} listings collected from the public provider feed; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : (incomplete ?? "coverage incomplete: no listings were read")}.`,
+      ...(stopNote ? [stopNote] : []),
     ],
   };
 }

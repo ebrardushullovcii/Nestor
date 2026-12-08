@@ -8,10 +8,13 @@ import {
 } from "@nestor/agent-runtime";
 import { traceEvent, withTraceScope } from "@nestor/core/run-trace";
 import {
+  buildRoleScreenWorkPlaces,
   professionEvidence,
   professionInstructions,
+  screeningInstructions,
   encodeScreeningEvidence,
 } from "./listing-screening";
+import { createPaginationWindowTracker } from "./pagination-exhaustion";
 import { z } from "zod";
 import {
   DiscoveryPageReadError,
@@ -370,12 +373,86 @@ export function roleGoalsKey(goals: RoleScreenGoals): string {
   const normalized = (values: readonly string[]) =>
     [...new Set(values.map((value) => value.trim().toLowerCase()))].sort();
   return fingerprint([
-    9,
+    10,
     normalized(goals.targetRoles),
     normalized(goals.relatedRoles),
     goals.strategy,
     goals.request?.trim() ?? "",
+    goals.workPlaces ? canonicalizeStableValue(goals.workPlaces) : null,
   ]);
+}
+
+export { buildRoleScreenWorkPlaces, professionInstructions };
+
+const directorySelectionSchema = z.object({
+  keep: z.array(z.number().int().nonnegative()),
+});
+
+/**
+ * Ask the model which observed hub directories (such as category pages) can
+ * hold postings matching the person's roles and goals. Fails open (returns null)
+ * on malformed replies so legitimate directories are never silently lost.
+ */
+export async function selectRelevantDirectories(
+  input: ListingEngineModel & {
+    directories: readonly { url: string; label: string }[];
+    goals: RoleScreenGoals;
+  },
+): Promise<string[] | null> {
+  if (input.directories.length <= 1) {
+    return input.directories.map((entry) => entry.url);
+  }
+  try {
+    const answer = await ask(
+      input,
+      'Choose which job-board directory or category pages could plausibly contain postings for the requested work. Return {"keep":[0,2]} with the zero-based indices of directories to read. Keep directories matching targetRoles, relatedRoles, request, or genuinely broad/ambiguous categories (such as All Jobs, Engineering, Technology, or General). Omit directories clearly limited to unrelated professions (such as Customer Support, Sales, Marketing, Finance, HR, or Design when seeking software engineering). If a directory is geographically restricted to a place clearly incompatible with goals.workPlaces, omit it; keep broad or unclear places. No explanations.',
+      {
+        goals: {
+          targetRoles: input.goals.targetRoles,
+          relatedRoles: input.goals.relatedRoles,
+          strategy: input.goals.strategy,
+          ...(input.goals.request ? { request: input.goals.request } : {}),
+          ...(input.goals.workPlaces
+            ? { workPlaces: canonicalizeStableValue(input.goals.workPlaces) }
+            : {}),
+        },
+        directories: input.directories.map((entry, index) => ({
+          index,
+          label: entry.label,
+          url: entry.url,
+        })),
+      },
+      directorySelectionSchema,
+      500,
+      "listing_screen",
+      {
+        name: "directory_select",
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          required: ["keep"],
+          properties: {
+            keep: {
+              type: "array",
+              items: { type: "integer", minimum: 0 },
+            },
+          },
+        },
+      },
+    );
+    const chosen = [
+      ...new Set(
+        answer.keep.flatMap((idx) => {
+          const entry = input.directories[idx];
+          return entry ? [entry.url] : [];
+        }),
+      ),
+    ];
+    return chosen;
+  } catch {
+    input.signal?.throwIfAborted();
+    return null;
+  }
 }
 
 /** Wait for actual inventory semantics, including script-rendered plain lists. */
@@ -415,6 +492,24 @@ async function collectSourceObserved(
      * page is not read again; the pages it led to are read instead.
      */
     pageLog?: IndexPageLog;
+    /** Active postedWithin cutoff timestamp (ms since epoch), or null for any age. */
+    postedWithinCutoffMs?: number | null;
+    /** Number of days represented by postedWithinCutoffMs (7 or 30), for notes. */
+    postedWithinDays?: number | null;
+    /** Quick searches may stop chronological feeds after consecutive all-seen pages. */
+    depth?: "quick" | "thorough";
+    /** Already-saved listing URLs in the job store (for Quick already-seen exhaustion). */
+    knownUrls?: (
+      urls: readonly string[],
+    ) => readonly string[] | Promise<readonly string[]>;
+    /** Already-screened listing URLs for the current goals (for Quick already-seen exhaustion). */
+    seenUrls?: (
+      cards: readonly ListingCard[],
+    ) => readonly string[] | Promise<readonly string[]>;
+    /** Model-led selection among multiple category directories on a hub page. */
+    selectDirectories?: (
+      directories: readonly { url: string; label: string }[],
+    ) => Promise<readonly string[] | null>;
   },
 ): Promise<SourceInventory> {
   try {
@@ -430,37 +525,101 @@ async function collectSourceObserved(
   } catch {
     input.signal?.throwIfAborted(); /* The public board page is the fallback when its feed is unavailable. */
   }
-  const queue = [input.source.url],
+  const queue: Array<{ url: string; streamKey: string }> = [
+      { url: input.source.url, streamKey: input.source.url },
+    ],
     visited = new Set<string>(),
     cards = new Map<string, ListingCard>(),
     notes: string[] = [];
+  const trackers = new Map<
+    string,
+    ReturnType<typeof createPaginationWindowTracker>
+  >();
+  const trackerFor = (streamKey: string) => {
+    let tracker = trackers.get(streamKey);
+    if (!tracker) {
+      tracker = createPaginationWindowTracker({
+        ...(input.postedWithinCutoffMs !== undefined
+          ? { postedWithinCutoffMs: input.postedWithinCutoffMs }
+          : {}),
+        ...(input.postedWithinDays !== undefined
+          ? { postedWithinDays: input.postedWithinDays }
+          : {}),
+        ...(input.depth ? { depth: input.depth } : {}),
+      });
+      trackers.set(streamKey, tracker);
+    }
+    return tracker;
+  };
+  const useSequentialTracking =
+    (typeof input.postedWithinCutoffMs === "number" &&
+      Number.isFinite(input.postedWithinCutoffMs)) ||
+    input.depth === "quick";
   let complete = true,
     recognized = false,
     emptyConfirmed = false,
     needsAccess = false,
-    alreadyRead = 0;
+    alreadyRead = 0,
+    feedOutsideWindow = 0,
+    stoppedAtBoundary = false;
   const readEarlier = (url: string) =>
     input.skipReadIndexPages === true && input.indexPages?.has(url) === true;
-  const follow = (links: readonly string[]) => {
+  const follow = (
+    links: readonly string[],
+    streamKey: string,
+    separateStreams = false,
+  ) => {
     for (const link of links)
-      if (!visited.has(link) && !queue.includes(link)) queue.push(link);
+      if (!visited.has(link) && !queue.some((entry) => entry.url === link)) {
+        queue.push({
+          url: link,
+          streamKey: separateStreams ? link : streamKey,
+        });
+      }
   };
   /** A page finished earlier in this search: its cards are accepted. */
   let resumed = false;
-  const logged = (url: string): boolean => {
+  const logged = (url: string, streamKey: string): boolean => {
     const links = input.pageLog?.links(url);
     if (!links) return false;
     recognized = true;
     resumed = true;
     alreadyRead++;
-    follow(links);
+    follow(links, streamKey);
     return true;
+  };
+  const takeBatch = () => {
+    if (!useSequentialTracking) {
+      return queue.splice(0, 4).filter((entry) => !visited.has(entry.url));
+    }
+    // Walk each pagination stream one page at a time so chronological date
+    // cutoff and Quick already-seen exhaustion stop immediately without
+    // fetching lookahead archive pages. Independent directories can still advance.
+    const batch: Array<{ url: string; streamKey: string }> = [];
+    const seenStreams = new Set<string>();
+    for (let i = 0; i < queue.length && batch.length < 2; ) {
+      const entry = queue[i];
+      if (!entry) break;
+      if (visited.has(entry.url)) {
+        queue.splice(i, 1);
+        continue;
+      }
+      if (seenStreams.has(entry.streamKey)) {
+        i++;
+        continue;
+      }
+      seenStreams.add(entry.streamKey);
+      queue.splice(i, 1);
+      batch.push(entry);
+    }
+    return batch;
   };
   while (queue.length) {
     input.signal?.throwIfAborted();
-    const urls = queue.splice(0, 4).filter((url) => !visited.has(url));
-    urls.forEach((url) => visited.add(url));
-    await mapConcurrent(urls, 2, async (url) => {
+    const entries = takeBatch();
+    if (!entries.length) break;
+    entries.forEach((entry) => visited.add(entry.url));
+    await mapConcurrent(entries, 2, async ({ url, streamKey }) => {
       // Recorded only when this page left nothing for another lane to read.
       let finished = true;
       const unfinished = () => {
@@ -473,7 +632,7 @@ async function collectSourceObserved(
           alreadyRead++;
           return;
         }
-        if (logged(url)) return;
+        if (logged(url, streamKey)) return;
         if (url !== input.source.url && input.lane !== "browser") {
           const feed = await collectPublicFeed({
             ...input,
@@ -482,6 +641,9 @@ async function collectSourceObserved(
           if (feed) {
             recognized = true;
             if (feed.resumed) resumed = true;
+            if (feed.outsideWindowCount)
+              feedOutsideWindow += feed.outsideWindowCount;
+            if (feed.stoppedAtBoundary) stoppedAtBoundary = true;
             for (const card of feed.cards)
               cards.set(postingUrlKey(card.url), card);
             if (!feed.complete) unfinished();
@@ -505,19 +667,52 @@ async function collectSourceObserved(
           alreadyRead++;
           return;
         }
-        if (logged(page.finalUrl)) return;
+        if (logged(page.finalUrl, streamKey)) return;
         const parsed = readInventoryHtml(
           page.html,
           page.finalUrl,
           input.source,
         );
-        const done = (links: readonly string[]) => {
-          follow(links);
+        // When a hub page exposes multiple category directories, let the model
+        // choose relevant ones instead of blindly crawling every unrelated category.
+        let selectedDirectories: readonly string[] = parsed.directories;
+        let unselectedDirectorySet: ReadonlySet<string> | null = null;
+        if (parsed.directoryEntries.length > 1) {
+          if (input.selectDirectories) {
+            const chosen = await input.selectDirectories(
+              parsed.directoryEntries,
+            );
+            if (chosen !== null) {
+              selectedDirectories = chosen;
+              const chosenSet = new Set(chosen);
+              const skippedDirs = parsed.directories.filter(
+                (dir) => !chosenSet.has(dir),
+              );
+              if (skippedDirs.length > 0) {
+                unselectedDirectorySet = new Set(skippedDirs);
+                notes.push(
+                  `Selected ${chosen.length} of ${parsed.directoryEntries.length} observed directories matching the search goals.`,
+                );
+              }
+            }
+          } else if (input.navigateFallback) {
+            unfinished();
+            notes.push(
+              `Observed ${parsed.directoryEntries.length} category directories at ${page.finalUrl}; browser navigation will choose relevant directories using the person's goals.`,
+            );
+            return;
+          }
+        }
+        const done = (
+          links: readonly string[],
+          recordedDirectories: readonly string[] = selectedDirectories,
+        ) => {
+          follow(links, streamKey);
           if (finished) {
             input.indexPages?.add(url);
             input.indexPages?.add(page.finalUrl);
             input.pageLog?.record(url, page.finalUrl, [
-              ...parsed.directories,
+              ...recordedDirectories,
               ...links,
             ]);
           }
@@ -530,14 +725,24 @@ async function collectSourceObserved(
         }
         // Category and directory sections are indexes: their postings are
         // collected from their own pages, never read as one vacancy.
-        follow(parsed.directories);
-        if (!parsed.cards.length && parsed.directories.length) {
+        follow(selectedDirectories, streamKey, true);
+        const pageCards = unselectedDirectorySet
+          ? parsed.cards.filter((card) => {
+              const owners = parsed.cardDirectories.get(card.url);
+              if (!owners?.length) return true;
+              return owners.some((dir) => !unselectedDirectorySet.has(dir));
+            })
+          : parsed.cards;
+        if (!pageCards.length && parsed.directories.length) {
           recognized = true;
-          done([]);
+          if (!selectedDirectories.length) {
+            emptyConfirmed = true;
+          }
+          done([], selectedDirectories);
           return;
         }
         if (
-          !parsed.cards.length &&
+          !pageCards.length &&
           /\b(?:no (?:current |open |available )?(?:jobs|positions|vacancies)|(?:0|zero) (?:open )?(?:jobs|positions|vacancies))\b/iu.test(
             listingPageText(page.html),
           )
@@ -545,11 +750,11 @@ async function collectSourceObserved(
           recognized = true;
           emptyConfirmed = true;
           notes.push("The site explicitly reports no open positions.");
-          done(parsed.next);
+          done(parsed.next, selectedDirectories);
           return;
         }
         if (
-          !parsed.cards.length &&
+          !pageCards.length &&
           (parsed.portals.length > 1 || parsed.next.length > 0)
         ) {
           unfinished();
@@ -558,11 +763,11 @@ async function collectSourceObserved(
           );
           return;
         }
-        if (!parsed.cards.length && parsed.portals.length) {
-          done(parsed.portals);
+        if (!pageCards.length && parsed.portals.length) {
+          done(parsed.portals, selectedDirectories);
           return;
         }
-        if (!parsed.cards.length) {
+        if (!pageCards.length) {
           const body = readListingHtml(page.html, "");
           if (
             body.text &&
@@ -572,7 +777,7 @@ async function collectSourceObserved(
           ) {
             recognized = true;
             notes.push(`No listings found at ${page.finalUrl}.`);
-            done([]);
+            done([], selectedDirectories);
           } else {
             unfinished();
             notes.push(
@@ -588,15 +793,44 @@ async function collectSourceObserved(
             `More listings at ${page.finalUrl} need browser interaction.`,
           );
         }
-        for (const card of parsed.cards)
+        let knownSet: Set<string> | undefined;
+        if (
+          input.depth === "quick" &&
+          (input.knownUrls || input.seenUrls) &&
+          pageCards.length > 0
+        ) {
+          const pageUrls = pageCards.map((card) => card.url);
+          const [knownList, seenList] = await Promise.all([
+            input.knownUrls ? input.knownUrls(pageUrls) : [],
+            input.seenUrls ? input.seenUrls(pageCards) : [],
+          ]);
+          knownSet = new Set([...knownList, ...seenList]);
+        }
+        const evaluation = trackerFor(streamKey).evaluatePage(
+          pageCards,
+          knownSet,
+        );
+        for (const card of evaluation.keepCards)
           cards.set(postingUrlKey(card.url), card);
-        follow(parsed.next);
         // Let the navigation model finish deciding cards on an incomplete
         // page before those same cards can enter detail-read work.
-        if (finished || !input.navigateFallback)
-          await input.onPage?.(parsed.cards);
+        if (
+          (finished || !input.navigateFallback) &&
+          evaluation.keepCards.length > 0
+        )
+          await input.onPage?.(evaluation.keepCards);
+        if (evaluation.stopReason) {
+          stoppedAtBoundary = true;
+          if (evaluation.stopNote) notes.push(evaluation.stopNote);
+          // Drop any remaining queued pages belonging to this same pagination stream.
+          for (let i = queue.length - 1; i >= 0; i--) {
+            if (queue[i]?.streamKey === streamKey) queue.splice(i, 1);
+          }
+          done([], selectedDirectories);
+          return;
+        }
         // Its cards are accepted: a restart continues after this page.
-        done(parsed.next);
+        done(parsed.next, selectedDirectories);
       } catch (error) {
         input.signal?.throwIfAborted();
         complete = false;
@@ -610,6 +844,10 @@ async function collectSourceObserved(
         );
       }
     });
+  }
+  let outsideWindowCount = feedOutsideWindow;
+  for (const tracker of trackers.values()) {
+    outsideWindowCount += tracker.outsideWindowCount;
   }
   if ((!recognized || !complete) && input.navigateFallback) {
     let fallback = await input.navigateFallback([...visited].at(-1));
@@ -628,6 +866,18 @@ async function collectSourceObserved(
         readPage: input.readPage,
         ...(input.signal ? { signal: input.signal } : {}),
         ...(input.lane ? { lane: input.lane } : {}),
+        ...(input.postedWithinCutoffMs !== undefined
+          ? { postedWithinCutoffMs: input.postedWithinCutoffMs }
+          : {}),
+        ...(input.postedWithinDays !== undefined
+          ? { postedWithinDays: input.postedWithinDays }
+          : {}),
+        ...(input.depth ? { depth: input.depth } : {}),
+        ...(input.knownUrls ? { knownUrls: input.knownUrls } : {}),
+        ...(input.seenUrls ? { seenUrls: input.seenUrls } : {}),
+        ...(input.selectDirectories
+          ? { selectDirectories: input.selectDirectories }
+          : {}),
         browserAccessAuthorized: true,
       });
       if (recovered.complete)
@@ -637,6 +887,8 @@ async function collectSourceObserved(
         };
     }
     for (const card of fallback.cards) cards.set(postingUrlKey(card.url), card);
+    const totalOutsideWindow =
+      outsideWindowCount + (fallback.outsideWindowCount ?? 0);
     return {
       cards: [...cards.values()],
       lane: "browser",
@@ -650,14 +902,23 @@ async function collectSourceObserved(
       ...(fallback.blockedBy ? { blockedBy: fallback.blockedBy } : {}),
       ...(resumed || fallback.resumed ? { resumed: true } : {}),
       ...(fallback.cutShort ? { cutShort: true } : {}),
+      ...(totalOutsideWindow > 0
+        ? { outsideWindowCount: totalOutsideWindow }
+        : {}),
+      ...(stoppedAtBoundary || fallback.stoppedAtBoundary
+        ? { stoppedAtBoundary: true }
+        : {}),
     };
   }
   const covered =
     complete &&
     recognized &&
-    (cards.size > 0 || emptyConfirmed || alreadyRead > 0);
+    (cards.size > 0 ||
+      emptyConfirmed ||
+      alreadyRead > 0 ||
+      outsideWindowCount > 0);
   notes.push(
-    `${cards.size} listings collected; ${visited.size} page ${visited.size === 1 ? "address" : "addresses"} attempted${alreadyRead ? `, ${alreadyRead} of them already read earlier in this search` : ""}; ${covered ? "all observed pages covered" : "coverage incomplete"}.`,
+    `${cards.size} listings collected; ${visited.size} page ${visited.size === 1 ? "address" : "addresses"} attempted${alreadyRead ? `, ${alreadyRead} of them already read earlier in this search` : ""}; ${covered ? (stoppedAtBoundary ? "all in-window pages covered" : "all observed pages covered") : "coverage incomplete"}.`,
   );
   return {
     cards: [...cards.values()],
@@ -667,11 +928,17 @@ async function collectSourceObserved(
     complete: covered,
     ...(!cards.size && emptyConfirmed ? { emptyConfirmed: true } : {}),
     ...(resumed ? { resumed: true } : {}),
+    ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
+    ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
     notes,
   };
 }
 
-/** Only profession is screened here. Place, seniority, hours and scores belong to fit and the person's screen choices. */
+/** Stable screening cache fingerprint incorporating both card identity and location/profession evidence. */
+export const cardScreeningFingerprint = (card: ListingCard): string =>
+  fingerprint([card.cardFingerprint, professionEvidence(card)]);
+
+/** Only profession (plus hard explicit work-eligibility exclusions when workPlaces are given) is screened here. */
 export async function screenCards(
   input: ListingEngineModel & {
     cards: readonly ListingCard[];
@@ -701,8 +968,7 @@ export async function screenCards(
 }> {
   const key = roleGoalsKey(input.goals);
   const candidates = input.cards.filter((card) => !card.searchRejection);
-  const screeningFingerprint = (card: ListingCard) =>
-    fingerprint([card.cardFingerprint, professionEvidence(card)]);
+  const screeningFingerprint = cardScreeningFingerprint;
   const seenCard = (
     card: ListingCard,
     verdict: SeenListingCard["verdict"],
@@ -815,6 +1081,13 @@ export async function screenCards(
         ready.map((card) => enriched.get(card.url) ?? card),
       );
   };
+  const hasWorkPlaces = Boolean(input.goals.workPlaces);
+  const wireGoals = input.goals.workPlaces
+    ? {
+        ...input.goals,
+        workPlaces: canonicalizeStableValue(input.goals.workPlaces),
+      }
+    : input.goals;
   const judge = async (
     titles: string[],
     stage: "card" | "duties",
@@ -826,13 +1099,13 @@ export async function screenCards(
     try {
       const raw = await ask(
         input,
-        `${professionInstructions()} Each titles row is [index, title, cardEvidence, fullListingDutyEvidence]. Evidence fields are arrays of ids into evidenceBlocks: reconstruct each field by joining those exact block strings with a newline, preserving order and repeats. Null means not supplied. Published vacancy duties are identified separately from additional visible page evidence; site navigation and a read failure are not job duties. Preserve the two-stage screening gate: first judge only the title and card evidence. A broader profession that can contain the requested specialty stays ambiguous unless the card explicitly identifies incompatible work. Missing specialty keywords, generic duties, location or rank do not prove a different profession. Never infer pure management from rank alone when the advertised duties are unknown. Keep a requested, substantially overlapping or genuinely ambiguous card even if its full listing would receive a low fit score. Full listing duties can rescue a card that otherwise looks clearly unrelated; they cannot revoke a keep from the card gate. Return 0 only when the card is clearly a different profession and the full duties, when supplied, do not rescue it. Fit is judged separately after saving. ${
+        `${screeningInstructions(hasWorkPlaces)} Each titles row is [index, title, cardEvidence, fullListingDutyEvidence]. Evidence fields are arrays of ids into evidenceBlocks: reconstruct each field by joining those exact block strings with a newline, preserving order and repeats. Null means not supplied. Published vacancy duties are identified separately from additional visible page evidence; site navigation and a read failure are not job duties. Preserve the two-stage screening gate: first judge only the title and card evidence. A broader profession that can contain the requested specialty stays ambiguous unless the card explicitly identifies incompatible work. Missing specialty keywords, generic duties, or rank do not prove a different profession. Never infer pure management from rank alone when the advertised duties are unknown. Keep a requested, substantially overlapping or genuinely ambiguous card${hasWorkPlaces ? " (unless its card text explicitly names an unreachable place or work-eligibility restriction under goals.workPlaces)" : ""} even if its full listing would receive a low fit score. Full listing duties can rescue a card that otherwise looks clearly unrelated; they cannot revoke a keep from the card gate. Return 0 only when the card is clearly a different profession${hasWorkPlaces ? " or explicitly restricted to an unreachable location/eligibility scope" : ""} and the full duties, when supplied, do not rescue it. Fit is judged separately after saving. ${
           stage === "card"
-            ? "In this card stage you may also return 2 for a title whose card looks like a different profession but is too thin to be sure and has no full duties supplied: Nestor then reads its full listing from the site and asks you again with those duties. Each such read is a request to that site, so return 0 when the card already shows a clearly different profession."
+            ? `In this card stage you may also return 2 for a title whose card looks like a different profession but is too thin to be sure and has no full duties supplied: Nestor then reads its full listing from the site and asks you again with those duties. Each such read is a request to that site, so return 0 when the card already shows a clearly different profession${hasWorkPlaces ? " or an explicitly unreachable place (never return 2 solely to check an unclear location — return 1 and let full reading and Fit judge unclear locations)" : ""}.`
             : "These are the titles you asked to check. fullListingDutyEvidence now holds their full listings, or why a read did not finish. Return 1 when the duties rescue the title and 0 when they confirm a different profession."
         }`,
         {
-          goals: input.goals,
+          goals: wireGoals,
           ...encodeScreeningEvidence(
             titles.map((key, index) => [
               index,
@@ -869,7 +1142,7 @@ export async function screenCards(
             },
           },
         },
-        JSON.stringify({ goals: input.goals }).slice(0, -1),
+        JSON.stringify({ goals: wireGoals }).slice(0, -1),
       );
       const verdicts = screenVerdicts(raw, titles.length);
       remaining = [];

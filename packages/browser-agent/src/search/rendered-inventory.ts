@@ -1,7 +1,9 @@
 import type { ListingCard, SourceInventory } from "@nestor/contracts";
 import type { Page } from "playwright";
 import type { ApplyPageHands } from "../apply/types";
+import { postingUrlKey } from "./known-listings";
 import { readInventoryHtml } from "./listing-html";
+import { createPaginationWindowTracker } from "./pagination-exhaustion";
 
 const LISTING_UPDATE_IDLE_MS = 10_000;
 
@@ -19,6 +21,13 @@ export async function collectRenderedInventory(input: {
   hands: ApplyPageHands;
   source: { id: string; label: string };
   signal?: AbortSignal;
+  postedWithinCutoffMs?: number | null;
+  postedWithinDays?: number | null;
+  depth?: "quick" | "thorough";
+  lookupKnownUrls?: (urls: readonly string[]) => Promise<readonly string[]>;
+  selectDirectories?: (
+    directories: readonly { url: string; label: string }[],
+  ) => Promise<readonly string[] | null>;
   allowUrl(url: string): boolean;
   onPage(
     cards: ListingCard[],
@@ -30,19 +39,55 @@ export async function collectRenderedInventory(input: {
   ): Promise<void>;
 }): Promise<SourceInventory | null> {
   const cards = new Map<string, ListingCard>();
+  const observedCardKeys = new Set<string>();
   const visited = new Set<string>();
-  const pending = new Set<string>();
+  const pending = new Map<string, string>();
+  const trackers = new Map<
+    string,
+    ReturnType<typeof createPaginationWindowTracker>
+  >();
+  const trackerFor = (streamKey: string) => {
+    let tracker = trackers.get(streamKey);
+    if (!tracker) {
+      tracker = createPaginationWindowTracker({
+        ...(input.postedWithinCutoffMs !== undefined
+          ? { postedWithinCutoffMs: input.postedWithinCutoffMs }
+          : {}),
+        ...(input.postedWithinDays !== undefined
+          ? { postedWithinDays: input.postedWithinDays }
+          : {}),
+        ...(input.depth ? { depth: input.depth } : {}),
+      });
+      trackers.set(streamKey, tracker);
+    }
+    return tracker;
+  };
+  const totalOutsideWindow = () => {
+    let total = 0;
+    for (const tracker of trackers.values())
+      total += tracker.outsideWindowCount;
+    return total;
+  };
+  let currentStream = input.page.url();
   let pagesRead = 0;
-  const partial = (reason: string): SourceInventory => ({
-    cards: [...cards.values()],
-    lane: "browser",
-    pagesRead,
-    complete: false,
-    notes: [
-      reason +
-        " Saved listings are kept; Continue unfinished sites checks remaining results.",
-    ],
-  });
+  let stoppedAtBoundary = false;
+  const stopNotes: string[] = [];
+  const partial = (reason: string): SourceInventory => {
+    const outsideWindowCount = totalOutsideWindow();
+    return {
+      cards: [...cards.values()],
+      lane: "browser",
+      pagesRead,
+      complete: false,
+      ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
+      ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+      notes: [
+        reason +
+          " Saved listings are kept; Continue unfinished sites checks remaining results.",
+        ...stopNotes,
+      ],
+    };
+  };
   while (true) {
     input.signal?.throwIfAborted();
     const observation = await input.hands.observe();
@@ -54,27 +99,100 @@ export async function collectRenderedInventory(input: {
     if (observation.blocker || observation.loading)
       return cards.size ? partial("The next batch is not readable yet.") : null;
     if (!inventory.cards.length)
-      return cards.size
+      return cards.size || totalOutsideWindow() > 0
         ? partial("The next page has no readable vacancy cards.")
         : null;
     pagesRead++;
-    // Directory sections are indexes read for their own postings, like pages.
-    for (const next of [...inventory.next, ...inventory.directories])
-      if (!visited.has(next) && input.allowUrl(next)) pending.add(next);
-    const fresh = inventory.cards.filter((card) => !cards.has(card.url));
-    for (const card of inventory.cards) cards.set(card.url, card);
+
+    let pageCards = inventory.cards;
+    let selectedDirectories = inventory.directories.filter(
+      (next) => !visited.has(next) && input.allowUrl(next),
+    );
+    let deferMultiDirectoryHub = false;
+    if (inventory.directoryEntries.length > 1) {
+      if (input.selectDirectories) {
+        const chosen = await input.selectDirectories(
+          inventory.directoryEntries,
+        );
+        if (chosen !== null) {
+          const allowed = new Set(chosen);
+          selectedDirectories = chosen.filter(
+            (next) => !visited.has(next) && input.allowUrl(next),
+          );
+          pageCards = pageCards.filter((card) => {
+            const dirs = inventory.cardDirectories.get(card.url);
+            return !dirs || dirs.some((dir) => allowed.has(dir));
+          });
+        }
+      } else {
+        deferMultiDirectoryHub = true;
+        selectedDirectories = [];
+      }
+    }
+
+    const freshRaw = pageCards.filter(
+      (card) => !observedCardKeys.has(postingUrlKey(card.url)),
+    );
+    for (const card of freshRaw) observedCardKeys.add(postingUrlKey(card.url));
+
+    let keepFresh = freshRaw;
+    let streamStopped = false;
+    if (freshRaw.length > 0) {
+      let knownSet: Set<string> | undefined;
+      if (input.depth === "quick" && input.lookupKnownUrls) {
+        knownSet = new Set(
+          await input.lookupKnownUrls(freshRaw.map((card) => card.url)),
+        );
+      }
+      const evaluation = trackerFor(currentStream).evaluatePage(
+        freshRaw,
+        knownSet,
+      );
+      keepFresh = evaluation.keepCards;
+      if (evaluation.stopReason) {
+        streamStopped = true;
+        stoppedAtBoundary = true;
+        if (evaluation.stopNote) stopNotes.push(evaluation.stopNote);
+        for (const [pendingUrl, streamKey] of [...pending.entries()]) {
+          if (streamKey === currentStream) pending.delete(pendingUrl);
+        }
+      }
+    }
+
+    for (const card of keepFresh) cards.set(postingUrlKey(card.url), card);
+
+    if (!streamStopped) {
+      for (const next of inventory.next)
+        if (!visited.has(next) && !pending.has(next) && input.allowUrl(next))
+          pending.set(next, currentStream);
+    }
+    for (const dir of selectedDirectories)
+      if (!visited.has(dir) && !pending.has(dir) && input.allowUrl(dir))
+        pending.set(dir, dir);
+
     // The caller can retain collected facts while deferring the checkpoint
     // until this rendered page no longer has unresolved inventory.
-    await input.onPage(fresh, {
+    await input.onPage(keepFresh, {
       visitedUrls: [...visited],
-      pendingUrls: [...pending],
-      finished: !inventory.unlinked && !inventory.needsInteraction,
+      pendingUrls: [...pending.keys()],
+      finished:
+        !deferMultiDirectoryHub &&
+        !inventory.unlinked &&
+        (streamStopped || !inventory.needsInteraction),
     });
+
+    if (deferMultiDirectoryHub) {
+      return cards.size || totalOutsideWindow() > 0
+        ? partial(
+            `Multiple category directories were found at ${url}; browser navigation must choose which ones fit the person's goals.`,
+          )
+        : null;
+    }
     if (inventory.unlinked)
       return partial(
         `${inventory.unlinked} published vacancies on ${url} have no address of their own; read them from the page.`,
       );
-    if (inventory.needsInteraction) {
+    if (inventory.needsInteraction && !streamStopped) {
       const action = observation.actions.find(
         (action) =>
           action.visible && !action.disabled && moreListingsLabel(action.label),
@@ -142,24 +260,30 @@ export async function collectRenderedInventory(input: {
       }
       continue;
     }
-    const next = pending.values().next().value;
-    if (next) {
+    const nextEntry = pending.entries().next().value;
+    if (nextEntry) {
+      const [nextUrl, nextStream] = nextEntry;
       input.signal?.throwIfAborted();
-      const outcome = await input.hands.navigate(next);
+      const outcome = await input.hands.navigate(nextUrl);
       if (!outcome.ok)
         return partial("The observed next page could not be opened.");
       // The next observation may land at a different canonical address.
-      pending.delete(next);
-      visited.add(next);
+      pending.delete(nextUrl);
+      visited.add(nextUrl);
+      currentStream = nextStream;
       continue;
     }
+    const outsideWindowCount = totalOutsideWindow();
     return {
       cards: [...cards.values()],
       lane: "browser",
       pagesRead,
       complete: true,
+      ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
+      ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
       notes: [
-        `${cards.size} listings collected from ${pagesRead} rendered batches; every observed forward control is exhausted.`,
+        `${cards.size} listings collected from ${pagesRead} rendered batches; ${stoppedAtBoundary ? "all in-window batches covered" : "every observed forward control is exhausted"}.`,
+        ...stopNotes,
       ],
     };
   }
