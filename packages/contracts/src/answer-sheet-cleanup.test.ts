@@ -13,7 +13,11 @@ describe("answer-sheet-cleanup", () => {
     expect(isStandaloneSearchBoxLabel("Search jobs")).toBe(true);
     expect(isStandaloneSearchBoxLabel("Filter roles")).toBe(true);
     expect(isStandaloneSearchBoxLabel("Szukaj")).toBe(true);
-    expect(isStandaloneSearchBoxLabel("Keyword")).toBe(true);
+    expect(isStandaloneSearchBoxLabel("Search keywords")).toBe(true);
+
+    // Genuine applicant form questions like bare "Keywords" stay untouched.
+    expect(isStandaloneSearchBoxLabel("Keywords")).toBe(false);
+    expect(isStandaloneSearchBoxLabel("Keywords *")).toBe(false);
 
     expect(
       isStandaloneSearchBoxLabel("Search engine optimization experience"),

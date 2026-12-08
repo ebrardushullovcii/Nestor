@@ -92,8 +92,10 @@ import {
   buildAttachmentStateFact,
   buildSameNameReplacementBaseline,
   buildTrackedAttemptedAttachment,
+  clearDeferredPostSendInvalidations,
   clearSupersededAttachmentsOnUpload,
   describeUnconfirmedUploadResult,
+  flushDeferredPostSendInvalidations,
   reconcileTrackedAttachments,
   sanitizeUploadPageUrl,
   seedPriorUploadReceipts,
@@ -842,10 +844,19 @@ async function runApplyAgentPrivate(
   const isPromotableEmployerAuxTab = (
     observation: ApplyFormObservation,
     tabId: string,
-  ): boolean =>
-    !isPrivateAuxTab(observation, tabId) &&
-    (employerBoundAuxiliaryTabs.has(tabId) ||
-      hasApplicantEmployerFormWork(observation, auxiliaryTabForms.get(tabId)));
+  ): boolean => {
+    if (isPrivateAuxTab(observation, tabId)) return false;
+    if (employerBoundAuxiliaryTabs.has(tabId)) return true;
+    const hasUploadedAttachment = [...reviewAttachments.keys()].some((key) => {
+      const attempt = attemptedAttachments.get(key);
+      return attempt?.auxiliaryTabId === tabId && !attempt.privateMailbox;
+    });
+    return hasApplicantEmployerFormWork(
+      observation,
+      auxiliaryTabForms.get(tabId),
+      { hasUploadedAttachment },
+    );
+  };
   const promoteEmployerAuxTab = (
     observation: ApplyFormObservation,
     tabId: string,
@@ -1422,6 +1433,7 @@ async function runApplyAgentPrivate(
     if (outcome === "confirmed") {
       failedSends.delete(id);
       challengeAttempts.clear();
+      clearDeferredPostSendInvalidations({ attemptedAttachments });
     }
     if (outcome === "failed" && evidence !== undefined)
       failedSends.set(id, {
@@ -1436,6 +1448,13 @@ async function runApplyAgentPrivate(
     sendOutcome = aggregateSendOutcome(sendDecisions.values());
     if (sendingForm?.sendCallId === id && outcome === "failed") {
       sendingForm = null;
+      flushDeferredPostSendInvalidations({
+        attemptedAttachments,
+        reviewAttachments,
+        retainedAttachmentsSeen,
+        uploadResets,
+        invalidatedUploads,
+      });
       if (primaryObservation) {
         reconcileReview(primaryObservation);
         saveProgress(primaryObservation);
@@ -2432,6 +2451,7 @@ async function runApplyAgentPrivate(
     if (!observation) return;
     const activeAux = auxiliaryTab(observation);
     if (!activeAux) {
+      lastClosedAuxPreActionSnapshot = null;
       lastPrimaryPreActionSnapshot = buildPrimaryPrePressSnapshot(observation);
       return;
     }
@@ -2466,14 +2486,19 @@ async function runApplyAgentPrivate(
       observation,
       targetSendId,
       activeAuxTabId: observation ? auxiliaryTab(observation)?.id : undefined,
+      isPrivateAuxTab,
       employerAuxiliarySendSnapshots,
       canBindAuxiliarySnapshotToSend,
       promoteEmployerAuxTab,
+      markEmployerAuxTabPromoted: (tabId) => {
+        employerBoundAuxiliaryTabs.add(tabId);
+      },
       auxiliaryTabForms,
       reviewAttachments,
       attemptedAttachments,
       lastAuxPreActionSnapshots,
       lastClosedAuxPreActionSnapshot,
+      lastPrimaryPreActionSnapshot,
       primaryFilledCount: filled.length,
       isSafeValue: isSafeReviewEntry,
       redactText: redactVerificationText,
@@ -2872,6 +2897,9 @@ async function runApplyAgentPrivate(
           content: `Send ledger: sendCallId=${uncertainSend} remains uncertain. Inspect the employer site or mailbox and record its outcome. If you decide to press Send again, use submit_application so the new press gets its own intent.${includePage ? `\n\n${describeView(before)}` : ""}`,
         };
     }
+    if (!auxiliaryTab(before) && proposal.tool === "navigate") {
+      lastClosedAuxPreActionSnapshot = null;
+    }
     if (proposal.tool === "click" || proposal.tool === "follow_link") {
       capturePreActionSnapshot(before);
     }
@@ -2993,6 +3021,7 @@ async function runApplyAgentPrivate(
           onWriteAccepted: () => {
             if (!auxTabState) {
               sendingForm = null;
+              lastClosedAuxPreActionSnapshot = null;
             } else {
               if (sendingAuxiliaryTab?.tabId === auxTabState.tabId) {
                 sendingAuxiliaryTab = null;
@@ -3284,6 +3313,13 @@ async function runApplyAgentPrivate(
             : null;
         if (sendingForm && !activeAuxiliaryTab) {
           sendingForm = null;
+          flushDeferredPostSendInvalidations({
+            attemptedAttachments,
+            reviewAttachments,
+            retainedAttachmentsSeen,
+            uploadResets,
+            invalidatedUploads,
+          });
           reconcileReview(prePress, { forNewSend: true });
         }
         if (activeAuxiliaryTab) {

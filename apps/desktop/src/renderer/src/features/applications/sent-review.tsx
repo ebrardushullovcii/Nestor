@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
-import type {
-  ApplicationDetails,
-  ApplicationReviewAnswer,
-  ApplicationReviewCard,
-  SentResume,
+import {
+  isNonApplicationSearchAnswer,
+  type ApplicationDetails,
+  type ApplicationReviewAnswer,
+  type ApplicationReviewCard,
+  type SentResume,
 } from "@nestor/contracts";
 import {
   ExternalLink,
@@ -369,7 +370,12 @@ function RecordedAnswers({
     : answers;
   // Every answer, whatever the search shows: the whole form in one paste.
   const allText = answers
-    .map((item) => item.question + "\n" + reviewAnswerText(item.answer))
+    .map(
+      (item) =>
+        formatReviewLabel(item.question, item.source, details) +
+        "\n" +
+        reviewAnswerText(item.answer),
+    )
     .join("\n\n");
   return (
     <section
@@ -631,6 +637,9 @@ export function SentReview(props: { details: ApplicationDetails }) {
       </ul>
     ) : null;
 
+  const visibleAnswers = (card?.answers ?? []).filter(
+    (item) => !isNonApplicationSearchAnswer(item, card?.pageUrl),
+  );
   if (!sent)
     return (
       // The detail's one disclosure style for work in progress: the same
@@ -665,9 +674,9 @@ export function SentReview(props: { details: ApplicationDetails }) {
         ) : null}
         {waiting}
         {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
-        {card?.answers.length ? (
+        {visibleAnswers.length ? (
           <RecordedAnswers
-            answers={card.answers}
+            answers={visibleAnswers}
             details={props.details}
             sent={false}
           />
@@ -715,8 +724,12 @@ export function SentReview(props: { details: ApplicationDetails }) {
       ) : null}
       {waiting}
       {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
-      {card?.answers.length ? (
-        <RecordedAnswers answers={card.answers} details={props.details} sent />
+      {visibleAnswers.length ? (
+        <RecordedAnswers
+          answers={visibleAnswers}
+          details={props.details}
+          sent
+        />
       ) : (
         <section
           aria-label="Submitted answers"

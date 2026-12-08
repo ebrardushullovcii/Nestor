@@ -5,7 +5,7 @@ import type { ApplicationReviewAnswer } from "./apply";
  * questions). Used both at DOM capture time and when rendering an Answer Sheet.
  */
 const STANDALONE_SEARCH_PROMPT_RE =
-  /^(?:search|search\s+(?:jobs?|roles?|positions?|openings?|vacancies|careers?|opportunities|listings?|offers?|keywords?|here|site|by\s+[\p{L}\p{N}\s-]{1,40})|filter(?:\s+(?:jobs?|roles?|positions?|openings?|offers?|listings?|by\s+[\p{L}\p{N}\s-]{1,40}))?|find\s+(?:jobs?|roles?|a\s+job|openings?)|keyword(?:s)?|szukaj(?:\s+[\p{L}\p{N}\s-]{1,30})?|suche(?:n)?(?:\s+[\p{L}\p{N}\s-]{1,30})?|rechercher(?:\s+[\p{L}\p{N}\s-]{1,30})?|buscar(?:\s+[\p{L}\p{N}\s-]{1,30})?)$/iu;
+  /^(?:search|search\s+(?:jobs?|roles?|positions?|openings?|vacancies|careers?|opportunities|listings?|offers?|keywords?|here|site|by\s+[\p{L}\p{N}\s-]{1,40})|filter(?:\s+(?:jobs?|roles?|positions?|openings?|offers?|listings?|by\s+[\p{L}\p{N}\s-]{1,40}))?|find\s+(?:jobs?|roles?|a\s+job|openings?)|szukaj(?:\s+[\p{L}\p{N}\s-]{1,30})?|suche(?:n)?(?:\s+[\p{L}\p{N}\s-]{1,30})?|rechercher(?:\s+[\p{L}\p{N}\s-]{1,30})?|buscar(?:\s+[\p{L}\p{N}\s-]{1,30})?)$/iu;
 
 const LISTING_SEARCH_PATH_RE =
   /^\/(?:jobs|careers|search|openings|positions|vacancies|listings|offers)(?:\/(?:search|all|list))?\/?$/iu;

@@ -2553,15 +2553,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             }),
           }
         : null;
-      const mergedRecorded = retainedForSend
-        ? (mergeApplyReviewCards(retainedForSend, recorded) ?? recorded)
+      // Filter earlier-attempt `retainedForSend` against prior invalidations
+      // before merging, NEVER stripping `recorded.attachments` (which already
+      // holds the exact attachments captured on the form BEFORE the press —
+      // including pre-click attachments recovered after an out-of-band click
+      // cleared the file input in place).
+      const filteredRetainedForSend = retainedForSend
+        ? (filterInvalidatedReviewAttachments(
+            retainedForSend,
+            attemptProgress?.invalidatedUploadReceipts,
+            prePress.observation.pageUrl,
+          ) ?? retainedForSend)
+        : null;
+      const filteredRecorded = filteredRetainedForSend
+        ? (mergeApplyReviewCards(filteredRetainedForSend, recorded) ?? recorded)
         : recorded;
-      const filteredRecorded =
-        filterInvalidatedReviewAttachments(
-          mergedRecorded,
-          attemptProgress?.invalidatedUploadReceipts,
-          prePress.observation.pageUrl,
-        ) ?? mergedRecorded;
       sendSnapshots.set(sendCallId, {
         sendCallId,
         observation: prePress.observation,

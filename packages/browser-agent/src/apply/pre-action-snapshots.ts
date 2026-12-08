@@ -117,6 +117,10 @@ export function resolveOutOfBandAuxiliarySnapshot(params: {
   observation: ApplyFormObservation | null;
   targetSendId: string | undefined;
   activeAuxTabId: string | undefined;
+  isPrivateAuxTab: (
+    observation: ApplyFormObservation,
+    tabId: string,
+  ) => boolean;
   employerAuxiliarySendSnapshots: ReadonlyMap<
     string,
     EmployerAuxiliarySendSnapshot
@@ -129,6 +133,7 @@ export function resolveOutOfBandAuxiliarySnapshot(params: {
     observation: ApplyFormObservation,
     tabId: string,
   ) => boolean;
+  markEmployerAuxTabPromoted: (tabId: string) => void;
   auxiliaryTabForms: ReadonlyMap<string, AuxiliaryTabFormState>;
   reviewAttachments: ReadonlyMap<
     string,
@@ -140,6 +145,7 @@ export function resolveOutOfBandAuxiliarySnapshot(params: {
     EmployerAuxiliaryPrePressResult
   >;
   lastClosedAuxPreActionSnapshot: EmployerAuxiliaryPrePressResult | null;
+  lastPrimaryPreActionSnapshot: PrimaryOutOfBandPrePress | null;
   primaryFilledCount: number;
   isSafeValue: (entry: ApplyAgentResult["filled"][number]) => boolean;
   redactText: (text: string) => string;
@@ -148,14 +154,17 @@ export function resolveOutOfBandAuxiliarySnapshot(params: {
     observation,
     targetSendId,
     activeAuxTabId,
+    isPrivateAuxTab,
     employerAuxiliarySendSnapshots,
     canBindAuxiliarySnapshotToSend,
     promoteEmployerAuxTab,
+    markEmployerAuxTabPromoted,
     auxiliaryTabForms,
     reviewAttachments,
     attemptedAttachments,
     lastAuxPreActionSnapshots,
     lastClosedAuxPreActionSnapshot,
+    lastPrimaryPreActionSnapshot,
     primaryFilledCount,
     isSafeValue,
     redactText,
@@ -166,48 +175,57 @@ export function resolveOutOfBandAuxiliarySnapshot(params: {
   if (
     observation &&
     activeAuxTabId &&
-    canBindAuxiliarySnapshotToSend(targetSendId, activeAuxTabId) &&
-    promoteEmployerAuxTab(observation, activeAuxTabId)
+    !isPrivateAuxTab(observation, activeAuxTabId) &&
+    canBindAuxiliarySnapshotToSend(targetSendId, activeAuxTabId)
   ) {
-    const live = buildLiveEmployerAuxiliaryPrePressSnapshot({
-      observation,
-      activeAuxTabId,
-      auxiliaryTabForms,
-      reviewAttachments,
-      attemptedAttachments,
-      isSafeValue,
-      redactText,
-    });
+    // Check a cached pre-action snapshot captured BEFORE a post-click redirect
+    // (e.g. `/jobs/4092/apply` -> `/thank-you`) even if the confirmation route
+    // reset the live form bucket.
     const preAction = lastAuxPreActionSnapshots.get(activeAuxTabId) ?? null;
-    if (
-      live &&
-      (live.sendSnapshot.reviewFilled.length > 0 ||
-        live.sendSnapshot.attachments.length > 0)
-    ) {
-      return preAction &&
-        live.sendSnapshot.attachments.length === 0 &&
-        preAction.sendSnapshot.attachments.length > 0
-        ? {
-            prePressSnapshot: {
-              ...live.prePressSnapshot,
-              review: {
-                ...live.prePressSnapshot.review,
-                reviewAttachments: [...preAction.sendSnapshot.attachments],
+    const promoted =
+      promoteEmployerAuxTab(observation, activeAuxTabId) || Boolean(preAction);
+    if (promoted) {
+      if (preAction) markEmployerAuxTabPromoted(activeAuxTabId);
+      const live = buildLiveEmployerAuxiliaryPrePressSnapshot({
+        observation,
+        activeAuxTabId,
+        auxiliaryTabForms,
+        reviewAttachments,
+        attemptedAttachments,
+        isSafeValue,
+        redactText,
+      });
+      if (
+        live &&
+        (live.sendSnapshot.reviewFilled.length > 0 ||
+          live.sendSnapshot.attachments.length > 0)
+      ) {
+        return preAction &&
+          live.sendSnapshot.attachments.length === 0 &&
+          preAction.sendSnapshot.attachments.length > 0
+          ? {
+              prePressSnapshot: {
+                ...live.prePressSnapshot,
+                review: {
+                  ...live.prePressSnapshot.review,
+                  reviewAttachments: [...preAction.sendSnapshot.attachments],
+                },
               },
-            },
-            sendSnapshot: {
-              ...live.sendSnapshot,
-              attachments: [...preAction.sendSnapshot.attachments],
-            },
-          }
-        : live;
+              sendSnapshot: {
+                ...live.sendSnapshot,
+                attachments: [...preAction.sendSnapshot.attachments],
+              },
+            }
+          : live;
+      }
+      if (preAction) return preAction;
+      return live;
     }
-    if (preAction) return preAction;
-    return live;
   }
   if (
     !activeAuxTabId &&
     lastClosedAuxPreActionSnapshot &&
+    lastPrimaryPreActionSnapshot === null &&
     canBindAuxiliarySnapshotToSend(
       targetSendId,
       lastClosedAuxPreActionSnapshot.sendSnapshot.tabId,

@@ -17134,3 +17134,714 @@ test("excludes job-board search-box noise from reviewFilled and rewrites interna
     "answerLibrary.form_answer_31",
   );
 });
+
+test("review-hardening edge cases: unrecognized OWA webmail stays isolated, abandoned aux tab cannot steal primary receipt, redirected/CV-only unlinked aux tabs recover, failed-send deferred rejections flush, and chip-only confirms keep clean progress", async () => {
+  const cvBytes = new TextEncoder().encode("%PDF-1.4\nhardening-cv");
+  const cvSha = createHash("sha256").update(cvBytes).digest("hex");
+
+  // 1. Unrecognized webmail (/owa/ with "Add a subject" + "Type your message here" + PDF)
+  //    MUST NOT promote as an employer ATS or leak URL/body/native label.
+  {
+    const paywallUrl =
+      "https://board.example.test/onboarding/step_3?context=paywall";
+    const owaUrl = "https://workspace.custom-corp.test/owa/";
+    const secretSubject = "Confidential OWA subject line";
+    const secretBody = "Confidential OWA message body";
+    const secretDropzone = "Private OWA attachment dropzone";
+    const formTab = {
+      id: "form",
+      url: paywallUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const paywallPage = page({ url: paywallUrl, controls: [], actions: [] });
+    const source = { ...paywallPage, tabs: [formTab] };
+    const owaControls: RawApplyControl[] = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "owa-subject",
+        name: "subject",
+        label: "Add a subject",
+        value: "",
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "owa-body",
+        name: "body",
+        inputType: "textarea",
+        label: "Type your message here",
+        value: "",
+      },
+      {
+        ...nameControl(),
+        index: 2,
+        id: "owa-file",
+        name: "file",
+        inputType: "file",
+        label: secretDropzone,
+        value: "",
+        upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+      },
+    ];
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() =>
+      Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-owa",
+        content: "Send ledger: sendCallId=send-owa, submitted.",
+      }),
+    );
+    const savedProgress: ApplicationAttemptProgress[] = [];
+    const input = config(source, {
+      submitApplication,
+      saveAttemptProgress: (entry) => savedProgress.push(entry),
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = paywallUrl;
+    input.sources.documents = [
+      {
+        id: "document_resume_owa",
+        fileName: "alex-resume.pdf",
+        label: "Your CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: owaUrl,
+        title: "Mail - OWA",
+        controls: owaControls,
+        actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: owaUrl,
+            title: "Mail - OWA",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: owaUrl });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const fileInput = owaControls[2];
+      fileInput.value = uploaded.name;
+      fileInput.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, paywallPage, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: owaUrl } },
+        { name: "type", args: { ref: "c0", text: secretSubject } },
+        { name: "type", args: { ref: "c1", text: secretBody } },
+        {
+          name: "upload",
+          args: { ref: "c2", documentId: "document_resume_owa" },
+        },
+        { name: "submit_application", id: "send-owa", args: { ref: "a0" } },
+        done,
+      ]),
+    );
+    const durable = JSON.stringify({
+      result,
+      savedProgress,
+      prePress: submitApplication.mock.calls[0]?.[1],
+    });
+    for (const forbidden of [
+      "workspace.custom-corp.test",
+      "/owa/",
+      secretSubject,
+      secretBody,
+      secretDropzone,
+    ]) {
+      expect(durable).not.toContain(forbidden);
+    }
+  }
+
+  // 2. Abandoned auxiliary tab closed after clicking Preview must NOT supply the
+  //    receipt when the agent subsequently submits a site-prefilled primary form via click.
+  {
+    const primaryUrl = "https://careers.primary-b.example/apply/b";
+    const auxUrl = "https://ats.abandoned-a.example/apply/a";
+    const formTab = {
+      id: "form",
+      url: primaryUrl,
+      title: "Role B",
+      active: true,
+      primary: true,
+    };
+    const primaryPage = page({
+      url: primaryUrl,
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "b-name",
+          name: "fullName",
+          label: "Full Name",
+          value: "Alex Prefilled",
+        },
+      ],
+      actions: [
+        { index: 0, label: "Submit B", visible: true, disabled: false },
+      ],
+    });
+    const source = { ...primaryPage, tabs: [formTab] };
+    const auxControls: RawApplyControl[] = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "a-name",
+        name: "firstName",
+        label: "First Name",
+        value: "",
+      },
+    ];
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: "send-primary-b",
+        content: "Send ledger: confirmed.",
+      }),
+    );
+    const input = config(source, { recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = primaryUrl;
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: auxUrl,
+        title: "Role A",
+        controls: auxControls,
+        actions: [
+          { index: 0, label: "Preview", visible: true, disabled: false },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: auxUrl,
+            title: "Role A",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: auxUrl });
+    };
+    input.hands.closeTab = () => {
+      Object.assign(source, primaryPage, { tabs: [formTab] });
+      return Promise.resolve({ ok: true as const, url: primaryUrl });
+    };
+    input.hands.clickElement = () => {
+      if (source.url === primaryUrl) {
+        source.bodyText = "Role B submitted!";
+      }
+      return Promise.resolve({ ok: true, observedValue: "Clicked" });
+    };
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: auxUrl } },
+        {
+          name: "type",
+          args: {
+            ref: "c0",
+            text: "Abandoned A",
+            storedFactId: "profile.firstName",
+          },
+        },
+        { name: "click", args: { ref: "a0" } },
+        { name: "close_tab", args: { tabId: "tab1" } },
+        { name: "click", args: { ref: "a0" } },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "send-primary-b",
+            outcome: "confirmed",
+            evidence: "Role B submitted!",
+          },
+        },
+        done,
+      ]),
+    );
+    expect(result.finalUrl).toBe(primaryUrl);
+    expect(
+      recordSendOutcome.mock.calls[0]?.[0]?.prePressSnapshot?.observation
+        .pageUrl,
+    ).toBe(primaryUrl);
+    expect(JSON.stringify(result.reviewFilled)).not.toContain("Abandoned A");
+  }
+
+  // 3. Unlinked aux ATS staying open after out-of-band click + redirect to `/thank-you`
+  //    recovers cached pre-click snapshot, AND CV-only unlinked aux ATS promotes on submit_application.
+  for (const variant of ["redirect_to_thank_you", "cv_only_submit"] as const) {
+    const paywallUrl =
+      "https://board.example.test/onboarding/step_3?context=paywall";
+    const atsUrl =
+      "https://ats.unlinked-employer.example/jobs/4324604007/apply";
+    const thankYouUrl = "https://ats.unlinked-employer.example/thank-you";
+    const formTab = {
+      id: "form",
+      url: paywallUrl,
+      title: "Paywall",
+      active: true,
+      primary: true,
+    };
+    const paywallPage = page({ url: paywallUrl, controls: [], actions: [] });
+    const source = { ...paywallPage, tabs: [formTab] };
+    const atsControls: RawApplyControl[] =
+      variant === "cv_only_submit"
+        ? [
+            {
+              ...nameControl(),
+              index: 0,
+              id: "cv-only",
+              name: "resume",
+              inputType: "file",
+              label: "Resume / CV",
+              value: "",
+              upload: {
+                described: "",
+                nearby: "",
+                shown: false,
+                inputFiles: [],
+              },
+            },
+          ]
+        : [
+            {
+              ...nameControl(),
+              index: 0,
+              id: "fn",
+              name: "firstName",
+              label: "First Name",
+              value: "",
+            },
+            {
+              ...nameControl(),
+              index: 1,
+              id: "cv",
+              name: "resume",
+              inputType: "file",
+              label: "Resume / CV",
+              value: "",
+              upload: {
+                described: "",
+                nearby: "",
+                shown: false,
+                inputFiles: [],
+              },
+            },
+          ];
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => {
+      source.url = thankYouUrl;
+      source.controls = [];
+      source.actions = [];
+      source.bodyText = "Thank you for applying!";
+      source.tabs = [
+        { ...formTab, active: false },
+        {
+          id: "tab1",
+          url: thankYouUrl,
+          title: "Thank you",
+          active: true,
+          primary: false,
+        },
+      ];
+      return Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: `send-${variant}`,
+        content: `Send ledger: sendCallId=send-${variant}, outcome_uncertain.`,
+      });
+    });
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: `send-${variant}`,
+        content: "Send ledger: confirmed.",
+      }),
+    );
+    const input = config(source, { submitApplication, recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = paywallUrl;
+    input.sources.documents = [
+      {
+        id: "document_resume_unlinked",
+        fileName: "alex-resume.pdf",
+        label: "Your CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: atsUrl,
+        title: "Apply",
+        controls: atsControls,
+        actions: [
+          { index: 0, label: "Complete", visible: true, disabled: false },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsUrl,
+            title: "Apply",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: atsUrl });
+    };
+    input.hands.uploadFile = (ref, uploaded) => {
+      const idx = ref === "c0" ? 0 : 1;
+      const target = atsControls[idx];
+      target.value = uploaded.name;
+      target.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.clickElement = () => {
+      source.url = thankYouUrl;
+      source.controls = [];
+      source.actions = [];
+      source.bodyText = "Thank you for applying!";
+      source.tabs = [
+        { ...formTab, active: false },
+        {
+          id: "tab1",
+          url: thankYouUrl,
+          title: "Thank you",
+          active: true,
+          primary: false,
+        },
+      ];
+      return Promise.resolve({ ok: true, observedValue: "Complete" });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, paywallPage, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const steps =
+      variant === "cv_only_submit"
+        ? [
+            { name: "open_tab", args: { url: atsUrl } },
+            {
+              name: "upload",
+              args: { ref: "c0", documentId: "document_resume_unlinked" },
+            },
+            {
+              name: "submit_application",
+              id: `send-${variant}`,
+              args: { ref: "a0" },
+            },
+            {
+              name: "record_send_outcome",
+              args: {
+                sendCallId: `send-${variant}`,
+                outcome: "confirmed",
+                evidence: "Thank you for applying!",
+              },
+            },
+            done,
+          ]
+        : [
+            { name: "open_tab", args: { url: atsUrl } },
+            {
+              name: "type",
+              args: {
+                ref: "c0",
+                text: "Alex",
+                storedFactId: "profile.firstName",
+              },
+            },
+            {
+              name: "upload",
+              args: { ref: "c1", documentId: "document_resume_unlinked" },
+            },
+            { name: "click", args: { ref: "a0" } },
+            {
+              name: "record_send_outcome",
+              args: {
+                sendCallId: `send-${variant}`,
+                outcome: "confirmed",
+                evidence: "Thank you for applying!",
+              },
+            },
+            done,
+          ];
+
+    const result = await runApplyAgent(input, model(steps));
+    expect(result.finalUrl).toBe(atsUrl);
+    expect(result.reviewAttachments).toEqual([
+      expect.objectContaining({
+        fileName: "alex-resume.pdf",
+        savedSha256: cvSha,
+        controlLabel: "Resume / CV",
+      }),
+    ]);
+    const snap =
+      variant === "cv_only_submit"
+        ? submitApplication.mock.calls[0]?.[1]
+        : recordSendOutcome.mock.calls[0]?.[0]?.prePressSnapshot;
+    expect(snap?.observation.pageUrl).toBe(atsUrl);
+    expect(snap?.review.reviewAttachments).toEqual([
+      expect.objectContaining({
+        fileName: "alex-resume.pdf",
+        savedSha256: cvSha,
+        controlLabel: "Resume / CV",
+      }),
+    ]);
+  }
+
+  // 4. Failed send after navigating to a same-origin retry screen flushes the
+  //    deferred upload rejection so the next submit does NOT carry the rejected CV.
+  {
+    const formUrl = "https://careers.retry-flush.example/apply";
+    const retryUrl = "https://careers.retry-flush.example/apply/retry";
+    const cvControl: RawApplyControl = {
+      ...nameControl(),
+      index: 0,
+      id: "retry-cv",
+      name: "resume",
+      inputType: "file",
+      label: "CV",
+      value: "",
+      upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+    };
+    const source = page({
+      url: formUrl,
+      controls: [cvControl],
+      actions: [{ index: 0, label: "Submit", visible: true, disabled: false }],
+    });
+    const submitApplication =
+      vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>();
+    submitApplication
+      .mockImplementationOnce(() => {
+        // First send fails with inline CV rejection while sendingForm is active.
+        cvControl.value = "";
+        cvControl.invalid = true;
+        cvControl.upload = {
+          described: "",
+          nearby: "Invalid PDF file",
+          shown: false,
+          inputFiles: [],
+          network: "rejected",
+        };
+        source.links = [
+          {
+            index: 0,
+            label: "Continue to retry",
+            href: retryUrl,
+            target: "",
+            topOffset: 0,
+            visible: true,
+          },
+        ];
+        return Promise.resolve({
+          outcome: "outcome_uncertain" as const,
+          sendCallId: "send-fail-1",
+          content: "Send ledger: sendCallId=send-fail-1, outcome_uncertain.",
+        });
+      })
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          outcome: "submitted" as const,
+          sendCallId: "send-retry-2",
+          content: "Send ledger: sendCallId=send-retry-2, submitted.",
+        }),
+      );
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >((args) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: args.sendCallId,
+        content: "Outcome recorded.",
+      }),
+    );
+    const input = config(source, { submitApplication, recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = formUrl;
+    input.sources.documents = [
+      {
+        id: "document_resume_retry",
+        fileName: "alex-resume.pdf",
+        label: "Your CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBytes),
+      },
+    ];
+    input.hands.uploadFile = (_ref, uploaded) => {
+      cvControl.value = uploaded.name;
+      cvControl.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.followLink = () => {
+      // Navigate to a same-origin button-only retry screen BEFORE reporting failure.
+      source.url = retryUrl;
+      source.controls = [];
+      source.links = [];
+      source.actions = [
+        { index: 0, label: "Submit anyway", visible: true, disabled: false },
+      ];
+      return Promise.resolve({ ok: true, url: retryUrl });
+    };
+
+    await runApplyAgent(
+      input,
+      model([
+        {
+          name: "upload",
+          args: { ref: "c0", documentId: "document_resume_retry" },
+        },
+        { name: "submit_application", id: "send-fail-1", args: { ref: "a0" } },
+        { name: "follow_link", args: { ref: "l0" } },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "send-fail-1",
+            outcome: "failed",
+            evidence: "Invalid PDF file",
+          },
+        },
+        { name: "submit_application", id: "send-retry-2", args: { ref: "a0" } },
+        done,
+      ]),
+    );
+    // The second send on the button-only retry screen MUST NOT carry the rejected CV!
+    expect(
+      submitApplication.mock.calls[1]?.[1]?.review.reviewAttachments,
+    ).toEqual([]);
+  }
+
+  // 5. Restored chip-only CV (`observedWithoutControl`) disappearing on confirmed
+  //    submit must NOT write a bogus `removed` invalidation into savedProgress.
+  {
+    const reviewUrl = "https://careers.chip-only.example/apply/review";
+    const source = page({
+      url: reviewUrl,
+      bodyText: "Review your application\nAttached CV: alex-resume.pdf",
+      controls: [],
+      actions: [{ index: 0, label: "Submit", visible: true, disabled: false }],
+    });
+    const savedProgress: ApplicationAttemptProgress[] = [];
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => {
+      // Confirmed submit replaces the page body in place, removing the chip.
+      source.bodyText = "Thank you for applying!";
+      return Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: "send-chip-only",
+        content: "Send ledger: sendCallId=send-chip-only, outcome_uncertain.",
+      });
+    });
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >((args) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: args.sendCallId,
+        content: "Outcome recorded.",
+      }),
+    );
+    const input = config(source, {
+      submitApplication,
+      recordSendOutcome,
+      saveAttemptProgress: (entry) => savedProgress.push(entry),
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = reviewUrl;
+    input.priorUploadReceipts = [
+      {
+        fieldKey: `${reviewUrl}||field:file:0|CV`,
+        field: "CV",
+        label: "Your CV",
+        fileName: "alex-resume.pdf",
+        documentId: "document_resume_chip_only",
+        savedSha256: cvSha,
+        origin: "https://careers.chip-only.example",
+        pageUrl: reviewUrl,
+      },
+    ];
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        {
+          name: "submit_application",
+          id: "send-chip-only",
+          args: { ref: "a0" },
+        },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "send-chip-only",
+            outcome: "confirmed",
+            evidence: "Thank you for applying!",
+          },
+        },
+        done,
+      ]),
+    );
+    expect(result.outcome).toBe("submitted");
+    expect(result.reviewAttachments).toEqual([
+      expect.objectContaining({
+        fileName: "alex-resume.pdf",
+        savedSha256: cvSha,
+      }),
+    ]);
+    expect(
+      savedProgress.flatMap((entry) => entry.invalidatedUploadReceipts ?? []),
+    ).toEqual([]);
+  }
+});

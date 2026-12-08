@@ -414,7 +414,9 @@ describe("Applications", () => {
       ids[1]!,
       `state = 'stopped', error = '${reason.replaceAll("'", "''")}'`,
     );
-    store.sql("UPDATE tracker SET status = 'withdrawn' WHERE job_id = ?").run(ids[1]!);
+    store
+      .sql("UPDATE tracker SET status = 'withdrawn' WHERE job_id = ?")
+      .run(ids[1]!);
     renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
     const explanation = await screen.findByText(reason);
     expect(explanation.closest("details")).toBeNull();
@@ -2162,5 +2164,58 @@ describe("the ACTION NEEDED line on an application", () => {
     );
     await screen.findByText("Confirmed sent — moved to Applied.");
     expect(sendApplication).not.toHaveBeenCalled();
+  });
+
+  it("filters stored search-box noise and raw internal provenance keys in SentReview display and Copy all", async () => {
+    const jobId = ids[0]!;
+    const originalGetDetails = window.nestor.jobFinder.getApplicationDetails;
+    window.nestor.jobFinder.getApplicationDetails = vi.fn(
+      async (input: { id: number }) => {
+        const base = await originalGetDetails(input);
+        if (!base || !base.reviewCard) return base;
+        return {
+          ...base,
+          reviewCard: {
+            ...base.reviewCard,
+            pageUrl: "https://employer.example.test/job/95448019",
+            answers: [
+              {
+                fieldKey:
+                  "https://employer.example.test/jobs||field:text:0|Join us — search — Open roles",
+                control: "text" as const,
+                sourceId: "observed.c1",
+                question: "Join us — search — Open roles",
+                answer: "Kotlin",
+                source: "shown on the form",
+                written: false,
+                groundedIn: [],
+              },
+              {
+                fieldKey:
+                  "https://employer.example.test/job/95448019||field:text:0|Expected pay",
+                control: "text" as const,
+                sourceId: "answerLibrary.form_answer_31",
+                question: "Expected pay",
+                answer: "76",
+                source: 'your saved answer "Pay expectation"',
+                written: true,
+                groundedIn: ["answerLibrary.form_answer_31"],
+              },
+            ],
+          },
+        };
+      },
+    );
+
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    await screen.findByText("Expected pay");
+    expect(screen.queryByText("Kotlin")).toBeNull();
+    expect(screen.queryByText(/answerLibrary\.form_answer_31/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy all answers" }));
+    await screen.findByRole("button", { name: "Copied answers" });
+    const copied = String(writeClipboardText.mock.calls.at(-1)?.[0] ?? "");
+    expect(copied).toContain("Expected pay\n76");
+    expect(copied).not.toContain("Kotlin");
   });
 });
