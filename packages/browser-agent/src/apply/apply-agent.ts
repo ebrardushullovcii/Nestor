@@ -140,6 +140,7 @@ import {
   controlValueFingerprint,
   countPositiveNonEditableFileMentionsBySurface,
 } from "./form-facts";
+import { createChallengeAttemptLedger } from "./challenge-attempts";
 import { createFieldWriteLedger } from "./field-write-changes";
 import { questionLabel } from "./question-text";
 import {
@@ -460,6 +461,7 @@ async function runApplyAgentPrivate(
   const fieldWrites = createFieldWriteLedger({
     isPrivate: (value, field) => isPrivateReviewValue(value, field),
   });
+  const challengeAttempts = createChallengeAttemptLedger();
   const reviewLabels = new Map<string, string>();
   const primaryBucket: ReviewFormBucket = {
     reviewFilled,
@@ -835,6 +837,13 @@ async function runApplyAgentPrivate(
     return auxId
       ? `tab:${auxId}|${screenKey(observation)}`
       : screenKey(observation);
+  };
+  const isTrackedFormPage = (
+    observation: ApplyFormObservation | null,
+  ): observation is ApplyFormObservation => {
+    if (!observation) return false;
+    const aux = auxiliaryTab(observation);
+    return !aux || isTrackedEmployerAuxTab(observation, aux.id);
   };
   const primaryCandidateUrls = (observation: ApplyFormObservation) => [
     primaryObservation?.url,
@@ -1336,6 +1345,7 @@ async function runApplyAgentPrivate(
       summary,
       attachmentFact,
       currentWriteScreen ? fieldWrites.fact(currentWriteScreen) : "",
+      currentWriteScreen ? challengeAttempts.fact(currentWriteScreen) : "",
       ...[...failedSends.keys()].map(failedSendFact),
       ...(uploads
         ? [
@@ -1387,7 +1397,10 @@ async function runApplyAgentPrivate(
           code,
         );
     }
-    if (outcome === "confirmed") failedSends.delete(id);
+    if (outcome === "confirmed") {
+      failedSends.delete(id);
+      challengeAttempts.clear();
+    }
     if (outcome === "failed" && evidence !== undefined)
       failedSends.set(id, {
         pageUrl: safePageUrl(
@@ -1501,6 +1514,8 @@ async function runApplyAgentPrivate(
     const codeControl = verificationControl(next);
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
+    if (isTrackedFormPage(next))
+      challengeAttempts.recordObservation(tabScreenKey(next), next);
     if (activeAuxiliary) {
       if (sendingAuxiliaryTab?.tabId !== activeAuxiliary.id) {
         reconcileAttachments(next, {
@@ -3652,6 +3667,50 @@ async function runApplyAgentPrivate(
     if (!auxiliaryTab(outcome.observation) && uploadFacts.length)
       note(`Upload facts: ${JSON.stringify(uploadFacts)}`);
     if (
+      proposal.tool === "click" &&
+      (outcome.kind === "moved" || outcome.kind === "refused") &&
+      isTrackedFormPage(before)
+    ) {
+      const clicked = [
+        ...before.controls,
+        ...before.actions,
+        ...before.links,
+        ...before.clickables,
+      ].find((entry) => entry.ref === proposal.ref);
+      challengeAttempts.recordClick(
+        tabScreenKey(before),
+        tabScreenKey(outcome.observation),
+        before,
+        {
+          ref: proposal.ref,
+          label: clicked?.label,
+          frameOrigin: clicked?.frame?.origin,
+        },
+        outcome.clickFacts,
+        isTrackedFormPage(outcome.observation) ? outcome.observation : null,
+        { refused: outcome.kind === "refused" },
+      );
+    }
+    if (
+      proposal.tool === "scroll" &&
+      outcome.kind === "moved" &&
+      isTrackedFormPage(before)
+    ) {
+      challengeAttempts.invalidateViewport(tabScreenKey(before));
+    }
+    if (
+      proposal.tool === "wait" &&
+      outcome.kind === "moved" &&
+      isTrackedFormPage(before)
+    ) {
+      challengeAttempts.recordWait(
+        tabScreenKey(before),
+        tabScreenKey(outcome.observation),
+        proposal.milliseconds,
+        isTrackedFormPage(outcome.observation) ? outcome.observation : null,
+      );
+    }
+    if (
       (proposal.tool === "type" ||
         proposal.tool === "select" ||
         proposal.tool === "set_checkbox" ||
@@ -3699,10 +3758,33 @@ async function runApplyAgentPrivate(
   } catch (error) {
     opening = `The initial read failed: ${describeBrowserError(error, "The browser failed.")}. Recover with observe, wait or navigate.`;
   }
+  let visualBefore: ApplyFormObservation | null = null;
   const visualTools = createVisualPageTools(
     config.hands,
     readPage,
     describeView,
+    {
+      onScreenshot: (input, image) => {
+        if (isTrackedFormPage(page))
+          challengeAttempts.recordScreenshot(
+            tabScreenKey(page),
+            page,
+            input.frame,
+            image,
+          );
+      },
+      onPointer: (input, result, after) => {
+        const before = visualBefore ?? after;
+        if (isTrackedFormPage(before))
+          challengeAttempts.recordPointer(
+            tabScreenKey(before),
+            tabScreenKey(after),
+            input,
+            result,
+            isTrackedFormPage(after) ? after : null,
+          );
+      },
+    },
   );
   let keyboardBefore: ApplyFormObservation | null = null;
   const keyboardTools = createKeyboardTools(
@@ -3731,6 +3813,7 @@ async function runApplyAgentPrivate(
               tool.definition.function.name === definition.function.name,
           );
           if (visual) {
+            visualBefore = page;
             keyboardBefore = page;
             return visual.execute(raw, context);
           }

@@ -91,6 +91,7 @@ export type ApplyExecutionOutcome =
       note: string;
       observation: ApplyFormObservation;
       progress: boolean;
+      clickFacts?: ApplyWriteResult["clickFacts"];
       openSendPress?: OpenSendPress;
     }
   | {
@@ -98,6 +99,7 @@ export type ApplyExecutionOutcome =
       reason: string;
       observation: ApplyFormObservation;
       uploadFailed?: boolean;
+      clickFacts?: ApplyWriteResult["clickFacts"];
       openSendPress?: OpenSendPress;
     }
   | {
@@ -1005,6 +1007,7 @@ export async function executeApplyProposal(
     };
   }
   let pressNote = "";
+  let clickFacts: ApplyWriteResult["clickFacts"] | undefined;
   let openSendPress: OpenSendPress | undefined;
   if (proposal.tool === "wait") await config.hands.wait(proposal.milliseconds);
   else if (proposal.tool === "scroll")
@@ -1030,7 +1033,7 @@ export async function executeApplyProposal(
       const written = result as ApplyWriteResult;
       pressNote += ` Result: ${written.ok ? written.observedValue : written.error}.${writeFacts(written, undefined, undefined, false, { query: control?.value, storeContextPart: deps.storeContextPart })}`;
     }
-    const clickFacts = "clickFacts" in result ? result.clickFacts : undefined;
+    clickFacts = "clickFacts" in result ? result.clickFacts : undefined;
     if (clickFacts)
       pressNote += ` Press facts (requestsAfterClick lists only requests the harness observed): ${JSON.stringify(clickFacts)}.`;
     if (sendCallId)
@@ -1042,6 +1045,7 @@ export async function executeApplyProposal(
       return {
         ...failed(result.error + pressNote),
         observation: await config.hands.observe(),
+        ...(clickFacts ? { clickFacts } : {}),
         ...(openSendPress ? { openSendPress } : {}),
       };
   }
@@ -1062,6 +1066,7 @@ export async function executeApplyProposal(
     note: `Completed ${proposal.tool}.${tabNote}${pressNote}`,
     observation: after,
     progress: observation.signature !== after.signature,
+    ...(clickFacts ? { clickFacts } : {}),
     ...(openSendPress ? { openSendPress } : {}),
   };
 }

@@ -16064,3 +16064,212 @@ test("finish.sendOutcome confirmation runs before closeAuxiliaryTabs (surviving 
     ]);
   }
 });
+
+test("surfaces failed visual CAPTCHA attempt history across screenshot and pointer turns so the model can hand off without looping or code vetoes", async () => {
+  const formUrl =
+    "https://careers.example.test/apply/abc123/fullstack-engineer?source=board";
+  const checkboxFrame = {
+    id: "frame1",
+    name: "a-recaptcha",
+    origin: "https://www.google.com",
+    bounds: { x: 100, y: 480, width: 304, height: 78 },
+  };
+  const challengeFrame = {
+    id: "frame2",
+    name: "c-recaptcha",
+    origin: "https://www.google.com",
+    bounds: { x: 140, y: 120, width: 400, height: 580 },
+  };
+  let showChallengeGrid = false;
+  let verifyAttempted = false;
+  const source = page({
+    url: formUrl,
+    title: "Apply - Example Corp",
+    bodyText: "Apply for Fullstack Engineer\nHuman Check",
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "first-name",
+        name: "firstName",
+        label: "First Name",
+        value: "Alex",
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        tagName: "textarea",
+        inputType: "textarea",
+        id: "g-recaptcha-response",
+        name: "g-recaptcha-response",
+        label: "Site verification response",
+        visible: false,
+        required: false,
+        value: "",
+      },
+    ],
+  });
+  const input = config(source);
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = formUrl;
+  input.hands.screenshot = vi.fn((frame?: string) =>
+    Promise.resolve({
+      label: frame ? `Current frame ${frame}` : "Current page",
+      dataUrl: "data:image/png;base64,AA==",
+      bounds: { x: 0, y: 0, width: 1280, height: 800 },
+      viewport: { width: 1280, height: 800 },
+      frames: showChallengeGrid
+        ? [checkboxFrame, challengeFrame]
+        : [checkboxFrame],
+    }),
+  );
+  input.hands.pointer = vi.fn<
+    NonNullable<ApplyAgentConfig["hands"]["pointer"]>
+  >((pointerInput) => {
+    if (!showChallengeGrid) {
+      showChallengeGrid = true;
+      return Promise.resolve({
+        ok: true as const,
+        observedValue: pointerInput.action,
+        clickFacts: {
+          pageBefore: {
+            origin: "https://careers.example.test",
+            safePath: "/apply/abc123/fullstack-engineer",
+          },
+          pageAfter: {
+            origin: "https://careers.example.test",
+            safePath: "/apply/abc123/fullstack-engineer",
+          },
+          urlChanged: false,
+          requestsAfterClick: [
+            {
+              method: "POST",
+              host: "www.google.com",
+              path: "/recaptcha/api2/reload",
+              status: 200,
+              failure: null,
+              finalSubmit: false,
+            },
+            {
+              method: "GET",
+              host: "www.google.com",
+              path: "/recaptcha/api2/payload",
+              status: 200,
+              failure: null,
+              finalSubmit: false,
+            },
+          ],
+        },
+      });
+    }
+    verifyAttempted = true;
+    source.validationErrors = [
+      "Verification expired. Check the checkbox again.",
+    ];
+    return Promise.resolve({
+      ok: true as const,
+      observedValue: pointerInput.action,
+      clickFacts: {
+        pageBefore: {
+          origin: "https://careers.example.test",
+          safePath: "/apply/abc123/fullstack-engineer",
+        },
+        pageAfter: {
+          origin: "https://careers.example.test",
+          safePath: "/apply/abc123/fullstack-engineer",
+        },
+        urlChanged: false,
+        requestsAfterClick: [
+          {
+            method: "POST",
+            host: "www.google.com",
+            path: "/recaptcha/api2/userverify",
+            status: 200,
+            failure: null,
+            finalSubmit: false,
+          },
+          {
+            method: "POST",
+            host: "www.google.com",
+            path: "/recaptcha/api2/reload",
+            status: 200,
+            failure: null,
+            finalSubmit: false,
+          },
+          {
+            method: "GET",
+            host: "www.google.com",
+            path: "/recaptcha/api2/payload",
+            status: 200,
+            failure: null,
+            finalSubmit: false,
+          },
+        ],
+      },
+    });
+  });
+
+  const client = model([
+    { name: "screenshot", args: {} },
+    { name: "pointer", args: { action: "click", x: 130, y: 510 } },
+    { name: "screenshot", args: { frame: "frame2" } },
+    { name: "pointer", args: { action: "click", x: 460, y: 640 } },
+    { name: "screenshot", args: { frame: "frame2" } },
+    {
+      name: "finish",
+      args: {
+        reason:
+          "Filled the form; the visual reCAPTCHA reloaded and expired after a real attempt.",
+        needsPerson: true,
+        forPerson: [
+          {
+            onPage: "captcha",
+            instructions:
+              "Complete the reCAPTCHA on the open form in Nestor's browser, then press Check again.",
+          },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(verifyAttempted).toBe(true);
+  expect(result.finalUrl).toBe(formUrl);
+  expect(result.pauses).toHaveLength(1);
+  expect(result.pauses[0]?.blocker?.code).toBe("security_challenge");
+
+  const finalTurnMessages = vi
+    .mocked(client.chatWithTools)
+    .mock.calls.at(-1)?.[0];
+  const finalScreenshotMessage =
+    [...(finalTurnMessages ?? [])]
+      .reverse()
+      .find((m) => m.role === "tool")
+      ?.content?.toString() ?? "";
+  expect(finalScreenshotMessage).toContain(
+    "Challenge / CAPTCHA attempt history on this screen (data):",
+  );
+  const historyMatch = finalScreenshotMessage.match(
+    /Challenge \/ CAPTCHA attempt history on this screen \(data\): (\{[^\n]+\})/u,
+  );
+  const historyJson = historyMatch?.[1];
+  expect(historyJson).toBeTruthy();
+  const history = JSON.parse(historyJson!) as Record<string, unknown>;
+  expect(history).toMatchObject({
+    url: formUrl,
+    pointerActions: 2,
+    verifySubmissions: 1,
+    puzzlesLoaded: 2,
+    challengeReloads: 1,
+    screenshotsAfterAttempt: 2,
+    challengeStillPresent: true,
+    visibleChallengeFrames: [
+      "frame1 (https://www.google.com, 304x78)",
+      "frame2 (https://www.google.com, 400x580)",
+    ],
+    pageSignals: [
+      "Verification expired. Check the checkbox again.",
+      "Human Check",
+    ],
+  });
+});

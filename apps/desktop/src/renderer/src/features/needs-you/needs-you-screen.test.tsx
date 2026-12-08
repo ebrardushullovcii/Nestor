@@ -1875,6 +1875,98 @@ it("shows verification status (not sign-in copy) while rechecking a CAPTCHA card
   );
 });
 
+it("displays the full actionable employer form URL on in-Nestor CAPTCHA cards and supports pre-fix reviewCard fallback", async () => {
+  const row = claimed[0]!;
+  const fullFormUrl =
+    "https://careers.example.test/apply/98765/backend-engineer?source=board";
+  applications.needsYou.request({
+    applicationId: row.id,
+    attempt: row.attempt,
+    fieldKey: "site_access",
+    key: "captcha:full-url",
+    kind: "captcha",
+    scope: { siteOrigin: "https://careers.example.test" },
+    pageUrl: fullFormUrl,
+    prompt:
+      "Form fields and CV are ready; solve the reCAPTCHA on the open tab and press Check again.",
+    input: "text",
+    options: [],
+  });
+  const open = vi.fn(() => Promise.resolve(true));
+  const writeClipboardText = vi.fn(() => Promise.resolve());
+  const run = createNeedsYouCommandRunner(() => applications, {
+    retry: async () => {},
+    open,
+    check: () => Promise.resolve(false),
+  });
+  Object.assign(window.nestor, {
+    needsYou: { run },
+    jobFinder: {
+      getApplicationDetails: ({ id }: { id: number }) => recordOf(id, null),
+      writeClipboardText,
+    },
+  });
+  show();
+
+  const urlLink = await screen.findByRole("button", { name: fullFormUrl });
+  const pane = document.getElementById("list-detail")!;
+  expect(pane.querySelector("[data-captcha-form-url]")?.textContent).toContain(
+    fullFormUrl,
+  );
+  expect(pane.textContent?.toLowerCase()).not.toContain("answer sheet");
+  const openBtn = within(pane).getByRole("button", { name: "Open in browser" });
+  const checkBtn = within(pane).getByRole("button", { name: "Check again" });
+  expect(openBtn.parentElement).toBe(checkBtn.parentElement);
+
+  fireEvent.click(urlLink);
+  await waitFor(() => expect(open).toHaveBeenCalledOnce());
+
+  const copyBtn = within(pane).getByRole("button", {
+    name: "Copy employer form URL",
+  });
+  fireEvent.click(copyBtn);
+  await waitFor(() =>
+    expect(writeClipboardText).toHaveBeenCalledWith(fullFormUrl),
+  );
+});
+
+it("falls back to same-origin reviewCard.pageUrl for legacy CAPTCHA cards saved without task.pageUrl", async () => {
+  const row = claimed[0]!;
+  const fullFormUrl =
+    "https://careers.example.test/apply/legacy-493/dotnet-developer?source=LILI";
+  applications.needsYou.request({
+    applicationId: row.id,
+    attempt: row.attempt,
+    fieldKey: "site_access",
+    key: "captcha:legacy-null-page-url",
+    kind: "captcha",
+    scope: { siteOrigin: "https://careers.example.test" },
+    prompt:
+      "Everything on the form is filled; complete the reCAPTCHA on the open tab.",
+    input: "text",
+    options: [],
+  });
+  Object.assign(window.nestor, {
+    jobFinder: {
+      getApplicationDetails: ({ id }: { id: number }) =>
+        recordOf(id, {
+          siteLabel: "Example Corp",
+          pageUrl: fullFormUrl,
+          answers: [],
+          attachments: [],
+          intermediateSaved: false,
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: new Date().toISOString(),
+        }),
+    },
+  });
+  show();
+
+  const urlLink = await screen.findByRole("button", { name: fullFormUrl });
+  expect(urlLink.getAttribute("data-captcha-form-link")).toBe(fullFormUrl);
+});
+
 it("surfaces unsettled uncertain sends in Needs you and settles them without resending", async () => {
   const uncertainRows = [
     {

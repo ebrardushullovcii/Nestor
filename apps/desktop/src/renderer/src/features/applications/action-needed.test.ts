@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   actionNeededText,
   actionSite,
+  captchaFormUrl,
   doneSoFar,
   hostOf,
   sentStatus,
@@ -366,5 +367,75 @@ describe("done so far and sent", () => {
         record({ state: "stopped", receipt: { outcome: "not_submitted" } }),
       ),
     ).toBe("no, the application was not sent.");
+  });
+
+  it("resolves full employer form URLs for in-Nestor CAPTCHA cards with safe fallbacks", () => {
+    const fullUrl =
+      "https://careers.example.test/apply/9876/fullstack?source=board";
+    expect(
+      captchaFormUrl(
+        {
+          kind: "captcha",
+          scope: { country: "", siteOrigin: "https://careers.example.test" },
+          pageUrl: `${fullUrl}#section`,
+        },
+        null,
+      ),
+    ).toBe(fullUrl);
+
+    // Pre-fix CAPTCHA rows with pageUrl=null fall back to same-origin reviewCard.pageUrl,
+    // stripping secret/challenge query params while preserving ordinary job params.
+    expect(
+      captchaFormUrl(
+        {
+          kind: "captcha",
+          scope: { country: "", siteOrigin: "https://careers.example.test" },
+          pageUrl: null,
+        },
+        record({
+          reviewCard: {
+            pageUrl:
+              "https://careers.example.test/apply/9876/fullstack?source=board&token=secret123&__cf_chl_tk=abc&code=999999#section",
+          },
+        }),
+      ),
+    ).toBe(fullUrl);
+
+    // Cross-origin reviewCard URLs (e.g. origin job board) do not override the CAPTCHA host.
+    expect(
+      captchaFormUrl(
+        {
+          kind: "captcha",
+          scope: { country: "", siteOrigin: "https://careers.example.test" },
+          pageUrl: null,
+        },
+        record({
+          reviewCard: { pageUrl: "https://job-board.example.test/jobs/42" },
+        }),
+      ),
+    ).toBe("https://careers.example.test");
+
+    // Non-CAPTCHA cards return null.
+    expect(
+      captchaFormUrl(
+        {
+          kind: "sign_in",
+          scope: { country: "", siteOrigin: "https://careers.example.test" },
+          pageUrl: fullUrl,
+        },
+        record({ reviewCard: { pageUrl: fullUrl } }),
+      ),
+    ).toBeNull();
+
+    // actionSite falls back to pageUrl host when siteOrigin is blank.
+    expect(
+      actionSite(
+        {
+          scope: { country: "", siteOrigin: "" },
+          pageUrl: fullUrl,
+        },
+        [{ company: "Fallback Co" }],
+      ),
+    ).toBe("careers.example.test");
   });
 });

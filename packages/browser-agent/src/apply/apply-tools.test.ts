@@ -585,6 +585,9 @@ test("finish forPerson description clarifies non-own_browser cards have no answe
       description?: string;
     }
   )?.description;
+  expect(forPersonDesc).toContain(
+    "When a visual image-grid or interactive CAPTCHA still blocks, reloads a new puzzle, or expires after a real attempt, hand off right away with {onPage: captcha, instructions} on the open form",
+  );
   expect(forPersonDesc).toContain("with no answer sheet");
   expect(forPersonDesc).toContain(
     "do not refer to an answer sheet in instructions for sign_in, captcha, mfa, passkey, or other",

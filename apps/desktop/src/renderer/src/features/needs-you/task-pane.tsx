@@ -15,9 +15,11 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
+import { TextLink } from "@renderer/components/ui/text-link";
 import { useToast } from "@renderer/components/ui/toast";
 import {
   actionSite,
+  captchaFormUrl,
   doneSoFar,
   sentStatus,
   taskAction,
@@ -25,6 +27,7 @@ import {
 } from "@renderer/features/applications/action-needed";
 import { ActionNeededLine } from "@renderer/features/applications/action-needed-line";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
+import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
 import { AnswerField } from "./answer-field";
 import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
@@ -304,6 +307,7 @@ export function TaskPane(props: {
       ? details.applications[0]!
       : null;
   const record = useWaitingApplication(single);
+  const formUrl = task ? captchaFormUrl(task, record) : null;
   /** Opens the waiting page in Nestor's browser; a run under way owns it. */
   async function openInNestor(blocked: boolean) {
     if (
@@ -697,7 +701,35 @@ export function TaskPane(props: {
                     : "Finish this step in the browser. Waiting applications continue automatically once their pages are accessible."}
                 </p>
               ) : null}
-              {task.scope.siteOrigin ? (
+              {task.kind === "captcha" && formUrl ? (
+                <div
+                  className="grid min-w-0 gap-1.5 rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2.5"
+                  data-captcha-form-url
+                >
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground-soft">
+                      Employer form URL
+                    </span>
+                    <CopyButton
+                      accessibleName="employer form URL"
+                      disabled={busy}
+                      label="Copy"
+                      size="xs"
+                      text={formUrl}
+                      variant="outline"
+                    />
+                  </div>
+                  <TextLink
+                    className="min-w-0 break-all text-left text-sm [overflow-wrap:anywhere]"
+                    data-captcha-form-link={formUrl}
+                    disabled={busy}
+                    onClick={() => void act(() => openInNestor(false))}
+                    title="Open the kept form in Nestor’s browser"
+                  >
+                    {formUrl}
+                  </TextLink>
+                </div>
+              ) : task.scope.siteOrigin ? (
                 <p className="break-all text-sm">{task.scope.siteOrigin}</p>
               ) : null}
               <div className="flex flex-wrap gap-2">
