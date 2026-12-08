@@ -2537,6 +2537,27 @@ async function runApplyAgentPrivate(
             });
         }
       }
+      let reportedFinishSend = false;
+      // Record a confirmed send (and its auxiliary-tab pre-press snapshot)
+      // BEFORE closing auxiliary tabs or reading the primary page, so a Stop
+      // or error during tab cleanup can never interrupt confirmation reporting.
+      if (proposal.sendOutcome?.outcome === "confirmed") {
+        const error = await reportFinishedSend(
+          proposal.sendOutcome,
+          callId,
+          preCloseObservation,
+          preCloseSafePageUrl,
+          pendingOutOfBandAuxPrePress,
+        );
+        if (error) {
+          if (pendingAuxiliaryHandoff) {
+            handoffAuxiliaryTabSnapshot = null;
+            if (before) saveProgress(before);
+          }
+          return { kind: "ok", status: "failed", content: error };
+        }
+        reportedFinishSend = true;
+      }
       // A mailbox is transient. Finish and any on-page handoff belong to the
       // still-bound application form, including when mailbox retrieval failed.
       // Never let a cleanup or primary-tab read error throw out of finish and
@@ -2573,7 +2594,7 @@ async function runApplyAgentPrivate(
           });
         }
       }
-      if (proposal.sendOutcome) {
+      if (proposal.sendOutcome && !reportedFinishSend) {
         const error = await reportFinishedSend(
           proposal.sendOutcome,
           callId,

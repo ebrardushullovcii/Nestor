@@ -15692,3 +15692,322 @@ test("out-of-band auxiliary confirmation passes prePressSnapshot, respects prior
     );
   }
 });
+
+test("finish.sendOutcome confirmation runs before closeAuxiliaryTabs (surviving Stop during tab cleanup) and out-of-band aux confirmation excludes cross-origin iframe uploads", async () => {
+  // 1) Confirmed finish.sendOutcome calls recordSendOutcome BEFORE closeAuxiliaryTabs,
+  // so Stop/abort during auxiliary-tab cleanup cannot prevent confirmation persistence.
+  {
+    const boardUrl = "https://board.preclose.test/jobs/1";
+    const atsUrl = "https://ats.preclose.test/roles/1";
+    const formTab = {
+      id: "form",
+      url: boardUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: boardUrl,
+        controls: [],
+        links: [
+          {
+            index: 0,
+            label: "Apply",
+            href: atsUrl,
+            target: "_blank",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
+      }),
+      tabs: [formTab],
+    };
+    const cvBytes = Buffer.from("%PDF-1.4 preclose cv");
+    const events: string[] = [];
+    const controller = new AbortController();
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >((decision) => {
+      events.push("recordSendOutcome");
+      return Promise.resolve({
+        recorded: true,
+        sendCallId: decision.sendCallId,
+        content: "Recorded confirmed.",
+      });
+    });
+    const input = config(source, { recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = boardUrl;
+    input.signal = controller.signal;
+    input.sources.documents = [
+      {
+        id: "doc_preclose",
+        fileName: "preclose-cv.pdf",
+        label: "Preclose CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: atsUrl,
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "preclose-name",
+            name: "precloseName",
+            label: "Full Name",
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "preclose-cv",
+            name: "precloseCv",
+            inputType: "file",
+            label: "Resume",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsUrl,
+            title: "ATS",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: atsUrl });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const fileControl = source.controls[1];
+      fileControl.value = uploaded.name;
+      fileControl.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      events.push("closeAuxiliaryTabs");
+      const abortError = new DOMException(
+        "Stopped during cleanup",
+        "AbortError",
+      );
+      controller.abort(abortError);
+      return Promise.reject(abortError);
+    };
+
+    const interrupted = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: atsUrl } },
+        { name: "type", args: { ref: "c0", text: "Alex Preclose" } },
+        { name: "upload", args: { ref: "c1", documentId: "doc_preclose" } },
+        {
+          name: "finish",
+          args: {
+            reason: "Submitted on employer ATS.",
+            sendOutcome: {
+              sendCallId: "oob-finish-preclose",
+              outcome: "confirmed",
+              evidence: "Confirmation shown.",
+            },
+          },
+        },
+      ]),
+    );
+    expect(interrupted.outcome).toBe("interrupted");
+    expect(events[0]).toBe("recordSendOutcome");
+    expect(events.slice(1)).toContain("closeAuxiliaryTabs");
+    const reportCall = recordSendOutcome.mock.calls[0]?.[0];
+    expect(reportCall?.outcome).toBe("confirmed");
+    expect(reportCall?.pageUrl).toBe(atsUrl);
+    expect(
+      reportCall?.prePressSnapshot?.review.reviewFilled?.map(
+        ({ label, answer }) => [label, answer.value],
+      ),
+    ).toEqual([["Full Name", "Alex Preclose"]]);
+    expect(
+      reportCall?.prePressSnapshot?.review.reviewAttachments?.map(
+        (entry) => entry.fileName,
+      ),
+    ).toEqual(["preclose-cv.pdf"]);
+  }
+
+  // 2) Out-of-band aux confirmation excludes cross-origin sibling iframe uploads
+  // while retaining the main-frame employer ATS upload.
+  {
+    const boardUrl = "https://board.iframe-oob.test/jobs/2";
+    const atsUrl = "https://ats.iframe-oob.test/roles/2";
+    const iframeOrigin = "https://widget.thirdparty.test";
+    const formTab = {
+      id: "form",
+      url: boardUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: boardUrl,
+        controls: [],
+        links: [
+          {
+            index: 0,
+            label: "Apply",
+            href: atsUrl,
+            target: "_blank",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
+      }),
+      tabs: [formTab],
+    };
+    const mainBytes = Buffer.from("%PDF-1.4 main ats cv");
+    const iframeBytes = Buffer.from("%PDF-1.4 cross-origin widget cv");
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >((decision) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: decision.sendCallId,
+        content: "Recorded confirmed.",
+      }),
+    );
+    const input = config(source, { recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = boardUrl;
+    input.sources.documents = [
+      {
+        id: "doc_main_ats",
+        fileName: "main-ats.pdf",
+        label: "Main ATS CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(mainBytes),
+      },
+      {
+        id: "doc_iframe_widget",
+        fileName: "iframe-widget.pdf",
+        label: "Iframe Widget File",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(iframeBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: atsUrl,
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "main-name",
+            name: "mainName",
+            label: "Full Name",
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "main-cv",
+            name: "mainCv",
+            inputType: "file",
+            label: "Main Resume",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+          {
+            ...nameControl(),
+            index: 2,
+            id: "iframe-cv",
+            name: "iframeCv",
+            inputType: "file",
+            label: "Widget Upload",
+            value: "",
+            frame: {
+              origin: iframeOrigin,
+              pathname: "/widget",
+            },
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsUrl,
+            title: "ATS",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: atsUrl });
+    };
+    input.hands.uploadFile = (ref, uploaded) => {
+      const idx = ref === "c1" ? 1 : 2;
+      const c = source.controls[idx];
+      c.value = uploaded.name;
+      c.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, { url: boardUrl, controls: [], tabs: [formTab] });
+      return Promise.resolve();
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: atsUrl } },
+        { name: "type", args: { ref: "c0", text: "Alex MainFrame" } },
+        { name: "upload", args: { ref: "c1", documentId: "doc_main_ats" } },
+        {
+          name: "upload",
+          args: { ref: "c2", documentId: "doc_iframe_widget" },
+        },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "oob-iframe-filter",
+            outcome: "confirmed",
+            evidence: "Employer confirmation shown.",
+          },
+        },
+        { name: "finish", args: { reason: "Done." } },
+      ]),
+    );
+    expect(result.outcome).toBe("submitted");
+    const oobCall = recordSendOutcome.mock.calls[0]?.[0];
+    expect(
+      oobCall?.prePressSnapshot?.review.reviewAttachments?.map(
+        (entry) => entry.fileName,
+      ),
+    ).toEqual(["main-ats.pdf"]);
+    expect(result.reviewAttachments?.map((entry) => entry.fileName)).toEqual([
+      "main-ats.pdf",
+    ]);
+  }
+});

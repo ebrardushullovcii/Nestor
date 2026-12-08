@@ -626,6 +626,16 @@ export function ensureConfirmedSubmissionDetails(input: {
     archivedResume &&
     !isExecutionSubmitted(existing.execution_json),
   );
+  // Never pair a prior attempt's confirmed receipt with a newer attempt's
+  // draft PDF when the prior attempt's own resume artifact is unavailable, and
+  // never overwrite a newer attempt that is already submitted.
+  if (
+    existing &&
+    existing.attempt > targetAttempt &&
+    !replacingNewerNonSubmittedAttempt
+  ) {
+    return;
+  }
   if (
     existing &&
     existing.attempt !== targetAttempt &&

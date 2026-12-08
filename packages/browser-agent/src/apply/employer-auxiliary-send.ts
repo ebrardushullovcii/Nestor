@@ -125,6 +125,11 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
       const scopedKey = tracked.nativeFieldKey ?? entry.fieldKey;
       if (includeFieldKey && scopedKey && !includeFieldKey(scopedKey))
         return false;
+      const attachmentOrigin =
+        (scopedKey ? tabState.fieldOwners.get(scopedKey)?.frameOrigin : null) ??
+        tracked.origin;
+      if (targetOrigin && attachmentOrigin && attachmentOrigin !== targetOrigin)
+        return false;
       return true;
     })
     .map((entry) =>
@@ -217,9 +222,12 @@ export function buildLiveEmployerAuxiliaryPrePressSnapshot(input: {
   const liveAttachments = [...reviewAttachments.entries()]
     .filter(([key]) => {
       const tracked = attemptedAttachments.get(key);
+      if (tracked?.auxiliaryTabId !== activeAuxTabId) return false;
+      const nativeKey = tracked.nativeFieldKey ?? key;
+      const attachmentOrigin =
+        tabState.fieldOwners.get(nativeKey)?.frameOrigin ?? tracked.origin;
       return (
-        tracked?.auxiliaryTabId === activeAuxTabId &&
-        tracked.origin === observation.origin
+        Boolean(observation.origin) && attachmentOrigin === observation.origin
       );
     })
     .map(([, entry]) => entry);

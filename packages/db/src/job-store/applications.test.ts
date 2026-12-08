@@ -7258,3 +7258,150 @@ it("send-guards resolution upgrades existing ready execution to submitted, inval
     applications.getWork(raceRow.id)?.execution.applyUsageTotals?.calls,
   ).toBe(9);
 });
+
+it("confirming a prior attempt receipt without its archived resume never pairs it with a newer attempt draft PDF", async () => {
+  const { jobs: store, applications } = open();
+  const guards = createSendGuards(store);
+  const at = "2026-12-08T04:10:00.000Z";
+  const [jobId] = add(store, 1) as [number];
+  store
+    .sql("UPDATE jobs SET company = ?, url = ?, apply_url = ? WHERE id = ?")
+    .run(
+      "ArchiveGuard Corp",
+      "https://ats.missing-archive.test/jobs/1",
+      "https://ats.missing-archive.test/jobs/1",
+      jobId,
+    );
+  store.setStage([jobId], "shortlisted");
+  applications.applyJobs({ selection: { ids: [jobId] } });
+  const row1 = applications.claimNext()!;
+  expect(row1.attempt).toBe(1);
+
+  // Attempt 1 wrote an uncertain send receipt, then failed without leaving an archived resume.
+  const attempt1Uncertain = SubmissionOutcomeRecordSchema.parse({
+    id: "out_missing_arch_1",
+    preflightId: "pre_missing_arch_1",
+    idempotencyKey: "key_missing_arch_1",
+    authorityEnvelopeId: "env_missing_arch_1",
+    authorityRevision: 1,
+    jobId: String(jobId),
+    applicationRecordId: `application_${row1.id}`,
+    runId: `application_run_${row1.id}`,
+    resultId: `application_${row1.id}_attempt_1`,
+    outcome: "outcome_uncertain",
+    attemptedAt: at,
+    verifiedAt: null,
+    evidence: [],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+  });
+  store
+    .sql(
+      "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+    )
+    .run(
+      "sk_missing_arch_1",
+      attempt1Uncertain.idempotencyKey,
+      attempt1Uncertain.preflightId,
+      JSON.stringify({
+        id: "sk_missing_arch_1",
+        idempotencyKey: attempt1Uncertain.idempotencyKey,
+        preflightId: attempt1Uncertain.preflightId,
+        authorityEnvelopeId: "env_missing_arch_1",
+        authorityRevision: 1,
+        jobId: String(jobId),
+        applicationRecordId: attempt1Uncertain.applicationRecordId,
+        runId: attempt1Uncertain.runId,
+        resultId: attempt1Uncertain.resultId,
+        status: "outcome_uncertain",
+        outcome: "outcome_uncertain",
+        outcomeId: attempt1Uncertain.id,
+        revision: 1,
+        createdAt: at,
+        updatedAt: at,
+        armedAt: at,
+        revokedAt: null,
+      }),
+    );
+  store
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(
+      attempt1Uncertain.id,
+      String(jobId),
+      JSON.stringify(attempt1Uncertain),
+    );
+  applications.finishPreparation({
+    id: row1.id,
+    attempt: 1,
+    state: "failed",
+    error: "Attempt 1 failed before resume archive.",
+  });
+
+  // Attempt 2 starts and saves only its own draft resume artifact (execution_json = null, review_json = null).
+  applications.applyJobs({ selection: { ids: [jobId] } });
+  const row2 = applications.claimNext()!;
+  expect(row2.attempt).toBe(2);
+  const draftAttempt2Resume = {
+    id: "resume_attempt_2_draft",
+    jobId: String(jobId),
+    source: "tailored_export" as const,
+    fileName: "attempt-2-draft.pdf",
+    sourceDocumentId: null,
+    exportArtifactId: null,
+    filePath: path.resolve("attempt-2-draft.pdf"),
+    sha256: "22".repeat(32),
+    approvedAt: at,
+  };
+  expect(
+    applications.setResumeArtifact(
+      row2.id,
+      2,
+      draftAttempt2Resume,
+      "digest-attempt-2",
+    ),
+  ).toBe(true);
+  expect(applications.getResumeArtifact(row2.id, 1)).toBeNull();
+
+  // Confirm Attempt 1's send via send-guards -> must NOT fabricate submitted details
+  // on Attempt 2 using Attempt 2's draft PDF!
+  const confirmed = SubmissionOutcomeRecordSchema.parse({
+    ...attempt1Uncertain,
+    id: "out_missing_arch_1_confirmed",
+    outcome: "submitted",
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_ma_1",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://ats.missing-archive.test",
+          safePath: "/jobs/1/thanks",
+        },
+        artifactRefId: null,
+        summary: "Confirmed Attempt 1.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  const res = await guards.resolveSubmissionOutcome({
+    expectedOutcomeId: attempt1Uncertain.id,
+    expectedIdempotencyRevision: 1,
+    revisedAt: at,
+    outcome: confirmed,
+  });
+  expect(res.status).toBe("recorded");
+  expect(applications.followSendLedger(row2.id, 2, confirmed)).toBe(true);
+  expect(applications.getApplication(row2.id)?.state).toBe("submitted");
+  const detailsRow = store
+    .sql(
+      "SELECT attempt, execution_json, review_json FROM application_details WHERE application_id = ?",
+    )
+    .get(row2.id) as {
+    attempt: number;
+    execution_json: string | null;
+    review_json: string | null;
+  };
+  expect(detailsRow.attempt).toBe(2);
+  expect(detailsRow.execution_json).toBeNull();
+  expect(detailsRow.review_json).toBeNull();
+});
