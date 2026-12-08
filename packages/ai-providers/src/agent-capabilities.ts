@@ -15,8 +15,10 @@ import {
   ProfileSearchPreferencesPatchFieldsSchema,
   ProfileWorkEligibilityPatchFieldsSchema,
   ProfileCopilotReplySchema,
+  resolveProofBankProvenance,
   ResumeDraftPatchSchema,
   ResumeImportFieldCandidateDraftSchema,
+  toModelProofBankProvenance,
   type AgentTaskValidationIssue,
   type CandidateProfile,
   type ProfileCopilotPatchGroup,
@@ -464,7 +466,9 @@ function createModelAdapter(
                 return {
                   role: "assistant" as const,
                   content: message.content,
-                  ...(message.toolCalls ? { toolCalls: message.toolCalls } : {}),
+                  ...(message.toolCalls
+                    ? { toolCalls: message.toolCalls }
+                    : {}),
                   ...(message.continuation
                     ? { continuation: message.continuation }
                     : {}),
@@ -660,6 +664,17 @@ export function buildWriterProfileOutline(
       name: project.name,
       role: project.role,
     })),
+    ...(profile.proofBank.length > 0
+      ? {
+          proofBank: resolveProofBankProvenance(profile).map(
+            ({ entry, provenance }) => ({
+              id: entry.id,
+              title: entry.title,
+              provenance: toModelProofBankProvenance(provenance),
+            }),
+          ),
+        }
+      : {}),
     education: profile.education.map((education) => ({
       id: education.id,
       degree: education.degree,

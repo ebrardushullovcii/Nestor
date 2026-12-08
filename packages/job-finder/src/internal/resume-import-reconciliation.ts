@@ -982,6 +982,11 @@ function normalizeRecordCandidateValue(
           typeof value.supportingContext === "string"
             ? value.supportingContext
             : null,
+        experienceId:
+          typeof value.experienceId === "string" ? value.experienceId : null,
+        employerName:
+          typeof value.employerName === "string" ? value.employerName : null,
+        roleTitle: typeof value.roleTitle === "string" ? value.roleTitle : null,
         roleFamilies: toStringArray(value.roleFamilies),
         projectIds: toStringArray(value.projectIds),
         linkIds: toStringArray(value.linkIds),

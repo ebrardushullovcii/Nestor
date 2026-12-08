@@ -1,4 +1,5 @@
 import {
+  formatProofBankForModel,
   normalizeFormQuestionPrompt,
   preserveTechnologyTokens,
   savedQuestionMatches,
@@ -241,7 +242,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     spokenLanguages: profile.spokenLanguages,
     skills: profile.skills,
     skillGroups: profile.skillGroups,
-    proofBank: profile.proofBank,
+    proofBank: formatProofBankForModel(profile),
     experiences: profile.experiences,
     education: profile.education,
     certifications: profile.certifications,

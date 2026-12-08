@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   ApplicationDocumentListResultSchema,
   ApplicationDocumentRevisionSchema,
+  resolveProofBankProvenance,
   type ApplicationDocumentKind,
   type ApplicationDocumentQuestionLineage,
   type ApplicationDocumentRevision,
@@ -95,7 +96,7 @@ function collectGroundedEvidence(profile: CandidateProfile) {
     });
   }
 
-  for (const entry of profile.proofBank) {
+  for (const { entry, provenance } of resolveProofBankProvenance(profile)) {
     const text = [entry.claim, entry.heroMetric, entry.supportingContext]
       .filter((value): value is string => Boolean(value?.trim()))
       .join(" ");
@@ -103,7 +104,10 @@ function collectGroundedEvidence(profile: CandidateProfile) {
     evidence.push({
       id: `proof.${entry.id}`,
       source: "proof_bank",
-      label: entry.title,
+      label:
+        provenance.attribution === "unattributed"
+          ? `${entry.title} (unattributed — no employer or project linked)`
+          : `${entry.title} (${provenance.label})`,
       text,
     });
   }

@@ -333,3 +333,75 @@ test("review evidence has single stops and the letter receives complete facts", 
   expect(request.prompt).toContain("Do not ask the employer to accommodate");
   expect(request.groundedIn.join(" ")).not.toContain("..");
 });
+
+test("cover letters and intro-note grounding carry explicit employer/project or unattributed proof provenance", () => {
+  const input = sources("Build SQL reporting pipelines");
+  input.profile = CandidateProfileSchema.parse({
+    ...input.profile,
+    experiences: [
+      {
+        id: "exp_northwind",
+        companyName: "Northwind Commerce",
+        title: "Senior Full-Stack Engineer",
+        startDate: "2024-01",
+        isCurrent: true,
+        achievements: ["Shipped edge cart caching across 12 storefronts."],
+      },
+      {
+        id: "exp_harbor",
+        companyName: "Harbor Data L.L.C",
+        title: "Database Consultant",
+        startDate: "2021-06",
+        endDate: "2023-12",
+        achievements: [
+          "Optimized SQL Server stored procedures and composite indexes, reducing critical billing query times by 55%.",
+        ],
+      },
+    ],
+    proofBank: [
+      {
+        id: "proof_harbor_sql",
+        title: "SQL query latency",
+        claim:
+          "Optimized SQL Server stored procedures and composite indexes, reducing critical billing query times by 55%.",
+        heroMetric: "55% faster queries",
+      },
+      {
+        id: "proof_unattributed",
+        title: "Community mentoring",
+        claim: "Mentored 25 early-career engineers on testing practices.",
+      },
+    ],
+  });
+
+  const request = buildCoverLetterRequest({
+    sources: input,
+    preference: {
+      tone: "direct",
+      length: "short",
+      language: null,
+      sample: null,
+    },
+  });
+
+  expect(request.prompt).toContain(
+    "Never transfer an accomplishment from one employer to another",
+  );
+  expect(request.prompt).toContain('"employerName": "Harbor Data L.L.C"');
+  expect(request.prompt).toContain('"attribution": "unattributed"');
+  expect(
+    request.groundedIn.some(
+      (line) =>
+        line.includes("Proof (Harbor Data L.L.C — Database Consultant)") &&
+        line.includes("55%"),
+    ),
+  ).toBe(true);
+  expect(
+    request.groundedIn.some(
+      (line) =>
+        line.includes("Unattributed proof point (no employer linked)") &&
+        line.includes("Mentored 25 early-career engineers"),
+    ),
+  ).toBe(true);
+  expect(request.groundedIn.join(" ")).not.toContain("..");
+});

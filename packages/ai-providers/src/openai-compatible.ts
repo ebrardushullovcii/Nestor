@@ -167,7 +167,7 @@ export function buildResumeRewriteProposalPrompt(
     'When targetLanguage is supplied, write the resume in that language in this writing pass. When it is "the language the listing is written in", determine it from the actual listing, following the source resume only if the listing language cannot be determined. Use languagePresentation for translations or display edits (including headline fixes): {"language":"the language actually written","listingLanguage":"the language of the actual posting, or null if unknown","translations":[{"id":"exact languageFields id","text":"final text"}]}. When no display edits are needed, you may omit languagePresentation. To report the language without changing fields, provide the language with "translations":[]. Translate every section label and heading that still needs translation, including skills and experience labels. In German, use German headings (for example "Kenntnisse", not "SKILLS"). A job-ad marker such as (m/w/d), (w/m/d) or (f/m/x) belongs to the employer’s posting title: never add it to the person’s headline, past job titles or summary, and never assign a gender the person did not state. Translate complete project summaries and hidden saved achievements, even when you do not rewrite that role or project. Omit translations for unchanged headings, roles, skills, dates, credentials and prose, including prose you already wrote in the target language. Keep proper names, every source fact and qualifier. Use the exact current language field IDs to finish any source fields still in another language.',
     RESUME_ROLE_TRANSLATION_GUIDANCE,
     'Use this sparse shape: {"summary":{"text":"...","evidenceRefs":["..."]},"experienceEntries":[{"profileRecordId":"...","summary":{"text":"...","evidenceRefs":["..."]},"bullets":[{"text":"...","evidenceRefs":["..."],"inferred":true,"sourceAchievementIds":["experience:record:achievement:0"]}]},{"profileRecordId":"...","hidden":true}],"projectEntries":[{"profileRecordId":"...","summary":{"text":"...","evidenceRefs":["..."]},"outcome":{"text":"...","evidenceRefs":["..."]},"bullets":[{"text":"...","evidenceRefs":["..."]}]}],"additionalSkills":["..."]}. For a role you show, list exactly the bullets it should show. Omit every unchanged field.',
-    "Every proposed text must cite exact IDs from groundingEvidence.items. Experience and project proposals may cite items with the same profileRecordId.",
+    'Every proposed text must cite exact IDs from groundingEvidence.items. Experience and project proposals may cite items with the same profileRecordId, and may cite a proof:* item only when its provenance links it to that exact experience or project. Never transfer a metric or achievement across employers or projects, and never place an unattributed proof:* item (provenance.attribution: "unattributed") under a specific employer or project unless that role\'s own evidence or the base resume explicitly connects it.',
     "Outside aggressive mode, use only claims, numbers, technologies, scope, and outcomes stated in the cited evidence. In every mode, never add dates, titles, employers, credentials, seniority, causality, or absolutes, and never add leadership the cited evidence does not support.",
     'In every mode, resumeHeadline is the initial headline displayed under the candidate\'s name, reflecting the selected tailoring level\'s title alignment. Keep it when it is already a clean, authentic candidate role title under the mode\'s rules; if it is missing, prints a product, company, or team name instead of a role (such as "Langfuse" instead of "Senior Software Engineer, SDK"), or includes work-arrangement or job-ad prefixes/markers (such as "Remote", "Hybrid", "Onsite", "On-site", "Freelance", or "(m/f/d)"), refine it to a clean, authentic candidate role title by returning {"id":"headline","text":"..."} in languagePresentation.translations (even when all fields already use the target language). Keep the summary\'s title and seniority consistent with that final headline: a Staff posting does not make a Senior candidate Staff. Follow the mode instructions for technologies and other permitted stretches.',
     "Write for the exact target job. Make the candidate's supported match obvious in the opening lines, and prioritize the job's most important supported skills and accomplishments over generic career description.",
@@ -596,7 +596,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
         baseResumeText,
         groundingEvidence,
       }).slice(0, -1);
-      const conversationKey = modelConversationKeys.resumeWriting(input.profile);
+      const conversationKey = modelConversationKeys.resumeWriting(
+        input.profile,
+      );
       const send = () =>
         fetchModelJson("createResumeDraft", systemPrompt, request, {
           timeoutMs: validatedOptions?.requestTimeoutMs,
@@ -701,7 +703,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
         baseResumeText,
         groundingEvidence,
       }).slice(0, -1);
-      const conversationKey = modelConversationKeys.resumeWriting(input.profile);
+      const conversationKey = modelConversationKeys.resumeWriting(
+        input.profile,
+      );
       const payload = await withWarmExtractionCache(
         JSON.stringify([conversationKey, systemPrompt, stableLead]),
         undefined,

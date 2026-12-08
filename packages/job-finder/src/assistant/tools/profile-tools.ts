@@ -7,6 +7,7 @@ import {
   ProfileCopilotPatchOperationSchema,
   ProfileSetupReviewActionSchema,
   evaluateProfileSetupReadiness,
+  formatProofBankForModel,
   getProfileSetupReadinessBlockers,
   isProfileSetupFinishBlockingReviewItem,
   isResumeImportRunInProgress,
@@ -262,7 +263,7 @@ function background(profile: CandidateProfile) {
     projects: profile.projects,
     links: profile.links,
     spokenLanguages: profile.spokenLanguages,
-    proofBank: profile.proofBank,
+    proofBank: formatProofBankForModel(profile),
     narrative: profile.narrative,
     applicationIdentity: profile.applicationIdentity,
   };

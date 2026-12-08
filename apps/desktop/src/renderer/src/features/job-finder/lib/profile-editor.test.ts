@@ -1050,6 +1050,9 @@ describe("profile editor application identity defaults", () => {
         claim: "",
         heroMetric: "",
         supportingContext: "",
+        experienceId: "",
+        employerName: "",
+        roleTitle: "",
         roleFamilies: "",
         projectIds: "",
         linkIds: "",
@@ -1199,6 +1202,38 @@ describe("profile editor application identity defaults", () => {
       "frontend",
       "fullstack",
     ]);
+    expect(hasProfileDraftChanges(profile, result.payload)).toBe(false);
+  });
+
+  test("round-trips proof-bank employer provenance fields through the editor", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createProfile(),
+      proofBank: [
+        {
+          id: "proof_provenance",
+          title: "Query optimization",
+          claim: "Cut SQL query times by 55%.",
+          experienceId: "exp_harbor",
+          employerName: "Harbor Data L.L.C",
+          roleTitle: "Database Consultant",
+        },
+      ],
+    });
+
+    const values = createProfileEditorValues(profile);
+    expect(values.proofBank[0]).toMatchObject({
+      experienceId: "exp_harbor",
+      employerName: "Harbor Data L.L.C",
+      roleTitle: "Database Consultant",
+    });
+
+    const result = buildProfilePayload(profile, values);
+    expect(result.validationMessage).toBeUndefined();
+    expect(result.payload?.proofBank[0]).toMatchObject({
+      experienceId: "exp_harbor",
+      employerName: "Harbor Data L.L.C",
+      roleTitle: "Database Consultant",
+    });
     expect(hasProfileDraftChanges(profile, result.payload)).toBe(false);
   });
 });

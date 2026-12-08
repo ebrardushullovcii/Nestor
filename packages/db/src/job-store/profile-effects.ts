@@ -140,6 +140,9 @@ export function projectResumeRecord(record: ProfileRecord): unknown {
         claim: value.claim,
         heroMetric: value.heroMetric,
         supportingContext: value.supportingContext,
+        experienceId: value.experienceId,
+        employerName: value.employerName,
+        roleTitle: value.roleTitle,
       };
     }
   }

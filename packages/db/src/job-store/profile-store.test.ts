@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test } from "vitest";
-import { CandidateExperienceSchema } from "@nestor/contracts";
+import {
+  CandidateExperienceSchema,
+  CandidateProofBankEntrySchema,
+} from "@nestor/contracts";
 import {
   openJobStore,
   createProfileStore,
@@ -505,6 +508,66 @@ test("backup phone is stored and cleared, also in a file from before it existed"
       backupPhone: null,
     });
     afterClear.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("proof-bank employer provenance is stored, cleared, and upgraded from older files", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "nestor-proof-provenance-"));
+  const file = path.join(dir, "jobs.sqlite");
+  try {
+    const first = openJobStore(file);
+    const firstProfile = createProfileStore(first);
+    firstProfile.records.upsert({
+      collection: "proofBank",
+      record: CandidateProofBankEntrySchema.parse({
+        id: "proof_legacy",
+        title: "Query optimization",
+        claim: "Cut SQL reporting latency by 55%.",
+        heroMetric: "55% faster",
+      }),
+    });
+    first.close();
+
+    // Simulate a pre-provenance DB file missing the new columns.
+    const old = new DatabaseSync(file);
+    old.exec("ALTER TABLE profile_proof_bank DROP COLUMN experience_id");
+    old.exec("ALTER TABLE profile_proof_bank DROP COLUMN employer_name");
+    old.exec("ALTER TABLE profile_proof_bank DROP COLUMN role_title");
+    old.close();
+
+    const upgraded = openJobStore(file);
+    const profile = createProfileStore(upgraded);
+    expect(profile.read().proofBank[0]).toMatchObject({
+      id: "proof_legacy",
+      experienceId: null,
+      employerName: null,
+      roleTitle: null,
+    });
+
+    profile.records.upsert({
+      collection: "proofBank",
+      record: CandidateProofBankEntrySchema.parse({
+        id: "proof_legacy",
+        title: "Query optimization",
+        claim: "Cut SQL reporting latency by 55%.",
+        heroMetric: "55% faster",
+        experienceId: "exp_harbor",
+        employerName: "Harbor Data L.L.C",
+        roleTitle: "Database Consultant",
+      }),
+    });
+    upgraded.close();
+
+    const reopened = openJobStore(file);
+    expect(createProfileStore(reopened).read().proofBank[0]).toMatchObject({
+      id: "proof_legacy",
+      experienceId: "exp_harbor",
+      employerName: "Harbor Data L.L.C",
+      roleTitle: "Database Consultant",
+    });
+    reopened.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

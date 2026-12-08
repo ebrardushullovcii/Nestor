@@ -76,7 +76,15 @@ const definitions = {
     lists: [],
   },
   proofBank: {
-    text: ["title", "claim", "heroMetric", "supportingContext"],
+    text: [
+      "title",
+      "claim",
+      "heroMetric",
+      "supportingContext",
+      "experienceId",
+      "employerName",
+      "roleTitle",
+    ],
     bool: [],
     lists: ["roleFamilies", "projectIds", "linkIds"],
   },
@@ -335,9 +343,9 @@ export function createProfileRecords(
         const previous =
           kind === "links"
             ? undefined
-            : (store
-                .sql(`SELECT * FROM ${table(kind)} WHERE id=?`)
-                .get(id) as Record<string, unknown> | undefined);
+            : (store.sql(`SELECT * FROM ${table(kind)} WHERE id=?`).get(id) as
+                | Record<string, unknown>
+                | undefined);
         const previousProjected =
           kind === "links" || !previous
             ? null

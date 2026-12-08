@@ -118,6 +118,9 @@ export type ProofBankEntryFormEntry = {
   claim: string;
   heroMetric: string;
   supportingContext: string;
+  experienceId: string;
+  employerName: string;
+  roleTitle: string;
   roleFamilies: string;
   projectIds: string;
   linkIds: string;

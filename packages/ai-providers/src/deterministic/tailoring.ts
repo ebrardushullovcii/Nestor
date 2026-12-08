@@ -1,7 +1,10 @@
-import type {
-  CandidateProfile,
-  JobPosting,
-  ResumeDraftPatch,
+import {
+  normalizeEmployerKey,
+  resolveProofBankProvenance,
+  type CandidateProfile,
+  type JobPosting,
+  type ProofBankEntryWithProvenance,
+  type ResumeDraftPatch,
 } from "@nestor/contracts";
 import type {
   CreateResumeDraftInput,
@@ -298,9 +301,29 @@ function scoreTargetRelevance(
     .filter((token) => token.length >= 3 && valueTokens.has(token)).length;
 }
 
+function proofBelongsToExperience(
+  item: ProofBankEntryWithProvenance,
+  experience: CandidateProfile["experiences"][number],
+): boolean {
+  const { provenance } = item;
+  if (provenance.attribution === "experience") {
+    return provenance.experienceId === experience.id;
+  }
+  if (provenance.attribution === "employer") {
+    if (!provenance.employerName || !experience.companyName) return false;
+    const left = provenance.employerName.trim().toLowerCase();
+    const right = experience.companyName.trim().toLowerCase();
+    if (left === right) return true;
+    const leftKey = normalizeEmployerKey(provenance.employerName);
+    const rightKey = normalizeEmployerKey(experience.companyName);
+    return Boolean(leftKey && leftKey === rightKey);
+  }
+  return false;
+}
+
 function buildExperienceBullets(input: {
   experience: CandidateProfile["experiences"][number];
-  proofBank: CandidateProfile["proofBank"];
+  proofBank: readonly ProofBankEntryWithProvenance[];
   maxBullets?: number;
   targetTerms?: readonly string[];
   usedBulletSignatures?: Set<string>;
@@ -317,12 +340,15 @@ function buildExperienceBullets(input: {
   // erase the only canonical evidence available for a role.
   const baseBullets =
     narrativeBullets.length > 0 ? narrativeBullets : canonicalBullets;
+  const scopedProofBank = input.proofBank
+    .filter((item) => proofBelongsToExperience(item, input.experience))
+    .map((item) => item.entry);
   const matchedProofs: Array<CandidateProfile["proofBank"][number]> = [];
   const usedProofIds = new Set<string>();
 
   const enrichedBullets = uniqueStrings(
     baseBullets.map((bullet) => {
-      const matchingProof = input.proofBank
+      const matchingProof = scopedProofBank
         .filter((proof) => !usedProofIds.has(proof.id))
         .map((proof) => ({
           overlap: calculateQualityOverlap(
@@ -784,6 +810,7 @@ export function buildDeterministicTailoredResume(
   // thinnest block on the page. Only that role's own evidence is used; no
   // bullet is invented to fill the extra slot.
   let hasSeenDetailedRole = false;
+  const resolvedProofBank = resolveProofBankProvenance(input.profile);
   const experienceEntries = [...input.profile.experiences]
     .sort(compareExperienceReverseChronology)
     .flatMap((storedExperience) => {
@@ -806,7 +833,7 @@ export function buildDeterministicTailoredResume(
         experience,
         sourceAchievements: storedExperience.achievements,
         sourceIdsByText,
-        proofBank: input.profile.proofBank,
+        proofBank: resolvedProofBank,
         maxBullets: isCompact ? 1 : isLeadDetailedRole ? 4 : 3,
         targetTerms,
         usedBulletSignatures,

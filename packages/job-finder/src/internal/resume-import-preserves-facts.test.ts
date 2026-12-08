@@ -50,6 +50,9 @@ function savedProfile(): CandidateProfile {
         claim: "Shipped the platform",
         heroMetric: "10 teams",
         supportingContext: "Led delivery",
+        experienceId: null,
+        employerName: null,
+        roleTitle: null,
         roleFamilies: ["engineering"],
         projectIds: ["project-one"],
         linkIds: ["link-one"],
@@ -60,6 +63,9 @@ function savedProfile(): CandidateProfile {
         claim: "Coached engineers",
         heroMetric: null,
         supportingContext: null,
+        experienceId: null,
+        employerName: null,
+        roleTitle: null,
         roleFamilies: [],
         projectIds: [],
         linkIds: [],
@@ -157,6 +163,9 @@ describe("resume import preserves saved facts", () => {
         ...saved.proofBank[0],
         heroMetric: null,
         supportingContext: null,
+        experienceId: null,
+        employerName: null,
+        roleTitle: null,
         roleFamilies: [],
         projectIds: [],
         linkIds: [],
@@ -286,11 +295,73 @@ describe("resume import preserves saved facts", () => {
     const result = applyResolvedResumeImportCandidatesToWorkspace({
       profile: saved,
       searchPreferences: createSeed().searchPreferences,
-      candidates: [candidate("contact", "personalWebsiteUrl", saved.linkedinUrl)],
+      candidates: [
+        candidate("contact", "personalWebsiteUrl", saved.linkedinUrl),
+      ],
       analysisProviderKind: "deterministic",
       analysisProviderLabel: "Test",
       analysisWarnings: [],
     });
     expectSavedFacts(result.profile, saved);
+  });
+
+  test("imported proof points persist employer provenance and link matching experiences without guessing unlinked entries", () => {
+    const saved = savedProfile();
+    const result = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: saved,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: [
+        candidate("experience", "record", {
+          id: "exp_harbor_import",
+          companyName: "Harbor Data L.L.C",
+          title: "Database Consultant",
+          startDate: "2021-06",
+          endDate: "2023-12",
+          isCurrent: false,
+          achievements: [
+            "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query times by 55%.",
+          ],
+          skills: ["SQL Server"],
+        }),
+        candidate("proof_point", "record", {
+          title: "Billing query speedup",
+          claim:
+            "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query times by 55%.",
+          heroMetric: "55% faster queries",
+          employerName: "Harbor Data L.L.C",
+          roleTitle: "Database Consultant",
+        }),
+        candidate("proof_point", "record", {
+          title: "Unattributed keynote",
+          claim: "Spoke at a regional developer conference.",
+        }),
+      ],
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    const harborExp = result.experiences.find(
+      (entry) => entry.companyName === "Harbor Data L.L.C",
+    );
+    expect(harborExp).toBeDefined();
+
+    const harborProof = result.proofBank.find(
+      (entry) => entry.title === "Billing query speedup",
+    );
+    expect(harborProof).toMatchObject({
+      experienceId: harborExp!.id,
+      employerName: "Harbor Data L.L.C",
+      roleTitle: "Database Consultant",
+    });
+
+    const unattributedProof = result.proofBank.find(
+      (entry) => entry.title === "Unattributed keynote",
+    );
+    expect(unattributedProof).toMatchObject({
+      experienceId: null,
+      employerName: null,
+      roleTitle: null,
+    });
   });
 });

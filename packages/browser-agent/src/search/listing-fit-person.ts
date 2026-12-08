@@ -18,6 +18,21 @@ export function workEligibilityForModel(
   return rest;
 }
 
+/**
+ * Null provenance fields are left out so legacy profiles with unlinked proof
+ * entries keep their existing fit key and spend no fits re-scoring on upgrade.
+ */
+function proofBankForFit(profile: CandidateProfile) {
+  return profile.proofBank.map(
+    ({ experienceId, employerName, roleTitle, ...rest }) => ({
+      ...rest,
+      ...(experienceId ? { experienceId } : {}),
+      ...(employerName ? { employerName } : {}),
+      ...(roleTitle ? { roleTitle } : {}),
+    }),
+  );
+}
+
 /** Evidence for fit, shared with its invalidation key. No contact or file metadata. */
 export function buildListingFitPerson(profile: CandidateProfile) {
   return {
@@ -41,7 +56,7 @@ export function buildListingFitPerson(profile: CandidateProfile) {
     education: profile.education.filter((entry) => !entry.isDraft),
     certifications: profile.certifications.filter((entry) => !entry.isDraft),
     projects: profile.projects,
-    proofBank: profile.proofBank,
+    proofBank: proofBankForFit(profile),
     spokenLanguages: profile.spokenLanguages,
     // A few extracted skills or roles do not prove that every resume fact was
     // imported. Retain its evidence; explicit structured edits take precedence.

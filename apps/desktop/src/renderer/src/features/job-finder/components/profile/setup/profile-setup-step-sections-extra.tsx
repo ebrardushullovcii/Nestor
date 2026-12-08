@@ -135,6 +135,9 @@ function ProfileSetupStorySection(props: {
                   claim: "",
                   heroMetric: "",
                   supportingContext: "",
+                  experienceId: "",
+                  employerName: "",
+                  roleTitle: "",
                   roleFamilies: "",
                   projectIds: "",
                   linkIds: "",
@@ -203,6 +206,30 @@ function ProfileSetupStorySection(props: {
                       id={`proof-record-${entry.id}-hero-metric`}
                       {...props.profileForm.register(
                         `proofBank.${index}.heroMetric`,
+                      )}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel
+                      htmlFor={`proof-record-${entry.id}-employer-name`}
+                    >
+                      Employer (optional)
+                    </FieldLabel>
+                    <ProfileInput
+                      id={`proof-record-${entry.id}-employer-name`}
+                      {...props.profileForm.register(
+                        `proofBank.${index}.employerName`,
+                      )}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`proof-record-${entry.id}-role-title`}>
+                      Role title (optional)
+                    </FieldLabel>
+                    <ProfileInput
+                      id={`proof-record-${entry.id}-role-title`}
+                      {...props.profileForm.register(
+                        `proofBank.${index}.roleTitle`,
                       )}
                     />
                   </Field>

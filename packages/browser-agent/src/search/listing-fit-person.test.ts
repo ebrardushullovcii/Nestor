@@ -87,3 +87,39 @@ test("an empty rule leaves the fit key as it was, so an upgrade re-scores nothin
     "securityClearance",
   ]);
 });
+
+test("legacy unlinked proof entries keep fit keys unchanged while explicit provenance reaches fit", () => {
+  const legacyProfile = CandidateProfileSchema.parse({
+    ...profile(null),
+    proofBank: [
+      {
+        id: "proof_legacy",
+        title: "Latency win",
+        claim: "Cut query latency by 55%.",
+      },
+    ],
+  });
+  const legacyPerson = buildListingFitPerson(legacyProfile);
+  expect(legacyPerson.proofBank[0]).not.toHaveProperty("experienceId");
+  expect(legacyPerson.proofBank[0]).not.toHaveProperty("employerName");
+  expect(legacyPerson.proofBank[0]).not.toHaveProperty("roleTitle");
+
+  const attributedProfile = CandidateProfileSchema.parse({
+    ...profile(null),
+    proofBank: [
+      {
+        id: "proof_attributed",
+        title: "Latency win",
+        claim: "Cut query latency by 55%.",
+        experienceId: "exp_harbor",
+        employerName: "Harbor Data L.L.C",
+        roleTitle: "Database Consultant",
+      },
+    ],
+  });
+  expect(buildListingFitPerson(attributedProfile).proofBank[0]).toMatchObject({
+    experienceId: "exp_harbor",
+    employerName: "Harbor Data L.L.C",
+    roleTitle: "Database Consultant",
+  });
+});

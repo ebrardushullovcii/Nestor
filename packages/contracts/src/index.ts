@@ -14,6 +14,7 @@ export * from "./candidate-assets";
 export * from "./application-documents";
 export * from "./apply";
 export * from "./profile";
+export * from "./proof-bank-provenance";
 export * from "./profile-contacts";
 export * from "./job-finder-actions";
 export * from "./assistant";

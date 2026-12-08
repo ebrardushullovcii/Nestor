@@ -5,6 +5,7 @@ import {
   isFreshStartCandidateProfile,
   CompensationPreferenceSchema,
   JobSearchPreferencesSchema,
+  resolveProofEntryProvenance,
   type CandidateProfile,
   type JobSearchPreferences,
   type ResumeImportFieldCandidate,
@@ -110,6 +111,9 @@ function isProofPointValue(value: object): value is {
   claim?: unknown;
   heroMetric?: unknown;
   supportingContext?: unknown;
+  experienceId?: unknown;
+  employerName?: unknown;
+  roleTitle?: unknown;
   roleFamilies?: unknown;
   projectIds?: unknown;
   linkIds?: unknown;
@@ -218,6 +222,16 @@ function buildResolvedSelection(
                 typeof value.supportingContext === "string"
                   ? value.supportingContext
                   : null,
+              experienceId:
+                typeof value.experienceId === "string"
+                  ? value.experienceId
+                  : null,
+              employerName:
+                typeof value.employerName === "string"
+                  ? value.employerName
+                  : null,
+              roleTitle:
+                typeof value.roleTitle === "string" ? value.roleTitle : null,
               roleFamilies: toStringArray(value.roleFamilies),
               projectIds: toStringArray(value.projectIds),
               linkIds: toStringArray(value.linkIds),
@@ -639,6 +653,8 @@ function mergeImportedWorkEligibility(
 function mergeProofBankEntries(
   existing: CandidateProfile["proofBank"],
   extracted: CandidateProfile["proofBank"],
+  experiences: CandidateProfile["experiences"],
+  projects: CandidateProfile["projects"],
 ): CandidateProfile["proofBank"] {
   if (extracted.length === 0) {
     return existing;
@@ -661,12 +677,15 @@ function mergeProofBankEntries(
     for (let suffix = 1; !match && usedIds.has(id); suffix += 1)
       id = `${baseId}_${suffix}`;
     usedIds.add(id);
-    const record = {
+    const baseRecord: CandidateProfile["proofBank"][number] = {
       id,
       title: match?.title ?? entry.title,
       claim: match?.claim ?? entry.claim,
       heroMetric: match?.heroMetric ?? entry.heroMetric,
       supportingContext: match?.supportingContext ?? entry.supportingContext,
+      experienceId: match?.experienceId ?? entry.experienceId ?? null,
+      employerName: match?.employerName ?? entry.employerName ?? null,
+      roleTitle: match?.roleTitle ?? entry.roleTitle ?? null,
       roleFamilies: uniqueStrings([
         ...(match?.roleFamilies ?? []),
         ...entry.roleFamilies,
@@ -677,6 +696,25 @@ function mergeProofBankEntries(
       ]),
       linkIds: uniqueStrings([...(match?.linkIds ?? []), ...entry.linkIds]),
     };
+    const shouldResolveProvenance =
+      !match ||
+      (!match.experienceId &&
+        Boolean(entry.experienceId || entry.employerName || entry.roleTitle));
+    const resolved = shouldResolveProvenance
+      ? resolveProofEntryProvenance(baseRecord, { experiences, projects })
+      : null;
+    const record: CandidateProfile["proofBank"][number] = resolved
+      ? {
+          ...baseRecord,
+          experienceId: baseRecord.experienceId ?? resolved.experienceId,
+          employerName: baseRecord.employerName ?? resolved.employerName,
+          roleTitle: baseRecord.roleTitle ?? resolved.roleTitle,
+          projectIds:
+            baseRecord.projectIds.length > 0
+              ? baseRecord.projectIds
+              : resolved.projects.map((project) => project.id),
+        }
+      : baseRecord;
     if (match) merged.splice(merged.indexOf(match), 1, record);
     else merged.push(record);
     existingByKey.set(key, record);
@@ -803,6 +841,29 @@ function mergeResolvedSelectionIntoWorkspace(
     return input.existingPreferred ?? input.existingPrimary;
   };
 
+  const mergedExperiences = mergeExperienceRecords(
+    profile.experiences,
+    selection.experiences,
+    {
+      replaceAchievementsForRecordIds: candidates
+        .filter(
+          (candidate) =>
+            candidate.id === replaceExperienceAchievementsForCandidateId &&
+            candidate.resolution === "auto_applied" &&
+            candidate.sourceKind === "model_experience" &&
+            candidate.target.section === "experience" &&
+            candidate.target.key === "record",
+        )
+        .flatMap((candidate) =>
+          candidate.target.recordId ? [candidate.target.recordId] : [],
+        ),
+    },
+  );
+  const mergedProjects = mergeProjectRecords(
+    profile.projects,
+    selection.projects,
+  );
+
   return {
     profile: CandidateProfileSchema.parse({
       ...profile,
@@ -877,7 +938,12 @@ function mergeResolvedSelectionIntoWorkspace(
         ...profile.narrative,
         ...(selection.scalarFields.narrative ?? {}),
       },
-      proofBank: mergeProofBankEntries(profile.proofBank, selection.proofBank),
+      proofBank: mergeProofBankEntries(
+        profile.proofBank,
+        selection.proofBank,
+        mergedExperiences,
+        mergedProjects,
+      ),
       // A resume that says "EU citizen, no sponsorship needed" answers the two
       // questions every application form asks; saved answers are never
       // replaced by an import.
@@ -934,31 +1000,14 @@ function mergeResolvedSelectionIntoWorkspace(
         ? uniqueStrings(selection.scalarFields.locations)
         : profile.locations,
       skills: uniqueStrings([...profile.skills, ...partitionedSkills.skills]),
-      experiences: mergeExperienceRecords(
-        profile.experiences,
-        selection.experiences,
-        {
-          replaceAchievementsForRecordIds: candidates
-            .filter(
-              (candidate) =>
-                candidate.id === replaceExperienceAchievementsForCandidateId &&
-                candidate.resolution === "auto_applied" &&
-                candidate.sourceKind === "model_experience" &&
-                candidate.target.section === "experience" &&
-                candidate.target.key === "record",
-            )
-            .flatMap((candidate) =>
-              candidate.target.recordId ? [candidate.target.recordId] : [],
-            ),
-        },
-      ),
+      experiences: mergedExperiences,
       education: mergeEducationRecords(profile.education, selection.education),
       certifications: mergeCertificationRecords(
         profile.certifications,
         selection.certifications,
       ),
       links: mergedLinks,
-      projects: mergeProjectRecords(profile.projects, selection.projects),
+      projects: mergedProjects,
       spokenLanguages: mergeLanguageRecords(
         profile.spokenLanguages,
         selection.spokenLanguages,
