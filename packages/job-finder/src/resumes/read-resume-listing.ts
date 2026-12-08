@@ -194,7 +194,9 @@ export function createResumeListingReader(deps: {
         "The full listing could not be read. Try writing the resume again when the posting is available.",
       );
     }
-    const normalizeUrlKey = (value: string | null | undefined): string | null => {
+    const normalizeUrlKey = (
+      value: string | null | undefined,
+    ): string | null => {
       if (!value?.trim()) return null;
       try {
         const parsed = new URL(value.trim());
@@ -226,21 +228,19 @@ export function createResumeListingReader(deps: {
     const postingUrlMatches =
       Boolean(
         postingCanonicalKey &&
-          (jobListingUrlKeys.has(postingCanonicalKey) ||
-            jobSpecificApplyUrlKeys.has(postingCanonicalKey)),
+        (jobListingUrlKeys.has(postingCanonicalKey) ||
+          jobSpecificApplyUrlKeys.has(postingCanonicalKey)),
       ) ||
       Boolean(
         postingApplyKey &&
-          (jobSpecificApplyUrlKeys.has(postingApplyKey) ||
-            jobListingUrlKeys.has(postingApplyKey)),
+        (jobSpecificApplyUrlKeys.has(postingApplyKey) ||
+          jobListingUrlKeys.has(postingApplyKey)),
       );
     const samePostingEstablished =
       posting.requestedListingMatch?.same === true || postingUrlMatches;
     const storedClosureRow = deps.store
       ? (deps.store
-          .sql(
-            "SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?",
-          )
+          .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
           .get(job.id) as
           | {
               stage: JobDetail["stage"];
@@ -256,8 +256,8 @@ export function createResumeListingReader(deps: {
       !isDuplicateRetired &&
       Boolean(
         job.stageNote?.startsWith("Closed:") ||
-          storedClosureRow?.stage_note?.startsWith("Closed:") ||
-          storedClosureRow?.hide_owner === "closed_listing",
+        storedClosureRow?.stage_note?.startsWith("Closed:") ||
+        storedClosureRow?.hide_owner === "closed_listing",
       );
     if (isCurrentlyClosed && !samePostingEstablished) {
       throw new PostingMismatchError(
@@ -283,13 +283,17 @@ export function createResumeListingReader(deps: {
         job.facts.preferredQualifications,
       ),
     };
-    resumes.saveListing(job.id, posting.description, facts);
+    let reopenedRow:
+      | { stage: JobDetail["stage"]; stage_note: string | null }
+      | undefined;
     if (deps.store && samePostingEstablished) {
       // Advance verified_open_at unconditionally past any historical closed
       // application/resume timestamps so startup RECONCILE_CLOSED_JOBS_SQL
       // respects this verified live open read even after a manual moveJobs
       // restore, without erasing historical application/resume facts or
-      // reopening duplicate-retired rows.
+      // reopening duplicate-retired rows. Run before saveListing so a reopened
+      // listing is no longer marked hide_owner='closed_listing' when saveListing
+      // evaluates whether fit_stale should be marked view-deferred (4).
       const latestTs = deps.store
         .sql(
           `SELECT MAX(ts) AS maxTs FROM (
@@ -302,7 +306,7 @@ export function createResumeListingReader(deps: {
         )
         .get(job.id, job.id, job.id) as { maxTs: number | null } | undefined;
       const reopenedAt = Math.max(Date.now(), (latestTs?.maxTs ?? 0) + 1);
-      const updatedRow = deps.store
+      reopenedRow = deps.store
         .sql(
           `UPDATE jobs
            SET stage = CASE
@@ -353,24 +357,30 @@ export function createResumeListingReader(deps: {
         .get(reopenedAt, reopenedAt, job.id) as
         | { stage: JobDetail["stage"]; stage_note: string | null }
         | undefined;
-      if (isCurrentlyClosed && updatedRow) {
-        deps.store.notify?.({
-          cause: "stage",
-          stages:
-            job.stage !== updatedRow.stage
-              ? [job.stage, updatedRow.stage]
-              : [updatedRow.stage],
-          ids: [job.id],
-          searchId: null,
-        });
-        return {
-          ...job,
-          stage: updatedRow.stage,
-          stageNote: updatedRow.stage_note,
-          description: posting.description,
-          facts,
-        };
-      }
+    }
+    resumes.saveListing(job.id, posting.description, facts);
+    if (
+      deps.store &&
+      samePostingEstablished &&
+      isCurrentlyClosed &&
+      reopenedRow
+    ) {
+      deps.store.notify?.({
+        cause: "stage",
+        stages:
+          job.stage !== reopenedRow.stage
+            ? [job.stage, reopenedRow.stage]
+            : [reopenedRow.stage],
+        ids: [job.id],
+        searchId: null,
+      });
+      return {
+        ...job,
+        stage: reopenedRow.stage,
+        stageNote: reopenedRow.stage_note,
+        description: posting.description,
+        facts,
+      };
     }
     return { ...job, description: posting.description, facts };
   }
