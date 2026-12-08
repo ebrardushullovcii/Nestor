@@ -90,17 +90,6 @@ const PROOF_STOP_WORDS = new Set(
   ),
 );
 
-const AUXILIARY_NEGATION_PATTERN =
-  /\b(?:no|not|never|neither|nor|without|cannot|can['’]t|can\s+t|didn['’]t|didn\s+t|doesn['’]t|doesn\s+t|don['’]t|don\s+t|won['’]t|won\s+t|wouldn['’]t|wouldn\s+t|couldn['’]t|couldn\s+t|shouldn['’]t|shouldn\s+t|hasn['’]t|hasn\s+t|haven['’]t|haven\s+t|hadn['’]t|hadn\s+t|isn['’]t|isn\s+t|aren['’]t|aren\s+t|wasn['’]t|wasn\s+t|weren['’]t|weren\s+t|failed|failing|unable)\b/gu;
-
-function extractAuxiliaryNegations(normalizedText: string): Set<string> {
-  return new Set(
-    [...normalizedText.matchAll(AUXILIARY_NEGATION_PATTERN)].map((m) =>
-      m[0].replace(/\s+/gu, " "),
-    ),
-  );
-}
-
 const CJK_RUN_PATTERN =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2,}/gu;
 
@@ -152,9 +141,9 @@ export function normalizeProofEntityName(
  * Unicode-aware normalization for achievement text comparison. Preserves all
  * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin),
  * collapses thousand-separator commas inside numbers (`1,200` -> `1200`), and
- * preserves currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`), metric/tech
- * symbols (`%`, `+`, `-`, `#`, `.`), and explicit signs (`+$2M`, `-$2M`,
- * `+ $2M`, `- $2M`, `-30%`, `−30%`).
+ * preserves currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`), comparison and
+ * sign operators (`<`, `>`, `≤`, `≥`, `=`, `≠`, `±`, `~`, `≈`, `+`, `-`),
+ * and metric/tech symbols (`%`, `#`, `.`).
  */
 function normalizeMatchText(value: string | null | undefined): string {
   if (!value) return "";
@@ -162,7 +151,7 @@ function normalizeMatchText(value: string | null | undefined): string {
     .replace(/\u2212/gu, "-")
     .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}%+#.\-$€£¥₹₩]+/gu, " ")
+    .replace(/[^\p{L}\p{N}%+#.\-$€£¥₹₩<>≤≥=≠±~≈]+/gu, " ")
     .replace(
       /(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])-(?=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])/gu,
       " ",
@@ -343,10 +332,22 @@ const KNOWN_SPACE_UNIT_SOURCE = `%|percent|${KNOWN_RATE_NUMERATOR_SOURCE}`;
 const RATE_DENOMINATOR_SOURCE =
   "picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|ps|ns|µs|μs|us|ms|sec|min|hr|wk|mo|yr|s|h|d";
 
+const CURRENCY_CODE_SOURCE =
+  "usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb";
+
+const METRIC_PREFIX_OP_SOURCE = String.raw`<=|>=|[+\-\u2212<>≤≥±~≈]`;
+
 const METRIC_TOKEN_PATTERN = new RegExp(
-  String.raw`(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])\s*)?(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*)?(?:(?<![+\-\u2212\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
+  String.raw`(?:(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])(${METRIC_PREFIX_OP_SOURCE})\s*)?(?:(?<![\p{Script=Latin}\p{N}])(${CURRENCY_CODE_SOURCE})(?:\s*(${METRIC_PREFIX_OP_SOURCE})\s*|\s*)|([$€£¥₹₩])\s*(?:(${METRIC_PREFIX_OP_SOURCE})\s*)?)|(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])(${METRIC_PREFIX_OP_SOURCE})\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(${CURRENCY_CODE_SOURCE}|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
   "giu",
 );
+
+function normalizeMetricPrefixOp(rawOp: string): string {
+  return rawOp
+    .replace(/\u2212/gu, "-")
+    .replace(/≤/gu, "<=")
+    .replace(/≥/gu, ">=");
+}
 
 function normalizeMetricUnit(rawUnit: string): string {
   if (!rawUnit) return "";
@@ -363,8 +364,9 @@ function normalizeMetricUnit(rawUnit: string): string {
 }
 
 /**
- * Extracts quantitative metric tokens while preserving every numeric figure
- * and explicit sign (`+30%`, `-30%`, `−30%`, `-$2M`, `+$2M`, `2,024`, `2000`),
+ * Extracts quantitative metric tokens while preserving every numeric figure,
+ * comparison/sign operator (`<5%`, `>5%`, `+30%`, `-30%`, `−30%`, `-$2M`,
+ * `+$2M`, `USD- 2M`, `USD+ 2M`, `+ 2M EUR`, `- 2M EUR`, `2,024`, `2000`),
  * currency prefixes/codes/symbols (`$2 million`, `USD 2000`, `2000€`, `2000 EUR`),
  * compound rates and SI/Greek units (`30 MB/s` and `30 MB / s` vs `30 MB`,
  * `30 ns` vs `30 µs` vs `30 ms` vs `30 s`), thousand-separated numbers
@@ -381,11 +383,11 @@ export function extractMetricTokens(
     .toLowerCase();
   const metrics = new Set<string>();
   for (const match of prepared.matchAll(METRIC_TOKEN_PATTERN)) {
-    const rawSign = match[1] ?? match[4] ?? "";
-    const rawPrefixCurrency = match[2] ?? match[3] ?? "";
-    const num = match[5] ?? "";
-    let rawUnit = match[6] ?? match[7] ?? "";
-    let rawSuffixCurrency = match[8] ?? match[9] ?? "";
+    const rawOp = `${match[1] ?? ""}${match[3] ?? match[5] ?? match[6] ?? ""}`;
+    const rawPrefixCurrency = match[2] ?? match[4] ?? "";
+    const num = match[7] ?? "";
+    let rawUnit = match[8] ?? match[9] ?? "";
+    let rawSuffixCurrency = match[10] ?? match[11] ?? "";
     if (!num) continue;
     if (
       !rawPrefixCurrency &&
@@ -396,15 +398,25 @@ export function extractMetricTokens(
       rawSuffixCurrency = rawUnit;
       rawUnit = "";
     }
-    const sign = rawSign === "\u2212" ? "-" : rawSign;
+    const op = normalizeMetricPrefixOp(rawOp);
     const rawCurrency = rawPrefixCurrency || rawSuffixCurrency;
     const currency = rawCurrency
       ? (CURRENCY_PREFIX_ALIASES[rawCurrency] ?? rawCurrency)
       : "";
     const unit = normalizeMetricUnit(rawUnit);
-    metrics.add(`${sign}${currency}${num}${unit}`);
+    metrics.add(`${op}${currency}${num}${unit}`);
   }
   return metrics;
+}
+
+function isPureMetricText(value: string | null | undefined): boolean {
+  if (!value?.trim()) return false;
+  const prepared = foldLatinDiacritics(value)
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
+    .replace(/(?<=\d),(?=\d{1,2}(?!\d))/gu, ".")
+    .toLowerCase();
+  const remainder = prepared.replace(METRIC_TOKEN_PATTERN, " ");
+  return !/[^\s.,;:()]/u.test(remainder) && extractMetricTokens(value).size > 0;
 }
 
 function buildProvenanceLabel(input: {
@@ -597,16 +609,10 @@ function scoreCandidatesAgainstProof(
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ");
   const primaryProofMetrics = [...extractMetricTokens(primaryProofCombined)];
-  const auxiliaryTitleAndHero = [entry.title, entry.heroMetric]
-    .map((part) => {
-      const normalized = normalizeMatchText(part);
-      return {
-        normalized,
-        hasMetrics: extractMetricTokens(part).size > 0,
-        hasNegation: extractAuxiliaryNegations(normalized).size > 0,
-      };
-    })
-    .filter((field) => field.normalized.length > 0);
+  const normalizedTitle = normalizeMatchText(entry.title);
+  const titleIsPureMetric = isPureMetricText(entry.title);
+  const normalizedHeroMetric = normalizeMatchText(entry.heroMetric);
+  const heroMetricIsPureMetric = isPureMetricText(entry.heroMetric);
   const normalizedClaim = normalizeMatchText(entry.claim);
   const normalizedSupportingContext = normalizeMatchText(
     entry.supportingContext,
@@ -615,6 +621,7 @@ function scoreCandidatesAgainstProof(
 
   const scoreUnits = (
     units: readonly string[],
+    groundedTitleLabels: readonly string[] = [],
     normalizedSummary: string | null = null,
   ): Omit<
     CandidateMatchScore,
@@ -624,6 +631,9 @@ function scoreCandidatesAgainstProof(
     let bestUnitContainment = 0;
     let bestUnitShared = 0;
     let anyUnitMetricsAgree = false;
+    const allowedTitles = new Set(
+      groundedTitleLabels.filter((label) => label.length > 0),
+    );
 
     for (const unit of units) {
       const normalizedUnit = normalizeMatchText(unit);
@@ -631,8 +641,8 @@ function scoreCandidatesAgainstProof(
       const unitTokens = contentTokens(unit);
       const unitMetrics = extractMetricTokens(unit);
 
-      // Every quantitative metric (including sign) across title, claim, and
-      // heroMetric must exist in THIS specific achievement/project unit.
+      // Every quantitative metric (including sign/comparison operator) across
+      // title, claim, and heroMetric must exist in THIS specific saved unit.
       const unitMetricsAgree = primaryProofMetrics.every((metric) =>
         unitMetrics.has(metric),
       );
@@ -640,29 +650,30 @@ function scoreCandidatesAgainstProof(
 
       anyUnitMetricsAgree = true;
 
-      // Any non-empty supportingContext on an unlinked proof must itself be
-      // verbatim grounded on this exact record (equal to the matched unit or
-      // the experience's saved summary), so unverified or contradictory prose
-      // can never inherit an inferred employer link.
+      // Every non-empty field on an unlinked proof must be verbatim grounded on
+      // this exact record (or, for title/heroMetric, a pure metric value whose
+      // tokens exist in the matched unit). No unverified prose in any field can
+      // ever inherit an inferred employer or project link.
       const supportingContextGrounded =
         normalizedSupportingContext.length === 0 ||
         normalizedSupportingContext === normalizedUnit ||
         (normalizedSummary !== null &&
           normalizedSupportingContext === normalizedSummary);
-
-      // Guard title and heroMetric against unverified negations and against
-      // swapping metrics across clauses in a multi-metric bullet.
-      const auxiliaryRejected = auxiliaryTitleAndHero.some(
-        (field) =>
-          (field.hasNegation && field.normalized !== normalizedUnit) ||
-          (field.hasMetrics &&
-            unitMetrics.size > 1 &&
-            !normalizedUnit.includes(field.normalized)),
-      );
+      const heroMetricGrounded =
+        normalizedHeroMetric.length === 0 ||
+        normalizedHeroMetric === normalizedUnit ||
+        heroMetricIsPureMetric;
+      const titleGrounded =
+        normalizedTitle.length === 0 ||
+        normalizedTitle === normalizedUnit ||
+        (normalizedSummary !== null && normalizedTitle === normalizedSummary) ||
+        allowedTitles.has(normalizedTitle) ||
+        titleIsPureMetric;
 
       if (
         supportingContextGrounded &&
-        !auxiliaryRejected &&
+        heroMetricGrounded &&
+        titleGrounded &&
         normalizedClaim.length > 0 &&
         normalizedClaim === normalizedUnit
       ) {
@@ -709,12 +720,16 @@ function scoreCandidatesAgainstProof(
     const normalizedSummary = experience.summary?.trim()
       ? normalizeMatchText(experience.summary)
       : null;
+    const groundedTitleLabels = [
+      normalizeMatchText(experience.title),
+      normalizeMatchText(experience.companyName),
+    ];
     candidates.push({
       kind: "experience",
       id: experience.id,
       ownerKey: exactEmployerOwnerKey(experience.companyName, experience.id),
       experience,
-      ...scoreUnits(units, normalizedSummary),
+      ...scoreUnits(units, groundedTitleLabels, normalizedSummary),
     });
   }
 
@@ -728,7 +743,7 @@ function scoreCandidatesAgainstProof(
       id: project.id,
       ownerKey: `project:${project.id}`,
       project,
-      ...scoreUnits(units, null),
+      ...scoreUnits(units, [normalizeMatchText(project.name)], null),
     });
   }
 

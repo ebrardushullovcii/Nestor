@@ -1332,5 +1332,92 @@ describe("resume import preserves saved facts", () => {
       roleTitle: "Staff Engineer",
       linkIds: ["link_stint_2"],
     });
+
+    // Same-run reconciliation with BOTH a stint-1-pinned candidate AND an
+    // ambiguous employer+role-only candidate must keep them separate and never
+    // copy exp_orchid_stint_1 onto the employer+role-only candidate.
+    const sameRunAmbiguous = [
+      {
+        ...candidate("proof_point", "record", {
+          title: "Canary rollout",
+          claim: "Rolled out automated canary verification.",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
+        }),
+        id: "cand_samerun_unscoped",
+        target: {
+          section: "proof_point" as const,
+          key: "record",
+          recordId: "proof_samerun_unscoped",
+        },
+        confidence: 0.95,
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+      {
+        ...candidate("proof_point", "record", {
+          title: "Canary rollout",
+          claim: "Rolled out automated canary verification.",
+          experienceId: "exp_orchid_stint_1",
+        }),
+        id: "cand_samerun_stint1",
+        target: {
+          section: "proof_point" as const,
+          key: "record",
+          recordId: "proof_samerun_stint1",
+        },
+        confidence: 0.8,
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+    ];
+
+    const reconciledSameRun = reconcileCandidates(
+      seededProfile,
+      createSeed().searchPreferences,
+      sameRunAmbiguous,
+      undefined,
+      { readByModel: true },
+    );
+    const survivingSameRun = reconciledSameRun.filter(
+      (item) => item.resolution !== "rejected",
+    );
+    expect(survivingSameRun).toHaveLength(2);
+    expect(
+      survivingSameRun.find((item) => item.id === "cand_samerun_unscoped")
+        ?.value,
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Staff Engineer",
+    });
+
+    const afterSameRun = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: survivingSameRun.map((item) => ({
+        ...item,
+        resolution: "auto_applied",
+      })),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    const canaryProofs = afterSameRun.proofBank.filter(
+      (entry) => entry.title === "Canary rollout",
+    );
+    expect(canaryProofs).toHaveLength(2);
+    expect(
+      canaryProofs.some(
+        (entry) =>
+          entry.experienceId === null &&
+          entry.employerName === "Orchid" &&
+          entry.roleTitle === "Staff Engineer",
+      ),
+    ).toBe(true);
+    expect(
+      canaryProofs.some((entry) => entry.experienceId === "exp_orchid_stint_1"),
+    ).toBe(true);
   });
 });

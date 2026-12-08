@@ -2734,6 +2734,7 @@ function compareRecordCandidates(
 
 function groupCandidatesForReconciliation(
   candidates: readonly ResumeImportFieldCandidate[],
+  experiences?: readonly CandidateProfile["experiences"][number][],
 ): ResumeImportFieldCandidate[][] {
   const groups: ResumeImportFieldCandidate[][] = [];
   const scalarGroups = new Map<string, ResumeImportFieldCandidate[]>();
@@ -2744,10 +2745,10 @@ function groupCandidatesForReconciliation(
         candidate.target.section === "education" ||
         candidate.target.section === "proof_point"
           ? group.every((existing) =>
-              areEquivalentRecordCandidates(existing, candidate),
+              areEquivalentRecordCandidates(existing, candidate, experiences),
             )
           : group.some((existing) =>
-              areEquivalentRecordCandidates(existing, candidate),
+              areEquivalentRecordCandidates(existing, candidate, experiences),
             ),
       );
 
@@ -3534,7 +3535,10 @@ export function reconcileCandidates(
     candidatesForGrouping.push(candidate);
   }
 
-  for (const group of groupCandidatesForReconciliation(candidatesForGrouping)) {
+  for (const group of groupCandidatesForReconciliation(
+    candidatesForGrouping,
+    profile.experiences,
+  )) {
     const sorted = [...group].sort(
       (left, right) => candidateScore(right) - candidateScore(left),
     );

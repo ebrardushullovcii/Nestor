@@ -112,7 +112,7 @@ test("empty proofBank keeps fit keys stable while populated proofBank carries re
     proofBank: [
       {
         id: "proof_legacy",
-        title: "Latency win",
+        title: "Database Consultant",
         claim: "Cut billing query latency by 55% across SQL servers.",
         heroMetric: "55%",
       },

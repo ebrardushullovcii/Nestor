@@ -83,19 +83,19 @@ describe("proof-bank provenance resolution", () => {
       proofBank: [
         {
           id: "proof_sql_latency",
-          title: "Cut critical billing query latency by up to 55%",
+          title: "Database Consultant",
           claim:
             "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query response times by up to 55%.",
-          heroMetric: "up to 55% faster queries",
+          heroMetric: "55%",
           supportingContext:
             "Modernized relational reporting pipelines for enterprise clients.",
         },
         {
           id: "proof_checkout_cache",
-          title: "Faster checkout hydration",
+          title: "Senior Full-Stack Engineer",
           claim:
             "Cut checkout page latency by 35% by migrating cart hydration to edge caching.",
-          heroMetric: "35% lower checkout latency",
+          heroMetric: "35%",
         },
       ],
     });
@@ -267,7 +267,7 @@ describe("proof-bank provenance resolution", () => {
       proofBank: [
         {
           id: "proof_same_employer_tie",
-          title: "Nightly schema validation",
+          title: "Harbor Data L.L.C",
           claim:
             "Automated nightly schema validation for enterprise reporting warehouses.",
         },
@@ -320,10 +320,10 @@ describe("proof-bank provenance resolution", () => {
       proofBank: [
         {
           id: "proof_migrated_off_orchid",
-          title: "Ledger migration off Orchid Systems",
+          title: "Staff Engineer",
           claim:
             "Migrated core ledger off Orchid Systems, cutting checkout latency by 45%.",
-          heroMetric: "45% lower latency",
+          heroMetric: "45%",
         },
         {
           id: "proof_incidental_mention_only",
@@ -585,7 +585,7 @@ describe("proof-bank provenance resolution", () => {
         },
         {
           id: "proof_jp",
-          title: "検索高速化",
+          title: "シニアエンジニア",
           claim: "検索クエリを60%高速化し、応答時間を短縮した。",
           heroMetric: "60%",
         },
@@ -713,7 +713,7 @@ describe("proof-bank provenance resolution", () => {
         // 4. Employer-only narrowing via similarity must stay source: "inferred".
         {
           id: "proof_employer_narrowed",
-          title: "Settlement latency win",
+          title: "Staff Engineer",
           claim:
             "Reduced payment settlement latency by 30% across European rails.",
           heroMetric: "30%",
@@ -923,6 +923,14 @@ describe("proof-bank provenance resolution", () => {
     ]);
     expect([...extractMetricTokens("Margin + 2M EUR")]).toEqual(["+eur2m"]);
     expect([...extractMetricTokens("Margin - 2M EUR")]).toEqual(["-eur2m"]);
+    expect([...extractMetricTokens("Margin USD+ 2M")]).toEqual(["+usd2m"]);
+    expect([...extractMetricTokens("Margin USD- 2M")]).toEqual(["-usd2m"]);
+    expect([...extractMetricTokens("Kept checkout errors <5%.")]).toEqual([
+      "<5%",
+    ]);
+    expect([...extractMetricTokens("Kept checkout errors >5%.")]).toEqual([
+      ">5%",
+    ]);
     expect([...extractMetricTokens("Sub-30ms response time")]).toEqual([
       "30ms",
     ]);
@@ -1104,12 +1112,15 @@ describe("proof-bank provenance resolution", () => {
             "Checkout margin -$2M while partner revenue +$2M.",
             "Checkout margin - $2M while partner revenue + $2M.",
             "Checkout margin - 2M EUR.",
+            "Checkout margin USD- 2M.",
+            "Checkout margin fell by $2M while partner revenue rose by $2M.",
           ],
         },
         {
           id: "exp_no_downtime",
           companyName: "Reliable Cloud",
           title: "SRE",
+          summary: "Kept checkout errors <5%.",
           achievements: ["Cut checkout latency by 30% with no downtime."],
         },
         {
@@ -1203,21 +1214,44 @@ describe("proof-bank provenance resolution", () => {
         // 8. Opposite-signed spaced suffix currency heroMetric (`+ 2M EUR` vs `- 2M EUR`) must stay unattributed.
         {
           id: "proof_opposite_spaced_eur_hero",
-          title: "Checkout margin",
+          title: "Finance Systems Engineer",
           claim: "Checkout margin - 2M EUR.",
           heroMetric: "+ 2M EUR",
         },
-        // 9. Japanese negated achievement must NEVER match affirmative Japanese claim.
+        // 9. Post-code signed currency (`USD+ 2M` vs `USD- 2M`) must stay unattributed.
+        {
+          id: "proof_post_code_sign_flip",
+          title: "Finance Systems Engineer",
+          claim: "Checkout margin USD- 2M.",
+          heroMetric: "USD+ 2M",
+        },
+        // 10. Comparison operator flip (`>5%` vs `<5%`) in supportingContext must stay unattributed.
+        {
+          id: "proof_comparison_flip_context",
+          title: "SRE",
+          claim: "Cut checkout latency by 30% with no downtime.",
+          heroMetric: "30%",
+          supportingContext: "Kept checkout errors >5%.",
+        },
+        // 11. Narrative heroMetric contradicting repeated metric (`Checkout margin rose by $2M.` vs `fell by $2M`) must stay unattributed.
+        {
+          id: "proof_repeated_metric_clause_swap",
+          title: "Finance Systems Engineer",
+          claim:
+            "Checkout margin fell by $2M while partner revenue rose by $2M.",
+          heroMetric: "Checkout margin rose by $2M.",
+        },
+        // 12. Japanese negated achievement must NEVER match affirmative Japanese claim.
         {
           id: "proof_jp_negated",
-          title: "遅延削減",
+          title: "エンジニア",
           claim: "チェックアウトの遅延を30%削減した。",
           heroMetric: "30%",
         },
-        // 10. Same-employer stint tie must stay at employer level despite both stints matching exact claim.
+        // 13. Same-employer stint tie must stay at employer level despite both stints matching exact claim.
         {
           id: "proof_stint_tie_context",
-          title: "Warehouse query speedup",
+          title: "Twin Stints LLC",
           claim: "Cut billing query latency by 45% across warehouses.",
           heroMetric: "45%",
         },
@@ -1225,7 +1259,7 @@ describe("proof-bank provenance resolution", () => {
     });
 
     const resolved = resolveProofBankProvenance(profile);
-    for (const index of [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
+    for (const index of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
       expect(resolved[index]?.provenance).toMatchObject({
         attribution: "unattributed",
         source: "none",
@@ -1233,7 +1267,7 @@ describe("proof-bank provenance resolution", () => {
         projects: [],
       });
     }
-    expect(resolved[9]?.provenance).toMatchObject({
+    expect(resolved[12]?.provenance).toMatchObject({
       attribution: "employer",
       source: "inferred",
       experienceId: null,

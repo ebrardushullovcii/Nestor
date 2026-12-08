@@ -241,10 +241,10 @@ describe("model-facts proof-bank employer provenance", () => {
       proofBank: [
         {
           id: "proof_sql",
-          title: "Billing query optimization",
+          title: "Database Consultant",
           claim:
             "Optimized SQL Server stored procedures and indexes, cutting billing query times by up to 55%.",
-          heroMetric: "up to 55% faster queries",
+          heroMetric: "55%",
         },
         {
           id: "proof_project",

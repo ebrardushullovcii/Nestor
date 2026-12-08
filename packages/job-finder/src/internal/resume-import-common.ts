@@ -40,6 +40,7 @@ export function stringifyCandidateTarget(
 export function areEquivalentRecordCandidates(
   left: ResumeImportFieldCandidate,
   right: ResumeImportFieldCandidate,
+  experiences?: readonly CandidateExperience[],
 ): boolean {
   if (
     left.target.section !== right.target.section ||
@@ -65,7 +66,7 @@ export function areEquivalentRecordCandidates(
     case "language":
       return sameRecordField(left.value, right.value, "language");
     case "proof_point":
-      return sameProofPoint(left.value, right.value);
+      return sameProofPoint(left.value, right.value, experiences);
     case "link":
       return sameRecordField(left.value, right.value, "url");
     case "project":
@@ -486,7 +487,6 @@ function proofProvenanceConflicts(
       return true;
     }
     if (
-      experiences &&
       (rightOwner.employer || rightOwner.role) &&
       !experienceMatchesUniqueEmployerRole(leftOwner, rightOwner, experiences)
     ) {
@@ -515,7 +515,6 @@ function proofProvenanceConflicts(
       return true;
     }
     if (
-      experiences &&
       (leftOwner.employer || leftOwner.role) &&
       !experienceMatchesUniqueEmployerRole(rightOwner, leftOwner, experiences)
     ) {

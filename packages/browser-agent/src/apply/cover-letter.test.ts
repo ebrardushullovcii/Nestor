@@ -361,10 +361,10 @@ test("cover letters and intro-note grounding carry explicit employer/project or 
     proofBank: [
       {
         id: "proof_harbor_sql",
-        title: "SQL query latency",
+        title: "Database Consultant",
         claim:
           "Optimized SQL Server stored procedures and composite indexes, reducing critical billing query times by 55%.",
-        heroMetric: "55% faster queries",
+        heroMetric: "55%",
       },
       {
         id: "proof_unattributed",

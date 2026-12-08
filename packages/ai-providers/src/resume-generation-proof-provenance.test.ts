@@ -72,10 +72,10 @@ function buildMultiEmployerProfile() {
     proofBank: [
       {
         id: "proof_harbor_sql",
-        title: "Billing query optimization",
+        title: "Database Consultant",
         claim:
           "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query times by up to 55%.",
-        heroMetric: "up to 55% faster queries",
+        heroMetric: "55%",
         supportingContext:
           "Optimized relational databases and reporting queries.",
       },
@@ -345,7 +345,7 @@ describe("resume generation proof-bank employer provenance", () => {
     });
 
     expect(batchPayload.person.proofBank[0]).toMatchObject({
-      heroMetric: "up to 55% faster queries",
+      heroMetric: "55%",
       provenance: {
         attribution: "experience",
         source: "inferred",
