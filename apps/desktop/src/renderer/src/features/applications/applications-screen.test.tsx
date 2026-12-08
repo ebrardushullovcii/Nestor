@@ -2401,6 +2401,7 @@ describe("the ACTION NEEDED line on an application", () => {
 
     const headers = document.querySelector("[data-list-column-headers]")!;
     expect(headers).toBeTruthy();
+    expect(headers.closest("[data-locked-pane-scroll-region]")).toBeTruthy();
     expect(headers.textContent).toContain("Company · Role");
     expect(headers.textContent).toContain("Status · Since");
 
@@ -2423,5 +2424,33 @@ describe("the ACTION NEEDED line on an application", () => {
         screen.queryByRole("dialog", { name: "Columns and density" }),
       ).toBeNull(),
     );
+  });
+
+  it("switches from Board to List layout when opening a saved Archived view so archived rows remain visible", async () => {
+    const tracker = createTrackerStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [job(40)],
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({ selection: { ids: added } });
+    applyWrites(added[0]!, "state = 'submitted', submitted_at = 1700000000000");
+    tracker.setStatus([added[0]!], "no_reply");
+    tracker.setArchived([added[0]!], true);
+    tracker.saveView("Old archive", { archived: true }, "recent");
+
+    renderScreen();
+    // Switch to Board layout first.
+    fireEvent.click(await screen.findByRole("button", { name: "Board" }));
+    expect(
+      await screen.findByRole("region", { name: "Applications by stage" }),
+    ).toBeTruthy();
+
+    // Open the saved Archived view -> layout switches to List and displays Northfield 40.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open view Old archive" }),
+    );
+    const list = await screen.findByRole("list", { name: "Applications" });
+    expect(await within(list).findByText("Northfield 40")).toBeTruthy();
   });
 });

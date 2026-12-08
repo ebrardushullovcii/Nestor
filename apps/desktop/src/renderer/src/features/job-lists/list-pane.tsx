@@ -1639,19 +1639,19 @@ export function ListPane<Row extends { id: number }>(props: {
             </>
           )}
         </header>
-        {props.columnHeaders && !showEmpty ? (
-          <div
-            className="shrink-0 border-b border-(--surface-panel-border) bg-(--surface-panel-subtle)"
-            data-list-column-headers
-          >
-            {props.columnHeaders}
-          </div>
-        ) : null}
         <div
           className="min-h-0 flex-1 overflow-y-auto"
           data-locked-pane-scroll-region
           ref={scrollRef}
         >
+          {props.columnHeaders && !showEmpty ? (
+            <div
+              className="sticky top-0 z-10 border-b border-(--surface-panel-border) bg-(--surface-panel-subtle)"
+              data-list-column-headers
+            >
+              {props.columnHeaders}
+            </div>
+          ) : null}
           {props.error && props.onRetry && !showEmpty && !showSkeleton ? (
             <ListReadError
               error={props.error}

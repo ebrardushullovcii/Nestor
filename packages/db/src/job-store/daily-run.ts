@@ -423,6 +423,16 @@ export function createDailyRunStore(store: JobStore) {
       return row.n;
     },
 
+    /** Autonomous sends currently queued, running, or submitting (for dailySendCap headroom). */
+    countInFlightAutonomousSends(): number {
+      const row = sql(
+        `SELECT COUNT(*) AS n FROM applications
+         WHERE mode = 'autonomous_submit'
+           AND state IN ('queued', 'running', 'submitting')`,
+      ).get() as { n: number };
+      return row.n;
+    },
+
     /**
      * Returns true when this job has an unsettled `outcome_uncertain` send
      * in either `applications` or the durable send ledger (`send_outcomes`/`send_keys`).

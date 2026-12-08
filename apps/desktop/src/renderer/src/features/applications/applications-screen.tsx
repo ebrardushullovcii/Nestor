@@ -286,11 +286,16 @@ export function ApplicationsScreen() {
         };
         return matchesAssistantListView(current, next) ? current : next;
       });
-      setPrefs((current) => ({
-        layout: view.layout ?? current.layout,
-        density: view.density ?? current.density,
-        columns: view.columns ?? current.columns,
-      }));
+      setPrefs((current) => {
+        const nextLayout = view.archived
+          ? "list"
+          : (view.layout ?? current.layout);
+        return {
+          layout: nextLayout,
+          density: view.density ?? current.density,
+          columns: view.columns ?? current.columns,
+        };
+      });
     },
   });
 
@@ -406,8 +411,12 @@ export function ApplicationsScreen() {
     }
   };
 
-  const applyView = (view: TrackerView) =>
+  const applyView = (view: TrackerView) => {
+    if (view.filter.archived && prefs.layout === "board") {
+      setPrefs((current) => ({ ...current, layout: "list" }));
+    }
     setFilter({ ...view.filter, sort: view.sort });
+  };
 
   const counts = list.counts;
   const firstStep = useFirstApplicationStep();

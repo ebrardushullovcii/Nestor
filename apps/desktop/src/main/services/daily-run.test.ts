@@ -67,6 +67,10 @@ vi.mock("./applications", () => ({
   ),
 }));
 
+vi.mock("./browser/load-embedded-browser", () => ({
+  isEmbeddedBrowserClosedByPerson: vi.fn(() => Promise.resolve(false)),
+}));
+
 vi.mock("./job-commands", () => ({
   runJobCommand: vi.fn((name: string, input: unknown) => {
     if (name === "start_search" && activeStore) {

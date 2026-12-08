@@ -518,4 +518,100 @@ describe("applications tracker", () => {
     expect(tracker.getRow(ids[0]!)?.archivedAt).toBeNull();
     expect(tracker.getRow(ids[0]!)?.status).toBe("applying");
   });
+
+  it("keeps archived tracker rows excluded from active counts after startup same-posting merges", () => {
+    const { store, tracker, ids, send } = sent(2);
+    send([ids[0]!]);
+    tracker.setStatus([ids[0]!], "no_reply");
+    tracker.setArchived([ids[0]!], true);
+    expect(tracker.counts().no_reply).toBe(0);
+
+    // Insert two duplicate found postings saved separately (before role matching) so mergeSamePostings merges them.
+    const dupA = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...job(90),
+          title: "Staff Software Engineer",
+          company: "Zenrows",
+          location: "EMEA",
+          url: "https://remotive.test/remote/jobs/staff-software-engineer-1",
+          applyUrl: "https://job-boards.greenhouse.test/zenrows/jobs/5028295101",
+          sourceId: "remotive",
+          sourceLabel: "Remotive",
+          sourceJobId: null,
+        },
+      ],
+    }).added[0]!;
+    store
+      .sql("DELETE FROM job_keys WHERE key >= 'role:' AND key < 'role;'")
+      .run();
+    const dupB = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...job(91),
+          title: "Staff Software Engineer",
+          company: "ZenRows",
+          location: "Europe (EMEA)",
+          url: "https://himalayas.test/companies/zenrows/jobs/staff-software-engineer",
+          applyUrl: null,
+          sourceId: "himalayas",
+          sourceLabel: "Himalayas",
+          sourceJobId: null,
+        },
+      ],
+    }).added[0]!;
+    expect(dupA).toBeTruthy();
+    expect(dupB).toBeTruthy();
+
+    const report = store.mergeSamePostings();
+    expect(report.merged.length).toBeGreaterThanOrEqual(1);
+    expect(tracker.counts().no_reply).toBe(0);
+    expect(tracker.list({ statuses: ["no_reply"] }).rows).toHaveLength(0);
+
+    // Restoring the archived row brings no_reply back to exactly 1 (never 2).
+    tracker.setArchived([ids[0]!], false);
+    expect(tracker.counts().no_reply).toBe(1);
+  });
+
+  it("undoes pre-upgrade tracker_undo snapshots lacking archived_at without skipping untouched rows", () => {
+    const { store, tracker, ids, send } = sent(2);
+    send(ids);
+    const first = tracker.setStatus([ids[0]!], "no_reply");
+    const second = tracker.setStatus([ids[1]!], "no_reply");
+
+    // Strip archived_at from both journal entries to simulate pre-upgrade snapshots.
+    for (const undoId of [first.undoId!, second.undoId!]) {
+      const saved = store
+        .sql("SELECT items_json FROM tracker_undo WHERE id = ?")
+        .get(undoId) as { items_json: string };
+      const items = JSON.parse(saved.items_json) as Array<{
+        target: { table: string };
+        before: Record<string, unknown> | null;
+        after: Record<string, unknown> | null;
+      }>;
+      for (const item of items) {
+        if (item.target.table === "tracker") {
+          if (item.before) delete item.before.archived_at;
+          if (item.after) delete item.after.archived_at;
+        }
+      }
+      store
+        .sql("UPDATE tracker_undo SET items_json = ? WHERE id = ?")
+        .run(JSON.stringify(items), undoId);
+    }
+
+    // Untouched legacy row undoes cleanly (both tracker row and event reverted).
+    const undoneFirst = tracker.undoChange(first.undoId!);
+    expect(undoneFirst.skipped).toBe(0);
+    expect(tracker.getRow(ids[0]!)?.status).toBe("applied");
+
+    // A row archived AFTER the pre-upgrade change must NOT have its tracker row silently overwritten.
+    tracker.setArchived([ids[1]!], true);
+    const undoneSecond = tracker.undoChange(second.undoId!);
+    expect(undoneSecond.skipped).toBeGreaterThanOrEqual(1);
+    expect(tracker.getRow(ids[1]!)?.archivedAt).not.toBeNull();
+    expect(tracker.getRow(ids[1]!)?.status).toBe("no_reply");
+  });
 });

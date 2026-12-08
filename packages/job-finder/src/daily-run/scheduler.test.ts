@@ -831,4 +831,257 @@ describe("Daily run scheduler", () => {
     expect(search.startedCalls).toHaveLength(0);
     expect(scheduler.getState().activeCycle).toBeNull();
   });
+
+  it("accounts for already in-flight autonomous sends when enforcing dailySendCap", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+
+    const applications = createApplicationStore(store);
+    // Pre-existing in-flight autonomous send (queued/running) takes the sole slot for dailySendCap=1.
+    const { added: existing } = store.saveFoundJobs({
+      searchId: "prior_search",
+      jobs: [makeFoundJob(50, "InFlightCo")],
+    });
+    approveOriginalResumesForTests(store, existing);
+    applications.applyJobs({ selection: { ids: existing } }, "autonomous_submit");
+
+    let freshId = 0;
+    const search = createFakeSearch(store, (searchId, _settings, emit) => {
+      const { added } = store.saveFoundJobs({
+        searchId,
+        jobs: [makeFoundJob(51, "OverCapCo")],
+      });
+      freshId = added[0]!;
+      store.setFit([
+        { id: freshId, score: 92, summary: "Fit", reasons: [], gaps: [] },
+      ]);
+      store.searches.count(searchId, { found: 1, added: 1, scored: 1 });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+
+    const applyCalls: number[][] = [];
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: search.port,
+      applyJobs: (input, mode) => {
+        if ("ids" in input.selection) applyCalls.push([...input.selection.ids]);
+        return applications.applyJobs(input, mode);
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    scheduler.update({ enabled: true, dailySendCap: 1 });
+
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+
+    expect(applyCalls).toHaveLength(0);
+    expect(applications.forJobs([freshId])).toHaveLength(0);
+    expect(scheduler.getState().lastCycle?.skippedCapCount).toBe(1);
+  });
+
+  it("clears scheduler-owned global activity pause synchronously on dispose()", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+
+    const applications = createApplicationStore(store);
+    const search = createFakeSearch(store, (searchId, _settings, emit) => {
+      const { added } = store.saveFoundJobs({
+        searchId,
+        jobs: [makeFoundJob(60, "PauseDisposeCo")],
+      });
+      store.setFit([
+        { id: added[0]!, score: 90, summary: "Fit", reasons: [], gaps: [] },
+      ]);
+      store.searches.count(searchId, { found: 1, added: 1, scored: 1 });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: search.port,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    await scheduler.action({ action: "run_now" });
+    // Wait until scheduler enters applying phase and queues the job.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(scheduler.getState().activeCycle?.phase).toBe("applying");
+
+    // Pause Daily run during applying -> persists global activity pause.
+    await scheduler.action({ action: "pause" });
+    expect(createActivityControlStore(store).read().paused).toBe(true);
+
+    // Closing Nestor (dispose) while paused must release the scheduler-owned activity pause.
+    scheduler.dispose();
+    expect(createActivityControlStore(store).read().paused).toBe(false);
+  });
+
+  it("respects deliberate browser close on unattended due ticks without calling search.start", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createDailyRunStore(store).saveSchedule({
+      enabled: true,
+      nextRunAtMs: Date.now() - 60_000,
+    });
+
+    const search = createFakeSearch(store, () => {});
+    const scheduler = createDailyRunScheduler({
+      store,
+      search: search.port,
+      isBrowserClosedByPerson: () => true,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(search.startedCalls).toHaveLength(0);
+    expect(scheduler.getState().activeCycle).toBeNull();
+    // Slot was advanced into the future so it won't spin.
+    expect(Date.parse(scheduler.getState().schedule.nextRunAt!)).toBeGreaterThan(
+      Date.now(),
+    );
+  });
+
+  it("waits for an active manual search to finish instead of adopting it for Daily run", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+
+    // Start a manual search first (different depth/date range).
+    const manualSearch = store.searches.start(
+      {
+        depth: "thorough",
+        postedWithin: "month",
+        sites: { all: true, except: [] },
+        picky: "balanced",
+        note: "",
+      },
+      1,
+    );
+    const { added: manualAdded } = store.saveFoundJobs({
+      searchId: manualSearch.id,
+      jobs: [makeFoundJob(70, "ManualOnlyCo")],
+    });
+    store.setFit([
+      { id: manualAdded[0]!, score: 95, summary: "Manual fit", reasons: [], gaps: [] },
+    ]);
+
+    const listeners = new Set<() => void>();
+    let currentSearch = manualSearch;
+    const startedIds: string[] = [];
+    const searchPort: DailyRunSearchPort = {
+      start: (settings) => {
+        const record = store.searches.start(settings, 1);
+        startedIds.push(record.id);
+        currentSearch = record;
+        const { added } = store.saveFoundJobs({
+          searchId: record.id,
+          jobs: [makeFoundJob(71, "DailyRunCo")],
+        });
+        store.setFit([
+          { id: added[0]!, score: 91, summary: "Daily fit", reasons: [], gaps: [] },
+        ]);
+        store.searches.count(record.id, { found: 1, added: 1, scored: 1 });
+        currentSearch = store.searches.finish(record.id, "done", null)!;
+        for (const fn of listeners) fn();
+        return Promise.resolve({
+          search: currentSearch,
+          sources: [],
+          progress: null,
+          sourceRevision: 1,
+        });
+      },
+      stop: () => {},
+      getStatus: () => ({
+        search: currentSearch,
+        sources: [],
+        progress: null,
+        sourceRevision: 1,
+      }),
+      onStatus: (listener) => {
+        const wrapped = () =>
+          listener({
+            search: currentSearch,
+            sources: [],
+            progress: null,
+            sourceRevision: 1,
+          });
+        listeners.add(wrapped);
+        return () => listeners.delete(wrapped);
+      },
+    };
+
+    const applications = createApplicationStore(store);
+    const appliedIds: number[] = [];
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: searchPort,
+      applyJobs: (input, mode) => {
+        if ("ids" in input.selection) appliedIds.push(...input.selection.ids);
+        const result = applications.applyJobs(input, mode);
+        queueMicrotask(() => {
+          for (const id of result.queuedJobIds ?? []) {
+            store
+              .sql(
+                "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+              )
+              .run(Date.now(), id);
+          }
+          store.notify({
+            cause: "application",
+            stages: ["applied"],
+            ids: result.queuedJobIds ?? null,
+            searchId: null,
+          });
+        });
+        return result;
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    await scheduler.action({ action: "run_now" });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    // While the manual search is still running, Daily run has NOT started its search or adopted manualSearch.
+    expect(startedIds).toHaveLength(0);
+
+    // Finish the manual search -> Daily run now starts its own Quick/Week search and only applies to DailyRunCo.
+    currentSearch = store.searches.finish(manualSearch.id, "done", null)!;
+    for (const fn of listeners) fn();
+    await scheduler.whenIdle();
+
+    expect(startedIds).toHaveLength(1);
+    expect(startedIds[0]).not.toBe(manualSearch.id);
+    expect(appliedIds).toHaveLength(1);
+    expect(appliedIds).not.toContain(manualAdded[0]!);
+    expect(scheduler.getState().lastCycle?.searchId).toBe(startedIds[0]);
+  });
 });

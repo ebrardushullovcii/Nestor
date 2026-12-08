@@ -486,7 +486,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       "UPDATE job_stage_counts SET n = (SELECT COUNT(*) FROM jobs WHERE jobs.stage = job_stage_counts.stage)",
     ).run();
     sql(
-      "UPDATE tracker_counts SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status)",
+      "UPDATE tracker_counts SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status AND tracker.archived_at IS NULL)",
     ).run();
   }
   return report;

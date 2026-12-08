@@ -554,6 +554,11 @@ export class EmbeddedBrowser {
     this.emit();
   }
 
+  /** True after the person deliberately closed the browser mid-run until a new explicit start. */
+  isClosedByPerson(): boolean {
+    return this.closedByPerson;
+  }
+
   /**
    * A deliberate start (Search now, Apply, Check source) after the person
    * closed the browser mid-run: new work may open it again.

@@ -143,6 +143,8 @@ export interface DailyRunSchedulerDeps {
   stopApplication?: (applicationId: number) => boolean | Promise<boolean>;
   /** Called only on explicit user Run now / Resume (never on unattended ticks). */
   onExplicitStart?: () => void;
+  /** True when the person deliberately closed the Job Finder browser; unattended ticks respect it. */
+  isBrowserClosedByPerson?: () => boolean | Promise<boolean>;
   onStateChange?: (state: DailyRunState) => void;
 }
 
@@ -158,6 +160,7 @@ export interface DailyRunScheduler {
 
 interface ActiveRun {
   cycleId: string;
+  trigger: DailyRunTrigger;
   controller: AbortController;
   phaseBeforePause: DailyRunPhase;
   paused: boolean;
@@ -476,6 +479,44 @@ export function createDailyRunScheduler(
       if (run.stopRequested || disposed)
         return { searchId: null, picky, searchError: null };
 
+      // Never adopt an already-running manual search (different sites/date range);
+      // wait cleanly for it to finish before launching Daily run's own Quick/Week search.
+      if (deps.search.getStatus().search?.state === "running") {
+        let pausedWhileWaiting = false;
+        await waitForCondition(
+          run,
+          () => {
+            if (run.paused) {
+              pausedWhileWaiting = true;
+              return true;
+            }
+            return deps.search.getStatus().search?.state !== "running";
+          },
+          (notify) => {
+            const unsubStatus = deps.search.onStatus?.(() => notify());
+            run.pauseStateListeners.add(notify);
+            return () => {
+              run.pauseStateListeners.delete(notify);
+              unsubStatus?.();
+            };
+          },
+        );
+        if (run.stopRequested || disposed)
+          return { searchId: null, picky, searchError: null };
+        if (pausedWhileWaiting || run.paused) continue;
+      }
+
+      if (
+        run.trigger !== "manual" &&
+        deps.isBrowserClosedByPerson &&
+        (await Promise.resolve(deps.isBrowserClosedByPerson()).catch(
+          () => false,
+        ))
+      ) {
+        run.stopRequested = true;
+        return { searchId: null, picky, searchError: null };
+      }
+
       setPhase(run, "searching");
       const startedStatus = await deps.search.start(searchSettings);
       const searchId = startedStatus.search?.id ?? null;
@@ -582,7 +623,8 @@ export function createDailyRunScheduler(
         const sentToday = dailyRunStore.countConfirmedSendsSince(
           startOfLocalDayMs(now()),
         );
-        const remaining = Math.max(0, cap - sentToday);
+        const inFlight = dailyRunStore.countInFlightAutonomousSends();
+        const remaining = Math.max(0, cap - sentToday - inFlight);
         if (remaining <= 0) {
           run.skippedCapCount += queue.length - cursor;
           dailyRunStore.updateCycle(run.cycleId, {
@@ -813,6 +855,7 @@ export function createDailyRunScheduler(
     const controller = new AbortController();
     const run: ActiveRun = {
       cycleId: cycle.id,
+      trigger,
       controller,
       phaseBeforePause: "searching",
       paused: false,
@@ -1011,9 +1054,15 @@ export function createDailyRunScheduler(
       }
 
       const control = await readActivityControl().catch(() => null);
+      const browserClosed = deps.isBrowserClosedByPerson
+        ? await Promise.resolve(deps.isBrowserClosedByPerson()).catch(
+            () => false,
+          )
+        : false;
       if (disposed || activeRun !== null) return;
-      if (control?.paused) {
-        // Respect the person's global pause; advance slot without starting unattended work.
+      if (control?.paused || browserClosed) {
+        // Respect the person's global pause or deliberate browser close;
+        // advance slot without starting unattended work or reopening the browser.
         dailyRunStore.saveSchedule({ nextRunAtMs: nextFutureSlotMs }, currentNow);
         armTimer();
         emitState();
@@ -1208,6 +1257,18 @@ export function createDailyRunScheduler(
         run.paused = false;
         run.controller.abort();
         wakePauseWaiters(run);
+        if (run.pausedActivityByScheduler) {
+          run.pausedActivityByScheduler = false;
+          try {
+            activityControlStore.save({
+              paused: false,
+              pausedAt: null,
+              reason: null,
+            });
+          } catch {
+            // Store may already be closing during forced teardown.
+          }
+        }
         try {
           deps.search.stop();
         } catch {

@@ -13,6 +13,7 @@ import {
 import { app, powerMonitor, powerSaveBlocker } from "electron";
 
 import { getApplicationService } from "./applications";
+import { isEmbeddedBrowserClosedByPerson } from "./browser/load-embedded-browser";
 import {
   getCurrentJobSearchStatus,
   onJobSearchStatus,
@@ -137,6 +138,7 @@ function ensureScheduler(): DailyRunScheduler {
         .then(({ noteExplicitUserStart }) => noteExplicitUserStart())
         .catch(() => undefined);
     },
+    isBrowserClosedByPerson: () => isEmbeddedBrowserClosedByPerson(),
     onStateChange: (state) => {
       for (const listener of [...stateListeners]) {
         try {
