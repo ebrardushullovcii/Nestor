@@ -12275,6 +12275,164 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
       ).toBe(13);
     }
 
+    // Sub-check 4d: when Attempt 2's confirmed receipt is already persisted and
+    // a later confirmation for Attempt 1's older receipt rolls back, finally
+    // declines Attempt 1's overwrite while STILL refreshing Attempt 2's details
+    // atomically with progress in the same transaction (4 progress / 14 total).
+    {
+      const fOlder = await setup(1);
+      const guardsOlder = createSendGuards(fOlder.jobs);
+      fOlder.deps.authorityRepository = guardsOlder;
+      fOlder.seed.settings.applicationAutomationMode = "autonomous_submit";
+      fOlder.applications.applyJobs(
+        { selection: { ids: fOlder.ids } },
+        "autonomous_submit",
+      );
+      const rowO1 = fOlder.applications.claimNext()!;
+      fOlder.applications.saveWork(rowO1.id, {
+        attempt: 1,
+        resumeArtifact: {
+          id: "r_older_rollback_1",
+          jobId: String(rowO1.jobId),
+          source: "tailored_export",
+          fileName: "older-rollback-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("older-rollback-1.pdf"),
+          sha256: "91".repeat(32),
+          approvedAt: at,
+        },
+        execution: ApplyExecutionResultSchema.parse({
+          ...ready(),
+          applyUsageTotals: {
+            calls: 10,
+            unreportedCalls: 0,
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            preparationAttempts: 1,
+          },
+        }),
+        reviewCard: ApplicationReviewCardSchema.parse({
+          siteLabel: "Acme",
+          pageUrl: "https://replica.test/jobs/0",
+          answers: [],
+          attachments: [],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        }),
+        authorityEnvelopeId: "env_older_1",
+        profileDigest: "digest-older-1",
+      });
+      const olderFailed = SubmissionOutcomeRecordSchema.parse({
+        id: "out_older_rb_1",
+        preflightId: "pre_older_rb_1",
+        idempotencyKey: "send_older_rb_1",
+        authorityEnvelopeId: "env_older_1",
+        authorityRevision: 1,
+        jobId: String(rowO1.jobId),
+        applicationRecordId: `application_${rowO1.id}`,
+        runId: `application_run_${rowO1.id}`,
+        resultId: `application_${rowO1.id}_attempt_1`,
+        outcome: "not_submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [],
+        retry: { eligible: false, blockReason: "policy_decision" },
+      });
+      fOlder.jobs
+        .sql(
+          "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          "sk_older_rb_1",
+          olderFailed.idempotencyKey,
+          olderFailed.preflightId,
+          JSON.stringify({
+            id: "sk_older_rb_1",
+            idempotencyKey: olderFailed.idempotencyKey,
+            preflightId: olderFailed.preflightId,
+            authorityEnvelopeId: "env_older_1",
+            authorityRevision: 1,
+            jobId: String(rowO1.jobId),
+            applicationRecordId: olderFailed.applicationRecordId,
+            runId: olderFailed.runId,
+            resultId: olderFailed.resultId,
+            status: "resolved",
+            outcome: "not_submitted",
+            outcomeId: olderFailed.id,
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+          }),
+        );
+      fOlder.jobs
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(olderFailed.id, String(rowO1.jobId), JSON.stringify(olderFailed));
+      fOlder.applications.finishPreparation({
+        id: rowO1.id,
+        attempt: 1,
+        state: "failed",
+        error: "Attempt 1 failed.",
+      });
+
+      await fOlder.service.start();
+      preparation.usageCalls = { calls: 3, inputTokens: 300, outputTokens: 30 };
+      fOlder.applications.applyJobs(
+        { selection: { ids: fOlder.ids } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() => expect(fOlder.execute).toHaveBeenCalledTimes(1));
+
+      // Attempt 2 confirms and persists its submitted details (3 progress / 13 total).
+      const newerConfirmed = await preparation.recordSendOutcome!({
+        sendCallId: "send_newer_rb_2",
+        outcome: "confirmed",
+        evidence: "Attempt 2 confirmed.",
+        pageUrl: "https://replica.test/jobs/0",
+      });
+      expect(newerConfirmed.recorded).toBe(true);
+      expect(
+        fOlder.applications.getWork(rowO1.id)?.execution.applyUsageTotals
+          ?.calls,
+      ).toBe(13);
+
+      // Next turn confirms Attempt 1's older receipt, and its progress/details tx rolls back.
+      preparation.usageCalls = { calls: 4, inputTokens: 450, outputTokens: 45 };
+      fOlder.jobs
+        .sql(
+          `CREATE TEMP TRIGGER fail_older_progress BEFORE UPDATE ON application_attempt_progress
+           BEGIN SELECT RAISE(ABORT, 'simulated_older_progress_rollback'); END`,
+        )
+        .run();
+      await expect(
+        preparation.recordSendOutcome!({
+          sendCallId: "send_older_rb_1",
+          outcome: "confirmed",
+          evidence: "Older attempt email found.",
+          pageUrl: "https://replica.test/jobs/0",
+        }),
+      ).rejects.toThrow(/simulated_older_progress_rollback/);
+      fOlder.jobs.sql("DROP TRIGGER fail_older_progress").run();
+
+      // Stopping runs finally: Attempt 1 overwrite is declined, AND Attempt 2's
+      // already-committed details refresh atomically with progress (4 / 14)!
+      await fOlder.service.stopApplication(rowO1.id);
+      expect(fOlder.applications.getApplication(rowO1.id)?.state).toBe(
+        "submitted",
+      );
+      expect(
+        fOlder.applications.getAttemptProgress(rowO1.id, 2)?.usage?.calls,
+      ).toBe(4);
+      const finalOlderWork = fOlder.applications.getWork(rowO1.id);
+      expect(finalOlderWork?.attempt).toBe(2);
+      expect(finalOlderWork?.execution.applyUsageTotals?.calls).toBe(14);
+    }
+
     // 5) Check uncertain send preserves the earlier receipt's original
     // snapshot/evidence destination instead of adopting the verification tab URL.
     {
