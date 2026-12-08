@@ -440,6 +440,11 @@ export async function selectRelevantDirectories(
         },
       },
     );
+    if (answer.keep.some((idx) => idx < 0 || idx >= input.directories.length)) {
+      // Fail open on out-of-range indices so malformed replies cannot wipe out
+      // valid directories.
+      return null;
+    }
     const chosen = [
       ...new Set(
         answer.keep.flatMap((idx) => {
@@ -518,7 +523,7 @@ async function collectSourceObserved(
         ? null
         : await collectPublicFeed(input);
     if (feed) {
-      if (feed.complete)
+      if (feed.complete && !feed.stoppedAtBoundary)
         input.pageLog?.record(input.source.url, input.source.url, []);
       return feed;
     }
@@ -551,6 +556,13 @@ async function collectSourceObserved(
     }
     return tracker;
   };
+  const referenceMs =
+    typeof input.postedWithinCutoffMs === "number" &&
+    Number.isFinite(input.postedWithinCutoffMs) &&
+    typeof input.postedWithinDays === "number" &&
+    Number.isFinite(input.postedWithinDays)
+      ? input.postedWithinCutoffMs + input.postedWithinDays * 86_400_000
+      : Date.now();
   const useSequentialTracking =
     (typeof input.postedWithinCutoffMs === "number" &&
       Number.isFinite(input.postedWithinCutoffMs)) ||
@@ -649,7 +661,8 @@ async function collectSourceObserved(
             if (!feed.complete) unfinished();
             notes.push(...feed.notes);
             await input.onPage?.(feed.cards);
-            if (finished) input.pageLog?.record(url, url, []);
+            if (finished && !feed.stoppedAtBoundary)
+              input.pageLog?.record(url, url, []);
             return;
           }
         }
@@ -672,6 +685,7 @@ async function collectSourceObserved(
           page.html,
           page.finalUrl,
           input.source,
+          referenceMs,
         );
         // When a hub page exposes multiple category directories, let the model
         // choose relevant ones instead of blindly crawling every unrelated category.
@@ -706,8 +720,9 @@ async function collectSourceObserved(
         const done = (
           links: readonly string[],
           recordedDirectories: readonly string[] = selectedDirectories,
+          followLinks = true,
         ) => {
-          follow(links, streamKey);
+          if (followLinks) follow(links, streamKey);
           if (finished) {
             input.indexPages?.add(url);
             input.indexPages?.add(page.finalUrl);
@@ -822,11 +837,13 @@ async function collectSourceObserved(
         if (evaluation.stopReason) {
           stoppedAtBoundary = true;
           if (evaluation.stopNote) notes.push(evaluation.stopNote);
-          // Drop any remaining queued pages belonging to this same pagination stream.
+          // Drop any remaining queued pages belonging to this same pagination stream
+          // in this run, while recording the real forward links in pageLog so a
+          // later Thorough run reusing pageLog can still continue past this page.
           for (let i = queue.length - 1; i >= 0; i--) {
             if (queue[i]?.streamKey === streamKey) queue.splice(i, 1);
           }
-          done([], selectedDirectories);
+          done(parsed.next, selectedDirectories, false);
           return;
         }
         // Its cards are accepted: a restart continues after this page.

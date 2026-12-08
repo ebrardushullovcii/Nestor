@@ -415,3 +415,74 @@ test("readInventoryHtml parses relative BEM date classes, JSON-LD datePosted, an
     "https://board.example.test/categories/remote-customer-support-jobs",
   ]);
 });
+
+test("readInventoryHtml gives explicit current page precedence, ignores self-link Next, preserves JSON-LD datePosted over generic dates, and keeps standalone duplicate cards unowned", () => {
+  const paginationHtml = `<!doctype html><html><body><main>
+    <article class="job"><p class="company">Acme</p><h2><a href="/jobs/1">Backend Engineer</a></h2><p>Remote</p></article>
+    <nav aria-label="Pagination">
+      <a href="/jobs?page=1" rel="next">Next</a>
+      <a href="/jobs?page=1" aria-current="page">1</a>
+      <a href="/jobs?page=2">2</a>
+      <span>...</span>
+      <a href="/jobs?page=97">97</a>
+      <a href="/jobs?page=99">99</a>
+    </nav>
+  </main></body></html>`;
+  const parsedNav = readInventoryHtml(
+    paginationHtml,
+    "https://board.example.test/jobs?page=1",
+    { id: "s", label: "Board" },
+  );
+  expect(parsedNav.next).toEqual(["https://board.example.test/jobs?page=2"]);
+
+  const dateAndStandaloneHtml = `<!doctype html><html><head>
+    <script type="application/ld+json">${JSON.stringify([
+      {
+        "@type": "JobPosting",
+        title: "Fresh LD Engineer",
+        url: "https://board.example.test/jobs/fresh-ld",
+        hiringOrganization: { name: "Northwind" },
+        datePosted: "2026-12-07",
+      },
+      {
+        "@type": "JobPosting",
+        title: "Undated HTML Engineer",
+        url: "https://board.example.test/jobs/undated-html",
+        hiringOrganization: { name: "Northwind" },
+        datePosted: "2026-12-06",
+      },
+    ])}</script>
+  </head><body><main>
+    <article class="job">
+      <p class="company">Northwind</p>
+      <h2><a href="/jobs/fresh-ld">Fresh LD Engineer</a></h2>
+      <p>Remote</p>
+      <span class="contract-start-date">2024-01-01</span>
+    </article>
+    <article class="job">
+      <p class="company">Northwind</p>
+      <h2><a href="/jobs/undated-html">Undated HTML Engineer</a></h2>
+      <p>Remote</p>
+    </article>
+    <section class="jobs">
+      <article class="job"><p class="company">Acme</p><h2><a href="/jobs/shared">Platform Engineer</a></h2><p>Remote</p></article>
+      <a href="/categories/sales">View all Sales jobs</a>
+    </section>
+    <article class="job"><p class="company">Acme</p><h2><a href="/jobs/shared">Platform Engineer</a></h2><p>Remote</p></article>
+  </main></body></html>`;
+  const parsedCards = readInventoryHtml(
+    dateAndStandaloneHtml,
+    "https://board.example.test/jobs",
+    { id: "s", label: "Board" },
+  );
+  expect(
+    parsedCards.cards.find((c) => c.url.endsWith("/jobs/fresh-ld"))?.postedAt,
+  ).toBe("2026-12-07T00:00:00.000Z");
+  expect(
+    parsedCards.cards.find((c) => c.url.endsWith("/jobs/undated-html"))
+      ?.postedAt,
+  ).toBe("2026-12-06T00:00:00.000Z");
+  expect(
+    parsedCards.cardDirectories.has("https://board.example.test/jobs/shared"),
+  ).toBe(false);
+});

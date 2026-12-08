@@ -39,7 +39,14 @@ export async function collectRenderedInventory(input: {
   ): Promise<void>;
 }): Promise<SourceInventory | null> {
   const cards = new Map<string, ListingCard>();
-  const observedCardKeys = new Set<string>();
+  const observedCardDates = new Map<string, string>();
+  const referenceMs =
+    typeof input.postedWithinCutoffMs === "number" &&
+    Number.isFinite(input.postedWithinCutoffMs) &&
+    typeof input.postedWithinDays === "number" &&
+    Number.isFinite(input.postedWithinDays)
+      ? input.postedWithinCutoffMs + input.postedWithinDays * 86_400_000
+      : Date.now();
   const visited = new Set<string>();
   const pending = new Map<string, string>();
   const trackers = new Map<
@@ -95,7 +102,7 @@ export async function collectRenderedInventory(input: {
     visited.add(url);
     pending.delete(url);
     const html = await input.page.content();
-    const inventory = readInventoryHtml(html, url, input.source);
+    const inventory = readInventoryHtml(html, url, input.source, referenceMs);
     if (observation.blocker || observation.loading)
       return cards.size ? partial("The next batch is not readable yet.") : null;
     if (!inventory.cards.length)
@@ -130,10 +137,14 @@ export async function collectRenderedInventory(input: {
       }
     }
 
-    const freshRaw = pageCards.filter(
-      (card) => !observedCardKeys.has(postingUrlKey(card.url)),
-    );
-    for (const card of freshRaw) observedCardKeys.add(postingUrlKey(card.url));
+    const freshRaw = pageCards.filter((card) => {
+      const key = postingUrlKey(card.url);
+      if (cards.has(key)) return false;
+      const dateSig = card.postedAt ?? "";
+      return observedCardDates.get(key) !== dateSig;
+    });
+    for (const card of freshRaw)
+      observedCardDates.set(postingUrlKey(card.url), card.postedAt ?? "");
 
     let keepFresh = freshRaw;
     let streamStopped = false;

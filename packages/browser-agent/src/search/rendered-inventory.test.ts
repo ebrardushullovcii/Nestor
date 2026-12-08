@@ -442,3 +442,69 @@ test("collectRenderedInventory defers multi-directory hubs without selectDirecto
   expect(result?.complete).toBe(false);
   expect(result?.notes.join(" ")).toContain("Multiple category directories");
 });
+
+test("collectRenderedInventory re-evaluates a card when a later page shows a fresh date after an older sighting", async () => {
+  const MS_PER_DAY = 86_400_000;
+  const nowMs = Date.now();
+  const iso = (daysAgo: number) =>
+    new Date(nowMs - daysAgo * MS_PER_DAY).toISOString();
+  const page1Url = "https://example.test/jobs";
+  const page2Url = "https://example.test/jobs?page=2";
+  let current = page1Url;
+  const page1Html = `<main>
+    <article class="job"><p class="company">Acme</p><h2><a href="/vacancy/1">Refreshed Engineer</a></h2><p>Remote</p><time datetime="${iso(20)}">20d</time></article>
+    <article class="job"><p class="company">Acme</p><h2><a href="/vacancy/2">Recent Engineer</a></h2><p>Remote</p><time datetime="${iso(1)}">1d</time></article>
+    <a href="${page2Url}" rel="next">Next</a>
+  </main>`;
+  const page2Html = `<main>
+    <article class="job"><p class="company">Acme</p><h2><a href="/vacancy/1">Refreshed Engineer</a></h2><p>Remote</p><time datetime="${iso(1)}">1d</time></article>
+  </main>`;
+  const page = {
+    url: () => current,
+    content: () =>
+      Promise.resolve(current === page1Url ? page1Html : page2Html),
+  };
+  const hands = {
+    observe: () =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          {
+            url: current,
+            title: "Jobs",
+            bodyText: "Open jobs",
+            headings: [],
+            links: [],
+            controls: [],
+            clickables: [],
+            openedTabs: [],
+            loading: false,
+            validationErrors: [],
+            stepLabel: null,
+            actions: [],
+          },
+          "2026-12-08T00:00:00Z",
+        ),
+      ),
+    navigate: vi.fn((url: string) => {
+      current = url;
+      return Promise.resolve({ ok: true, url });
+    }),
+  } as unknown as ApplyPageHands;
+
+  const result = await collectRenderedInventory({
+    page,
+    hands,
+    source: { id: "s", label: "Example" },
+    postedWithinCutoffMs: nowMs - 7 * MS_PER_DAY,
+    postedWithinDays: 7,
+    allowUrl: () => true,
+    onPage: () => Promise.resolve(),
+  });
+
+  expect(result?.complete).toBe(true);
+  expect(result?.cards.map((c) => c.title).sort()).toEqual([
+    "Recent Engineer",
+    "Refreshed Engineer",
+  ]);
+  expect(result?.outsideWindowCount).toBeUndefined();
+});

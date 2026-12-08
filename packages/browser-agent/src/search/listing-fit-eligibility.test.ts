@@ -389,7 +389,10 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.",
   );
   expect(messages[0].content).toContain(
-    "For a country-limited remote role (kind country_remote or remote offered_list) whose offered countries all exclude home with no existing authorization in any offered country, set e.status blocked and score below 40 unless the employer's own posting explicitly offers relocation or visa sponsorship",
+    "For a country-limited remote role (kind country_remote or remote offered_list) whose offered countries all exclude home, if the person's profile or saved answers show they lack authorization or require sponsorship in every offered country",
+  );
+  expect(messages[0].content).toContain(
+    "keep genuinely unlisted authorization in a preferred relocation country as review",
   );
   expect(messages[0].content).toContain(
     "For an onsite or hybrid role whose offered countries exclude home with no existing authorization in any offered country, if the person would relocate to an offered country and sponsorship is genuinely unstated with no separate hard conflict, set e.status review (eligibility_unconfirmed) and score this relocation-and-permit uncertainty 40–48 (lower Stretch / Tradeoff)",

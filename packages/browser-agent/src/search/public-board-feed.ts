@@ -347,20 +347,24 @@ export async function collectPublicFeed(
       const freshCards = freshRaw.filter((card) => keepUrls.has(card.url));
       if (freshCards.length) await input.onPage?.(freshCards);
       for (const card of evaluation.keepCards) cards.set(card.url, card);
+      let nextCursor: string | null = null;
+      if (feed.pageSize && rows.length === feed.pageSize) {
+        const pageUrl = new URL(current);
+        const offset = Number(pageUrl.searchParams.get("skip"));
+        pageUrl.searchParams.set("skip", String(offset + rows.length));
+        nextCursor = pageUrl.href;
+      }
+      // Record the true outgoing cursor even on a boundary stop so a later
+      // Thorough pass reusing pageLog continues cleanly past the stopped page.
+      if (seenInRun.size || resumed)
+        input.pageLog?.record(current, current, nextCursor ? [nextCursor] : []);
       if (evaluation.stopReason) {
         stoppedAtBoundary = true;
         stopNote = evaluation.stopNote;
         next = null;
-      } else if (feed.pageSize && rows.length === feed.pageSize) {
-        const pageUrl = new URL(current);
-        const offset = Number(pageUrl.searchParams.get("skip"));
-        pageUrl.searchParams.set("skip", String(offset + rows.length));
-        next = pageUrl.href;
-      } else next = null;
-      // Use the exact API request as the key: redirects can reuse a final
-      // address across requests with different pagination parameters.
-      if (seenInRun.size || resumed)
-        input.pageLog?.record(current, current, next ? [next] : []);
+      } else {
+        next = nextCursor;
+      }
     }
   } catch (error) {
     input.signal?.throwIfAborted();

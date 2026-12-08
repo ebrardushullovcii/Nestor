@@ -4052,6 +4052,10 @@ export function createBrowserAgentRuntime(
             ...(result.pagesCovered !== undefined
               ? { pagesCovered: result.pagesCovered }
               : {}),
+            ...(result.outsideWindowCount !== undefined
+              ? { outsideWindowCount: result.outsideWindowCount }
+              : {}),
+            ...(result.stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
             phaseEvidence: result.phaseEvidence ?? null,
             debugFindings: result.debugFindings ?? null,
             accessBlockerReason: result.accessBlockerReason ?? null,

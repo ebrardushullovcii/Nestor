@@ -3873,3 +3873,116 @@ test("screenCards embeds shared eligibility rules, locationHint, and workPlaces 
     "https://board.example/worldwide",
   ]);
 });
+
+test("selectRelevantDirectories fails open on out-of-range indices and Quick already-seen stop preserves pageLog links for Thorough", async () => {
+  const outOfRangeClient: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(() =>
+      Promise.resolve({ content: JSON.stringify({ keep: [900] }) }),
+    ),
+  };
+  const selected = await selectRelevantDirectories({
+    client: outOfRangeClient,
+    goals: {
+      targetRoles: ["Software Engineer"],
+      relatedRoles: [],
+      strategy: "related_roles",
+      request: "",
+    },
+    directories: [
+      { url: "https://hub.example/categories/eng", label: "Engineering" },
+      { url: "https://hub.example/categories/sales", label: "Sales" },
+    ],
+  });
+  expect(selected).toBeNull();
+
+  const MS_PER_DAY = 86_400_000;
+  const nowMs = Date.now();
+  const iso = (daysAgo: number) =>
+    new Date(nowMs - daysAgo * MS_PER_DAY).toISOString();
+  const pageHtml = (
+    cards: Array<{ id: number; daysAgo: number }>,
+    nextPage?: number,
+  ) =>
+    `<main>` +
+    cards
+      .map(
+        ({ id, daysAgo }) =>
+          `<article class="job"><p class="company">Co</p><h2><a href="/jobs/${id}">Engineer ${id}</a></h2><p>Remote</p><time datetime="${iso(daysAgo)}">${daysAgo}d</time></article>`,
+      )
+      .join("") +
+    (nextPage ? `<a href="/jobs?page=${nextPage}" rel="next">Next</a>` : "") +
+    `</main>`;
+  const pages = new Map<string, string>([
+    [
+      "https://board.example/jobs",
+      pageHtml(
+        [
+          { id: 1, daysAgo: 1 },
+          { id: 2, daysAgo: 2 },
+        ],
+        2,
+      ),
+    ],
+    [
+      "https://board.example/jobs?page=2",
+      pageHtml(
+        [
+          { id: 3, daysAgo: 3 },
+          { id: 4, daysAgo: 4 },
+        ],
+        3,
+      ),
+    ],
+    [
+      "https://board.example/jobs?page=3",
+      pageHtml([
+        { id: 5, daysAgo: 5 },
+        { id: 6, daysAgo: 6 },
+      ]),
+    ],
+  ]);
+  const loggedLinks = new Map<string, string[]>();
+  const pageLog = {
+    links: (url: string) => loggedLinks.get(url) ?? null,
+    record: (url: string, finalUrl: string, links: readonly string[]) => {
+      loggedLinks.set(url, [...links]);
+      loggedLinks.set(finalUrl, [...links]);
+    },
+    urls: () => [...loggedLinks.keys()],
+  };
+  const known = new Set([
+    "https://board.example/jobs/1",
+    "https://board.example/jobs/2",
+    "https://board.example/jobs/3",
+    "https://board.example/jobs/4",
+  ]);
+  const quick = await collectSource({
+    source: { id: "b", label: "Board", url: "https://board.example/jobs" },
+    depth: "quick",
+    knownUrls: (urls) => urls.filter((u) => known.has(u)),
+    pageLog,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: pages.get(url) ?? "<main></main>",
+      }),
+  });
+  expect(quick.stoppedAtBoundary).toBe(true);
+  expect(quick.pagesRead).toBe(2);
+
+  // A subsequent Thorough run sharing the same pageLog continues into page 3.
+  const thorough = await collectSource({
+    source: { id: "b", label: "Board", url: "https://board.example/jobs" },
+    depth: "thorough",
+    pageLog,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: pages.get(url) ?? "<main></main>",
+      }),
+  });
+  expect(thorough.cards.map((c) => c.title)).toEqual([
+    "Engineer 5",
+    "Engineer 6",
+  ]);
+});

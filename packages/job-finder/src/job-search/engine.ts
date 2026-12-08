@@ -525,6 +525,12 @@ export function createListingSearchEngine(deps: {
             ...(result.warning ? [result.warning] : []),
           ],
           ...(earlier ? { resumed: true } : {}),
+          ...(result.agentMetadata?.outsideWindowCount !== undefined
+            ? { outsideWindowCount: result.agentMetadata.outsideWindowCount }
+            : {}),
+          ...(result.agentMetadata?.stoppedAtBoundary
+            ? { stoppedAtBoundary: true }
+            : {}),
           ...(!complete && !needsYou ? { cutShort: true } : {}),
         };
         if (input.navigation) {

@@ -76,8 +76,12 @@ export function parseRelativePostingDate(
               : /^h/iu.test(unit)
                 ? MS_PER_HOUR
                 : MS_PER_MINUTE;
-      const timestamp =
-        referenceMs - amount * duration - (strictlyOlder ? 1 : 0);
+      const strictlyOlderSlack = strictlyOlder
+        ? duration >= MS_PER_DAY
+          ? MS_PER_DAY
+          : 1
+        : 0;
+      const timestamp = referenceMs - amount * duration - strictlyOlderSlack;
       if (
         Number.isFinite(timestamp) &&
         Math.abs(timestamp) <= MAX_SAFE_DATE_MS
@@ -207,8 +211,9 @@ export function createPaginationWindowTracker(
         ? "30-day"
         : "date";
 
-  let totalOutsideWindow = 0;
+  const countedOutsideUrls = new Set<string>();
   let sawInWindowPage = false;
+  let sawStrictlyOlderPage = false;
   let previousMedianMs: number | null = null;
   let consecutiveAllExpiredPages = 0;
   let consecutiveMostlyExpiredPages = 0;
@@ -217,7 +222,7 @@ export function createPaginationWindowTracker(
 
   return {
     get outsideWindowCount(): number {
-      return totalOutsideWindow;
+      return countedOutsideUrls.size;
     },
     evaluatePage(
       pageCards: readonly ListingCard[],
@@ -227,24 +232,39 @@ export function createPaginationWindowTracker(
       const datedTimes: number[] = [];
       let outsideWindowOnPage = 0;
       let inWindowDated = 0;
+      const seenOnPage = new Set<string>();
 
       for (const card of pageCards) {
+        const key = postingUrlKey(card.url);
         const postedMs = cardPostedMs(card);
         if (postedMs !== null) {
-          datedTimes.push(postedMs);
+          if (!seenOnPage.has(key)) datedTimes.push(postedMs);
           if (cutoffMs !== null && postedMs < cutoffMs) {
-            outsideWindowOnPage++;
+            if (!seenOnPage.has(key)) {
+              outsideWindowOnPage++;
+              countedOutsideUrls.add(key);
+            }
+            seenOnPage.add(key);
             continue;
           }
-          inWindowDated++;
+          if (!seenOnPage.has(key)) inWindowDated++;
+          countedOutsideUrls.delete(key);
+        } else {
+          countedOutsideUrls.delete(key);
         }
+        seenOnPage.add(key);
         keepCards.push(card);
       }
 
-      totalOutsideWindow += outsideWindowOnPage;
-
-      if (datedTimes.length === 0) {
-        // Undated page: do not infer chronological exhaustion.
+      const distinctCardsOnPage = seenOnPage.size;
+      const minDatedForChronology = Math.min(2, distinctCardsOnPage);
+      if (
+        distinctCardsOnPage === 0 ||
+        datedTimes.length < minDatedForChronology ||
+        datedTimes.length * 2 < distinctCardsOnPage
+      ) {
+        // Undated or sparsely dated page (e.g. a single dated pin among undated rows):
+        // do not infer chronological order or exhaustion.
         consecutiveAllExpiredPages = 0;
         consecutiveMostlyExpiredPages = 0;
         consecutiveAllSeenChronologicalPages = 0;
@@ -263,16 +283,21 @@ export function createPaginationWindowTracker(
       const slackMs = sawInWindowPage ? MS_PER_DAY : 0;
       const nonIncreasing =
         previousMedianMs === null || pageMedianMs <= previousMedianMs + slackMs;
+      if (previousMedianMs !== null && pageMedianMs < previousMedianMs) {
+        sawStrictlyOlderPage = true;
+      }
       if (nonIncreasing) {
         chronologicalDatedPages++;
       } else {
         // Dates moved meaningfully newer than the prior page -> not sorted newest-first.
         chronologicalDatedPages = 1;
+        sawStrictlyOlderPage = false;
         consecutiveAllExpiredPages = 0;
         consecutiveMostlyExpiredPages = 0;
         consecutiveAllSeenChronologicalPages = 0;
       }
       previousMedianMs = pageMedianMs;
+      const provenNewestFirst = sawInWindowPage || sawStrictlyOlderPage;
 
       if (cutoffMs !== null) {
         if (pageMedianMs >= cutoffMs && inWindowDated > 0) {
@@ -296,8 +321,9 @@ export function createPaginationWindowTracker(
         }
 
         if (
-          consecutiveAllExpiredPages >= 2 ||
-          consecutiveMostlyExpiredPages >= 3
+          provenNewestFirst &&
+          (consecutiveAllExpiredPages >= 2 ||
+            consecutiveMostlyExpiredPages >= 3)
         ) {
           const runLength = Math.max(
             consecutiveAllExpiredPages,
@@ -307,7 +333,7 @@ export function createPaginationWindowTracker(
             keepCards,
             outsideWindowOnPage,
             stopReason: "posted_within",
-            stopNote: `Stopped pagination after ${runLength} consecutive chronological pages fell past the ${windowLabel} filter (${totalOutsideWindow} older listings skipped).`,
+            stopNote: `Stopped pagination after ${runLength} consecutive chronological pages fell past the ${windowLabel} filter (${countedOutsideUrls.size} older listings skipped).`,
           };
         }
       }
@@ -320,6 +346,7 @@ export function createPaginationWindowTracker(
         if (!hasUnseen) {
           consecutiveAllSeenChronologicalPages++;
           if (
+            provenNewestFirst &&
             chronologicalDatedPages >= 2 &&
             consecutiveAllSeenChronologicalPages >= 2
           ) {
@@ -328,7 +355,7 @@ export function createPaginationWindowTracker(
               outsideWindowOnPage,
               stopReason: "already_seen",
               stopNote:
-                "Stopped Quick refresh after 2 consecutive chronological pages of already-seen listings; use Keep reading to scan older pages.",
+                "Stopped Quick refresh after 2 consecutive chronological pages of already-seen listings; run a Thorough search to scan older pages.",
             };
           }
         } else {

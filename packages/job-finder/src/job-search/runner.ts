@@ -1147,12 +1147,13 @@ export function createJobSearchRunner(
           (source.row.outsideWindow ?? 0) + inventory.outsideWindowCount;
         write(source);
       }
-      // A resumed inventory or an inventory that stopped at the date/Quick
-      // boundary omits older cards; it cannot prove queued cards were removed.
+      // A resumed inventory, a boundary-stopped inventory, or an inventory
+      // that omitted out-of-window cards cannot prove queued cards were removed.
       if (
         inventory.complete &&
         !inventory.resumed &&
-        !inventory.stoppedAtBoundary
+        !inventory.stoppedAtBoundary &&
+        !inventory.outsideWindowCount
       )
         pipeline.refresh(
           source,

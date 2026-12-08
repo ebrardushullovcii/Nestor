@@ -222,6 +222,7 @@ export function readInventoryHtml(
   html: string,
   url: string,
   source: { id: string; label: string },
+  referenceMs = Date.now(),
 ): {
   cards: ListingCard[];
   next: string[];
@@ -299,6 +300,7 @@ export function readInventoryHtml(
     }
   }
   let unlinked = 0;
+  const explicitPostedUrls = new Set<string>();
   for (const job of published) {
     if (typeof job.title !== "string") continue;
     // Only a page's one record is the page itself. Several records without
@@ -321,8 +323,9 @@ export function readInventoryHtml(
         : job.identifier;
     const datePosted =
       typeof job.datePosted === "string"
-        ? parseRelativePostingDate(job.datePosted)
+        ? parseRelativePostingDate(job.datePosted, referenceMs)
         : null;
+    if (datePosted) explicitPostedUrls.add(href);
     cards.set(href, {
       url: href,
       title: job.title,
@@ -411,31 +414,56 @@ export function readInventoryHtml(
               text(child) !== companyHint,
           )
         : undefined);
-    const publishedTime = children.find(
-      (child) => child.tagName === "time" && attr(child, "datetime"),
-    );
-    let postedAt = publishedTime ? attr(publishedTime, "datetime") : "";
+    const existing = cards.get(href);
+    let postedAt = explicitPostedUrls.has(href)
+      ? (existing?.postedAt ?? "")
+      : "";
+    const nonPostingDateMeta =
+      /(?:start|end|close|closing|expir|deadline|contract|valid.?through|duration)/iu;
     if (!postedAt) {
-      const timeNode = children.find((child) => child.tagName === "time");
+      const publishedTime = children.find(
+        (child) =>
+          child.tagName === "time" &&
+          attr(child, "datetime") &&
+          !nonPostingDateMeta.test(
+            `${attr(child, "class")} ${attr(child, "itemprop")}`,
+          ),
+      );
+      postedAt = publishedTime ? attr(publishedTime, "datetime") : "";
+    }
+    if (!postedAt) {
+      const timeNode = children.find(
+        (child) =>
+          child.tagName === "time" &&
+          !nonPostingDateMeta.test(
+            `${attr(child, "class")} ${attr(child, "itemprop")}`,
+          ),
+      );
       if (timeNode) {
-        postedAt = parseRelativePostingDate(text(timeNode)) ?? "";
+        postedAt = parseRelativePostingDate(text(timeNode), referenceMs) ?? "";
       }
     }
     if (!postedAt) {
       for (const child of children) {
+        const cls = attr(child, "class");
         if (
-          !/(?:^|[-_\s]|__)(?:age|posted|date-posted|posted-date|post-date|date|time-ago)(?:$|[-_\s]|__)/iu.test(
-            attr(child, "class"),
+          !cls ||
+          nonPostingDateMeta.test(cls) ||
+          !/(?:(?:^|[-_\s]|__)(?:age|posted|posted-at|date-posted|posted-date|post-date|publish-date|published-date|publish(?:ed)?|time-ago)(?:$|[-_\s])|__(?:date|age|time)(?:$|\s))/iu.test(
+            cls,
           )
         ) {
           continue;
         }
-        const parsedAge = parseRelativePostingDate(text(child));
+        const parsedAge = parseRelativePostingDate(text(child), referenceMs);
         if (parsedAge) {
           postedAt = parsedAge;
           break;
         }
       }
+    }
+    if (!postedAt && existing?.postedAt) {
+      postedAt = existing.postedAt;
     }
     cards.set(href, {
       url: href,
@@ -461,6 +489,7 @@ export function readInventoryHtml(
   // for postings, never a vacancy.
   const directoryMap = new Map<string, string>();
   const cardDirectories = new Map<string, string[]>();
+  const wrappedCandidateNodes = new Set<Element>();
   for (const outer of candidates) {
     const wrapped = candidates.filter(
       (inner) => inner.href !== outer.href && outer.inside.has(inner.node),
@@ -475,6 +504,7 @@ export function readInventoryHtml(
         directoryMap.set(outer.href, outer.title);
       }
       for (const inner of wrapped) {
+        wrappedCandidateNodes.add(inner.node);
         const owners = cardDirectories.get(inner.href) ?? [];
         if (!owners.includes(outer.href)) owners.push(outer.href);
         cardDirectories.set(inner.href, owners);
@@ -511,10 +541,21 @@ export function readInventoryHtml(
         continue;
       if (!directoryMap.has(href)) directoryMap.set(href, label);
       for (const inner of wrapped) {
+        wrappedCandidateNodes.add(inner.node);
         const owners = cardDirectories.get(inner.href) ?? [];
         if (!owners.includes(href)) owners.push(href);
         cardDirectories.set(inner.href, owners);
       }
+    }
+  }
+  // If a card also appears independently outside every directory section, keep
+  // it unowned so skipping a directory never erases standalone listings.
+  for (const candidate of candidates) {
+    if (
+      cards.has(candidate.href) &&
+      !wrappedCandidateNodes.has(candidate.node)
+    ) {
+      cardDirectories.delete(candidate.href);
     }
   }
   const directories = [...directoryMap.keys()];
@@ -659,7 +700,9 @@ export function readInventoryHtml(
     const href = link(node, url);
     if (!href || new URL(href).origin !== new URL(url).origin) continue;
     if (isSequential) {
-      sequentialNext.add(href);
+      // Discard self-links (e.g. a disabled/current "Next" placeholder) so they
+      // cannot mask valid numbered forward links.
+      if (href !== url) sequentialNext.add(href);
     } else if (isNumbered) {
       const pageNum = Number(label);
       if (Number.isSafeInteger(pageNum) && pageNum > 0) {
@@ -701,17 +744,11 @@ export function readInventoryHtml(
         current.push(entry);
       }
     }
-    let activeClusterIndex = -1;
-    for (const [i, cluster] of clusters.entries()) {
-      const hasCurrentLink = cluster.some((entry) => entry.isCurrent);
-      const hasUnlinkedCurrentGap = cluster.some((entry, idx) => {
-        const prev = idx > 0 ? cluster[idx - 1] : undefined;
-        return prev !== undefined && entry.page - prev.page === 2;
-      });
-      if (hasCurrentLink || hasUnlinkedCurrentGap) {
-        activeClusterIndex = i;
-      }
-    }
+    // Give explicit current-page markers precedence over URL query hints and
+    // unlinked-current gaps (so "1 [current] 2 ... 97 99" stays on cluster 0).
+    let activeClusterIndex = clusters.findIndex((cluster) =>
+      cluster.some((entry) => entry.isCurrent),
+    );
     if (activeClusterIndex === -1 && clusters.length > 1) {
       const pageMatch = /(?:[?&](?:page|p)=|\/page\/)(\d+)\b/iu.exec(url);
       const currentPage = pageMatch ? Number(pageMatch[1]) : null;
@@ -726,6 +763,14 @@ export function readInventoryHtml(
         );
         if (idx !== -1) activeClusterIndex = idx;
       }
+    }
+    if (activeClusterIndex === -1) {
+      activeClusterIndex = clusters.findIndex((cluster) =>
+        cluster.some((entry, idx) => {
+          const prev = idx > 0 ? cluster[idx - 1] : undefined;
+          return prev !== undefined && entry.page - prev.page === 2;
+        }),
+      );
     }
     if (activeClusterIndex === -1) activeClusterIndex = 0;
     for (const entry of clusters[activeClusterIndex] ?? []) {

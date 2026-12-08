@@ -34,6 +34,7 @@ interface Adapter {
     data: Data,
     row: Data,
     address: Address,
+    referenceMs: number,
   ): {
     url: string;
     location: string;
@@ -108,11 +109,11 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       searchText: "",
     }),
     listUrl: (address) => address.endpoint + "/jobs",
-    card: (_data, row, address) => ({
+    card: (_data, row, address, referenceMs) => ({
       url: address.board + string(row.externalPath),
       location: string(row.locationsText),
       id: Array.isArray(row.bulletFields) ? string(row.bulletFields[0]) : "",
-      postedAt: parseRelativePostingDate(string(row.postedOn)),
+      postedAt: parseRelativePostingDate(string(row.postedOn), referenceMs),
     }),
     detailUrl: (address) => address.endpoint + address.detail,
     detail(data) {
@@ -152,7 +153,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
     rows: "jobs",
     total: () => null,
     listUrl: (address) => address.endpoint,
-    card: (data, row, address) => ({
+    card: (data, row, address, referenceMs) => ({
       url: string(row.shortcode)
         ? address.board + "/j/" + encodeURIComponent(string(row.shortcode))
         : string(row.url),
@@ -169,6 +170,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
         .join("\n"),
       postedAt: parseRelativePostingDate(
         string(row.published_on) || string(row.created_at),
+        referenceMs,
       ),
     }),
     detailUrl: (address) =>
@@ -228,6 +230,13 @@ export async function collectAtsFeed(
   if (!board || board.detail) return null;
   const cards = new Map<string, ListingCard>();
   const seenInRun = new Set<string>();
+  const referenceMs =
+    typeof input.postedWithinCutoffMs === "number" &&
+    Number.isFinite(input.postedWithinCutoffMs) &&
+    typeof input.postedWithinDays === "number" &&
+    Number.isFinite(input.postedWithinDays)
+      ? input.postedWithinCutoffMs + input.postedWithinDays * 86_400_000
+      : Date.now();
   const tracker = createPaginationWindowTracker({
     ...(input.postedWithinCutoffMs !== undefined
       ? { postedWithinCutoffMs: input.postedWithinCutoffMs }
@@ -265,7 +274,7 @@ export async function collectAtsFeed(
         title = string(row.title);
       let facts: ReturnType<Adapter["card"]>;
       try {
-        facts = board.adapter.card(data, row, board);
+        facts = board.adapter.card(data, row, board, referenceMs);
         const url = new URL(facts.url);
         if (
           !title.trim() ||

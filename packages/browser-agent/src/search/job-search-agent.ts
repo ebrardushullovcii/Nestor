@@ -1003,6 +1003,10 @@ async function runJobSearchAgentPrivate(
         jobs: [...postings.values()],
         steps: 0,
         pagesCovered: inventory.pagesRead,
+        ...(inventory.outsideWindowCount !== undefined
+          ? { outsideWindowCount: inventory.outsideWindowCount }
+          : {}),
+        ...(inventory.stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
         incomplete: !inventory.complete,
         warning: inventory.notes.join(" "),
         // Positive mechanical coverage, not just a model's finish statement.

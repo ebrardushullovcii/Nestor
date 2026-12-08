@@ -196,4 +196,59 @@ describe("createPaginationWindowTracker", () => {
         .stopReason,
     ).toBeNull();
   });
+
+  test("does not stop on identical old medians, ignores single-pin sparsely dated pages, and deduplicates outsideWindowCount by URL", () => {
+    // 1. Two pages with identical old medians never prove newest-first order.
+    const oldestFirst = createPaginationWindowTracker({
+      postedWithinCutoffMs: weekCutoff,
+      postedWithinDays: 7,
+      depth: "quick",
+    });
+    expect(
+      oldestFirst.evaluatePage([makeCard(1, 20), makeCard(2, 20)]).stopReason,
+    ).toBeNull();
+    expect(
+      oldestFirst.evaluatePage([makeCard(3, 20), makeCard(4, 20)]).stopReason,
+    ).toBeNull();
+    const freshPage = oldestFirst.evaluatePage([
+      makeCard(5, 1),
+      makeCard(6, 2),
+    ]);
+    expect(freshPage.stopReason).toBeNull();
+    expect(freshPage.keepCards).toHaveLength(2);
+
+    // 2. One dated pin among undated already-seen cards does not trigger Quick stop.
+    const known = new Set([
+      "https://board.example.test/jobs/10",
+      "https://board.example.test/jobs/11",
+      "https://board.example.test/jobs/12",
+      "https://board.example.test/jobs/13",
+      "https://board.example.test/jobs/14",
+      "https://board.example.test/jobs/15",
+    ]);
+    const sparseTracker = createPaginationWindowTracker({ depth: "quick" });
+    expect(
+      sparseTracker.evaluatePage(
+        [makeCard(10, 1), makeCard(11), makeCard(12)],
+        known,
+      ).stopReason,
+    ).toBeNull();
+    expect(
+      sparseTracker.evaluatePage(
+        [makeCard(13, 2), makeCard(14), makeCard(15)],
+        known,
+      ).stopReason,
+    ).toBeNull();
+
+    // 3. Repeated old URL across pages counts once, and clears if later seen fresh.
+    const dedupTracker = createPaginationWindowTracker({
+      postedWithinCutoffMs: weekCutoff,
+      postedWithinDays: 7,
+    });
+    dedupTracker.evaluatePage([makeCard(50, 20), makeCard(51, 2)]);
+    dedupTracker.evaluatePage([makeCard(50, 20), makeCard(52, 2)]);
+    expect(dedupTracker.outsideWindowCount).toBe(1);
+    dedupTracker.evaluatePage([makeCard(50, 1), makeCard(53, 2)]);
+    expect(dedupTracker.outsideWindowCount).toBe(0);
+  });
 });
