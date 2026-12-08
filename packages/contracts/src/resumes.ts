@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { EmployerNeedsYouSummarySchema } from "./employer-needs-you";
 import { JobRowSchema } from "./jobs";
 import type { ResumeDraft } from "./resume";
 
@@ -78,6 +79,7 @@ export const ShortlistedRowSchema = JobRowSchema.extend({
   application: ShortlistedApplicationSchema.nullable(),
   canApplyInBulk: z.boolean(),
   canApply: z.boolean().optional(),
+  employerNeedsYou: EmployerNeedsYouSummarySchema.nullable().optional(),
 });
 export type ShortlistedRow = z.infer<typeof ShortlistedRowSchema>;
 

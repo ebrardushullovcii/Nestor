@@ -151,6 +151,7 @@ import {
   countPositiveNonEditableFileMentionsBySurface,
 } from "./form-facts";
 import { createChallengeAttemptLedger } from "./challenge-attempts";
+import { createInteractionLoopLedger } from "./stall-attempts";
 import { createFieldWriteLedger } from "./field-write-changes";
 import { questionLabel } from "./question-text";
 import {
@@ -471,6 +472,7 @@ async function runApplyAgentPrivate(
     isPrivate: (value, field) => isPrivateReviewValue(value, field),
   });
   const challengeAttempts = createChallengeAttemptLedger();
+  const interactionLoops = createInteractionLoopLedger();
   const reviewLabels = new Map<string, string>();
   const primaryBucket: ReviewFormBucket = {
     reviewFilled,
@@ -1379,6 +1381,7 @@ async function runApplyAgentPrivate(
       attachmentFact,
       currentWriteScreen ? fieldWrites.fact(currentWriteScreen) : "",
       currentWriteScreen ? challengeAttempts.fact(currentWriteScreen) : "",
+      currentWriteScreen ? interactionLoops.fact(currentWriteScreen) : "",
       ...[...failedSends.keys()].map(failedSendFact),
       ...(uploads
         ? [
@@ -1433,6 +1436,7 @@ async function runApplyAgentPrivate(
     if (outcome === "confirmed") {
       failedSends.delete(id);
       challengeAttempts.clear();
+      interactionLoops.clear();
       clearDeferredPostSendInvalidations({ attemptedAttachments });
     }
     if (outcome === "failed" && evidence !== undefined)
@@ -1569,8 +1573,10 @@ async function runApplyAgentPrivate(
     const codeControl = verificationControl(next);
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
-    if (isTrackedFormPage(next))
+    if (isTrackedFormPage(next)) {
       challengeAttempts.recordObservation(tabScreenKey(next), next);
+      interactionLoops.recordObservation(tabScreenKey(next), next);
+    }
     if (activeAuxiliary) {
       if (sendingAuxiliaryTab?.tabId !== activeAuxiliary.id) {
         reconcileAttachments(next, {
@@ -3634,18 +3640,19 @@ async function runApplyAgentPrivate(
           config.signal?.throwIfAborted();
           await settleSendWatch(callId);
           if (browserActionStarted) throw error;
+          const prepError = traceSafe(
+            describeBrowserError(
+              error,
+              "Application send preparation failed.",
+            ),
+          );
           return {
             kind: "ok",
             status: "failed",
             content: JSON.stringify({
               layer: "application_send_preparation",
               browserPressIssued: false,
-              error: traceSafe(
-                describeBrowserError(
-                  error,
-                  "Application send preparation failed.",
-                ),
-              ),
+              error: prepError,
               next: "Recover or report this application error. The browser was never asked to press the control.",
             }),
           };
@@ -3791,11 +3798,47 @@ async function runApplyAgentPrivate(
             uploadResetCount: currentScreenResets().length,
           });
         }
+        if (isTrackedFormPage(prePress)) {
+          interactionLoops.recordSubmitAttempt({
+            beforeScreen: tabScreenKey(prePress),
+            afterScreen: afterPress
+              ? tabScreenKey(afterPress)
+              : tabScreenKey(prePress),
+            before: prePress,
+            after: isTrackedFormPage(afterPress) ? afterPress : null,
+            ref: decision.actionRef,
+            label: decision.actionLabel,
+            formOrigin,
+            outcome: receipt.outcome,
+            content: receipt.content,
+            requestsAfterClick: receipt.requestsAfterClick ?? [],
+            sendControlPresent: pressFacts?.sendControlPresent ?? undefined,
+            browserPressIssued: true,
+          });
+        }
         content = receipt.content;
         break;
       }
       case "refused":
         content = outcome.reason;
+        if (proposal.tool === "submit_application" && isTrackedFormPage(before)) {
+          const target = [
+            ...before.actions,
+            ...before.clickables,
+            ...before.links,
+          ].find((entry) => entry.ref === proposal.ref);
+          interactionLoops.recordSubmitRefusal({
+            screen: tabScreenKey(before),
+            before,
+            after: isTrackedFormPage(outcome.observation)
+              ? outcome.observation
+              : null,
+            tool: "submit_application",
+            ref: proposal.ref,
+            label: target?.label,
+            reason: outcome.reason,
+          });
+        }
         break;
       case "moved":
         content = outcome.note;
@@ -3901,6 +3944,20 @@ async function runApplyAgentPrivate(
         isTrackedFormPage(outcome.observation) ? outcome.observation : null,
         { refused: outcome.kind === "refused" },
       );
+      if (outcome.kind === "refused") {
+        interactionLoops.recordSubmitRefusal({
+          screen: tabScreenKey(before),
+          before,
+          after: isTrackedFormPage(outcome.observation)
+            ? outcome.observation
+            : null,
+          tool: "click",
+          ref: proposal.ref,
+          label: clicked?.label,
+          kind: clicked && "kind" in clicked ? clicked.kind : undefined,
+          reason: outcome.reason,
+        });
+      }
     }
     if (
       proposal.tool === "scroll" &&
@@ -3908,6 +3965,7 @@ async function runApplyAgentPrivate(
       isTrackedFormPage(before)
     ) {
       challengeAttempts.invalidateViewport(tabScreenKey(before));
+      interactionLoops.invalidateViewport(tabScreenKey(before));
     }
     if (
       proposal.tool === "wait" &&
@@ -3918,6 +3976,26 @@ async function runApplyAgentPrivate(
         tabScreenKey(before),
         tabScreenKey(outcome.observation),
         proposal.milliseconds,
+        isTrackedFormPage(outcome.observation) ? outcome.observation : null,
+      );
+      interactionLoops.recordWaitOrObserve(
+        tabScreenKey(before),
+        tabScreenKey(outcome.observation),
+        "wait",
+        before,
+        isTrackedFormPage(outcome.observation) ? outcome.observation : null,
+      );
+    }
+    if (
+      proposal.tool === "observe" &&
+      outcome.kind === "observed" &&
+      isTrackedFormPage(before)
+    ) {
+      interactionLoops.recordWaitOrObserve(
+        tabScreenKey(before),
+        tabScreenKey(outcome.observation),
+        "observe",
+        before,
         isTrackedFormPage(outcome.observation) ? outcome.observation : null,
       );
     }
@@ -3976,17 +4054,24 @@ async function runApplyAgentPrivate(
     describeView,
     {
       onScreenshot: (input, image) => {
-        if (isTrackedFormPage(page))
+        if (isTrackedFormPage(page)) {
           challengeAttempts.recordScreenshot(
             tabScreenKey(page),
             page,
             input.frame,
             image,
           );
+          interactionLoops.recordScreenshot(
+            tabScreenKey(page),
+            page,
+            input.frame,
+            image,
+          );
+        }
       },
       onPointer: (input, result, after) => {
         const before = visualBefore ?? after;
-        if (isTrackedFormPage(before))
+        if (isTrackedFormPage(before)) {
           challengeAttempts.recordPointer(
             tabScreenKey(before),
             tabScreenKey(after),
@@ -3994,6 +4079,15 @@ async function runApplyAgentPrivate(
             result,
             isTrackedFormPage(after) ? after : null,
           );
+          interactionLoops.recordPointer(
+            tabScreenKey(before),
+            tabScreenKey(after),
+            before,
+            input,
+            result,
+            isTrackedFormPage(after) ? after : null,
+          );
+        }
       },
     },
   );
@@ -4024,12 +4118,28 @@ async function runApplyAgentPrivate(
               tool.definition.function.name === definition.function.name,
           );
           if (visual) {
-            visualBefore = page;
-            keyboardBefore = page;
+            const beforeTool = page;
+            visualBefore = beforeTool;
+            keyboardBefore = beforeTool;
             if (definition.function.name === "press_key") {
-              capturePreActionSnapshot(page);
+              capturePreActionSnapshot(beforeTool);
             }
-            return visual.execute(raw, context);
+            const toolResult = await visual.execute(raw, context);
+            if (
+              (definition.function.name === "type_keys" ||
+                definition.function.name === "press_key") &&
+              isTrackedFormPage(beforeTool)
+            ) {
+              interactionLoops.recordKeyboard(
+                tabScreenKey(beforeTool),
+                page ? tabScreenKey(page) : tabScreenKey(beforeTool),
+                definition.function.name,
+                beforeTool,
+                isTrackedFormPage(page) ? page : null,
+                toolResult.kind === "ok" && toolResult.status === "done",
+              );
+            }
+            return toolResult;
           }
           const parsed = parseApplyProposal(definition.function.name, raw);
           if (!parsed.ok)

@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 import {
-  isNonApplicationSearchAnswer,
+  isNonApplicationFormNoiseAnswer,
   type ApplicationDetails,
   type ApplicationReviewAnswer,
 } from "@nestor/contracts";
@@ -55,7 +55,7 @@ function answerSheetRows(
   const card = details?.reviewCard;
   if (!card?.answers.length) return [];
   return card.answers.filter(
-    (answer) => !isNonApplicationSearchAnswer(answer, card.pageUrl),
+    (answer) => !isNonApplicationFormNoiseAnswer(answer, card.pageUrl),
   );
 }
 

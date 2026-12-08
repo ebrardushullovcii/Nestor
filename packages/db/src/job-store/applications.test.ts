@@ -8093,3 +8093,473 @@ it("readSameUrlSendLedgerMatches surfaces cross-board submitted and unresolved u
   expect(byFinalReceiptUrl).toHaveLength(1);
   expect(byFinalReceiptUrl[0]?.applicationId).toBe(submittedApp.id);
 });
+
+it("surfaces employer-wide unresolved Needs you summaries, employer filter/search, pre-queue notices, opt-in blocker skip, and same-employer exact-prompt reuse without waking other employers", () => {
+  const { jobs, applications } = open();
+  const memory = applications.needsYou;
+
+  const { added } = jobs.saveFoundJobs({
+    searchId: "batch10",
+    jobs: [
+      {
+        title: "Backend Engineer",
+        company: "Canonical",
+        location: "Remote EMEA",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/canonical-1",
+        applyUrl: "https://boards.greenhouse.io/canonical/jobs/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "c1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Canonical role 1",
+      },
+      {
+        title: "Distributed Systems Engineer",
+        company: "Canonical Ltd",
+        location: "Remote EMEA",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/canonical-2",
+        applyUrl: "https://job-boards.greenhouse.io/canonical/jobs/2",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "c2",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Canonical role 2",
+      },
+      {
+        title: "Platform Engineer",
+        company: "Canonical",
+        location: "Remote EMEA",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/canonical-3",
+        applyUrl: "https://job-boards.greenhouse.io/canonical/jobs/3",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "c3",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Canonical role 3",
+      },
+      {
+        title: "Research Engineer",
+        company: "OpenAI",
+        location: "London, UK",
+        workModes: ["hybrid"],
+        url: "https://jobs.example.test/openai-1",
+        applyUrl: "https://jobs.ashbyhq.com/openai/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "o1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "OpenAI role 1",
+      },
+      {
+        title: "Systems Engineer",
+        company: "OpenAI",
+        location: "London, UK",
+        workModes: ["hybrid"],
+        url: "https://jobs.example.test/openai-2",
+        applyUrl: "https://jobs.ashbyhq.com/openai/2",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "o2",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "OpenAI role 2",
+      },
+      {
+        title: "Product Engineer",
+        company: "Northwind",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/northwind-1",
+        applyUrl: "https://jobs.ashbyhq.com/northwind/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "n1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Northwind role 1",
+      },
+    ],
+  });
+  approveOriginalResumesForTests(jobs, added);
+  const [can1, can2, can3, oai1, oai2, nw1] = added as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+
+  // Queue and pause Canonical #1 and OpenAI #1 on unresolved Needs you cards.
+  applications.applyJobs({ selection: { ids: [can1, oai1] } });
+  const can1App = applications.claimNext()!;
+  const oai1App = applications.claimNext()!;
+
+  const canAsk1 = memory.request(
+    question(can1App.id, can1App.attempt, {
+      fieldKey: "high_school_math",
+      key: "canonical_math_a",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "How did you perform in mathematics at high school?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (canAsk1.status !== "needs_you") throw new Error("Expected Canonical card 1");
+  const canAsk2 = memory.request(
+    question(can1App.id, can1App.attempt, {
+      fieldKey: "companies_count",
+      key: "canonical_companies_a",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "How many companies have you worked for in the past ten years?",
+      input: "choice",
+      options: ["1", "2", "3+"],
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (canAsk2.status !== "needs_you") throw new Error("Expected Canonical card 2");
+
+  // OpenAI prompt deliberately omits "OpenAI" from its text (just like ny=238).
+  const oaiAsk = memory.request(
+    question(oai1App.id, oai1App.attempt, {
+      fieldKey: "london_hybrid",
+      key: "openai_london_hybrid",
+      scope: { siteOrigin: "https://jobs.ashbyhq.com" },
+      prompt:
+        "Can you commit to working three days per week from the London office?",
+      input: "boolean",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (oaiAsk.status !== "needs_you") throw new Error("Expected OpenAI card");
+
+  // 1) list() returns employerSummaries sorted by open task count, supports employer filter, and finds OpenAI via company-name text search.
+  const allPage = memory.list({});
+  expect(allPage.employerSummaries).toMatchObject([
+    {
+      company: "Canonical",
+      employerKey: "canonical",
+      openTaskCount: 2,
+      waitingApplicationCount: 1,
+    },
+    {
+      company: "OpenAI",
+      employerKey: "openai",
+      openTaskCount: 1,
+      waitingApplicationCount: 1,
+    },
+  ]);
+  const openAiByEmployer = memory.list({ employer: "OpenAI" });
+  expect(openAiByEmployer.rows.map((r) => r.id)).toEqual([oaiAsk.task.id]);
+  expect(openAiByEmployer.total).toBe(1);
+  const openAiByText = memory.list({ text: "OpenAI" });
+  expect(openAiByText.rows.map((r) => r.id)).toEqual([oaiAsk.task.id]);
+
+  // 2) Opt-in skipEmployersWithOpenNeedsYou skips Canonical Ltd & OpenAI siblings while queueing Northwind.
+  const optInSkip = applications.applyJobs({
+    selection: { ids: [can2, oai2, nw1] },
+    bulk: true,
+    skipEmployersWithOpenNeedsYou: true,
+  });
+  expect(optInSkip.queuedJobIds).toEqual([nw1]);
+  expect(optInSkip.skipped).toMatchObject([
+    { jobId: can2, reason: "employer_needs_you" },
+    { jobId: oai2, reason: "employer_needs_you" },
+  ]);
+
+  // 3) Default queueing is non-blocking and surfaces employerNeedsYouNotices for sibling roles.
+  const defaultQueue = applications.applyJobs({
+    selection: { ids: [can2, can3] },
+    bulk: true,
+  });
+  expect(defaultQueue.queuedJobIds).toEqual([can2, can3]);
+  expect(defaultQueue.employerNeedsYouNotices).toMatchObject([
+    {
+      company: "Canonical",
+      employerKey: "canonical",
+      openTaskCount: 2,
+      queuedJobIds: [can2, can3],
+    },
+  ]);
+
+  // 4) Same-employer request() deduplicates exact normalized prompt across ATS host variants (boards vs job-boards).
+  const nw1App = applications.claimNext()!;
+  const can2App = applications.claimNext()!;
+  const can3App = applications.claimNext()!;
+  expect(nw1App.jobId).toBe(nw1);
+  const deduped = memory.request(
+    question(can2App.id, can2App.attempt, {
+      fieldKey: "high_school_math_sibling",
+      key: "canonical_math_b",
+      scope: { siteOrigin: "https://job-boards.greenhouse.io" },
+      prompt: "How did you perform in mathematics at high school?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  expect(deduped).toMatchObject({
+    status: "needs_you",
+    task: { id: canAsk1.task.id },
+  });
+
+  // 5) Even when two same-employer tasks exist with slightly different choice options, answering once resolves compatible same-employer duplicates without waking a different employer.
+  const can3Dup = memory.request(
+    question(can3App.id, can3App.attempt, {
+      fieldKey: "companies_count_v2",
+      key: "canonical_companies_b",
+      scope: { siteOrigin: "https://job-boards.greenhouse.io" },
+      prompt: "How many companies have you worked for in the past ten years?",
+      input: "choice",
+      options: ["1", "2", "3", "4+"],
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (can3Dup.status !== "needs_you") throw new Error("Expected Canonical dup card");
+  expect(can3Dup.task.id).not.toBe(canAsk2.task.id);
+
+  // Different employer asking the exact same prompt must NOT be resolved or woken.
+  const nwAsk = memory.request(
+    question(nw1App.id, nw1App.attempt, {
+      fieldKey: "companies_count_nw",
+      key: "northwind_companies",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "How many companies have you worked for in the past ten years?",
+      input: "choice",
+      options: ["1", "2", "3", "4+"],
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (nwAsk.status !== "needs_you") throw new Error("Expected Northwind card");
+
+  const ansResult = memory.answer({
+    id: canAsk2.task.id,
+    answer: "2",
+    remember: true,
+  });
+  expect(ansResult.resolved).toBe(true);
+  // Canonical #3's duplicate open card was resolved and re-queued, while Northwind stayed paused!
+  expect(memory.details(can3Dup.task.id)).toBeNull();
+  expect(applications.getApplication(can3App.id)?.state).toBe("queued");
+  expect(memory.details(nwAsk.task.id)).not.toBeNull();
+  expect(applications.getApplication(nw1App.id)?.state).toBe("needs_you");
+});
+
+it("keeps distinct employers isolated on shared ATS hosts (same key, identical prompt, and similar names like Acme Solutions vs Acme Software)", () => {
+  const { jobs, applications } = open();
+  const { added } = jobs.saveFoundJobs({
+    searchId: "employer-isolation",
+    jobs: [
+      {
+        title: "Engineer",
+        company: "Acme",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/acme-1",
+        applyUrl: "https://boards.greenhouse.io/acme/jobs/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "acme-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Acme role",
+      },
+      {
+        title: "Engineer",
+        company: "Northwind",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/nw-1",
+        applyUrl: "https://boards.greenhouse.io/northwind/jobs/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "nw-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Northwind role",
+      },
+      {
+        title: "Engineer",
+        company: "Acme Solutions",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/acme-sol-1",
+        applyUrl: "https://boards.greenhouse.io/acme-solutions/jobs/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "acme-sol-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Acme Solutions role",
+      },
+      {
+        title: "Engineer",
+        company: "Acme Software",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/acme-soft-1",
+        applyUrl: "https://job-boards.greenhouse.io/acme-software/jobs/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "acme-soft-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Acme Software role",
+      },
+    ],
+  });
+  approveOriginalResumesForTests(jobs, added);
+  applications.applyJobs({ selection: { ids: added } });
+  const appAcme = applications.claimNext()!;
+  const appNw = applications.claimNext()!;
+  const appSol = applications.claimNext()!;
+  const appSoft = applications.claimNext()!;
+  const memory = applications.needsYou;
+
+  // Same key + identical prompt on shared boards.greenhouse.io must NOT merge Acme and Northwind.
+  const acmeAsk = memory.request(
+    question(appAcme.id, appAcme.attempt, {
+      fieldKey: "why_here",
+      key: "why_work_here",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "Why do you want to work here?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  const nwAsk = memory.request(
+    question(appNw.id, appNw.attempt, {
+      fieldKey: "why_here",
+      key: "why_work_here",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "Why do you want to work here?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (acmeAsk.status !== "needs_you" || nwAsk.status !== "needs_you") {
+    throw new Error("Expected separate open tasks for Acme and Northwind");
+  }
+  expect(acmeAsk.task.id).not.toBe(nwAsk.task.id);
+
+  // Answering Acme (remember: false) must only wake Acme, never Northwind.
+  const ansAcme = memory.answer({
+    id: acmeAsk.task.id,
+    answer: "I love Acme's developer platform.",
+    remember: false,
+  });
+  expect(ansAcme).toEqual({ resolved: true, queued: 1 });
+  expect(applications.getApplication(appAcme.id)?.state).toBe("queued");
+  expect(applications.getApplication(appNw.id)?.state).toBe("needs_you");
+
+  // Acme Solutions vs Acme Software across Greenhouse hosts must stay strictly isolated.
+  const solAsk = memory.request(
+    question(appSol.id, appSol.attempt, {
+      fieldKey: "work_style",
+      key: "sol_work_style",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "What interests you about our engineering team?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  const softAsk = memory.request(
+    question(appSoft.id, appSoft.attempt, {
+      fieldKey: "work_style",
+      key: "soft_work_style",
+      scope: { siteOrigin: "https://job-boards.greenhouse.io" },
+      prompt: "What interests you about our engineering team?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (solAsk.status !== "needs_you" || softAsk.status !== "needs_you") {
+    throw new Error("Expected separate open tasks for Acme Solutions and Acme Software");
+  }
+  expect(solAsk.task.id).not.toBe(softAsk.task.id);
+
+  const ansSol = memory.answer({
+    id: solAsk.task.id,
+    answer: "Acme Solutions' consulting practice.",
+    remember: true,
+  });
+  expect(ansSol).toEqual({ resolved: true, queued: 1 });
+  expect(applications.getApplication(appSol.id)?.state).toBe("queued");
+  expect(applications.getApplication(appSoft.id)?.state).toBe("needs_you");
+});

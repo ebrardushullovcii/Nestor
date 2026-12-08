@@ -41,6 +41,7 @@ import type {
   NeedsYouTask,
   RawApplyPage,
   RawApplyControl,
+  RawApplyEmbeddedFrame,
   RawApplySummaryRow,
   RawApplyUpload,
   RawApplyUploadOutcome,
@@ -309,6 +310,8 @@ export interface ApplyFormObservation {
   accountWindow?: RawApplyPage["accountWindow"];
   /** Visible `dt`/`dd` rows, read as the page shows them. */
   summaryRows?: readonly RawApplySummaryRow[];
+  /** Visible child iframe geometry and DOM readability facts. */
+  embeddedFrames?: readonly RawApplyEmbeddedFrame[];
   validationErrors: string[];
   /** True while the page is still loading. The model may wait and look again. */
   loading: boolean;

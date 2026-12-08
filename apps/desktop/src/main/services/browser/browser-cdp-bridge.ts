@@ -920,6 +920,7 @@ export class BrowserCdpBridge {
     this.detachAll();
     this.socketServer?.close();
     this.socketServer = null;
+    this.server?.closeAllConnections?.();
     this.server?.close();
     this.server = null;
   }

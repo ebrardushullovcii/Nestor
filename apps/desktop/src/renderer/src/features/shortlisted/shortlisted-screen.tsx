@@ -1,5 +1,6 @@
 import { cn } from "@renderer/lib/cn";
 import type {
+  ApplyEmployerNeedsYouNotice,
   ApplyJobSkip,
   ApplicationWorkState,
   JobSelectionInput,
@@ -100,6 +101,11 @@ function skippedApplyReason(job: ApplyJobSkip): string {
       ]
         .filter(Boolean)
         .join(" ");
+    case "employer_needs_you":
+      return (
+        job.detail ||
+        "This employer already has unresolved Needs you items on sibling applications."
+      );
   }
 }
 
@@ -140,6 +146,9 @@ export function ShortlistedScreen() {
   const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
   const [busy, setBusy] = useState<"approve" | "apply" | "move" | null>(null);
   const [applySkips, setApplySkips] = useState<ApplyJobSkip[]>([]);
+  const [applyEmployerNotices, setApplyEmployerNotices] = useState<
+    ApplyEmployerNeedsYouNotice[]
+  >([]);
   const approvalPending = useRef(false);
   const requestedApproved = searchParams.get("tab") === "approved";
   useEffectWhileKeptRouteShown(() => {
@@ -152,7 +161,13 @@ export function ShortlistedScreen() {
   const list = useStoreList<
     ShortlistedRow,
     ShortlistedPage["counts"],
-    Pick<ShortlistedPage, "readyResumeCount" | "bulkApplyReadyCount">
+    Pick<
+      ShortlistedPage,
+      | "readyResumeCount"
+      | "bulkApplyReadyCount"
+      | "bulkApplyReadyWithoutEmployerBlockersCount"
+      | "employerNeedsYouBlockers"
+    >
   >({
     key: JSON.stringify([tab, text, sort]),
     load: ({ cursor, limit }) =>
@@ -190,6 +205,10 @@ export function ShortlistedScreen() {
   const readyTotal = list.readyResumeCount ?? 0;
   const bulkReadyRows = list.rows.filter((row) => row.canApplyInBulk);
   const bulkReadyTotal = list.bulkApplyReadyCount ?? 0;
+  const employerBlockers = list.employerNeedsYouBlockers ?? [];
+  const unblockedBulkTotal =
+    list.bulkApplyReadyWithoutEmployerBlockersCount ?? bulkReadyTotal;
+  const blockedBulkCount = Math.max(0, bulkReadyTotal - unblockedBulkTotal);
   const singleApplyReadyRows = list.rows.filter(
     (row) =>
       row.canApply ?? (row.canApplyInBulk || row.resume?.state === "ready"),
@@ -521,7 +540,10 @@ export function ShortlistedScreen() {
    * the matching tab or the loaded page.
    */
   const apply = useCallback(
-    async (scope: "target" | "all" | "page" = "target") => {
+    async (
+      scope: "target" | "all" | "page" = "target",
+      options: { skipEmployersWithOpenNeedsYou?: boolean } = {},
+    ) => {
       const input: JobSelectionInput | null =
         scope === "all"
           ? {
@@ -542,15 +564,25 @@ export function ShortlistedScreen() {
         input.ids.length > 1 ||
         latest.current.selection.loadedAll;
       setApplySkips([]);
+      setApplyEmployerNotices([]);
       setBusy("apply");
       try {
         const result = await window.nestor.jobFinder.applyJobs({
           selection: input,
           ...(bulk ? { bulk: true } : {}),
+          ...(options.skipEmployersWithOpenNeedsYou
+            ? { skipEmployersWithOpenNeedsYou: true }
+            : {}),
         });
         setSelection(NO_SELECTION);
         setApplySkips(result.skipped);
+        setApplyEmployerNotices(result.employerNeedsYouNotices ?? []);
         for (const id of result.queuedJobIds) applyWatch.current.add(id);
+        const employerNoticeText =
+          result.employerNeedsYouNotices &&
+          result.employerNeedsYouNotices.length > 0
+            ? `${result.employerNeedsYouNotices.map((notice) => `${notice.company} (${notice.openTaskCount} open)`).join(", ")} already have unresolved Needs you items.`
+            : null;
         showToast({
           id: "shortlisted-apply",
           title:
@@ -558,12 +590,14 @@ export function ShortlistedScreen() {
               ? `Applying to ${plural(result.queued, "job")}`
               : "No applications queued",
           description:
-            result.skipped.length > 0
+            employerNoticeText ??
+            (result.skipped.length > 0
               ? "See the jobs that weren’t queued in Shortlisted."
               : result.queued > 0
                 ? "Each one moves to Applications once it is sent."
-                : "No jobs match this selection now.",
-          tone: result.queued === 0 ? "warning" : "neutral",
+                : "No jobs match this selection now."),
+          tone:
+            result.queued === 0 || employerNoticeText ? "warning" : "neutral",
         });
       } catch (error) {
         showToast({ title: describeError(error), tone: "warning" });
@@ -852,6 +886,79 @@ export function ShortlistedScreen() {
             ]}
             value={tab}
           />
+          {employerBlockers.length > 0 && blockedBulkCount > 0 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-xs text-(--warning-text)"
+              data-shortlisted-employer-blockers
+              role="status"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  {`${plural(blockedBulkCount, "ready job")} belong to ${employerBlockers.length === 1 ? "an employer" : "employers"} with unresolved Needs you items:`}
+                </span>
+                {employerBlockers.slice(0, 5).map((blocker) => (
+                  <button
+                    key={blocker.employerKey}
+                    className="underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                    onClick={() =>
+                      void navigate(
+                        `/job-finder/actions?employer=${encodeURIComponent(blocker.company)}`,
+                      )
+                    }
+                    type="button"
+                  >
+                    {`${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`}
+                  </button>
+                ))}
+              </div>
+              {selectedCount === 0 && unblockedBulkTotal > 0 ? (
+                <Button
+                  disabled={busy !== null || list.loading}
+                  onClick={() =>
+                    void apply("all", { skipEmployersWithOpenNeedsYou: true })
+                  }
+                  size="toolbar"
+                  variant="outline"
+                >
+                  {`Apply without blocked employers (${unblockedBulkTotal.toLocaleString()})`}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {applyEmployerNotices.length > 0 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2 text-xs text-foreground-soft"
+              data-shortlisted-apply-employer-notices
+              role="status"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  Queued sibling roles for employers with open Needs you items:
+                </span>
+                {applyEmployerNotices.map((notice) => (
+                  <button
+                    key={notice.employerKey}
+                    className="font-medium text-foreground underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                    onClick={() =>
+                      void navigate(
+                        `/job-finder/actions?employer=${encodeURIComponent(notice.company)}`,
+                      )
+                    }
+                    type="button"
+                  >
+                    {`${notice.company} (${notice.openTaskCount} open)`}
+                  </button>
+                ))}
+              </div>
+              <Button
+                onClick={() => setApplyEmployerNotices([])}
+                size="toolbar"
+                variant="ghost"
+              >
+                Dismiss
+              </Button>
+            </div>
+          ) : null}
           {applySkips.length > 0 ? (
             <details className="min-w-0 text-sm">
               <summary className="w-fit cursor-pointer text-foreground">
@@ -892,6 +999,10 @@ export function ShortlistedScreen() {
           <ResumePane
             application={
               list.rows.find((row) => row.id === activeId)?.application ?? null
+            }
+            employerNeedsYou={
+              list.rows.find((row) => row.id === activeId)?.employerNeedsYou ??
+              null
             }
             applying={busy === "apply"}
             approving={busy === "approve"}
@@ -1164,6 +1275,9 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
     ? APPLICATION_BADGE[row.application.status]
     : describeResume(row.resume);
   const showStatus = !TAB_NAMES.has(status.label);
+  const employerBlockerLabel = row.employerNeedsYou
+    ? `${row.employerNeedsYou.openTaskCount} employer Needs you`
+    : null;
   const fitLabel =
     row.fitScore !== null && row.fitStale
       ? "Earlier score"
@@ -1191,7 +1305,7 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
         badge:
           row.fitScore === null ? fitLabel : `${row.fitScore}, ${fitLabel}`,
         status: row.resume ? `${LEVEL_LABEL[row.resume.level]} resume` : null,
-        trailing: showStatus ? status.label : null,
+        trailing: showStatus ? status.label : employerBlockerLabel,
       }}
       onActivate={props.onActivate}
       onToggle={props.onToggle}
@@ -1199,13 +1313,20 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
         row.resume ? (
           <span title={LEVEL_HINT[row.resume.level]}>
             {LEVEL_LABEL[row.resume.level]} resume
+            {showStatus && employerBlockerLabel
+              ? ` · ${employerBlockerLabel}`
+              : ""}
           </span>
+        ) : showStatus && employerBlockerLabel ? (
+          <span>{employerBlockerLabel}</span>
         ) : null
       }
       title={row.title}
       trailing={
         showStatus ? (
           <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+        ) : employerBlockerLabel ? (
+          <StatusBadge tone="warning">{employerBlockerLabel}</StatusBadge>
         ) : null
       }
     />

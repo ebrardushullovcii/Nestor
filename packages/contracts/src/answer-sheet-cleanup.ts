@@ -19,39 +19,108 @@ const INTERNAL_DOCUMENT_ID_RE = /\bdocument_[A-Za-z0-9_-]+/gu;
 const INTERNAL_FACT_KEY_LABELS: Readonly<Record<string, string>> = {
   "profile.fullName": "Profile full name",
   "profile.firstName": "Profile first name",
+  "profile.middleName": "Profile middle name",
   "profile.lastName": "Profile last name",
+  "profile.preferredDisplayName": "Profile preferred name",
   "profile.email": "Profile email",
+  "profile.secondaryEmail": "Profile secondary email",
   "profile.phone": "Profile phone",
   "profile.backupPhone": "Profile backup phone",
   "profile.linkedinUrl": "Profile LinkedIn",
   "profile.githubUrl": "Profile GitHub",
   "profile.portfolioUrl": "Profile portfolio",
+  "profile.personalWebsiteUrl": "Profile website",
   "profile.websiteUrl": "Profile website",
   "profile.currentLocation": "Profile location",
+  "profile.currentCity": "Profile city",
+  "profile.currentRegion": "Profile state/region",
+  "profile.currentCountry": "Profile country",
   "profile.location": "Profile location",
   "contactFacts.fullName": "Profile full name",
   "contactFacts.firstName": "Profile first name",
+  "contactFacts.middleName": "Profile middle name",
   "contactFacts.lastName": "Profile last name",
+  "contactFacts.preferredName": "Profile preferred name",
   "contactFacts.email": "Profile email",
+  "contactFacts.secondaryEmail": "Profile secondary email",
+  "contactFacts.phone.number": "Profile primary phone",
+  "contactFacts.phone.callingCode": "Profile phone calling code",
+  "contactFacts.phone.localNumber": "Profile primary phone",
+  "contactFacts.phone.country": "Profile phone country",
   "contactFacts.phone": "Profile phone",
+  "contactFacts.backupPhone.number": "Profile backup phone",
+  "contactFacts.backupPhone.callingCode": "Profile backup phone calling code",
+  "contactFacts.backupPhone.localNumber": "Profile backup phone",
+  "contactFacts.backupPhone": "Profile backup phone",
+  "contactFacts.urls.professionalProfile": "Profile LinkedIn",
+  "contactFacts.urls.codeProfile": "Profile GitHub",
+  "contactFacts.urls.portfolio": "Profile portfolio",
+  "contactFacts.urls.website": "Profile website",
+  "contactFacts.urls.other": "Profile links",
   "contactFacts.linkedinUrl": "Profile LinkedIn",
   "contactFacts.githubUrl": "Profile GitHub",
   "contactFacts.portfolioUrl": "Profile portfolio",
+  "links.professionalProfile": "Profile LinkedIn",
+  "links.codeProfile": "Profile GitHub",
+  "links.portfolio": "Profile portfolio",
+  "links.website": "Profile website",
+  "links.other": "Profile links",
+  "name.full": "Profile full name",
+  "name.first": "Profile first name",
+  "name.middle": "Profile middle name",
+  "name.last": "Profile last name",
+  "name.preferred": "Profile preferred name",
   "phoneFacts.primary.number": "Profile primary phone",
   "phoneFacts.primary.callingCode": "Profile phone calling code",
   "phoneFacts.primary.localNumber": "Profile primary phone",
+  "phoneFacts.primary.country": "Profile phone country",
   "phoneFacts.backup.number": "Profile backup phone",
   "phoneFacts.backup.callingCode": "Profile backup phone calling code",
+  "phoneFacts.backup.localNumber": "Profile backup phone",
   "postalAddress.street": "Profile street address",
   "postalAddress.city": "Profile city",
+  "postalAddress.region": "Profile state/region",
   "postalAddress.postalCode": "Profile postal code",
   "postalAddress.country": "Profile country",
   "postalAddress.state": "Profile state/region",
   "location.current": "Profile location",
   "location.country": "Profile country",
+  "location.region": "Profile state/region",
   "location.city": "Profile city",
+  "location.timeZone": "Profile time zone",
   "preferences.compensation": "Profile pay preference",
 };
+
+const SORTED_FACT_KEY_ENTRIES: ReadonlyArray<readonly [string, string]> =
+  Object.entries(INTERNAL_FACT_KEY_LABELS).sort(
+    (a, b) => b[0].length - a[0].length,
+  );
+
+const FALLBACK_CONTACT_URL_KEY_RE =
+  /\b(?:contactFacts\.urls|links)\.([A-Za-z][A-Za-z0-9_]*)\b/gu;
+
+function humanizeSlugWords(slug: string): string {
+  return slug
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .replace(/[_-]+/gu, " ")
+    .toLowerCase()
+    .trim();
+}
+
+const COOKIE_CONSENT_RECRUITING_CONTEXT_RE =
+  /\b(?:candidate|applicant|application|recruit(?:ing|ment)?|hiring|job\s+alert|talent\s+pool|background\s+check|employment|resume|cv|career\s+opportunit|personal\s+data|data\s+process(?:ing)?|data\s+protection|privacy\s+(?:policy|notice|statement)|gdpr|terms\s+(?:of\s+(?:service|use)|and\s+conditions)|authori[sz]e)\b/iu;
+
+const COOKIE_CONSENT_EXPLICIT_RE =
+  /\b(?:this\s+(?:web)?site\s+uses\s+cookies|cookie\s+(?:consent|preferences?|policy\s+preferences?)|manage\s+consent\s+preferences|(?:accept|reject|allow)\s+(?:all\s+)?cookies)\b/iu;
+
+const COOKIE_CATEGORY_TOGGLE_RE =
+  /\b(?:strictly\s+necessary|necessary|essential|functional|functionality|performance|targeting|advertising|analytics|marketing|statistics|unclassified|personalization)\s+cookies?\b/iu;
+
+const COOKIE_DESCRIPTION_RE =
+  /\bcookies?\s+(?:help\s+make\s+a\s+website|are\s+used\s+to|enable\s+core|allow\s+us\s+to\s+count|collect\s+information)\b/iu;
+
+const COOKIE_CMP_MARKER_RE =
+  /\b(?:consent\s+selection|cookiebot|onetrust|trustarc|cookieyes|consent\s+preferences)\b/iu;
 
 function stripLabelPunctuation(text: string): string {
   return text
@@ -124,6 +193,53 @@ export function isNonApplicationSearchAnswer(
   return false;
 }
 
+/**
+ * Conservatively identifies website cookie-consent banner checkboxes/toggles
+ * (Cookiebot, OneTrust, etc.) so they do not clutter Answer Sheets or filled
+ * application reviews. Never matches applicant/recruitment privacy notices.
+ */
+export function isCookieConsentControlAnswer(
+  answer: Pick<
+    ApplicationReviewAnswer,
+    "control" | "question" | "sourceId" | "written"
+  >,
+): boolean {
+  if (
+    answer.control &&
+    answer.control !== "checkbox" &&
+    answer.control !== "radio"
+  ) {
+    return false;
+  }
+  const question = answer.question.trim();
+  if (!question) return false;
+  if (COOKIE_CONSENT_RECRUITING_CONTEXT_RE.test(question)) return false;
+  if (COOKIE_CONSENT_EXPLICIT_RE.test(question)) return true;
+  if (COOKIE_CATEGORY_TOGGLE_RE.test(question)) return true;
+  if (COOKIE_DESCRIPTION_RE.test(question)) return true;
+  if (/\bcookies?\b/iu.test(question) && COOKIE_CMP_MARKER_RE.test(question)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Combined conservative filter for obvious non-application page chrome noise
+ * (job-board search boxes and website cookie-consent banner toggles).
+ */
+export function isNonApplicationFormNoiseAnswer(
+  answer: Pick<
+    ApplicationReviewAnswer,
+    "fieldKey" | "control" | "question" | "sourceId" | "written"
+  >,
+  cardPageUrl?: string | null,
+): boolean {
+  return (
+    isNonApplicationSearchAnswer(answer, cardPageUrl) ||
+    isCookieConsentControlAnswer(answer)
+  );
+}
+
 export interface ReviewGroundingSanitizeOptions {
   /** Human-readable provenance label for this answer (e.g. `your saved answer "..."`). */
   answerSource?: string | null | undefined;
@@ -194,7 +310,7 @@ function replaceInternalTokensInText(
   if (options?.humanizeFactKeys) {
     const exactFact = INTERNAL_FACT_KEY_LABELS[out];
     if (exactFact) return exactFact;
-    for (const [key, label] of Object.entries(INTERNAL_FACT_KEY_LABELS)) {
+    for (const [key, label] of SORTED_FACT_KEY_ENTRIES) {
       if (out.includes(key)) {
         out = out.replace(
           new RegExp(`\\b${key.replace(/\./gu, "\\.")}\\b`, "gu"),
@@ -202,6 +318,10 @@ function replaceInternalTokensInText(
         );
       }
     }
+    out = out.replace(FALLBACK_CONTACT_URL_KEY_RE, (_match, slug: string) => {
+      const words = humanizeSlugWords(slug);
+      return words ? `Profile ${words} link` : "Profile link";
+    });
   }
 
   return out.replace(/\s{2,}/gu, " ").trim();

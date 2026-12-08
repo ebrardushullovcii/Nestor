@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
 import {
-  isNonApplicationSearchAnswer,
+  isNonApplicationFormNoiseAnswer,
   type ApplicationDetails,
   type ApplicationReviewAnswer,
   type ApplicationReviewCard,
@@ -638,7 +638,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
     ) : null;
 
   const visibleAnswers = (card?.answers ?? []).filter(
-    (item) => !isNonApplicationSearchAnswer(item, card?.pageUrl),
+    (item) => !isNonApplicationFormNoiseAnswer(item, card?.pageUrl),
   );
   if (!sent)
     return (

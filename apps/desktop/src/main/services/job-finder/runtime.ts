@@ -48,9 +48,18 @@ import {
   stopApplicationService,
 } from "../applications";
 import { getEmbeddedBrowser } from "../browser/embedded-browser";
-import { loadEmbeddedBrowser } from "../browser/load-embedded-browser";
+import {
+  closeEmbeddedBrowserIfLoaded,
+  loadEmbeddedBrowser,
+} from "../browser/load-embedded-browser";
 import { withEmbeddedBrowserActivity } from "../browser/embedded-browser-runtime";
-import { setJobSearchServiceFactory, suspendJobSearch } from "../job-commands";
+import {
+  beginJobSearchShutdown,
+  isJobSearchShuttingDown,
+  rearmJobSearchForStartup,
+  setJobSearchServiceFactory,
+  suspendJobSearch,
+} from "../job-commands";
 import { getJobStore } from "../job-store";
 import { getSendGuards } from "../send-guards";
 import {
@@ -422,6 +431,9 @@ async function createJobFinderRuntime(
     now: new Date().toISOString(),
   });
   await recoverPendingJobFinderWorkspaceReset();
+  if (closing || isJobSearchShuttingDown()) {
+    throw new Error("Job Finder is closing.");
+  }
   const aiClient = createDesktopJobFinderAiClient(env);
   const visionProvider = createDesktopResumeVisionProvider(env);
   const browserRuntime = createDesktopBrowserRuntime({
@@ -700,9 +712,11 @@ export function beginJobFinderShutdown(): void {
   closing = true;
   stopWatchingApplyActivity?.();
   stopWatchingApplyActivity = null;
-  // Stop claiming new application attempts immediately before any async
-  // teardown or browser target disposal runs.
+  // Stop dispatching new fit_batch, application, or resume attempts
+  // synchronously before any async teardown or browser target disposal runs.
+  beginJobSearchShutdown();
   stopApplicationService();
+  stopResumeService();
 }
 
 export async function setJobFinderRuntimeTestEnv(
@@ -711,23 +725,30 @@ export async function setJobFinderRuntimeTestEnv(
   await shutdownJobFinderRuntime();
   overrideEnv = env;
   closing = false;
+  rearmJobSearchForStartup();
 }
 
 /** Stops a running site check, the resume writer and Apply. */
 export async function shutdownJobFinderRuntime() {
-  stopWatchingApplyActivity?.();
-  stopWatchingApplyActivity = null;
-  stopApplicationService();
+  beginJobFinderShutdown();
   await suspendJobSearch();
   const starting = runtimePromise;
   runtimePromise = undefined;
-  if (!starting) return;
-  const runtime = await starting.catch((error: unknown) => {
-    console.warn("[Desktop] Job Finder did not start before shutdown.", error);
-    return undefined;
-  });
-  runtime?.applicationService.stop();
-  await runtime?.profileService.stop();
-  stopResumeService();
-  await shutdownDiscoveryFeedWorkers();
+  if (starting) {
+    const runtime = await starting.catch((error: unknown) => {
+      console.warn("[Desktop] Job Finder did not start before shutdown.", error);
+      return undefined;
+    });
+    runtime?.applicationService.stop();
+    await runtime?.profileService.stop();
+    stopResumeService();
+  }
+  const results = await Promise.allSettled([
+    shutdownDiscoveryFeedWorkers(),
+    closeEmbeddedBrowserIfLoaded(),
+  ]);
+  const firstRejection = results.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (firstRejection) throw firstRejection.reason;
 }

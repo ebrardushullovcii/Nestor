@@ -552,6 +552,11 @@ export function buildApplyFormObservation(
           })),
         }
       : {}),
+    ...(raw.embeddedFrames?.length
+      ? {
+          embeddedFrames: raw.embeddedFrames.map((frame) => ({ ...frame })),
+        }
+      : {}),
     origin,
     title: raw.title,
     step: readStepPosition(raw.stepLabel, raw.bodyText),

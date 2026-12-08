@@ -1,9 +1,15 @@
-import { createResumeStore, type JobStore } from "@nestor/db/job-store";
+import {
+  buildEmployerNeedsYouSummaryForJob,
+  createResumeStore,
+  readOpenEmployerNeedsYouRows,
+  type JobStore,
+} from "@nestor/db/job-store";
 import {
   RESUME_COMMANDS,
   JOB_COMMANDS,
   JobListQuerySchema,
   isResumeTemplateApplyEligible,
+  type EmployerNeedsYouSummary,
   type ResumeTemplateDefinition,
   type JobListQueryInput,
   type ShortlistedPage,
@@ -192,17 +198,61 @@ export function createResumeCommandReads(
       const applications = resumes.openApplications(ids);
       const applyReady = resumes.applyReadyIds(ids);
       const bulkApplyReady = resumes.bulkApplyReadyIds(ids);
+      const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+      const bulkReadyCompanies = resumes.listBulkApplyReadyCompanies(query);
+      const bulkBlockerMap = new Map<string, EmployerNeedsYouSummary>();
+      let unblockedBulkCount = 0;
+      for (const candidate of bulkReadyCompanies) {
+        const blocker =
+          openEmployerRows.length > 0
+            ? buildEmployerNeedsYouSummaryForJob(
+                openEmployerRows,
+                candidate.id,
+                candidate.company,
+              )
+            : null;
+        if (blocker) {
+          if (!bulkBlockerMap.has(blocker.employerKey))
+            bulkBlockerMap.set(blocker.employerKey, blocker);
+        } else {
+          unblockedBulkCount += 1;
+        }
+      }
+      const employerNeedsYouBlockers = [...bulkBlockerMap.values()].sort(
+        (a, b) => {
+          if (b.openTaskCount !== a.openTaskCount)
+            return b.openTaskCount - a.openTaskCount;
+          if (b.waitingApplicationCount !== a.waitingApplicationCount)
+            return b.waitingApplicationCount - a.waitingApplicationCount;
+          return a.company.localeCompare(b.company);
+        },
+      );
       return {
         ...page,
         readyResumeCount: resumes.countReady(query),
-        bulkApplyReadyCount: resumes.countReady(query, true),
-        rows: page.rows.map((row) => ({
-          ...row,
-          resume: statuses.get(row.id) ?? null,
-          application: applications.get(row.id) ?? null,
-          canApplyInBulk: bulkApplyReady.has(row.id),
-          canApply: applyReady.has(row.id),
-        })),
+        bulkApplyReadyCount: bulkReadyCompanies.length,
+        bulkApplyReadyWithoutEmployerBlockersCount: unblockedBulkCount,
+        ...(employerNeedsYouBlockers.length > 0
+          ? { employerNeedsYouBlockers }
+          : {}),
+        rows: page.rows.map((row) => {
+          const employerNeedsYou =
+            openEmployerRows.length > 0
+              ? buildEmployerNeedsYouSummaryForJob(
+                  openEmployerRows,
+                  row.id,
+                  row.company,
+                )
+              : null;
+          return {
+            ...row,
+            resume: statuses.get(row.id) ?? null,
+            application: applications.get(row.id) ?? null,
+            canApplyInBulk: bulkApplyReady.has(row.id),
+            canApply: applyReady.has(row.id),
+            ...(employerNeedsYou ? { employerNeedsYou } : {}),
+          };
+        }),
       };
     },
     get(jobId) {

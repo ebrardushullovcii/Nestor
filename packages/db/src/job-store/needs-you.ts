@@ -49,6 +49,14 @@ import {
 
 import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
+import {
+  employerIdentitiesCompatible,
+  openNeedsYouTaskIdsForCompanyText,
+  openNeedsYouTaskIdsForEmployer,
+  readOpenEmployerNeedsYouRows,
+  strictEmployerKey,
+  summarizeEmployerNeedsYouRows,
+} from "./employer-needs-you";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
@@ -245,9 +253,11 @@ const matchText = (text: string) =>
     .map((word) => `"${word}"*`)
     .join(" AND ");
 function selectionFilter(
+  store: Pick<JobStore, "sql">,
   tab: "tasks" | "saved",
   text: string,
   kind: NeedsYouTask["kind"] | null,
+  employer = "",
 ) {
   const filters = tab === "tasks" ? ["resolved_at IS NULL"] : ["1"];
   const params: SQLInputValue[] = [];
@@ -255,13 +265,36 @@ function selectionFilter(
     filters.push("kind = ?");
     params.push(kind);
   }
+  if (tab === "tasks" && employer.trim()) {
+    const employerTaskIds = openNeedsYouTaskIdsForEmployer(store, employer);
+    filters.push("id IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(employerTaskIds));
+  }
   if (text) {
     const match = matchText(text);
     const index = tab === "tasks" ? "needs_you_text" : "form_answers_text";
-    filters.push(
-      match ? `id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)` : "0",
-    );
-    if (match) params.push(match);
+    if (tab === "tasks") {
+      const companyTaskIds = openNeedsYouTaskIdsForCompanyText(store, text);
+      if (match && companyTaskIds.length > 0) {
+        filters.push(
+          `(id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?) OR id IN (SELECT value FROM json_each(?)))`,
+        );
+        params.push(match, JSON.stringify(companyTaskIds));
+      } else if (match) {
+        filters.push(`id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`);
+        params.push(match);
+      } else if (companyTaskIds.length > 0) {
+        filters.push("id IN (SELECT value FROM json_each(?))");
+        params.push(JSON.stringify(companyTaskIds));
+      } else {
+        filters.push("0");
+      }
+    } else {
+      filters.push(
+        match ? `id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)` : "0",
+      );
+      if (match) params.push(match);
+    }
   }
   return { where: filters.join(" AND "), params };
 }
@@ -727,6 +760,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     origin: string,
     answer: string,
     exactKeyOnly = false,
+    sourceEmployer?: {
+      strictKey: string;
+      urls: readonly (string | null | undefined)[];
+    } | null,
   ): number {
     // Application-model handoffs carry an ask reason and opt out of legacy
     // prompt reuse. The next application run decides what a saved fact answers.
@@ -736,6 +773,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     ).all(country, origin) as Task[];
     return waiting.reduce((queued, task) => {
       if (sql("SELECT 1 FROM needs_you_drafts WHERE task_id=?").get(task.id))
+        return queued;
+      if (
+        origin &&
+        sourceEmployer &&
+        !taskEmployerCompatible(task, sourceEmployer, origin)
+      )
         return queued;
       if (
         task.answer_key !== key &&
@@ -766,21 +809,167 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       return queued + resolve(task, fitted);
     }, 0);
   }
+  interface ApplicationEmployerIdentity {
+    strictKey: string | null;
+    urls: string[];
+  }
+  interface TaskEmployerIdentity {
+    strictKeys: Set<string>;
+    urls: string[];
+  }
+  function employerIdentityForApplication(
+    applicationId: number,
+  ): ApplicationEmployerIdentity {
+    const row = sql(
+      `SELECT j.company, j.url, j.apply_url FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.id = ?`,
+    ).get(applicationId) as
+      | { company: string; url: string; apply_url: string | null }
+      | undefined;
+    if (!row) return { strictKey: null, urls: [] };
+    return {
+      strictKey: strictEmployerKey(row.company),
+      urls: [row.apply_url, row.url].filter((u): u is string => Boolean(u)),
+    };
+  }
+
+  function employerIdentityForTask(taskId: number): TaskEmployerIdentity {
+    const rows = sql(
+      `SELECT DISTINCT j.company, j.url, j.apply_url
+       FROM application_needs_you n
+       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+       JOIN jobs j ON j.id = a.job_id
+       WHERE n.task_id = ?
+         AND a.posting_closed = 0
+         AND a.disposition IS NULL
+         AND a.submitted_at IS NULL`,
+    ).all(taskId) as Array<{
+      company: string;
+      url: string;
+      apply_url: string | null;
+    }>;
+    const strictKeys = new Set<string>();
+    const urls: string[] = [];
+    for (const row of rows) {
+      const key = strictEmployerKey(row.company);
+      if (key) strictKeys.add(key);
+      if (row.apply_url) urls.push(row.apply_url);
+      if (row.url) urls.push(row.url);
+    }
+    return { strictKeys, urls };
+  }
+
   /**
-   * Mark only paused applications whose open non-file Needs you question
-   * shares this exact persisted answer key for a facts recheck, leaving
-   * unrelated paused applications untouched.
+   * Returns the single verified strict employer identity waiting on `taskId`,
+   * or null when no active employer is linked or multiple distinct employers share the task.
+   */
+  function soleEmployerIdentityForTask(taskId: number): {
+    strictKey: string;
+    urls: string[];
+  } | null {
+    const identity = employerIdentityForTask(taskId);
+    if (identity.strictKeys.size !== 1) return null;
+    const [strictKey] = [...identity.strictKeys];
+    return strictKey ? { strictKey, urls: identity.urls } : null;
+  }
+
+  function taskEmployerCompatible(
+    candidate: Pick<Task, "id" | "site_origin">,
+    appIdentity: {
+      strictKey: string | null;
+      urls: readonly (string | null | undefined)[];
+    },
+    appSiteOrigin: string,
+    requireSameEmployer = false,
+  ): boolean {
+    if (!appSiteOrigin || !candidate.site_origin) {
+      return appSiteOrigin === candidate.site_origin;
+    }
+    const target = employerIdentityForTask(candidate.id);
+    return employerIdentitiesCompatible({
+      appStrictKey: appIdentity.strictKey,
+      appUrls: appIdentity.urls,
+      appSiteOrigin,
+      targetStrictKeys: target.strictKeys,
+      targetUrls: target.urls,
+      targetSiteOrigin: candidate.site_origin,
+      requireSameEmployer,
+    });
+  }
+
+  function employerKeyDigest(strictKey: string): string {
+    return createHash("sha256").update(strictKey).digest("hex").slice(0, 10);
+  }
+
+  function resolveSameEmployerExactPrompt(
+    task: Task,
+    sourceEmployer: { strictKey: string; urls: readonly string[] },
+    answer: string,
+  ): number {
+    const targetPrompt = normalizeFormQuestionPrompt(task.prompt);
+    if (!targetPrompt) return 0;
+    const targetEligibilityCountry =
+      toTask(task).askReason?.eligibilityContext?.country ?? null;
+    const waiting = sql(
+      `SELECT * FROM needs_you
+       WHERE id <> ? AND kind = 'question' AND reuse_prompt = 1
+         AND resolved_at IS NULL AND country = ?`,
+    ).all(task.id, task.country) as Task[];
+    return waiting.reduce((queued, candidate) => {
+      if (
+        sql("SELECT 1 FROM needs_you_drafts WHERE task_id = ?").get(
+          candidate.id,
+        )
+      )
+        return queued;
+      if (normalizeFormQuestionPrompt(candidate.prompt) !== targetPrompt)
+        return queued;
+      const candidateEligibilityCountry =
+        toTask(candidate).askReason?.eligibilityContext?.country ?? null;
+      if (candidateEligibilityCountry !== targetEligibilityCountry)
+        return queued;
+      if (
+        !taskEmployerCompatible(candidate, sourceEmployer, task.site_origin, true)
+      )
+        return queued;
+      if (!uniqueWaitingTarget(candidate, task.prompt, answer)) return queued;
+      let fitted: string;
+      try {
+        fitted = validateAnswer(candidate, answer);
+      } catch {
+        return queued;
+      }
+      return queued + resolve(candidate, fitted);
+    }, 0);
+  }
+
+  /**
+   * Mark paused applications whose open non-file Needs you question shares
+   * this exact persisted answer key (or, for a remembered reusable question
+   * owned by one employer, the exact same normalized prompt at that same
+   * verified employer) for a facts recheck, leaving unrelated paused
+   * applications untouched.
    */
   function markMatchingApplicationsForRecheck(
     key: string,
     country: string,
+    sameEmployer?: {
+      strictKey: string;
+      urls: readonly string[];
+      siteOrigin: string;
+      normalizedPrompt: string;
+      reusePrompt: boolean;
+      eligibilityCountry: string | null;
+    },
   ): number {
     const openRows = sql(
-      `SELECT DISTINCT a.id AS application_id, t.answer_key, t.country,
-         COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS field_answer_key
+      `SELECT DISTINCT a.id AS application_id, t.answer_key, t.country, t.site_origin,
+         t.prompt, t.reuse_prompt, t.ask_reason_json, j.company, j.url, j.apply_url,
+         COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS field_answer_key,
+         COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS field_prompt
        FROM application_needs_you n
        JOIN needs_you t ON t.id = n.task_id
        JOIN applications a ON a.id = n.application_id
+       JOIN jobs j ON j.id = a.job_id
        WHERE a.state = 'needs_you'
          AND a.posting_closed = 0
          AND a.disposition IS NULL
@@ -792,13 +981,55 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       application_id: number;
       answer_key: string;
       country: string;
+      site_origin: string;
+      prompt: string;
+      reuse_prompt: number;
+      ask_reason_json: string | null;
+      company: string;
+      url: string;
+      apply_url: string | null;
       field_answer_key: string;
+      field_prompt: string;
     }>;
     const matchedIds = new Set<number>();
     for (const row of openRows) {
       if (row.country !== country) continue;
-      if (row.answer_key === key || row.field_answer_key === key)
+      const rowStrictKey = strictEmployerKey(row.company);
+      const rowUrls = [row.apply_url, row.url].filter((u): u is string =>
+        Boolean(u),
+      );
+      if (row.answer_key === key || row.field_answer_key === key) {
         matchedIds.add(row.application_id);
+        continue;
+      }
+      if (
+        sameEmployer?.reusePrompt &&
+        sameEmployer.normalizedPrompt &&
+        row.reuse_prompt === 1 &&
+        employerIdentitiesCompatible({
+          appStrictKey: rowStrictKey,
+          appUrls: rowUrls,
+          appSiteOrigin: row.site_origin,
+          targetStrictKeys: new Set([sameEmployer.strictKey]),
+          targetUrls: sameEmployer.urls,
+          targetSiteOrigin: sameEmployer.siteOrigin,
+          requireSameEmployer: true,
+        }) &&
+        (normalizeFormQuestionPrompt(row.prompt) ===
+          sameEmployer.normalizedPrompt ||
+          normalizeFormQuestionPrompt(row.field_prompt) ===
+            sameEmployer.normalizedPrompt)
+      ) {
+        const rowEligibilityCountry = row.ask_reason_json
+          ? ((
+              JSON.parse(row.ask_reason_json) as {
+                eligibilityContext?: { country?: string | null };
+              }
+            ).eligibilityContext?.country ?? null)
+          : null;
+        if (rowEligibilityCountry === sameEmployer.eligibilityCountry)
+          matchedIds.add(row.application_id);
+      }
     }
     if (!matchedIds.size) return 0;
     const result = sql(
@@ -1056,11 +1287,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       return row ? savedAnswer(row.id) : null;
     },
     validateSelection(input: NeedsYouSelectionQuery) {
-      const { tab, ids, text, kind } =
+      const { tab, ids, text, kind, employer } =
         NeedsYouSelectionQuerySchema.parse(input);
       const table = tab === "tasks" ? "needs_you" : "form_answers";
-      const existing = selectionFilter(tab, "", null);
-      const matching = selectionFilter(tab, text, kind);
+      const existing = selectionFilter(store, tab, "", null, "");
+      const matching = selectionFilter(store, tab, text, kind, employer);
       const read = ({ where, params }: ReturnType<typeof selectionFilter>) =>
         (
           sql(
@@ -1072,7 +1303,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     listAnswers(input: SavedFormAnswersQuery = {}): SavedFormAnswersPage {
       const query = SavedFormAnswersQuerySchema.parse(input);
       const countsNow = counts();
-      const { where, params } = selectionFilter("saved", query.text, null);
+      const { where, params } = selectionFilter(store, "saved", query.text, null);
       const records =
         sql(`SELECT id,answer_key,kind,label,needs_confirmation,prompt,CASE input WHEN 'multi_choice' THEN answer ELSE substr(answer,1,140) END AS preview,country,site_origin,input,updated_at
         FROM form_answers WHERE ${where} AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`).all(
@@ -1618,6 +1849,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           throw new Error(
             "The surviving Needs you question must be open and use a compatible answer format.",
           );
+        const appEmployer =
+          value.kind === "question"
+            ? employerIdentityForApplication(value.applicationId)
+            : { strictKey: null, urls: [] };
+        let effectiveTaskKey = taskKey;
         let task =
           explicit ??
           ((value.kind === "question"
@@ -1634,6 +1870,48 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                 value.scope.country,
                 value.scope.siteOrigin,
               )) as Task | undefined);
+        // Never merge two different employers on a shared ATS host (e.g.
+        // boards.greenhouse.io) even when both forms emit the same answer_key.
+        if (
+          task &&
+          !explicit &&
+          value.kind === "question" &&
+          value.scope.siteOrigin &&
+          !taskEmployerCompatible(task, appEmployer, value.scope.siteOrigin)
+        ) {
+          if (appEmployer.strictKey) {
+            effectiveTaskKey = `${value.key}:emp:${employerKeyDigest(appEmployer.strictKey)}`;
+            const employerTask = sql(
+              `SELECT * FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ?
+                AND site_origin = ? AND resolved_at IS NULL`,
+            ).get(
+              value.kind,
+              effectiveTaskKey,
+              value.scope.country,
+              value.scope.siteOrigin,
+            ) as Task | undefined;
+            task =
+              employerTask &&
+              taskEmployerCompatible(
+                employerTask,
+                appEmployer,
+                value.scope.siteOrigin,
+              )
+                ? employerTask
+                : undefined;
+          } else {
+            effectiveTaskKey = `${value.key}:app:${value.applicationId}`;
+            task = sql(
+              `SELECT * FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ?
+                AND site_origin = ? AND resolved_at IS NULL`,
+            ).get(
+              value.kind,
+              effectiveTaskKey,
+              value.scope.country,
+              value.scope.siteOrigin,
+            ) as Task | undefined;
+          }
+        }
         if (
           !task &&
           value.kind === "question" &&
@@ -1652,6 +1930,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           ) as Task[];
           task = alternatives.find(
             (candidate) =>
+              (!value.scope.siteOrigin ||
+                taskEmployerCompatible(
+                  candidate,
+                  appEmployer,
+                  value.scope.siteOrigin,
+                )) &&
               sameFormat(candidate, value) &&
               (options.reuseAnswers === false
                 ? normalizeFormQuestionPrompt(candidate.prompt) ===
@@ -1667,7 +1951,56 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
               value.scope.country,
               value.scope.siteOrigin,
             ) as Task[]
-          ).find((candidate) => compatibleYesNoQuestion(candidate, value));
+          ).find(
+            (candidate) =>
+              (!value.scope.siteOrigin ||
+                taskEmployerCompatible(
+                  candidate,
+                  appEmployer,
+                  value.scope.siteOrigin,
+                )) &&
+              compatibleYesNoQuestion(candidate, value),
+          );
+        // Deduplicate sibling postings for the same verified employer across
+        // ATS host variants when exact normalized prompt & format match.
+        if (
+          !task &&
+          value.kind === "question" &&
+          value.reusePrompt &&
+          value.scope.siteOrigin &&
+          appEmployer.strictKey
+        ) {
+          const normalizedPrompt = normalizeFormQuestionPrompt(value.prompt);
+          if (normalizedPrompt) {
+            const employerAlternatives = sql(
+              `SELECT * FROM needs_you t
+               WHERE kind = 'question' AND reuse_prompt = 1 AND resolved_at IS NULL AND country = ?
+                 AND site_origin <> ''
+                 AND NOT EXISTS (
+                   SELECT 1 FROM application_needs_you n
+                   WHERE n.task_id = t.id AND n.application_id = ? AND n.attempt = ? AND n.field_key <> ?
+                 )
+               ORDER BY id`,
+            ).all(
+              value.scope.country,
+              value.applicationId,
+              value.attempt,
+              value.fieldKey,
+            ) as Task[];
+            task = employerAlternatives.find(
+              (candidate) =>
+                (sameFormat(candidate, value) ||
+                  compatibleYesNoQuestion(candidate, value)) &&
+                normalizeFormQuestionPrompt(candidate.prompt) ===
+                  normalizedPrompt &&
+                taskEmployerCompatible(
+                  candidate,
+                  appEmployer,
+                  value.scope.siteOrigin,
+                ),
+            );
+          }
+        }
         if (task && value.kind !== "question") {
           sql(
             `UPDATE needs_you SET kind=?,prompt=?,blocked_url=?,page_url=? WHERE id=?`,
@@ -1680,7 +2013,6 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           );
           task = get(task.id)!;
         }
-        let effectiveTaskKey = taskKey;
         let shouldUpgradeTaskToBoolean = false;
         if (task && !sameFormat(task, value)) {
           if (
@@ -1692,7 +2024,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           } else if (degrade && value.kind === "question") {
             effectiveExistingQuestionId = undefined;
             effectiveConsolidateQuestionIds = undefined;
-            effectiveTaskKey = `${value.key}:fmt:${formatDigest(value)}`;
+            effectiveTaskKey = `${effectiveTaskKey}:fmt:${formatDigest(value)}`;
             const disambiguated = sql(
               `SELECT * FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ?
                 AND site_origin = ? AND resolved_at IS NULL`,
@@ -1704,6 +2036,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             ) as Task | undefined;
             task =
               disambiguated &&
+              (!value.scope.siteOrigin ||
+                taskEmployerCompatible(
+                  disambiguated,
+                  appEmployer,
+                  value.scope.siteOrigin,
+                )) &&
               (sameFormat(disambiguated, value) ||
                 compatibleYesNoFormat(disambiguated, value))
                 ? disambiguated
@@ -1802,9 +2140,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
     /** Oldest first: newly arriving cards never insert above the one being answered. */
     list(input: NeedsYouListQuery = {}): NeedsYouPage {
-      const { after, limit, kind, group, text } =
+      const { after, limit, kind, group, text, employer } =
         NeedsYouListQuerySchema.parse(input);
-      const filter = selectionFilter("tasks", text, kind);
+      const filter = selectionFilter(store, "tasks", text, kind, employer);
       const where = group
         ? `${filter.where} AND id ${group === "sites" ? "IN" : "NOT IN"} (SELECT task_id FROM source_needs_you)`
         : filter.where;
@@ -1825,8 +2163,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       ).all(...params, after, limit + 1) as Task[];
       const rows = records.slice(0, limit).map(toTask);
       const countsNow = counts();
+      const employerSummaries = summarizeEmployerNeedsYouRows(
+        readOpenEmployerNeedsYouRows(store),
+      );
       const total =
-        text || group
+        text || group || employer.trim()
           ? (
               sql(
                 `SELECT count(*) AS n FROM (SELECT id FROM needs_you WHERE ${where} LIMIT ?)`,
@@ -1845,6 +2186,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         total: Math.min(total, totalCap),
         totalCapped: total > totalCap,
         counts: countsNow,
+        employerSummaries,
       };
     },
 
@@ -1858,6 +2200,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           throw new Error("Finish this step in the browser.");
         const answer = validateAnswer(task, value.answer);
         const eligibility = toTask(task).askReason?.eligibilityContext;
+        const taskEmployer = soleEmployerIdentityForTask(task.id);
         if (value.remember)
           writeAnswer({
             key: task.answer_key,
@@ -1879,7 +2222,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
               : {}),
           });
         let queued = resolve(task, answer);
-        if (value.remember && task.reuse_prompt === 1)
+        if (value.remember && task.reuse_prompt === 1) {
           queued += resolveMatching(
             task.answer_key,
             task.prompt,
@@ -1887,9 +2230,31 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             task.site_origin,
             answer,
             true,
+            taskEmployer,
           );
+          if (taskEmployer) {
+            queued += resolveSameEmployerExactPrompt(
+              task,
+              taskEmployer,
+              answer,
+            );
+          }
+        }
         if (value.remember)
-          markMatchingApplicationsForRecheck(task.answer_key, task.country);
+          markMatchingApplicationsForRecheck(
+            task.answer_key,
+            task.country,
+            taskEmployer
+              ? {
+                  strictKey: taskEmployer.strictKey,
+                  urls: taskEmployer.urls,
+                  siteOrigin: task.site_origin,
+                  normalizedPrompt: normalizeFormQuestionPrompt(task.prompt),
+                  reusePrompt: task.reuse_prompt === 1,
+                  eligibilityCountry: eligibility?.country ?? null,
+                }
+              : undefined,
+          );
         return { resolved: true, queued };
       });
     },

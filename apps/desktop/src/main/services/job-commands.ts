@@ -18,6 +18,7 @@ import {
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 
 import { getJobStore } from "./job-store";
+import { registerServiceStopper } from "./service-stoppers";
 
 /** A search runner that also reports its progress. */
 export interface JobSearchService extends JobSearchControl {
@@ -29,7 +30,34 @@ export interface JobSearchService extends JobSearchControl {
 let searchService: JobSearchService | null = null;
 let searchServicePending: Promise<JobSearchService> | null = null;
 let createSearchService: (() => Promise<JobSearchService>) | null = null;
+let closing = false;
+let startupScoreTimer: ReturnType<typeof setTimeout> | null = null;
+let unsubscribeStoreChanges: (() => void) | null = null;
 const subscribers = new Set<WebContents>();
+
+function clearStartupScoreTimer(): void {
+  if (startupScoreTimer) {
+    clearTimeout(startupScoreTimer);
+    startupScoreTimer = null;
+  }
+}
+
+/**
+ * Synchronously latches job-search shutdown so neither store notifications nor
+ * the startup scoring timer can resurrect a `fit_batch` runner during quit.
+ */
+export function beginJobSearchShutdown(): void {
+  closing = true;
+  clearStartupScoreTimer();
+  unsubscribeStoreChanges?.();
+  unsubscribeStoreChanges = null;
+  createSearchService = null;
+  const current = searchService;
+  searchService = null;
+  current?.suspend?.();
+}
+
+registerServiceStopper(beginJobSearchShutdown);
 
 /** Sends to every window that asked for job changes. */
 export function broadcastToJobSubscribers(channel: string, payload: unknown) {
@@ -39,14 +67,27 @@ export function broadcastToJobSubscribers(channel: string, payload: unknown) {
   }
 }
 
+/** Returns true once quit teardown has latched job search shut. */
+export function isJobSearchShuttingDown(): boolean {
+  return closing;
+}
+
+/** Re-arms job search after a test harness reset; production quit latches stay sticky. */
+export function rearmJobSearchForStartup(): void {
+  closing = false;
+}
+
 /** Main supplies how to build the search once the browser and AI exist. */
 export function setJobSearchServiceFactory(
   factory: () => Promise<JobSearchService>,
 ): void {
+  // Never let late runtime startup clear an active quit latch and reopen fit_batch.
+  if (closing) return;
   createSearchService = factory;
 }
 
 async function getSearchService(): Promise<JobSearchService> {
+  if (closing) throw new Error("Job search is shutting down.");
   if (searchService) return searchService;
   if (!createSearchService) {
     // The search runs on Job Finder's browser and AI; starting its runtime
@@ -54,11 +95,16 @@ async function getSearchService(): Promise<JobSearchService> {
     const { startJobFinderRuntime } = await import("./job-finder/runtime");
     await startJobFinderRuntime();
   }
+  if (closing) throw new Error("Job search is shutting down.");
   if (!createSearchService) {
     throw new Error("Search could not start. Try again in a moment.");
   }
   const pending = (searchServicePending ??= createSearchService().then(
     (service): JobSearchService => {
+      if (closing) {
+        service.suspend?.();
+        throw new Error("Job search is shutting down.");
+      }
       if (searchServicePending !== pending) return service;
       searchService = service;
       // What main sends is checked here; the preload passes it through. A bad
@@ -86,11 +132,13 @@ async function getSearchService(): Promise<JobSearchService> {
 
 /** Scores new jobs and saved jobs that are due for a refresh. */
 export function scoreUnscoredJobs(): void {
+  if (closing) return;
   void getSearchService()
     .then((service) => {
-      if (searchService === service) return service.scoreUnscored();
+      if (!closing && searchService === service) return service.scoreUnscored();
     })
     .catch((error: unknown) => {
+      if (closing) return;
       console.warn("[Desktop] Could not score saved jobs.", error);
     });
 }
@@ -151,12 +199,16 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
     }
     return { ok: true as const };
   });
+  closing = false;
+  clearStartupScoreTimer();
+  unsubscribeStoreChanges?.();
   const store = getJobStore();
   const hasSavedFits = () => {
     const { found, shortlisted, resume, hidden } = store.stageCounts();
     return found + shortlisted + resume + hidden > 0;
   };
-  store.onChange((change) => {
+  unsubscribeStoreChanges = store.onChange((change) => {
+    if (closing) return;
     if (!searchService && change.cause === "application_fit")
       scoreUnscoredJobs();
     if (
@@ -165,8 +217,12 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
       hasSavedFits()
     ) {
       void getSearchService()
-        .then((service) => service.scheduleProfileFit())
+        .then((service) => {
+          if (!closing && searchService === service)
+            service.scheduleProfileFit();
+        })
         .catch((error: unknown) => {
+          if (closing) return;
           console.warn(
             "[Desktop] Could not schedule saved-job scoring.",
             error,
@@ -186,7 +242,11 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
     hasSavedFits() ||
     createSearchSourcesStore(store).pendingRateLimitContinuations().length > 0
   ) {
-    setTimeout(scoreUnscoredJobs, 5_000).unref?.();
+    startupScoreTimer = setTimeout(() => {
+      startupScoreTimer = null;
+      if (!closing) scoreUnscoredJobs();
+    }, 5_000);
+    startupScoreTimer.unref?.();
   }
 }
 
@@ -205,7 +265,8 @@ export async function discardJobSearch(): Promise<void> {
 export async function suspendJobSearch(): Promise<void> {
   const pending = searchServicePending;
   const current = searchService;
-  searchService = null;
+  beginJobSearchShutdown();
   searchServicePending = null;
-  (current ?? (await pending?.catch(() => null)))?.suspend?.();
+  const resolved = await pending?.catch(() => null);
+  if (resolved && resolved !== current) resolved.suspend?.();
 }

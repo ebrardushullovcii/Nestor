@@ -87,6 +87,7 @@ export type { SelfLimitHit } from "./self-limit";
 
 export * from "./apply-send-outcome";
 export * from "./answer-sheet-cleanup";
+export * from "./employer-needs-you";
 export * from "./model-application-settings";
 export {
   ApplicationAttemptProgressSchema,

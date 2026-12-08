@@ -1,12 +1,15 @@
 import { registerNeedsYouRoutes } from "./routes/needs-you";
-import { app, BrowserWindow, Menu, ipcMain } from "electron";
+import { app, BaseWindow, BrowserWindow, Menu, ipcMain } from "electron";
 import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { configureInterviewMediaPermissions } from "./setup/interview-media-permissions";
 import { areAdvancedInterviewSurfacesEnabled } from "./setup/interview-surface-mode";
 import { registerCoreDesktopRoutes } from "./setup/register-core-routes";
-import { attachEmbeddedBrowserWhenLoaded } from "./services/browser/load-embedded-browser";
+import {
+  attachEmbeddedBrowserWhenLoaded,
+  closeEmbeddedBrowserIfLoaded,
+} from "./services/browser/load-embedded-browser";
 import {
   hasSingleInstanceLock,
   startupDiagnosticsPath,
@@ -14,11 +17,15 @@ import {
 import { resolveBrandIconPaths } from "./setup/brand-icons";
 import { createMainWindow } from "./setup/window-shell";
 import { registerFinishedWorkWindow } from "./setup/finished-work-notifier-instance";
-import { runShutdownWithTimeout } from "./setup/shutdown-with-timeout";
 import { createDeferredBackgroundInitController } from "./setup/deferred-background-init";
+import { createQuitLifecycleController } from "./setup/quit-lifecycle";
 import { getMainWindowCloseGuard } from "./setup/main-window-close-guard";
 import { closeJobStore, getJobStore } from "./services/job-store";
-import { registerJobRoutes } from "./services/job-commands";
+import {
+  beginJobSearchShutdown,
+  registerJobRoutes,
+  suspendJobSearch,
+} from "./services/job-commands";
 import { registerResumeRoutes } from "./routes/resumes";
 import { registerHomeRoutes } from "./routes/home";
 import { registerProfileWorkflowRoutes } from "./routes/profile-workflow";
@@ -124,25 +131,14 @@ let disposeInterviewSessionControls = () => {};
 // their own services on demand.
 /** How long after the page loads background services start at the latest. */
 const FIRST_SCREEN_FALLBACK_MS = 2_500;
+const mainWindows = new Set<BrowserWindow>();
 
-/**
- * Starts background services for a main window: once its first screen is
- * usable, or shortly after its page loads if it never says so (a window that
- * opens on another screen). Closing it before then cancels the start; a
- * window opened later (macOS, from the dock) arms it again.
- */
-function armBackgroundServices(window: BrowserWindow): void {
-  deferredBackgroundInit.rearm();
-  window.webContents.once("did-finish-load", () => {
-    setTimeout(
-      () => deferredBackgroundInit.schedule(),
-      FIRST_SCREEN_FALLBACK_MS,
-    );
-  });
-  window.on("closed", () => {
-    deferredBackgroundInit.cancelScheduled();
-    closeInterviewOverlayWindows();
-  });
+function destroyRemainingWindows(): void {
+  for (const win of BaseWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+  }
 }
 
 const deferredBackgroundInit = createDeferredBackgroundInitController({
@@ -164,6 +160,96 @@ const deferredBackgroundInit = createDeferredBackgroundInitController({
   onDiagnostic: recordStartupDiagnostic,
   onError: (message, error) => console.error(message, error),
 });
+
+async function shutdownJobFinderServicesIfLoaded(): Promise<void> {
+  if (!jobFinderServicesPromise) {
+    return;
+  }
+
+  const { shutdownJobFinderRuntime } = await jobFinderServicesPromise;
+  // The assistant's running turns are marked interrupted before the
+  // work they started stops.
+  const { shutdownAssistantHost } =
+    await import("./services/assistant/assistant-service");
+  await shutdownAssistantHost();
+  await shutdownJobFinderRuntime();
+}
+
+async function shutdownLiveAssistantIfLoaded(): Promise<void> {
+  if (!liveAssistantModulePromise) {
+    return;
+  }
+
+  const { shutdownLiveAssistantService } = await liveAssistantModulePromise;
+  await shutdownLiveAssistantService();
+}
+
+const quitLifecycle = createQuitLifecycleController({
+  platform: process.platform,
+  firstScreenFallbackMs: FIRST_SCREEN_FALLBACK_MS,
+  shutdownTimeoutMs: jobFinderShutdownTimeoutMs,
+  deferredBackgroundInit,
+  getMainWindowCloseGuard,
+  countOpenAppWindows: () => {
+    let open = 0;
+    for (const win of mainWindows) {
+      if (!win.isDestroyed()) open += 1;
+    }
+    return open;
+  },
+  destroyRemainingWindows,
+  closeInterviewOverlayWindows: () => closeInterviewOverlayWindows(),
+  disposeInterviewSessionControls: () => disposeInterviewSessionControls(),
+  stopRegisteredServices,
+  closeJobStore,
+  runAsyncShutdown: async () => {
+    beginJobSearchShutdown();
+    // The assistant may itself be waiting for Job Finder to start.
+    // Cancel that wait before awaiting either service's shutdown.
+    if (jobFinderServicesPromise) {
+      const { beginJobFinderShutdown } = await jobFinderServicesPromise;
+      beginJobFinderShutdown();
+    }
+    // Wait for every independent cleanup branch to settle before `will-quit`
+    // closes SQLite, so one branch's rejection cannot tear down the database
+    // while another service is still flushing its final writes.
+    const results = await Promise.allSettled([
+      shutdownJobFinderServicesIfLoaded(),
+      shutdownLiveAssistantIfLoaded(),
+      suspendJobSearch(),
+      closeEmbeddedBrowserIfLoaded(),
+    ]);
+    const firstRejection = results.find(
+      (result): result is PromiseRejectedResult =>
+        result.status === "rejected",
+    );
+    if (firstRejection) throw firstRejection.reason;
+  },
+  requestQuit: () => app.quit(),
+  forceExit: (code) => app.exit(code),
+  onShutdownTimeout: () => {
+    console.warn(
+      `[Desktop] Desktop service shutdown exceeded ${jobFinderShutdownTimeoutMs}ms; exiting cleanly.`,
+    );
+  },
+  onShutdownError: (error) => {
+    console.warn("[Desktop] Failed to shut down Job Finder before quit.", error);
+  },
+});
+
+/**
+ * Starts background services for a main window: once its first screen is
+ * usable, or shortly after its page loads if it never says so (a window that
+ * opens on another screen). Closing it before then cancels the start; a
+ * window opened later (macOS, from the dock) arms it again.
+ */
+function armBackgroundServices(window: BrowserWindow): void {
+  mainWindows.add(window);
+  window.on("closed", () => {
+    mainWindows.delete(window);
+  });
+  quitLifecycle.armMainWindow(window);
+}
 
 function loadJobFinderRoutes(): Promise<void> {
   return import("./setup/register-job-finder-routes").then(
@@ -322,116 +408,14 @@ void app
     app.quit();
   });
 
-let jobFinderShutdownInFlight = false;
-let quitApprovedByCloseGuard = false;
-
-async function shutdownJobFinderServicesIfLoaded(): Promise<void> {
-  if (!jobFinderServicesPromise) {
-    return;
-  }
-
-  const { shutdownJobFinderRuntime } = await jobFinderServicesPromise;
-  // The assistant's running turns are marked interrupted before the
-  // work they started stops.
-  const { shutdownAssistantHost } =
-    await import("./services/assistant/assistant-service");
-  await shutdownAssistantHost();
-  await shutdownJobFinderRuntime();
-}
-
-async function shutdownLiveAssistantIfLoaded(): Promise<void> {
-  if (!liveAssistantModulePromise) {
-    return;
-  }
-
-  const { shutdownLiveAssistantService } = await liveAssistantModulePromise;
-  await shutdownLiveAssistantService();
-}
-
 app.on("before-quit", (event) => {
-  if (jobFinderShutdownInFlight) {
-    return;
-  }
-
-  // Quit begins here, before any confirmation or shutdown work: latch the
-  // gate so the 500ms deferred service initialization can never fire (or
-  // continue mid-flight) and recreate a service during teardown.
-  deferredBackgroundInit.beginQuitTeardown();
-
-  // Phase zero of quitting: an app-level quit (macOS Dock quit, OS session
-  // end, internal app.quit() callers) lets the renderer confirm unsaved work
-  // BEFORE any service shutdown starts, so cancelling can never leave the app
-  // running with its services already torn down. A watchdog expiry proceeds
-  // with the quit, so a hung renderer cannot deadlock shutdown; forced
-  // process termination remains uninterceptable and stays owned by local
-  // persistence. Plain window closes are handled independently by the window
-  // close guard bound in createMainWindow.
-  const mainWindowCloseGuard = getMainWindowCloseGuard();
-  if (
-    !quitApprovedByCloseGuard &&
-    mainWindowCloseGuard.needsQuitConfirmation()
-  ) {
-    event.preventDefault();
-    void mainWindowCloseGuard.confirmQuit().then((proceed) => {
-      if (!proceed) {
-        // Explicit user cancel: services were never torn down, so release
-        // the latch and re-arm any still-needed deferred initialization.
-        deferredBackgroundInit.releaseQuitLatch();
-        return;
-      }
-      quitApprovedByCloseGuard = true;
-      app.quit();
-    });
-    return;
-  }
-
-  // Actual service shutdown begins: the deferred-init latch is permanent
-  // from here on, so no cancel or late release can resurrect it mid-teardown.
-  deferredBackgroundInit.commitQuitTeardown();
-  // Stop dispatching new application/resume attempts synchronously before any
-  // async teardown or window/browser target disposal can race with the queue.
-  stopRegisteredServices();
-  jobFinderShutdownInFlight = true;
-  event.preventDefault();
-  void runShutdownWithTimeout(
-    async () => {
-      // The assistant may itself be waiting for Job Finder to start.
-      // Cancel that wait before awaiting either service's shutdown.
-      if (jobFinderServicesPromise) {
-        const { beginJobFinderShutdown } = await jobFinderServicesPromise;
-        beginJobFinderShutdown();
-      }
-      await Promise.all([
-        shutdownJobFinderServicesIfLoaded(),
-        shutdownLiveAssistantIfLoaded(),
-      ]);
-    },
-    jobFinderShutdownTimeoutMs,
-    () => {
-      console.warn(
-        `[Desktop] Desktop service shutdown exceeded ${jobFinderShutdownTimeoutMs}ms; continuing quit.`,
-      );
-    },
-  ).then((result) => {
-    if (result.status === "failed") {
-      console.warn(
-        "[Desktop] Failed to shut down Job Finder before quit.",
-        result.error,
-      );
-    }
-    app.quit();
-  });
+  quitLifecycle.handleBeforeQuit(event);
 });
 
 app.on("window-all-closed", () => {
-  closeInterviewOverlayWindows();
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
+  quitLifecycle.handleWindowAllClosed();
 });
 
 app.on("will-quit", () => {
-  stopRegisteredServices();
-  closeJobStore();
-  disposeInterviewSessionControls();
+  quitLifecycle.handleWillQuit();
 });

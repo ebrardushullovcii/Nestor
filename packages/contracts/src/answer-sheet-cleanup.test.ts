@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
+  isCookieConsentControlAnswer,
+  isNonApplicationFormNoiseAnswer,
   isNonApplicationSearchAnswer,
   isStandaloneSearchBoxLabel,
   sanitizeReviewGroundingEntries,
@@ -138,5 +140,105 @@ describe("answer-sheet-cleanup", () => {
         },
       ),
     ).toBe('Attach alex-resume.pdf via your saved answer "Expected pay"');
+  });
+
+  test("isCookieConsentControlAnswer and isNonApplicationFormNoiseAnswer drop cookie banners while preserving candidate privacy consents", () => {
+    expect(
+      isCookieConsentControlAnswer({
+        control: "checkbox",
+        sourceId: "observed.c7",
+        question: "This website uses cookies — Consent Selection — Necessary",
+        written: false,
+      }),
+    ).toBe(true);
+    expect(
+      isCookieConsentControlAnswer({
+        control: "checkbox",
+        sourceId: "observed.c11",
+        question:
+          "This website uses cookies — Necessary — 95 Necessary cookies help make a website usable by enabling basic functions.",
+        written: false,
+      }),
+    ).toBe(true);
+    expect(
+      isNonApplicationFormNoiseAnswer({
+        control: "checkbox",
+        sourceId: "observed.c9",
+        question: "Cookie Preferences — Strictly Necessary Cookies",
+        written: false,
+      }),
+    ).toBe(true);
+    expect(
+      isNonApplicationFormNoiseAnswer({
+        control: "checkbox",
+        sourceId: "observed.c10",
+        question: "Analytics cookies",
+        written: false,
+      }),
+    ).toBe(true);
+
+    // Real candidate / recruitment privacy & data-retention consents stay intact.
+    expect(
+      isNonApplicationFormNoiseAnswer({
+        control: "checkbox",
+        sourceId: "declaration.privacy",
+        question:
+          "I acknowledge the Candidate Privacy Notice and consent to processing my application data for recruiting purposes.",
+        written: false,
+      }),
+    ).toBe(false);
+    expect(
+      isNonApplicationFormNoiseAnswer({
+        control: "checkbox",
+        sourceId: "declaration.privacy_cookies",
+        question:
+          "I agree to the Privacy and Cookie Settings Policy and authorize personal data processing.",
+        written: false,
+      }),
+    ).toBe(false);
+    expect(
+      isNonApplicationFormNoiseAnswer({
+        control: "checkbox",
+        sourceId: "declaration.talent_pool",
+        question: "Keep my resume in your talent pool for future roles.",
+        written: false,
+      }),
+    ).toBe(false);
+    expect(
+      isNonApplicationFormNoiseAnswer({
+        control: "text",
+        sourceId: "written.c1",
+        question: "Describe your experience building browser cookie consent tools",
+        written: true,
+      }),
+    ).toBe(false);
+  });
+
+  test("sanitizeReviewGroundingEntries humanizes contactFacts.urls.* and related dotted keys cleanly", () => {
+    expect(
+      sanitizeReviewGroundingEntries(
+        [
+          "contactFacts.urls.professionalProfile",
+          "contactFacts.urls.portfolio",
+          "contactFacts.urls.codeProfile",
+          "contactFacts.urls.website",
+          "contactFacts.phone.number",
+          "contactFacts.backupPhone.callingCode",
+          "links.professionalProfile",
+          "name.full",
+          "contactFacts.urls.customBlog",
+        ],
+        { humanizeFactKeys: true, dedupe: true },
+      ),
+    ).toEqual([
+      "Profile LinkedIn",
+      "Profile portfolio",
+      "Profile GitHub",
+      "Profile website",
+      "Profile primary phone",
+      "Profile backup phone calling code",
+      "Profile full name",
+      "Profile custom blog link",
+    ]);
   });
 });

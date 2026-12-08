@@ -744,3 +744,81 @@ it("filters non-application job-board search noise and never surfaces internal a
   expect(copied).toContain("Full name\nSam Sample");
   expect(copied).toContain("Expected pay (B2B - PLN/h netto)\n76");
 });
+
+it("filters cookie-consent checkboxes and humanizes contactFacts.urls.* footnotes in the Answer Sheet", async () => {
+  const details = record({
+    reviewCard: {
+      siteLabel: "Employer",
+      pageUrl: "https://careers.example.test/jobs/123",
+      attachments: [],
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-08T12:00:00.000Z",
+      answers: [
+        {
+          fieldKey:
+            "https://careers.example.test/jobs/123||field:checkbox:0|cookie-necessary",
+          control: "checkbox",
+          sourceId: "observed.c7",
+          question: "This website uses cookies — Consent Selection — Necessary",
+          answer: "Yes",
+          source: "observed on the page",
+          written: false,
+          groundedIn: [],
+        },
+        {
+          fieldKey:
+            "https://careers.example.test/jobs/123||field:checkbox:1|cookie-details",
+          control: "checkbox",
+          sourceId: "observed.c11",
+          question:
+            "This website uses cookies — Necessary — 95 Necessary cookies help make a website usable",
+          answer: "Yes",
+          source: "observed on the page",
+          written: false,
+          groundedIn: [],
+        },
+        {
+          fieldKey:
+            "https://careers.example.test/jobs/123||field:text:0|LinkedIn",
+          control: "text",
+          sourceId: "contactFacts.urls.professionalProfile",
+          question: "LinkedIn profile",
+          answer: "https://linkedin.com/in/sam-sample",
+          source: "chosen for this application",
+          written: false,
+          groundedIn: ["contactFacts.urls.professionalProfile"],
+        },
+        {
+          fieldKey:
+            "https://careers.example.test/jobs/123||field:text:1|Portfolio",
+          control: "text",
+          sourceId: "contactFacts.urls.portfolio",
+          question: "Portfolio URL",
+          answer: "https://samsample.dev",
+          source: "chosen for this application",
+          written: false,
+          groundedIn: ["contactFacts.urls.portfolio"],
+        },
+      ],
+    },
+  });
+
+  const pane = show(need(), details);
+  const list = within(
+    await pane.findByRole("list", { name: "Prepared answers" }),
+  );
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  expect(list.queryByText(/This website uses cookies/u)).toBeNull();
+  expect(list.queryByText(/contactFacts\.urls/u)).toBeNull();
+
+  const linkedinRow = within(list.getByText("LinkedIn profile").closest("li")!);
+  expect(linkedinRow.getByText("Based on Profile LinkedIn")).toBeTruthy();
+  const portfolioRow = within(list.getByText("Portfolio URL").closest("li")!);
+  expect(portfolioRow.getByText("Based on Profile portfolio")).toBeTruthy();
+
+  const copied = allAnswersText(details);
+  expect(copied).not.toContain("This website uses cookies");
+  expect(copied).toContain("LinkedIn profile\nhttps://linkedin.com/in/sam-sample");
+  expect(copied).toContain("Portfolio URL\nhttps://samsample.dev");
+});
