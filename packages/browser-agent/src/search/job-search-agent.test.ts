@@ -6874,29 +6874,20 @@ test("extract_jobs surfaces factual undated pagination progress and zero-net-new
       startingUrls: ["https://undated-board.example.test/jobs?page=1"],
       navigationPolicy: {
         allowedHostnames: ["undated-board.example.test"],
-        allowCrossHostListingHandoff: false,
       },
     }),
     jobExtractor: {
       extractJobsFromPage: () =>
         Promise.resolve([
           {
-            title: "Customer Support Rep",
-            company: "Acme",
-            location: "Remote",
+            ...posting("Customer Support Rep", "Acme", "role-1"),
             canonicalUrl: "https://undated-board.example.test/jobs/1",
-            description: "Help customers over chat.",
-            workMode: ["remote"],
             postedAt: null,
             postedAtText: null,
           },
           {
-            title: "Account Executive",
-            company: "Beta",
-            location: "Remote",
+            ...posting("Account Executive", "Beta", "role-2"),
             canonicalUrl: "https://undated-board.example.test/jobs/2",
-            description: "Close enterprise deals.",
-            workMode: ["remote"],
             postedAt: null,
             postedAtText: null,
           },

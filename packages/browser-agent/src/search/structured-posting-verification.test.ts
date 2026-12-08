@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import {
+  CandidateProfileSchema,
   DiscoveryPageReadError,
   type CandidateProfile,
 } from "@nestor/contracts";
@@ -11,7 +12,7 @@ import {
 } from "./public-board-feed";
 import { verifyStructuredAtsPosting } from "./structured-posting-verification";
 
-const syntheticProfile: CandidateProfile = {
+const syntheticProfile: CandidateProfile = CandidateProfileSchema.parse({
   id: "profile-synthetic-1",
   fullName: "Ada Lovelace",
   headline: "Senior Software Engineer",
@@ -26,7 +27,13 @@ const syntheticProfile: CandidateProfile = {
   yearsExperience: 6,
   skills: ["TypeScript", "Node.js", "PostgreSQL"],
   spokenLanguages: [
-    { language: "English", proficiency: "fluent", notes: null },
+    {
+      id: "lang-en",
+      language: "English",
+      proficiency: "fluent",
+      interviewPreference: true,
+      notes: null,
+    },
   ],
   experiences: [],
   education: [],
@@ -43,13 +50,15 @@ const syntheticProfile: CandidateProfile = {
   baseResume: {
     id: "resume-1",
     fileName: "ada.pdf",
+    uploadedAt: "2026-12-01T00:00:00.000Z",
     storagePath: null,
     sha256: null,
     textContent: "Senior Software Engineer",
-    updatedAt: "2026-12-01T00:00:00.000Z",
+    textUpdatedAt: "2026-12-01T00:00:00.000Z",
+    extractionStatus: "ready",
   },
   updatedAt: "2026-12-01T00:00:00.000Z",
-};
+});
 
 describe("readStructuredAtsPosting", () => {
   test("recognizes and reads Greenhouse postings across job URL, gh_jid query, and embed URL with verbatim offices and metadata", async () => {

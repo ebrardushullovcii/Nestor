@@ -44,8 +44,8 @@ export interface UndatedPaginationDecision {
  * site-read failure and falling back to browser navigation.
  */
 export class UndatedPaginationCheckpointError extends Error {
-  constructor(readonly cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause));
+  constructor(override readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "UndatedPaginationCheckpointError";
   }
 }

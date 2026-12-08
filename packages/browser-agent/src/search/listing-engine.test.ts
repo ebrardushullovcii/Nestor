@@ -4084,7 +4084,9 @@ test("undated paginated feeds stop cleanly on seen-cursor exhaustion, duplicate 
       undatedPageHtml([p * 2 - 1, p * 2], p < 12 ? p + 1 : undefined),
     );
   }
-  const stopCheck = vi.fn(() =>
+  const stopCheck = vi.fn<
+    NonNullable<Parameters<typeof collectSource>[0]["decideUndatedPagination"]>
+  >(() =>
     Promise.resolve({
       continue: false,
       reason: "Zero relevant roles across the first 5 undated pages.",
