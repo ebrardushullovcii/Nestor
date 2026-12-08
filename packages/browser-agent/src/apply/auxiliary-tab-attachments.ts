@@ -1,9 +1,10 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 import {
-  countPositiveNonEditableFileMentions,
-  fileNameBoundaryPattern,
-  textShowsFilePositively,
+  countPositiveNonEditableFileMentionsBySurface,
+  fileNameMatchesInText,
+  textShowsFileNamePositively,
   type ObservedAttachmentLifecycle,
+  type PositiveFileMentionCounts,
 } from "./form-facts";
 import type {
   ApplyAgentResult,
@@ -22,8 +23,80 @@ export interface AuxiliaryAttachmentReceiptMeta {
 export interface AuxiliaryTrackedAttachment {
   entry: ApplyAgentResult["attachments"][number];
   auxiliaryTabId?: string | undefined;
+  controlKey?: string | undefined;
   baselineChipCount?: number | undefined;
+  baselineChipCounts?: PositiveFileMentionCounts | undefined;
   sawVisibleEvidence?: boolean | undefined;
+  nativeControlLabel?: string | undefined;
+}
+
+const POSTING_ID_QUERY_KEY_RE =
+  /^(?:id|gh_jid|jid|job[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
+
+const WIZARD_STEP_SEGMENT_RE =
+  /^(?:apply|application|cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm|verify|submit|step[-_]?\d*|new|form|start|details|additional|eeo|consent|attachments?)$/iu;
+
+/**
+ * Determine whether two URLs on an auxiliary tab belong to the same
+ * application/posting route (allowing wizard step changes under the same
+ * posting while rejecting moves to a different posting path or query ID).
+ */
+export function isSameAuxiliaryApplicationRoute(
+  firstUrl: string | null | undefined,
+  secondUrl: string | null | undefined,
+): boolean {
+  const a = URL.parse(firstUrl ?? "");
+  const b = URL.parse(secondUrl ?? "");
+  if (!a || !b || a.origin !== b.origin) return false;
+  const postingParams = (url: URL) => {
+    const out = new Map<string, string>();
+    for (const [key, value] of url.searchParams.entries()) {
+      const normalized = key.trim().toLowerCase();
+      if (POSTING_ID_QUERY_KEY_RE.test(normalized) && value.trim()) {
+        out.set(normalized, value.trim());
+      }
+    }
+    return out;
+  };
+  const paramsA = postingParams(a);
+  const paramsB = postingParams(b);
+  for (const [key, valA] of paramsA) {
+    const valB = paramsB.get(key);
+    if (valB !== undefined && valB !== valA) return false;
+  }
+  const pathA = a.pathname.replace(/\/+$/u, "") || "/";
+  const pathB = b.pathname.replace(/\/+$/u, "") || "/";
+  if (pathA === pathB) {
+    if (paramsA.size !== paramsB.size) {
+      for (const [key, val] of paramsA) {
+        if (paramsB.get(key) !== val) return false;
+      }
+      for (const [key, val] of paramsB) {
+        if (paramsA.get(key) !== val) return false;
+      }
+    }
+    return true;
+  }
+  const idsA: string[] = pathA.match(/\d{3,}/gu) ?? [];
+  const idsB: string[] = pathB.match(/\d{3,}/gu) ?? [];
+  if (
+    idsA.length > 0 &&
+    idsB.length > 0 &&
+    !idsA.some((id) => idsB.includes(id))
+  ) {
+    return false;
+  }
+  const postingBase = (pathname: string) => {
+    const segments = pathname.split("/").filter(Boolean);
+    while (
+      segments.length > 0 &&
+      WIZARD_STEP_SEGMENT_RE.test(segments[segments.length - 1] ?? "")
+    ) {
+      segments.pop();
+    }
+    return segments.join("/").toLowerCase();
+  };
+  return postingBase(pathA) === postingBase(pathB);
 }
 
 export function sanitizeUploadPageUrl(
@@ -195,18 +268,50 @@ export function observedAuxiliaryAttachmentLifecycle(
   observation: ApplyFormObservation,
   attempt: AuxiliaryTrackedAttachment,
   control: ApplyFormControl | undefined,
+  otherOwnedControlKeys?: ReadonlySet<string>,
 ): ObservedAttachmentLifecycle {
   const fileName = attempt.entry.fileName;
-  const upload = control?.upload;
   const sameName = (name: string | undefined) =>
     name?.toLowerCase() === fileName.toLowerCase();
+  const controlMatchesFile = (candidate: ApplyFormControl) =>
+    candidate.kind === "file" &&
+    (sameName(candidate.upload?.fileName) ||
+      candidate.upload?.inputFiles?.some((file) => sameName(file.name)) ||
+      sameName(candidate.upload?.selectedFileName));
+  const fallbackCandidates =
+    control || attempt.controlKey
+      ? []
+      : observation.controls.filter(
+          (candidate) =>
+            controlMatchesFile(candidate) &&
+            !(
+              candidate.fileControlKey &&
+              otherOwnedControlKeys?.has(candidate.fileControlKey)
+            ),
+        );
+  const effectiveControl =
+    control ??
+    (fallbackCandidates.length === 1 ? fallbackCandidates[0] : undefined);
+  const upload = effectiveControl?.upload;
+  const ambiguousSameNameInOtherControl = Boolean(
+    !effectiveControl &&
+      observation.controls.some(
+        (candidate) =>
+          controlMatchesFile(candidate) &&
+          ((attempt.controlKey !== undefined &&
+            candidate.fileControlKey !== attempt.controlKey) ||
+            (candidate.fileControlKey !== undefined &&
+              otherOwnedControlKeys?.has(candidate.fileControlKey))),
+      ),
+  );
   const networkForFile =
     (sameName(upload?.selectedFileName ?? upload?.fileName)
       ? upload?.network
       : undefined) ??
-    observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
-      ?.network;
-  const shownName = fileNameBoundaryPattern(fileName);
+    (ambiguousSameNameInOtherControl
+      ? undefined
+      : observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
+          ?.network);
   const errorTargetsOtherFile = Boolean(
     (upload?.selectedFileName && !sameName(upload.selectedFileName)) ||
       (upload?.fileName && !sameName(upload.fileName)),
@@ -214,7 +319,7 @@ export function observedAuxiliaryAttachmentLifecycle(
   const controlErrorForFile =
     Boolean(upload?.ariaInvalid || upload?.error) && !errorTargetsOtherFile;
   const validationErrorForFile = observation.validationErrors.some((error) =>
-    shownName.test(error),
+    fileNameMatchesInText(error, fileName, { allowTruncated: true }),
   );
   if (
     networkForFile === "rejected" ||
@@ -241,14 +346,25 @@ export function observedAuxiliaryAttachmentLifecycle(
   );
   const inNearby = Boolean(
     upload &&
-      textShowsFilePositively(
+      textShowsFileNamePositively(
         `${upload.described}\n${upload.nearby}`,
-        shownName,
-        { excludeInProgress: true },
+        fileName,
+        { excludeInProgress: true, allowTruncated: true },
       ),
   );
-  const chipCount = countPositiveNonEditableFileMentions(observation, fileName);
-  const chipVisible = chipCount > (attempt.baselineChipCount ?? 0);
+  const chipCounts = countPositiveNonEditableFileMentionsBySurface(
+    observation,
+    fileName,
+    { allowTruncated: true },
+  );
+  const baseline = attempt.baselineChipCounts;
+  const chipVisible = baseline
+    ? chipCounts.body > baseline.body ||
+      chipCounts.actions > baseline.actions ||
+      chipCounts.links > baseline.links ||
+      chipCounts.clickables > baseline.clickables ||
+      chipCounts.summaryRows > baseline.summaryRows
+    : chipCounts.max > (attempt.baselineChipCount ?? 0);
   const replacedInInput =
     Boolean(upload?.fileName && !sameName(upload.fileName)) ||
     Boolean(
@@ -380,6 +496,10 @@ export function resolveFinalReviewAttachments<
     | { attachments: ApplyAgentResult["attachments"] }
     | null
     | undefined;
+  /** Verified attachments captured from a non-private auxiliary ATS tab for own_browser handoff. */
+  ownBrowserAuxiliaryAttachments?:
+    | ApplyAgentResult["attachments"]
+    | undefined;
 }): ApplyAgentResult["attachments"] {
   const {
     sendOutcome,
@@ -390,6 +510,7 @@ export function resolveFinalReviewAttachments<
     sendAttachmentSnapshots,
     auxiliarySendCallIds,
     preSendReviewSnapshot,
+    ownBrowserAuxiliaryAttachments,
   } = input;
   const primaryCurrent = [...reviewAttachments.entries()]
     .filter(([key]) => !attemptedAttachments.get(key)?.auxiliaryTabId)
@@ -418,6 +539,9 @@ export function resolveFinalReviewAttachments<
     ) {
       return [...sendAttachmentSnapshots.get(uncertainId)!];
     }
+  }
+  if (ownBrowserHandoff && ownBrowserAuxiliaryAttachments !== undefined) {
+    return [...ownBrowserAuxiliaryAttachments];
   }
   if (!ownBrowserHandoff || !preSendReviewSnapshot) {
     return primaryCurrent;

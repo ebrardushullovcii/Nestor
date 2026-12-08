@@ -3,15 +3,18 @@ import {
   type ApplicationAttemptProgress,
   type ApplicationUploadInvalidation,
 } from "@nestor/contracts";
+import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import {
   countPositiveNonEditableFileMentions,
   holdsAnswer,
   isFileNameVisiblyPresentOnForm,
   observedAttachmentLifecycle,
   textShowsFileNamePositively,
+  type PositiveFileMentionCounts,
   type SameNameReplacementBaseline,
 } from "./form-facts";
 import {
+  isSameAuxiliaryApplicationRoute,
   observedAuxiliaryAttachmentLifecycle,
   sanitizeUploadPageUrl,
   type AuxiliaryAttachmentReceiptMeta,
@@ -45,10 +48,20 @@ export interface TrackedAttemptedAttachment {
   receiptPageUrl?: string | undefined;
   /** Keep the sanitized control label instead of reading DOM text on private auxiliary tabs. */
   preserveControlLabel?: true;
+  /** True when the auxiliary tab belongs to a private mailbox (never treated as an employer ATS wizard). */
+  privateMailbox?: true;
+  /** Raw DOM control label on a non-private auxiliary tab (in-memory only for own_browser handoff). */
+  nativeControlLabel?: string | undefined;
+  /** Sanitized live tab URL path for same-URL comparison on auxiliary tabs (in-memory only). */
+  tabPageUrl?: string | undefined;
+  /** Sanitized live tab URL preserving posting query IDs for route comparison (in-memory only). */
+  tabRouteUrl?: string | undefined;
   /** Set when uploaded inside an auxiliary tab so tab reconciliation stays isolated. */
   auxiliaryTabId?: string | undefined;
   /** Positive non-editable filename mentions present before this upload ran. */
   baselineChipCount?: number | undefined;
+  /** Per-surface positive non-editable filename mentions present before this upload ran. */
+  baselineChipCounts?: PositiveFileMentionCounts | undefined;
   /** True once live DOM or control evidence showed this file on this screen. */
   sawVisibleEvidence?: boolean | undefined;
   /** Baseline captured when replacing an already-retained file of the same name. */
@@ -125,7 +138,10 @@ export function buildTrackedAttemptedAttachment(input: {
   ref: string;
   auxiliaryTabId?: string | undefined;
   auxMeta?: AuxiliaryAttachmentReceiptMeta | undefined;
+  privateMailbox?: boolean | undefined;
+  nativeControlLabel?: string | undefined;
   baselineChipCount?: number | undefined;
+  baselineChipCounts?: PositiveFileMentionCounts | undefined;
   sameNameReplacementBaseline?: SameNameReplacementBaseline | undefined;
   pendingReplaced?: PendingReplacedUpload | undefined;
 }): TrackedAttemptedAttachment {
@@ -146,6 +162,14 @@ export function buildTrackedAttemptedAttachment(input: {
           ...(auxMeta.preserveControlLabel
             ? { preserveControlLabel: true as const }
             : {}),
+          ...(input.privateMailbox ? { privateMailbox: true as const } : {}),
+          ...(!input.privateMailbox && input.nativeControlLabel
+            ? { nativeControlLabel: input.nativeControlLabel }
+            : {}),
+          ...(pageUrl ? { tabPageUrl: pageUrl } : {}),
+          ...(!input.privateMailbox && sanitizeRecordedUrl(input.url)
+            ? { tabRouteUrl: sanitizeRecordedUrl(input.url)! }
+            : {}),
           auxiliaryTabId,
         }
       : pageUrl
@@ -153,6 +177,9 @@ export function buildTrackedAttemptedAttachment(input: {
         : {}),
     ...(input.baselineChipCount !== undefined
       ? { baselineChipCount: input.baselineChipCount }
+      : {}),
+    ...(input.baselineChipCounts !== undefined
+      ? { baselineChipCounts: input.baselineChipCounts }
       : {}),
     ...(input.sameNameReplacementBaseline
       ? { sameNameReplacementBaseline: input.sameNameReplacementBaseline }
@@ -488,6 +515,11 @@ export function reconcileTrackedAttachments(input: {
   uploadResets: RetainedAttachmentSeen[];
   priorUploadReceipts?: Set<PriorUploadReceipt>;
   invalidatedUploads?: Map<string, ApplicationUploadInvalidation>;
+  onAuxiliaryAttachmentInvalidated?: (
+    tabId: string,
+    key: string,
+    attempt: TrackedAttemptedAttachment,
+  ) => void;
 }): void {
   const {
     observation,
@@ -502,6 +534,7 @@ export function reconcileTrackedAttachments(input: {
     uploadResets,
     priorUploadReceipts,
     invalidatedUploads,
+    onAuxiliaryAttachmentInvalidated,
   } = input;
   const current = screenKey(observation);
   const fileControls = observation.controls.filter(
@@ -668,7 +701,17 @@ export function reconcileTrackedAttachments(input: {
       continue;
     }
     if (activeTabId !== undefined) {
-      if (attempt.origin !== observation.origin) {
+      const currentPageUrl = sanitizeUploadPageUrl(observation.url);
+      const sameUrl = attempt.tabPageUrl
+        ? attempt.tabPageUrl === currentPageUrl
+        : attempt.screen === current;
+      const sameApplicationRoute = attempt.privateMailbox
+        ? attempt.origin === observation.origin
+        : isSameAuxiliaryApplicationRoute(
+            attempt.tabRouteUrl ?? attempt.tabPageUrl,
+            observation.url,
+          );
+      if (attempt.origin !== observation.origin || !sameApplicationRoute) {
         if (!sendingFormActive) {
           attemptedAttachments.delete(key);
           reviewAttachments.delete(key);
@@ -693,10 +736,21 @@ export function reconcileTrackedAttachments(input: {
         sameRef ??
         fields.get(key) ??
         (sameSlot.length === 1 ? sameSlot[0] : undefined);
+      const otherOwnedControlKeys = new Set<string>();
+      for (const [otherKey, other] of attemptedAttachments) {
+        if (
+          otherKey !== key &&
+          other.auxiliaryTabId === activeTabId &&
+          other.controlKey
+        ) {
+          otherOwnedControlKeys.add(other.controlKey);
+        }
+      }
       const lifecycle = observedAuxiliaryAttachmentLifecycle(
         observation,
         attempt,
         field,
+        otherOwnedControlKeys,
       );
       if (lifecycle.state !== "retained") {
         const confirmedBefore =
@@ -706,13 +760,27 @@ export function reconcileTrackedAttachments(input: {
           confirmedBefore &&
           lifecycle.state !== "rejected" &&
           lifecycle.presentInControl;
-        if (!keepConfirmedInControl) {
+        // A multi-step employer ATS in a non-private auxiliary tab unmounts its
+        // file input on later wizard steps (either SPA step-label change on the
+        // same URL or a step route under the same posting); retain confirmed
+        // uploads across steps under the same posting unless rejected.
+        const keepConfirmedAcrossStep =
+          confirmedBefore &&
+          !attempt.privateMailbox &&
+          !field &&
+          lifecycle.state !== "rejected" &&
+          sameApplicationRoute &&
+          (!currentScreen || !sameUrl);
+        if (!keepConfirmedInControl && !keepConfirmedAcrossStep) {
           reviewAttachments.delete(key);
           retainedAttachmentsSeen.delete(key);
+          if (confirmedBefore && !sendingFormActive) {
+            onAuxiliaryAttachmentInvalidated?.(activeTabId, key, attempt);
+          }
           if (
             lifecycle.state === "rejected" ||
             (!lifecycle.presentInControl &&
-              (attempt.sawVisibleEvidence || !currentScreen))
+              (attempt.sawVisibleEvidence || !sameUrl))
           ) {
             attemptedAttachments.delete(key);
           }
@@ -1308,6 +1376,8 @@ export function serializeProgressUploadedFiles(input: {
  */
 export function buildAttachmentStateFact(input: {
   observation: ApplyFormObservation | null;
+  activeTabId?: string | undefined;
+  privateAuxiliaryTab?: boolean | undefined;
   reviewAttachments: ReadonlyMap<
     string,
     ApplyAgentResult["attachments"][number]
@@ -1321,6 +1391,8 @@ export function buildAttachmentStateFact(input: {
 }): string {
   const {
     observation,
+    activeTabId,
+    privateAuxiliaryTab,
     reviewAttachments,
     attemptedAttachments,
     screenUploadStatuses,
@@ -1328,32 +1400,50 @@ export function buildAttachmentStateFact(input: {
   } = input;
   if (!observation) return "";
   const screen = screenKey(observation);
-  const primaryAttachments = [...reviewAttachments.entries()]
-    .filter(([key]) => !attemptedAttachments.get(key)?.auxiliaryTabId)
+  const scopedAttachments = [...reviewAttachments.entries()]
+    .filter(([key]) => (attemptedAttachments.get(key)?.auxiliaryTabId ?? undefined) === activeTabId)
     .map(([, entry]) => entry);
-  const fileControls = observation.controls.filter(
-    (control) => control.kind === "file" && !control.disabled,
-  );
+  const fileControls = privateAuxiliaryTab
+    ? []
+    : observation.controls.filter(
+        (control) => control.kind === "file" && !control.disabled,
+      );
   const unattachedControls = fileControls.filter((control) => {
     const key = fieldKeyFor(observation, control);
     if (reviewAttachments.has(key)) return false;
     if (
-      primaryAttachments.some(
-        (entry) =>
-          attemptedAttachments.get(entry.fieldKey ?? "")?.screen === screen &&
-          sameNonEmptyPrompt(questionPrompt(control), entry.controlLabel),
-      )
+      scopedAttachments.some((entry) => {
+        const tracked = attemptedAttachments.get(entry.fieldKey ?? "");
+        if (!tracked) return false;
+        if (
+          activeTabId !== undefined &&
+          ((control.fileControlKey &&
+            tracked.controlKey === control.fileControlKey) ||
+            (tracked.ref && tracked.ref === control.ref))
+        ) {
+          return true;
+        }
+        return (
+          tracked.screen === screen &&
+          sameNonEmptyPrompt(
+            questionPrompt(control),
+            tracked.nativeControlLabel ?? entry.controlLabel,
+          )
+        );
+      })
     ) {
       return false;
     }
     return !holdsAnswer(control);
   });
-  const screenStatuses = screenUploadStatuses.get(screen) ?? [];
+  const screenStatuses = activeTabId
+    ? []
+    : (screenUploadStatuses.get(screen) ?? []);
   const unconfirmedAttempts = [...attemptedAttachments.entries()]
     .filter(
       ([key, attempt]) =>
-        !attempt.auxiliaryTabId &&
-        attempt.screen === screen &&
+        (attempt.auxiliaryTabId ?? undefined) === activeTabId &&
+        (activeTabId !== undefined || attempt.screen === screen) &&
         !reviewAttachments.has(key),
     )
     .map(([, attempt]) => {
@@ -1371,15 +1461,15 @@ export function buildAttachmentStateFact(input: {
       };
     });
   if (
-    primaryAttachments.length === 0 &&
+    scopedAttachments.length === 0 &&
     fileControls.length === 0 &&
     unconfirmedAttempts.length === 0
   ) {
     return "";
   }
   const parts: string[] = [
-    primaryAttachments.length > 0
-      ? `Uploaded files recorded: ${primaryAttachments.map((entry) => `${entry.fileName} (${entry.controlLabel})`).join(", ")}.`
+    scopedAttachments.length > 0
+      ? `Uploaded files recorded: ${scopedAttachments.map((entry) => `${entry.fileName} (${entry.controlLabel})`).join(", ")}.`
       : "Uploaded files recorded: none.",
   ];
   if (unconfirmedAttempts.length > 0) {

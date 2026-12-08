@@ -15,6 +15,7 @@ import {
   redactVerificationText,
   redactVerificationData,
   sanitizeDurableMailboxEvidence,
+  sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
 import { createTabTools, signInSessionFacts } from "../tab-tools";
 import {
@@ -106,12 +107,31 @@ import {
   buildAuxiliarySendPrePressSnapshot,
   evictAuxiliaryTabAttachments,
   evictClosedAuxiliaryTabAttachments,
+  isSameAuxiliaryApplicationRoute,
   resolveAuxiliaryTabPrivacy,
   resolveFinalReviewAttachments,
 } from "./auxiliary-tab-attachments";
 import {
+  buildAuxiliaryHandoffProgress,
+  captureOwnBrowserAuxiliaryHandoff,
+  collectObservedEmployerUrls,
+  collectOwnBrowserAuxiliaryAttachments,
+  createAuxiliaryTabFormState,
+  isKnownEmployerUrl,
+  isSessionSubStepUrl,
+  mergeOwnBrowserFilled,
+  reconcileReviewFormBucket,
+  recordAuxiliaryPostSendAttachmentInvalidation,
+  recordBucketFilledWrite,
+  resetAuxiliaryTabFormForRouteChange,
+  supersedeAuxiliarySlotOnUpload,
+  type AuxiliaryTabFormState,
+  type OwnBrowserAuxiliaryHandoffSnapshot,
+  type ReviewFormBucket,
+} from "./auxiliary-tab-handoff";
+import {
   controlValueFingerprint,
-  countPositiveNonEditableFileMentions,
+  countPositiveNonEditableFileMentionsBySurface,
 } from "./form-facts";
 import { createFieldWriteLedger } from "./field-write-changes";
 import { questionLabel } from "./question-text";
@@ -129,7 +149,6 @@ import {
 } from "./policy-executor";
 import { createQuestionOccurrences } from "./question-occurrences";
 import {
-  observedControlValue,
   createStepReceiptTracker,
   isApplicantAnswerControl,
   isBackingChoiceControl,
@@ -368,10 +387,31 @@ async function runApplyAgentPrivate(
       isCanonicalProfileIdentityValue(value, profileIdentity)
     ) &&
       wasObservedInPrivateMailbox(value));
+  const isSafeReviewEntry = (
+    entry: ApplyAgentResult["filled"][number],
+  ): boolean => !isPrivateReviewValue(entry.answer.value, entry.label);
   const safeReviewFilled = (): ApplyAgentResult["filled"] =>
-    [...reviewFilled.values()].filter(
-      (entry) => !isPrivateReviewValue(entry.answer.value, entry.label),
-    );
+    [...reviewFilled.values()].filter(isSafeReviewEntry);
+  const auxiliaryTabForms = new Map<string, AuxiliaryTabFormState>();
+  const knownAuxTabIds = new Set<string>();
+  const employerBoundAuxiliaryTabs = new Set<string>();
+  const observedEmployerUrls = new Set<string>();
+  collectObservedEmployerUrls(observedEmployerUrls, {
+    urls: [input.application.startingUrl],
+    texts: [input.sources.posting.description],
+  });
+  let primaryEntryUrl: string | null = null;
+  let auxWorkOrder = 0;
+  let handoffAuxiliaryTabSnapshot: OwnBrowserAuxiliaryHandoffSnapshot | null =
+    null;
+  const getOrCreateAuxTabForm = (tabId: string): AuxiliaryTabFormState => {
+    let state = auxiliaryTabForms.get(tabId);
+    if (!state) {
+      state = createAuxiliaryTabFormState(tabId);
+      auxiliaryTabForms.set(tabId, state);
+    }
+    return state;
+  };
   const attemptedAttachments = new Map<string, TrackedAttemptedAttachment>();
   const fieldOwners = new Map<
     string,
@@ -400,6 +440,16 @@ async function runApplyAgentPrivate(
     isPrivate: (value, field) => isPrivateReviewValue(value, field),
   });
   const reviewLabels = new Map<string, string>();
+  const primaryBucket: ReviewFormBucket = {
+    reviewFilled,
+    reviewLabels,
+    observedFields,
+    siteRejectedFilled,
+    postSendClearedFieldKeys,
+    postSendClearedLabels,
+    fieldOwners,
+    preSendReviewSnapshot: null,
+  };
   const reviewLabel = (control: ApplyFormControl) => {
     const ownLabel = normalizeFormQuestionPrompt(
       control.label || control.placeholder,
@@ -618,7 +668,10 @@ async function runApplyAgentPrivate(
   };
   const reconcileAttachments = (
     observation: ApplyFormObservation,
-    options?: { forNewSend?: boolean },
+    options?: {
+      forNewSend?: boolean;
+      suppressAuxPostSendInvalidation?: boolean;
+    },
   ) => {
     const activeTabId = auxiliaryTab(observation)?.id;
     const matchingWaitingSendId =
@@ -656,6 +709,20 @@ async function runApplyAgentPrivate(
       uploadResets,
       priorUploadReceipts,
       invalidatedUploads,
+      ...(!options?.suppressAuxPostSendInvalidation
+        ? {
+            onAuxiliaryAttachmentInvalidated: (tabId, key, attempt) => {
+              const tabState = auxiliaryTabForms.get(tabId);
+              if (!tabState) return;
+              recordAuxiliaryPostSendAttachmentInvalidation(tabState, {
+                fieldKey: key,
+                controlLabel:
+                  attempt.nativeControlLabel ?? attempt.entry.controlLabel,
+                documentId: attempt.entry.documentId,
+              });
+            },
+          }
+        : {}),
     });
   };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
@@ -730,6 +797,24 @@ async function runApplyAgentPrivate(
     url?.split(/[?#]/u)[0] ?? null;
   const auxiliaryTab = (observation: ApplyFormObservation | null) =>
     observation?.tabs?.find((tab) => tab.active && !tab.primary);
+  const isPrivateAuxTab = (
+    observation: ApplyFormObservation,
+    tabId: string,
+  ): boolean =>
+    isVerificationMailboxUrl(observation.url) ||
+    privateAuxiliaryTabs.has(tabId);
+  const isTrackedEmployerAuxTab = (
+    observation: ApplyFormObservation,
+    tabId: string,
+  ): boolean =>
+    !isPrivateAuxTab(observation, tabId) &&
+    employerBoundAuxiliaryTabs.has(tabId);
+  const tabScreenKey = (observation: ApplyFormObservation): string => {
+    const auxId = auxiliaryTab(observation)?.id;
+    return auxId
+      ? `tab:${auxId}|${screenKey(observation)}`
+      : screenKey(observation);
+  };
   const primaryCandidateUrls = (observation: ApplyFormObservation) => [
     primaryObservation?.url,
     observation.tabs?.find((tab) => tab.primary)?.url,
@@ -1191,13 +1276,21 @@ async function runApplyAgentPrivate(
     return `Send ledger summary (this attempt): ${counts}.${rejections.length ? ` Rejections: ${rejections.join(" | ")}.` : ""}${sendPressHttpNote}${transportNote}${draftNote}${resetNote}${statusNote}${priorOriginNote}`;
   };
   const actionLineageFact = (): string => {
-    const primaryPage = page && !auxiliaryTab(page) ? page : null;
+    const activeAux = page ? auxiliaryTab(page) : undefined;
+    const isUnboundOrPrivateAux = Boolean(
+      page && activeAux && !isTrackedEmployerAuxTab(page, activeAux.id),
+    );
+    const primaryPage = page && !activeAux ? page : null;
+    const currentWriteScreen =
+      page && !isUnboundOrPrivateAux ? tabScreenKey(page) : null;
     const uploads = primaryPage
       ? uploadAttempts.get(screenKey(primaryPage))
       : undefined;
     const summary = attemptSendSummaryFact();
     const attachmentFact = buildAttachmentStateFact({
-      observation: primaryPage,
+      observation: page,
+      ...(activeAux ? { activeTabId: activeAux.id } : {}),
+      ...(isUnboundOrPrivateAux ? { privateAuxiliaryTab: true } : {}),
       reviewAttachments,
       attemptedAttachments,
       screenUploadStatuses,
@@ -1206,7 +1299,7 @@ async function runApplyAgentPrivate(
     return [
       summary,
       attachmentFact,
-      primaryPage ? fieldWrites.fact(screenKey(primaryPage)) : "",
+      currentWriteScreen ? fieldWrites.fact(currentWriteScreen) : "",
       ...[...failedSends.keys()].map(failedSendFact),
       ...(uploads
         ? [
@@ -1286,7 +1379,7 @@ async function runApplyAgentPrivate(
       if (sendingAuxiliaryTab?.sendCallId === id) sendingAuxiliaryTab = null;
       if (failedAuxTabId && sendingAuxiliaryTab?.tabId !== failedAuxTabId) {
         if (page && auxiliaryTab(page)?.id === failedAuxTabId) {
-          reconcileAttachments(page);
+          reconcileAttachments(page, { suppressAuxPostSendInvalidation: true });
         } else {
           evictAuxiliaryTabAttachments(
             failedAuxTabId,
@@ -1327,6 +1420,8 @@ async function runApplyAgentPrivate(
       privateAuxiliaryTabs.has(activeAuxiliary.id)
     ) {
       privateAuxiliaryTabs.add(activeAuxiliary.id);
+      employerBoundAuxiliaryTabs.delete(activeAuxiliary.id);
+      auxiliaryTabForms.delete(activeAuxiliary.id);
       setAuxiliaryVerificationTraceOmitted(true);
       rememberPrivateMailboxText(
         [
@@ -1352,18 +1447,77 @@ async function runApplyAgentPrivate(
       reviewAttachments,
       retainedAttachmentsSeen,
     });
+    if (next.tabs) {
+      const openAuxIds = new Set(
+        next.tabs.filter((tab) => !tab.primary).map((tab) => tab.id),
+      );
+      for (const tabId of [...auxiliaryTabForms.keys()]) {
+        if (!openAuxIds.has(tabId)) auxiliaryTabForms.delete(tabId);
+      }
+      for (const tabId of [...employerBoundAuxiliaryTabs]) {
+        if (!openAuxIds.has(tabId)) employerBoundAuxiliaryTabs.delete(tabId);
+      }
+      for (const tabId of [...knownAuxTabIds]) {
+        if (!openAuxIds.has(tabId)) knownAuxTabIds.delete(tabId);
+      }
+    }
     const codeControl = verificationControl(next);
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
     if (activeAuxiliary) {
       if (sendingAuxiliaryTab?.tabId !== activeAuxiliary.id) {
-        reconcileAttachments(next);
+        reconcileAttachments(next, {
+          suppressAuxPostSendInvalidation: Boolean(afterSend),
+        });
+      }
+      if (!isPrivateAuxTab(next, activeAuxiliary.id)) {
+        if (!knownAuxTabIds.has(activeAuxiliary.id)) {
+          knownAuxTabIds.add(activeAuxiliary.id);
+          employerBoundAuxiliaryTabs.add(activeAuxiliary.id);
+        }
+        if (employerBoundAuxiliaryTabs.has(activeAuxiliary.id)) {
+          collectObservedEmployerUrls(observedEmployerUrls, {
+            observation: next,
+          });
+          const tabState = getOrCreateAuxTabForm(activeAuxiliary.id);
+          resetAuxiliaryTabFormForRouteChange(
+            tabState,
+            next,
+            sendingAuxiliaryTab?.tabId === activeAuxiliary.id,
+          );
+          reconcileReviewFormBucket({
+            bucket: tabState,
+            next,
+            fieldKeyFor,
+            reviewLabel,
+            missingChoiceQuestion,
+            isPrivateReviewValue,
+            safePageUrl,
+            nowIso: () => now().toISOString(),
+          });
+        }
       }
       return;
     }
     formObservationSeq += 1;
     seedRetainedAttachments(next);
     primaryObservation = next;
+    collectObservedEmployerUrls(observedEmployerUrls, { observation: next });
+    const sanitizedPrimaryUrl = sanitizeRecordedUrl(next.url);
+    if (
+      primaryEntryUrl &&
+      sanitizedPrimaryUrl &&
+      !isSameAuxiliaryApplicationRoute(primaryEntryUrl, sanitizedPrimaryUrl)
+    ) {
+      primaryEntryUrl = null;
+    }
+    if (
+      !primaryEntryUrl &&
+      sanitizedPrimaryUrl &&
+      !isSessionSubStepUrl(sanitizedPrimaryUrl)
+    ) {
+      primaryEntryUrl = sanitizedPrimaryUrl;
+    }
     const prior = receiptOnly ? undefined : input.priorWaitingSend;
     const formIdentity = prior?.verificationForm
       ? verificationFormIdentity(next.url)
@@ -1416,153 +1570,17 @@ async function runApplyAgentPrivate(
     options?: { forNewSend?: boolean },
   ) => {
     reconcileAttachments(next, options);
-    const backingRefs = new Set(
-      next.controls
-        .filter((control) => isBackingChoiceControl(control, next.controls))
-        .map((control) => control.ref),
-    );
-    if (backingRefs.size) {
-      const screen = `${screenKey(next)}|`;
-      for (const [key, entry] of reviewFilled)
-        if (key.startsWith(screen) && backingRefs.has(entry.ref))
-          reviewFilled.delete(key);
-    }
-    const recordsControl = (c: ApplyFormObservation["controls"][number]) =>
-      isApplicantAnswerControl(c) &&
-      !backingRefs.has(c.ref) &&
-      (!sendingForm ||
-        (next.url?.split(/[?#]/u)[0] === sendingForm.url &&
-          (!sendingForm.scopeKey || c.scopeKey === sendingForm.scopeKey) &&
-          (sendingForm.formIndex === undefined ||
-            (c.formIndex === sendingForm.formIndex &&
-              JSON.stringify(c.frame) === sendingForm.frame))));
-    const controls = next.controls
-      .filter(
-        (control) =>
-          recordsControl(control) &&
-          !control.visibility?.ariaHidden &&
-          (control.visible || !!questionLabel(control, "")),
-      )
-      .map((control) => ({ control, fieldKey: fieldKeyFor(next, control) }))
-      .filter(
-        ({ control, fieldKey }) =>
-          !!reviewLabel(control) || reviewLabels.has(fieldKey),
-      );
-    const checkedFields = new Set(
-      controls
-        .filter(({ control }) => control.checked)
-        .map(({ fieldKey }) => fieldKey),
-    );
-    for (const { control: c, fieldKey } of controls) {
-      fieldOwners.set(fieldKey, {
-        formIndex: c.formIndex,
-        scopeKey: c.scopeKey,
-        frame: JSON.stringify(c.frame),
-        frameOrigin: c.frame?.origin ?? null,
-        nativeIdentity: c.nativeIdentity,
-        label: normalizeFormQuestionPrompt(questionPrompt(c)),
-        kind: c.kind,
-      });
-      observedFields.add(fieldKey);
-    }
-    for (const { control, fieldKey } of controls) {
-      if (control.kind === "file") continue;
-      if (
-        reviewLabel(control) &&
-        !(missingChoiceQuestion(control) && reviewLabels.has(fieldKey))
-      )
-        reviewLabels.set(fieldKey, questionPrompt(control));
-      if (control.kind === "checkbox" || control.kind === "radio") {
-        if (!control.checked) {
-          if (
-            control.visible &&
-            !checkedFields.has(fieldKey) &&
-            reviewFilled.get(fieldKey)?.answer.value !== "No"
-          )
-            reviewFilled.delete(fieldKey);
-          continue;
-        }
-      } else if (
-        !control.answered ||
-        control.valueReadability === "opaque" ||
-        control.valueReadability === "unreadable"
-      ) {
-        // A field still on the form may have been cleared by the model, the
-        // person or the site. Fields on other steps have no new observation.
-        if (control.visible) reviewFilled.delete(fieldKey);
-        continue;
-      }
-      const value = observedControlValue(control, next.controls);
-      const label = reviewLabels.get(fieldKey) ?? questionPrompt(control);
-      if (
-        isPrivateReviewValue(
-          value,
-          label,
-          control.credentialRole === "one_time_code" ||
-            control.credentialRole === "password",
-        )
-      ) {
-        reviewFilled.delete(fieldKey);
-        continue;
-      }
-      const existing = reviewFilled.get(fieldKey);
-      if (existing?.answer.value === value) {
-        reviewFilled.set(fieldKey, {
-          ...existing,
-          ref: control.ref,
-          label,
-        });
-        continue;
-      }
-      reviewFilled.set(fieldKey, {
-        fieldKey,
-        ref: control.ref,
-        label,
-        control: control.kind,
-        questionKind: control.questionKind,
-        at: now().toISOString(),
-        answer: {
-          value,
-          kind: control.questionKind,
-          sourceId: `observed.${control.ref}`,
-          sourceKind: "observed",
-          provenanceLabel: "shown on the form",
-          groundedIn: [],
-        },
-      });
-    }
-    for (const [index, row] of (sendingForm
-      ? []
-      : (next.summaryRows ?? [])
-    ).entries()) {
-      if (isPrivateReviewValue(row.value, row.label)) continue;
-      const label = normalizeFormQuestionPrompt(row.label);
-      const peers = [...reviewFilled.values()].filter(
-        (entry) =>
-          normalizeFormQuestionPrompt(entry.label) === label ||
-          normalizeFormQuestionPrompt(entry.label.split(" — ").at(-1) ?? "") ===
-            label,
-      );
-      const matched = peers.length === 1 ? peers[0] : undefined;
-      if (matched?.answer.value === row.value) continue;
-      const fieldKey =
-        matched?.fieldKey ?? `${safePageUrl(next.url)}|summary:${label}`;
-      reviewFilled.set(fieldKey, {
-        fieldKey,
-        ref: `summary_${index}`,
-        label: row.label,
-        questionKind: "other",
-        at: now().toISOString(),
-        answer: {
-          value: row.value,
-          kind: "other",
-          sourceId: `observed.summary_${index}`,
-          sourceKind: "observed",
-          provenanceLabel: "shown in the form summary",
-          groundedIn: [],
-        },
-      });
-    }
+    reconcileReviewFormBucket({
+      bucket: primaryBucket,
+      next,
+      sendingForm,
+      fieldKeyFor,
+      reviewLabel,
+      missingChoiceQuestion,
+      isPrivateReviewValue,
+      safePageUrl,
+      nowIso: () => now().toISOString(),
+    });
   };
   const provenanceKeyFor = (
     observation: ApplyFormObservation,
@@ -1631,9 +1649,17 @@ async function runApplyAgentPrivate(
     targetRef: string,
     options?: { requireChange?: boolean; fromClick?: boolean },
   ) => {
-    if (auxiliaryTab(afterObs) || (beforeObs && auxiliaryTab(beforeObs)))
+    const afterAux = auxiliaryTab(afterObs);
+    const beforeAux = beforeObs ? auxiliaryTab(beforeObs) : undefined;
+    if (
+      (afterAux && !isTrackedEmployerAuxTab(afterObs, afterAux.id)) ||
+      (beforeObs &&
+        beforeAux &&
+        !isTrackedEmployerAuxTab(beforeObs, beforeAux.id)) ||
+      (beforeObs && beforeAux?.id !== afterAux?.id)
+    )
       return;
-    const screen = screenKey(afterObs);
+    const screen = tabScreenKey(afterObs);
     const afterCounts = countProvenanceKeys(afterObs);
     const beforeControl = beforeObs?.controls.find((c) => c.ref === targetRef);
     if (beforeControl?.kind === "file") return;
@@ -1656,7 +1682,7 @@ async function runApplyAgentPrivate(
         )
           afterControl = refMatch;
         else {
-          if (screenKey(beforeObs) === screen)
+          if (tabScreenKey(beforeObs) === screen)
             unmatchedWriteOnScreen.add(screen);
           return;
         }
@@ -1664,7 +1690,7 @@ async function runApplyAgentPrivate(
     } else if (
       options?.fromClick &&
       beforeObs &&
-      screenKey(beforeObs) === screen
+      tabScreenKey(beforeObs) === screen
     ) {
       const beforeCounts = countProvenanceKeys(beforeObs);
       const beforeByKey = new Map(
@@ -1737,8 +1763,10 @@ async function runApplyAgentPrivate(
   const computeControlProvenance = (
     observation: ApplyFormObservation,
   ): ReadonlyMap<string, "agent-set" | "page-prefilled"> | undefined => {
-    if (auxiliaryTab(observation)) return undefined;
-    const screen = screenKey(observation);
+    const activeAux = auxiliaryTab(observation);
+    if (activeAux && !isTrackedEmployerAuxTab(observation, activeAux.id))
+      return undefined;
+    const screen = tabScreenKey(observation);
     const seenKeys = seenScreenControlKeys.get(screen) ?? new Set<string>();
     const keyCounts = countProvenanceKeys(observation);
     const screenAgentKeys = agentSetKeysByScreen.get(screen);
@@ -1782,14 +1810,18 @@ async function runApplyAgentPrivate(
   const describeView = (page: ApplyFormObservation, full = false): string => {
     modelActivity.throwIfAborted();
     const controlProvenance = computeControlProvenance(page);
+    const activeAux = auxiliaryTab(page);
+    const skipWriteChanges = Boolean(
+      activeAux && !isTrackedEmployerAuxTab(page, activeAux.id),
+    );
     const view = applyObservationView(page, {
       controlProvenance,
-      ...(auxiliaryTab(page)
+      ...(skipWriteChanges
         ? {}
         : {
             writeChanges: fieldWrites.noteChanges(
               page,
-              screenKey(page),
+              tabScreenKey(page),
               (control) => provenanceKeyFor(page, control),
               countProvenanceKeys(page),
             ),
@@ -1824,6 +1856,19 @@ async function runApplyAgentPrivate(
     if (!input.saveAttemptProgress) return;
     if (auxiliaryTab(observation))
       saveInvestigation({ channel: "auxiliary_tab", result: "visited" });
+    if (handoffAuxiliaryTabSnapshot) {
+      const progress = buildAuxiliaryHandoffProgress({
+        snapshot: handoffAuxiliaryTabSnapshot,
+        investigations,
+        invalidatedUploads,
+      });
+      if (!progress) return;
+      const snapshot = JSON.stringify(progress);
+      if (snapshot === lastSavedProgress) return;
+      input.saveAttemptProgress(progress);
+      lastSavedProgress = snapshot;
+      return;
+    }
     if (!primaryObservation) return;
     const url = URL.parse(primaryObservation.url ?? "");
     if (!url || !["http:", "https:"].includes(url.protocol)) return;
@@ -2264,6 +2309,46 @@ async function runApplyAgentPrivate(
       : signal;
     proposalSignal.throwIfAborted();
     let before = page ?? (await readPage());
+    // If the model explicitly identifies the employer page URL in finish,
+    // bind a matching open non-private auxiliary tab before handoff capture.
+    if (proposal.tool === "finish" && proposal.employerPageLocation?.pageUrl) {
+      const identifiedOrigin = URL.parse(
+        proposal.employerPageLocation.pageUrl,
+      )?.origin;
+      if (identifiedOrigin) {
+        const activeAux = auxiliaryTab(before);
+        if (
+          activeAux &&
+          !isPrivateAuxTab(before, activeAux.id) &&
+          before.origin === identifiedOrigin
+        ) {
+          employerBoundAuxiliaryTabs.add(activeAux.id);
+        }
+      }
+    }
+    // Capture a bound employer ATS auxiliary tab before closing tabs on
+    // an own_browser handoff so URL, answers, and verified CV stay intact.
+    const pendingAuxiliaryHandoff =
+      proposal.tool === "finish"
+        ? captureOwnBrowserAuxiliaryHandoff({
+            forPerson: proposal.forPerson,
+            before,
+            isPrivateTab: isPrivateAuxTab,
+            isEmployerBoundTab: isTrackedEmployerAuxTab,
+            primaryHasFormWork:
+              filled.length > 0 ||
+              [...attemptedAttachments.values()].some(
+                (attempt) => !attempt.auxiliaryTabId,
+              ),
+            auxiliaryTabForms,
+            reviewAttachments,
+            attemptedAttachments,
+            isSafeValue: isSafeReviewEntry,
+          })
+        : null;
+    if (pendingAuxiliaryHandoff) {
+      handoffAuxiliaryTabSnapshot = pendingAuxiliaryHandoff;
+    }
     // A mailbox is transient. Finish and any on-page handoff belong to the
     // still-bound application form, including when mailbox retrieval failed.
     if (
@@ -2275,7 +2360,13 @@ async function runApplyAgentPrivate(
     }
     if (proposal.tool === "finish" && proposal.sendOutcome) {
       const error = await reportFinishedSend(proposal.sendOutcome, callId);
-      if (error) return { kind: "ok", status: "failed", content: error };
+      if (error) {
+        if (pendingAuxiliaryHandoff) {
+          handoffAuxiliaryTabSnapshot = null;
+          saveProgress(before);
+        }
+        return { kind: "ok", status: "failed", content: error };
+      }
     }
     const usedClick =
       proposal.tool === "click" ? sendToolCalls.get(callId) : undefined;
@@ -2349,6 +2440,9 @@ async function runApplyAgentPrivate(
         proposal.tool === "finish" ? proposal.settledQuestionIds : undefined,
       );
       if (result.kind === "finish") {
+        if (handoffAuxiliaryTabSnapshot) {
+          saveProgress(handoffAuxiliaryTabSnapshot.observation);
+        }
         applicationClosed = outcome.applicationClosed === true;
         duplicateOfApplication = outcome.duplicateOfApplication;
         if (proposal.tool === "finish") {
@@ -2357,6 +2451,9 @@ async function runApplyAgentPrivate(
           settledQuestionIds = proposal.settledQuestionIds;
           employerPageLocation = proposal.employerPageLocation;
         }
+      } else if (pendingAuxiliaryHandoff) {
+        handoffAuxiliaryTabSnapshot = null;
+        saveProgress(before);
       }
       return result;
     }
@@ -2370,20 +2467,25 @@ async function runApplyAgentPrivate(
     }
     if (
       outcome.kind === "refused" &&
-      !auxiliaryTab(before) &&
       proposal.tool === "type" &&
       proposal.text.trim()
     ) {
-      const control = before.controls.find((c) => c.ref === proposal.ref);
-      const fieldKey = control ? fieldKeyFor(before, control) : proposal.ref;
-      const latest = reviewFilled.get(fieldKey);
-      if (
-        latest &&
-        (!control ||
-          (isApplicantAnswerControl(control) &&
-            !isBackingChoiceControl(control, before.controls)))
-      ) {
-        siteRejectedFilled.set(fieldKey, latest);
+      const activeAux = auxiliaryTab(before);
+      if (!activeAux || isTrackedEmployerAuxTab(before, activeAux.id)) {
+        const targetBucket = activeAux
+          ? getOrCreateAuxTabForm(activeAux.id)
+          : primaryBucket;
+        const control = before.controls.find((c) => c.ref === proposal.ref);
+        const fieldKey = control ? fieldKeyFor(before, control) : proposal.ref;
+        const latest = targetBucket.reviewFilled.get(fieldKey);
+        if (
+          latest &&
+          (!control ||
+            (isApplicantAnswerControl(control) &&
+              !isBackingChoiceControl(control, before.controls)))
+        ) {
+          targetBucket.siteRejectedFilled.set(fieldKey, latest);
+        }
       }
     }
     if (outcome.kind !== "filled" && outcome.kind !== "attached")
@@ -2400,58 +2502,49 @@ async function runApplyAgentPrivate(
     let content: string;
     switch (outcome.kind) {
       case "filled": {
-        if (before.tabs?.some((tab) => tab.active && !tab.primary)) {
+        const activeAux = auxiliaryTab(before);
+        if (activeAux && !isTrackedEmployerAuxTab(before, activeAux.id)) {
           observe(outcome.observation);
           content =
             "Updated the auxiliary tab field; its contents are not saved as application answers.";
           break;
         }
+        const auxTabState = activeAux
+          ? getOrCreateAuxTabForm(activeAux.id)
+          : null;
+        const targetBucket: ReviewFormBucket = auxTabState ?? primaryBucket;
+        const targetFilledLog = auxTabState ? auxTabState.filled : filled;
         const control = before.controls.find(
           (c) => c.ref === outcome.filled.ref,
         );
         const fieldKey = control
           ? fieldKeyFor(before, control)
           : outcome.filled.ref;
-        const latest = reviewFilled.get(fieldKey);
         const entry = { ...outcome.filled, fieldKey };
         const nonReadable =
           outcome.valueReadability === "opaque" ||
           outcome.valueReadability === "unreadable";
-        if (
-          !control ||
-          (isApplicantAnswerControl(control) &&
-            !isBackingChoiceControl(control, before.controls))
-        ) {
-          sendingForm = null;
-          filled.push(entry);
-          const resolvedLabel = latest?.label ?? entry.label;
-          const normalizedResolvedLabel =
-            normalizeFormQuestionPrompt(resolvedLabel);
-          const deliberatelyCleared =
-            (proposal.tool === "type" && !proposal.text.trim()) ||
-            (proposal.tool === "set_checkbox" && !proposal.checked);
-          if (deliberatelyCleared) {
-            postSendClearedFieldKeys.add(fieldKey);
-            if (normalizedResolvedLabel)
-              postSendClearedLabels.add(normalizedResolvedLabel);
-            siteRejectedFilled.delete(fieldKey);
-          } else if (!nonReadable && entry.answer.value.trim()) {
-            postSendClearedFieldKeys.delete(fieldKey);
-            if (normalizedResolvedLabel)
-              postSendClearedLabels.delete(normalizedResolvedLabel);
-            siteRejectedFilled.delete(fieldKey);
-          } else if (latest && !nonReadable) {
-            siteRejectedFilled.set(fieldKey, latest);
-          }
-          if (!nonReadable && entry.answer.value.trim()) {
-            reviewFilled.set(fieldKey, {
-              ...entry,
-              ...(latest ? { label: latest.label } : {}),
-            });
-          } else if (nonReadable || deliberatelyCleared) {
-            reviewFilled.delete(fieldKey);
-          }
-        }
+        recordBucketFilledWrite({
+          bucket: targetBucket,
+          filledLog: targetFilledLog,
+          before,
+          control,
+          fieldKey,
+          entry,
+          proposal,
+          nonReadable,
+          onWriteAccepted: () => {
+            if (!auxTabState) {
+              sendingForm = null;
+            } else {
+              if (sendingAuxiliaryTab?.tabId === auxTabState.tabId) {
+                sendingAuxiliaryTab = null;
+              }
+              auxTabState.hasFormWork = true;
+              auxTabState.lastWorkOrder = ++auxWorkOrder;
+            }
+          },
+        });
         // The write supplies provenance. The ensuing observation can still
         // reflect a different value if the site changed or cleared the field.
         observe(outcome.observation);
@@ -2570,6 +2663,22 @@ async function runApplyAgentPrivate(
           retainedAttachmentsSeen,
           priorUploadReceipts,
         });
+        const existingAttempt = attemptedAttachments.get(fieldKey);
+        const reusingSameConfirmedDoc = Boolean(
+          activeAux &&
+            existingAttempt &&
+            existingAttempt.entry.documentId === entry.documentId &&
+            existingAttempt.entry.savedSha256 === entry.savedSha256 &&
+            existingAttempt.sawVisibleEvidence &&
+            existingAttempt.baselineChipCounts,
+        );
+        const baselineChipCounts = reusingSameConfirmedDoc
+          ? existingAttempt!.baselineChipCounts!
+          : countPositiveNonEditableFileMentionsBySurface(
+              before,
+              outcome.attachment.fileName,
+              { allowTruncated: true },
+            );
         attemptedAttachments.set(
           fieldKey,
           buildTrackedAttemptedAttachment({
@@ -2581,16 +2690,23 @@ async function runApplyAgentPrivate(
             controlKey: control?.fileControlKey,
             ref: control?.ref ?? "",
             auxiliaryTabId: activeAux?.id,
+            privateMailbox: auxPrivacy?.privateMailbox,
+            nativeControlLabel: outcome.attachment.controlLabel,
             auxMeta,
-            baselineChipCount: countPositiveNonEditableFileMentions(
-              before,
-              outcome.attachment.fileName,
-              { allowTruncated: !activeAux },
-            ),
+            baselineChipCount: baselineChipCounts.max,
+            baselineChipCounts,
             sameNameReplacementBaseline,
             pendingReplaced,
           }),
         );
+        const isBoundAuxUpload = Boolean(
+          activeAux && isTrackedEmployerAuxTab(before, activeAux.id),
+        );
+        if (isBoundAuxUpload && activeAux) {
+          const tabState = getOrCreateAuxTabForm(activeAux.id);
+          tabState.hasFormWork = true;
+          tabState.lastWorkOrder = ++auxWorkOrder;
+        }
         observe(outcome.observation);
         const retained = reviewAttachments.get(fieldKey);
         const attachedThisUpload = Boolean(
@@ -2599,6 +2715,22 @@ async function runApplyAgentPrivate(
           retained.documentId === entry.documentId &&
           retained.savedSha256 === entry.savedSha256,
         );
+        if (attachedThisUpload && isBoundAuxUpload && activeAux) {
+          supersedeAuxiliarySlotOnUpload({
+            tabState: getOrCreateAuxTabForm(activeAux.id),
+            tabId: activeAux.id,
+            fieldKey,
+            controlLabel: outcome.attachment.controlLabel,
+            controlKey: control?.fileControlKey,
+            controlRef: control?.ref,
+            frame,
+            previousDocumentId:
+              pendingReplaced?.previousControlAttempt?.entry.documentId,
+            attemptedAttachments,
+            reviewAttachments,
+            retainedAttachmentsSeen,
+          });
+        }
         const afterFileControl = outcome.observation.controls.find(
           (candidate) =>
             candidate.kind === "file" &&
@@ -2674,6 +2806,7 @@ async function runApplyAgentPrivate(
           if (sendingAuxiliaryTab?.tabId === activeAuxiliaryTab.id)
             sendingAuxiliaryTab = null;
           reconcileAttachments(prePress);
+          saveProgress(prePress);
         }
         const sendPage = prePress.url?.split(/[?#]/u)[0];
         const sendOrigin =
@@ -2922,6 +3055,23 @@ async function runApplyAgentPrivate(
             };
             postSendClearedFieldKeys.clear();
             postSendClearedLabels.clear();
+          } else if (isTrackedEmployerAuxTab(prePress, activeAuxiliaryTab.id)) {
+            const tabState = getOrCreateAuxTabForm(activeAuxiliaryTab.id);
+            tabState.preSendReviewSnapshot = {
+              filled: [...tabState.reviewFilled.values()].filter(
+                isSafeReviewEntry,
+              ),
+              attachments: collectOwnBrowserAuxiliaryAttachments({
+                tabState,
+                reviewAttachments,
+                attemptedAttachments,
+              }),
+            };
+            tabState.postSendClearedFieldKeys.clear();
+            tabState.postSendClearedLabels.clear();
+            tabState.postSendSupersededAttachmentKeys.clear();
+            tabState.postSendSupersededControlLabels.clear();
+            tabState.postSendSupersededDocumentIds.clear();
           }
           if (receipt.outcome !== "not_submitted") {
             sendAttachmentSnapshots.set(sendCallId, [
@@ -3196,6 +3346,16 @@ async function runApplyAgentPrivate(
       },
       describeView,
       privateAuxiliaryTabs,
+      (openedUrl, tabId) => {
+        if (!tabId) return;
+        knownAuxTabIds.add(tabId);
+        if (
+          !isVerificationMailboxUrl(openedUrl) &&
+          isKnownEmployerUrl(observedEmployerUrls, openedUrl)
+        ) {
+          employerBoundAuxiliaryTabs.add(tabId);
+        }
+      },
     ),
   );
   domainTools.push(
@@ -4111,67 +4271,28 @@ async function runApplyAgentPrivate(
     const ownBrowserHandoff = pauses.some(
       (pause) => pause.blocker?.code === "browser_blocked",
     );
+    const useAuxiliaryHandoff = Boolean(
+      ownBrowserHandoff &&
+        handoffAuxiliaryTabSnapshot &&
+        sendOutcome !== "submitted",
+    );
     const finalReviewFilled = (): ApplyAgentResult["filled"] => {
+      if (useAuxiliaryHandoff) {
+        return handoffAuxiliaryTabSnapshot!.reviewFilled;
+      }
       const current = safeReviewFilled();
-      if (
-        !ownBrowserHandoff ||
-        sendOutcome === "submitted" ||
-        (!preSendReviewSnapshot && siteRejectedFilled.size === 0)
-      ) {
+      if (!ownBrowserHandoff || sendOutcome === "submitted") {
         return current;
       }
-      const preserved = [
-        ...(preSendReviewSnapshot?.filled ?? []),
-        ...siteRejectedFilled.values(),
-      ];
-      const merged = new Map<string, ApplyAgentResult["filled"][number]>();
-      const labelCounts = new Map<string, number>();
-      for (const entry of preserved) {
-        const normalizedLabel = normalizeFormQuestionPrompt(entry.label);
-        if (normalizedLabel) {
-          labelCounts.set(
-            normalizedLabel,
-            (labelCounts.get(normalizedLabel) ?? 0) + 1,
-          );
-        }
-      }
-      for (const entry of preserved) {
-        const key = entry.fieldKey ?? entry.label;
-        const normalizedLabel = normalizeFormQuestionPrompt(entry.label);
-        const wasCleared = entry.fieldKey
-          ? postSendClearedFieldKeys.has(entry.fieldKey)
-          : Boolean(
-              normalizedLabel &&
-              postSendClearedLabels.has(normalizedLabel) &&
-              labelCounts.get(normalizedLabel) === 1,
-            );
-        if (wasCleared) {
-          continue;
-        }
-        if (
-          redactVerificationText(entry.answer.value) === entry.answer.value &&
-          !wasObservedInPrivateMailbox(entry.answer.value)
-        ) {
-          merged.set(key, entry);
-        }
-      }
-      for (const entry of current) {
-        const key = entry.fieldKey ?? entry.label;
-        if (!merged.has(key)) {
-          const normalized = normalizeFormQuestionPrompt(entry.label);
-          for (const [existingKey, existing] of merged) {
-            if (
-              (!entry.fieldKey || !existing.fieldKey) &&
-              normalizeFormQuestionPrompt(existing.label) === normalized
-            ) {
-              merged.delete(existingKey);
-              break;
-            }
-          }
-        }
-        merged.set(key, entry);
-      }
-      return [...merged.values()];
+      return mergeOwnBrowserFilled({
+        current,
+        preSendSnapshotFilled: preSendReviewSnapshot?.filled,
+        siteRejectedFilled,
+        postSendClearedFieldKeys,
+        postSendClearedLabels,
+        isSafeValue: isSafeReviewEntry,
+        filterOrigin: primaryObservation?.origin ?? null,
+      });
     };
     const finalReviewAttachments = () =>
       resolveFinalReviewAttachments({
@@ -4187,6 +4308,12 @@ async function runApplyAgentPrivate(
             .map(([id]) => id),
         ),
         preSendReviewSnapshot,
+        ...(useAuxiliaryHandoff
+          ? {
+              ownBrowserAuxiliaryAttachments:
+                handoffAuxiliaryTabSnapshot!.attachments,
+            }
+          : {}),
       });
     const sanitizedAlreadyApplied = alreadyApplied
       ? {
@@ -4228,18 +4355,40 @@ async function runApplyAgentPrivate(
       ...(settledQuestionIds ? { settledQuestionIds } : {}),
       reason: sanitizedReason,
       steps: loop.steps,
-      finalUrl:
-        (primaryObservation as ApplyFormObservation | null)?.url ?? null,
-      filled,
+      finalUrl: useAuxiliaryHandoff
+        ? handoffAuxiliaryTabSnapshot!.finalUrl
+        : ((primaryObservation as ApplyFormObservation | null)?.url ?? null),
+      ...(ownBrowserHandoff && sendOutcome !== "submitted"
+        ? {
+            handoffEntryUrl: useAuxiliaryHandoff
+              ? handoffAuxiliaryTabSnapshot!.entryUrl
+              : primaryEntryUrl,
+          }
+        : {}),
+      filled: useAuxiliaryHandoff ? handoffAuxiliaryTabSnapshot!.filled : filled,
       attachments,
       reviewFilled: finalReviewFilled(),
-      reviewObservedFieldKeys: [...observedFields],
+      reviewObservedFieldKeys: useAuxiliaryHandoff
+        ? handoffAuxiliaryTabSnapshot!.observedFieldKeys
+        : [...observedFields],
       reviewAttachments: finalReviewAttachments(),
-      ...(postSendClearedFieldKeys.size
-        ? { postSendClearedFieldKeys: [...postSendClearedFieldKeys] }
+      ...((useAuxiliaryHandoff
+        ? handoffAuxiliaryTabSnapshot!.postSendClearedFieldKeys.length
+        : postSendClearedFieldKeys.size)
+        ? {
+            postSendClearedFieldKeys: useAuxiliaryHandoff
+              ? handoffAuxiliaryTabSnapshot!.postSendClearedFieldKeys
+              : [...postSendClearedFieldKeys],
+          }
         : {}),
-      ...(postSendClearedLabels.size
-        ? { postSendClearedLabels: [...postSendClearedLabels] }
+      ...((useAuxiliaryHandoff
+        ? handoffAuxiliaryTabSnapshot!.postSendClearedLabels.length
+        : postSendClearedLabels.size)
+        ? {
+            postSendClearedLabels: useAuxiliaryHandoff
+              ? handoffAuxiliaryTabSnapshot!.postSendClearedLabels
+              : [...postSendClearedLabels],
+          }
         : {}),
       pauses: sanitizedPauses,
       notes: sanitizedNotes,
@@ -4251,7 +4400,12 @@ async function runApplyAgentPrivate(
       questionContexts: occurrences.snapshot(),
       pickerAttempts: [],
       formPath: [],
-      stepReceipts: receipts.finish(primaryObservation, now().toISOString()),
+      stepReceipts: receipts.finish(
+        useAuxiliaryHandoff
+          ? handoffAuxiliaryTabSnapshot!.observation
+          : primaryObservation,
+        now().toISOString(),
+      ),
     };
   } catch (error) {
     if (signal.aborted) {

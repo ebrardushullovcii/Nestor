@@ -476,7 +476,7 @@ function refusesAttachment(body: unknown, name: string, depth = 0): boolean {
   if (typeof body === "string")
     return (
       (body.toLowerCase().includes(name) ||
-        /\b(?:file upload|upload|attachment|resume|file type)\b/iu.test(
+        /\b(?:file upload|upload|attachment|resume|file type|file size|invalid file|unsupported file|file too large|file exceeds)\b/iu.test(
           body,
         )) &&
       mutationResponseSaysError(body)
@@ -578,7 +578,7 @@ function attachmentUploadEvidence(
       (record) =>
         record.status === "rejected" &&
         order(record) > after &&
-        (lastCarrier?.status !== "accepted" ||
+        (record.carriesFile ||
           record.httpStatus === undefined ||
           record.httpStatus >= 400 ||
           record.blocked ||

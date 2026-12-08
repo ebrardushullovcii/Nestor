@@ -204,3 +204,50 @@ test.each([
     ).judgment,
   ).toBe(judgment);
 });
+
+test("XSSI-prefixed JSON 200 responses with null/false error fields are not misclassified as refused", async () => {
+  for (const body of [
+    `)]}'\n{"error":null,"errors":[],"failed":false,"status":"ok"}`,
+    `)]}'\r\n48\n[["sync",{"error":null,"failed":false}]]`,
+    `while(1);{"error":null,"result":"saved"}`,
+    `for(;;);{"error":false,"draft":"ok"}`,
+  ]) {
+    const checked = await inspectMutationResponse({
+      status: () => 200,
+      headers: () => ({ "content-type": "application/json; charset=utf-8" }),
+      text: () => Promise.resolve(body),
+    });
+    expect(checked.judgment).toBe("unconfirmed");
+    expect(checked.accepted).toBe(false);
+  }
+
+  const refused = await inspectMutationResponse({
+    status: () => 200,
+    headers: () => ({ "content-type": "application/json; charset=utf-8" }),
+    text: () => Promise.resolve(`)]}'\n{"error":"File too large"}`),
+  });
+  expect(refused.judgment).toBe("refused");
+  expect(refused.accepted).toBe(false);
+
+  // A multi-frame length-prefixed response whose later frame reports an error
+  // or is truncated must never confirm accepted from the first frame alone.
+  const framedRefusal = await inspectMutationResponse({
+    status: () => 200,
+    headers: () => ({ "content-type": "application/json; charset=utf-8" }),
+    text: () =>
+      Promise.resolve(
+        `)]}'\n21\n{"uploadId":"up_123"}\n26\n{"error":"File too large"}`,
+      ),
+  });
+  expect(framedRefusal.judgment).toBe("refused");
+  expect(framedRefusal.accepted).toBe(false);
+
+  const framedTruncated = await inspectMutationResponse({
+    status: () => 200,
+    headers: () => ({ "content-type": "application/json; charset=utf-8" }),
+    text: () =>
+      Promise.resolve(`)]}'\n21\n{"uploadId":"up_123"}\n15\n{"incomplete"`),
+  });
+  expect(framedTruncated.accepted).toBe(false);
+  expect(framedTruncated.judgment).toBe("unconfirmed");
+});

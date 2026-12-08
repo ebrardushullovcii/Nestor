@@ -51,6 +51,27 @@ describe("url-sanitization", () => {
         "https://jobs.acme.test/callback#access_token=abc&token_type=bearer",
       ),
     ).toBe("https://jobs.acme.test/callback");
+
+    // Cloudflare challenge query params are stripped while job IDs stay intact
+    expect(
+      sanitizeRecordedUrl(
+        "https://careers.employer.test/job?gh_jid=4965522101&__cf_chl_tk=abc123&__cf_chl_rt_tk=def456&_cf_chl_opt=1",
+      ),
+    ).toBe("https://careers.employer.test/job?gh_jid=4965522101");
+
+    // Nested percent-encoded URLs have their credentials stripped and mailbox redirects removed
+    expect(
+      sanitizeRecordedUrl(
+        "https://careers.employer.test/job?gh_jid=4965522101&returnTo=https%3A%2F%2Fauth.employer.test%2Fsignin%3Ftoken%3Dsecret-abc%26next%3D%2Fapply",
+      ),
+    ).toBe(
+      "https://careers.employer.test/job?gh_jid=4965522101&returnTo=https%3A%2F%2Fauth.employer.test%2Fsignin%3Fnext%3D%252Fapply",
+    );
+    expect(
+      sanitizeRecordedUrl(
+        "https://careers.employer.test/job?gh_jid=4965522101&returnTo=https%3A%2F%2Fmail.google.com%2Fmail%2Fu%2F0%2F%23inbox",
+      ),
+    ).toBe("https://careers.employer.test/job?gh_jid=4965522101");
   });
 
   it("rejects verification mailbox URLs and non-HTTP(S) schemes", () => {

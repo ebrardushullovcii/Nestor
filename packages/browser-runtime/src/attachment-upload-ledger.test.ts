@@ -735,3 +735,69 @@ test("a genuine upload survives more than sixty later raw requests", async () =>
   }, site.url);
   expect(await outcome()).toBe("accepted");
 });
+
+test("an unconfirmed 200 carrier followed by a non-carrier 200 sync mentioning the file stays unconfirmed unless the sync explicitly refuses the attachment", async () => {
+  const site = await startServer();
+  site.answers.set("/upload", {
+    status: 200,
+    type: "application/json; charset=utf-8",
+    body: `)]}'\n{"error":null,"status":"ok"}`,
+  });
+  site.answers.set("/sync", {
+    status: 200,
+    type: "application/json; charset=utf-8",
+    body: `)]}'\n{"error":"Unrelated draft sync warning","items":["previous failed build"]}`,
+  });
+  const formSite = await startServer(`<!doctype html><form>
+    <label for="resume">Attach files</label><input id="resume" name="resume" type="file">
+  </form><script>
+    const resume = document.getElementById("resume");
+    resume.addEventListener("change", async () => {
+      const file = resume.files[0];
+      const body = new FormData();
+      body.append("file", file);
+      await fetch(${JSON.stringify(`${site.url}/upload`)}, { method: "POST", body });
+      await fetch(${JSON.stringify(`${site.url}/sync`)}, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ draft: { attachmentName: file.name } }),
+      });
+    });
+  </script>`);
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await session.installPrepareOnlyGuard({
+    intermediateMutationsAuthorized: false,
+    attachmentUploadsAuthorized: true,
+    allowedOrigins: [],
+  });
+  await page.goto(`${formSite.url}/form`);
+  const control = (await session.readPage()).controls.find(
+    (entry) => entry.id === "resume",
+  )!;
+  const file = resumeFile("synthetic-cv.pdf");
+  await session.uploadFile(control.ref ?? `c${control.index}`, file);
+  const outcome = async () =>
+    (await session.readPage()).controls.find((entry) => entry.id === "resume")
+      ?.upload?.network;
+  await expect.poll(outcome).toBe("unconfirmed");
+
+  // An explicit attachment refusal on the sync endpoint still flips to rejected.
+  site.answers.set("/sync", {
+    status: 200,
+    type: "application/json; charset=utf-8",
+    body: `)]}'\n{"error":"Attachment file too large"}`,
+  });
+  await page.evaluate(
+    async ({ url, name }) => {
+      await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ draft: { attachmentName: name } }),
+      });
+    },
+    { url: `${site.url}/sync`, name: file.name },
+  );
+  await expect.poll(outcome).toBe("rejected");
+});

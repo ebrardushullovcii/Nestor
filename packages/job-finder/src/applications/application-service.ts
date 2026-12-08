@@ -2577,19 +2577,28 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       observation: prePress.observation,
                       review: filteredRecorded,
                     });
+                    const recordedUploads = filteredRecorded.attachments.map(
+                      ({ field, fileName, documentId }) => ({
+                        field,
+                        fileName,
+                        ...(documentId ? { documentId } : {}),
+                      }),
+                    );
                     saveProgress(
-                      attemptProgress ?? {
-                        pageUrl: prePress.observation.pageUrl,
-                        step: prePress.observation.step,
-                        filledFields: prePress.observation.answeredFields,
-                        uploadedFiles: filteredRecorded.attachments.map(
-                          ({ field, fileName, documentId }) => ({
-                            field,
-                            fileName,
-                            ...(documentId ? { documentId } : {}),
-                          }),
-                        ),
-                      },
+                      attemptProgress
+                        ? attemptProgress.uploadedFiles.length === 0 &&
+                          recordedUploads.length > 0
+                          ? {
+                              ...attemptProgress,
+                              uploadedFiles: recordedUploads,
+                            }
+                          : attemptProgress
+                        : {
+                            pageUrl: prePress.observation.pageUrl,
+                            step: prePress.observation.step,
+                            filledFields: prePress.observation.answeredFields,
+                            uploadedFiles: recordedUploads,
+                          },
                     );
                     persistReviewUploadReceipts(filteredRecorded);
                   }
@@ -2866,6 +2875,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     outcome.result.postSendClearedLabels,
                   )
                 : null;
+              const ownBrowserPause = outcome.result.pauses.some(
+                (pause) => pause.blocker?.code === "browser_blocked",
+              );
+              const scopedEarlierBase = ownBrowserPause
+                ? scopeReviewCardToSameOrigin(
+                    filteredEarlierBase,
+                    outcome.reviewCard,
+                  )
+                : filteredEarlierBase;
               review = filterInvalidatedReviewAttachments(
                 outcome.result.readyToSend ||
                   ["submitted", "uncertain"].includes(outcome.result.outcome)
@@ -2879,7 +2897,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       )
                     : outcome.reviewCard
                   : mergeApplyReviewCards(
-                      filteredEarlierBase,
+                      scopedEarlierBase,
                       outcome.reviewCard,
                       {
                         freshPreparation:
@@ -2993,7 +3011,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               : null;
       } else if (isOwnBrowserHandoff) {
         if (snapshot) {
-          review = supplementReviewFromSnapshot(snapshot.review, review);
+          const scopedSnapshotReview =
+            scopeReviewCardToSameOrigin(snapshot.review, review) ??
+            snapshot.review;
+          review = supplementReviewFromSnapshot(scopedSnapshotReview, review);
         } else if (
           !review &&
           earlierSend.some(
@@ -3411,6 +3432,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           ? parsed.origin + parsed.pathname
           : null;
       };
+      // Preserve non-secret job-identifying query params (e.g. ?gh_jid=...) on
+      // own-browser handoff URLs while stripping credentials, challenge params,
+      // fragments, and mailbox addresses.
+      const sanitizeOwnBrowserUrl = (
+        url: string | null | undefined,
+      ): string | null => {
+        const cleaned = sanitizeRecordedUrl(url);
+        if (!cleaned) return null;
+        const parsed = URL.parse(cleaned);
+        if (!parsed) return null;
+        parsed.hash = "";
+        return parsed.toString();
+      };
       const observedUrl = prepared?.finalUrl ?? result.replay.lastUrl ?? target;
       const pageUrl = safePageUrl(observedUrl);
       const isPublicEntryApplyUrl = (url: string): boolean => {
@@ -3448,12 +3482,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       };
       const safeTargetPath = safePageUrl(target);
       const targetHasQuery = Boolean(URL.parse(target)?.search);
+      const rawFinalUrl = prepared?.finalUrl ?? result.replay.lastUrl;
+      const rawEntryUrl = prepared?.handoffEntryUrl ?? null;
+      const targetOrigin = URL.parse(target)?.origin ?? null;
+      const finalOrigin = URL.parse(rawFinalUrl ?? "")?.origin ?? null;
+      const entryOrigin = URL.parse(rawEntryUrl ?? "")?.origin ?? null;
+      const snapshotOrigin =
+        URL.parse(snapshot?.observation.pageUrl ?? "")?.origin ?? null;
+      const preferEmployerCandidates = Boolean(
+        ((finalOrigin && targetOrigin && finalOrigin !== targetOrigin) ||
+          (entryOrigin && targetOrigin && entryOrigin !== targetOrigin)) &&
+          (!snapshotOrigin || snapshotOrigin === targetOrigin),
+      );
+      const ownBrowserUrlCandidates = preferEmployerCandidates
+        ? [rawFinalUrl, rawEntryUrl, snapshot?.observation.pageUrl]
+        : [snapshot?.observation.pageUrl, rawFinalUrl, rawEntryUrl];
       const publicApplyUrl = ownBrowser
-        ? [
-            snapshot?.observation.pageUrl,
-            prepared?.finalUrl ?? result.replay.lastUrl,
-          ]
-            .map(safePageUrl)
+        ? ownBrowserUrlCandidates
+            .map(sanitizeOwnBrowserUrl)
             .find((url): url is string =>
               Boolean(
                 url &&
@@ -3470,14 +3516,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           kind: step.kind,
           key: "site_access",
           scope: {
-            siteOrigin: new URL(pageUrl ?? target).origin,
+            siteOrigin: new URL(
+              (ownBrowser ? publicApplyUrl : null) ?? pageUrl ?? target,
+            ).origin,
           },
           prompt:
             ownBrowser?.instructions ??
             steps.map((entry) => entry.instructions).join("\n\n"),
           input: "text",
           options: [],
-          ...(ownBrowser ? { blockedUrl: publicApplyUrl ?? target } : {}),
+          ...(ownBrowser
+            ? {
+                blockedUrl:
+                  publicApplyUrl ?? sanitizeOwnBrowserUrl(target) ?? target,
+              }
+            : {}),
           ...(step.kind === "other" ? { pageUrl } : {}),
         });
         if (ownBrowser)
