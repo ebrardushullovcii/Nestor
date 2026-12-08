@@ -34,6 +34,8 @@ interface ProfileActiveSectionContentProps {
     "records.experiences",
     ProfileFieldArrayKeyName
   >;
+  experienceOptions?: readonly { value: string; label: string }[];
+  projectOptions?: readonly { value: string; label: string }[];
   isProfileMutationPending: boolean;
   isSourceDebugPending: (targetId: string) => boolean;
   isSourceInstructionPending: (targetId: string) => boolean;
@@ -59,6 +61,8 @@ export function ProfileActiveSectionContent({
   activeSection,
   backgroundArrays,
   experienceArray,
+  experienceOptions,
+  projectOptions,
   isProfileMutationPending,
   isSourceDebugPending,
   isSourceInstructionPending,
@@ -83,6 +87,8 @@ export function ProfileActiveSectionContent({
     background: (
       <ProfileBackgroundTab
         backgroundArrays={backgroundArrays}
+        {...(experienceOptions ? { experienceOptions } : {})}
+        {...(projectOptions ? { projectOptions } : {})}
         profileForm={profileForm}
       />
     ),

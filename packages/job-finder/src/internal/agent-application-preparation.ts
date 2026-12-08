@@ -1316,7 +1316,7 @@ export function buildApplyLetterDependencies(input: {
         [
           {
             role: "system",
-            content: `You write application documents for one person. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. The job posting supplies employer and role context. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`,
+            content: `You write application documents for one person. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer unless an experience record, original imported resume, or saved answer explicitly makes that connection. The job posting supplies employer and role context. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`,
           },
           {
             role: "user",
@@ -1768,10 +1768,7 @@ export function mergeApplyReviewCards(
   const mergedAnswers = [
     ...new Map(
       [...earlierAnswers, ...answers].map((answer) => [
-        answerKey(
-          earlierAnswers.includes(answer) ? previous : current,
-          answer,
-        ),
+        answerKey(earlierAnswers.includes(answer) ? previous : current, answer),
         answer,
       ]),
     ).values(),

@@ -237,6 +237,9 @@ export function normalizeSharedMemoryCandidates(
               ? candidate.normalizedValue
               : null,
           supportingContext: candidate.evidenceText,
+          experienceId: null,
+          employerName: null,
+          roleTitle: null,
           roleFamilies: [],
           projectIds: [],
           linkIds: [],

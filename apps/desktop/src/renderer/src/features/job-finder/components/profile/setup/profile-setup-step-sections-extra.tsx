@@ -18,6 +18,13 @@ import {
 } from "../profile-form-primitives";
 import { ProfileOptionalSection } from "../profile-optional-section";
 import { ProfileRecordCard } from "../profile-record-card";
+import {
+  ProofBankProvenanceFields,
+  deriveExperienceOptionsFromForm,
+  deriveProjectOptionsFromForm,
+  describeActiveProofProvenance,
+  joinProfileSummaryParts,
+} from "../profile-background-sections";
 import { PreferredApplicationLinksField } from "../preferred-application-links-field";
 import type { RenderFooter } from "./profile-setup-step-sections";
 
@@ -36,6 +43,12 @@ function ProfileSetupStorySection(props: {
   const differentiatorsId = "profile-setup-field-narrative-differentiators";
   const careerTransitionId = "profile-setup-field-narrative-career-transition";
   const motivationThemesId = "profile-setup-field-narrative-motivation-themes";
+  const experienceOptions = deriveExperienceOptionsFromForm(
+    props.profileForm.watch("records.experiences"),
+  );
+  const projectOptions = deriveProjectOptionsFromForm(
+    props.profileForm.watch("projects"),
+  );
 
   return (
     <section aria-labelledby="profile-setup-extras-story-heading">
@@ -135,6 +148,9 @@ function ProfileSetupStorySection(props: {
                   claim: "",
                   heroMetric: "",
                   supportingContext: "",
+                  experienceId: "",
+                  employerName: "",
+                  roleTitle: "",
                   roleFamilies: "",
                   projectIds: "",
                   linkIds: "",
@@ -153,12 +169,29 @@ function ProfileSetupStorySection(props: {
                 id={`proof-record-${entry.id}`}
                 key={entry.fieldKey}
                 summary={
-                  props.profileForm.watch(`proofBank.${index}.heroMetric`) ||
-                  props.profileForm.watch(`proofBank.${index}.claim`) ||
-                  props.profileForm.watch(
-                    `proofBank.${index}.supportingContext`,
-                  ) ||
-                  "Add the claim and strongest supporting detail."
+                  joinProfileSummaryParts([
+                    describeActiveProofProvenance({
+                      experienceId: props.profileForm.watch(
+                        `proofBank.${index}.experienceId`,
+                      ),
+                      employerName: props.profileForm.watch(
+                        `proofBank.${index}.employerName`,
+                      ),
+                      roleTitle: props.profileForm.watch(
+                        `proofBank.${index}.roleTitle`,
+                      ),
+                      projectIds: props.profileForm.watch(
+                        `proofBank.${index}.projectIds`,
+                      ),
+                      experienceOptions,
+                      projectOptions,
+                    }).summary,
+                    props.profileForm.watch(`proofBank.${index}.heroMetric`) ||
+                      props.profileForm.watch(`proofBank.${index}.claim`) ||
+                      props.profileForm.watch(
+                        `proofBank.${index}.supportingContext`,
+                      ),
+                  ]) || "Add the claim and strongest supporting detail."
                 }
                 title={
                   props.profileForm.watch(`proofBank.${index}.title`)?.trim() ||
@@ -206,6 +239,13 @@ function ProfileSetupStorySection(props: {
                       )}
                     />
                   </Field>
+                  <ProofBankProvenanceFields
+                    entryId={entry.id}
+                    experienceOptions={experienceOptions}
+                    index={index}
+                    profileForm={props.profileForm}
+                    projectOptions={projectOptions}
+                  />
                   <Field className="md:col-span-2">
                     <FieldLabel htmlFor={`proof-record-${entry.id}-claim`}>
                       Claim

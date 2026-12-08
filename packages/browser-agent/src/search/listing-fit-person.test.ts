@@ -87,3 +87,66 @@ test("an empty rule leaves the fit key as it was, so an upgrade re-scores nothin
     "securityClearance",
   ]);
 });
+
+test("empty proofBank keeps fit keys stable while populated proofBank carries resolved provenance and project links", () => {
+  expect(buildListingFitPerson(profile(null)).proofBank).toEqual([]);
+
+  const legacyProfile = CandidateProfileSchema.parse({
+    ...profile(null),
+    experiences: [
+      {
+        id: "exp_harbor",
+        companyName: "Harbor Data L.L.C",
+        title: "Database Consultant",
+        achievements: ["Cut billing query latency by 55% across SQL servers."],
+      },
+    ],
+    projects: [
+      {
+        id: "proj_cli",
+        name: "LedgerBench",
+        role: "Creator",
+        summary: "SQLite WAL benchmark suite.",
+      },
+    ],
+    proofBank: [
+      {
+        id: "proof_legacy",
+        title: "Database Consultant",
+        claim: "Cut billing query latency by 55% across SQL servers.",
+        heroMetric: "55%",
+      },
+      {
+        id: "proof_project",
+        title: "CLI benchmark",
+        claim: "Published WAL benchmark suite.",
+        projectIds: ["proj_cli"],
+      },
+    ],
+  });
+  const person = buildListingFitPerson(legacyProfile);
+  expect(person.proofBank[0]?.provenance).toMatchObject({
+    attribution: "experience",
+    source: "inferred",
+    experienceId: "exp_harbor",
+    employerName: "Harbor Data L.L.C",
+    roleTitle: "Database Consultant",
+  });
+  expect(person.proofBank[1]).toMatchObject({
+    projectIds: ["proj_cli"],
+    provenance: {
+      attribution: "project",
+      source: "saved",
+      label: "Project: LedgerBench",
+    },
+  });
+
+  // Changing only a proof's project link changes the serialized fit evidence.
+  const withoutProject = buildListingFitPerson({
+    ...legacyProfile,
+    proofBank: legacyProfile.proofBank.map((entry, idx) =>
+      idx === 1 ? { ...entry, projectIds: [] } : entry,
+    ),
+  });
+  expect(JSON.stringify(withoutProject)).not.toBe(JSON.stringify(person));
+});

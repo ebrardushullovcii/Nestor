@@ -157,6 +157,8 @@ describe("createApplySystemPrompt", () => {
         "Missing records do not prove No for specific factual questions",
       );
       expect(prompt).toContain("storedFactId optional");
+      expect(prompt).toContain("proofBank[].provenance");
+      expect(prompt).toContain("never transfer across employers");
       expect(prompt).toContain("workAuthorizationInOwnWords");
       expect(prompt).toContain("willingToTravel");
       expect(prompt).toContain("ask only for missing commitments");
@@ -259,9 +261,7 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain(
         "never mark a prior uncertain send failed from an access wall",
       );
-      expect(prompt).toContain(
-        "promise an Answer sheet before answers exist",
-      );
+      expect(prompt).toContain("promise an Answer sheet before answers exist");
       expect(prompt).toContain(
         "never for unread Turnstile/anti-bot walls or another country's posting",
       );

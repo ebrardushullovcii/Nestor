@@ -1,3 +1,8 @@
+import {
+  resolveProofBankProvenance,
+  toModelProofBankProvenance,
+  type ModelProofBankProvenance,
+} from "@nestor/contracts";
 import { z } from "zod";
 import { buildResumeSkillContextFilter } from "./resume-skill-context";
 
@@ -21,6 +26,7 @@ export interface ResumeGenerationEvidenceItem {
   text: string;
   scope: ResumeGenerationEvidenceScope;
   profileRecordId: string | null;
+  provenance?: ModelProofBankProvenance;
 }
 
 export interface ParsedEvidenceLinkedText {
@@ -207,20 +213,24 @@ export function buildResumeGenerationEvidenceCatalog(
     });
   });
 
-  input.profile.proofBank.forEach((proof) => {
-    for (const [field, text] of [
-      ["claim", proof.claim],
-      ["heroMetric", proof.heroMetric],
-      ["supportingContext", proof.supportingContext],
-    ] as const) {
-      pushEvidenceItem(items, seenIds, {
-        id: `proof:${proof.id}:${field}`,
-        text,
-        scope: "proof",
-        profileRecordId: proof.id,
-      });
-    }
-  });
+  resolveProofBankProvenance(input.profile).forEach(
+    ({ entry: proof, provenance }) => {
+      const modelProvenance = toModelProofBankProvenance(provenance);
+      for (const [field, text] of [
+        ["claim", proof.claim],
+        ["heroMetric", proof.heroMetric],
+        ["supportingContext", proof.supportingContext],
+      ] as const) {
+        pushEvidenceItem(items, seenIds, {
+          id: `proof:${proof.id}:${field}`,
+          text,
+          scope: "proof",
+          profileRecordId: proof.id,
+          provenance: modelProvenance,
+        });
+      }
+    },
+  );
 
   if ("evidence" in input && input.evidence) {
     for (const field of [

@@ -1,6 +1,7 @@
-import type {
-  CandidateProfile,
-  CandidateWorkEligibility,
+import {
+  formatProofBankForModel,
+  type CandidateProfile,
+  type CandidateWorkEligibility,
 } from "@nestor/contracts";
 
 /**
@@ -41,7 +42,10 @@ export function buildListingFitPerson(profile: CandidateProfile) {
     education: profile.education.filter((entry) => !entry.isDraft),
     certifications: profile.certifications.filter((entry) => !entry.isDraft),
     projects: profile.projects,
-    proofBank: profile.proofBank,
+    // Profiles with no proofBank entries serialize `[]` and keep their exact
+    // upgrade fit key; profiles with proof points receive full resolved
+    // provenance and invalidate whenever attribution or project links change.
+    proofBank: formatProofBankForModel(profile),
     spokenLanguages: profile.spokenLanguages,
     // A few extracted skills or roles do not prove that every resume fact was
     // imported. Retain its evidence; explicit structured edits take precedence.

@@ -202,3 +202,152 @@ describe("model-facts URL sanitization", () => {
     expect(text).toContain("https://jobs.acme.test/roles/55?id=55");
   });
 });
+
+describe("model-facts proof-bank employer provenance", () => {
+  it("supplies employer-bound and explicit unattributed proof provenance in owner facts", () => {
+    const sources = makeSources([]);
+    sources.profile = CandidateProfileSchema.parse({
+      ...sources.profile,
+      experiences: [
+        {
+          id: "exp_current",
+          companyName: "Northwind Commerce",
+          title: "Senior Full-Stack Engineer",
+          startDate: "2024-01",
+          isCurrent: true,
+          achievements: [
+            "Reduced storefront checkout page latency by 35% via edge caching.",
+          ],
+        },
+        {
+          id: "exp_prior",
+          companyName: "Harbor Data L.L.C",
+          title: "Database Consultant",
+          startDate: "2021-06",
+          endDate: "2023-12",
+          achievements: [
+            "Optimized SQL Server stored procedures and indexes, cutting billing query times by up to 55%.",
+          ],
+        },
+      ],
+      projects: [
+        {
+          id: "proj_cli",
+          name: "LedgerBench",
+          role: "Creator",
+          summary: "SQLite WAL benchmark tool.",
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_sql",
+          title: "Database Consultant",
+          claim:
+            "Optimized SQL Server stored procedures and indexes, cutting billing query times by up to 55%.",
+          heroMetric: "55%",
+        },
+        {
+          id: "proof_project",
+          title: "Benchmark CLI",
+          claim: "Built LedgerBench for WAL throughput profiling.",
+          projectIds: ["proj_cli"],
+        },
+        {
+          id: "proof_unlinked",
+          title: "Workshop instructor",
+          claim: "Delivered observability training to 60 engineers.",
+        },
+      ],
+    });
+
+    const messages = applicationModelFactsMessages(sources, false);
+    expect(messages.owner).toContain(
+      "Each proofBank entry carries a provenance block",
+    );
+    expect(messages.owner).toContain(
+      "never transfer a result from one employer to another",
+    );
+
+    const jsonStart = messages.owner.indexOf("{");
+    const ownerFacts = JSON.parse(messages.owner.slice(jsonStart)) as {
+      proofBank: Array<{
+        id: string;
+        provenance: {
+          attribution: string;
+          source: string;
+          employerName: string | null;
+          roleTitle: string | null;
+          experienceId: string | null;
+          label: string;
+          projects?: Array<{ id: string; name: string }>;
+          note?: string;
+        };
+      }>;
+      storedFactCatalog: Array<{
+        id: string;
+        at?: string;
+        value?: unknown;
+      }>;
+    };
+
+    const sqlProof = ownerFacts.proofBank.find(
+      (entry) => entry.id === "proof_sql",
+    );
+    expect(sqlProof?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_prior",
+      employerName: "Harbor Data L.L.C",
+      roleTitle: "Database Consultant",
+      label: "Harbor Data L.L.C — Database Consultant",
+    });
+
+    const projectProof = ownerFacts.proofBank.find(
+      (entry) => entry.id === "proof_project",
+    );
+    expect(projectProof?.provenance).toMatchObject({
+      attribution: "project",
+      source: "saved",
+      employerName: null,
+      label: "Project: LedgerBench",
+      projects: [{ id: "proj_cli", name: "LedgerBench" }],
+    });
+
+    const unlinkedProof = ownerFacts.proofBank.find(
+      (entry) => entry.id === "proof_unlinked",
+    );
+    expect(unlinkedProof?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      employerName: null,
+      experienceId: null,
+      label: "Unattributed (no employer or project linked)",
+    });
+    expect(unlinkedProof?.provenance.note).toContain("Do not attribute");
+
+    // Verify storedFactCatalog JSON Pointers still resolve exact scalars inside
+    // the owner payload alongside provenance-enriched proofBank entries.
+    const resolvePointer = (root: unknown, pointer: string): unknown =>
+      pointer
+        .slice(1)
+        .split("/")
+        .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"))
+        .reduce<unknown>((current, key) => {
+          if (Array.isArray(current)) return current[Number(key)];
+          if (current && typeof current === "object") {
+            return (current as Record<string, unknown>)[key];
+          }
+          return undefined;
+        }, root);
+
+    const pointerEntries = ownerFacts.storedFactCatalog.filter(
+      (entry): entry is { id: string; at: string } =>
+        typeof entry.at === "string",
+    );
+    expect(pointerEntries.length).toBeGreaterThan(0);
+    for (const entry of pointerEntries) {
+      const target = resolvePointer(ownerFacts, entry.at);
+      expect(["string", "number", "boolean"]).toContain(typeof target);
+    }
+  });
+});

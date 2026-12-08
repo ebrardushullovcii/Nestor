@@ -207,6 +207,22 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "verified_open_at",
     definition: "INTEGER",
   },
+  // Explicit employer/role provenance for proof-bank records; empty in older files.
+  {
+    table: "profile_proof_bank",
+    column: "experience_id",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_proof_bank",
+    column: "employer_name",
+    definition: "TEXT",
+  },
+  {
+    table: "profile_proof_bank",
+    column: "role_title",
+    definition: "TEXT",
+  },
 ];
 
 const JOBS = `

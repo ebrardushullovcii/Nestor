@@ -24,7 +24,13 @@ import { Button } from "@renderer/components/ui/button";
 import { ListReadError } from "@renderer/features/job-lists";
 import { ScreenReadWarning } from "./screen-read-warning";
 import { useStoredSettings } from "./use-stored-settings";
-import { useStoredProfile, useProfileRecordPage } from "./use-stored-profile";
+import {
+  useStoredProfile,
+  useProfileRecordPage,
+  useProfileExperienceRecords,
+  useProfileProjectChoices,
+} from "./use-stored-profile";
+import { formatProofBankExperienceOptions } from "@renderer/features/job-finder/lib/profile-editor";
 import { editorProfile, profileEdits } from "./profile-edits";
 import { RecoveredProfileDraft } from "./recovered-profile-draft";
 import { getDefaultProfileRoute } from "@renderer/features/job-finder/lib/job-finder-utils";
@@ -164,6 +170,43 @@ export function StoredProfileScreen() {
       section === "background",
     ),
     proof = useProfileRecordPage("proofBank", section === "background");
+  const loadedExperienceRecords = useProfileExperienceRecords(
+    section === "background",
+  );
+  const loadedProjectChoices = useProfileProjectChoices(
+    section === "background",
+  );
+  const experienceOptions = useMemo(() => {
+    const byId = new Map(
+      loadedExperienceRecords.map((record) => [record.id, record]),
+    );
+    for (const row of saved.upsert) {
+      if (row.collection !== "experiences") continue;
+      if (row.record.isDraft) {
+        byId.delete(row.record.id);
+        continue;
+      }
+      byId.set(row.record.id, row.record);
+    }
+    for (const row of saved.remove) {
+      if (row.collection === "experiences") byId.delete(row.id);
+    }
+    return formatProofBankExperienceOptions([...byId.values()]);
+  }, [loadedExperienceRecords, saved]);
+  const projectOptions = useMemo(() => {
+    const byId = new Map(
+      loadedProjectChoices.map((choice) => [choice.value, choice]),
+    );
+    for (const row of saved.upsert) {
+      if (row.collection !== "projects") continue;
+      const label = row.record.name.trim() || row.record.id;
+      byId.set(row.record.id, { value: row.record.id, label });
+    }
+    for (const row of saved.remove) {
+      if (row.collection === "projects") byId.delete(row.id);
+    }
+    return [...byId.values()];
+  }, [loadedProjectChoices, saved]);
   const onDirtyChange = useCallback(
     (value: boolean, blockNavigation = false) => {
       setDirty(value);
@@ -387,7 +430,9 @@ export function StoredProfileScreen() {
               </>
             ) : (
               <Button
-                disabled={enabledSites.loading || enabledSites.unguided.length === 0}
+                disabled={
+                  enabledSites.loading || enabledSites.unguided.length === 0
+                }
                 onClick={() =>
                   void workflow.checkEnabledSites(enabledSites.unguided)
                 }
@@ -528,6 +573,8 @@ export function StoredProfileScreen() {
         profile={profile}
         searchPreferences={store.goals}
         sourceInfo={store.overview}
+        experienceOptions={experienceOptions}
+        projectOptions={projectOptions}
         recordPaging={paging}
         recordSummary={store.overview}
         recordStatus={

@@ -7,6 +7,10 @@ import type {
   JobSearchPreferences,
   CommitProfileEditsInput,
 } from "@nestor/contracts";
+import {
+  formatProofBankExperienceOptions,
+  type ProofBankExperienceOption,
+} from "@renderer/features/job-finder/lib/profile-editor";
 import { getJobFinderErrorDetail } from "@renderer/features/job-finder/lib/describe-failure";
 
 /** Personal fields have a small read. History is fetched only in requested pages. */
@@ -212,4 +216,101 @@ export function useAllProfileRecords(revision: unknown) {
     };
   }, [revision]);
   return { records, error };
+}
+
+export type ProfileExperienceChoice = ProofBankExperienceOption;
+
+export interface ProfileProjectChoice {
+  value: string;
+  label: string;
+}
+
+function useAllCollectionRows(
+  collection: ProfileRecordCollection,
+  enabled: boolean,
+): readonly ProfileRecord[] {
+  const [rows, setRows] = useState<ProfileRecord[]>([]);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const readAll = async () => {
+      const collected: ProfileRecord[] = [];
+      let after = 0;
+      for (;;) {
+        const page = await window.nestor.jobs.run("list_profile_records", {
+          collection,
+          after,
+          limit: 100,
+        });
+        collected.push(...page.rows);
+        if (page.nextCursor === null) return collected;
+        after = page.nextCursor;
+      }
+    };
+    void readAll().then(
+      (collected) => {
+        if (live) setRows(collected);
+      },
+      () => {
+        // Leave existing choices intact if a background read fails transiently.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [collection, enabled, revision]);
+
+  useEffect(
+    () =>
+      window.nestor.jobs.onChange((change) => {
+        if (change.cause === "profile") setRevision((value) => value + 1);
+      }),
+    [],
+  );
+
+  return rows;
+}
+
+/**
+ * Loads every saved non-draft work experience record across all pages
+ * independently of the Experience tab's pagination so proof-bank provenance
+ * pickers can disambiguate repeat stints by date range or ID.
+ */
+export function useProfileExperienceRecords(
+  enabled: boolean,
+): readonly Extract<ProfileRecord, { collection: "experiences" }>["record"][] {
+  const rows = useAllCollectionRows("experiences", enabled);
+  return rows.flatMap((row) => {
+    if (row.collection !== "experiences" || row.record.isDraft) return [];
+    return [row.record];
+  });
+}
+
+/**
+ * Loads every saved non-draft work experience across all pages independently of
+ * the Experience tab's pagination so proof-bank provenance pickers always have
+ * the full employer/role list with repeat stints disambiguated.
+ */
+export function useProfileExperienceChoices(
+  enabled: boolean,
+): readonly ProfileExperienceChoice[] {
+  const records = useProfileExperienceRecords(enabled);
+  return formatProofBankExperienceOptions(records);
+}
+
+/**
+ * Loads every saved project across all pages so proof-bank provenance summaries
+ * accurately display linked projects even when a profile has >25 projects.
+ */
+export function useProfileProjectChoices(
+  enabled: boolean,
+): readonly ProfileProjectChoice[] {
+  const rows = useAllCollectionRows("projects", enabled);
+  return rows.flatMap((row) => {
+    if (row.collection !== "projects") return [];
+    const label = row.record.name.trim() || row.record.id;
+    return [{ value: row.record.id, label }];
+  });
 }

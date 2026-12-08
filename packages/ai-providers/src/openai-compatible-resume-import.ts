@@ -1,4 +1,5 @@
 import {
+  formatProofBankForModel,
   ResumeImportTargetSectionSchema,
   ResumeImportConflictChoiceSchema,
   type AgentProviderStatus,
@@ -324,7 +325,7 @@ export function buildResumeImportStageInstructions(
         "Read for reusable application evidence in narrative, proof_point, answer_bank and application_identity. Return the useful, evidenced suggestions directly; empty candidates are valid when no such evidence exists.",
         "Never invent sensitive facts such as work authorization, sponsorship, relocation, notice period, availability, or salary expectations.",
         "For application_identity, use keys preferredEmail, preferredPhone, or preferredLinkUrls (an array of public URLs explicitly present in the resume, never internal link IDs). Label preferredLinkUrls as Links to include in applications.",
-        "Use proof_point.record.<id> with a short achievement title, claim, exact heroMetric and supportingContext, plus roleFamilies, projectIds or linkIds when supported. A work-history bullet can also be a proof point. Keep attribution, numbers and units as written. Leave degrees and certifications to the background stage. Use concise narratives supported by the document.",
+        "Use proof_point.record.<id> with a short achievement title, claim, exact heroMetric, supportingContext, and employerName and roleTitle matching the exact work-history role where the achievement happened (or null if it came from an independent project or cannot be tied to one employer), plus roleFamilies, projectIds or linkIds when supported. A work-history bullet can also be a proof point. Keep attribution, numbers and units as written. Leave degrees and certifications to the background stage. Use concise narratives supported by the document.",
       ].join(" ");
     default:
       return "Return conservative grounded candidates only.";
@@ -510,6 +511,7 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
   const sharedPayload = {
     existingProfile: compactSavedContext({
       ...input.stageInput.existingProfile,
+      proofBank: formatProofBankForModel(input.stageInput.existingProfile),
       baseResume: {
         ...input.stageInput.existingProfile.baseResume,
         textContent: null,
@@ -658,7 +660,12 @@ export async function adjudicateOpenAiCompatibleResumeImportCandidates(input: {
       'Example candidate: {"target":{"section":"experience","key":"record","recordId":"experience_1"},"label":"Current role","value":{"title":"Engineer"},"confidence":0.9,"evidenceText":"Senior Engineer at Acme","sourceBlockIds":["b1"],"notes":[],"alternatives":[],"conflictChoices":[{"id":"c1","sourceLabel":"Text extraction","sourceKind":"document_text","confidence":0.85,"valuePreview":"Engineer","recommended":true}],"visualEvidence":[]}',
     ].join(" "),
     payload: {
-      existingProfile: input.adjudicationInput.existingProfile,
+      existingProfile: {
+        ...input.adjudicationInput.existingProfile,
+        proofBank: formatProofBankForModel(
+          input.adjudicationInput.existingProfile,
+        ),
+      },
       existingSearchPreferences:
         input.adjudicationInput.existingSearchPreferences,
       documentBundle: {

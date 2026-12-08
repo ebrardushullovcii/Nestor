@@ -65,11 +65,10 @@ export function applicationResumeFactsMessage(
     >;
   },
 ): string {
-  const compactedAttemptProgress = input.earlierAttemptProgress?.map(
-    (entry) =>
-      entry.sends
-        ? { ...entry, sends: entry.sends.map(compactSendObservation) }
-        : entry,
+  const compactedAttemptProgress = input.earlierAttemptProgress?.map((entry) =>
+    entry.sends
+      ? { ...entry, sends: entry.sends.map(compactSendObservation) }
+      : entry,
   );
   const compactedUncertainSends = input.uncertainSendObservations?.map(
     compactSendObservation,
@@ -747,7 +746,7 @@ export function applicationModelFactsMessages(
   };
   return {
     owner:
-      "The person's facts (applicant record: saved Profile and original imported resume; saved answers are supplied separately). A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. proofBank entries name no employer. Attribute a result to an employer using experiences[].achievements, the original imported resume or a saved answer that makes that connection:\n" +
+      'The person\'s facts (applicant record: saved Profile and original imported resume; saved answers are supplied separately). A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project; never transfer a result from one employer to another, and never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection:\n' +
       serializeApplicationData(ownerFacts),
     completeHistory: history.completeBlocks,
     partialHistory: history.partialBlock,

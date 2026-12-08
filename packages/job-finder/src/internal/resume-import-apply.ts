@@ -5,6 +5,7 @@ import {
   isFreshStartCandidateProfile,
   CompensationPreferenceSchema,
   JobSearchPreferencesSchema,
+  resolveProofEntryProvenance,
   type CandidateProfile,
   type JobSearchPreferences,
   type ResumeImportFieldCandidate,
@@ -23,7 +24,14 @@ import {
   parseLocationParts,
 } from "./profile-merge";
 import { partitionStrengthsAndSkills } from "./profile-setup-strengths-partition";
-import { toCandidateListValues, toStringArray } from "./resume-import-common";
+import {
+  buildEffectiveExperiencesForProofReconciliation,
+  proofHasExplicitProvenance,
+  sameProofPoint,
+  sameProofProvenance,
+  toCandidateListValues,
+  toStringArray,
+} from "./resume-import-common";
 import {
   candidateScore,
   isListTarget,
@@ -110,6 +118,9 @@ function isProofPointValue(value: object): value is {
   claim?: unknown;
   heroMetric?: unknown;
   supportingContext?: unknown;
+  experienceId?: unknown;
+  employerName?: unknown;
+  roleTitle?: unknown;
   roleFamilies?: unknown;
   projectIds?: unknown;
   linkIds?: unknown;
@@ -218,6 +229,16 @@ function buildResolvedSelection(
                 typeof value.supportingContext === "string"
                   ? value.supportingContext
                   : null,
+              experienceId:
+                typeof value.experienceId === "string"
+                  ? value.experienceId
+                  : null,
+              employerName:
+                typeof value.employerName === "string"
+                  ? value.employerName
+                  : null,
+              roleTitle:
+                typeof value.roleTitle === "string" ? value.roleTitle : null,
               roleFamilies: toStringArray(value.roleFamilies),
               projectIds: toStringArray(value.projectIds),
               linkIds: toStringArray(value.linkIds),
@@ -636,50 +657,109 @@ function mergeImportedWorkEligibility(
   };
 }
 
+function findMatchingProofBankEntry(
+  entries: readonly CandidateProfile["proofBank"][number][],
+  incoming: CandidateProfile["proofBank"][number],
+  experiences: readonly CandidateProfile["experiences"][number][],
+): CandidateProfile["proofBank"][number] | undefined {
+  const matches = entries.filter((saved) =>
+    sameProofPoint(saved, incoming, experiences),
+  );
+  if (matches.length === 0) return undefined;
+  if (matches.length === 1) return matches[0];
+
+  // Multiple existing records share the same text/metric across different
+  // employers or projects: only merge when provenance matches uniquely.
+  const exactProvenanceMatches = matches.filter((saved) =>
+    sameProofProvenance(saved, incoming, experiences),
+  );
+  if (exactProvenanceMatches.length === 1) return exactProvenanceMatches[0];
+
+  if (proofHasExplicitProvenance(incoming)) {
+    const legacyUnlinked = matches.filter(
+      (saved) => !proofHasExplicitProvenance(saved),
+    );
+    if (legacyUnlinked.length === 1) return legacyUnlinked[0];
+  }
+  return undefined;
+}
+
+function uniqueExactIds(values: readonly string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
 function mergeProofBankEntries(
   existing: CandidateProfile["proofBank"],
   extracted: CandidateProfile["proofBank"],
+  experiences: CandidateProfile["experiences"],
+  projects: CandidateProfile["projects"],
+  matchExperiences: CandidateProfile["experiences"] = experiences,
 ): CandidateProfile["proofBank"] {
   if (extracted.length === 0) {
     return existing;
   }
 
-  const existingByKey = new Map(
-    existing.map((entry) => [
-      normalizeText(`${entry.title}|${entry.claim}`),
-      entry,
-    ]),
-  );
-
   const merged = [...existing];
   const usedIds = new Set(existing.map((entry) => entry.id));
   extracted.forEach((entry, index) => {
-    const key = normalizeText(`${entry.title}|${entry.claim}`);
-    const match = existingByKey.get(key);
+    const match = findMatchingProofBankEntry(merged, entry, matchExperiences);
     const baseId = `proof_${index}_${normalizeText(entry.title).replaceAll(" ", "_")}`;
     let id = match?.id ?? baseId;
     for (let suffix = 1; !match && usedIds.has(id); suffix += 1)
       id = `${baseId}_${suffix}`;
     usedIds.add(id);
-    const record = {
+    const baseRecord: CandidateProfile["proofBank"][number] = {
       id,
       title: match?.title ?? entry.title,
       claim: match?.claim ?? entry.claim,
       heroMetric: match?.heroMetric ?? entry.heroMetric,
       supportingContext: match?.supportingContext ?? entry.supportingContext,
+      experienceId: match?.experienceId ?? entry.experienceId ?? null,
+      employerName: match?.employerName ?? entry.employerName ?? null,
+      roleTitle: match?.roleTitle ?? entry.roleTitle ?? null,
       roleFamilies: uniqueStrings([
         ...(match?.roleFamilies ?? []),
         ...entry.roleFamilies,
       ]),
-      projectIds: uniqueStrings([
+      projectIds: uniqueExactIds([
         ...(match?.projectIds ?? []),
         ...entry.projectIds,
       ]),
-      linkIds: uniqueStrings([...(match?.linkIds ?? []), ...entry.linkIds]),
+      linkIds: uniqueExactIds([...(match?.linkIds ?? []), ...entry.linkIds]),
     };
+    // Only link an experienceId from explicitly supplied employer/role fields.
+    // Never persist inferred provenance as saved fields on unattributed proofs,
+    // and never persist an unaccepted/synthetic experience ID or collapse when
+    // another stint for the same employer+role is arriving in the same import.
+    const hasExplicitEmployerOrRole = Boolean(
+      !baseRecord.experienceId &&
+      (baseRecord.employerName?.trim() || baseRecord.roleTitle?.trim()),
+    );
+    const resolved = hasExplicitEmployerOrRole
+      ? resolveProofEntryProvenance(baseRecord, {
+          experiences: matchExperiences,
+          projects,
+        })
+      : null;
+    const resolvedExperienceSaved = Boolean(
+      resolved?.experienceId &&
+      experiences.some(
+        (exp) => !exp.isDraft && exp.id === resolved.experienceId,
+      ),
+    );
+    const record: CandidateProfile["proofBank"][number] =
+      resolved &&
+      resolved.source === "saved" &&
+      resolved.attribution === "experience" &&
+      resolved.experienceId &&
+      resolvedExperienceSaved
+        ? {
+            ...baseRecord,
+            experienceId: resolved.experienceId,
+          }
+        : baseRecord;
     if (match) merged.splice(merged.indexOf(match), 1, record);
     else merged.push(record);
-    existingByKey.set(key, record);
   });
   return merged;
 }
@@ -803,6 +883,37 @@ function mergeResolvedSelectionIntoWorkspace(
     return input.existingPreferred ?? input.existingPrimary;
   };
 
+  const mergedExperiences = mergeExperienceRecords(
+    profile.experiences,
+    selection.experiences,
+    {
+      replaceAchievementsForRecordIds: candidates
+        .filter(
+          (candidate) =>
+            candidate.id === replaceExperienceAchievementsForCandidateId &&
+            candidate.resolution === "auto_applied" &&
+            candidate.sourceKind === "model_experience" &&
+            candidate.target.section === "experience" &&
+            candidate.target.key === "record",
+        )
+        .flatMap((candidate) =>
+          candidate.target.recordId ? [candidate.target.recordId] : [],
+        ),
+    },
+  );
+  const mergedProjects = mergeProjectRecords(
+    profile.projects,
+    selection.projects,
+  );
+  const proofMatchExperiences = buildEffectiveExperiencesForProofReconciliation(
+    mergedExperiences,
+    candidates.filter(
+      (candidate) =>
+        candidate.resolution === "needs_review" ||
+        candidate.resolution === "auto_applied",
+    ),
+  );
+
   return {
     profile: CandidateProfileSchema.parse({
       ...profile,
@@ -877,7 +988,13 @@ function mergeResolvedSelectionIntoWorkspace(
         ...profile.narrative,
         ...(selection.scalarFields.narrative ?? {}),
       },
-      proofBank: mergeProofBankEntries(profile.proofBank, selection.proofBank),
+      proofBank: mergeProofBankEntries(
+        profile.proofBank,
+        selection.proofBank,
+        mergedExperiences,
+        mergedProjects,
+        proofMatchExperiences,
+      ),
       // A resume that says "EU citizen, no sponsorship needed" answers the two
       // questions every application form asks; saved answers are never
       // replaced by an import.
@@ -934,31 +1051,14 @@ function mergeResolvedSelectionIntoWorkspace(
         ? uniqueStrings(selection.scalarFields.locations)
         : profile.locations,
       skills: uniqueStrings([...profile.skills, ...partitionedSkills.skills]),
-      experiences: mergeExperienceRecords(
-        profile.experiences,
-        selection.experiences,
-        {
-          replaceAchievementsForRecordIds: candidates
-            .filter(
-              (candidate) =>
-                candidate.id === replaceExperienceAchievementsForCandidateId &&
-                candidate.resolution === "auto_applied" &&
-                candidate.sourceKind === "model_experience" &&
-                candidate.target.section === "experience" &&
-                candidate.target.key === "record",
-            )
-            .flatMap((candidate) =>
-              candidate.target.recordId ? [candidate.target.recordId] : [],
-            ),
-        },
-      ),
+      experiences: mergedExperiences,
       education: mergeEducationRecords(profile.education, selection.education),
       certifications: mergeCertificationRecords(
         profile.certifications,
         selection.certifications,
       ),
       links: mergedLinks,
-      projects: mergeProjectRecords(profile.projects, selection.projects),
+      projects: mergedProjects,
       spokenLanguages: mergeLanguageRecords(
         profile.spokenLanguages,
         selection.spokenLanguages,

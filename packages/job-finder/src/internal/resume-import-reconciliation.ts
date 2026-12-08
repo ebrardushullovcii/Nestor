@@ -4,7 +4,9 @@ import {
   ResumeImportFieldCandidateSchema,
   hasProfileSetupPlaceholderValue,
   isFreshStartCandidateProfile,
+  normalizeProofEntityName,
   normalizePublicLinkUrl,
+  type CandidateExperience,
   type CandidateProfile,
   type JobSearchPreferences,
   type ResumeDocumentBundle,
@@ -14,6 +16,7 @@ import {
 
 import {
   areEquivalentRecordCandidates,
+  buildEffectiveExperiencesForProofReconciliation,
   isClearlyResumeDateRange,
   isObject,
   sameProofPoint,
@@ -982,6 +985,11 @@ function normalizeRecordCandidateValue(
           typeof value.supportingContext === "string"
             ? value.supportingContext
             : null,
+        experienceId:
+          typeof value.experienceId === "string" ? value.experienceId : null,
+        employerName:
+          typeof value.employerName === "string" ? value.employerName : null,
+        roleTitle: typeof value.roleTitle === "string" ? value.roleTitle : null,
         roleFamilies: toStringArray(value.roleFamilies),
         projectIds: toStringArray(value.projectIds),
         linkIds: toStringArray(value.linkIds),
@@ -1292,6 +1300,13 @@ const RECORD_FILLABLE_FIELDS = new Set([
   "achievements",
   "skills",
   "isCurrent",
+  "experienceId",
+  "employerName",
+  "roleTitle",
+  "roleFamilies",
+  "projectIds",
+  "linkIds",
+  "heroMetric",
 ]);
 
 function enrichRecordCandidateFromSiblings(
@@ -1353,15 +1368,26 @@ function enrichRecordCandidateFromSiblings(
       }
       const current = merged[key];
       if (Array.isArray(current) && Array.isArray(siblingValue)) {
-        const union = uniqueStrings([
+        const stringValues = [
           ...current.filter(
             (entry): entry is string => typeof entry === "string",
           ),
           ...siblingValue.filter(
             (entry): entry is string => typeof entry === "string",
           ),
-        ]);
-        if (union.length !== current.length) {
+        ];
+        const union =
+          key === "projectIds" || key === "linkIds"
+            ? [
+                ...new Set(
+                  stringValues.map((entry) => entry.trim()).filter(Boolean),
+                ),
+              ]
+            : uniqueStrings(stringValues);
+        if (
+          union.length !== current.length ||
+          union.some((item, index) => item !== current[index])
+        ) {
           merged[key] = union;
           changed = true;
         }
@@ -2114,6 +2140,16 @@ function recordDetailsAlreadySaved(
   return Object.entries(incoming).every(([key, value]) => {
     if (key === "id" || key === "isDraft" || value === null) return true;
     if (Array.isArray(value)) {
+      if (key === "projectIds" || key === "linkIds") {
+        const savedExactIds = new Set(
+          toStringArray(saved[key])
+            .map((item) => item.trim())
+            .filter(Boolean),
+        );
+        return toStringArray(value).every((item) =>
+          savedExactIds.has(item.trim()),
+        );
+      }
       const savedValues = new Set(toStringArray(saved[key]).map(normalizeText));
       return toStringArray(value).every((item) =>
         savedValues.has(normalizeText(item)),
@@ -2121,6 +2157,12 @@ function recordDetailsAlreadySaved(
     }
     if (typeof value === "string") {
       if (!value.trim()) return true;
+      if (key === "experienceId") {
+        return (
+          value.trim() ===
+          (typeof saved[key] === "string" ? saved[key].trim() : "")
+        );
+      }
       if (
         key === "summary" &&
         toNarrativeStringArray(saved.achievements).some(
@@ -2132,6 +2174,18 @@ function recordDetailsAlreadySaved(
         return (
           canonicalizeRecordDateText(value) ===
           canonicalizeRecordDateText(saved[key])
+        );
+      }
+      if (
+        key === "employerName" ||
+        key === "companyName" ||
+        key === "roleTitle"
+      ) {
+        return (
+          normalizeProofEntityName(value) ===
+          normalizeProofEntityName(
+            typeof saved[key] === "string" ? saved[key] : "",
+          )
         );
       }
       return (
@@ -2199,6 +2253,7 @@ function linkCandidateMatchesWorkspace(
 function recordCandidateMatchesWorkspace(
   profile: CandidateProfile,
   candidate: ResumeImportFieldCandidate,
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): boolean {
   if (candidate.target.section === "experience") {
     return profile.experiences.some(
@@ -2234,8 +2289,10 @@ function recordCandidateMatchesWorkspace(
   }
 
   if (candidate.target.section === "proof_point") {
-    return profile.proofBank.some((saved) =>
-      sameProofPoint(saved, candidate.value),
+    return profile.proofBank.some(
+      (saved) =>
+        sameProofPoint(saved, candidate.value, experiences) &&
+        recordDetailsAlreadySaved(saved, candidate.value),
     );
   }
 
@@ -2270,11 +2327,12 @@ function candidateMatchesWorkspace(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
   candidate: ResumeImportFieldCandidate,
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): boolean {
   return (
     scalarValueMatchesWorkspace(profile, searchPreferences, candidate) ||
     listCandidateMatchesWorkspace(profile, searchPreferences, candidate) ||
-    recordCandidateMatchesWorkspace(profile, candidate)
+    recordCandidateMatchesWorkspace(profile, candidate, experiences)
   );
 }
 
@@ -2680,6 +2738,7 @@ function compareRecordCandidates(
 
 function groupCandidatesForReconciliation(
   candidates: readonly ResumeImportFieldCandidate[],
+  experiences?: readonly CandidateProfile["experiences"][number][],
 ): ResumeImportFieldCandidate[][] {
   const groups: ResumeImportFieldCandidate[][] = [];
   const scalarGroups = new Map<string, ResumeImportFieldCandidate[]>();
@@ -2687,12 +2746,13 @@ function groupCandidatesForReconciliation(
   for (const candidate of candidates) {
     if (isRecordTarget(candidate)) {
       const existingGroup = groups.find((group) =>
-        candidate.target.section === "education"
+        candidate.target.section === "education" ||
+        candidate.target.section === "proof_point"
           ? group.every((existing) =>
-              areEquivalentRecordCandidates(existing, candidate),
+              areEquivalentRecordCandidates(existing, candidate, experiences),
             )
           : group.some((existing) =>
-              areEquivalentRecordCandidates(existing, candidate),
+              areEquivalentRecordCandidates(existing, candidate, experiences),
             ),
       );
 
@@ -2720,6 +2780,7 @@ function resolutionReasonForCandidate(
   searchPreferences: JobSearchPreferences,
   candidate: ResumeImportFieldCandidate,
   resolution: ResumeImportFieldCandidate["resolution"],
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): string {
   switch (resolution) {
     case "auto_applied":
@@ -2729,7 +2790,14 @@ function resolutionReasonForCandidate(
         ? "composite_confidence_recommended_abstain"
         : "insufficient_confidence_or_evidence";
     case "rejected":
-      if (candidateMatchesWorkspace(profile, searchPreferences, candidate)) {
+      if (
+        candidateMatchesWorkspace(
+          profile,
+          searchPreferences,
+          candidate,
+          experiences,
+        )
+      ) {
         return "already_matches_workspace_value";
       }
 
@@ -2780,6 +2848,7 @@ function applyCandidateResolution(
   candidate: ResumeImportFieldCandidate,
   resolution: ResumeImportFieldCandidate["resolution"],
   resolutionReasonOverride?: string,
+  experiences: readonly CandidateExperience[] = profile.experiences,
 ): ResumeImportFieldCandidate {
   const resolvedAt =
     resolution === "auto_applied" ? new Date().toISOString() : null;
@@ -2807,6 +2876,7 @@ function applyCandidateResolution(
         searchPreferences,
         candidate,
         resolution,
+        experiences,
       ),
     resolvedAt,
   });
@@ -3385,6 +3455,12 @@ export function reconcileCandidates(
     .filter((candidate) => candidate.target.key === "fullName")
     .map((candidate) => identityConflicts.get(candidate.id))
     .find((conflict): conflict is string => Boolean(conflict));
+  const effectiveExperiences = buildEffectiveExperiencesForProofReconciliation(
+    profile.experiences,
+    normalizedCandidates.filter(
+      (candidate) => recommendationForCandidate(candidate) !== "abstain",
+    ),
+  );
   const candidatesForGrouping: ResumeImportFieldCandidate[] = [];
 
   for (const candidate of normalizedCandidates) {
@@ -3430,13 +3506,22 @@ export function reconcileCandidates(
       continue;
     }
 
-    if (candidateMatchesWorkspace(profile, searchPreferences, candidate)) {
+    if (
+      candidateMatchesWorkspace(
+        profile,
+        searchPreferences,
+        candidate,
+        effectiveExperiences,
+      )
+    ) {
       resolved.push(
         applyCandidateResolution(
           profile,
           searchPreferences,
           candidate,
           "rejected",
+          undefined,
+          effectiveExperiences,
         ),
       );
       continue;
@@ -3479,7 +3564,10 @@ export function reconcileCandidates(
     candidatesForGrouping.push(candidate);
   }
 
-  for (const group of groupCandidatesForReconciliation(candidatesForGrouping)) {
+  for (const group of groupCandidatesForReconciliation(
+    candidatesForGrouping,
+    effectiveExperiences,
+  )) {
     const sorted = [...group].sort(
       (left, right) => candidateScore(right) - candidateScore(left),
     );
@@ -3524,6 +3612,8 @@ export function reconcileCandidates(
             searchPreferences,
             candidate,
             resolution,
+            undefined,
+            effectiveExperiences,
           );
           recordGroupResolved.push(resolvedCandidate);
         });

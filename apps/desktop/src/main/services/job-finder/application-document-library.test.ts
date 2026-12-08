@@ -340,7 +340,8 @@ describe("ApplicationDocumentLibrary", () => {
         ...base,
         job: {
           ...base.job,
-          description: "Lead distributed GraphQL federation gateway architecture.",
+          description:
+            "Lead distributed GraphQL federation gateway architecture.",
           keySkills: ["GraphQL"],
         },
         profile: {
@@ -390,5 +391,81 @@ describe("ApplicationDocumentLibrary", () => {
     );
     expect(skillEvidence?.text).toContain("SkillItem13");
     expect(skillEvidence?.text).toContain("SkillItem16");
+  });
+
+  it("labels proof-bank evidence with employer provenance or explicit unattributed status", async () => {
+    const base = createGrounding();
+    const attributed = await library.propose({
+      kind: "short_response",
+      grounding: {
+        ...base,
+        profile: {
+          ...base.profile,
+          experiences: [
+            {
+              ...base.profile.experiences[0]!,
+              id: "exp_harbor",
+              companyName: "Harbor Data L.L.C",
+              title: "Database Consultant",
+              achievements: [
+                "Optimized SQL Server stored procedures, cutting query latency by 55%.",
+              ],
+            },
+          ],
+          proofBank: [
+            {
+              ...base.profile.proofBank[0]!,
+              id: "proof_harbor",
+              title: "Query optimization",
+              claim:
+                "Optimized SQL Server stored procedures, cutting query latency by 55%.",
+              heroMetric: "55% faster queries",
+              supportingContext: null,
+              experienceId: "exp_harbor",
+              employerName: "Harbor Data L.L.C",
+              roleTitle: "Database Consultant",
+            },
+          ],
+        },
+      },
+    });
+    const proofEvidence = attributed.evidence.find(
+      (entry) => entry.id === "proof.proof_harbor",
+    );
+    expect(proofEvidence?.label).toBe(
+      "Query optimization (Harbor Data L.L.C — Database Consultant)",
+    );
+
+    const unattributed = await library.propose({
+      kind: "short_response",
+      grounding: {
+        ...base,
+        profile: {
+          ...base.profile,
+          experiences: [],
+          projects: [],
+          proofBank: [
+            {
+              ...base.profile.proofBank[0]!,
+              id: "proof_unlinked",
+              title: "Independent win",
+              claim: "Published an open engineering guide for workflow teams.",
+              heroMetric: null,
+              supportingContext: null,
+              experienceId: null,
+              employerName: null,
+              roleTitle: null,
+              projectIds: [],
+            },
+          ],
+        },
+      },
+    });
+    const unlinkedEvidence = unattributed.evidence.find(
+      (entry) => entry.id === "proof.proof_unlinked",
+    );
+    expect(unlinkedEvidence?.label).toBe(
+      "Independent win (unattributed — no employer or project linked)",
+    );
   });
 });

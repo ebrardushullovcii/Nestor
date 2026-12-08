@@ -1414,12 +1414,23 @@ async function completeDeferredSharedMemoryStage(input: {
       : [];
     const rawSharedMemoryCandidates = result.candidates.map(
       (candidate, index) =>
-        toCandidate(bundle, runId, "model_shared_memory", now, candidate, index),
+        toCandidate(
+          bundle,
+          runId,
+          "model_shared_memory",
+          now,
+          candidate,
+          index,
+        ),
     );
 
     if (rawSharedMemoryCandidates.length === 0) {
       await ctx.repository.upsertResumeImportRun(
-        withSharedMemoryTiming(persistedRun, stageTiming, stageFallbackWarnings),
+        withSharedMemoryTiming(
+          persistedRun,
+          stageTiming,
+          stageFallbackWarnings,
+        ),
       );
       return;
     }
@@ -1868,8 +1879,8 @@ async function runResumeImportWorkflowInProcess(
           searchPreferences: input.searchPreferences,
           documentBundle: bundle,
           visionArtifact: visionNeeded ? input.visionArtifact : null,
-          // Re-read imports cached before the education coverage prompt.
-          promptVersion: "resume-analysis-prompts-v4",
+          // Re-read imports cached before proof-bank employer provenance prompt.
+          promptVersion: "resume-analysis-prompts-v5",
           textProviderStatus: ctx.aiClient.getStatus(),
           visionProviderStatus:
             visionNeeded && input.visionArtifact && ctx.visionProvider
@@ -2027,7 +2038,8 @@ async function runResumeImportWorkflowInProcess(
     modelRoles: {
       text: { status: "not_started" },
       vision: {
-        status: visionNeeded && input.visionArtifact ? "not_started" : "skipped",
+        status:
+          visionNeeded && input.visionArtifact ? "not_started" : "skipped",
       },
       adjudication: { status: "not_started" },
     },
@@ -2063,9 +2075,9 @@ async function runResumeImportWorkflowInProcess(
         : "Resume vision provider is not configured; text import continued.";
     const canRunVision = Boolean(
       visionNeeded &&
-        visionArtifact &&
-        visionArtifact.pages.length > 0 &&
-        visionProvider,
+      visionArtifact &&
+      visionArtifact.pages.length > 0 &&
+      visionProvider,
     );
     const visionStartedAt = canRunVision ? textStartedAt : null;
     const visionTimeoutMs = canRunVision

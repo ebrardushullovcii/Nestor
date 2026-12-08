@@ -137,9 +137,14 @@ export function projectResumeRecord(record: ProfileRecord): unknown {
     case "proofBank": {
       const value = record.record;
       return {
+        title: value.title,
         claim: value.claim,
         heroMetric: value.heroMetric,
         supportingContext: value.supportingContext,
+        experienceId: value.experienceId,
+        employerName: value.employerName,
+        roleTitle: value.roleTitle,
+        projectIds: value.projectIds,
       };
     }
   }

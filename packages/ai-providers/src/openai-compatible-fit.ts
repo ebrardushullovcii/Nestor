@@ -1,5 +1,6 @@
 import {
   FitRecommendationSchema,
+  formatProofBankForModel,
   JobPostingSchema,
   MatchLocationReachSchema,
   PreferenceAlignmentStateSchema,
@@ -7,6 +8,7 @@ import {
   type CandidateProfile,
   type JobPosting,
   type JobSearchPreferences,
+  type ModelProofBankProvenance,
 } from "@nestor/contracts";
 
 import type { AssessJobFitInput, JobFitJudgmentResult } from "./shared";
@@ -221,6 +223,22 @@ function plainEligibility(profile: CandidateProfile) {
   };
 }
 
+function fitProofProvenance(provenance: ModelProofBankProvenance) {
+  return {
+    attribution: provenance.attribution,
+    source: provenance.source,
+    label: provenance.label,
+    ...(provenance.experienceId
+      ? { experienceId: provenance.experienceId }
+      : {}),
+    ...(provenance.employerName
+      ? { employerName: provenance.employerName }
+      : {}),
+    ...(provenance.roleTitle ? { roleTitle: provenance.roleTitle } : {}),
+    ...(provenance.projects?.length ? { projects: provenance.projects } : {}),
+  };
+}
+
 function compactPerson(profile: CandidateProfile) {
   return {
     headline: profile.headline,
@@ -243,13 +261,19 @@ function compactPerson(profile: CandidateProfile) {
       outcome: project.outcome ? boundedText(project.outcome, 400) : null,
       skills: boundedList(project.skills, 12),
     })),
-    proofBank: profile.proofBank.slice(0, 8).map((proof) => ({
-      title: boundedText(proof.title, 160),
-      claim: boundedText(proof.claim, 600),
-      supportingContext: proof.supportingContext
-        ? boundedText(proof.supportingContext, 400)
-        : null,
-    })),
+    proofBank: formatProofBankForModel(profile)
+      .slice(0, 8)
+      .map((proof) => ({
+        provenance: fitProofProvenance(proof.provenance),
+        title: boundedText(proof.title, 160),
+        claim: boundedText(proof.claim, 600),
+        heroMetric: proof.heroMetric
+          ? boundedText(proof.heroMetric, 200)
+          : null,
+        supportingContext: proof.supportingContext
+          ? boundedText(proof.supportingContext, 400)
+          : null,
+      })),
     spokenLanguages: profile.spokenLanguages,
     skills: [
       ...new Set([
@@ -404,12 +428,17 @@ export function buildFullFitPerson(profile: CandidateProfile) {
       outcome: project.outcome,
       skills: project.skills,
     })),
-    proofBank: profile.proofBank.map((proof) => ({
+    // Shared formatter ensures full assessment and verdict invalidation keys
+    // carry resolved provenance and project links (while omitting empty lists
+    // and verbose repeated notes to stay within the listing-read token budget).
+    proofBank: formatProofBankForModel(profile).map((proof) => ({
       id: proof.id,
       title: proof.title,
       claim: proof.claim,
       heroMetric: proof.heroMetric,
       supportingContext: proof.supportingContext,
+      ...(proof.projectIds.length > 0 ? { projectIds: proof.projectIds } : {}),
+      provenance: fitProofProvenance(proof.provenance),
     })),
     spokenLanguages: profile.spokenLanguages,
     resumeText: profile.baseResume.textContent,

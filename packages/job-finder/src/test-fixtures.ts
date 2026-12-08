@@ -183,6 +183,9 @@ export function createSeed(): TestSeed {
             "Adoption reached 80% of core product surfaces within two quarters.",
           supportingContext:
             "Worked across product, engineering, and operations to standardize component and content patterns.",
+          experienceId: null,
+          employerName: null,
+          roleTitle: null,
           roleFamilies: ["product design", "design systems", "platform"],
           projectIds: [],
           linkIds: ["link_1"],
