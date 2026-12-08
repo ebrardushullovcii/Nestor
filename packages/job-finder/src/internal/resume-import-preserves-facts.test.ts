@@ -1658,5 +1658,56 @@ describe("resume import preserves saved facts", () => {
     expect(
       drillProofs.some((entry) => entry.experienceId === "exp_orchid_stint_1"),
     ).toBe(true);
+
+    // Reused positional recordId ("experience_1") from two readers describing
+    // different roles must not drop Stint 2 regardless of candidate ordering.
+    const collidingOtherRole = {
+      ...candidate("experience", "record", {
+        companyName: "Cedar Labs",
+        title: "Backend Engineer",
+        startDate: "2018-01",
+        endDate: "2019-12",
+        isCurrent: false,
+      }),
+      id: "cand_other_role_pos1",
+      target: {
+        section: "experience" as const,
+        key: "record",
+        recordId: "experience_1",
+      },
+      confidence: 0.9,
+      resolution: "needs_review" as const,
+      resolutionReason: null,
+    };
+    const collidingStint2 = {
+      ...incomingCandidates[0]!,
+      id: "cand_stint2_pos1",
+      target: {
+        section: "experience" as const,
+        key: "record",
+        recordId: "experience_1",
+      },
+    };
+    const collidingProof = {
+      ...incomingCandidates[1]!,
+      id: "cand_proof_pos1_check",
+    };
+
+    for (const ordered of [
+      [collidingOtherRole, collidingStint2, collidingProof],
+      [collidingStint2, collidingOtherRole, collidingProof],
+    ]) {
+      const reconciledOrdered = reconcileCandidates(
+        singleStintProfile,
+        createSeed().searchPreferences,
+        ordered,
+        undefined,
+        { readByModel: true },
+      );
+      expect(
+        reconciledOrdered.find((item) => item.id === "cand_proof_pos1_check")
+          ?.resolution,
+      ).not.toBe("rejected");
+    }
   });
 });

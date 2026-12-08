@@ -637,10 +637,13 @@ export function buildEffectiveExperiencesForProofReconciliation(
       typeof candidate.value.title === "string"
         ? candidate.value.title.trim()
         : "";
-    const id =
+    const requestedId =
       (typeof candidate.value.id === "string" && candidate.value.id.trim()) ||
       candidate.target.recordId?.trim() ||
       `incoming_${candidate.id}`;
+    const id = effective.some((existing) => existing.id.trim() === requestedId)
+      ? `incoming_${candidate.id}`
+      : requestedId;
     const incomingRecord: CandidateExperience = {
       id,
       companyName,
@@ -672,7 +675,6 @@ export function buildEffectiveExperiencesForProofReconciliation(
 
     const alreadyTracked = effective.some(
       (existing) =>
-        existing.id.trim() === incomingRecord.id.trim() ||
         areEquivalentExperienceRecords(existing, incomingRecord) ||
         areEquivalentExperienceStubs(existing, incomingRecord),
     );
