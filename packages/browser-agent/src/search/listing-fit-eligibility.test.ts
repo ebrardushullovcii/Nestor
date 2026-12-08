@@ -420,7 +420,7 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
   );
   expect(messages[0].content).toContain("undisclosed pay carries no deduction");
   expect(messages[0].content).toContain(
-    "do not set p.status conflict or deduct score points just because pay is unpublished.",
+    "Do not set p.status conflict or deduct score points just because pay is unpublished.",
   );
   expect(messages[0].content).toContain(
     "a prior application to a different role without an exhausted cap or cooldown",
