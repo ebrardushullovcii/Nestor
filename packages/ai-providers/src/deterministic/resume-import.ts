@@ -796,6 +796,8 @@ export function buildDeterministicResumeImportStageExtraction(
           claim: strongestAchievement,
           heroMetric: null,
           supportingContext: entry.summary,
+          employerName: entry.companyName ?? null,
+          roleTitle: entry.title ?? null,
           roleFamilies: [],
           projectIds: [],
           linkIds: [],

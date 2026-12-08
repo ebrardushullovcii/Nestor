@@ -91,7 +91,7 @@ const PROOF_STOP_WORDS = new Set(
 );
 
 const AUXILIARY_NEGATION_PATTERN =
-  /\b(?:no|not|never|neither|nor|cannot|can['’]t|can\s+t|didn['’]t|didn\s+t|doesn['’]t|doesn\s+t|don['’]t|don\s+t|won['’]t|won\s+t|wouldn['’]t|wouldn\s+t|couldn['’]t|couldn\s+t|shouldn['’]t|shouldn\s+t|hasn['’]t|hasn\s+t|haven['’]t|haven\s+t|hadn['’]t|hadn\s+t|isn['’]t|isn\s+t|aren['’]t|aren\s+t|wasn['’]t|wasn\s+t|weren['’]t|weren\s+t|failed|failing|unable)\b/gu;
+  /\b(?:no|not|never|neither|nor|without|cannot|can['’]t|can\s+t|didn['’]t|didn\s+t|doesn['’]t|doesn\s+t|don['’]t|don\s+t|won['’]t|won\s+t|wouldn['’]t|wouldn\s+t|couldn['’]t|couldn\s+t|shouldn['’]t|shouldn\s+t|hasn['’]t|hasn\s+t|haven['’]t|haven\s+t|hadn['’]t|hadn\s+t|isn['’]t|isn\s+t|aren['’]t|aren\s+t|wasn['’]t|wasn\s+t|weren['’]t|weren\s+t|failed|failing|unable)\b/gu;
 
 function extractAuxiliaryNegations(normalizedText: string): Set<string> {
   return new Set(
@@ -344,7 +344,7 @@ const RATE_DENOMINATOR_SOURCE =
   "picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|ps|ns|µs|μs|us|ms|sec|min|hr|wk|mo|yr|s|h|d";
 
 const METRIC_TOKEN_PATTERN = new RegExp(
-  String.raw`(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])(?:\s*(?:([$€£¥₹₩])\s*)|(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*)|(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*))?(?:(?<![+\-\u2212\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212]))?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
+  String.raw`(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])\s*)?(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*)?(?:(?<![+\-\u2212\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
   "giu",
 );
 
@@ -381,12 +381,11 @@ export function extractMetricTokens(
     .toLowerCase();
   const metrics = new Set<string>();
   for (const match of prepared.matchAll(METRIC_TOKEN_PATTERN)) {
-    const rawSign = match[1] ?? match[6] ?? "";
-    const rawPrefixCurrency =
-      match[2] ?? match[3] ?? match[4] ?? match[5] ?? "";
-    const num = match[7] ?? "";
-    let rawUnit = match[8] ?? match[9] ?? "";
-    let rawSuffixCurrency = match[10] ?? match[11] ?? "";
+    const rawSign = match[1] ?? match[4] ?? "";
+    const rawPrefixCurrency = match[2] ?? match[3] ?? "";
+    const num = match[5] ?? "";
+    let rawUnit = match[6] ?? match[7] ?? "";
+    let rawSuffixCurrency = match[8] ?? match[9] ?? "";
     if (!num) continue;
     if (
       !rawPrefixCurrency &&
@@ -594,30 +593,29 @@ function scoreCandidatesAgainstProof(
   experiences: readonly CandidateExperience[],
   projects: readonly CandidateProject[],
 ): CandidateMatchScore[] {
-  const proofCombined = [
-    entry.title,
-    entry.claim,
-    entry.heroMetric,
-    entry.supportingContext,
-  ]
+  const primaryProofCombined = [entry.title, entry.claim, entry.heroMetric]
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ");
-  const allProofMetrics = [...extractMetricTokens(proofCombined)];
-  const auxiliaryFieldsWithNegation = [
-    entry.title,
-    entry.heroMetric,
-    entry.supportingContext,
-  ]
-    .map((part) => normalizeMatchText(part))
-    .filter(
-      (normalized) =>
-        normalized.length > 0 && extractAuxiliaryNegations(normalized).size > 0,
-    );
+  const primaryProofMetrics = [...extractMetricTokens(primaryProofCombined)];
+  const auxiliaryTitleAndHero = [entry.title, entry.heroMetric]
+    .map((part) => {
+      const normalized = normalizeMatchText(part);
+      return {
+        normalized,
+        hasMetrics: extractMetricTokens(part).size > 0,
+        hasNegation: extractAuxiliaryNegations(normalized).size > 0,
+      };
+    })
+    .filter((field) => field.normalized.length > 0);
   const normalizedClaim = normalizeMatchText(entry.claim);
+  const normalizedSupportingContext = normalizeMatchText(
+    entry.supportingContext,
+  );
   const claimTokens = contentTokens(entry.claim);
 
   const scoreUnits = (
     units: readonly string[],
+    normalizedSummary: string | null = null,
   ): Omit<
     CandidateMatchScore,
     "kind" | "id" | "ownerKey" | "experience" | "project"
@@ -633,21 +631,38 @@ function scoreCandidatesAgainstProof(
       const unitTokens = contentTokens(unit);
       const unitMetrics = extractMetricTokens(unit);
 
-      // Every quantitative metric (including sign) across title, claim,
-      // heroMetric, and supportingContext must exist in THIS specific
-      // achievement/project unit so no unverified figure or opposite sign can
-      // ever attribute a proof point to an employer.
-      const unitMetricsAgree = allProofMetrics.every((metric) =>
+      // Every quantitative metric (including sign) across title, claim, and
+      // heroMetric must exist in THIS specific achievement/project unit.
+      const unitMetricsAgree = primaryProofMetrics.every((metric) =>
         unitMetrics.has(metric),
       );
       if (!unitMetricsAgree) continue;
 
       anyUnitMetricsAgree = true;
-      const auxiliaryAddsNegation = auxiliaryFieldsWithNegation.some(
-        (normalizedField) => normalizedField !== normalizedUnit,
+
+      // Any non-empty supportingContext on an unlinked proof must itself be
+      // verbatim grounded on this exact record (equal to the matched unit or
+      // the experience's saved summary), so unverified or contradictory prose
+      // can never inherit an inferred employer link.
+      const supportingContextGrounded =
+        normalizedSupportingContext.length === 0 ||
+        normalizedSupportingContext === normalizedUnit ||
+        (normalizedSummary !== null &&
+          normalizedSupportingContext === normalizedSummary);
+
+      // Guard title and heroMetric against unverified negations and against
+      // swapping metrics across clauses in a multi-metric bullet.
+      const auxiliaryRejected = auxiliaryTitleAndHero.some(
+        (field) =>
+          (field.hasNegation && field.normalized !== normalizedUnit) ||
+          (field.hasMetrics &&
+            unitMetrics.size > 1 &&
+            !normalizedUnit.includes(field.normalized)),
       );
+
       if (
-        !auxiliaryAddsNegation &&
+        supportingContextGrounded &&
+        !auxiliaryRejected &&
         normalizedClaim.length > 0 &&
         normalizedClaim === normalizedUnit
       ) {
@@ -691,12 +706,15 @@ function scoreCandidatesAgainstProof(
       (part): part is string => Boolean(part?.trim()),
     );
     if (units.length === 0) continue;
+    const normalizedSummary = experience.summary?.trim()
+      ? normalizeMatchText(experience.summary)
+      : null;
     candidates.push({
       kind: "experience",
       id: experience.id,
       ownerKey: exactEmployerOwnerKey(experience.companyName, experience.id),
       experience,
-      ...scoreUnits(units),
+      ...scoreUnits(units, normalizedSummary),
     });
   }
 
@@ -710,7 +728,7 @@ function scoreCandidatesAgainstProof(
       id: project.id,
       ownerKey: `project:${project.id}`,
       project,
-      ...scoreUnits(units),
+      ...scoreUnits(units, null),
     });
   }
 

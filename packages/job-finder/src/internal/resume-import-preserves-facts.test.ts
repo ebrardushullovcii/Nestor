@@ -1208,35 +1208,39 @@ describe("resume import preserves saved facts", () => {
       ],
     };
 
-    const incoming = [
-      candidate("proof_point", "record", {
-        title: "Deploy reliability",
-        claim: "Improved deploy reliability.",
-        supportingContext: "Cut rollback time by 50%.",
-        employerName: "Orchid",
-        roleTitle: "Staff Engineer",
-      }),
-    ].map((item, index) => ({
-      ...item,
-      id: `cand_repeat_stint_${index}`,
-      target: { ...item.target, recordId: `proof_repeat_stint_${index}` },
-      resolution: "needs_review" as const,
-      resolutionReason: null,
-    }));
+    const incomingMetric = [
+      {
+        ...candidate("proof_point", "record", {
+          title: "Deploy reliability",
+          claim: "Improved deploy reliability.",
+          supportingContext: "Cut rollback time by 50%.",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
+        }),
+        id: "cand_repeat_stint_metric",
+        target: {
+          section: "proof_point" as const,
+          key: "record",
+          recordId: "proof_repeat_stint_metric",
+        },
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+    ];
 
-    const reconciled = reconcileCandidates(
+    const reconciledMetric = reconcileCandidates(
       seededProfile,
       createSeed().searchPreferences,
-      incoming,
+      incomingMetric,
       undefined,
       { readByModel: true },
     );
-    expect(reconciled[0]?.resolution).not.toBe("rejected");
+    expect(reconciledMetric[0]?.resolution).not.toBe("rejected");
 
-    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+    const afterMetric = applyResolvedResumeImportCandidatesToWorkspace({
       profile: seededProfile,
       searchPreferences: createSeed().searchPreferences,
-      candidates: reconciled.map((item) => ({
+      candidates: reconciledMetric.map((item) => ({
         ...item,
         resolution: "auto_applied",
       })),
@@ -1247,22 +1251,86 @@ describe("resume import preserves saved facts", () => {
 
     // Earlier stint stays untouched without the unscoped 50% context.
     expect(
-      applied.proofBank.find((entry) => entry.id === "proof_earlier_stint"),
+      afterMetric.proofBank.find((entry) => entry.id === "proof_earlier_stint"),
     ).toMatchObject({
       experienceId: "exp_orchid_stint_1",
       supportingContext: null,
+      linkIds: [],
     });
     // Incoming 50% context is stored separately without pinning to either stint.
-    const unscopedRollbacks = applied.proofBank.find(
-      (entry) =>
-        entry.title === "Deploy reliability" &&
-        entry.supportingContext === "Cut rollback time by 50%.",
-    );
-    expect(unscopedRollbacks).toMatchObject({
+    expect(
+      afterMetric.proofBank.find(
+        (entry) =>
+          entry.title === "Deploy reliability" &&
+          entry.supportingContext === "Cut rollback time by 50%.",
+      ),
+    ).toMatchObject({
       experienceId: null,
       employerName: "Orchid",
       roleTitle: "Staff Engineer",
       supportingContext: "Cut rollback time by 50%.",
+    });
+
+    // Separately, importing the same claim with ONLY a new linkId must also
+    // stay off the earlier stint and persist as its own employer-level proof.
+    const incomingLinkOnly = [
+      {
+        ...candidate("proof_point", "record", {
+          title: "Deploy reliability",
+          claim: "Improved deploy reliability.",
+          employerName: "Orchid",
+          roleTitle: "Staff Engineer",
+          linkIds: ["link_stint_2"],
+        }),
+        id: "cand_repeat_stint_link",
+        target: {
+          section: "proof_point" as const,
+          key: "record",
+          recordId: "proof_repeat_stint_link",
+        },
+        resolution: "needs_review" as const,
+        resolutionReason: null,
+      },
+    ];
+
+    const reconciledLink = reconcileCandidates(
+      seededProfile,
+      createSeed().searchPreferences,
+      incomingLinkOnly,
+      undefined,
+      { readByModel: true },
+    );
+    expect(reconciledLink[0]?.resolution).not.toBe("rejected");
+
+    const afterLink = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: reconciledLink.map((item) => ({
+        ...item,
+        resolution: "auto_applied",
+      })),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    expect(
+      afterLink.proofBank.find((entry) => entry.id === "proof_earlier_stint"),
+    ).toMatchObject({
+      experienceId: "exp_orchid_stint_1",
+      linkIds: [],
+    });
+    expect(
+      afterLink.proofBank.find(
+        (entry) =>
+          entry.title === "Deploy reliability" &&
+          entry.linkIds.includes("link_stint_2"),
+      ),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Staff Engineer",
+      linkIds: ["link_stint_2"],
     });
   });
 });

@@ -196,6 +196,32 @@ function metricSetsEqual(
   return true;
 }
 
+function experienceMatchesUniqueEmployerRole(
+  owner: ReturnType<typeof resolveEffectiveProofOwner>,
+  other: ReturnType<typeof resolveEffectiveProofOwner>,
+  experiences?: readonly CandidateExperience[],
+): boolean {
+  if (
+    owner.unresolvedExperienceId ||
+    !owner.employer ||
+    owner.employer !== other.employer ||
+    (owner.role && owner.role !== other.role) ||
+    !experiences
+  ) {
+    return false;
+  }
+  const matchingNonDraft = experiences.filter(
+    (exp) =>
+      !exp.isDraft &&
+      normalizeProofEntityName(exp.companyName) === owner.employer &&
+      (!owner.role || normalizeProofEntityName(exp.title) === owner.role),
+  );
+  return (
+    matchingNonDraft.length === 1 &&
+    matchingNonDraft[0]?.id.trim() === owner.experienceId
+  );
+}
+
 function proofResultsConflict(
   left: unknown,
   right: unknown,
@@ -256,39 +282,15 @@ function proofResultsConflict(
   const rightProjects = sortedExactIdList(
     isObject(right) ? right.projectIds : [],
   );
-  const experienceMatchesUniqueEmployerRole = (
-    owner: ReturnType<typeof resolveEffectiveProofOwner>,
-    other: ReturnType<typeof resolveEffectiveProofOwner>,
-  ): boolean => {
-    if (
-      owner.unresolvedExperienceId ||
-      !owner.employer ||
-      owner.employer !== other.employer ||
-      (owner.role && owner.role !== other.role) ||
-      !experiences
-    ) {
-      return false;
-    }
-    const matchingNonDraft = experiences.filter(
-      (exp) =>
-        !exp.isDraft &&
-        normalizeProofEntityName(exp.companyName) === owner.employer &&
-        (!owner.role || normalizeProofEntityName(exp.title) === owner.role),
-    );
-    return (
-      matchingNonDraft.length === 1 &&
-      matchingNonDraft[0]?.id.trim() === owner.experienceId
-    );
-  };
   const leftAddsExperienceOnly = Boolean(
     leftOwner.experienceId &&
     !rightOwner.experienceId &&
-    !experienceMatchesUniqueEmployerRole(leftOwner, rightOwner),
+    !experienceMatchesUniqueEmployerRole(leftOwner, rightOwner, experiences),
   );
   const rightAddsExperienceOnly = Boolean(
     rightOwner.experienceId &&
     !leftOwner.experienceId &&
-    !experienceMatchesUniqueEmployerRole(rightOwner, leftOwner),
+    !experienceMatchesUniqueEmployerRole(rightOwner, leftOwner, experiences),
   );
   const leftAddsScope = Boolean(
     leftAddsExperienceOnly ||
@@ -314,6 +316,22 @@ function proofResultsConflict(
     ]);
     const leftContextText = recordFieldText(left, "supportingContext");
     const rightContextText = recordFieldText(right, "supportingContext");
+    const leftLinks = new Set(
+      sortedExactIdList(isObject(left) ? left.linkIds : []),
+    );
+    const rightLinks = new Set(
+      sortedExactIdList(isObject(right) ? right.linkIds : []),
+    );
+    const leftProjectSet = new Set(leftProjects);
+    const rightProjectSet = new Set(rightProjects);
+    const leftFamilies = new Set(
+      toStringArray(isObject(left) ? left.roleFamilies : []).map(normalizeText),
+    );
+    const rightFamilies = new Set(
+      toStringArray(isObject(right) ? right.roleFamilies : []).map(
+        normalizeText,
+      ),
+    );
     const hasExtraUnverifiedDetails = (
       donorMetrics: ReadonlySet<string>,
       recipientMetrics: ReadonlySet<string>,
@@ -321,10 +339,19 @@ function proofResultsConflict(
       recipientContext: string,
       donorHero: string,
       recipientHero: string,
+      donorLinks: ReadonlySet<string>,
+      recipientLinks: ReadonlySet<string>,
+      donorProjects: ReadonlySet<string>,
+      recipientProjects: ReadonlySet<string>,
+      donorFamilies: ReadonlySet<string>,
+      recipientFamilies: ReadonlySet<string>,
     ): boolean =>
       [...donorMetrics].some((metric) => !recipientMetrics.has(metric)) ||
       (Boolean(donorContext) && donorContext !== recipientContext) ||
-      (Boolean(donorHero) && donorHero !== recipientHero);
+      (Boolean(donorHero) && donorHero !== recipientHero) ||
+      [...donorLinks].some((id) => !recipientLinks.has(id)) ||
+      [...donorProjects].some((id) => !recipientProjects.has(id)) ||
+      [...donorFamilies].some((family) => !recipientFamilies.has(family));
 
     if (
       leftAddsScope &&
@@ -335,6 +362,12 @@ function proofResultsConflict(
         leftContextText,
         rightHero,
         leftHero,
+        rightLinks,
+        leftLinks,
+        rightProjectSet,
+        leftProjectSet,
+        rightFamilies,
+        leftFamilies,
       )
     ) {
       return true;
@@ -348,6 +381,12 @@ function proofResultsConflict(
         rightContextText,
         leftHero,
         rightHero,
+        leftLinks,
+        rightLinks,
+        leftProjectSet,
+        rightProjectSet,
+        leftFamilies,
+        rightFamilies,
       )
     ) {
       return true;
@@ -446,6 +485,13 @@ function proofProvenanceConflicts(
     ) {
       return true;
     }
+    if (
+      experiences &&
+      (rightOwner.employer || rightOwner.role) &&
+      !experienceMatchesUniqueEmployerRole(leftOwner, rightOwner, experiences)
+    ) {
+      return true;
+    }
   }
   if (rightOwner.experienceId && !leftOwner.experienceId) {
     if (
@@ -465,6 +511,13 @@ function proofProvenanceConflicts(
       leftOwner.role &&
       ((rightOwner.unresolvedExperienceId && !rightOwner.role) ||
         (rightOwner.role && rightOwner.role !== leftOwner.role))
+    ) {
+      return true;
+    }
+    if (
+      experiences &&
+      (leftOwner.employer || leftOwner.role) &&
+      !experienceMatchesUniqueEmployerRole(rightOwner, leftOwner, experiences)
     ) {
       return true;
     }

@@ -77,7 +77,7 @@ function buildMultiEmployerProfile() {
           "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query times by up to 55%.",
         heroMetric: "up to 55% faster queries",
         supportingContext:
-          "Rebuilt execution plans for high-volume billing reports at peak month-end load.",
+          "Optimized relational databases and reporting queries.",
       },
       {
         id: "proof_project_bench",

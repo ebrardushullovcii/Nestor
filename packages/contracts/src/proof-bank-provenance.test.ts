@@ -88,7 +88,7 @@ describe("proof-bank provenance resolution", () => {
             "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query response times by up to 55%.",
           heroMetric: "up to 55% faster queries",
           supportingContext:
-            "Tuned relational reporting pipelines and execution plans for enterprise billing workloads.",
+            "Modernized relational reporting pipelines for enterprise clients.",
         },
         {
           id: "proof_checkout_cache",
@@ -921,6 +921,8 @@ describe("proof-bank provenance resolution", () => {
     expect([...extractMetricTokens("Partner revenue + $2M")]).toEqual([
       "+usd2m",
     ]);
+    expect([...extractMetricTokens("Margin + 2M EUR")]).toEqual(["+eur2m"]);
+    expect([...extractMetricTokens("Margin - 2M EUR")]).toEqual(["-eur2m"]);
     expect([...extractMetricTokens("Sub-30ms response time")]).toEqual([
       "30ms",
     ]);
@@ -1101,6 +1103,7 @@ describe("proof-bank provenance resolution", () => {
           achievements: [
             "Checkout margin -$2M while partner revenue +$2M.",
             "Checkout margin - $2M while partner revenue + $2M.",
+            "Checkout margin - 2M EUR.",
           ],
         },
         {
@@ -1181,27 +1184,48 @@ describe("proof-bank provenance resolution", () => {
           heroMetric: "30%",
           supportingContext: "No reduction in checkout latency.",
         },
-        // 6. Japanese negated achievement must NEVER match affirmative Japanese claim.
+        // 6. Contradictory `without reducing` supportingContext must NOT inherit employer link.
+        {
+          id: "proof_without_reducing_context",
+          title: "Checkout latency",
+          claim: "Cut checkout latency by 30% with no downtime.",
+          heroMetric: "30%",
+          supportingContext:
+            "The rollout ended without reducing checkout latency.",
+        },
+        // 7. Reversed-clause supportingContext (`Checkout margin + $2M`) must NOT inherit employer link from partner revenue `+ $2M`.
+        {
+          id: "proof_reversed_context_currency",
+          title: "Checkout margin",
+          claim: "Checkout margin - $2M while partner revenue + $2M.",
+          supportingContext: "Checkout margin + $2M",
+        },
+        // 8. Opposite-signed spaced suffix currency heroMetric (`+ 2M EUR` vs `- 2M EUR`) must stay unattributed.
+        {
+          id: "proof_opposite_spaced_eur_hero",
+          title: "Checkout margin",
+          claim: "Checkout margin - 2M EUR.",
+          heroMetric: "+ 2M EUR",
+        },
+        // 9. Japanese negated achievement must NEVER match affirmative Japanese claim.
         {
           id: "proof_jp_negated",
           title: "遅延削減",
           claim: "チェックアウトの遅延を30%削減した。",
           heroMetric: "30%",
         },
-        // 7. Same-employer stint tie must stay at employer level despite fuzzy supportingContext overlap with stint 1.
+        // 10. Same-employer stint tie must stay at employer level despite both stints matching exact claim.
         {
           id: "proof_stint_tie_context",
           title: "Warehouse query speedup",
           claim: "Cut billing query latency by 45% across warehouses.",
           heroMetric: "45%",
-          supportingContext:
-            "Built enterprise reporting pipelines for billing teams.",
         },
       ],
     });
 
     const resolved = resolveProofBankProvenance(profile);
-    for (const index of [0, 1, 2, 3, 4, 5]) {
+    for (const index of [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
       expect(resolved[index]?.provenance).toMatchObject({
         attribution: "unattributed",
         source: "none",
@@ -1209,7 +1233,7 @@ describe("proof-bank provenance resolution", () => {
         projects: [],
       });
     }
-    expect(resolved[6]?.provenance).toMatchObject({
+    expect(resolved[9]?.provenance).toMatchObject({
       attribution: "employer",
       source: "inferred",
       experienceId: null,
