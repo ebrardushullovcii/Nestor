@@ -150,7 +150,7 @@ test("upgrading a stored v21 profile with a saved timeZone to v22 takes the scor
     store.setStage([shortlistedId], "shortlisted");
     store.moveJobs({ selection: { ids: [hiddenId] }, to: "hidden" });
 
-    // Upgrade v21 -> v22: must take the scorer-bump path (shortlisted=1, found/hidden stay 0).
+    // Upgrade v21 -> v22: must take the scorer-bump path (shortlisted locked at 0, found/hidden stay 0).
     expect(
       store.syncFitContext(
         v22.fingerprint,
@@ -164,7 +164,7 @@ test("upgrading a stored v21 profile with a saved timeZone to v22 takes the scor
           fit_stale: number;
         }
       ).fit_stale;
-    expect(staleOf(shortlistedId)).toBe(1);
+    expect(staleOf(shortlistedId)).toBe(0);
     expect(staleOf(foundId)).toBe(0);
     expect(staleOf(hiddenId)).toBe(0);
 

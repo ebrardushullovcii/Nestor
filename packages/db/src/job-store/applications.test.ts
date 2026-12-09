@@ -3415,7 +3415,8 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
       if (change.cause === "application_fit") {
         changes.push(change);
         expect(jobs.db.isTransaction).toBe(false);
-        expect(jobs.getJob(shortlisted)?.fitStale).toBe(true);
+        expect(jobs.getJob(found)?.fitStale).toBe(true);
+        expect(jobs.getJob(shortlisted)?.fitStale).toBe(false);
       }
     });
     const at = "2026-12-01T10:00:00.000Z";
@@ -3475,15 +3476,9 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
         expect(applications.reportSendByPerson(row.id, receipt)).toBe(true);
       }
     }
-    const readyInvalidated = [
-      shortlisted,
-      approved,
-      ...(stopped ? [original] : []),
-    ];
-    const allInvalidated = [found, ...readyInvalidated];
-    // Active pipeline rows (shortlisted/resume) auto-queue (fit_stale=1);
-    // unviewed found siblings stay view-deferred (fit_stale=4) until viewed.
-    expect(new Set(jobs.unscoredJobIds(10))).toEqual(new Set(readyInvalidated));
+    // Only unapplied `found` siblings are view-deferred (fit_stale=4);
+    // shortlisted/resume/applied rows stay locked against mid-lifecycle rescore drift.
+    expect(jobs.unscoredJobIds(10)).toEqual([]);
     expect(
       jobs.sql("SELECT fit_stale FROM jobs WHERE id=?").get(found),
     ).toEqual({ fit_stale: 4 });
@@ -3491,24 +3486,21 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
       jobs.listJobs({ stage: "found" }).rows.find((item) => item.id === found)
         ?.fitStale,
     ).toBe(false);
-    for (const id of allInvalidated)
-      expect(jobs.getJob(id)).toMatchObject({
-        fitScore: 52,
-        fitSummary: "Earlier fit",
-        fitStale: true,
-      });
-    for (const id of [hidden, unrelated])
+    expect(jobs.getJob(found)).toMatchObject({
+      fitScore: 52,
+      fitSummary: "Earlier fit",
+      fitStale: true,
+    });
+    for (const id of [shortlisted, approved, original, hidden, unrelated])
       expect(jobs.getJob(id)?.fitStale).toBe(false);
     expect(changes).toHaveLength(1);
-    expect(changes[0]?.stages.toSorted()).toEqual([
-      "found",
-      "resume",
-      "shortlisted",
-    ]);
-    expect(new Set(changes[0]?.ids)).toEqual(new Set(allInvalidated));
+    expect(changes[0]?.stages).toEqual(["found"]);
+    expect(changes[0]?.ids).toEqual([found]);
     // Viewing the deferred found sibling promotes ONLY it into unscoredJobIds.
-    expect(jobs.requestDeferredFits([found])).toEqual([found]);
-    expect(new Set(jobs.unscoredJobIds(10))).toEqual(new Set(allInvalidated));
+    expect(jobs.requestDeferredFits([found, shortlisted, approved])).toEqual([
+      found,
+    ]);
+    expect(jobs.unscoredJobIds(10)).toEqual([found]);
     const facts = readFitCompanyApplicationHistory(jobs, ["Camunda"]).get(
       "camunda",
     );
@@ -4128,11 +4120,10 @@ it("traces the invalidated job IDs and the application that triggered them", () 
     expect(invalidations).toHaveLength(1);
     const [invalidation] = invalidations;
     expect(invalidation?.company).toBe("Test Studio");
-    expect(invalidation?.count).toBe(2);
+    expect(invalidation?.count).toBe(1);
     expect(invalidation?.triggerApplicationId).toBe(application.id);
-    expect((invalidation?.jobIds as number[]).toSorted()).toEqual(
-      [original, sibling].toSorted(),
-    );
+    expect(invalidation?.jobIds).toEqual([sibling]);
+    expect(jobs.getJob(original)?.fitStale).toBe(false);
     expect(jobs.getJob(sibling)?.fitStale).toBe(true);
     expect(jobs.getJob(other)?.fitStale).toBe(false);
   } finally {
@@ -5908,110 +5899,58 @@ it("shortlisting, pre-writer listing refresh, and submission never spuriously ma
   expect(jobs.unscoredJobIds(100)).toEqual([]);
   expect(staleOf(targetId)).toBe(0);
 
-  // 2. Pre-writer live posting read (resumes.saveListing):
-  // - flipping fullListingRead from absent/false -> true (even with identical text)
-  //   changes fit inputs, so it marks fit_stale=4 (view-deferred: NOT in unscoredJobIds
-  //   during bulk writes, promoted cleanly on viewport request)
-  // - once fullListingRead is already true and description/card text match, updating
-  //   resume-writer facts (e.g. keySkills) leaves fit_stale=0
-  // - materially changed description marks fit_stale=4 (view-deferred)
+  // 2. Pre-writer live posting read (resumes.saveListing) on a shortlisted/resume
+  //    job refreshes description/facts for resume writing while keeping fit_stale=0
+  //    (locked past `found`), never triggering mid-lifecycle rescore drift.
   const targetDetail = jobs.getJob(targetId)!;
   resumes.saveListing(targetId, targetDetail.description, {
     ...targetDetail.facts,
     fullListingRead: true,
     keySkills: ["TypeScript", "SQLite"],
   });
-  expect(staleOf(targetId)).toBe(4);
-  expect(jobs.unscoredJobIds(100)).toEqual([]);
-  expect(jobs.requestDeferredFits([targetId])).toEqual([targetId]);
-  expect(staleOf(targetId)).toBe(1);
-  jobs.setFit([
-    {
-      id: targetId,
-      score: 80,
-      summary: "Rescored with verified fullListingRead",
-      reasons: [],
-      gaps: [],
-    },
-  ]);
-  expect(staleOf(targetId)).toBe(0);
-
-  // Re-reading an already fullListingRead=true posting with unchanged text leaves fit_stale=0.
-  const fullTargetDetail = jobs.getJob(targetId)!;
-  resumes.saveListing(targetId, fullTargetDetail.description, {
-    ...fullTargetDetail.facts,
-    fullListingRead: true,
-    keySkills: ["TypeScript", "SQLite", "Node.js"],
-  });
   expect(staleOf(targetId)).toBe(0);
   expect(jobs.unscoredJobIds(100)).toEqual([]);
+  expect(jobs.requestDeferredFits([targetId])).toEqual([]);
 
   resumes.saveListing(
     targetId,
     "Updated qualification: requires Kubernetes and distributed storage.",
     {
-      ...fullTargetDetail.facts,
+      ...jobs.getJob(targetId)!.facts,
       fullListingRead: true,
       keySkills: ["Kubernetes", "SQLite"],
     },
   );
-  expect(staleOf(targetId)).toBe(4);
+  expect(staleOf(targetId)).toBe(0);
   expect(jobs.getJob(targetId)?.description).toBe(
     "Updated qualification: requires Kubernetes and distributed storage.",
   );
   expect(jobs.unscoredJobIds(100)).toEqual([]);
-  // Viewport request promotes the materially changed listing to fit_stale=1.
-  expect(jobs.requestDeferredFits([targetId])).toEqual([targetId]);
-  expect(staleOf(targetId)).toBe(1);
-  expect(jobs.unscoredJobIds(100)).toEqual([targetId]);
-  jobs.setFit([
-    {
-      id: targetId,
-      score: 80,
-      summary: "Rescored after description update",
-      reasons: [],
-      gaps: [],
-    },
-  ]);
-  expect(staleOf(targetId)).toBe(0);
 
-  // Pre-writer saveListing must still preserve an explicit fit_stale=1 (e.g. employerPageLocation).
+  // Recording employerPageLocation on a shortlisted sibling persists facts while
+  // keeping fit_stale=0; saveListing likewise keeps it locked at 0.
   jobs.recordEmployerPageLocation(shortlistedSibling, {
     pageUrl: "https://acme.example.test/jobs/1",
     quote: "Remote within EU",
   });
-  expect(staleOf(shortlistedSibling)).toBe(1);
+  expect(staleOf(shortlistedSibling)).toBe(0);
   const siblingDetail = jobs.getJob(shortlistedSibling)!;
   resumes.saveListing(shortlistedSibling, "Refreshed sibling text.", {
     ...siblingDetail.facts,
     fullListingRead: true,
   });
-  expect(staleOf(shortlistedSibling)).toBe(1);
-  // Reset sibling back to cached 0 before testing submission invalidation.
-  jobs.setFit([
-    {
-      id: shortlistedSibling,
-      score: 79,
-      summary: "Refreshed",
-      reasons: [],
-      gaps: [],
-    },
-  ]);
+  expect(staleOf(shortlistedSibling)).toBe(0);
 
-  // 3. Submitting an already-stale job (e.g. employerPageLocation recorded during
-  // Apply sets fit_stale=1) updates apply_url, moves to stage='applied' via
-  // tracker_on_submit, clears fit_stale=0, and runs invalidateEmployerFits:
-  // - submitted targetId ends at stage='applied', fit_stale=0 (never stuck at 1)
-  // - 60 unviewed found siblings become fit_stale=4 (view-deferred, 0 in unscoredJobIds / fitCounts)
-  // - ONLY the 2 active pipeline siblings (shortlisted + resume) become fit_stale=1
-  // - all 10 unrelated-employer jobs stay fit_stale=0
+  // 3. Submitting targetId updates apply_url, moves to stage='applied', keeps
+  //    fit_stale=0 on targetId and shortlisted/resume siblings, and view-defers
+  //    ONLY the 60 unviewed `found` siblings (fit_stale=4, 0 in unscoredJobIds).
   applications.applyJobs({ selection: { ids: [targetId] } });
   const row = applications.claimNext()!;
   jobs.recordEmployerPageLocation(targetId, {
     pageUrl: "https://ats.acme.example.test/jobs/req-98765",
     quote: "Remote within EMEA",
   });
-  expect(staleOf(targetId)).toBe(1);
+  expect(staleOf(targetId)).toBe(0);
   applications.beginSubmission(row.id, row.attempt);
   const at = "2026-12-08T01:00:00.000Z";
   expect(
@@ -6054,17 +5993,15 @@ it("shortlisting, pre-writer listing refresh, and submission never spuriously ma
     "https://ats.acme.example.test/jobs/req-98765/confirmation",
   );
   expect(staleOf(targetId)).toBe(0);
-  expect(staleOf(shortlistedSibling)).toBe(1);
-  expect(staleOf(resumeSibling)).toBe(1);
+  expect(staleOf(shortlistedSibling)).toBe(0);
+  expect(staleOf(resumeSibling)).toBe(0);
   for (const siblingId of foundSiblings) {
     expect(staleOf(siblingId)).toBe(4);
   }
   for (const unrelatedId of unrelatedIds) {
     expect(staleOf(unrelatedId)).toBe(0);
   }
-  expect(jobs.unscoredJobIds(100).toSorted((a, b) => a - b)).toEqual(
-    [shortlistedSibling, resumeSibling].toSorted((a, b) => a - b),
-  );
+  expect(jobs.unscoredJobIds(100)).toEqual([]);
   expect(jobs.fitCounts()).toEqual({ checking: 0, rechecking: 0 });
 
   // Viewing 2 of the 60 found siblings promotes ONLY those 2 to fit_stale=1.
@@ -8709,4 +8646,79 @@ it("enforces user-editable per-employer 7-day pacing in bulk waves and durable s
     applications.getActiveSiteQuotaCooldown("https://quota-board.example.test"),
   ).toBeNull();
   expect(applications.isQueuedInBulk(qb2App.id)).toBe(false);
+});
+
+it("includes disposition='blocked' open needs_you applications (e.g. CAPTCHA wall) in open-employer blocker gating and employerIdentityForTask while still excluding disposition='skipped'", () => {
+  const { jobs, applications } = open();
+  const [deelBlocked, deelSibling, skippedFirst, skippedSibling] = add(
+    jobs,
+    4,
+  ) as [number, number, number, number];
+  jobs
+    .sql("UPDATE jobs SET company = 'Deel' WHERE id IN (?, ?)")
+    .run(deelBlocked, deelSibling);
+  jobs
+    .sql("UPDATE jobs SET company = 'SkippedCorp' WHERE id IN (?, ?)")
+    .run(skippedFirst, skippedSibling);
+
+  // Queue and park deelBlocked in state='needs_you' WITH disposition='blocked' (matching live Deel CAPTCHA #638).
+  applications.applyJobs({ selection: { ids: [deelBlocked, skippedFirst] } });
+  const app1 = applications.claimNext()!;
+  const app2 = applications.claimNext()!;
+  const deelApp = app1.jobId === deelBlocked ? app1 : app2;
+  const skippedApp = app1.jobId === skippedFirst ? app1 : app2;
+
+  const deelTask = applications.needsYou.request({
+    applicationId: deelApp.id,
+    attempt: deelApp.attempt,
+    kind: "captcha",
+    fieldKey: "deel-captcha-wall",
+    key: "deel-captcha-wall",
+    scope: { siteOrigin: "https://jobs.deel.example.test" },
+    prompt: "Complete the CAPTCHA verification on Deel.",
+    input: "text",
+    options: [],
+  });
+  expect(deelTask.status).toBe("needs_you");
+  jobs
+    .sql("UPDATE applications SET disposition = 'blocked' WHERE id = ?")
+    .run(deelApp.id);
+
+  // Park skippedApp with disposition='skipped' and an open task.
+  applications.needsYou.request({
+    applicationId: skippedApp.id,
+    attempt: skippedApp.attempt,
+    kind: "question",
+    fieldKey: "skip-q",
+    key: "skip-q",
+    scope: {},
+    prompt: "Optional skipped question",
+    input: "text",
+    options: [],
+  });
+  jobs
+    .sql("UPDATE applications SET disposition = 'skipped' WHERE id = ?")
+    .run(skippedApp.id);
+
+  // Bulk Apply with skipEmployersWithOpenNeedsYou=true MUST skip deelSibling (blocked CAPTCHA wall)
+  // while still queueing skippedSibling (disposition='skipped' does not block employer siblings).
+  const bulk = applications.applyJobs(
+    {
+      selection: { ids: [deelSibling, skippedSibling] },
+      bulk: true,
+      skipEmployersWithOpenNeedsYou: true,
+    },
+    "autonomous_submit",
+  );
+  expect(bulk.queuedJobIds).toEqual([skippedSibling]);
+  expect(bulk.skipped).toMatchObject([
+    { jobId: deelSibling, reason: "employer_needs_you" },
+  ]);
+
+  // Needs you employer grouping (employerIdentityForTask in needs-you.ts) also recognizes
+  // the disposition='blocked' Deel CAPTCHA task by company/employer search.
+  const listed = applications.needsYou.list({ employer: "Deel" });
+  expect(listed.rows.map((item) => item.id)).toContain(
+    deelTask.status === "needs_you" ? deelTask.task.id : -1,
+  );
 });

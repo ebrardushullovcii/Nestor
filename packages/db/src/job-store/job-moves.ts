@@ -88,7 +88,7 @@ export function writeMove(
   sql(
     `UPDATE jobs SET stage = ?, stage_at = ?, stage_note = NULL,
        hide_owner = CASE WHEN ? = 'hidden' THEN 'person' ELSE NULL END,
-       fit_stale = CASE WHEN ? = 'applied' THEN 0 ELSE fit_stale END
+       fit_stale = CASE WHEN ? IN ('shortlisted', 'resume', 'applied') THEN 0 ELSE fit_stale END
      WHERE id IN (SELECT job_id FROM job_move_items WHERE move_id = ?)`,
   ).run(to, now, to, to, moveId);
   // Shortlisted again, a resume approved before it went back starts over at
@@ -134,7 +134,12 @@ export function writeUndo(sql: Statements, moveId: number): MoveOutcome {
        stage = (SELECT from_stage FROM job_move_items WHERE move_id = ?1 AND job_id = jobs.id),
        stage_at = (SELECT from_stage_at FROM job_move_items WHERE move_id = ?1 AND job_id = jobs.id),
        stage_note = (SELECT from_stage_note FROM job_move_items WHERE move_id = ?1 AND job_id = jobs.id),
-       hide_owner = (SELECT from_hide_owner FROM job_move_items WHERE move_id = ?1 AND job_id = jobs.id)
+       hide_owner = (SELECT from_hide_owner FROM job_move_items WHERE move_id = ?1 AND job_id = jobs.id),
+       fit_stale = CASE
+         WHEN (SELECT from_stage FROM job_move_items WHERE move_id = ?1 AND job_id = jobs.id) IN ('shortlisted', 'resume', 'applied')
+         THEN 0
+         ELSE fit_stale
+       END
      WHERE id IN (
        SELECT j.id FROM job_moves m
        JOIN job_move_items i ON i.move_id = m.id
@@ -170,7 +175,7 @@ export function writeStage(
   const result = sql(
     `UPDATE jobs SET stage = ?, stage_at = ?, stage_note = NULL,
        hide_owner = CASE WHEN ? = 'hidden' THEN 'person' ELSE NULL END,
-       fit_stale = CASE WHEN ? = 'applied' THEN 0 ELSE fit_stale END
+       fit_stale = CASE WHEN ? IN ('shortlisted', 'resume', 'applied') THEN 0 ELSE fit_stale END
      WHERE id IN (SELECT value FROM json_each(?)) AND stage <> ?`,
   ).run(to, now, to, to, json, to);
   const moved = Number(result.changes);

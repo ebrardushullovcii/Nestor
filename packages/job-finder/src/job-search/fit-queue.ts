@@ -310,6 +310,9 @@ export function createFitQueue(
   const eligible = (job: JobDetail | null): job is JobDetail =>
     Boolean(
       job &&
+      job.stage !== "shortlisted" &&
+      job.stage !== "resume" &&
+      job.stage !== "applied" &&
       (job.fitScore === null || job.fitStale) &&
       !job.stageNote?.startsWith("Closed:") &&
       !(
@@ -377,15 +380,21 @@ export function createFitQueue(
         if (batch.lead) freshLeadDispatched = false;
         return;
       }
+      // Drop any job that was shortlisted, moved, or queued for Apply while
+      // liveContext() was awaiting so we never dispatch wasted fit_batch calls.
+      const stillEligibleJobs = jobs.filter((job) =>
+        eligible(deps.store.getJobForFit(job.id)),
+      );
+      if (!stillEligibleJobs.length) return;
       const contextKey = fitContextFingerprint(current, settings?.note);
       const prefixKey = `${revision}:${listingFitPrefixFingerprint(fitWireContext(current))}`;
       lastPrefix = { revision, key: prefixKey };
       const companyHistory = readFitCompanyApplicationHistory(
         deps.store,
-        jobs.map(({ company }) => company),
+        stillEligibleJobs.map(({ company }) => company),
       );
       const fingerprints = new Map(
-        jobs.map((job) => [
+        stillEligibleJobs.map((job) => [
           job.id,
           fitInputFingerprint(
             contextKey,
@@ -399,7 +408,7 @@ export function createFitQueue(
       // from a change that left them as they were is not a reason to pay again.
       // Explicit user-requested re-scores (`fitForceRescore`) intentionally
       // bypass fingerprint reuse once so the model issues a fresh judgment.
-      const kept = jobs.flatMap((job) =>
+      const kept = stillEligibleJobs.flatMap((job) =>
         !job.fitForceRescore &&
         job.fit &&
         job.fitScore !== null &&
@@ -408,17 +417,18 @@ export function createFitQueue(
           : [],
       );
       if (kept.length) {
-        // Re-check DB force flag before reusing a prior fingerprint in case an
-        // explicit user re-score arrived while liveContext() was awaiting.
-        const reusable = kept.filter(
-          (fit) => !deps.store.getJobForFit(fit.id)?.fitForceRescore,
-        );
+        // Re-check DB force flag and fit eligibility before reusing a prior fingerprint
+        // in case an explicit user re-score or shortlist arrived while liveContext() awaited.
+        const reusable = kept.filter((fit) => {
+          const currentRow = deps.store.getJobForFit(fit.id);
+          return Boolean(currentRow && !currentRow.fitForceRescore);
+        });
         if (reusable.length) {
           deps.store.setFit(reusable);
           for (const fit of reusable) answered.add(fit.id);
         }
       }
-      let asked = jobs.filter((job) => !answered.has(job.id));
+      let asked = stillEligibleJobs.filter((job) => !answered.has(job.id));
       if (!asked.length) return;
       // Another queue can read the same new inputs while we are preparing
       // this batch. Claim the prefix before contacting the model.

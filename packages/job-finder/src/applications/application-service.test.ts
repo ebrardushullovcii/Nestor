@@ -7074,7 +7074,7 @@ it("does not claim a queued application if stop() is called while waiting for br
   });
 });
 
-it("persists the employer's residence rule on settlement and invalidates Fit", async () => {
+it("persists the employer's residence rule on settlement while keeping the open ready application's fit locked", async () => {
   const f = await setup(1);
   const jobId = f.ids[0]!;
   f.jobs.sql("UPDATE jobs SET fit_stale=0 WHERE id=?").run(jobId);
@@ -7093,14 +7093,15 @@ it("persists the employer's residence rule on settlement and invalidates Fit", a
   );
   expect(
     f.jobs.sql("SELECT fit_stale FROM jobs WHERE id=?").get(jobId),
-  ).toMatchObject({ fit_stale: 1 });
+  ).toMatchObject({ fit_stale: 0 });
   expect(f.jobs.getJob(jobId)?.location).toBe("Northern Ireland");
   expect(f.jobs.getJob(jobId)?.facts.listingLocation).toBe(original.location);
-  expect(f.jobs.getJobForFit(jobId)?.facts.employerPageLocation).toEqual({
+  expect(f.jobs.getJob(jobId)?.facts.employerPageLocation).toEqual({
     pageUrl: "https://replica.test/jobs/0/apply",
     quote: preparation.employerPageLocation.quote,
     location: "Northern Ireland",
   });
+  expect(f.jobs.getJobForFit(jobId)).toBeNull();
 });
 
 it("startup recovery reconciles >16 submitting rows and watches >16 ready and needs_you rows", async () => {

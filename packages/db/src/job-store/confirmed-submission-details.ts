@@ -29,8 +29,8 @@ import {
 } from "./found-jobs";
 import type { JobStore } from "./job-store";
 import {
+  ACTIVE_OR_OPEN_APPLICATION,
   ALWAYS_TERMINAL_FIT_OUTCOME,
-  PARKED_NEEDS_YOU_APPLICATION,
 } from "./fit";
 
 const TRAILING_STEP_SEGMENTS = new Set([
@@ -986,7 +986,7 @@ export function invalidateEmployerFits(
   const { sql } = store;
   const companies = sql(
     `SELECT DISTINCT company FROM jobs
-     WHERE stage IN ('found', 'shortlisted', 'resume')
+     WHERE stage = 'found'
        AND hide_owner IS NOT 'closed_listing'`,
   ).all() as { company: string }[];
   const matching = companies
@@ -994,49 +994,20 @@ export function invalidateEmployerFits(
     .map((row) => row.company);
   if (!matching.length) return;
 
-  const terminalForInvalidation = `(
-    ${ALWAYS_TERMINAL_FIT_OUTCOME}
-    OR (
-      j.stage IN ('shortlisted', 'resume')
-      AND (
-        EXISTS (
-          SELECT 1 FROM resumes r
-          WHERE r.job_id = j.id
-            AND r.state = 'failed'
-            AND coalesce(r.recoverable_read, 0) = 0
-        )
-        OR EXISTS (
-          SELECT 1 FROM applications a
-          WHERE a.job_id = j.id
-            AND a.state IN ('stopped', 'failed')
-            ${
-              triggerApplicationId != null
-                ? "AND NOT (a.id = ? AND a.state = 'stopped')"
-                : ""
-            }
-        )
-      )
-    )
-  )`;
-  const params: (number | string)[] =
-    triggerApplicationId != null
-      ? [triggerApplicationId, JSON.stringify(matching)]
-      : [JSON.stringify(matching)];
-
   const rows = sql(
     `UPDATE jobs AS j SET fit_stale = CASE
        WHEN j.fit_stale = 5 THEN 5
-       WHEN j.stage IN ('shortlisted', 'resume') AND NOT ${PARKED_NEEDS_YOU_APPLICATION} THEN 1
        WHEN j.fit_stale IN (1, 2) THEN j.fit_stale
        WHEN j.fit_score >= 0 THEN 4
        ELSE j.fit_stale
      END
-     WHERE j.stage IN ('found', 'shortlisted', 'resume')
+     WHERE j.stage = 'found'
        AND j.hide_owner IS NOT 'closed_listing'
-       AND NOT ${terminalForInvalidation}
+       AND NOT ${ALWAYS_TERMINAL_FIT_OUTCOME}
+       AND NOT ${ACTIVE_OR_OPEN_APPLICATION}
        AND j.company IN (SELECT value FROM json_each(?))
      RETURNING id, stage, fit_stale, fit_score`,
-  ).all(...params) as {
+  ).all(JSON.stringify(matching)) as {
     id: number;
     stage: JobStage;
     fit_stale: number;

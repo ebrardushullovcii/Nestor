@@ -10,6 +10,7 @@ import {
   collectAtsFeed,
   hasAtsPostingDetailAdapter,
   isActiveOpeningsAtsFeedUrl,
+  isActiveOpeningsAtsPostingUrl,
   readAtsPostingDetail,
   type StructuredAtsPosting,
 } from "./ats-public-feed";
@@ -1151,6 +1152,16 @@ function feedCards(
 export function listsOnlyActiveOpeningsForUrl(url: string): boolean {
   if (isActiveOpeningsAtsFeedUrl(url)) return true;
   return publicBoardFeed(url)?.listsOnlyActiveOpenings === true;
+}
+
+/**
+ * True when a board or individual posting URL belongs to a recognized
+ * active-openings ATS adapter whose live catalog only lists open requisitions.
+ */
+export function isActiveOpeningsListingUrl(url: string): boolean {
+  if (listsOnlyActiveOpeningsForUrl(url)) return true;
+  if (isActiveOpeningsAtsPostingUrl(url)) return true;
+  return matchPublicPosting(url)?.adapter.listsOnlyActiveOpenings === true;
 }
 
 export async function collectPublicFeed(

@@ -2,7 +2,9 @@ import {
   isAiProviderAccessMessage,
   type AiAccessBlock,
 } from "@nestor/ai-providers";
+import { isActiveOpeningsListingUrl } from "@nestor/browser-agent";
 import {
+  AiBehaviorPreferenceSchema,
   DEFAULT_APPLICATION_APPLY_MODE,
   DEFAULT_DAILY_RUN_TIME_LOCAL,
   DailyRunActionInputSchema,
@@ -37,6 +39,8 @@ import {
   createDailyRunStore,
   createJobSitesStore,
   createPreferencesStore,
+  type DailyRunEligibleJobCandidate,
+  type DailyRunPreGateDecision,
   type DailyRunStore,
   type JobStore,
 } from "@nestor/db/job-store";
@@ -145,6 +149,7 @@ export interface DailyRunSchedulerDeps {
   applyJobs?: (
     input: ApplyJobsInput,
     mode: ApplicationApplyMode,
+    options?: { maxApplicationsPerEmployerPerWeek?: number | null },
   ) => ApplyJobsQueueResult | Promise<ApplyJobsQueueResult>;
   wakeApplications?: () => void | Promise<void>;
   stopApplication?: (applicationId: number) => boolean | Promise<boolean>;
@@ -183,6 +188,7 @@ interface ActiveRun {
   resumeWaiters: Array<() => void>;
   pauseStateListeners: Set<() => void>;
   cycleJobIds: Set<number>;
+  shortlistedCount: number;
   skippedBlockedEmployersCount: number;
   skippedCapCount: number;
   promise: Promise<void>;
@@ -385,9 +391,9 @@ export function createDailyRunScheduler(
   };
 
   const refreshCycleApplicationCounters = (run: ActiveRun): void => {
-    if (disposed || run.cycleJobIds.size === 0) return;
+    if (disposed) return;
     const ids = [...run.cycleJobIds];
-    const rows = applications.forJobs(ids);
+    const rows = ids.length > 0 ? applications.forJobs(ids) : [];
     let sentCount = 0;
     let needsYouCount = 0;
     for (const row of rows) {
@@ -401,6 +407,7 @@ export function createDailyRunScheduler(
       }
     }
     dailyRunStore.updateCycle(run.cycleId, {
+      shortlistedCount: run.shortlistedCount,
       appliedCount: run.cycleJobIds.size,
       sentCount,
       needsYouCount,
@@ -717,55 +724,188 @@ export function createDailyRunScheduler(
     }
   };
 
-  const runApplyPhase = async (
-    run: ActiveRun,
-    candidateIds: readonly number[],
-  ): Promise<void> => {
-    const queue = candidateIds.filter(
-      (id) => !dailyRunStore.hasUnsettledUncertainSend(id),
-    );
-    if (queue.length === 0) return;
+  const isBlockedPreGateDecision = (
+    decision: DailyRunPreGateDecision,
+  ): boolean =>
+    decision === "employer_needs_you" ||
+    decision === "site_quota_cooldown" ||
+    decision === "employer_pacing_limit";
 
-    setPhase(run, "applying");
+  const runShortlistAndApplyWaves = async (
+    run: ActiveRun,
+    candidates: readonly DailyRunEligibleJobCandidate[],
+  ): Promise<void> => {
     let cursor = 0;
 
-    while (cursor < queue.length && !run.stopRequested && !disposed) {
+    while (cursor < candidates.length && !run.stopRequested && !disposed) {
       await waitWhilePaused(run);
       if (run.stopRequested || disposed) return;
 
       const settings = await readSettings();
-      const applyMode: ApplicationApplyMode =
-        settings.applicationAutomationMode ?? DEFAULT_APPLICATION_APPLY_MODE;
+      const employerWeeklyLimit = AiBehaviorPreferenceSchema.parse(
+        settings.aiBehavior ?? {},
+      ).applying.maxApplicationsPerEmployerPerWeek;
       const schedule = dailyRunStore.readSchedule();
       const cap = schedule.dailySendCap;
 
-      let waveIds: number[];
-      if (cap !== null && applyMode === "autonomous_submit") {
+      const preGate = dailyRunStore.createCyclePreGate({
+        nowMs: now(),
+        employerWeeklyLimit,
+      });
+
+      let waveBudget = Number.POSITIVE_INFINITY;
+      if (cap !== null) {
         const sentToday = dailyRunStore.countConfirmedSendsSince(
           startOfLocalDayMs(now()),
         );
         const inFlight = dailyRunStore.countInFlightAutonomousSends();
-        const remaining = Math.max(0, cap - sentToday - inFlight);
-        if (remaining <= 0) {
-          run.skippedCapCount += queue.length - cursor;
-          dailyRunStore.updateCycle(run.cycleId, {
-            skippedCapCount: run.skippedCapCount,
-          });
-          emitState();
-          break;
-        }
-        waveIds = queue.slice(cursor, cursor + remaining);
-        cursor += waveIds.length;
-      } else {
-        waveIds = queue.slice(cursor);
-        cursor = queue.length;
+        waveBudget = Math.max(0, cap - sentToday - inFlight);
       }
 
-      // Re-verify uncertain-send invariant right before queueing each wave.
-      const safeWaveIds = waveIds.filter(
+      if (waveBudget <= 0) {
+        // Daily send cap is already reached: classify deferred candidates without
+        // shortlisting them or writing wasted resumes.
+        while (cursor < candidates.length) {
+          const candidate = candidates[cursor++]!;
+          const decision = preGate.evaluate(candidate, false);
+          if (isBlockedPreGateDecision(decision)) {
+            run.skippedBlockedEmployersCount += 1;
+          } else if (decision === "allow") {
+            run.skippedCapCount += 1;
+          }
+        }
+        refreshCycleApplicationCounters(run);
+        emitState();
+        break;
+      }
+
+      const waveIds: number[] = [];
+      while (cursor < candidates.length && waveIds.length < waveBudget) {
+        const candidate = candidates[cursor++]!;
+        const decision = preGate.evaluate(candidate, true);
+        if (decision === "allow") {
+          waveIds.push(candidate.id);
+        } else if (isBlockedPreGateDecision(decision)) {
+          run.skippedBlockedEmployersCount += 1;
+        }
+      }
+
+      if (waveIds.length === 0) {
+        refreshCycleApplicationCounters(run);
+        emitState();
+        break;
+      }
+
+      // 2. Auto-shortlist only the unblocked, cap-bounded wave so blocked/paced
+      //    or over-cap siblings never trigger wasted resume writing.
+      setPhase(run, "shortlisting");
+      store.moveJobs({
+        selection: { ids: waveIds },
+        to: "shortlisted",
+      });
+      run.shortlistedCount += waveIds.length;
+      refreshCycleApplicationCounters(run);
+      emitState();
+
+      if (run.stopRequested || disposed) return;
+
+      // 3. Wait for shortlist resume writing when `writeResumesOnShortlist` is enabled.
+      if (writesResumesOnShortlist(settings)) {
+        setPhase(run, "writing_resumes");
+        await waitForCondition(
+          run,
+          () => {
+            if (!writesResumesOnShortlist(readSettingsSync())) return true;
+            return countPendingResumes(waveIds) === 0;
+          },
+          (notify) =>
+            store.onChange((change) => {
+              if (
+                change.cause === "resume" ||
+                change.cause === "move" ||
+                change.cause === "settings"
+              ) {
+                notify();
+              }
+            }),
+        );
+      }
+      if (run.stopRequested || disposed) return;
+      await waitWhilePaused(run);
+      if (run.stopRequested || disposed) return;
+
+      // 4. Apply this wave (inheriting Settings > Applying authority, employer weekly
+      //    pacing, blocked-employer skip, fresh dailySendCap headroom, and uncertain-send invariant).
+      const freshSettings = await readSettings();
+      const freshApplyMode: ApplicationApplyMode =
+        freshSettings.applicationAutomationMode ??
+        DEFAULT_APPLICATION_APPLY_MODE;
+      const freshEmployerWeeklyLimit = AiBehaviorPreferenceSchema.parse(
+        freshSettings.aiBehavior ?? {},
+      ).applying.maxApplicationsPerEmployerPerWeek;
+      const freshSchedule = dailyRunStore.readSchedule();
+      const freshCap = freshSchedule.dailySendCap;
+
+      let safeWaveIds = waveIds.filter(
         (id) => !dailyRunStore.hasUnsettledUncertainSend(id),
       );
       if (safeWaveIds.length === 0) continue;
+
+      // Re-verify dailySendCap headroom immediately before queueing in case
+      // manual sends or concurrent runs consumed slots while waiting for resumes.
+      let capReachedMidWave = false;
+      if (freshCap !== null && freshApplyMode === "autonomous_submit") {
+        const freshSentToday = dailyRunStore.countConfirmedSendsSince(
+          startOfLocalDayMs(now()),
+        );
+        const freshInFlight = dailyRunStore.countInFlightAutonomousSends();
+        const freshRemaining = Math.max(
+          0,
+          freshCap - freshSentToday - freshInFlight,
+        );
+        if (freshRemaining < safeWaveIds.length) {
+          const deferredWaveIds = safeWaveIds.slice(freshRemaining);
+          // Move deferred jobs that never entered Apply back to `found` so they
+          // remain eligible for the next Daily run cycle without losing written resumes.
+          if (deferredWaveIds.length > 0) {
+            store.moveJobs({
+              selection: { ids: deferredWaveIds },
+              to: "found",
+            });
+            run.shortlistedCount = Math.max(
+              0,
+              run.shortlistedCount - deferredWaveIds.length,
+            );
+            run.skippedCapCount += deferredWaveIds.length;
+          }
+          safeWaveIds = safeWaveIds.slice(0, freshRemaining);
+          capReachedMidWave = true;
+        }
+      }
+
+      if (safeWaveIds.length === 0) {
+        if (capReachedMidWave && cursor < candidates.length) {
+          const tailGate = dailyRunStore.createCyclePreGate({
+            nowMs: now(),
+            employerWeeklyLimit: freshEmployerWeeklyLimit,
+          });
+          while (cursor < candidates.length) {
+            const candidate = candidates[cursor++]!;
+            const decision = tailGate.evaluate(candidate, false);
+            if (isBlockedPreGateDecision(decision)) {
+              run.skippedBlockedEmployersCount += 1;
+            } else if (decision === "allow") {
+              run.skippedCapCount += 1;
+            }
+          }
+        }
+        refreshCycleApplicationCounters(run);
+        emitState();
+        if (capReachedMidWave) break;
+        continue;
+      }
+
+      setPhase(run, "applying");
 
       // Snapshot already-terminal rows before queueing so cycle counts never
       // attribute pre-existing rows to this wave.
@@ -790,11 +930,18 @@ export function createDailyRunScheduler(
         quietNeedsYou: true,
       };
       const queueResult = deps.applyJobs
-        ? await deps.applyJobs(applyInput, applyMode)
-        : applications.applyJobs(applyInput, applyMode);
+        ? await deps.applyJobs(applyInput, freshApplyMode, {
+            maxApplicationsPerEmployerPerWeek: freshEmployerWeeklyLimit,
+          })
+        : applications.applyJobs(applyInput, freshApplyMode, undefined, {
+            maxApplicationsPerEmployerPerWeek: freshEmployerWeeklyLimit,
+          });
 
       run.skippedBlockedEmployersCount += (queueResult.skipped ?? []).filter(
-        (entry) => entry.reason === "employer_needs_you",
+        (entry) =>
+          entry.reason === "employer_needs_you" ||
+          entry.reason === "employer_pacing_limit" ||
+          entry.reason === "site_quota_cooldown",
       ).length;
 
       const queuedJobIds =
@@ -859,6 +1006,30 @@ export function createDailyRunScheduler(
 
       refreshCycleApplicationCounters(run);
       emitState();
+
+      // In Fill-only (confirm_before_submit) mode, applications stop in `ready`
+      // instead of advancing `sentToday`; bound the cycle to one cap-sized wave
+      // and account for any deferred backlog without spinning.
+      if (freshApplyMode !== "autonomous_submit") {
+        if (cursor < candidates.length) {
+          const tailGate = dailyRunStore.createCyclePreGate({
+            nowMs: now(),
+            employerWeeklyLimit: freshEmployerWeeklyLimit,
+          });
+          while (cursor < candidates.length) {
+            const candidate = candidates[cursor++]!;
+            const decision = tailGate.evaluate(candidate, false);
+            if (isBlockedPreGateDecision(decision)) {
+              run.skippedBlockedEmployersCount += 1;
+            } else if (decision === "allow") {
+              run.skippedCapCount += 1;
+            }
+          }
+          refreshCycleApplicationCounters(run);
+          emitState();
+        }
+        break;
+      }
     }
   };
 
@@ -887,57 +1058,39 @@ export function createDailyRunScheduler(
       await waitWhilePaused(run);
       if (run.stopRequested || disposed) return;
 
-      // 2. Auto-shortlist matching eligible `found` jobs (respecting fit model & uncertain-send guard)
+      // 2. Select all unapplied eligible `found` backlog jobs matching minFit & postedWithin
       setPhase(run, "shortlisting");
-      const eligibleIds = dailyRunStore.findEligibleFoundJobsForCycle({
-        searchId,
-        sinceMs: cycleStartedAtMs,
-        minFit,
-      });
-
-      if (eligibleIds.length > 0) {
-        store.moveJobs({
-          selection: { ids: eligibleIds },
-          to: "shortlisted",
+      const currentSchedule = dailyRunStore.readSchedule();
+      const postedAfterMs =
+        currentSchedule.postedWithin === "any"
+          ? null
+          : now() -
+            (currentSchedule.postedWithin === "week" ? 7 : 30) * 86_400_000;
+      const eligibleCandidates =
+        dailyRunStore.findEligibleFoundJobCandidatesForCycle({
+          searchId,
+          sinceMs: cycleStartedAtMs,
+          minFit,
+          postedAfterMs,
+          isActiveOpeningsJob: ({ url, applyUrl, sightingUrls, sourceUrls }) =>
+            [url, applyUrl, ...sightingUrls, ...sourceUrls].some(
+              (candidateUrl) =>
+                typeof candidateUrl === "string" &&
+                candidateUrl.length > 0 &&
+                isActiveOpeningsListingUrl(candidateUrl),
+            ),
         });
-      }
-      dailyRunStore.updateCycle(run.cycleId, {
-        shortlistedCount: eligibleIds.length,
-      });
-      emitState();
 
-      if (eligibleIds.length === 0 || run.stopRequested || disposed) {
+      if (eligibleCandidates.length === 0 || run.stopRequested || disposed) {
+        dailyRunStore.updateCycle(run.cycleId, {
+          shortlistedCount: 0,
+        });
+        emitState();
         return;
       }
 
-      // 3. Wait for shortlist resume writing when `writeResumesOnShortlist` is enabled
-      const settings = await readSettings();
-      if (writesResumesOnShortlist(settings)) {
-        setPhase(run, "writing_resumes");
-        await waitForCondition(
-          run,
-          () => {
-            if (!writesResumesOnShortlist(readSettingsSync())) return true;
-            return countPendingResumes(eligibleIds) === 0;
-          },
-          (notify) =>
-            store.onChange((change) => {
-              if (
-                change.cause === "resume" ||
-                change.cause === "move" ||
-                change.cause === "settings"
-              ) {
-                notify();
-              }
-            }),
-        );
-      }
-      if (run.stopRequested || disposed) return;
-      await waitWhilePaused(run);
-      if (run.stopRequested || disposed) return;
-
-      // 4. Apply (inheriting Settings > Applying authority, skipping blocked employers & uncertain sends, respecting dailySendCap)
-      await runApplyPhase(run, eligibleIds);
+      // 3 & 4. Shortlist, write resumes (if enabled), and apply wave-by-wave
+      await runShortlistAndApplyWaves(run, eligibleCandidates);
     } catch (error) {
       if (!disposed && !run.stopRequested) {
         dailyRunStore.finishCycle(run.cycleId, {
@@ -1003,6 +1156,7 @@ export function createDailyRunScheduler(
       resumeWaiters: [],
       pauseStateListeners: new Set<() => void>(),
       cycleJobIds: new Set<number>(),
+      shortlistedCount: 0,
       skippedBlockedEmployersCount: 0,
       skippedCapCount: 0,
       promise: Promise.resolve(),

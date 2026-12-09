@@ -2489,4 +2489,66 @@ describe("legacy state startup reconciliation", () => {
       }
     });
   });
+
+  it("upgrades pre-PR-G1 listing triggers to guard shortlisted/resume/applied and open applications and reconciles stuck fit_stale back to 0 on startup", () => {
+    withFile((file) => {
+      const initial = openJobStore(file);
+      const [shortlistedId, resumeId, needsYouFoundId, openFoundId] =
+        initial.saveFoundJobs({
+          searchId: null,
+          jobs: [foundJob(111), foundJob(112), foundJob(113), foundJob(114)],
+        }).added as [number, number, number, number];
+      initial.setFit([
+        { id: shortlistedId, score: 84, summary: "S", reasons: [], gaps: [] },
+        { id: resumeId, score: 82, summary: "R", reasons: [], gaps: [] },
+        { id: needsYouFoundId, score: 80, summary: "N", reasons: [], gaps: [] },
+        { id: openFoundId, score: 78, summary: "F", reasons: [], gaps: [] },
+      ]);
+      initial.setStage([shortlistedId], "shortlisted");
+      initial.setStage([resumeId], "resume");
+      const now = Date.now();
+      initial
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+           VALUES (?, 'autonomous_submit', 'needs_you', ?, ?)`,
+        )
+        .run(needsYouFoundId, now, now);
+
+      // Simulate pre-PR-G1 DB: old trigger only checked stage<>'applied', and stuck fit_stale=1 on locked rows.
+      initial.sql("UPDATE jobs SET fit_stale = 1").run();
+      initial.db.exec(`
+        DROP TRIGGER IF EXISTS listing_fit_stale;
+        CREATE TRIGGER listing_fit_stale AFTER UPDATE OF description ON job_details
+        WHEN OLD.description IS NOT NEW.description
+        BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
+      `);
+      initial.close();
+
+      const upgraded = openJobStore(file);
+      try {
+        const staleOf = (id: number) =>
+          (
+            upgraded.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(id) as {
+              fit_stale: number;
+            }
+          ).fit_stale;
+        // Startup reconciliation cleared stuck fit_stale on shortlisted, resume, and open-app found row,
+        // while keeping legitimate fit_stale=1 on plain open found row.
+        expect(staleOf(shortlistedId)).toBe(0);
+        expect(staleOf(resumeId)).toBe(0);
+        expect(staleOf(needsYouFoundId)).toBe(0);
+        expect(staleOf(openFoundId)).toBe(1);
+
+        // Post-upgrade listing edits must keep locked rows at fit_stale=0.
+        for (const lockedId of [shortlistedId, resumeId, needsYouFoundId]) {
+          upgraded
+            .sql("UPDATE job_details SET description = ? WHERE job_id = ?")
+            .run(`Edited description ${lockedId}`, lockedId);
+          expect(staleOf(lockedId)).toBe(0);
+        }
+      } finally {
+        upgraded.close();
+      }
+    });
+  });
 });

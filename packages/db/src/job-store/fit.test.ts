@@ -32,7 +32,7 @@ function job(n: number): FoundJob {
   };
 }
 
-test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leaves found/hidden cached (fit_stale=0)", () => {
+test("scorer-version bump leaves shortlisted/resume locked and found/hidden cached (fit_stale=0), preserving existing listing-edit and unscored found rows", () => {
   const saved = store.saveFoundJobs({
     searchId: null,
     jobs: Array.from({ length: 8 }, (_, index) => job(index + 1)),
@@ -78,9 +78,9 @@ test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leave
     store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(listingEdited),
   ).toEqual({ fit_stale: 1 });
 
-  // Scorer version bump (:19 -> :20) queues shortlisted/resume (fit_stale=1),
-  // preserves existing fit_stale=1 (listing edit) and unscored (-1), and leaves
-  // found/hidden cached at fit_stale=0 with scores and summaries intact.
+  // Scorer version bump (:19 -> :20) locks shortlisted/resume at fit_stale=0,
+  // preserves existing fit_stale=1 (listing edit) and unscored (-1) found rows,
+  // and leaves found/hidden cached at fit_stale=0 with scores and summaries intact.
   expect(store.syncFitContext("ctx-v20", "inputs:20")).toBe(true);
 
   const staleOf = (id: number) =>
@@ -89,8 +89,8 @@ test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leave
         fit_stale: number;
       }
     ).fit_stale;
-  expect(staleOf(shortlisted)).toBe(1);
-  expect(staleOf(resumeStage)).toBe(1);
+  expect(staleOf(shortlisted)).toBe(0);
+  expect(staleOf(resumeStage)).toBe(0);
   expect(staleOf(listingEdited)).toBe(1);
   expect(staleOf(foundLow)).toBe(0);
   expect(staleOf(foundMid)).toBe(0);
@@ -116,10 +116,11 @@ test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leave
   ).toEqual([]);
 
   const ordered = store.unscoredJobIds(20);
-  expect(ordered).toEqual([resumeStage, shortlisted, listingEdited, brandNew]);
+  expect(ordered).toEqual([listingEdited, brandNew]);
   expect(store.getJobForFit(foundHigh)).toBeNull();
   expect(store.getJobForFit(hiddenCached)).toBeNull();
-  expect(store.getJobForFit(shortlisted)?.id).toBe(shortlisted);
+  expect(store.getJobForFit(shortlisted)).toBeNull();
+  expect(store.getJobForFit(resumeStage)).toBeNull();
   expect(store.getJobForFit(listingEdited)?.id).toBe(listingEdited);
   // fitCounts counts only found rows that are genuinely unscored or fit_stale=1/2.
   expect(store.fitCounts()).toEqual({ checking: 2, rechecking: 1 });
@@ -130,7 +131,7 @@ test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leave
   ).toBe(false);
 });
 
-test("syncFitContext accepts an array of legacyContext entries so scorer-version upgrades with added profile fields keep found/hidden cached while same-version edits still defer", () => {
+test("syncFitContext accepts an array of legacyContext entries so scorer-version upgrades with added profile fields keep found/hidden cached while same-version edits still defer found/hidden and lock shortlisted", () => {
   const saved = store.saveFoundJobs({
     searchId: null,
     jobs: [job(1), job(2), job(3)],
@@ -150,7 +151,7 @@ test("syncFitContext accepts an array of legacyContext entries so scorer-version
   store.moveJobs({ selection: { ids: [hiddenJob] }, to: "hidden" });
 
   // Upgrading from v21 (without timeZone) to v22 (with timeZone) matches the
-  // v21 legacyContext entry -> scorer bump (found/hidden stay fit_stale=0).
+  // v21 legacyContext entry -> scorer bump (found/hidden/shortlisted stay fit_stale=0).
   expect(
     store.syncFitContext("ctx-v22-with-tz", "inputsWithTz:22", [
       {
@@ -169,10 +170,11 @@ test("syncFitContext accepts an array of legacyContext entries so scorer-version
     ).fit_stale;
   expect(staleOf(foundJob)).toBe(0);
   expect(staleOf(hiddenJob)).toBe(0);
-  expect(staleOf(shortlistedJob)).toBe(1);
+  expect(staleOf(shortlistedJob)).toBe(0);
 
   // Editing timeZone from omitted -> set on v22 itself does NOT match :21
-  // legacyContext, so found/hidden are properly view-deferred (fit_stale=4).
+  // legacyContext, so found/hidden are properly view-deferred (fit_stale=4)
+  // while shortlisted stays locked at fit_stale=0.
   store.syncFitContext("ctx-v22-no-tz", "inputsNoTz:22");
   store
     .sql("UPDATE jobs SET fit_stale=0 WHERE id IN (?, ?)")
@@ -188,10 +190,10 @@ test("syncFitContext accepts an array of legacyContext entries so scorer-version
   ).toBe(true);
   expect(staleOf(foundJob)).toBe(4);
   expect(staleOf(hiddenJob)).toBe(4);
-  expect(staleOf(shortlistedJob)).toBe(1);
+  expect(staleOf(shortlistedJob)).toBe(0);
 });
 
-test("profile/goals edits auto-rescore shortlisted/resume (fit_stale=1), view-defer found/hidden (fit_stale=4), and preserve queued listing edits & unscored rows", () => {
+test("profile/goals edits keep shortlisted/resume locked (fit_stale=0), view-defer found/hidden (fit_stale=4), and preserve queued listing edits & unscored rows", () => {
   const saved = store.saveFoundJobs({
     searchId: null,
     jobs: Array.from({ length: 7 }, (_, index) => job(index + 1)),
@@ -233,20 +235,17 @@ test("profile/goals edits auto-rescore shortlisted/resume (fit_stale=1), view-de
         fit_stale: number;
       }
     ).fit_stale;
-  expect(staleOf(shortlisted)).toBe(1);
-  expect(staleOf(resumeStage)).toBe(1);
+  expect(staleOf(shortlisted)).toBe(0);
+  expect(staleOf(resumeStage)).toBe(0);
   expect(staleOf(foundOne)).toBe(4);
   expect(staleOf(foundTwo)).toBe(1); // listing-edit fit_stale=1 preserved!
   expect(staleOf(hiddenOpen)).toBe(4);
   expect(staleOf(hiddenClosed)).toBe(0); // closed listing untouched
 
-  // Only shortlisted/resume + listing-edited + genuinely unscored are queued.
-  expect(store.unscoredJobIds(20)).toEqual([
-    resumeStage,
-    shortlisted,
-    foundTwo,
-    brandNew,
-  ]);
+  // Only listing-edited + genuinely unscored found rows are queued.
+  expect(store.unscoredJobIds(20)).toEqual([foundTwo, brandNew]);
+  expect(store.getJobForFit(shortlisted)).toBeNull();
+  expect(store.getJobForFit(resumeStage)).toBeNull();
   expect(store.getJobForFit(foundOne)).toBeNull();
   expect(store.getJobForFit(hiddenOpen)).toBeNull();
   // fitCounts does NOT inflate checking/rechecking with view-deferred rows (fit_stale=4).
@@ -256,11 +255,13 @@ test("profile/goals edits auto-rescore shortlisted/resume (fit_stale=1), view-de
   expect(listRows.find((r) => r.id === foundOne)?.fitStale).toBe(false);
   expect(listRows.find((r) => r.id === foundTwo)?.fitStale).toBe(true);
 
-  // Requesting viewport IDs promotes ONLY those requested view-deferred IDs.
-  expect(store.requestDeferredFits([foundOne, hiddenClosed])).toEqual([
-    foundOne,
-  ]);
+  // Requesting viewport IDs promotes ONLY eligible found/hidden view-deferred IDs (never shortlisted/resume).
+  expect(
+    store.requestDeferredFits([foundOne, shortlisted, resumeStage, hiddenClosed]),
+  ).toEqual([foundOne]);
   expect(staleOf(foundOne)).toBe(1);
+  expect(staleOf(shortlisted)).toBe(0);
+  expect(staleOf(resumeStage)).toBe(0);
   expect(staleOf(hiddenOpen)).toBe(4);
   expect(store.unscoredJobIds(20)).toContain(foundOne);
   expect(store.unscoredJobIds(20)).not.toContain(hiddenOpen);
@@ -671,26 +672,30 @@ test("previewSavedJobsRescore returns zeroed preview on empty store and realisti
   expect(preview.estimatedAllowanceUsd).toBeLessThanOrEqual(3.6);
 });
 
-test("syncFitContext and invalidateEmployerFits skip dead/terminal shortlisted rows while still marking actionable rows stale", () => {
+test("syncFitContext, listing triggers, and invalidateEmployerFits lock all shortlisted/resume/applied rows and all active/open application states while still deferring plain found rows", () => {
   const saved = store.saveFoundJobs({
     searchId: null,
-    jobs: Array.from({ length: 10 }, (_, index) => ({
+    jobs: Array.from({ length: 12 }, (_, index) => ({
       ...job(index + 1),
       company: "Acme Corp",
     })),
   });
   const [
-    actionableUnvetted,
-    actionableReadyResume,
-    actionableRecoverableVet,
-    failedVet,
-    stoppedApp,
-    failedApp,
-    submittedApp,
-    uncertainApp,
-    needsYouApp,
-    archivedTracker,
+    plainFound,
+    shortlistedRow,
+    resumeRow,
+    appliedRow,
+    queuedAppOnFound,
+    runningAppOnFound,
+    submittingAppOnFound,
+    needsYouAppOnFound,
+    readyAppOnFound,
+    submittedAppOnFound,
+    uncertainAppOnFound,
+    archivedTrackerFound,
   ] = saved.added as [
+    number,
+    number,
     number,
     number,
     number,
@@ -713,46 +718,41 @@ test("syncFitContext and invalidateEmployerFits skip dead/terminal shortlisted r
       gaps: [],
     })),
   );
-  store.setStage(saved.added, "shortlisted");
-
-  // Seed resumes / applications / tracker states mirroring real dead shortlisted backlog.
-  const insertResume = store.sql(
-    `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read)
-     VALUES (?, 'tailored', ?, ?, ?, ?)`,
-  );
-  insertResume.run(actionableReadyResume, "ready", now, null, 0);
-  insertResume.run(
-    actionableRecoverableVet,
-    "failed",
-    now,
-    "Temporary challenge",
-    1,
-  );
-  insertResume.run(
-    failedVet,
-    "failed",
-    now,
-    "Region ineligible: US only",
-    0,
-  );
+  store.setStage([shortlistedRow], "shortlisted");
+  store.setStage([resumeRow], "resume");
+  store.setStage([appliedRow], "applied");
 
   const insertApp = store.sql(
     `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at)
      VALUES (?, 'autonomous_submit', ?, ?, ?, ?)`,
   );
-  insertApp.run(stoppedApp, "stopped", now, now, null);
-  insertApp.run(failedApp, "failed", now, now, null);
-  insertApp.run(submittedApp, "submitted", now, now, now);
-  insertApp.run(uncertainApp, "uncertain", now, now, null);
-  insertApp.run(needsYouApp, "needs_you", now, now, null);
+  insertApp.run(queuedAppOnFound, "queued", now, now, null);
+  insertApp.run(runningAppOnFound, "running", now, now, null);
+  insertApp.run(submittingAppOnFound, "submitting", now, now, null);
+  insertApp.run(needsYouAppOnFound, "needs_you", now, now, null);
+  insertApp.run(readyAppOnFound, "ready", now, now, null);
+  insertApp.run(submittedAppOnFound, "submitted", now, now, now);
+  insertApp.run(uncertainAppOnFound, "uncertain", now, now, null);
 
   store
     .sql(
       `INSERT INTO tracker (job_id, status, status_at, archived_at)
        VALUES (?, 'not_sent', ?, ?)`,
     )
-    .run(archivedTracker, now, now);
+    .run(archivedTrackerFound, now, now);
 
+  const lockedIds = [
+    shortlistedRow,
+    resumeRow,
+    appliedRow,
+    queuedAppOnFound,
+    runningAppOnFound,
+    submittingAppOnFound,
+    needsYouAppOnFound,
+    readyAppOnFound,
+    submittedAppOnFound,
+    uncertainAppOnFound,
+  ];
   const staleOf = (id: number) =>
     (
       store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
@@ -760,69 +760,51 @@ test("syncFitContext and invalidateEmployerFits skip dead/terminal shortlisted r
       }
     ).fit_stale;
 
-  // 1. Scorer-version bump (:21 -> :22): ONLY actionable shortlisted rows get fit_stale=1.
+  // 1. Scorer-version bump (:21 -> :22) marks zero rows stale.
   expect(store.syncFitContext("ctx-v22", "inputsA:22")).toBe(true);
-  expect(staleOf(actionableUnvetted)).toBe(1);
-  expect(staleOf(actionableReadyResume)).toBe(1);
-  expect(staleOf(actionableRecoverableVet)).toBe(1);
-  expect(staleOf(failedVet)).toBe(0);
-  expect(staleOf(stoppedApp)).toBe(0);
-  expect(staleOf(failedApp)).toBe(0);
-  expect(staleOf(submittedApp)).toBe(0);
-  expect(staleOf(uncertainApp)).toBe(0);
-  expect(staleOf(needsYouApp)).toBe(0);
-  expect(staleOf(archivedTracker)).toBe(0);
-  expect(store.unscoredJobIds(20).sort((a, b) => a - b)).toEqual(
-    [actionableUnvetted, actionableReadyResume, actionableRecoverableVet].sort(
-      (a, b) => a - b,
-    ),
-  );
+  for (const id of saved.added) expect(staleOf(id)).toBe(0);
+  expect(store.unscoredJobIds(20)).toEqual([]);
 
-  // Reset all to 0 and test Profile/Goals edit.
-  store.sql("UPDATE jobs SET fit_stale=0").run();
+  // 2. Profile/Goals edit marks ONLY plainFound view-deferred (4); every locked row stays 0.
   expect(store.syncFitContext("ctx-v22-edit", "inputsB:22")).toBe(true);
-  expect(staleOf(actionableUnvetted)).toBe(1);
-  expect(staleOf(actionableReadyResume)).toBe(1);
-  expect(staleOf(actionableRecoverableVet)).toBe(1);
-  // Parked needs_you and unresolved uncertain rows are view-deferred (4), NOT auto-queued (1).
-  expect(staleOf(needsYouApp)).toBe(4);
-  expect(staleOf(uncertainApp)).toBe(4);
-  // Terminal rows are skipped completely (0).
-  expect(staleOf(failedVet)).toBe(0);
-  expect(staleOf(stoppedApp)).toBe(0);
-  expect(staleOf(failedApp)).toBe(0);
-  expect(staleOf(submittedApp)).toBe(0);
-  expect(staleOf(archivedTracker)).toBe(0);
+  expect(staleOf(plainFound)).toBe(4);
+  for (const id of lockedIds) expect(staleOf(id)).toBe(0);
+  expect(staleOf(archivedTrackerFound)).toBe(0);
 
-  // Reset all to 0 and test saved-answers-only edit.
+  // 3. Saved-answers-only edit likewise marks ONLY plainFound view-deferred (4).
   store.sql("UPDATE jobs SET fit_stale=0").run();
   expect(store.syncFitContext("ctx-v22-answers", "inputsB:22")).toBe(true);
-  expect(staleOf(actionableUnvetted)).toBe(4);
-  expect(staleOf(needsYouApp)).toBe(4);
-  expect(staleOf(failedVet)).toBe(0);
-  expect(staleOf(stoppedApp)).toBe(0);
-  expect(staleOf(archivedTracker)).toBe(0);
+  expect(staleOf(plainFound)).toBe(4);
+  for (const id of lockedIds) expect(staleOf(id)).toBe(0);
 
-  // Reset all to 0 and verify employer-history invalidation (on submission)
-  // likewise skips dead/terminal shortlisted siblings while refreshing actionable ones.
+  // 4. Employer-history invalidation marks ONLY plainFound view-deferred (4); never locked rows.
   store.sql("UPDATE jobs SET fit_stale=0").run();
   void createApplicationStore(store);
   invalidateEmployerFits(store, "Acme Corp");
-  expect(staleOf(actionableUnvetted)).toBe(1);
-  expect(staleOf(actionableReadyResume)).toBe(1);
-  expect(staleOf(actionableRecoverableVet)).toBe(1);
-  expect(staleOf(needsYouApp)).toBe(4);
-  expect(staleOf(uncertainApp)).toBe(1);
-  expect(staleOf(failedVet)).toBe(0);
-  expect(staleOf(stoppedApp)).toBe(0);
-  expect(staleOf(failedApp)).toBe(0);
-  expect(staleOf(submittedApp)).toBe(0);
-  expect(staleOf(archivedTracker)).toBe(0);
+  expect(staleOf(plainFound)).toBe(4);
+  for (const id of lockedIds) expect(staleOf(id)).toBe(0);
+  expect(store.unscoredJobIds(20)).toEqual([]);
 
-  // Moving a failed-resume row back to `found` unfreezes it so subsequent
-  // profile edits mark it view-deferred (`fit_stale = 4`).
-  store.setStage([failedVet], "found");
-  store.sql("UPDATE jobs SET fit_stale=0 WHERE id=?").run(failedVet);
+  // 5. Listing edit triggers fire fit_stale=1 on plainFound, NEVER on locked rows.
+  store.sql("UPDATE jobs SET fit_stale=0").run();
+  for (const id of [plainFound, ...lockedIds]) {
+    store
+      .sql("UPDATE job_details SET description = ? WHERE job_id = ?")
+      .run(`Edited description for ${id}`, id);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run(`Edited title ${id}`, id);
+  }
+  expect(staleOf(plainFound)).toBe(1);
+  for (const id of lockedIds) {
+    expect(staleOf(id)).toBe(0);
+    expect(store.getJobForFit(id)).toBeNull();
+  }
+  expect(store.unscoredJobIds(20)).toEqual([plainFound]);
+
+  // 6. Moving a shortlisted row back to `found` (without an active app) unlocks it again.
+  store.setStage([shortlistedRow], "found");
+  store.sql("UPDATE jobs SET fit_stale=0 WHERE id=?").run(shortlistedRow);
   expect(store.syncFitContext("ctx-v22-edit-2", "inputsC:22")).toBe(true);
-  expect(staleOf(failedVet)).toBe(4);
+  expect(staleOf(shortlistedRow)).toBe(4);
 });

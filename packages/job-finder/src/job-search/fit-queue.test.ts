@@ -209,6 +209,49 @@ test("awaitFlight rechecks eligibility on settlement and sends zero duplicate re
   controller.abort();
 });
 
+test("skips dispatching fit_batch when a job is shortlisted while liveContext is awaiting", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const jobId = seedJob(store, 70);
+
+  let releaseContext!: () => void;
+  const contextGate = new Promise<void>((resolve) => {
+    releaseContext = resolve;
+  });
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([]));
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+
+  const queue = createFitQueue(
+    {
+      store,
+      engine,
+      readContext: async () => {
+        await contextGate;
+        return context;
+      },
+    },
+    context,
+    controller.signal,
+    1,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    createFitRequests(controller.signal),
+  );
+
+  queue.enqueue([jobId], { fresh: true });
+  // Move jobId to shortlisted while liveContext() is still pending.
+  store.setStage([jobId], "shortlisted");
+  releaseContext();
+  await queue.drain();
+
+  expect(fitJobs).not.toHaveBeenCalled();
+  controller.abort();
+});
+
 test("warmWithSingleJob split restores freshIds on deferred sibling jobs", async () => {
   vi.useFakeTimers();
   const store = openJobStore(":memory:");
@@ -396,7 +439,7 @@ test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes b
   const store = openJobStore(":memory:");
   stores.push(store);
   const context = createTestContext();
-  const [deferredFound, backgroundRescore, activeShortlisted] = [
+  const [deferredFound, backgroundRescore, activeFound] = [
     seedJob(store, 40),
     seedJob(store, 41),
     seedJob(store, 42),
@@ -404,16 +447,13 @@ test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes b
   store.setFit([
     { id: deferredFound, score: 70, summary: "Old", reasons: [], gaps: [] },
     { id: backgroundRescore, score: 70, summary: "Old", reasons: [], gaps: [] },
-    { id: activeShortlisted, score: 70, summary: "Old", reasons: [], gaps: [] },
+    { id: activeFound, score: 70, summary: "Old", reasons: [], gaps: [] },
   ]);
   store.sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?").run(deferredFound);
   store
     .sql("UPDATE jobs SET fit_stale = 5 WHERE id = ?")
     .run(backgroundRescore);
-  store.setStage([activeShortlisted], "shortlisted");
-  store
-    .sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?")
-    .run(activeShortlisted);
+  store.sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?").run(activeFound);
 
   const holdFirst = new Promise<void>(() => {});
   const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(() =>
@@ -437,8 +477,8 @@ test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes b
       laneLimit: () => 0,
     },
   );
-  // Seed queue busy with activeShortlisted so prioritizeEmployerFits listener is attached.
-  queue.enqueue([activeShortlisted], { fresh: false });
+  // Seed queue busy with activeFound so prioritizeEmployerFits listener is attached.
+  queue.enqueue([activeFound], { fresh: false });
   expect(queue.pendingCount).toBe(1);
 
   // Explicit application_fit listing only a view-deferred (fit_stale=4) row must NOT enqueue it.
@@ -453,7 +493,7 @@ test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes b
   // Large application_fit (ids: null) must NOT pull backgroundIds (fit_stale=5) into priority pending.
   store.notify({
     cause: "application_fit",
-    stages: ["found", "shortlisted"],
+    stages: ["found"],
     ids: null,
     searchId: null,
   });
@@ -484,10 +524,10 @@ test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes b
   liveQueue.enqueue([freshSearchJob1, freshSearchJob2], { fresh: true });
   await vi.waitFor(() => expect(liveFitJobs).toHaveBeenCalledTimes(1));
   expect(liveQueue.pendingCount).toBe(0);
-  // Reset activeShortlisted to cached so only backgroundRescore (fit_stale=5) and deferredFound (fit_stale=4) remain.
+  // Reset activeFound to cached so only backgroundRescore (fit_stale=5) and deferredFound (fit_stale=4) remain.
   store.setFit([
     {
-      id: activeShortlisted,
+      id: activeFound,
       score: 80,
       summary: "Scored",
       reasons: [],

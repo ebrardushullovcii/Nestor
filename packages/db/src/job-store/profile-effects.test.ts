@@ -263,14 +263,15 @@ test("a location policy change keeps earlier scores, drafts and application hist
     fields: { "aiBehavior.jobSearch.remoteCountsAsAnyLocation": false },
   });
   // The runner synchronizes the new context before taking fit work.
+  // Resume and applied rows keep their locked scores without background rescoring.
   store.syncFitContext("new-location-policy");
   expect(store.getJob(1)).toMatchObject({
     fitScore: 90,
     fit: { summary: "Remote match" },
-    fitStale: true,
+    fitStale: false,
     stage: "resume",
   });
-  expect(store.unscoredJobIds(10)).toContain(1);
+  expect(store.unscoredJobIds(10)).not.toContain(1);
   expect(store.unscoredJobIds(10)).not.toContain(2);
   expect(store.getJob(2)).toMatchObject({ fitScore: 90, fitStale: false });
   expect(resumes.get(1)).toEqual(draft);

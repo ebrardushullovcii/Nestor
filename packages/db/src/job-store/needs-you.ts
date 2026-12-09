@@ -840,7 +840,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
        JOIN jobs j ON j.id = a.job_id
        WHERE n.task_id = ?
          AND a.posting_closed = 0
-         AND a.disposition IS NULL
+         AND (a.disposition IS NULL OR a.disposition = 'blocked')
          AND a.submitted_at IS NULL`,
     ).all(taskId) as Array<{
       company: string;

@@ -9,6 +9,7 @@ import {
   DailyRunScheduleSchema,
   DailyRunTimeLocalSchema,
   DailyRunTriggerSchema,
+  normalizeEmployerKey,
   type DailyRunCadence,
   type DailyRunCycle,
   type DailyRunCycleStatus,
@@ -21,7 +22,15 @@ import {
 import { randomUUID } from "node:crypto";
 
 import type { JobStore } from "./job-store";
+import {
+  buildEmployerNeedsYouSummaryForJob,
+  readOpenEmployerNeedsYouRows,
+} from "./employer-needs-you";
 import { toIso } from "./job-list";
+import {
+  normalizeHttpOrigin,
+  readEmployerPacingUsageMap,
+} from "./pacing-and-quota";
 import { effectiveLedgerOutcomes } from "./sent-postings";
 
 export const DAILY_RUN_SCHEMA = `
@@ -162,6 +171,41 @@ export interface UpdateDailyRunCyclePatch {
   error?: string | null;
 }
 
+export interface DailyRunEligibleJobCandidate {
+  id: number;
+  company: string;
+  url: string;
+  applyUrl: string | null;
+}
+
+export interface DailyRunEligibleFoundJobsInput {
+  /** Legacy parameters retained for caller compatibility; backlog intake considers all matching `found` jobs. */
+  searchId?: string | null;
+  sinceMs?: number;
+  minFit: number | null;
+  /**
+   * When set, excludes dated postings (`posted_at > 0`) older than this cutoff
+   * unless `isActiveOpeningsJob` identifies the listing/source as an
+   * active-openings employer catalog (`listsOnlyActiveOpenings`). Undated
+   * postings (`posted_at = 0`) stay eligible.
+   */
+  postedAfterMs?: number | null;
+  isActiveOpeningsJob?: (job: {
+    url: string;
+    applyUrl: string | null;
+    sightingUrls: readonly string[];
+    sourceUrls: readonly string[];
+  }) => boolean;
+}
+
+export type DailyRunPreGateDecision =
+  | "allow"
+  | "not_found_or_applied"
+  | "uncertain"
+  | "employer_needs_you"
+  | "site_quota_cooldown"
+  | "employer_pacing_limit";
+
 export type DailyRunStore = ReturnType<typeof createDailyRunStore>;
 
 /** Persisted SQLite schedule and cycle records for the in-app Daily run scheduler. */
@@ -188,6 +232,34 @@ export function createDailyRunStore(store: JobStore) {
       | CycleRow
       | undefined;
     return row ? toCycle(row) : null;
+  };
+
+  const hasAppUncertainSend = (jobId: number): boolean =>
+    Boolean(
+      sql(
+        `SELECT 1 FROM applications
+         WHERE job_id = ?
+           AND (
+             state = 'uncertain'
+             OR (
+               submitted_at IS NULL
+               AND submission_outcome_json IS NOT NULL
+               AND json_valid(submission_outcome_json)
+               AND json_extract(submission_outcome_json, '$.outcome') = 'outcome_uncertain'
+             )
+           )
+         LIMIT 1`,
+      ).get(jobId),
+    );
+
+  const readUnsettledUncertainLedgerJobIds = (): Set<string> => {
+    const ids = new Set<string>();
+    for (const entry of effectiveLedgerOutcomes(store.sql)) {
+      if (entry.outcome === "outcome_uncertain" && entry.jobId) {
+        ids.add(entry.jobId);
+      }
+    }
+    return ids;
   };
 
   return {
@@ -472,60 +544,166 @@ export function createDailyRunStore(store: JobStore) {
      * Hard invariant: never auto-requeue or replay uncertain sends.
      */
     hasUnsettledUncertainSend(jobId: number): boolean {
-      const appUncertain = sql(
-        `SELECT 1 FROM applications
-         WHERE job_id = ?
-           AND (
-             state = 'uncertain'
-             OR (
-               submitted_at IS NULL
-               AND submission_outcome_json IS NOT NULL
-               AND json_valid(submission_outcome_json)
-               AND json_extract(submission_outcome_json, '$.outcome') = 'outcome_uncertain'
-             )
-           )
-         LIMIT 1`,
-      ).get(jobId);
-      if (appUncertain) return true;
-      const outcomes = effectiveLedgerOutcomes(store.sql).filter(
-        (entry) => entry.jobId === String(jobId),
-      );
-      return outcomes.some((entry) => entry.outcome === "outcome_uncertain");
+      if (hasAppUncertainSend(jobId)) return true;
+      return readUnsettledUncertainLedgerJobIds().has(String(jobId));
     },
 
     /**
-     * Matching eligible `found` jobs seen or added by this cycle's search,
-     * respecting the fit model's own score and eligibility verdict (no code vetoes).
+     * Snapshots current DB blockers (open employer Needs you including `blocked`,
+     * active site quota cooldowns, unsettled uncertain sends, and 7-day employer
+     * pacing usage) so Daily run skips blocked/paced candidates before
+     * shortlisting and writing resumes.
      */
-    findEligibleFoundJobsForCycle(input: {
-      searchId: string | null;
-      sinceMs: number;
-      minFit: number | null;
-    }): number[] {
+    createCyclePreGate(options?: {
+      nowMs?: number;
+      employerWeeklyLimit?: number | null;
+    }): {
+      evaluate(
+        candidate: DailyRunEligibleJobCandidate,
+        reserve?: boolean,
+      ): DailyRunPreGateDecision;
+    } {
+      const nowMs = options?.nowMs ?? Date.now();
+      const rawLimit = options?.employerWeeklyLimit;
+      const employerLimit =
+        typeof rawLimit === "number" &&
+        Number.isInteger(rawLimit) &&
+        rawLimit >= 1
+          ? rawLimit
+          : null;
+      const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+      const activeCooldownOrigins = new Set(
+        (
+          sql(
+            `SELECT origin FROM site_quota_cooldowns WHERE expires_at > ?`,
+          ).all(nowMs) as Array<{ origin: string }>
+        ).map((row) => row.origin),
+      );
+      const usedByEmployer =
+        employerLimit !== null
+          ? readEmployerPacingUsageMap(sql, nowMs)
+          : new Map<string, number>();
+      const unsettledLedgerJobIds = readUnsettledUncertainLedgerJobIds();
+
+      return {
+        evaluate: (
+          candidate: DailyRunEligibleJobCandidate,
+          reserve = true,
+        ): DailyRunPreGateDecision => {
+          const current = sql(
+            `SELECT j.stage,
+                    EXISTS(SELECT 1 FROM applications a WHERE a.job_id = j.id) AS has_app
+             FROM jobs j
+             WHERE j.id = ?`,
+          ).get(candidate.id) as
+            | { stage: string; has_app: number }
+            | undefined;
+          if (!current || current.stage !== "found" || current.has_app !== 0) {
+            return "not_found_or_applied";
+          }
+          if (
+            unsettledLedgerJobIds.has(String(candidate.id)) ||
+            hasAppUncertainSend(candidate.id)
+          ) {
+            return "uncertain";
+          }
+          if (
+            openEmployerRows.length > 0 &&
+            buildEmployerNeedsYouSummaryForJob(
+              openEmployerRows,
+              candidate.id,
+              candidate.company,
+            )
+          ) {
+            return "employer_needs_you";
+          }
+          if (activeCooldownOrigins.size > 0) {
+            const targetOrigin =
+              normalizeHttpOrigin(candidate.applyUrl) ??
+              normalizeHttpOrigin(candidate.url);
+            if (targetOrigin && activeCooldownOrigins.has(targetOrigin)) {
+              return "site_quota_cooldown";
+            }
+          }
+          if (employerLimit !== null) {
+            const key = normalizeEmployerKey(candidate.company);
+            if (key) {
+              const used = usedByEmployer.get(key) ?? 0;
+              if (used >= employerLimit) {
+                return "employer_pacing_limit";
+              }
+              if (reserve) {
+                usedByEmployer.set(key, used + 1);
+              }
+            }
+          }
+          return "allow";
+        },
+      };
+    },
+
+    /**
+     * All unapplied eligible `found` backlog jobs matching the user's `minFit`,
+     * fit-model eligibility verdict, and `postedWithin` window (honoring
+     * active-openings employer catalogs where open requisitions carry older
+     * `posted_at` dates), ordered highest fit first.
+     */
+    findEligibleFoundJobCandidatesForCycle(
+      input: DailyRunEligibleFoundJobsInput,
+    ): DailyRunEligibleJobCandidate[] {
       const rows = sql(
-        `SELECT j.id, d.fit_json
+        `SELECT j.id, j.company, j.url, j.apply_url, j.posted_at, d.fit_json
          FROM jobs j
          LEFT JOIN job_details d ON d.job_id = j.id
          WHERE j.stage = 'found'
-           AND (
-             (? IS NOT NULL AND j.found_by = ?)
-             OR j.seen_at >= ?
-           )
+           AND j.hide_owner IS NOT 'closed_listing'
+           AND coalesce(j.stage_note, '') NOT LIKE 'Closed:%'
            AND (? IS NULL OR j.fit_score >= ?)
            AND j.fit_score >= 0
            AND NOT EXISTS (
              SELECT 1 FROM applications a WHERE a.job_id = j.id
            )
          ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC`,
-      ).all(
-        input.searchId,
-        input.searchId,
-        input.sinceMs,
-        input.minFit,
-        input.minFit,
-      ) as Array<{ id: number; fit_json: string | null }>;
+      ).all(input.minFit, input.minFit) as Array<{
+        id: number;
+        company: string;
+        url: string;
+        apply_url: string | null;
+        posted_at: number;
+        fit_json: string | null;
+      }>;
 
-      const eligible: number[] = [];
+      const postedAfterMs =
+        typeof input.postedAfterMs === "number" &&
+        Number.isFinite(input.postedAfterMs)
+          ? input.postedAfterMs
+          : null;
+
+      const readJobCatalogUrls = (
+        jobId: number,
+      ): { sightingUrls: string[]; sourceUrls: string[] } => {
+        const sightingRows = sql(
+          `SELECT js.url, js.apply_url, s.url AS source_url
+           FROM job_sightings js
+           LEFT JOIN job_sites s ON CAST(s.id AS TEXT) = js.source_id
+           WHERE js.job_id = ?`,
+        ).all(jobId) as Array<{
+          url: string;
+          apply_url: string | null;
+          source_url: string | null;
+        }>;
+        const sightingUrls: string[] = [];
+        const sourceUrls: string[] = [];
+        for (const sighting of sightingRows) {
+          if (sighting.url) sightingUrls.push(sighting.url);
+          if (sighting.apply_url) sightingUrls.push(sighting.apply_url);
+          if (sighting.source_url) sourceUrls.push(sighting.source_url);
+        }
+        return { sightingUrls, sourceUrls };
+      };
+
+      const unsettledLedgerJobIds = readUnsettledUncertainLedgerJobIds();
+      const eligible: DailyRunEligibleJobCandidate[] = [];
       for (const row of rows) {
         if (row.fit_json) {
           try {
@@ -537,10 +715,46 @@ export function createDailyRunStore(store: JobStore) {
             // Keep when fit_json is unreadable; score already passed.
           }
         }
-        if (this.hasUnsettledUncertainSend(row.id)) continue;
-        eligible.push(row.id);
+        if (
+          postedAfterMs !== null &&
+          row.posted_at > 0 &&
+          row.posted_at < postedAfterMs
+        ) {
+          const isActiveOpenings = input.isActiveOpeningsJob
+            ? input.isActiveOpeningsJob({
+                url: row.url,
+                applyUrl: row.apply_url,
+                ...readJobCatalogUrls(row.id),
+              })
+            : false;
+          if (!isActiveOpenings) continue;
+        }
+        if (
+          unsettledLedgerJobIds.has(String(row.id)) ||
+          hasAppUncertainSend(row.id)
+        )
+          continue;
+        eligible.push({
+          id: row.id,
+          company: row.company,
+          url: row.url,
+          applyUrl: row.apply_url,
+        });
       }
       return eligible;
+    },
+
+    /**
+     * Matching eligible `found` backlog job IDs, respecting the fit model's own
+     * score and eligibility verdict, `postedWithin` window (with active-openings
+     * ATS exemption), and uncertain-send guard.
+     */
+    findEligibleFoundJobsForCycle(
+      input: DailyRunEligibleFoundJobsInput,
+    ): number[] {
+      return this.findEligibleFoundJobCandidatesForCycle(input).map(
+        (candidate) => candidate.id,
+      );
     },
   };
 }

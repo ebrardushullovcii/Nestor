@@ -37,6 +37,38 @@ function toIso(epochMs: number): string {
   return new Date(epochMs).toISOString();
 }
 
+/**
+ * Counts applications per normalized employer key that consume weekly employer
+ * pacing slots: submitted/uncertain within `windowMs` plus in-flight queued,
+ * running, or submitting rows. Shared between `applyJobs` and Daily run pre-gating.
+ */
+export function readEmployerPacingUsageMap(
+  sql: (query: string) => StatementSync,
+  nowMs: number = Date.now(),
+  windowMs: number = EMPLOYER_PACING_WINDOW_MS,
+): Map<string, number> {
+  const usedByEmployer = new Map<string, number>();
+  const cutoff = nowMs - windowMs;
+  const existingRows = sql(
+    `SELECT j.company, a.state, a.submitted_at, a.updated_at
+     FROM applications a JOIN jobs j ON j.id = a.job_id
+     WHERE (a.state = 'submitted' AND COALESCE(a.submitted_at, a.updated_at) >= ?)
+        OR (a.state = 'uncertain' AND a.updated_at >= ?)
+        OR a.state IN ('queued', 'running', 'submitting')`,
+  ).all(cutoff, cutoff) as Array<{
+    company: string;
+    state: string;
+    submitted_at: number | null;
+    updated_at: number;
+  }>;
+  for (const existing of existingRows) {
+    const key = normalizeEmployerKey(existing.company);
+    if (!key) continue;
+    usedByEmployer.set(key, (usedByEmployer.get(key) ?? 0) + 1);
+  }
+  return usedByEmployer;
+}
+
 export function createPacingAndQuotaMethods(
   store: JobStore,
   sql: (query: string) => StatementSync,

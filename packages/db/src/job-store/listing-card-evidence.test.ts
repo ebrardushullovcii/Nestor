@@ -1,9 +1,10 @@
 import type { FoundJob, ListingCard } from "@nestor/contracts";
 import { expect, test } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { openJobStore, type JobStore } from "./job-store";
+import { createResumeStore, openJobStore, type JobStore } from "./job-store";
 
 const url = "https://board.example/jobs/interface-engineer-101";
 const job: FoundJob = {
@@ -518,6 +519,456 @@ test("legacy JSON migration catches custom eligibility edits and withdrawn provi
     expect(
       store.prepareListingCards([withdrawnApplyCard]).refreshUrls,
     ).toEqual([atsUrl]);
+  } finally {
+    store.close();
+  }
+});
+
+test("silently migrates legacy v1 browser listing_card_evidence rows to v2 without refreshing unchanged cards while still refreshing real edits", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const browserUrl = "https://board.example.test/job/senior-ts-42";
+    const browserJob: FoundJob = {
+      ...job,
+      title: "Senior TypeScript Engineer",
+      company: "BuiltCorp",
+      location: "Remote",
+      workModes: ["remote"],
+      url: browserUrl,
+      applyUrl: null,
+      sourceId: "13",
+      sourceLabel: "Board",
+      sourceJobId: "42",
+      description:
+        "Build reliable TypeScript services and React frontends for distributed teams.",
+      facts: {
+        fullListingRead: true,
+        listingLocation: "Remote",
+        listingCardText:
+          "Senior TypeScript Engineer\nBuiltCorp\nRemote • Posted 9 Days Ago • Be an Early Applicant",
+      },
+    };
+    const [id] = store.saveFoundJobs({
+      searchId: "pre-690",
+      jobs: [browserJob],
+    }).added as [number];
+    store.setFit([
+      { id, score: 78, summary: "Good match", reasons: [], gaps: [] },
+    ]);
+
+    // Seed an exact pre-PR-#690 v1 evidence row (no "v2:" prefix) matching stored record_fingerprint.
+    const storedRow = store
+      .sql(
+        `SELECT j.id,j.title,j.company,j.location,j.work_modes,j.salary_text,j.apply_url,
+                d.description,d.seniority,d.employment_type,d.salary_min,d.salary_max,d.salary_currency,
+                coalesce(json_extract(d.facts_json,'$.fullListingRead'),0) AS full_read
+         FROM jobs j JOIN job_details d ON d.job_id=j.id WHERE j.id=?`,
+      )
+      .get(id);
+    const recordFingerprint = createHash("sha256")
+      .update(JSON.stringify(storedRow))
+      .digest("hex");
+    store
+      .sql(
+        `INSERT INTO listing_card_evidence(url,source_id,job_id,fingerprint,record_fingerprint)
+         VALUES(?,?,?,?,?)`,
+      )
+      .run(
+        "board.example.test/job/senior-ts-42",
+        "13",
+        id,
+        "legacy-v1-hex-fingerprint",
+        recordFingerprint,
+      );
+
+    // Next search returns the same browser card with only clock/applicant badges changed.
+    const unchangedCard: ListingCard = {
+      url: browserUrl,
+      title: "Senior TypeScript Engineer",
+      text: "Senior TypeScript Engineer\nBuiltCorp\nRemote • Posted 12 Days Ago • Over 100 applicants",
+      cardFingerprint: "senior-ts-42",
+      sourceId: "13",
+      sourceLabel: "Board",
+      companyHint: "BuiltCorp",
+      locationHint: "Remote",
+    };
+    const prepared = store.prepareListingCards([unchangedCard]);
+    expect(prepared.refreshUrls).toEqual([]);
+    expect(store.getJob(id)).toMatchObject({ fitScore: 78, fitStale: false });
+
+    // Evidence row was silently upgraded to v3:
+    const upgraded = store
+      .sql(
+        "SELECT fingerprint FROM listing_card_evidence WHERE url=? AND source_id=?",
+      )
+      .get("board.example.test/job/senior-ts-42", "13") as {
+      fingerprint: string;
+    };
+    expect(upgraded.fingerprint.startsWith("v3:")).toBe(true);
+
+    // Genuine substantive card change (e.g., new US-only restriction) STILL triggers refreshUrls!
+    const changedCard: ListingCard = {
+      ...unchangedCard,
+      text: "Senior TypeScript Engineer\nBuiltCorp\nRemote • US Only • Posted 13 Days Ago",
+    };
+    expect(store.prepareListingCards([changedCard]).refreshUrls).toEqual([
+      browserUrl,
+    ]);
+
+    // A legacy v1/v2 card with a changed sourceJobId MUST refresh instead of silently migrating.
+    store
+      .sql(
+        "UPDATE listing_card_evidence SET fingerprint = ? WHERE url = ? AND source_id = ?",
+      )
+      .run("v2:legacy-v2-hash", "board.example.test/job/senior-ts-42", "13");
+    // Unchanged v2 card with applicant badge silently upgrades to v3:
+    expect(
+      store.prepareListingCards([
+        { ...unchangedCard, sourceJobId: "42" },
+      ]).refreshUrls,
+    ).toEqual([]);
+    // Reset to v2 and change sourceJobId -> MUST enter refreshUrls!
+    store
+      .sql(
+        "UPDATE listing_card_evidence SET fingerprint = ? WHERE url = ? AND source_id = ?",
+      )
+      .run("v2:legacy-v2-hash", "board.example.test/job/senior-ts-42", "13");
+    expect(
+      store.prepareListingCards([
+        { ...unchangedCard, sourceJobId: "9999" },
+      ]).refreshUrls,
+    ).toEqual([browserUrl]);
+  } finally {
+    store.close();
+  }
+});
+
+test("resumes.saveListing keeps listing_card_evidence.record_fingerprint synced so unchanged ATS cards never re-read on next cycle", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const resumes = createResumeStore(store);
+    const atsUrl = "https://jobs.ashbyhq.com/clicktest/role-99";
+    const atsCard: ListingCard = {
+      url: atsUrl,
+      title: "Senior Full-Stack Engineer",
+      text: "Senior Full-Stack Engineer\nCompany: ClickTest\nLocation: Remote\nWork mode: Remote",
+      cardFingerprint: "role-99",
+      sourceId: "ashby-clicktest",
+      sourceLabel: "ClickTest",
+      sourceJobId: "role-99",
+      listingText: "Initial ATS posting description.",
+      providerFacts: {
+        company: "ClickTest",
+        location: "Remote",
+        workModes: ["remote"],
+        employmentType: null,
+        salaryText: null,
+        applyUrl: `${atsUrl}/application`,
+        postedAt: null,
+      },
+    };
+    const [id] = store.saveFoundJobs({
+      searchId: "c1",
+      jobs: [
+        {
+          ...job,
+          title: atsCard.title,
+          company: "ClickTest",
+          location: "Remote",
+          workModes: ["remote"],
+          url: atsUrl,
+          applyUrl: `${atsUrl}/application`,
+          sourceId: atsCard.sourceId,
+          sourceLabel: atsCard.sourceLabel,
+          sourceJobId: "role-99",
+          description: "Initial ATS posting description.",
+          facts: { fullListingRead: true, listingCardText: atsCard.text },
+        },
+      ],
+    }).added as [number];
+    const firstPrep = store.prepareListingCards([atsCard]);
+    expect(firstPrep.refreshUrls).toEqual([]);
+    store.setFit([
+      { id, score: 84, summary: "Strong match", reasons: [], gaps: [] },
+    ]);
+    store.setStage([id], "shortlisted");
+
+    // Pre-writer live verification updates description & facts via resumes.saveListing.
+    resumes.saveListing(id, "Pre-writer verified live posting description.", {
+      ...store.getJob(id)!.facts,
+      fullListingRead: true,
+      listingCardText: atsCard.text,
+      keySkills: ["TypeScript", "ClickHouse"],
+    });
+    expect(store.getJob(id)?.fitStale).toBe(false);
+
+    // Next search cycle sees the exact same unchanged ATS card -> ZERO refreshUrls!
+    expect(store.prepareListingCards([atsCard]).refreshUrls).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+test("repeat same-board browser merge ignores volatile clock badges, applicant counters, CDN logos, and rotating Similar Jobs footers while still marking genuine edits stale on found rows", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const coreBody =
+      "We are hiring a Senior Full-Stack Engineer to design, build, and scale distributed TypeScript APIs, React applications, and PostgreSQL data pipelines across our global remote engineering team. Strong ownership and production systems experience required.";
+    const boardUrl = "https://board.example.test/job/fullstack-88";
+    const [id] = store.saveFoundJobs({
+      searchId: "c1",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Full-Stack Engineer",
+          company: "SignalCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: boardUrl,
+          applyUrl: null,
+          sourceId: "13",
+          sourceLabel: "Board",
+          sourceJobId: "88",
+          salaryText: "$160k - $190k",
+          summary: "Build distributed TypeScript systems",
+          description: [
+            "![SignalCo logo](https://cdn.example.test/logos/v1.png)",
+            "Posted 9 Days Ago",
+            "Be an Early Applicant",
+            coreBody,
+            "",
+            "Similar Jobs",
+            "Staff Engineer at OtherCo A",
+            "Backend Engineer at OtherCo B",
+          ].join("\n"),
+          facts: {
+            fullListingRead: true,
+            listingLocation: "Remote",
+            listingCardText:
+              "Senior Full-Stack Engineer\nSignalCo\nRemote • Posted 9 Days Ago • Be an Early Applicant",
+          },
+        },
+      ],
+    }).added as [number];
+    store.setFit([
+      { id, score: 86, summary: "Great fit", reasons: [], gaps: [] },
+    ]);
+
+    // Repeat same-board full read with rotating footer, updated age/applicant lines,
+    // different CDN logo URL, and omitted workModes/summary/salaryText -> ZERO fit_stale!
+    store.saveFoundJobs({
+      searchId: "c2",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Full-Stack Engineer",
+          company: "SignalCo",
+          location: "Remote",
+          workModes: [],
+          url: boardUrl,
+          applyUrl: null,
+          sourceId: "13",
+          sourceLabel: "Board",
+          sourceJobId: "88",
+          salaryText: null,
+          summary: null,
+          description: [
+            "![SignalCo logo](https://cdn.example.test/logos/v2-rotated.png)",
+            "Posted 12 Days Ago",
+            "Over 100 applicants",
+            coreBody,
+            "",
+            "Similar Jobs",
+            "Principal Engineer at DifferentCo X",
+            "Frontend Architect at DifferentCo Y",
+          ].join("\n"),
+          facts: {
+            fullListingRead: true,
+            listingLocation: "Remote",
+            listingCardText:
+              "Senior Full-Stack Engineer\nSignalCo\nRemote • Posted 12 Days Ago • Over 100 applicants",
+          },
+        },
+      ],
+    });
+    expect(store.getJob(id)).toMatchObject({
+      fitScore: 86,
+      fitStale: false,
+      workModes: ["remote"],
+      salaryText: "$160k - $190k",
+      summary: "Build distributed TypeScript systems",
+    });
+
+    // Genuine material edit to the posting requirements STILL marks the `found` job fit_stale = 1!
+    store.saveFoundJobs({
+      searchId: "c3",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Full-Stack Engineer",
+          company: "SignalCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: boardUrl,
+          applyUrl: null,
+          sourceId: "13",
+          sourceLabel: "Board",
+          sourceJobId: "88",
+          description: `${coreBody}\nMust reside in California and hold US security clearance.`,
+          facts: {
+            fullListingRead: true,
+            listingLocation: "Remote",
+            listingCardText:
+              "Senior Full-Stack Engineer\nSignalCo\nRemote • Posted 13 Days Ago",
+          },
+        },
+      ],
+    });
+    expect(store.getJob(id)).toMatchObject({
+      fitScore: 86,
+      fitStale: true,
+    });
+
+    // Image alt-text edit and a real listing section following an embedded Similar Jobs heading
+    // MUST still be detected as material edits (fit_stale = 1).
+    store.setFit([
+      { id, score: 86, summary: "Reset", reasons: [], gaps: [] },
+    ]);
+    store.saveFoundJobs({
+      searchId: "c4",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Full-Stack Engineer",
+          company: "SignalCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: boardUrl,
+          applyUrl: null,
+          sourceId: "13",
+          sourceLabel: "Board",
+          sourceJobId: "88",
+          description: [
+            "![US and Canada](https://cdn.example.test/badge-v1.png)",
+            coreBody,
+          ].join("\n"),
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+    store.setFit([
+      { id, score: 86, summary: "With badge", reasons: [], gaps: [] },
+    ]);
+    store.saveFoundJobs({
+      searchId: "c5",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Full-Stack Engineer",
+          company: "SignalCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: boardUrl,
+          applyUrl: null,
+          sourceId: "13",
+          sourceLabel: "Board",
+          sourceJobId: "88",
+          description: [
+            "![US only](https://cdn.example.test/badge-v2.png)",
+            coreBody,
+          ].join("\n"),
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+    expect(store.getJob(id)?.fitStale).toBe(true);
+
+    // Embedded Similar Jobs block followed by a real Qualifications heading keeps the section.
+    store.setFit([
+      { id, score: 86, summary: "Reset 2", reasons: [], gaps: [] },
+    ]);
+    store.saveFoundJobs({
+      searchId: "c6",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Full-Stack Engineer",
+          company: "SignalCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: boardUrl,
+          applyUrl: null,
+          sourceId: "13",
+          sourceLabel: "Board",
+          sourceJobId: "88",
+          description: [
+            coreBody,
+            "Similar Jobs",
+            "Staff Engineer at OtherCo",
+            "## Eligibility",
+            "US work authorization required.",
+          ].join("\n"),
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+    expect(store.getJob(id)?.fitStale).toBe(true);
+
+    // Repeat merge upgrading a Workday posting apply_url to its `/apply` route persists the new URL,
+    // and a verified multi-week same-board repost updates posted_at while ignoring small relative-age jitter.
+    const wdPosting =
+      "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Remote/Engineer_JR-1001";
+    const wdApply = `${wdPosting}/apply`;
+    const septDate = "2026-09-01T00:00:00.000Z";
+    const decDate = "2026-12-08T00:00:00.000Z";
+    const [wdId] = store.saveFoundJobs({
+      searchId: "wd1",
+      jobs: [
+        {
+          ...job,
+          title: "Workday Engineer",
+          company: "Acme Workday",
+          location: "Remote",
+          workModes: ["remote"],
+          url: wdPosting,
+          applyUrl: wdPosting,
+          sourceId: "wd",
+          sourceLabel: "Workday",
+          sourceJobId: "JR-1001",
+          postedAt: septDate,
+          description: coreBody,
+          facts: { fullListingRead: true },
+        },
+      ],
+    }).added as [number];
+    store.setFit([
+      { id: wdId, score: 80, summary: "Initial", reasons: [], gaps: [] },
+    ]);
+    store.saveFoundJobs({
+      searchId: "wd2",
+      jobs: [
+        {
+          ...job,
+          title: "Workday Engineer",
+          company: "Acme Workday",
+          location: "Remote",
+          workModes: ["remote"],
+          url: wdPosting,
+          applyUrl: wdApply,
+          sourceId: "wd",
+          sourceLabel: "Workday",
+          sourceJobId: "JR-1001",
+          postedAt: decDate,
+          description: coreBody,
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+    expect(store.getJob(wdId)).toMatchObject({
+      applyUrl: wdApply,
+      postedAt: decDate,
+      fitStale: true,
+    });
   } finally {
     store.close();
   }
