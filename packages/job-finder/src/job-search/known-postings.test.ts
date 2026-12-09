@@ -1,0 +1,540 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { openJobStore } from "@nestor/db/job-store";
+import type { FoundJob, ListingCard } from "@nestor/contracts";
+import {
+  createKnownUrlLookupWithDetails,
+  lookupKnownPostingsInStore,
+  normalizeKnownUrl,
+  partitionBrowserReadCards,
+} from "./known-postings";
+
+const tempDirs: string[] = [];
+
+function openStore() {
+  const dir = mkdtempSync(path.join(tmpdir(), "nestor-known-postings-"));
+  tempDirs.push(dir);
+  return openJobStore(path.join(dir, "job-finder.sqlite"));
+}
+
+afterEach(() => {
+  while (tempDirs.length) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function baseJob(overrides: Partial<FoundJob> = {}): FoundJob {
+  return {
+    title: "Senior Full-Stack Engineer",
+    company: "Acme Labs",
+    location: "Remote",
+    workModes: ["remote"],
+    url: "https://board.example.test/jobs/1001",
+    applyUrl: null,
+    sourceId: "board-1",
+    sourceLabel: "Board One",
+    sourceJobId: "1001",
+    postedAt: null,
+    salaryText: null,
+    salaryMin: null,
+    salaryMax: null,
+    salaryCurrency: null,
+    seniority: null,
+    employmentType: "Full-time",
+    summary: null,
+    description: "Build reliable TypeScript systems.",
+    facts: { fullListingRead: true },
+    ...overrides,
+  };
+}
+
+function baseCard(overrides: Partial<ListingCard> = {}): ListingCard {
+  return {
+    url: "https://board.example.test/jobs/1001",
+    title: "Senior Full-Stack Engineer",
+    text: "Senior Full-Stack Engineer\nAcme Labs\nRemote",
+    cardFingerprint: "fp-1",
+    sourceId: "board-1",
+    sourceLabel: "Board One",
+    sourceJobId: "1001",
+    companyHint: "Acme Labs",
+    ...overrides,
+  };
+}
+
+test("normalizeKnownUrl strips tracking params, volatile session UUIDs, and apply tail on requisition URLs while preserving legacy query IDs", () => {
+  expect(
+    normalizeKnownUrl(
+      "https://jobs.ats.example.test/publication/550e8400-e29b-41d4-a716-446655440000/apply?utm_source=board&sid=998bc6c9-1111-4444-8888-1234567890ab#top",
+    ),
+  ).toBe(
+    "jobs.ats.example.test/publication/550e8400-e29b-41d4-a716-446655440000",
+  );
+  expect(normalizeKnownUrl("https://legacy.example.test/posting?sid=42")).toBe(
+    "legacy.example.test/posting?sid=42",
+  );
+  expect(
+    normalizeKnownUrl("https://legacy.example.test/careers/2/apply?sid=42"),
+  ).toBe("legacy.example.test/careers/2?sid=42");
+});
+
+test("lookupKnownPostingsInStore resolves stages, active apps, effective send-ledger outcomes, incomplete found rows, URL/ID/company+title/cardLines matching", async () => {
+  const store = openStore();
+  try {
+    const saved = store.saveFoundJobs({
+      searchId: "s1",
+      jobs: [
+        baseJob({
+          title: "Backend Engineer",
+          company: "Alpha Ltd",
+          url: "https://board.example.test/jobs/applied-1",
+          sourceJobId: "7422",
+        }),
+        baseJob({
+          title: "Platform Engineer",
+          company: "Beta GmbH",
+          url: "https://board.example.test/jobs/shortlisted-1",
+          sourceJobId: "7423",
+        }),
+        baseJob({
+          title: "Systems Engineer",
+          company: "Gamma Inc",
+          url: "https://board.example.test/jobs/resume-1",
+          sourceJobId: "7424",
+        }),
+        baseJob({
+          title: "Support Engineer",
+          company: "Delta Co",
+          url: "https://board.example.test/jobs/hidden-1",
+          sourceJobId: "7425",
+        }),
+        baseJob({
+          title: "Ledger Sent Role",
+          company: "Epsilon LLC",
+          url: "https://board.example.test/jobs/ledger-sent",
+          sourceJobId: "7426",
+        }),
+        baseJob({
+          title: "Ledger Revised Away Role",
+          company: "Zeta Labs",
+          url: "https://board.example.test/jobs/ledger-revised",
+          sourceJobId: "7427",
+        }),
+        baseJob({
+          title: "Incomplete Found Role",
+          company: "Eta Tech",
+          url: "https://board.example.test/jobs/incomplete-1",
+          sourceJobId: "7428",
+          facts: { fullListingRead: false },
+        }),
+      ],
+    });
+    const [
+      appliedId,
+      shortlistedId,
+      resumeId,
+      hiddenId,
+      ledgerSentId,
+      ledgerRevisedId,
+    ] = saved.added as [number, number, number, number, number, number, number];
+
+    store.sql("UPDATE jobs SET stage = 'applied' WHERE id = ?").run(appliedId);
+    store
+      .sql(
+        `INSERT INTO applications(job_id, mode, state, queued_at, updated_at)
+         VALUES (?, 'confirm_before_submit', 'ready', 1000, 1000)`,
+      )
+      .run(shortlistedId);
+    store.sql("UPDATE jobs SET stage = 'resume' WHERE id = ?").run(resumeId);
+    store.sql("UPDATE jobs SET stage = 'hidden' WHERE id = ?").run(hiddenId);
+
+    // Effective submitted send-ledger outcome (locks even if jobs.stage is still 'found').
+    store
+      .sql("INSERT INTO send_outcomes(id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        "out-sub-1",
+        String(ledgerSentId),
+        JSON.stringify({
+          id: "out-sub-1",
+          jobId: String(ledgerSentId),
+          outcome: "submitted",
+          idempotencyKey: "idem-1",
+          attemptedAt: "2026-12-09T10:00:00.000Z",
+        }),
+      );
+
+    // Submitted outcome later revised to not_submitted via send_keys pointer -> stays saved/unlocked.
+    store
+      .sql("INSERT INTO send_outcomes(id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        "out-rev-1",
+        String(ledgerRevisedId),
+        JSON.stringify({
+          id: "out-rev-1",
+          jobId: String(ledgerRevisedId),
+          outcome: "submitted",
+          idempotencyKey: "idem-rev",
+          preflightId: "pf-rev",
+          attemptedAt: "2026-12-09T09:00:00.000Z",
+        }),
+      );
+    store
+      .sql("INSERT INTO send_outcomes(id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        "out-rev-2",
+        String(ledgerRevisedId),
+        JSON.stringify({
+          id: "out-rev-2",
+          jobId: String(ledgerRevisedId),
+          outcome: "not_submitted",
+          idempotencyKey: "idem-rev",
+          preflightId: "pf-rev",
+          verifiedAt: "2026-12-09T09:05:00.000Z",
+        }),
+      );
+    store
+      .sql(
+        "INSERT INTO send_keys(id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "key-rev",
+        "idem-rev",
+        "pf-rev",
+        JSON.stringify({
+          outcomeId: "out-rev-2",
+          outcome: "not_submitted",
+        }),
+      );
+
+    const matches = lookupKnownPostingsInStore(store, [
+      // 0: URL with tracking param
+      { url: "https://board.example.test/jobs/applied-1?utm_source=feed" },
+      // 1: sourceJobId with legal-form variation
+      {
+        sourceId: "board-1",
+        sourceJobId: "7423",
+        company: "Beta",
+      },
+      // 2: explicit (company, title)
+      { company: "Gamma", title: "Systems Engineer" },
+      // 3: source-scoped cardLines (multi-employer board requires title + employer)
+      {
+        sourceId: "board-1",
+        cardLines: ["Support Engineer", "Delta • Remote"],
+      },
+      // 4: cardLines with wrong employer must NOT match on multi-employer board
+      {
+        sourceId: "board-1",
+        cardLines: ["Support Engineer", "Unrelated Corp • Remote"],
+      },
+      // 5: effective submitted ledger outcome
+      { url: "https://board.example.test/jobs/ledger-sent" },
+      // 6: revised-away ledger outcome
+      { url: "https://board.example.test/jobs/ledger-revised" },
+      // 7: incomplete found row
+      { url: "https://board.example.test/jobs/incomplete-1" },
+    ]);
+
+    expect(matches.get(0)).toEqual({
+      status: "applied",
+      locked: true,
+      matchedBy: "url",
+      complete: true,
+    });
+    expect(matches.get(1)).toEqual({
+      status: "shortlisted",
+      locked: true,
+      matchedBy: "source_job_id",
+      complete: true,
+    });
+    expect(matches.get(2)).toEqual({
+      status: "resume",
+      locked: true,
+      matchedBy: "company_title",
+      complete: true,
+    });
+    expect(matches.get(3)).toEqual({
+      status: "hidden",
+      locked: true,
+      matchedBy: "company_title",
+      complete: true,
+    });
+    expect(matches.has(4)).toBe(false);
+    expect(matches.get(5)).toEqual({
+      status: "applied",
+      locked: true,
+      matchedBy: "url",
+      complete: true,
+    });
+    expect(matches.get(6)).toEqual({
+      status: "saved",
+      locked: false,
+      matchedBy: "url",
+      complete: true,
+    });
+    expect(matches.get(7)).toEqual({
+      status: "saved",
+      locked: false,
+      matchedBy: "url",
+      complete: false,
+    });
+
+    // Wrapped lookup returns only locked DB rows + collectedUrls from its plain
+    // URL callback (leaving unapplied `found` rows intact for closure/edit checks)
+    // while `.lookupKnownPostings` surfaces every DB status.
+    const wrapped = createKnownUrlLookupWithDetails({
+      collectedUrls: (urls) =>
+        urls.filter((u) => u === "https://board.example.test/jobs/in-queue"),
+      lookupKnownPostings: (queries) =>
+        Promise.resolve(lookupKnownPostingsInStore(store, queries)),
+      sourceId: "board-1",
+    })!;
+    expect(
+      await wrapped([
+        "https://board.example.test/jobs/applied-1",
+        "https://board.example.test/jobs/ledger-revised",
+        "https://board.example.test/jobs/incomplete-1",
+        "https://board.example.test/jobs/in-queue",
+        "https://board.example.test/jobs/brand-new",
+      ]),
+    ).toEqual([
+      "https://board.example.test/jobs/in-queue",
+      "https://board.example.test/jobs/applied-1",
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+test("lookupKnownPostingsInStore matches db send-ledger rowOrder tie-break, rejects single-employer cardLines false positives, and keeps age_retention hidden + incomplete shortlisted unlocked", () => {
+  const store = openStore();
+  try {
+    const saved = store.saveFoundJobs({
+      searchId: "s1",
+      jobs: [
+        baseJob({
+          title: "Product Designer",
+          company: "Acme Labs",
+          url: "https://single-saved-board.example.test/jobs/1",
+          sourceId: "agg-single",
+          sourceLabel: "Agg Single",
+          sourceJobId: "1",
+        }),
+        baseJob({
+          title: "Tie Break Role",
+          company: "TieCo",
+          url: "https://board.example.test/jobs/tie-1",
+          sourceJobId: "tie-1",
+        }),
+        baseJob({
+          title: "Age Hidden Role",
+          company: "AgeCo",
+          url: "https://board.example.test/jobs/age-1",
+          sourceJobId: "age-1",
+        }),
+        baseJob({
+          title: "Incomplete Shortlisted Role",
+          company: "ShortCo",
+          url: "https://board.example.test/jobs/short-inc-1",
+          sourceJobId: "short-inc-1",
+          facts: { fullListingRead: false },
+        }),
+      ],
+    });
+    const [singleId, tieId, ageHiddenId, incShortId] = saved.added as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    store.sql("UPDATE jobs SET stage = 'applied' WHERE id = ?").run(singleId);
+    store
+      .sql(
+        "UPDATE jobs SET stage = 'hidden', hide_owner = 'age_retention' WHERE id = ?",
+      )
+      .run(ageHiddenId);
+    store
+      .sql("UPDATE jobs SET stage = 'shortlisted' WHERE id = ?")
+      .run(incShortId);
+
+    // Row 1: submitted WITH timestamp; Row 2: not_submitted WITHOUT timestamp.
+    // Matches `sent-postings.ts` selector: higher rowid wins -> not submitted!
+    store
+      .sql("INSERT INTO send_outcomes(id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        "out-tie-1",
+        String(tieId),
+        JSON.stringify({
+          id: "out-tie-1",
+          jobId: String(tieId),
+          outcome: "submitted",
+          idempotencyKey: "idem-tie",
+          attemptedAt: "2026-12-09T10:00:00.000Z",
+        }),
+      );
+    store
+      .sql("INSERT INTO send_outcomes(id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        "out-tie-2",
+        String(tieId),
+        JSON.stringify({
+          id: "out-tie-2",
+          jobId: String(tieId),
+          outcome: "not_submitted",
+          idempotencyKey: "idem-tie",
+        }),
+      );
+
+    const matches = lookupKnownPostingsInStore(store, [
+      // Even though agg-single currently has only 1 saved employer (Acme),
+      // a Globex card with the same title must NOT match!
+      {
+        sourceId: "agg-single",
+        cardLines: ["Product Designer", "Globex • Remote"],
+      },
+      { url: "https://board.example.test/jobs/tie-1" },
+      { url: "https://board.example.test/jobs/age-1" },
+      { url: "https://board.example.test/jobs/short-inc-1" },
+    ]);
+
+    expect(matches.has(0)).toBe(false);
+    expect(matches.get(1)).toEqual({
+      status: "saved",
+      locked: false,
+      matchedBy: "url",
+      complete: true,
+    });
+    expect(matches.get(2)).toEqual({
+      status: "hidden",
+      locked: false,
+      matchedBy: "url",
+      complete: true,
+    });
+    expect(matches.get(3)).toEqual({
+      status: "shortlisted",
+      locked: false,
+      matchedBy: "url",
+      complete: false,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+test("partitionBrowserReadCards skips locked jobs and unchanged v3 complete found rows while keeping closed, incomplete, and changed found cards", () => {
+  const store = openStore();
+  try {
+    const unchangedCard = baseCard({
+      url: "https://board.example.test/jobs/unchanged",
+      title: "Unchanged Role",
+      text: "Unchanged Role\nAcme Labs\nRemote",
+      sourceJobId: "u1",
+    });
+    const changedCard = baseCard({
+      url: "https://board.example.test/jobs/changed",
+      title: "Changed Role",
+      text: "Changed Role\nAcme Labs\nRemote",
+      sourceJobId: "c1",
+    });
+    const preparedInitial = store.prepareListingCards([
+      unchangedCard,
+      changedCard,
+    ]);
+    const unchangedFp = preparedInitial.cards[0]!.evidenceFingerprint!;
+    const changedFp = preparedInitial.cards[1]!.evidenceFingerprint!;
+
+    const saved = store.saveFoundJobs({
+      searchId: "prior",
+      jobs: [
+        baseJob({
+          title: "Applied Role",
+          url: "https://board.example.test/jobs/applied",
+          sourceJobId: "a1",
+        }),
+        baseJob({
+          title: "Unchanged Role",
+          url: unchangedCard.url,
+          applyUrl: unchangedCard.url,
+          sourceJobId: "u1",
+          listingCardEvidence: {
+            url: unchangedCard.url,
+            sourceId: unchangedCard.sourceId,
+            fingerprint: unchangedFp,
+          },
+        }),
+        baseJob({
+          title: "Changed Role",
+          url: changedCard.url,
+          applyUrl: changedCard.url,
+          sourceJobId: "c1",
+          listingCardEvidence: {
+            url: changedCard.url,
+            sourceId: changedCard.sourceId,
+            fingerprint: changedFp,
+          },
+        }),
+        baseJob({
+          title: "Incomplete Role",
+          url: "https://board.example.test/jobs/incomplete",
+          sourceJobId: "i1",
+          facts: { fullListingRead: false },
+        }),
+      ],
+    });
+    const [appliedId] = saved.added as [number, number, number, number];
+    store.sql("UPDATE jobs SET stage = 'applied' WHERE id = ?").run(appliedId);
+
+    const closedAppliedCard = baseCard({
+      url: "https://board.example.test/jobs/applied",
+      title: "Applied Role",
+      sourceJobId: "a1",
+      closed: true,
+    });
+    const liveAppliedCard = baseCard({
+      url: "https://board.example.test/jobs/applied",
+      title: "Applied Role",
+      text: "New LLM summary for applied card",
+      sourceJobId: "a1",
+    });
+    const editedFoundCard = baseCard({
+      url: changedCard.url,
+      title: "Changed Role",
+      text: "Changed Role\nAcme Labs\nNew salary $200k",
+      sourceJobId: "c1",
+    });
+    const incompleteCard = baseCard({
+      url: "https://board.example.test/jobs/incomplete",
+      title: "Incomplete Role",
+      sourceJobId: "i1",
+    });
+    const brandNewCard = baseCard({
+      url: "https://board.example.test/jobs/brand-new",
+      title: "Brand New Role",
+      sourceJobId: "n1",
+    });
+
+    const { read, skipped } = partitionBrowserReadCards(store, [
+      liveAppliedCard,
+      unchangedCard,
+      editedFoundCard,
+      incompleteCard,
+      brandNewCard,
+      closedAppliedCard,
+    ]);
+
+    expect(skipped.map((item) => [item.card.url, item.reason])).toEqual([
+      [liveAppliedCard.url, "locked_stage_or_application"],
+      [unchangedCard.url, "unchanged_v3_evidence"],
+    ]);
+    expect(read.map((card) => [card.url, Boolean(card.closed)])).toEqual([
+      [editedFoundCard.url, false],
+      [incompleteCard.url, false],
+      [brandNewCard.url, false],
+      [closedAppliedCard.url, true],
+    ]);
+  } finally {
+    store.close();
+  }
+});

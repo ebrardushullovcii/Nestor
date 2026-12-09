@@ -13,7 +13,7 @@ import {
 } from "./search-observation";
 import { createPageTools } from "../page-tools";
 import type { AgentLoopMessage } from "@nestor/agent-runtime";
-import type { ApplyPageHands } from "../apply/types";
+import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 
 test("search observations preserve every link, multiline label, heading, action and full text", () => {
   const view = buildApplyFormObservation(
@@ -312,7 +312,10 @@ test("full views state default entry fields once, omit invisible controls transp
     },
   ]);
   expect(
-    (view as unknown as { hiddenControlsCount?: number; hiddenControlsPartId?: string }),
+    view as unknown as {
+      hiddenControlsCount?: number;
+      hiddenControlsPartId?: string;
+    },
   ).toMatchObject({
     hiddenControlsCount: 80,
     hiddenControlsPartId: "context-1",
@@ -392,11 +395,31 @@ test("searchViewOf preserves off-viewport or visible:false links, actions, and c
     visible: false,
   });
   page.actions = [
-    { ref: "a0", label: "Next page", kind: "other", visible: true, disabled: false, inForm: true },
-    { ref: "a1", label: "Below-the-fold Apply", kind: "other", visible: false, disabled: false, inForm: true },
+    {
+      ref: "a0",
+      label: "Next page",
+      kind: "other",
+      visible: true,
+      disabled: false,
+      inForm: true,
+    },
+    {
+      ref: "a1",
+      label: "Below-the-fold Apply",
+      kind: "other",
+      visible: false,
+      disabled: false,
+      inForm: true,
+    },
   ] as unknown as typeof page.actions;
   page.clickables = [
-    { ref: "k0", label: "Load more roles", role: "button", visible: false, disabled: false },
+    {
+      ref: "k0",
+      label: "Load more roles",
+      role: "button",
+      visible: false,
+      disabled: false,
+    },
   ] as unknown as typeof page.clickables;
   const view = searchViewOf(page) as unknown as {
     links: Array<{ ref: string }>;
@@ -410,7 +433,8 @@ test("searchViewOf preserves off-viewport or visible:false links, actions, and c
 
 test("compactSearchObservation strips bulky raw DOM while preserving URL, title, pagination, dates, counts, action, notes, and errors", () => {
   const page = resultsPage(60);
-  page.url = "https://jobs.example.test/search?page=2&cursor=cur_99&sort=newest";
+  page.url =
+    "https://jobs.example.test/search?page=2&cursor=cur_99&sort=newest";
   page.title = "Engineering Jobs — Page 2";
   page.headings = [
     { level: 1, text: "Open Engineering Roles" },
@@ -467,7 +491,10 @@ test("compactSearchObservation strips bulky raw DOM while preserving URL, title,
     earliest: "14 days ago",
     latest: "1 day ago",
   });
-  expect(compacted.headings).toEqual(["Open Engineering Roles", "Remote Europe"]);
+  expect(compacted.headings).toEqual([
+    "Open Engineering Roles",
+    "Remote Europe",
+  ]);
   expect(compacted.actionTaken).toBe('Clicked "Next page"');
   expect(compacted.modelNotes).toEqual(["Page 2 still inside 14-day window"]);
   expect(compacted.errors).toEqual([
@@ -482,7 +509,9 @@ test("compactSearchObservation strips bulky raw DOM while preserving URL, title,
   });
   expect(rawSize).toBeGreaterThan(30_000);
   expect(receipt.length).toBeLessThan(700);
-  expect(receipt).toContain("https://jobs.example.test/search?page=2&cursor=cur_99&sort=newest");
+  expect(receipt).toContain(
+    "https://jobs.example.test/search?page=2&cursor=cur_99&sort=newest",
+  );
   expect(receipt).toContain("Engineering Jobs — Page 2");
   expect(receipt).toContain('"earliest":"14 days ago"');
   expect(receipt).toContain('"latest":"1 day ago"');
@@ -509,4 +538,61 @@ test("compactSearchObservation compares mixed calendar and relative dates agains
     earliest: "December 1, 2026",
     latest: "yesterday",
   });
+});
+
+test("createSearchViewDescriber prepends known-posting coverage and retains known counts in superseded receipts", () => {
+  const page1 = resultsPage(3);
+  const page2 = resultsPage(4);
+  page2.url = "https://example.test/jobs?page=2";
+  const coverage = new WeakMap<
+    ApplyFormObservation,
+    {
+      observation: ApplyFormObservation;
+      summaryLine: string;
+      counts: {
+        totalCards: number;
+        newCards: number;
+        alreadyKnown: number;
+        applied: number;
+        shortlisted: number;
+        resume: number;
+        hidden: number;
+        saved: number;
+      };
+      linkStatuses: ReadonlyMap<string, never>;
+    }
+  >();
+  coverage.set(page1, {
+    observation: page1,
+    summaryLine:
+      "Known-posting coverage on this view: 0 new, 3 already known (2 already applied, 1 already saved).",
+    counts: {
+      totalCards: 3,
+      newCards: 0,
+      alreadyKnown: 3,
+      applied: 2,
+      shortlisted: 0,
+      resume: 0,
+      hidden: 0,
+      saved: 1,
+    },
+    linkStatuses: new Map<string, never>(),
+  });
+  const describer = createSearchViewDescriber({
+    knownCoverageOf: (obs) => coverage.get(obs),
+  });
+  const first = describer.pinView(page1);
+  expect(first).toContain(
+    "Known-posting coverage on this view: 0 new, 3 already known (2 already applied, 1 already saved).",
+  );
+  const second = describer.describe(page2);
+  const messages = [
+    { role: "user" as const, content: first },
+    { role: "tool" as const, toolCallId: "nav", content: second },
+  ];
+  const rewrites = describer.supersededContent(messages);
+  expect(rewrites).toHaveLength(1);
+  expect(rewrites[0]?.content).toContain(
+    '"known":{"new":0,"alreadyKnown":3,"applied":2,"saved":1}',
+  );
 });

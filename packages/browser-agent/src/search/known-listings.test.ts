@@ -1,8 +1,13 @@
 import { expect, test, vi } from "vitest";
+import type { ApplyFormObservation } from "../apply/types";
 import {
+  annotateKnownPostingsOnObservation,
   omitKnownListingItems,
   onlyNewJobs,
   postingUrlKey,
+  type KnownJobUrlLookupWithDetails,
+  type KnownPostingMatch,
+  type KnownPostingQuery,
 } from "./known-listings";
 
 test("a saved result card is omitted before reading while a new card stays whole", async () => {
@@ -92,3 +97,191 @@ test.each(["#/jobs/", "#/vacancies/", "#!vacancy/"])(
     expect(result.text.trim()).toBe(newItem);
   },
 );
+
+test("omitKnownListingItems matches [data-job-url: ...] items and returns exact card counts", async () => {
+  const knownUrl = "https://board.example.test/vacancy/7422";
+  const newUrl = "https://board.example.test/vacancy/9001";
+  const pageText = [
+    `[Page item 1]\nFull-Stack Engineer\n[data-job-url: ${knownUrl}]\n[End page item 1]`,
+    `[Page item 2]\nStaff Platform Engineer\n[data-job-url: ${newUrl}]\n[End page item 2]`,
+  ].join("\n");
+  const result = await omitKnownListingItems(pageText, () =>
+    Promise.resolve([knownUrl]),
+  );
+  expect(result.totalItems).toBe(2);
+  expect(result.skippedItems).toBe(1);
+  expect(result.remainingItems).toBe(1);
+  expect(result.skippedUrls).toEqual([knownUrl]);
+  expect(result.text).not.toContain("7422");
+  expect(result.text).toContain("Staff Platform Engineer");
+});
+
+test("annotateKnownPostingsOnObservation annotates cards and links by URL, sourceJobId, and card lines with exact coverage counts", async () => {
+  const appliedUrl = "https://board.example.test/job/7422";
+  const shortlistedUrl = "https://board.example.test/job/7423";
+  const incompleteUrl = "https://board.example.test/job/7424";
+  const newUrl = "https://board.example.test/job/9999";
+  const observation: ApplyFormObservation = {
+    url: "https://board.example.test/jobs?page=1",
+    title: "Open Jobs",
+    headings: [{ level: 1, text: "Open Jobs" }],
+    bodyTextExcerpt: [
+      `[Page item 1]\nBackend Engineer → ${appliedUrl}\nAcme\n[End page item 1]`,
+      `[Page item 2]\nFrontend Engineer → ${shortlistedUrl}\nBeta\n[End page item 2]`,
+      `[Page item 3]\nMobile Engineer\n[data-job-id: ext-55]\nGamma\n[End page item 3]`,
+      `[Page item 4]\nQA Engineer\nDelta\n[End page item 4]`,
+      `[Page item 5]\nLegacy Role → ${incompleteUrl}\nEpsilon\n[End page item 5]`,
+      `[Page item 6]\nStaff Systems Engineer → ${newUrl}\nZeta\n[End page item 6]`,
+    ].join("\n"),
+    links: [
+      {
+        ref: "l0",
+        label: "Backend Engineer",
+        href: appliedUrl,
+        origin: "https://board.example.test",
+        destination: "page",
+        opensNewWindow: false,
+        visible: true,
+        topOffset: 40,
+      },
+      {
+        ref: "l1",
+        label: "Frontend Engineer",
+        href: shortlistedUrl,
+        origin: "https://board.example.test",
+        destination: "page",
+        opensNewWindow: false,
+        visible: true,
+        topOffset: 80,
+      },
+      {
+        ref: "l2",
+        label: "Legacy Role",
+        href: incompleteUrl,
+        origin: "https://board.example.test",
+        destination: "page",
+        opensNewWindow: false,
+        visible: true,
+        topOffset: 120,
+      },
+      {
+        ref: "l3",
+        label: "Staff Systems Engineer",
+        href: newUrl,
+        origin: "https://board.example.test",
+        destination: "page",
+        opensNewWindow: false,
+        visible: true,
+        topOffset: 160,
+      },
+    ],
+    controls: [],
+    actions: [],
+    clickables: [],
+    openedTabs: [],
+    loading: false,
+    validationErrors: [],
+    blocker: null,
+    observedAt: "2026-12-09T10:00:00.000Z",
+    signature: "sig-1",
+    origin: "https://board.example.test",
+    step: { label: null, index: null, total: null },
+  };
+
+  const lookup: KnownJobUrlLookupWithDetails = Object.assign(
+    (urls: readonly string[]) =>
+      Promise.resolve(
+        urls.filter((u) => u === appliedUrl || u === shortlistedUrl),
+      ),
+    {
+      lookupKnownPostings: (queries: readonly KnownPostingQuery[]) => {
+        const map = new Map<number, KnownPostingMatch>();
+        queries.forEach((query, index) => {
+          if (query.url === appliedUrl) {
+            map.set(index, {
+              status: "applied",
+              locked: true,
+              matchedBy: "url",
+              complete: true,
+            });
+          } else if (query.url === shortlistedUrl) {
+            map.set(index, {
+              status: "shortlisted",
+              locked: true,
+              matchedBy: "url",
+              complete: true,
+            });
+          } else if (query.sourceJobId === "ext-55") {
+            map.set(index, {
+              status: "hidden",
+              locked: true,
+              matchedBy: "source_job_id",
+              complete: true,
+            });
+          } else if (
+            query.cardLines?.some((line) => line.includes("QA Engineer"))
+          ) {
+            map.set(index, {
+              status: "saved",
+              locked: false,
+              matchedBy: "company_title",
+              complete: true,
+            });
+          } else if (query.url === incompleteUrl) {
+            map.set(index, {
+              status: "saved",
+              locked: false,
+              matchedBy: "url",
+              complete: false,
+            });
+          }
+        });
+        return Promise.resolve(map);
+      },
+    },
+  );
+
+  const annotated = await annotateKnownPostingsOnObservation(
+    observation,
+    lookup,
+    new Set(),
+    "board-1",
+  );
+
+  expect(annotated.counts).toEqual({
+    totalCards: 6,
+    newCards: 2,
+    alreadyKnown: 4,
+    applied: 1,
+    shortlisted: 1,
+    resume: 0,
+    hidden: 1,
+    saved: 1,
+    sameRoleHints: 1,
+  });
+  expect(annotated.summaryLine).toBe(
+    "Known-posting coverage on this view: 2 new, 4 already known (1 already applied, 1 already shortlisted, 1 already saved, 1 already hidden); 1 possible same-role match.",
+  );
+  expect(annotated.observation.bodyTextExcerpt).toContain(
+    "[Page item 1] [already applied]",
+  );
+  expect(annotated.observation.bodyTextExcerpt).toContain(
+    "[Page item 2] [already shortlisted]",
+  );
+  expect(annotated.observation.bodyTextExcerpt).toContain(
+    "[Page item 3] [already hidden]",
+  );
+  expect(annotated.observation.bodyTextExcerpt).toContain(
+    "[Page item 4] [already saved — same role]",
+  );
+  expect(annotated.observation.bodyTextExcerpt).toContain(
+    "[Page item 5] [already saved — incomplete]",
+  );
+  expect(annotated.observation.bodyTextExcerpt).toContain("[Page item 6]\n");
+  expect(
+    (annotated.observation.links[0] as { knownStatus?: string }).knownStatus,
+  ).toBe("already applied");
+  expect(
+    (annotated.observation.links[3] as { knownStatus?: string }).knownStatus,
+  ).toBeUndefined();
+});
