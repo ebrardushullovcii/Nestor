@@ -17,6 +17,7 @@ import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
 } from "../../lib/profile-editor";
+import { parseListInput } from "../../lib/job-finder-utils";
 import type {
   ProfileBackgroundArrays,
   ProfileFieldArrayKeyName,
@@ -108,6 +109,27 @@ export function ProfileActiveSectionContent({
     answers: <ProfileAnswersTab />,
     sources: (
       <ProfileJobSourcesTab
+        assistantStarterContext={{
+          targetRoles: parseListInput(
+            preferencesForm.getValues("targetRoles") ?? "",
+          ),
+          locations: parseListInput(
+            preferencesForm.getValues("locations") ?? "",
+          ),
+          workModes: preferencesForm.getValues("workModes") ?? [],
+          currentLocation:
+            profileForm.getValues("identity.currentLocation")?.trim() ||
+            [
+              profileForm.getValues("identity.currentCity"),
+              profileForm.getValues("identity.currentRegion"),
+              profileForm.getValues("identity.currentCountry"),
+            ]
+              .map((part) => (part ?? "").trim())
+              .filter(Boolean)
+              .join(", ") ||
+            null,
+          headline: profileForm.getValues("identity.headline")?.trim() || null,
+        }}
         requestedFilter={requestedSourceFilter}
         isSourceDebugPending={isSourceDebugPending}
         isSourceInstructionPending={isSourceInstructionPending}

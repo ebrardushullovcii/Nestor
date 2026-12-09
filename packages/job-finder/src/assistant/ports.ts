@@ -2,9 +2,12 @@ import type {
   JobSelectionInput,
   ApplyRawPageHands,
   RawApplyPage,
+  BatchManageJobSourcesInput,
+  BatchManageJobSourcesResult,
   CandidateAsset,
   JobPosting,
   SaveFoundJobsResult,
+  SiteChange,
 } from "@nestor/contracts";
 import type { AssistantToolDefinition } from "./tool-kit";
 import type {
@@ -43,6 +46,10 @@ export interface AssistantHostPorts {
     targetId: string,
     options?: { signal?: AbortSignal },
   ): Promise<void>;
+  /** Idempotently adds or removes a batch of job sites with provenance and Undo. */
+  batchManageJobSources?(
+    input: BatchManageJobSourcesInput,
+  ): Promise<BatchManageJobSourcesResult & SiteChange>;
   listDocuments(): Promise<readonly CandidateAsset[]>;
   /** Plain text of one document, bounded; null when it has none. */
   readDocumentText(documentId: string): Promise<string | null>;

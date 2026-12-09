@@ -237,6 +237,33 @@ const DiffPreviewSchema = z
   })
   .strict();
 
+export const AssistantAddedSourceItemSchema = z
+  .object({
+    id: z.number().int().positive(),
+    label: NonEmptyStringSchema.max(300),
+    url: NonEmptyStringSchema.max(2000),
+    detectedProvider: z.string().trim().max(100).nullable().default(null),
+    sampleJobCount: z.number().int().nonnegative().nullable().default(null),
+    reason: z.string().trim().max(500).nullable().default(null),
+    region: z.string().trim().max(160).nullable().default(null),
+  })
+  .strict();
+export type AssistantAddedSourceItem = z.infer<
+  typeof AssistantAddedSourceItemSchema
+>;
+
+export const AssistantSkippedSourceItemSchema = z
+  .object({
+    url: NonEmptyStringSchema.max(2000),
+    canonicalUrl: NonEmptyStringSchema.max(2000),
+    label: NonEmptyStringSchema.max(300),
+    existingId: z.number().int().positive().nullable().default(null),
+  })
+  .strict();
+export type AssistantSkippedSourceItem = z.infer<
+  typeof AssistantSkippedSourceItemSchema
+>;
+
 export const AssistantMessagePartSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }).strict(),
   z
@@ -377,6 +404,23 @@ export const AssistantMessagePartSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("attachment"),
       attachment: AssistantAttachmentSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("added_sources"),
+      batchId: IdSchema,
+      receiptId: IdSchema.nullable().default(null),
+      summary: NonEmptyStringSchema.max(400),
+      requestSummary: z.string().trim().max(500).nullable().default(null),
+      status: z
+        .enum(["applied", "undone", "partially_undone"])
+        .default("applied"),
+      added: z.array(AssistantAddedSourceItemSchema).max(50).default([]),
+      skippedDuplicates: z
+        .array(AssistantSkippedSourceItemSchema)
+        .max(50)
+        .default([]),
     })
     .strict(),
 ]);

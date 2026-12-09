@@ -293,6 +293,16 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "application_facts_ai_screening_consent",
     definition: "INTEGER",
   },
+  // Provenance metadata for user-requested assistant job-site batches; user-added sites default to 'user'.
+  {
+    table: "job_sites",
+    column: "added_by",
+    definition:
+      "TEXT NOT NULL DEFAULT 'user' CHECK (added_by IN ('user', 'assistant'))",
+  },
+  { table: "job_sites", column: "batch_id", definition: "TEXT" },
+  { table: "job_sites", column: "added_reason", definition: "TEXT" },
+  { table: "job_sites", column: "added_request_summary", definition: "TEXT" },
 ];
 
 const JOBS = `

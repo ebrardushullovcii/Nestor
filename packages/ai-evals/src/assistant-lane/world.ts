@@ -494,6 +494,10 @@ function recordingPorts(
   const patches = profilePatchReceipts(runJobCommand);
   return {
     savePageJobs: (input) => Promise.resolve(savePageJobs(store, input)),
+    batchManageJobSources: (input) => {
+      const result = sites.batchManage(input);
+      return Promise.resolve({ ...result, ...sites.takeUndo() });
+    },
     resolveReadyJobs: (selection) =>
       Promise.resolve(applications.selectedJobIds(selection)),
     readCommand: async (name, input) => {

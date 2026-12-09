@@ -17,7 +17,15 @@ import {
   SourceInstructionArtifactSchema,
   type JobCommandName,
 } from "@nestor/contracts";
-import { ProfileJobSourcesTab } from "./profile-job-sources-tab";
+import { MemoryRouter } from "react-router-dom";
+import {
+  AssistantProvider,
+  useAssistant,
+} from "../../assistant/assistant-provider";
+import {
+  buildFindJobSitesStarterPrompt,
+  ProfileJobSourcesTab,
+} from "./profile-job-sources-tab";
 
 vi.mock("@renderer/components/ui/toast", () => ({
   useToast: () => ({ showToast: vi.fn() }),
@@ -207,4 +215,56 @@ test("verified sites show a Site Check badge in both the list row and detail hea
   expect(detail.innerHTML).not.toContain("lg:row-span-2");
   expect(detail.innerHTML).not.toContain("lg:col-start-");
   expect(detail.innerHTML).not.toContain("md:col-span-2");
+});
+
+test("Find sites with Assistant CTA opens assistant with a tailored prefilled prompt without auto-sending", () => {
+  function AssistantStateProbe() {
+    const assistant = useAssistant();
+    return (
+      <output data-testid="assistant-probe">
+        {JSON.stringify({
+          open: assistant?.open ?? false,
+          prefill: assistant?.prefill ?? null,
+        })}
+      </output>
+    );
+  }
+
+  render(
+    <MemoryRouter initialEntries={["/job-finder/profile?section=sources"]}>
+      <AssistantProvider>
+        <ProfileJobSourcesTab
+          {...props}
+          assistantStarterContext={{
+            targetRoles: ["TypeScript Engineer", "AI Engineer"],
+            locations: ["Berlin"],
+            workModes: ["remote", "hybrid"],
+            currentLocation: "Berlin, Germany",
+            headline: "Staff Full-Stack Engineer",
+          }}
+        />
+        <AssistantStateProbe />
+      </AssistantProvider>
+    </MemoryRouter>,
+  );
+
+  const cta = screen.getByRole("button", { name: "Find sites with Assistant" });
+  fireEvent.click(cta);
+
+  const state = JSON.parse(
+    screen.getByTestId("assistant-probe").textContent ?? "{}",
+  ) as {
+    open: boolean;
+    prefill: { text: string; sendNow: boolean } | null;
+  };
+  expect(state.open).toBe(true);
+  expect(state.prefill?.sendNow).toBe(false);
+  expect(state.prefill?.text).toContain("TypeScript Engineer / AI Engineer");
+  expect(state.prefill?.text).toContain("remote");
+  expect(state.prefill?.text).toContain("Berlin");
+  // Overlapping saved location + currentLocation ("Berlin" & "Berlin, Germany") stays deduped.
+  expect(state.prefill?.text).not.toContain("Berlin / Berlin, Germany");
+
+  // Empty profile still yields a clean starter prompt.
+  expect(buildFindJobSitesStarterPrompt()).toContain("Read my profile");
 });
