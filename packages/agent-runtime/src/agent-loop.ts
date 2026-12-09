@@ -246,6 +246,12 @@ export interface AgentLoopOptions extends RuntimeObservers {
   ) => readonly SupersededRewrite[];
   /** Fold superseded wire content at this threshold, including cached history. */
   supersededContentBatchChars?: number;
+  /**
+   * Batch threshold used only on append-only (prompt-cached) routes so
+   * superseded views fold at deterministic cache-preserving checkpoints
+   * without changing eager folding on non-cached routes.
+   */
+  supersededContentAppendOnlyBatchChars?: number;
   /** Earlier messages the host can fold to exact archives after connection idle. */
   supersededContentOnReconnect?: AgentLoopOptions["supersededContent"];
   /** Called for every attempted tool, including failures. */
@@ -1000,7 +1006,11 @@ async function runAgentLoopWithContextParts(
       }
     }
     if (observation) messages.push({ role: "user", content: observation });
-    const batchChars = options.supersededContentBatchChars;
+    const batchChars =
+      options.supersededContentBatchChars ??
+      (appendOnlyHistory
+        ? options.supersededContentAppendOnlyBatchChars
+        : undefined);
     if (
       options.supersededContent &&
       contextHistory &&

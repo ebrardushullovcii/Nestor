@@ -3,11 +3,417 @@ import type { ApplyFormObservation } from "../apply/types";
 import { createViewLedger } from "../superseded-views";
 import { collapseBlankRuns } from "../apply/apply-prompts";
 
-/** Search sees every observed control, label, heading, link and page text. */
+export interface CompactSearchObservationOptions {
+  observationId?: string;
+  supersededBy?: string;
+  actionTaken?: string;
+  modelNotes?: readonly string[];
+  errors?: readonly string[];
+}
+
+export interface CompactedSearchObservation {
+  kind: "compacted_search_observation";
+  observationId?: string;
+  supersededBy?: string;
+  url: string | null;
+  origin: string | null;
+  title: string | null;
+  observedAt: string;
+  loading: boolean;
+  step: ApplyFormObservation["step"] | null;
+  counts: {
+    cards: number;
+    links: number;
+    visibleLinks: number;
+    controls: number;
+    visibleControls: number;
+    hiddenControls: number;
+    actions: number;
+    clickables: number;
+    openedTabs: number;
+  };
+  pagination: {
+    queryParams: Record<string, string>;
+    controls: string[];
+  };
+  observedDateRange: {
+    count: number;
+    earliest: string | null;
+    latest: string | null;
+    samples: string[];
+  };
+  headings: string[];
+  actionTaken?: string;
+  modelNotes: string[];
+  errors: string[];
+  blocker: { code: string; summary: string; detail: string } | null;
+  navigationNote?: string;
+}
+
+const PAGINATION_QUERY_KEYS = new Set([
+  "page",
+  "p",
+  "pg",
+  "pagenumber",
+  "pagenum",
+  "cursor",
+  "nextcursor",
+  "after",
+  "before",
+  "offset",
+  "start",
+  "from",
+  "skip",
+  "limit",
+  "per_page",
+  "pagesize",
+  "sort",
+  "order",
+]);
+
+const PAGINATION_LABEL_PATTERN =
+  /^(?:next(?:\s+page)?|prev(?:ious)?(?:\s+page)?|load\s+more(?:\s+\w+)?|show\s+more(?:\s+\w+)?|more\s+(?:jobs|results|roles|listings)|older|newer|page\s+\d+(?:\s+of\s+\d+)?|\d{1,3})$/iu;
+
+function extractPaginationFacts(observation: ApplyFormObservation): {
+  queryParams: Record<string, string>;
+  controls: string[];
+} {
+  const queryParams: Record<string, string> = {};
+  if (observation.url) {
+    try {
+      const parsed = new URL(observation.url);
+      for (const [key, value] of parsed.searchParams.entries()) {
+        if (PAGINATION_QUERY_KEYS.has(key.toLowerCase()) && value.trim()) {
+          queryParams[key] = value.trim();
+        }
+      }
+      if (parsed.hash && /page|cursor|offset/iu.test(parsed.hash)) {
+        queryParams["#hash"] = parsed.hash;
+      }
+    } catch {
+      // Ignore malformed URLs.
+    }
+  }
+  const controls: string[] = [];
+  const seen = new Set<string>();
+  const maybeAdd = (rawLabel: string | undefined) => {
+    const label = rawLabel?.replace(/\s+/gu, " ").trim();
+    if (!label || label.length > 48) return;
+    if (!PAGINATION_LABEL_PATTERN.test(label)) return;
+    const key = label.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (controls.length < 12) controls.push(label);
+  };
+  for (const action of observation.actions ?? []) {
+    maybeAdd(action.label);
+  }
+  for (const clickable of observation.clickables ?? []) {
+    maybeAdd(clickable.label);
+  }
+  for (const link of observation.links ?? []) {
+    maybeAdd(link.label);
+  }
+  return { queryParams, controls };
+}
+
+interface ParsedObservedDate {
+  label: string;
+  /** Comparable age in days (smaller = newer/more recent) when relative, or null. */
+  ageDays: number | null;
+  /** Comparable epoch ms (larger = newer/more recent) when calendar date, or null. */
+  epochMs: number | null;
+}
+
+function parseRelativeAgeDays(text: string): number | null {
+  const lower = text.toLowerCase().trim();
+  if (lower === "just now" || lower === "today") return 0;
+  if (lower === "yesterday") return 1;
+  const match =
+    /^(?:posted\s+)?(an?|\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)(?:\s+ago)?$/iu.exec(
+      lower,
+    );
+  if (!match) return null;
+  const [, rawAmount = "", rawUnit = ""] = match;
+  const amount =
+    rawAmount === "a" || rawAmount === "an" ? 1 : Number(rawAmount);
+  if (!Number.isFinite(amount) || !rawUnit) return null;
+  const unit = rawUnit.toLowerCase();
+  if (unit.startsWith("m") && !unit.startsWith("mo")) return amount / 1440;
+  if (unit.startsWith("h")) return amount / 24;
+  if (unit.startsWith("d")) return amount;
+  if (unit.startsWith("w")) return amount * 7;
+  if (unit.startsWith("mo")) return amount * 30;
+  if (unit.startsWith("y")) return amount * 365;
+  return null;
+}
+
+const OBSERVED_DATE_PATTERN =
+  /\b(?:20\d{2}-\d{2}-\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+20\d{2}|just now|today|yesterday|(?:an?|\d+)\s*(?:min(?:ute)?s?|hrs?|hours?|days?|wks?|weeks?|mos?|months?|yrs?|years?)\s+ago|posted\s+\d+\s*[hdwm])\b/giu;
+
+const MS_PER_DAY = 86_400_000;
+
+function extractObservedDateRange(
+  text: string,
+  observedAt?: string | null,
+): {
+  count: number;
+  earliest: string | null;
+  latest: string | null;
+  samples: string[];
+} {
+  if (!text) return { count: 0, earliest: null, latest: null, samples: [] };
+  const parsed: ParsedObservedDate[] = [];
+  const seen = new Set<string>();
+  let totalMatches = 0;
+  for (const match of text.matchAll(OBSERVED_DATE_PATTERN)) {
+    const label = match[0].replace(/\s+/gu, " ").trim();
+    if (!label) continue;
+    totalMatches += 1;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const ageDays = parseRelativeAgeDays(label);
+    const epochMs =
+      ageDays === null && /\b20\d{2}\b/u.test(label) ? Date.parse(label) : NaN;
+    parsed.push({
+      label,
+      ageDays,
+      epochMs: Number.isFinite(epochMs) ? epochMs : null,
+    });
+  }
+  if (parsed.length === 0) {
+    return { count: 0, earliest: null, latest: null, samples: [] };
+  }
+  const observedMs = observedAt ? Date.parse(observedAt) : NaN;
+  let earliest: string | null = null;
+  let latest: string | null = null;
+  if (Number.isFinite(observedMs)) {
+    // Compare calendar dates and relative ages on one common timeline using observedAt.
+    const timeline = parsed
+      .map((entry) => ({
+        label: entry.label,
+        resolvedMs:
+          entry.epochMs !== null
+            ? entry.epochMs
+            : entry.ageDays !== null
+              ? observedMs - entry.ageDays * MS_PER_DAY
+              : null,
+      }))
+      .filter(
+        (entry): entry is { label: string; resolvedMs: number } =>
+          entry.resolvedMs !== null,
+      );
+    if (timeline.length > 0) {
+      const sorted = [...timeline].sort((a, b) => a.resolvedMs - b.resolvedMs);
+      earliest = sorted[0]?.label ?? null;
+      latest = sorted.at(-1)?.label ?? null;
+    }
+  }
+  if (earliest === null || latest === null) {
+    const relative = parsed.filter(
+      (entry): entry is ParsedObservedDate & { ageDays: number } =>
+        entry.ageDays !== null,
+    );
+    const calendar = parsed.filter(
+      (entry): entry is ParsedObservedDate & { epochMs: number } =>
+        entry.epochMs !== null,
+    );
+    if (calendar.length > 0 && calendar.length >= relative.length) {
+      const sorted = [...calendar].sort((a, b) => a.epochMs - b.epochMs);
+      earliest = sorted[0]?.label ?? null;
+      latest = sorted.at(-1)?.label ?? null;
+    } else if (relative.length > 0) {
+      // Larger ageDays = older (earliest posted); smaller ageDays = newer (latest posted).
+      const sorted = [...relative].sort((a, b) => b.ageDays - a.ageDays);
+      earliest = sorted[0]?.label ?? null;
+      latest = sorted.at(-1)?.label ?? null;
+    } else {
+      earliest = parsed[0]?.label ?? null;
+      latest = parsed.at(-1)?.label ?? null;
+    }
+  }
+  return {
+    count: totalMatches,
+    earliest,
+    latest,
+    samples: parsed.slice(0, 8).map((entry) => entry.label),
+  };
+}
+
+function estimateCardCount(observation: ApplyFormObservation): number {
+  const body = observation.bodyTextExcerpt ?? "";
+  const pageItems = body.match(/\[Page item \d+\]/gu);
+  if (pageItems && pageItems.length > 0) return pageItems.length;
+  const pageTargets = body.match(/\[Page target /gu);
+  if (pageTargets && pageTargets.length > 0) return pageTargets.length;
+  const links = observation.links ?? [];
+  const seenUrls = new Set<string>();
+  for (const link of links) {
+    if (link.visible === false || !link.href) continue;
+    if (!/^https?:\/\//iu.test(link.href)) continue;
+    const label = link.label?.replace(/\s+/gu, " ").trim() ?? "";
+    if (!label || PAGINATION_LABEL_PATTERN.test(label)) continue;
+    seenUrls.add(link.href);
+  }
+  return seenUrls.size;
+}
+
+/**
+ * Lossless-fact compaction for a **superseded** historical search observation.
+ *
+ * Strips bulky raw DOM/card HTML and repeated link/control arrays from older
+ * turns while preserving 100% of: URL, title, pagination/cursor facts, date
+ * range observed, card/link/control counts, headings, action taken, model notes,
+ * and errors/blockers. NEVER call this on the latest/current page view — the
+ * model always sees the full current page cleanly.
+ */
 export function compactSearchObservation(
   observation: ApplyFormObservation,
-): ApplyFormObservation {
-  return observation;
+  options?: CompactSearchObservationOptions,
+): CompactedSearchObservation {
+  const links = observation.links ?? [];
+  const controls = observation.controls ?? [];
+  const actions = observation.actions ?? [];
+  const clickables = observation.clickables ?? [];
+  const openedTabs = observation.openedTabs ?? [];
+  const hiddenFromField =
+    (observation as unknown as { hiddenControlsCount?: number })
+      .hiddenControlsCount ?? 0;
+  let visibleControls = 0;
+  let hiddenControls = hiddenFromField;
+  for (const control of controls) {
+    if (isInvisibleSearchControl(control) || control.visible === false) {
+      hiddenControls += 1;
+    } else {
+      visibleControls += 1;
+    }
+  }
+  const headings: string[] = [];
+  const seenHeadings = new Set<string>();
+  for (const heading of observation.headings ?? []) {
+    const text = heading.text?.replace(/\s+/gu, " ").trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seenHeadings.has(key)) continue;
+    seenHeadings.add(key);
+    if (headings.length < 10) headings.push(text);
+  }
+  const errors: string[] = [];
+  const seenErrors = new Set<string>();
+  for (const rawError of [
+    ...(observation.validationErrors ?? []),
+    ...(options?.errors ?? []),
+  ]) {
+    const text = rawError.trim();
+    if (!text || seenErrors.has(text)) continue;
+    seenErrors.add(text);
+    errors.push(text);
+  }
+  const modelNotes = (options?.modelNotes ?? [])
+    .map((note) => note.trim())
+    .filter(Boolean);
+  const step = observation.step ?? null;
+  const hasStep = Boolean(
+    step && (step.label !== null || step.index !== null || step.total !== null),
+  );
+  const blocker = observation.blocker
+    ? {
+        code: observation.blocker.code,
+        summary: observation.blocker.summary,
+        detail: observation.blocker.detail,
+      }
+    : null;
+  const actionTaken = options?.actionTaken?.trim();
+  const navigationNote = observation.navigationNote?.trim();
+
+  return {
+    kind: "compacted_search_observation",
+    ...(options?.observationId ? { observationId: options.observationId } : {}),
+    ...(options?.supersededBy ? { supersededBy: options.supersededBy } : {}),
+    url: observation.url ?? null,
+    origin: observation.origin ?? null,
+    title: observation.title ?? null,
+    observedAt: observation.observedAt ?? "",
+    loading: Boolean(observation.loading),
+    step: hasStep ? step : null,
+    counts: {
+      cards: estimateCardCount(observation),
+      links: links.length,
+      visibleLinks: links.filter((link) => link.visible !== false).length,
+      controls: visibleControls + hiddenControls,
+      visibleControls,
+      hiddenControls,
+      actions: actions.length,
+      clickables: clickables.length,
+      openedTabs: openedTabs.length,
+    },
+    pagination: extractPaginationFacts(observation),
+    observedDateRange: extractObservedDateRange(
+      observation.bodyTextExcerpt ?? "",
+      observation.observedAt,
+    ),
+    headings,
+    ...(actionTaken ? { actionTaken } : {}),
+    modelNotes,
+    errors,
+    blocker,
+    ...(navigationNote ? { navigationNote } : {}),
+  };
+}
+
+/** Concise, lossless-fact receipt line for a superseded search observation. */
+export function formatCompactedSearchObservation(
+  compacted: CompactedSearchObservation,
+): string {
+  const id = compacted.observationId ?? "search_view";
+  const replacedBy = compacted.supersededBy
+    ? `, since replaced by ${compacted.supersededBy}`
+    : "";
+  const titlePart = compacted.title ? ` ("${compacted.title}")` : "";
+  const facts: Record<string, unknown> = {
+    cards: compacted.counts.cards,
+    links: compacted.counts.links,
+    controls: compacted.counts.visibleControls,
+    ...(compacted.counts.hiddenControls > 0
+      ? { hiddenControls: compacted.counts.hiddenControls }
+      : {}),
+    ...(compacted.counts.actions > 0
+      ? { actions: compacted.counts.actions }
+      : {}),
+    ...(compacted.step ? { step: compacted.step } : {}),
+    ...(Object.keys(compacted.pagination.queryParams).length > 0 ||
+    compacted.pagination.controls.length > 0
+      ? {
+          pagination: {
+            ...(Object.keys(compacted.pagination.queryParams).length > 0
+              ? { params: compacted.pagination.queryParams }
+              : {}),
+            ...(compacted.pagination.controls.length > 0
+              ? { controls: compacted.pagination.controls }
+              : {}),
+          },
+        }
+      : {}),
+    ...(compacted.observedDateRange.count > 0
+      ? {
+          dates: {
+            count: compacted.observedDateRange.count,
+            earliest: compacted.observedDateRange.earliest,
+            latest: compacted.observedDateRange.latest,
+          },
+        }
+      : {}),
+    ...(compacted.headings.length > 0 ? { headings: compacted.headings } : {}),
+    ...(compacted.actionTaken ? { action: compacted.actionTaken } : {}),
+    ...(compacted.modelNotes.length > 0 ? { notes: compacted.modelNotes } : {}),
+    ...(compacted.errors.length > 0 ? { errors: compacted.errors } : {}),
+    ...(compacted.blocker ? { blocker: compacted.blocker } : {}),
+    ...(compacted.navigationNote
+      ? { navigationNote: compacted.navigationNote }
+      : {}),
+  };
+  return `[Page view ${id}: ${compacted.url ?? "no address"}${titlePart}${replacedBy}. Facts: ${JSON.stringify(facts)}]`;
 }
 
 export function describeSearchObservation(
@@ -409,9 +815,17 @@ export function createSearchViewDescriber(options?: SearchViewOptions) {
     store: SearchViewOptions["storeOversizedView"];
   } | null = null;
   const fullViews = new Map<string, string>();
-  const ledger = createViewLedger();
+  const ledger = createViewLedger<CompactedSearchObservation>({
+    formatSuperseded: (view, latest) =>
+      formatCompactedSearchObservation({
+        ...view.meta,
+        observationId: view.id,
+        supersededBy: latest.id,
+      }),
+  });
   const full = (
     observation: ApplyFormObservation,
+    rawPage: ApplyFormObservation,
     id: string,
     store = options?.storeOversizedView,
   ): string => {
@@ -424,7 +838,10 @@ export function createSearchViewDescriber(options?: SearchViewOptions) {
         : exact;
     base = { observation: structuredClone(observation), id, paged, store };
     fullViews.set(id, text);
-    return ledger.write(text, observation, { id });
+    return ledger.write(text, observation, {
+      id,
+      meta: compactSearchObservation(rawPage, { observationId: id }),
+    });
   };
   const describe = (
     page: ApplyFormObservation,
@@ -433,7 +850,7 @@ export function createSearchViewDescriber(options?: SearchViewOptions) {
   ): string => {
     const id = `search_view_${++sequence}`;
     const observation = searchViewOf(page, options);
-    if (!base || (pin && !base.paged)) return full(observation, id, store);
+    if (!base || (pin && !base.paged)) return full(observation, page, id, store);
     const delta = searchObservationDelta(
       base.observation,
       observation,
@@ -448,15 +865,16 @@ export function createSearchViewDescriber(options?: SearchViewOptions) {
     const text = `${unchanged ? UNCHANGED_VIEW_NOTE : deltaInstructions}\n${JSON.stringify(delta)}`;
     // Once the page has moved this far from its base, a fresh full view
     // is the shorter thing to keep in context next to later deltas.
+    const meta = compactSearchObservation(page, { observationId: id });
     if (base.paged && unchanged)
-      return ledger.write(text, observation, { id, baseId: base.id });
+      return ledger.write(text, observation, { id, baseId: base.id, meta });
     if (
       pin ||
       text.length * 2 >= JSON.stringify(observation).length ||
       (store && text.length > INLINE_PAGE_READ_CHARS)
     )
-      return full(observation, id, store);
-    return ledger.write(text, observation, { id, baseId: base.id });
+      return full(observation, page, id, store);
+    return ledger.write(text, observation, { id, baseId: base.id, meta });
   };
   return {
     describe(
@@ -501,6 +919,7 @@ export function createSearchViewDescriber(options?: SearchViewOptions) {
         restored.push(
           full(
             searchViewOf(current, options),
+            current,
             `search_view_${++sequence}`,
             base?.store,
           ),

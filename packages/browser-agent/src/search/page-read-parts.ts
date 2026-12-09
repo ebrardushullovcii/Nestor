@@ -13,8 +13,53 @@ import { postingRouteHash } from "./job-identity";
  * is chosen by what the text says (ADR 0041).
  */
 
-export const PART_TEXT_CHARS = 8_000;
+export const PART_TEXT_CHARS = 36_000;
 const PART_OVERLAP_CHARS = 300;
+const EXTRACTION_INPUT_BUDGET_RATIO = 0.72;
+const EXTRACTION_RESERVED_OUTPUT_AND_PROMPT_TOKENS = 4_224;
+const EXTRACTION_APPROX_CHARS_PER_TOKEN = 3;
+const EXTRACTION_JSON_WRAPPER_OVERHEAD_CHARS = 2_000;
+const EXTRACTION_WINDOW_SHARE_OF_PAYLOAD = 0.55;
+
+/**
+ * Caps results-page chunk size against a known model context window so small
+ * extraction routes (e.g. 16K tokens) split cleanly upfront instead of
+ * exceeding the provider input budget. Modern 64K+ windows keep PART_TEXT_CHARS.
+ */
+export function maxPartTextCharsForContextWindow(
+  modelContextWindowTokens?: number,
+  selectionContextChars = 0,
+): number {
+  if (
+    typeof modelContextWindowTokens !== "number" ||
+    !Number.isFinite(modelContextWindowTokens) ||
+    modelContextWindowTokens <= 0
+  ) {
+    return PART_TEXT_CHARS;
+  }
+  const availableTokens =
+    Math.floor(modelContextWindowTokens * EXTRACTION_INPUT_BUDGET_RATIO) -
+    EXTRACTION_RESERVED_OUTPUT_AND_PROMPT_TOKENS;
+  const remainingPayloadChars =
+    availableTokens * EXTRACTION_APPROX_CHARS_PER_TOKEN -
+    Math.max(0, selectionContextChars) -
+    EXTRACTION_JSON_WRAPPER_OVERHEAD_CHARS;
+  const safeWindowChars = Math.floor(
+    remainingPayloadChars * EXTRACTION_WINDOW_SHARE_OF_PAYLOAD,
+  );
+  return Math.max(
+    MIN_PART_TEXT_CHARS,
+    Math.min(PART_TEXT_CHARS, safeWindowChars),
+  );
+}
+
+/** True when a page-read call rejected the chunk as too large for the route's input budget. */
+export function isExtractionInputLimitError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /exceeds the model's input limit|exceeds charbudget|context[_ ]length[_ ]exceeded|maximum context length|prompt is too long|too many tokens/iu.test(
+    error.message,
+  );
+}
 
 export interface PageLink {
   label: string;
@@ -123,7 +168,7 @@ export function formatPagePart(
 }
 
 const MIN_PART_TEXT_CHARS = 3_000;
-const LINKS_PER_PART = 28;
+const LINKS_PER_PART = 50;
 const REPEATED_LINK_THRESHOLD = 3;
 const SHORT_TAG_LABEL_MAX_CHARS = 20;
 const TRACKING_QUERY_PARAMS = new Set([
@@ -248,13 +293,18 @@ export function partSizeFor(
   pageText: string,
   links: readonly PageLink[],
   pageUrl: string,
+  maxPartChars = PART_TEXT_CHARS,
 ): number {
+  const effectiveMax = Math.max(
+    MIN_PART_TEXT_CHARS,
+    Math.min(PART_TEXT_CHARS, Math.floor(maxPartChars)),
+  );
   const matched = countListingDensityLinks(pageText, links, pageUrl);
-  if (matched === 0) return PART_TEXT_CHARS;
+  if (matched === 0) return effectiveMax;
   const perLink = pageText.length / matched;
   return Math.round(
     Math.min(
-      PART_TEXT_CHARS,
+      effectiveMax,
       Math.max(
         MIN_PART_TEXT_CHARS,
         perLink * LINKS_PER_PART + PART_OVERLAP_CHARS,
@@ -274,11 +324,13 @@ export function pagePartsForReading(input: {
   links: readonly PageLink[];
   pageUrl: string;
   size?: number;
+  maxSize?: number;
   inlineLinks?: boolean;
 }): Array<{ text: string; window: string }> {
   const windows = (input.inlineLinks ? splitLinkedPageText : splitPageText)(
     input.pageText,
-    input.size ?? partSizeFor(input.pageText, input.links, input.pageUrl),
+    input.size ??
+      partSizeFor(input.pageText, input.links, input.pageUrl, input.maxSize),
   );
   const parts = windows.map((window) => ({
     window,

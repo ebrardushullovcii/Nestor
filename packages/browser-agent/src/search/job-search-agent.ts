@@ -57,13 +57,14 @@ import {
   validateDataJobRejection,
 } from "./requested-listing-verification";
 import {
-  compactSearchObservation,
   createSearchViewDescriber,
   describeSearchText,
 } from "./search-observation";
 import {
+  isExtractionInputLimitError,
   linksInText,
   mapWithLimit,
+  maxPartTextCharsForContextWindow,
   pagePartsForReading,
 } from "./page-read-parts";
 import type { AgentConfig, AgentProgress, AgentResult } from "../types";
@@ -126,7 +127,13 @@ import { withoutRepeatedBlocks } from "./prompt-material";
 const DEFAULT_SEARCH_CONTEXT_WINDOW_TOKENS = 64_000;
 const SEARCH_COMPACTION_CHARS_PER_TOKEN = 3.8;
 const SEARCH_COMPACTION_WINDOW_RATIO = 0.85;
-const SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS = 256_000;
+/**
+ * Cache-friendly checkpoint batch threshold for folding superseded search
+ * page views and consumed payloads into compact lossless-fact receipts.
+ * Keeps the prefix strictly append-only between checkpoints while preventing
+ * superseded DOM snapshots from accumulating to 256K+ chars (67k–226k tokens).
+ */
+export const SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS = 48_000;
 const PAGE_API_RESPONSE_TIMEOUT_MS = 30_000;
 
 export function computeSearchCompactionMaxChars(
@@ -1120,6 +1127,11 @@ async function runJobSearchAgentPrivate(
   type PagePartRead = { jobs: ExtractedJobs; failures: string[] };
   // Cache completed parts and retain each partial batch for any later retry.
   const pageReadCache = new Map<string, PagePartRead>();
+  // Skip re-extracting an identical unchanged page content hash within one run.
+  const wholePageReadCache = new Map<
+    string,
+    { pageUrl: string; found: ExtractedJobs; allLinkedOnPage: boolean }
+  >();
   // Different filter routes can show identical cards. Reuse only exact text
   // and absolute link evidence, with every returned posting linked there.
   const linkedPartReads = new Map<string, ExtractedJobs>();
@@ -1209,15 +1221,14 @@ async function runJobSearchAgentPrivate(
             bodyTextExcerpt: await hands.readLinkedText(),
           };
         observationRevision += 1;
-        const view = compactSearchObservation(observation);
         // A new URL alone is not progress. New cards, controls, or filter
         // values are evidence even when no listing has been kept yet.
         const content = fingerprint({
-          text: view.bodyTextExcerpt,
-          links: view.links.map(({ label, href }) => ({ label, href })),
-          controls: view.controls,
-          actions: view.actions,
-          clickables: view.clickables,
+          text: observation.bodyTextExcerpt,
+          links: observation.links.map(({ label, href }) => ({ label, href })),
+          controls: observation.controls,
+          actions: observation.actions,
+          clickables: observation.clickables,
         });
         if (!seenPageContent.has(content)) {
           seenPageContent.add(content);
@@ -1799,31 +1810,107 @@ async function runJobSearchAgentPrivate(
         if (checkpointPump) await checkpointPump;
         if (streamingCheckpointError) throw streamingCheckpointError;
       };
-      const pageRead = await (async () =>
-        pageType === "job_detail"
-          ? {
-              found: await read(detailReadText(observation, pageText), maxJobs),
-              unreadParts: 0,
-              readFailures: [],
-              rereadOnly: false,
-            }
-          : await readResultsPage(
-              observation,
-              pageText,
-              read,
-              context.signal,
-              (partJobs, { moreWorkRemaining }) => {
-                const partAdded = ingestExtracted(partJobs);
-                if (partAdded > 0 && moreWorkRemaining) {
-                  emit(
-                    "extract_jobs",
-                    describeSave(added, added.length).split("\n")[0] ??
-                      "Saved.",
-                  );
-                  triggerStreamingCheckpoint();
-                }
-              },
-            ))();
+      const visiblePageLinks = observation.links
+        .filter((link) => link.visible)
+        .map(({ label, href }) => ({ label, href }));
+      const extractionContextKey = fingerprint({
+        selectionContext: selectionContext ?? null,
+        rejections: [...rejections.entries()].sort(([a], [b]) =>
+          a.localeCompare(b),
+        ),
+      });
+      const wholePageContentHash = (() => {
+        const origin = URL.parse(pageUrl)?.origin ?? pageUrl;
+        if (pageType === "job_detail") {
+          return fingerprint({
+            pageType,
+            pageUrl,
+            detailText: detailReadText(observation, pageText),
+            maxJobs,
+            extractionContextKey,
+          });
+        }
+        const normalizedText = hands.readLinkedText
+          ? pageText
+          : withoutRepeatedBlocks(pageText);
+        return fingerprint({
+          pageType,
+          origin,
+          ...(visiblePageLinks.length === 0 && !hands.readLinkedText
+            ? { pageUrl }
+            : {}),
+          pageText: normalizedText,
+          links: hands.readLinkedText ? [] : visiblePageLinks,
+          extractionContextKey,
+        });
+      })();
+      const cachedWholePageEntry = wholePageReadCache.get(wholePageContentHash);
+      const cachedWholePage =
+        cachedWholePageEntry &&
+        (cachedWholePageEntry.pageUrl === pageUrl ||
+          cachedWholePageEntry.allLinkedOnPage)
+          ? cachedWholePageEntry.found
+          : undefined;
+      const pageRead = await (async () => {
+        if (cachedWholePage) {
+          if (pageType === "search_results") {
+            ingestExtracted(cachedWholePage);
+          }
+          return {
+            found: cachedWholePage,
+            unreadParts: 0,
+            readFailures: [],
+            rereadOnly: true,
+          };
+        }
+        const freshRead =
+          pageType === "job_detail"
+            ? {
+                found: await read(
+                  detailReadText(observation, pageText),
+                  maxJobs,
+                ),
+                unreadParts: 0,
+                readFailures: [],
+                rereadOnly: false,
+              }
+            : await readResultsPage(
+                observation,
+                pageText,
+                read,
+                extractionContextKey,
+                selectionContext?.length ?? 0,
+                context.signal,
+                (partJobs, { moreWorkRemaining }) => {
+                  const partAdded = ingestExtracted(partJobs);
+                  if (partAdded > 0 && moreWorkRemaining) {
+                    emit(
+                      "extract_jobs",
+                      describeSave(added, added.length).split("\n")[0] ??
+                        "Saved.",
+                    );
+                    triggerStreamingCheckpoint();
+                  }
+                },
+              );
+        if (freshRead.unreadParts === 0 && freshRead.readFailures.length === 0) {
+          const allLinkedOnPage =
+            pageType === "search_results" &&
+            freshRead.found.length > 0 &&
+            freshRead.found.every(
+              (job) =>
+                visiblePageLinks.some((link) => link.href === job.canonicalUrl) ||
+                (Boolean(hands.readLinkedText) &&
+                  pageText.includes(job.canonicalUrl)),
+            );
+          wholePageReadCache.set(wholePageContentHash, {
+            pageUrl,
+            found: freshRead.found,
+            allLinkedOnPage,
+          });
+        }
+        return freshRead;
+      })();
       if (pageType === "job_detail") {
         ingestExtracted(pageRead.found);
         if (config.requestedListing && unmatchedRejections.size > 0) {
@@ -1911,7 +1998,6 @@ async function runJobSearchAgentPrivate(
         !isSourceCheck &&
         !config.requestedListing &&
         pageType === "search_results" &&
-        !pageRead.rereadOnly &&
         pageRead.unreadParts === 0
           ? paginationProgress.recordPage({
               pageKey: observation.url,
@@ -2761,7 +2847,7 @@ async function runJobSearchAgentPrivate(
           typeof args.offset === "number" && Number.isFinite(args.offset)
             ? Math.max(0, Math.floor(args.offset))
             : 0;
-        const view = compactSearchObservation(await pageTools.observe());
+        const view = await pageTools.observe();
         const links = view.links.slice(offset, offset + 100);
         const key = JSON.stringify(links);
         const progress = links.length > 0 && !seenLinkReads.has(key);
@@ -2953,6 +3039,8 @@ async function runJobSearchAgentPrivate(
       maxJobs: number,
       excludedCanonicalUrls?: readonly string[],
     ) => Promise<ExtractedJobs>,
+    extractionContextKey: string,
+    selectionContextChars: number,
     signal?: AbortSignal,
     onPartJobs?: (
       jobs: ExtractedJobs,
@@ -2972,6 +3060,10 @@ async function runJobSearchAgentPrivate(
         : withoutRepeatedBlocks(pageText),
       links,
       pageUrl,
+      maxSize: maxPartTextCharsForContextWindow(
+        input.modelContextWindowTokens,
+        selectionContextChars,
+      ),
       inlineLinks: Boolean(hands.readLinkedText),
     });
     const seenSignature = new Map<string, string>();
@@ -3019,7 +3111,7 @@ async function runJobSearchAgentPrivate(
       hasSiblingAfter = false,
     ): Promise<PagePartRead> => {
       signal?.throwIfAborted();
-      const key = fingerprint([pageUrl, part.text]);
+      const key = fingerprint([pageUrl, part.text, extractionContextKey]);
       const cached = pageReadCache.get(key);
       if (cached && !cached.failures.length) {
         emitJobs(cached.jobs, remainingTopParts > 1 || hasSiblingAfter);
@@ -3032,6 +3124,7 @@ async function runJobSearchAgentPrivate(
               origin: new URL(pageUrl).origin,
               text: part.window,
               links: partLinks,
+              extractionContextKey,
             })
           : null;
       const linkedRead = linkedKey ? linkedPartReads.get(linkedKey) : undefined;
@@ -3073,7 +3166,7 @@ async function runJobSearchAgentPrivate(
         if (error instanceof DOMException && error.name === "AbortError")
           throw error;
         const halves =
-          isModelOutputLimit(error) &&
+          (isModelOutputLimit(error) || isExtractionInputLimitError(error)) &&
           part.window.length >= PART_MIN_SPLIT_CHARS
             ? pagePartsForReading({
                 pageText: part.window,

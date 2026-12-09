@@ -1491,3 +1491,30 @@ test("createResumeDraft forwards abort signal to fetch and bypassPrefixWarm star
     fetchMock.mockRestore();
   }
 });
+
+test("extractJobsFromPage fails closed instead of silently truncating oversized search_results chunks on 16K routes", async () => {
+  const client = createOpenAiCompatibleJobFinderAiClient({
+    apiKey: "scripted-model",
+    baseUrl: "http://127.0.0.1:1/v1",
+    model: "scripted-model",
+    contextWindowTokens: 16_000,
+  });
+  const fetchMock = vi.spyOn(globalThis, "fetch");
+  try {
+    const oversizedChunk = "Senior Platform Engineer — Northwind — Remote\n".repeat(
+      800,
+    );
+    expect(oversizedChunk.length).toBeGreaterThan(35_000);
+    await expect(
+      client.extractJobsFromPage({
+        pageUrl: "https://jobs.example.test/search?page=1",
+        pageText: oversizedChunk,
+        pageType: "search_results",
+        maxJobs: 40,
+      }),
+    ).rejects.toThrow(/exceeds the model's input limit/iu);
+    expect(fetchMock).not.toHaveBeenCalled();
+  } finally {
+    fetchMock.mockRestore();
+  }
+});

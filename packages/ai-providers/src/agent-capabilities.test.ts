@@ -1062,13 +1062,16 @@ describe("tool-using AI capabilities", () => {
     });
     expect(payloads[0]?.lengthBudget).toEqual({
       targetPageCount: 2,
-      approximateWords: 350,
+      approximateWords: 320,
       approximateBullets: 15,
       approximateLinesPerPage: 44,
       approximateTotalLines: 88,
-      firstDraftTargetLines: 77,
+      firstDraftTargetLines: 68,
+      targetSummaryWords: { min: 28, max: 42, maxRenderedLines: 3 },
+      targetBulletWords: { min: 14, max: 20, maxRenderedLines: 2 },
+      approximateMaxSkills: 16,
       approximateBulletsPerRole:
-        "2-3 for the most relevant recent roles, 1-2 for earlier roles, about 1 per project",
+        "2-3 for the 2 most relevant recent roles, 1-2 for earlier roles, 0-1 per project (hide or tighten lower-priority projects that would push past 2 pages)",
     });
     // Nothing is cut by our code: each render is the writer's own proposal.
     expect(renderedBullets).toEqual([4, 4, 4, 2]);
@@ -2499,5 +2502,148 @@ describe("tool-using AI capabilities", () => {
     expect(captured.payload?.linesToConfirm).toEqual([
       { text: "SQL", sectionId: "skills", entryId: null, bulletId: "b1" },
     ]);
+  });
+
+  test("applies calibrated 1-pass 2-page sizing guidance and layout geometry identically across all tailoring modes (ADR 0018) while keeping the overflow safety net", async () => {
+    const modes = ["conservative", "balanced", "aggressive"] as const;
+    const capturedByMode: Record<
+      string,
+      { systemSuffix: string; lengthBudget: unknown; templateLayout: unknown }
+    > = {};
+
+    for (const mode of modes) {
+      let systemPrompt = "";
+      let firstPayload: Record<string, unknown> = {};
+      const request = {
+        ...baseRequest(),
+        searchPreferences: {
+          ...baseRequest().searchPreferences,
+          tailoringMode: mode,
+        },
+        targetPageCount: 2,
+        selectedTemplateId: "classic_ats",
+        availableTemplates: [
+          {
+            id: "classic_ats" as const,
+            label: "Chronology Classic",
+            description: "General apply-safe layout.",
+            bestFor: ["General applications"],
+            density: "balanced" as const,
+            applyEligible: true,
+          },
+        ],
+        layoutSource: {
+          headline: "Software Engineer",
+          location: "Berlin, Germany",
+          contactItems: ["robin@example.test", "github.com/robin"],
+          sections: [
+            {
+              id: "section_skills",
+              label: "Skills",
+              kind: "skills" as const,
+              text: null,
+              bullets: [
+                { id: "s1", text: "TypeScript" },
+                { id: "s2", text: "Node.js" },
+              ],
+              entries: [],
+            },
+            {
+              id: "section_experience",
+              label: "Experience",
+              kind: "experience" as const,
+              text: null,
+              bullets: [],
+              entries: [
+                {
+                  id: "e1",
+                  heading: "Senior Engineer — Northwind",
+                  summary: "Platform delivery",
+                  bullets: [
+                    { id: "b1", text: "Reduced latency by 30%." },
+                    { id: "b2", text: "Shipped event pipeline." },
+                  ],
+                },
+              ],
+            },
+          ],
+        } as unknown as NonNullable<CreateResumeDraftInput["layoutSource"]>,
+        renderPreview: () => Promise.resolve(cleanPreview("classic_ats")),
+      };
+      const marker = `MODE_SUBSTANTIVE_MARKER_${mode}`;
+      await runResumeGenerationAgentTask({
+        client: {
+          ...createDeterministicJobFinderAiClient(),
+          chatWithTools(messages) {
+            systemPrompt =
+              messages.find((m) => m.role === "system")?.content ?? "";
+            const userText =
+              messages.find((m) => m.role === "user")?.content ?? "";
+            const jsonStart = userText.indexOf("{");
+            if (jsonStart >= 0) {
+              firstPayload = JSON.parse(userText.slice(jsonStart)) as Record<
+                string,
+                unknown
+              >;
+            }
+            return Promise.resolve({
+              toolCalls: [composeCall(`compose_${mode}`)],
+            });
+          },
+        },
+        substantivePrompt: marker,
+        request,
+      });
+
+      const sharedSuffix = systemPrompt.replace(marker, "").trim();
+      capturedByMode[mode] = {
+        systemSuffix: sharedSuffix,
+        lengthBudget: firstPayload.lengthBudget,
+        templateLayout: firstPayload.templateLayout,
+      };
+    }
+
+    // ADR 0018: Universal pass-1 sizing instructions, lengthBudget, and templateLayout
+    // must be byte-identical across conservative, balanced, and aggressive modes!
+    expect(capturedByMode.aggressive!.systemSuffix).toBe(
+      capturedByMode.balanced!.systemSuffix,
+    );
+    expect(capturedByMode.conservative!.systemSuffix).toBe(
+      capturedByMode.balanced!.systemSuffix,
+    );
+    expect(capturedByMode.aggressive!.lengthBudget).toEqual(
+      capturedByMode.balanced!.lengthBudget,
+    );
+    expect(capturedByMode.conservative!.lengthBudget).toEqual(
+      capturedByMode.balanced!.lengthBudget,
+    );
+    expect(capturedByMode.aggressive!.templateLayout).toEqual(
+      capturedByMode.balanced!.templateLayout,
+    );
+    expect(capturedByMode.conservative!.templateLayout).toEqual(
+      capturedByMode.balanced!.templateLayout,
+    );
+
+    expect(capturedByMode.balanced!.systemSuffix).toContain("78–82%");
+    expect(capturedByMode.balanced!.systemSuffix).toContain(
+      "templateLayout.estimatedFixedChromeLines",
+    );
+    expect(capturedByMode.balanced!.systemSuffix).toContain(
+      "lengthBudget.targetBulletWords",
+    );
+    const balancedLayout = capturedByMode.balanced!.templateLayout as Record<
+      string,
+      unknown
+    >;
+    expect(balancedLayout.approximateCharsPerBodyLine).toBeTypeOf("number");
+    expect(Number(balancedLayout.approximateCharsPerBodyLine)).toBeGreaterThan(
+      50,
+    );
+    expect(balancedLayout.approximateWordsPerBodyLine).toBeTypeOf("number");
+    expect(Number(balancedLayout.approximateWordsPerBodyLine)).toBeGreaterThan(
+      8,
+    );
+    expect(balancedLayout.estimatedFixedChromeLines).toBeTypeOf("number");
+    expect(Number(balancedLayout.estimatedFixedChromeLines)).toBeGreaterThan(0);
   });
 });
