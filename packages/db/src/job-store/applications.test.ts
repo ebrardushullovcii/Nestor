@@ -8722,3 +8722,130 @@ it("includes disposition='blocked' open needs_you applications (e.g. CAPTCHA wal
     deelTask.status === "needs_you" ? deelTask.task.id : -1,
   );
 });
+
+it("confirmed-submission-details matches upload invalidations across expanded multi-step segments (profile, experience, questions, preview, summary) while isolating sibling postings", () => {
+  const { jobs, applications } = open();
+  const stepPairs: ReadonlyArray<[string, string]> = [
+    ["profile", "preview"],
+    ["experience", "summary"],
+    ["questions", "attachments"],
+  ];
+  const jobIds = add(jobs, stepPairs.length + 1);
+  const at = "2026-12-09T18:00:00.000Z";
+  const sha = "a".repeat(64);
+
+  const confirmWithUploadAndInvalidation = (
+    jobId: number,
+    uploadUrl: string,
+    invalidationUrl: string,
+    seed: string,
+  ) => {
+    applications.applyJobs(
+      { selection: { ids: [jobId] } },
+      "autonomous_submit",
+    );
+    const row = applications.claimNext()!;
+    expect(
+      applications.setResumeArtifact(
+        row.id,
+        row.attempt,
+        {
+          id: `resume_step_${seed}`,
+          jobId: String(jobId),
+          source: "tailored_export",
+          level: "aggressive",
+          fileName: "alex-resume.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("alex-resume.pdf"),
+          sha256: sha,
+          approvedAt: at,
+        },
+        `digest-step-${seed}`,
+      ),
+    ).toBe(true);
+    applications.saveAttemptProgress(row.id, row.attempt, {
+      pageUrl: invalidationUrl,
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      uploadReceipts: [
+        {
+          fieldKey: `${uploadUrl}||field:file:0|Resume`,
+          field: "Resume",
+          label: "Your CV",
+          fileName: "alex-resume.pdf",
+          documentId: `document_resume_resume_step_${seed}`,
+          savedSha256: sha,
+          origin: "https://ats.example.test",
+          pageUrl: uploadUrl,
+        },
+      ],
+      invalidatedUploadReceipts: [
+        {
+          origin: "https://ats.example.test",
+          pageUrl: invalidationUrl,
+          field: "Resume",
+          fileName: "alex-resume.pdf",
+          reason: "removed",
+        },
+      ],
+      sends: [],
+    });
+    const receipt = SubmissionOutcomeRecordSchema.parse({
+      id: `out_step_${seed}`,
+      preflightId: `pre_step_${seed}`,
+      idempotencyKey: `send_step_${seed}`,
+      authorityEnvelopeId: `env_step_${seed}`,
+      authorityRevision: 1,
+      jobId: String(jobId),
+      applicationRecordId: `application_${row.id}`,
+      runId: `application_run_${row.id}`,
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      outcome: "submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: `ev_step_${seed}`,
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: {
+            origin: "https://ats.example.test",
+            safePath: new URL(invalidationUrl).pathname,
+          },
+          artifactRefId: null,
+          summary: "Application received.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    expect(applications.followSendLedger(row.id, row.attempt, receipt)).toBe(
+      true,
+    );
+    return applications.getWork(row.id);
+  };
+
+  stepPairs.forEach(([uploadStep, invalidateStep], index) => {
+    const work = confirmWithUploadAndInvalidation(
+      jobIds[index]!,
+      `https://ats.example.test/acme/job-42/${uploadStep}`,
+      `https://ats.example.test/acme/job-42/${invalidateStep}`,
+      `${index}`,
+    );
+    expect(work?.reviewCard?.attachments).toEqual([]);
+  });
+
+  // An invalidation on a sibling posting (/acme/job-99/preview) must NOT
+  // clobber an attachment uploaded on /acme/job-42/profile.
+  const isolatedWork = confirmWithUploadAndInvalidation(
+    jobIds[stepPairs.length]!,
+    "https://ats.example.test/acme/job-42/profile",
+    "https://ats.example.test/acme/job-99/preview",
+    "isolated",
+  );
+  expect(isolatedWork?.reviewCard?.attachments).toHaveLength(1);
+  expect(isolatedWork?.reviewCard?.attachments[0]?.fileName).toBe(
+    "alex-resume.pdf",
+  );
+});

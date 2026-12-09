@@ -2888,6 +2888,7 @@ export function readSavedApplicationAnswers(
     context: {
       options: JSON.parse(row.options_json) as string[],
       siteOrigin: row.site_origin,
+      scope: row.site_origin ? "site" : "global",
       savedAt: row.updated_at,
       givenBy: row.needs_confirmation ? "unconfirmed suggestion" : "person",
       country: row.country,

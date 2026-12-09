@@ -10,6 +10,7 @@ import {
   ApplyAlreadyAppliedSchema,
   ApplySiteQuotaReachedSchema,
   ConsolidateQuestionIdsSchema,
+  NeedsYouFactLinksSchema,
 } from "./apply-send-outcome";
 
 import {
@@ -2093,6 +2094,7 @@ export const ApplicationAttemptQuestionSchema = z.object({
   currentFieldBinding: CurrentApplicationFieldBindingSchema.optional(),
   existingQuestionId: z.number().int().positive().optional(),
   consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
+  ...NeedsYouFactLinksSchema.shape,
   askReason: ApplicationQuestionAskReasonSchema.optional(),
   id: NonEmptyStringSchema,
   prompt: NonEmptyStringSchema,

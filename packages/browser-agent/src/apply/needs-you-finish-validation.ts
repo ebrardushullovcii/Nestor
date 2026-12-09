@@ -1,6 +1,8 @@
-import type {
-  ApplicationAttemptQuestion,
-  NeedsYouTask,
+import {
+  PROFILE_ANSWER_TARGETS,
+  profileTargetFitsInput,
+  type ApplicationAttemptQuestion,
+  type NeedsYouTask,
 } from "@nestor/contracts";
 import type { ApplyAgentConfig } from "./types";
 
@@ -89,9 +91,10 @@ function describeFormat(format: NeedsYouAnswerFormat): string {
 
 /**
  * ADR 0079 Mechanic #1 tool-contract validator for finish() question links.
- * Verifies every existingQuestionId / consolidateQuestionIds named by the model
- * against openNeedsYouQuestions and the emitted item's answer format so the
- * model self-corrects in-loop instead of crashing post-loop persistence.
+ * Verifies every existingQuestionId / consolidateQuestionIds / sameAsTaskId /
+ * profileTarget named by the model against openNeedsYouQuestions and the
+ * emitted item's answer format so the model self-corrects in-loop instead of
+ * crashing post-loop persistence.
  */
 export function validateNeedsYouQuestionLinks(
   questions: readonly Pick<
@@ -103,6 +106,10 @@ export function validateNeedsYouQuestionLinks(
     | "inputConstraints"
     | "existingQuestionId"
     | "consolidateQuestionIds"
+    | "answerScope"
+    | "profileTarget"
+    | "factKey"
+    | "sameAsTaskId"
   >[],
   openNeedsYouQuestions: ApplyAgentConfig["openNeedsYouQuestions"],
   settledQuestionIds?: readonly number[],
@@ -113,22 +120,64 @@ export function validateNeedsYouQuestionLinks(
   const errors: string[] = [];
   const consolidatedInto = new Map<number, number>();
   const keptSurvivorIds = new Set<number>();
+  const sameAsReferences: Array<{ prompt: string; taskId: number }> = [];
 
   for (const question of questions) {
     const existingId = question.existingQuestionId;
     const consolidateIds = question.consolidateQuestionIds ?? [];
-    if (existingId === undefined && consolidateIds.length === 0) continue;
+    const sameAsTaskId = question.sameAsTaskId;
+    const profileTarget = question.profileTarget;
+    if (
+      existingId === undefined &&
+      consolidateIds.length === 0 &&
+      sameAsTaskId === undefined &&
+      profileTarget === undefined
+    )
+      continue;
 
     const emitted = answerFormatForQuestion(question);
     const isGroupedMultiRef =
       typeof question.id === "string" && question.id.startsWith("group_");
     const itemErrors: string[] = [];
 
-    if (existingId === undefined) {
+    if (
+      profileTarget !== undefined &&
+      !profileTargetFitsInput(profileTarget, emitted.input)
+    ) {
+      const targetMeta = PROFILE_ANSWER_TARGETS[profileTarget];
+      const noticeHint =
+        profileTarget === "workEligibility.noticePeriodDays" &&
+        emitted.input !== "file" &&
+        emitted.input !== "multi_choice"
+          ? ' Use "applicationFacts.noticePeriod" for text/choice notice-period fields or omit profileTarget.'
+          : " Omit profileTarget (keep factKey) or pick a target matching this control's input type.";
+      itemErrors.push(
+        `profileTarget=${JSON.stringify(profileTarget)} expects a ${targetMeta.value} field, which does not fit emitted input=${JSON.stringify(emitted.input)}.${noticeHint}`,
+      );
+    }
+
+    if (sameAsTaskId !== undefined) {
+      if (settledIds.has(sameAsTaskId)) {
+        itemErrors.push(
+          `sameAsTaskId=${sameAsTaskId} is also listed in settledQuestionIds in this finish call. A question cannot be both settled and linked.`,
+        );
+      } else if (!openById.has(sameAsTaskId)) {
+        itemErrors.push(
+          `sameAsTaskId=${sameAsTaskId} is missing or no longer open in openNeedsYouQuestions.`,
+        );
+      } else {
+        sameAsReferences.push({
+          prompt: question.prompt,
+          taskId: sameAsTaskId,
+        });
+      }
+    }
+
+    if (existingId === undefined && consolidateIds.length > 0) {
       itemErrors.push(
         "consolidateQuestionIds requires existingQuestionId naming the surviving open Needs you question.",
       );
-    } else {
+    } else if (existingId !== undefined) {
       if (keptSurvivorIds.has(existingId)) {
         itemErrors.push(
           `existingQuestionId=${existingId} is already used by another item in this finish call. Each distinct question item must link to a distinct open card or omit existingQuestionId.`,
@@ -250,17 +299,37 @@ export function validateNeedsYouQuestionLinks(
     }
   }
 
+  for (const ref of sameAsReferences) {
+    const mergedInto = consolidatedInto.get(ref.taskId);
+    if (mergedInto !== undefined) {
+      errors.push(
+        `Conflicting Needs you question links for ${JSON.stringify(ref.prompt)}: sameAsTaskId=${ref.taskId} is being consolidated into ${mergedInto} in this finish call. Point sameAsTaskId at ${mergedInto} instead.`,
+      );
+    }
+  }
+
   if (errors.length === 0) return null;
 
   const openSummary =
     openTasks.length > 0
       ? `Open tasks in openNeedsYouQuestions: ${openTasks
-          .map(
-            (task) =>
-              `id=${task.id} (${describeFormat({ input: task.input, options: [...task.options] })})`,
-          )
+          .map((task) => {
+            const meta = [
+              describeFormat({ input: task.input, options: [...task.options] }),
+              ...(task.country
+                ? [`country=${JSON.stringify(task.country)}`]
+                : []),
+              ...(task.factKey
+                ? [`factKey=${JSON.stringify(task.factKey)}`]
+                : []),
+              ...(task.profileTarget
+                ? [`profileTarget=${JSON.stringify(task.profileTarget)}`]
+                : []),
+            ];
+            return `id=${task.id} (${meta.join(", ")})`;
+          })
           .join("; ")}.`
       : "openNeedsYouQuestions is empty.";
 
-  return `${errors.join("\n\n")}\n\n${openSummary} Only open tasks with a compatible answer format (same input and options, or text <-> Yes/No boolean) may be linked or consolidated. Omit incompatible existingQuestionId/consolidateQuestionIds or choose a compatible open task and call finish again.`;
+  return `${errors.join("\n\n")}\n\n${openSummary} Only open tasks with a compatible answer format (same input and options, or text <-> Yes/No boolean) may be linked via existingQuestionId/consolidateQuestionIds; use sameAsTaskId (plus factKey) when an open task asks the same fact in another format. Fix or omit invalid links and call finish again.`;
 }

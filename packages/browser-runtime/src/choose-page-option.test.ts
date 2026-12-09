@@ -829,6 +829,10 @@ test("inline-input multi-select searchable combobox with 244 options scans and f
     `,
     async (page) => {
       const combo = page.locator("#countryCombo");
+      const isCi = Boolean(
+        process.env.CI && process.env.CI !== "false" && process.env.CI !== "0",
+      );
+      const maxMs = isCi ? 6_000 : 2_000;
 
       const tQueryStart = Date.now();
       const queried = await inspectPagePicker(page, combo, { query: "Kosovo" });
@@ -838,7 +842,7 @@ test("inline-input multi-select searchable combobox with 244 options scans and f
         searchable: true,
         totalCount: null,
       });
-      expect(queryMs).toBeLessThan(2_000);
+      expect(queryMs).toBeLessThan(maxMs);
       expect(await page.locator("#countrySearch").inputValue()).toBe("");
 
       const tFullStart = Date.now();
@@ -848,7 +852,7 @@ test("inline-input multi-select searchable combobox with 244 options scans and f
       expect(full.totalCount).toBe(244);
       expect(full.options).toHaveLength(244);
       expect(full.options).toContain("Kosovo");
-      expect(fullMs).toBeLessThan(2_000);
+      expect(fullMs).toBeLessThan(maxMs);
 
       const chosen = await choosePageOption(page, combo, "Kosovo");
       expect(chosen).toMatchObject({

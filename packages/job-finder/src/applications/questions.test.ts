@@ -388,3 +388,37 @@ test("posting-specific named_* questions set reusePrompt=false and isolate keys 
   expect(second.reusePrompt).toBe(false);
   expect(first.key).not.toBe(second.key);
 });
+
+test("describeFormQuestion honors profileTarget workEligibility.requiresVisaSponsorship on kind=other questions", () => {
+  const localizedQuestion: FormQuestion = {
+    prompt: "Benötigen Sie ein Arbeitsvisum?",
+    kind: "other",
+    profileTarget: "workEligibility.requiresVisaSponsorship",
+    answerControlType: "boolean",
+    answerOptions: ["Yes", "No"],
+  };
+  const de1 = describeFormQuestion(localizedQuestion, {
+    id: 1,
+    location: "Berlin, Germany",
+  });
+  const de2 = describeFormQuestion(localizedQuestion, {
+    id: 2,
+    location: "Munich, Germany",
+  });
+  const gb = describeFormQuestion(localizedQuestion, {
+    id: 3,
+    location: "London, United Kingdom",
+  });
+  const emea = describeFormQuestion(localizedQuestion, {
+    id: 4,
+    location: "EMEA",
+  });
+  const usRemote = describeFormQuestion(localizedQuestion, {
+    id: 5,
+    location: "Remote, Americas",
+  });
+  expect(de1.reusePrompt).toBe(false);
+  expect(de1.key).toBe(de2.key);
+  expect(de1.key).not.toBe(gb.key);
+  expect(emea.key).not.toBe(usRemote.key);
+});

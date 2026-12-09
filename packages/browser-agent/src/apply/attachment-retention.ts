@@ -1,5 +1,6 @@
 import {
   normalizeFormQuestionPrompt,
+  normalizedPostingScopeSegments,
   type ApplicationAttemptProgress,
   type ApplicationUploadInvalidation,
 } from "@nestor/contracts";
@@ -296,87 +297,6 @@ export interface RetainedAttachmentSeen {
   fileName: string;
 }
 
-const TRAILING_STEP_SEGMENTS = new Set([
-  "apply",
-  "applymethods",
-  "apply-methods",
-  "apply_methods",
-  "application",
-  "applicationmethods",
-  "application-methods",
-  "application_methods",
-  "applymanually",
-  "apply-manually",
-  "apply_manually",
-  "method",
-  "methods",
-  "register",
-  "registration",
-  "signup",
-  "sign-up",
-  "sign_up",
-  "signin",
-  "sign-in",
-  "sign_in",
-  "login",
-  "log-in",
-  "log_in",
-  "account",
-  "review",
-  "summary",
-  "submit",
-  "submitted",
-  "submit-profile",
-  "submit_profile",
-  "submitprofile",
-  "profile",
-  "candidate-profile",
-  "candidate_profile",
-  "personal",
-  "form",
-  "resume",
-  "cv",
-  "upload",
-  "parse",
-  "import",
-  "autofill",
-  "document",
-  "documents",
-  "attachment",
-  "attachments",
-  "experience",
-  "work-history",
-  "work_history",
-  "background",
-  "education",
-  "question",
-  "questions",
-  "questionnaire",
-  "details",
-  "additional",
-  "eeo",
-  "voluntary",
-  "consent",
-  "disclosure",
-  "disclosures",
-  "acknowledgment",
-  "acknowledgments",
-  "acknowledgement",
-  "acknowledgements",
-  "verify",
-  "confirm",
-  "confirmation",
-  "confirmed",
-  "complete",
-  "completed",
-  "success",
-  "finish",
-  "finished",
-  "done",
-  "start",
-  "new",
-]);
-
 function sameNonEmptyPrompt(
   left: string | undefined,
   right: string | undefined,
@@ -390,17 +310,6 @@ function pageUrlFromFieldKey(fieldKey: string | undefined): string | undefined {
   if (!fieldKey) return undefined;
   const first = fieldKey.split("|")[0];
   return sanitizeUploadPageUrl(first);
-}
-
-function normalizedPostingScopeSegments(pathname: string): string[] {
-  const segments = pathname.toLowerCase().split("/").filter(Boolean);
-  while (
-    segments.length > 1 &&
-    TRAILING_STEP_SEGMENTS.has(segments[segments.length - 1] ?? "")
-  ) {
-    segments.pop();
-  }
-  return segments;
 }
 
 /**

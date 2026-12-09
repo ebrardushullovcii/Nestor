@@ -483,3 +483,88 @@ test("attachedResume exposes structured skills, all-modes consistency guidance, 
   });
   expect(jobFacts.siteQuotaCooldown?.origin).toBe("https://jobs.example.test");
 });
+
+test("profile applicationFacts, standingFacts, and populated workEligibility fields reach the apply model as owner and stored facts", () => {
+  const enriched: ApplyAnswerSources = {
+    ...sources,
+    profile: CandidateProfileSchema.parse({
+      ...sources.profile,
+      workEligibility: {
+        authorizedWorkCountries: ["Kosovo"],
+        requiresVisaSponsorship: false,
+        willingToRelocate: true,
+        willingToTravel: false,
+        remoteEligible: true,
+        noticePeriodDays: 30,
+        availableStartDate: "2027-01-15",
+        securityClearance: "None",
+        workAuthorizationInOwnWords:
+          "Remote from Kosovo without sponsorship; EU onsite requires sponsorship.",
+      },
+      applicationFacts: {
+        noticePeriod: "One month",
+        contractB2bPreference: "Open to B2B contractor engagements",
+        aiScreeningConsent: true,
+        standingFacts: [
+          "Are you comfortable with async remote work?: Yes",
+          "Do you hold a valid EU driving license?: No",
+        ],
+      },
+    }),
+  };
+
+  const owner = applicationOwnerFacts(enriched);
+  expect(owner.applicationFacts).toEqual({
+    noticePeriod: "One month",
+    contractB2bPreference: "Open to B2B contractor engagements",
+    aiScreeningConsent: true,
+    standingFacts: [
+      "Are you comfortable with async remote work?: Yes",
+      "Do you hold a valid EU driving license?: No",
+    ],
+  });
+
+  const byId = new Map(
+    storedFacts(enriched, { payDisclosed: false }).map((fact) => [
+      fact.sourceId,
+      fact,
+    ]),
+  );
+  expect(byId.get("profile.applicationFacts.noticePeriod")?.value).toBe(
+    "One month",
+  );
+  expect(
+    byId.get("profile.applicationFacts.contractB2bPreference")?.value,
+  ).toBe("Open to B2B contractor engagements");
+  expect(byId.get("profile.applicationFacts.aiScreeningConsent")?.value).toBe(
+    "Yes",
+  );
+  expect(byId.get("profile.applicationFacts.standingFacts.0")?.value).toBe(
+    "Are you comfortable with async remote work?: Yes",
+  );
+  expect(byId.get("profile.applicationFacts.standingFacts.1")?.value).toBe(
+    "Do you hold a valid EU driving license?: No",
+  );
+  expect(
+    byId.get("profile.workEligibility.workAuthorizationInOwnWords")?.value,
+  ).toBe(
+    "Remote from Kosovo without sponsorship; EU onsite requires sponsorship.",
+  );
+  expect(
+    byId.get("profile.workEligibility.requiresVisaSponsorship")?.value,
+  ).toBe("No");
+  expect(byId.get("profile.workEligibility.willingToRelocate")?.value).toBe(
+    "Yes",
+  );
+  expect(byId.get("profile.workEligibility.willingToTravel")?.value).toBe("No");
+  expect(byId.get("profile.workEligibility.remoteEligible")?.value).toBe("Yes");
+  expect(byId.get("profile.workEligibility.noticePeriodDays")?.value).toBe(
+    "30",
+  );
+  expect(byId.get("profile.workEligibility.availableStartDate")?.value).toBe(
+    "2027-01-15",
+  );
+  expect(byId.get("profile.workEligibility.securityClearance")?.value).toBe(
+    "None",
+  );
+});

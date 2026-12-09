@@ -692,3 +692,95 @@ test("submit_application, click, and press_key tool docs direct auxiliary-tab/we
   expect(res).toMatchObject({ kind: "ok", status: "done" });
   expect(pressKey).toHaveBeenCalledWith(undefined, "Control+Enter");
 });
+
+test("finish tool accepts structured Needs you fact links on ref and refs items and rejects unknown profileTarget", () => {
+  const finishTool = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const forPersonSchema = JSON.stringify(
+    finishTool?.function.parameters.properties.forPerson,
+  );
+  expect(forPersonSchema).toContain("answerScope");
+  expect(forPersonSchema).toContain("profileTarget");
+  expect(forPersonSchema).toContain("factKey");
+  expect(forPersonSchema).toContain("sameAsTaskId");
+  expect(forPersonSchema).toContain("applicationFacts.noticePeriod");
+
+  const valid = parseApplyProposal(
+    "finish",
+    JSON.stringify({
+      reason: "Need notice period and why-company answer.",
+      needsPerson: true,
+      forPerson: [
+        {
+          ref: "c0",
+          question: "What is your notice period?",
+          answerScope: "global",
+          profileTarget: "applicationFacts.noticePeriod",
+          factKey: "notice_period",
+          sameAsTaskId: 12,
+        },
+        {
+          refs: ["c1", "c2"],
+          question: "Why do you want to join Acme?",
+          answerScope: "employer",
+        },
+      ],
+    }),
+  );
+  expect(valid).toEqual({
+    ok: true,
+    proposal: {
+      tool: "finish",
+      reason: "Need notice period and why-company answer.",
+      stuck: false,
+      applicationClosed: false,
+      needsPerson: true,
+      forPerson: [
+        {
+          ref: "c0",
+          question: "What is your notice period?",
+          answerScope: "global",
+          profileTarget: "applicationFacts.noticePeriod",
+          factKey: "notice_period",
+          sameAsTaskId: 12,
+        },
+        {
+          refs: ["c1", "c2"],
+          question: "Why do you want to join Acme?",
+          answerScope: "employer",
+        },
+      ],
+    },
+  });
+
+  const invalidTarget = parseApplyProposal(
+    "finish",
+    JSON.stringify({
+      reason: "Need a fact.",
+      needsPerson: true,
+      forPerson: [
+        {
+          ref: "c0",
+          profileTarget: "nonexistentField",
+        },
+      ],
+    }),
+  );
+  expect(invalidTarget.ok).toBe(false);
+
+  const invalidScope = parseApplyProposal(
+    "finish",
+    JSON.stringify({
+      reason: "Need a fact.",
+      needsPerson: true,
+      forPerson: [
+        {
+          ref: "c0",
+          answerScope: "company_only",
+        },
+      ],
+    }),
+  );
+  expect(invalidScope.ok).toBe(false);
+});

@@ -4,6 +4,7 @@ import {
   ApplicationReviewCardSchema,
   ApplyExecutionResultSchema,
   normalizeEmployerKey,
+  postingScopesOverlap,
   type ApplicationApplyUsageTotals,
   type ApplicationAttemptProgress,
   type ApplicationResumeArtifact,
@@ -28,24 +29,7 @@ import {
   normalizeUrl,
 } from "./found-jobs";
 import type { JobStore } from "./job-store";
-import {
-  ACTIVE_OR_OPEN_APPLICATION,
-  ALWAYS_TERMINAL_FIT_OUTCOME,
-} from "./fit";
-
-const TRAILING_STEP_SEGMENTS = new Set([
-  "apply",
-  "application",
-  "applymanually",
-  "review",
-  "submit",
-  "form",
-  "resume",
-  "cv",
-  "experience",
-  "questions",
-  "confirm",
-]);
+import { ACTIVE_OR_OPEN_APPLICATION, ALWAYS_TERMINAL_FIT_OUTCOME } from "./fit";
 
 function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw || isVerificationMailboxUrl(raw)) return null;
@@ -78,50 +62,6 @@ function originOfUrl(url: string | null | undefined): string | undefined {
 function pageUrlFromFieldKey(fieldKey: string | undefined): string | undefined {
   if (!fieldKey) return undefined;
   return sanitizeOriginPath(fieldKey.split("|")[0]);
-}
-
-function normalizedPostingScopeSegments(pathname: string): string[] {
-  const segments = pathname.toLowerCase().split("/").filter(Boolean);
-  while (
-    segments.length > 1 &&
-    TRAILING_STEP_SEGMENTS.has(segments[segments.length - 1] ?? "")
-  ) {
-    segments.pop();
-  }
-  return segments;
-}
-
-/**
- * Matches posting-route scope identically to `packages/job-finder`'s
- * `verified-upload-receipts.ts` so invalidations on one posting never clobber
- * uploads on another posting sharing the same ATS origin.
- */
-function postingScopesOverlap(
-  leftPageUrl: string | undefined,
-  rightPageUrl: string | undefined,
-): boolean {
-  if (!leftPageUrl || !rightPageUrl) return true;
-  const leftParsed = URL.parse(leftPageUrl);
-  const rightParsed = URL.parse(rightPageUrl);
-  if (!leftParsed || !rightParsed) return false;
-  if (leftParsed.origin !== rightParsed.origin) return false;
-  const leftRaw = leftParsed.pathname.toLowerCase().split("/").filter(Boolean);
-  const rightRaw = rightParsed.pathname
-    .toLowerCase()
-    .split("/")
-    .filter(Boolean);
-  if (leftRaw.length === 0 || rightRaw.length === 0) return true;
-  const leftScope = normalizedPostingScopeSegments(leftParsed.pathname);
-  const rightScope = normalizedPostingScopeSegments(rightParsed.pathname);
-  const shorter =
-    leftScope.length <= rightScope.length ? leftScope : rightScope;
-  const longer = leftScope.length <= rightScope.length ? rightScope : leftScope;
-  if (shorter.length === 1) {
-    return (
-      leftScope.length === rightScope.length && leftScope[0] === rightScope[0]
-    );
-  }
-  return shorter.every((segment, index) => longer[index] === segment);
 }
 
 function matchesUploadInvalidation(

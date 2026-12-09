@@ -3,6 +3,7 @@ import {
   ApplyPersonRequestSchema,
   ApplyFinishSendOutcomeSchema,
   ApplySiteQuotaReachedSchema,
+  PROFILE_ANSWER_TARGETS,
 } from "@nestor/contracts";
 import { z } from "zod";
 import type { ApplyProposal } from "./types";
@@ -20,6 +21,34 @@ const STORED_FACT_PARAMETER = {
   description:
     "Optional provenance: the id from the stored-fact catalog that informed this answer. You may format, calculate, combine and write answers without an exact source binding.",
 };
+const NEEDS_YOU_FACT_LINK_PROPERTIES = {
+  answerScope: {
+    type: "string",
+    enum: ["global", "employer"],
+    description:
+      '"global" when the answer is a reusable personal, career, or eligibility fact across sites; "employer" when it is specific to this company, role, essay, or referral.',
+  },
+  profileTarget: {
+    type: "string",
+    enum: Object.keys(PROFILE_ANSWER_TARGETS),
+    description:
+      "Optional Profile field key this answer fills directly when saved globally (omit when none fits or when the control's input type does not match; for country-specific work authorization/sponsorship, prefer a country-scoped factKey rather than overwriting global workEligibility.requiresVisaSponsorship).",
+  },
+  factKey: {
+    type: "string",
+    minLength: 1,
+    maxLength: 200,
+    pattern: "\\S",
+    description:
+      "Optional canonical snake_case key (e.g. notice_period, salary_expectation_eur, requires_sponsorship_us) so equivalent questions across employers group under Answer once.",
+  },
+  sameAsTaskId: {
+    type: "integer",
+    minimum: 1,
+    description:
+      "Optional ID from openNeedsYouQuestions asking for the exact same fact, even when input format or choices differ (match hiring country for work authorization/sponsorship).",
+  },
+} as const;
 const SettledQuestionIdsSchema = z.array(z.number().int().positive());
 const InspectPickersSchema = z.object({
   refs: z.array(z.string().regex(/\S/u)).nonempty(),
@@ -473,6 +502,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                         pattern: "\\S",
                       },
                       existingQuestionId: { type: "integer", minimum: 1 },
+                      ...NEEDS_YOU_FACT_LINK_PROPERTIES,
                     },
                     required: ["ref"],
                     additionalProperties: false,
@@ -493,6 +523,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                         description:
                           "Other open question IDs asking for the same fact to merge into existingQuestionId. Requires existingQuestionId.",
                       },
+                      ...NEEDS_YOU_FACT_LINK_PROPERTIES,
                     },
                     required: [
                       "ref",
@@ -511,6 +542,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                       },
                       question: { type: "string", minLength: 1 },
                       existingQuestionId: { type: "integer", minimum: 1 },
+                      ...NEEDS_YOU_FACT_LINK_PROPERTIES,
                     },
                     required: ["refs", "question"],
                     additionalProperties: false,
@@ -531,6 +563,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                         description:
                           "Other open question IDs asking for the same fact to merge into existingQuestionId. Requires existingQuestionId.",
                       },
+                      ...NEEDS_YOU_FACT_LINK_PROPERTIES,
                     },
                     required: [
                       "refs",
@@ -562,7 +595,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                 ],
               },
               description:
-                "One item per missing fact or website step, apart from the reason. For a missing answer to one field, use its observed control ref (for example c3) or {ref, question} when supplying concise, clear, employer-neutral question text bound to that field (never prefix the question with an internal ref like c3). For one fact split across several fields or represented by a choice group or picker, use {refs: [observed control and companion action or element refs], question: one question naming the full fact}. The card shows the site's choices when the refs identify one picker or radio group. In Send for me, answering a missing-fact card automatically continues the application. Use the answer with the current controls, then finish and send when ready. When openNeedsYouQuestions already contains the same unanswered fact, use {ref, existingQuestionId} (optionally with question) with the observed field ref, or include existingQuestionId in {refs, question} for a grouped question. When several compatible open cards ask for exactly the same fact, use existingQuestionId for the card to keep and consolidateQuestionIds for the other open IDs. Do not add an onPage item asking the person to enter the same fact or press Send. Reserve onPage for a separate observed step genuinely requiring the person on the page, such as blocked verification or CAPTCHA, a passkey or non-email MFA, or a step that still fails after a real attempt. For that website step, use {onPage: sign_in|captcha|mfa|passkey|other, instructions: why you need the person to act and what they should do}. When a visual image-grid or interactive CAPTCHA still blocks, reloads a new puzzle, or expires after a real attempt, hand off right away with {onPage: captcha, instructions} on the open form (or {onPage: own_browser, instructions} if server-side verification rejects Nestor's browser) instead of looping. Those cards render only Open in browser (or Open in Nestor for other) on the kept tab plus Check again, with no answer sheet — do not refer to an answer sheet in instructions for sign_in, captcha, mfa, passkey, or other. When you will leave the action to the person even with an answer, represent that action once as an onPage item. Before finish, leave the primary application tab on the exact page where the person can act. If you left that page while exploring another route, return to it and observe it. If the site rejects submission verification or repeatedly resets a Turnstile/anti-bot interstitial blocking access to the posting or form in Nestor's browser after real attempts, use {onPage: own_browser, instructions: what happened and how to finish in their browser} (or {onPage: captcha, instructions} when solvable on the open tab) instead of declining or stopping. Needs you opens the observed public form URL in their browser when available, or the posting's apply link otherwise. Only the own_browser card includes a copyable answer sheet preserving the filled values and selected resume path; do not refill wiped fields or re-upload wiped files on a rejected Nestor tab before handing off. Missing passwords, passkeys and MFA belong on the website, never in a text answer. Leave it empty when the form is complete; a form that only wants looking over is complete.",
+                "One item per missing fact or website step, apart from the reason. For a missing answer to one field, use its observed control ref (for example c3) or {ref, question} when supplying concise, clear, employer-neutral question text bound to that field (never prefix the question with an internal ref like c3). For one fact split across several fields or represented by a choice group or picker, use {refs: [observed control and companion action or element refs], question: one question naming the full fact}. The card shows the site's choices when the refs identify one picker or radio group. On every missing-fact object, set answerScope ('global' for reusable personal, career, or eligibility facts across sites; 'employer' for company/role-specific essays or referrals), optional profileTarget (exact Profile field key when it directly fills that field and fits its input type), optional canonical snake_case factKey (e.g. notice_period, salary_expectation_eur, requires_sponsorship_de) so equivalent questions across employers group under Answer once, and optional sameAsTaskId when an openNeedsYouQuestions item asks for the exact same fact (matching hiring country for work authorization/sponsorship, even if input format or choices differ). In Send for me, answering a missing-fact card automatically continues the application. Use the answer with the current controls, then finish and send when ready. When openNeedsYouQuestions already contains the same unanswered fact in a compatible format, use {ref, existingQuestionId} (optionally with question) with the observed field ref, or include existingQuestionId in {refs, question} for a grouped question. When several compatible open cards ask for exactly the same fact, use existingQuestionId for the card to keep and consolidateQuestionIds for the other open IDs. Do not add an onPage item asking the person to enter the same fact or press Send. Reserve onPage for a separate observed step genuinely requiring the person on the page, such as blocked verification or CAPTCHA, a passkey or non-email MFA, or a step that still fails after a real attempt. For that website step, use {onPage: sign_in|captcha|mfa|passkey|other, instructions: why you need the person to act and what they should do}. When a visual image-grid or interactive CAPTCHA still blocks, reloads a new puzzle, or expires after a real attempt, hand off right away with {onPage: captcha, instructions} on the open form (or {onPage: own_browser, instructions} if server-side verification rejects Nestor's browser) instead of looping. Those cards render only Open in browser (or Open in Nestor for other) on the kept tab plus Check again, with no answer sheet — do not refer to an answer sheet in instructions for sign_in, captcha, mfa, passkey, or other. When you will leave the action to the person even with an answer, represent that action once as an onPage item. Before finish, leave the primary application tab on the exact page where the person can act. If you left that page while exploring another route, return to it and observe it. If the site rejects submission verification or repeatedly resets a Turnstile/anti-bot interstitial blocking access to the posting or form in Nestor's browser after real attempts, use {onPage: own_browser, instructions: what happened and how to finish in their browser} (or {onPage: captcha, instructions} when solvable on the open tab) instead of declining or stopping. Needs you opens the observed public form URL in their browser when available, or the posting's apply link otherwise. Only the own_browser card includes a copyable answer sheet preserving the filled values and selected resume path; do not refill wiped fields or re-upload wiped files on a rejected Nestor tab before handing off. Missing passwords, passkeys and MFA belong on the website, never in a text answer. Leave it empty when the form is complete; a form that only wants looking over is complete.",
             },
           },
           required: ["reason"],

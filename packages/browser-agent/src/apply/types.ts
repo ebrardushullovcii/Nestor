@@ -768,8 +768,19 @@ export interface ApplyPrePressSnapshot {
 export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   openNeedsYouQuestions?:
     | ReadonlyArray<
-        Pick<NeedsYouTask, "id" | "prompt" | "input" | "options"> & {
+        Pick<
+          NeedsYouTask,
+          | "id"
+          | "prompt"
+          | "input"
+          | "options"
+          | "answerScope"
+          | "profileTarget"
+          | "factKey"
+          | "sameAsTaskId"
+        > & {
           siteOrigin: string;
+          country?: string;
           applications: ReadonlyArray<{
             id: number;
             jobId: number;

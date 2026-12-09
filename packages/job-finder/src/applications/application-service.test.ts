@@ -12968,3 +12968,363 @@ it("records a durable site-level quota cooldown from siteQuotaReached and immedi
     expect(f.applications.forJobs([otherSiteJob])[0]?.state).toBe("ready"),
   );
 });
+
+it("persists model-emitted Needs you fact links, groups across employers under Answer once, unlocks all waiting employers, and feeds Profile applicationFacts + global saved answers into later runs", async () => {
+  const f = await setup(0, 1);
+  const profileStore = createProfileStore(f.jobs);
+  profileStore.replace(f.seed.profile);
+  const baseReadInputs = f.deps.readInputs.bind(f.deps);
+  f.deps.readInputs = async () => ({
+    ...(await baseReadInputs()),
+    profile: profileStore.read(),
+  });
+
+  const saved = f.jobs.saveFoundJobs({
+    searchId: "needs-you-links",
+    jobs: [
+      {
+        title: "Staff Engineer",
+        company: "Acme Labs",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://acme-labs.example.test/jobs/1",
+        applyUrl: "https://acme-labs.example.test/jobs/1/apply",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "ny-link-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Build distributed services.",
+      },
+      {
+        title: "Principal Engineer",
+        company: "Globex Systems",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://globex-sys.example.test/jobs/2",
+        applyUrl: "https://globex-sys.example.test/jobs/2/apply",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "ny-link-2",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Lead backend architecture.",
+      },
+      {
+        title: "Senior Platform Engineer",
+        company: "Initech Cloud",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://initech-cloud.example.test/jobs/3",
+        applyUrl: "https://initech-cloud.example.test/jobs/3/apply",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "ny-link-3",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Run cloud infra.",
+      },
+    ],
+  });
+  const [acmeJob, globexJob, initechJob] = saved.added;
+  f.jobs.setStage(saved.added, "shortlisted");
+  for (const jobId of saved.added) {
+    f.resumes.setLevel(jobId, "original");
+    const lease = f.resumes.startWritingLease(jobId, "original")!;
+    f.resumes.finishWriting(jobId, null, lease);
+  }
+
+  preparation.notReadyToSend = true;
+  await f.service.start();
+
+  // Employer A pauses with model-emitted answerScope, profileTarget, and factKey.
+  f.applications.applyJobs(
+    { selection: { ids: [acmeJob!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "notice-acme",
+          prompt: "What is your current notice period?",
+          kind: "notice_period",
+          answerControlType: "text",
+          answerOptions: [],
+          answerScope: "global",
+          profileTarget: "applicationFacts.noticePeriod",
+          factKey: "notice_period",
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(1));
+  const taskA = f.applications.needsYou.list().rows[0]!;
+  expect(taskA).toMatchObject({
+    answerScope: "global",
+    profileTarget: "applicationFacts.noticePeriod",
+    factKey: "notice_period",
+  });
+
+  // Employer B sees taskA with its structured metadata in openNeedsYouQuestions,
+  // and emits a linked question with different wording + sameAsTaskId + factKey.
+  f.applications.applyJobs(
+    { selection: { ids: [globexJob!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(preparation.openNeedsYouQuestions).toContainEqual(
+    expect.objectContaining({
+      id: taskA.id,
+      answerScope: "global",
+      profileTarget: "applicationFacts.noticePeriod",
+      factKey: "notice_period",
+    }),
+  );
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "notice-globex",
+          prompt: "How much notice do you need before starting?",
+          kind: "notice_period",
+          answerControlType: "text",
+          answerOptions: [],
+          answerScope: "global",
+          factKey: "notice_period",
+          sameAsTaskId: taskA.id,
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(2));
+
+  // Triage groups both employers into ONE Answer once card unlocking 2 applications.
+  const triage = f.applications.needsYou.triage();
+  expect(triage.answerOnce).toHaveLength(1);
+  expect(triage.answerOnce[0]).toMatchObject({
+    unlocks: 2,
+    waiting: 2,
+    suggestedScope: "global",
+    profileTarget: "applicationFacts.noticePeriod",
+  });
+
+  // Answering that ONE grouped card unlocks both employers, writes Profile,
+  // and stores a global saved answer.
+  const answered = f.applications.needsYou.answerGroup({
+    taskIds: triage.answerOnce[0]!.taskIds,
+    answer: "One month",
+    answerScope: "global",
+  });
+  expect(answered).toMatchObject({
+    resolved: 2,
+    queued: 2,
+    savedToProfile: true,
+  });
+  expect(profileStore.read().applicationFacts?.noticePeriod).toBe("One month");
+
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  f.releases.shift()!(ready());
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(
+      f.applications
+        .forJobs([acmeJob!, globexJob!])
+        .every((row) => row.state === "ready"),
+    ).toBe(true),
+  );
+
+  // Employer C now immediately receives profile.applicationFacts.noticePeriod AND
+  // the global saved answer without asking again.
+  f.applications.applyJobs(
+    { selection: { ids: [initechJob!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(5));
+  const thirdRunInput = f.execute.mock.calls[4]![1];
+  expect(thirdRunInput.profile.applicationFacts?.noticePeriod).toBe(
+    "One month",
+  );
+  const thirdRunSaved = preparation.givenAnswers.at(-1) ?? [];
+  expect(
+    thirdRunSaved.some(
+      (entry) =>
+        entry.answer === "One month" && entry.context?.scope === "global",
+    ),
+  ).toBe(true);
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs([initechJob!])[0]?.state).toBe("ready"),
+  );
+  expect(f.applications.needsYou.list().total).toBe(0);
+  expect(f.onError).not.toHaveBeenCalled();
+});
+
+it("keeps country-specific work authorization questions country-scoped when persisting emitted Needs you links", async () => {
+  const f = await setup(0, 1);
+  const saved = f.jobs.saveFoundJobs({
+    searchId: "country-scoped-auth",
+    jobs: [
+      {
+        title: "Backend Engineer",
+        company: "Berlin Tech",
+        location: "Berlin, Germany",
+        workModes: ["hybrid"],
+        url: "https://berlin-tech.example.test/jobs/1",
+        applyUrl: "https://berlin-tech.example.test/jobs/1/apply",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "country-auth-de",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Work in Berlin.",
+      },
+      {
+        title: "Backend Engineer",
+        company: "London Tech",
+        location: "London, United Kingdom",
+        workModes: ["hybrid"],
+        url: "https://london-tech.example.test/jobs/2",
+        applyUrl: "https://london-tech.example.test/jobs/2/apply",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "country-auth-gb",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Work in London.",
+      },
+    ],
+  });
+  const [deJob, gbJob] = saved.added;
+  f.jobs.setStage(saved.added, "shortlisted");
+  for (const jobId of saved.added) {
+    f.resumes.setLevel(jobId, "original");
+    const lease = f.resumes.startWritingLease(jobId, "original")!;
+    f.resumes.finishWriting(jobId, null, lease);
+  }
+
+  preparation.notReadyToSend = true;
+  await f.service.start();
+
+  f.applications.applyJobs(
+    { selection: { ids: [deJob!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "auth-de",
+          prompt: "Are you legally authorized to work here?",
+          kind: "work_authorization",
+          answerControlType: "boolean",
+          answerOptions: ["Yes", "No"],
+          answerScope: "global",
+          factKey: "work_authorization",
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(1));
+  const deTask = f.applications.needsYou.list().rows[0]!;
+  expect(deTask.scope.country).toBe("DE");
+  expect(deTask.askReason?.eligibilityContext).toMatchObject({
+    kind: "work_authorization",
+    country: "DE",
+  });
+
+  f.applications.applyJobs(
+    { selection: { ids: [gbJob!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(preparation.openNeedsYouQuestions).toContainEqual(
+    expect.objectContaining({
+      id: deTask.id,
+      country: "DE",
+      factKey: "work_authorization",
+    }),
+  );
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "auth-gb",
+          prompt: "Are you legally authorized to work here?",
+          kind: "work_authorization",
+          answerControlType: "boolean",
+          answerOptions: ["Yes", "No"],
+          answerScope: "global",
+          factKey: "work_authorization",
+          sameAsTaskId: deTask.id,
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(2));
+
+  // Germany and UK stay in TWO separate Answer once cards; answering Germany
+  // continues only Germany and leaves UK open.
+  const triage = f.applications.needsYou.triage();
+  expect(triage.answerOnce).toHaveLength(2);
+  const deResult = f.applications.needsYou.answerGroup({
+    taskIds: [deTask.id],
+    answer: "Yes",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  expect(deResult).toMatchObject({ resolved: 1, queued: 1 });
+  expect(f.applications.forJobs([gbJob!])[0]?.state).toBe("needs_you");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs([deJob!])[0]?.state).toBe("ready"),
+  );
+  expect(f.applications.forJobs([gbJob!])[0]?.state).toBe("needs_you");
+  expect(f.onError).not.toHaveBeenCalled();
+});
