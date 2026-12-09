@@ -16,7 +16,12 @@ export function SavedAnswersLink(props: { count?: number | undefined }) {
   const navigate = useNavigate();
   return (
     <Button
-      onClick={() => void navigate(PROFILE_ANSWERS_ROUTE)}
+      onClick={() =>
+        // Answers need no finished setup: open the tab, not the setup steps.
+        void navigate(PROFILE_ANSWERS_ROUTE, {
+          state: { forceFullProfile: true },
+        })
+      }
       size="sm"
       variant="outline"
     >

@@ -107,6 +107,10 @@ export function AnswerCard(props: {
       aria-label={lead.prompt}
       className={CARD_CLASS}
       data-answer-group={group.key}
+      // A one-click choice takes focus on its card, never on a chip: a
+      // second Enter must not answer the next question by itself.
+      ref={instant ? props.inputRef : undefined}
+      tabIndex={instant ? -1 : undefined}
       onKeyDown={(event) => {
         if (
           event.key !== "Enter" ||
@@ -142,7 +146,9 @@ export function AnswerCard(props: {
                   : undefined
               }
             >
-              Unlocks {group.unlocks.toLocaleString()}
+              {group.waiting
+                ? `Unlocks ${group.unlocks.toLocaleString()}`
+                : "No application waiting now"}
               {companyText ? ` · ${companyText}` : ""}
             </span>
             {group.taskIds.length > 1 ? (
@@ -161,7 +167,7 @@ export function AnswerCard(props: {
               if (instant) save(next);
             }}
             question={lead}
-            ref={props.inputRef}
+            ref={instant ? undefined : props.inputRef}
             value={value}
           />
         </div>

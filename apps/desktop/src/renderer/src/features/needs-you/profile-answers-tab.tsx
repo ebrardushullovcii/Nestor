@@ -301,7 +301,9 @@ export function ProfileAnswersTab() {
               size="sm"
               variant="outline"
             >
-              Apply all {siteScoped.length.toLocaleString()} everywhere
+              {siteScoped.length === 1
+                ? "Apply it everywhere"
+                : `Apply all ${siteScoped.length.toLocaleString()} everywhere`}
             </Button>
           ) : null}
         </div>
