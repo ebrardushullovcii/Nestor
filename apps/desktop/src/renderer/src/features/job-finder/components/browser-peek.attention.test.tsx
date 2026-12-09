@@ -742,7 +742,7 @@ describe("BrowserPeek Done — check now handback bar", () => {
         detail: "Complete the challenge on this page so Nestor can continue.",
       },
     });
-    peek.command.mockImplementation((cmd) => {
+    peek.command.mockImplementation((cmd: { type: string }) => {
       callOrder.push(`browser:${cmd.type}`);
       return Promise.resolve({
         ...openPage,

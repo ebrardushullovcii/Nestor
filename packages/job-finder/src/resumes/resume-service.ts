@@ -63,6 +63,7 @@ import {
 import {
   attachUserRewriteNoteToDraft,
   extractUserRewriteNoteFromDraft,
+  stripPendingUserRewriteNote,
 } from "./resume-change-diff";
 
 type ResumePipelineLimits = {

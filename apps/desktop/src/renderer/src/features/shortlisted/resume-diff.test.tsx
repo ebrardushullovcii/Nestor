@@ -598,7 +598,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
 
   it("reads skills across Core Skills and Additional Skills and restores hidden skills in-place without duplicating", () => {
     const base = buildAnnotatedDraft();
-    const withAdditional: ResumeDraft = {
+    const withAdditional: ResumeDraft = ResumeDraftSchema.parse({
       ...base,
       sections: [
         ...base.sections.map((section) =>
@@ -607,6 +607,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
                 ...section,
                 sourceRefs: [
                   {
+                    id: "ref_skills_base",
                     sourceId: `${TAILOR_BASE_PREFIX}skills`,
                     sourceKind: "profile",
                     snippet: JSON.stringify([
@@ -636,7 +637,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
           id: "section_additional_skills",
           kind: "skills",
           label: "Additional Skills",
-          order: 4,
+          sortOrder: 4,
           included: true,
           origin: "imported",
           text: null,
@@ -668,7 +669,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
           updatedAt: "2026-12-09T10:00:00.000Z",
         },
       ],
-    };
+    });
 
     const diff = computeResumeBaseDiff(withAdditional, null);
     // Docker is visible in Additional Skills, so it must NOT appear under trimmedSkills.

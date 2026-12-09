@@ -5154,7 +5154,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
      */
     async sendPrepared(id: number, callId?: string): Promise<boolean> {
       const row = applications.getApplication(id);
-      if (!row || !applications.getWork(id) || !jobs.getJob(row.jobId))
+      if (
+        !row ||
+        row.state === "running" ||
+        !applications.getWork(id) ||
+        !jobs.getJob(row.jobId)
+      )
         return false;
       const claimed = applications.claimPersonSend(
         id,
