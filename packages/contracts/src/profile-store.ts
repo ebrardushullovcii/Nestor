@@ -5,6 +5,7 @@ import {
   CandidateProfessionalSummarySchema,
   CandidateNarrativeSchema,
   CandidateApplicationIdentitySchema,
+  CandidateApplicationFactsSchema,
   CandidateSkillGroupSchema,
   CandidateExperienceSchema,
   CandidateEducationSchema,
@@ -52,6 +53,7 @@ const identity = CandidateProfileSchema.omit({
   spokenLanguages: true,
   proofBank: true,
   answerBank: true,
+  applicationFacts: true,
 });
 /** Whitelisted leaf fields. An edit carries only the fields the person changed. */
 export const ProfileFieldsSchema = z
@@ -82,6 +84,10 @@ export const ProfileFieldsSchema = z
     ...prefixFieldShape(
       "applicationIdentity",
       CandidateApplicationIdentitySchema.omit({ preferredLinkIds: true }).shape,
+    ),
+    ...prefixFieldShape(
+      "applicationFacts",
+      CandidateApplicationFactsSchema.omit({ standingFacts: true }).shape,
     ),
   })
   .partial()
@@ -119,6 +125,10 @@ export const ProfileListsSchema = z
       CandidateApplicationIdentitySchema.pick({ preferredLinkIds: true }).shape,
     ),
     ...prefixFieldShape("skillGroups", CandidateSkillGroupSchema.shape),
+    ...prefixFieldShape(
+      "applicationFacts",
+      CandidateApplicationFactsSchema.pick({ standingFacts: true }).shape,
+    ),
   })
   .partial()
   .strict();

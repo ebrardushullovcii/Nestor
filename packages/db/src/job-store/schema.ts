@@ -270,6 +270,29 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "quiet_needs_you",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // Needs you workbench: optional fact links the apply model gives at ask time; empty in older rows.
+  { table: "needs_you", column: "answer_scope", definition: "TEXT" },
+  { table: "needs_you", column: "profile_target", definition: "TEXT" },
+  { table: "needs_you", column: "fact_key", definition: "TEXT" },
+  { table: "needs_you", column: "same_as_task_id", definition: "INTEGER" },
+  // Epoch ms when the person parked the item; NULL while it is in the workbench.
+  { table: "needs_you", column: "parked_at", definition: "INTEGER" },
+  // Standing application answers on Profile; empty in older files.
+  {
+    table: "profile",
+    column: "application_facts_notice_period",
+    definition: "TEXT",
+  },
+  {
+    table: "profile",
+    column: "application_facts_contract_b2b_preference",
+    definition: "TEXT",
+  },
+  {
+    table: "profile",
+    column: "application_facts_ai_screening_consent",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS = `
@@ -1687,6 +1710,15 @@ export function migrateTrackerStatuses(db: DatabaseSync): void {
   }
 }
 
+/** One row per Needs you workbench action: what Undo restores. */
+const NEEDS_YOU_BULK_SCHEMA = `CREATE TABLE IF NOT EXISTS needs_you_bulk_undo(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  items_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS needs_you_fact_key ON needs_you(fact_key, country) WHERE resolved_at IS NULL AND fact_key IS NOT NULL;`;
+
 export const JOB_STORE_SCHEMA: readonly string[] = [
   JOBS,
   SEARCHES,
@@ -1711,6 +1743,7 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   DAILY_RUN_SCHEMA,
   AI_USAGE_SCHEMA,
   AI_PROVIDER_SETTINGS_SCHEMA,
+  NEEDS_YOU_BULK_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,
 ];

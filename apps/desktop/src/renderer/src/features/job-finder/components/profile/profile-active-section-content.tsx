@@ -10,6 +10,7 @@ import { ProfileBackgroundTab } from "./profile-background-tab";
 import { ProfileCoreTab } from "./profile-core-tab";
 import { ProfileExperienceTab } from "./profile-experience-tab";
 import { ProfileFilesTab } from "./profile-files-tab";
+import { ProfileAnswersTab } from "@renderer/features/needs-you/profile-answers-tab";
 import { ProfileJobSourcesTab } from "./profile-job-sources-tab";
 import { ProfilePreferencesTab } from "./profile-preferences-tab";
 import type {
@@ -104,6 +105,7 @@ export function ProfileActiveSectionContent({
       />
     ),
     files: <ProfileFilesTab requestedKind={requestedFileKind ?? null} />,
+    answers: <ProfileAnswersTab />,
     sources: (
       <ProfileJobSourcesTab
         requestedFilter={requestedSourceFilter}

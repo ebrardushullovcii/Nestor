@@ -4,7 +4,8 @@ export type ProfileSection =
   | "background"
   | "preferences"
   | "sources"
-  | "files";
+  | "files"
+  | "answers";
 
 export interface SectionProgress {
   filled: number;

@@ -118,6 +118,7 @@ const reviewDomainsByProfileSection: Record<
   sources: ["search_preferences"],
   // Files hold no profile facts, so the assistant has nothing to review there.
   files: [],
+  answers: ["application_identity", "work_eligibility", "answer_bank"],
 };
 
 export function buildProfileSectionStarterQuestion(
