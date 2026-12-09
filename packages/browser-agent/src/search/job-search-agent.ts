@@ -70,6 +70,7 @@ import type { AgentConfig, AgentProgress, AgentResult } from "../types";
 import type { SearchResultCache } from "./search-result-cache";
 import { readCachedSearchResult } from "./search-result-cache";
 import { collectRenderedInventory } from "./rendered-inventory";
+import { listsOnlyActiveOpeningsForUrl } from "./public-board-feed";
 import { buildRoleScreenWorkPlaces } from "./listing-screening";
 import {
   createAgentPaginationProgressTracker,
@@ -983,6 +984,10 @@ async function runJobSearchAgentPrivate(
               ...step,
             })
         : undefined;
+    const listsOnlyActiveOpenings =
+      (config.startingUrls[0]
+        ? listsOnlyActiveOpeningsForUrl(config.startingUrls[0])
+        : false) || listsOnlyActiveOpeningsForUrl(input.page.url());
     const inventory = await collectRenderedInventory({
       page: input.page,
       hands,
@@ -992,6 +997,7 @@ async function runJobSearchAgentPrivate(
         ? { postedWithinCutoffMs, postedWithinDays: windowDays }
         : {}),
       ...(searchDepth ? { depth: searchDepth } : {}),
+      ...(listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
       ...(config.lookupKnownUrls
         ? { lookupKnownUrls: config.lookupKnownUrls }
         : {}),
@@ -1399,7 +1405,7 @@ async function runJobSearchAgentPrivate(
         description: isSourceCheck
           ? "Read postings on the current page and record structured posting samples to verify that the site guidance supports extraction. Include each posting's own URL and visible facts."
           : config.inventoryOnly
-            ? "Read the vacancy cards on this page, including off-screen items. Return observed URLs and facts. Record clearly unreachable postings as place rejections. Leave uncertain cases and full fit scoring to the later listing read."
+            ? "Read the vacancy cards on this page, including off-screen items. Return observed URLs and facts. Record clearly unreachable or closed postings as rejections; never reject an open live posting solely for posting age (preserve postedAt as a fact). Leave uncertain cases and full fit scoring to the later listing read."
             : isPreWriterVerification
               ? "Verify and read the requested vacancy on this page, including its full description, published location metadata, facts, and application link. Pass rejected with category 'closed' (only if closed/expired/removed), 'place' (open posting with explicit region/residence/work-authorization exclusion), 'not_a_listing' (waitlist/talent pool), 'person_exclusion' (already-submitted same posting, active cooldown/cap, or explicit required spoken/written language the candidate lacks), or 'unreadable' when hard unavailability or ineligibility is confirmed."
               : config.requestedListing
@@ -2267,7 +2273,7 @@ async function runJobSearchAgentPrivate(
                   rejection: {
                     type: "object",
                     description:
-                      "Hard unavailability or ineligibility observed on this posting: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'person_exclusion' for an already-submitted same posting, active employer cooldown or cap, or explicit required spoken/written language the candidate lacks; 'unreadable' when the live posting cannot be loaded or verified.",
+                      "Hard unavailability or ineligibility observed on this posting: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'person_exclusion' for an already-submitted same posting, active employer cooldown or cap, or explicit required spoken/written language the candidate lacks; 'unreadable' when the live posting cannot be loaded or verified. Never use rejection solely for posting age on an open live posting.",
                     properties: {
                       category: {
                         type: "string",

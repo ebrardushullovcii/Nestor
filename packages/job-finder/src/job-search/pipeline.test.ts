@@ -717,7 +717,9 @@ test.each(["month", "week", "any"] as const)(
     expect(alreadySavedCount).toBe(any ? 3 : 2);
     expect(source.row.seen).toBe(alreadySavedCount);
     expect(source.row.unrelated).toBe(1);
-    expect(source.row.related).toBe(any ? 3 : 1);
+    // oldOnDetail is undated on the board, read in full as an open live job,
+    // and never auto-hidden solely for posting age (factual postedAt preserved).
+    expect(source.row.related).toBe(any ? 3 : 2);
     expect(found).toBe(source.row.related);
     expect(source.row.found).toBe(found);
     expect(source.processed).toBe(7);
@@ -725,7 +727,12 @@ test.each(["month", "week", "any"] as const)(
     pipeline.restore(restored);
     expect(restored.row.related).toBe(source.row.related);
     expect(restored.processed).toBe(7);
-    expect(store.countJobs({ stage: "hidden" })).toBe(any ? 0 : 1);
+    expect(store.countJobs({ stage: "hidden" })).toBe(0);
+    const detailRow = store
+      .listJobs({ stage: "found" })
+      .rows.find((row) => row.title === "old-on-detail");
+    expect(detailRow).toBeDefined();
+    expect(store.getJob(detailRow!.id)?.postedAt).toBe(oldDate);
   },
 );
 
@@ -1740,4 +1747,698 @@ test("post-persistence late searchRejection keeps stage guard when job already l
     hide_owner: null,
     stage_note: null,
   });
+});
+
+test("post-score late searchRejection and soft preferences rejection never auto-hide an open job, while upstream closed still hides", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "careers-board",
+    label: "Careers Board",
+    startingUrl: "https://careers.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Full-Stack Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Full-Stack Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const scoredRole: ListingCard = {
+    url: "https://careers.example.test/jobs/open-scored",
+    title: "Senior Full-Stack Engineer",
+    text: "Senior Full-Stack Engineer at Example Co",
+    cardFingerprint: "fp-open-scored",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  const softPrefRole: ListingCard = {
+    url: "https://careers.example.test/jobs/open-pref",
+    title: "Backend Engineer",
+    text: "Backend Engineer at Example Co",
+    cardFingerprint: "fp-open-pref",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  const closedRole: ListingCard = {
+    url: "https://careers.example.test/jobs/closed-later",
+    title: "Platform Engineer",
+    text: "Platform Engineer at Example Co",
+    cardFingerprint: "fp-closed-later",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+
+  let scoredResolve!: () => void;
+  const scoredReady = new Promise<void>((resolve) => {
+    scoredResolve = resolve;
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          await onCards?.([scoredRole, softPrefRole, closedRole]);
+          await scoredReady;
+          // Simulate browser search finishing after fit already scored open-scored & closed-later:
+          // - open-scored gets a late non-closed rejection (must NOT hide scored open job)
+          // - open-pref gets a soft preferences posting-age rejection (must NOT hide)
+          // - closed-later is confirmed closed upstream (MUST hide as closed_listing)
+          const lateCards: ListingCard[] = [
+            {
+              ...scoredRole,
+              searchRejection: {
+                category: "person_exclusion",
+                reason:
+                  "Posted 90 days ago — outside 7-day postedWithin window.",
+              },
+            },
+            {
+              ...softPrefRole,
+              searchRejection: {
+                category: "preferences",
+                reason:
+                  "Posted 40 days ago — outside 7-day postedWithin window.",
+              },
+            },
+            {
+              ...closedRole,
+              closed: true,
+              searchRejection: {
+                category: "closed",
+                reason: "This position has been filled.",
+              },
+            },
+          ];
+          await onCards?.(lateCards);
+          return {
+            cards: lateCards,
+            pagesRead: 1,
+            complete: true,
+            notes: [],
+          };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+        Promise.resolve({
+          jobs: cards.map((entry, i) => ({
+            title: entry.title,
+            company: "Example Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: entry.url,
+            applyUrl: null,
+            sourceId: entry.sourceId,
+            sourceLabel: entry.sourceLabel,
+            sourceJobId: `job-${i}`,
+            postedAt: "2026-06-03T00:00:00.000Z",
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Full-stack engineering role.",
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        }),
+      ),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(({ jobs }) => {
+        const updates = jobs
+          .filter((job) => job.url !== softPrefRole.url)
+          .map((job) => ({
+            id: job.id,
+            score: 88,
+            summary: "Strong fit.",
+            reasons: ["Matches stack"],
+            gaps: [],
+          }));
+        setTimeout(() => scoredResolve(), 20);
+        return Promise.resolve(updates);
+      }),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "week" });
+  await vi.waitFor(
+    () => {
+      const latest = store.searches.get(started.id);
+      expect(latest?.finishedAt).not.toBeNull();
+    },
+    { timeout: 5_000 },
+  );
+
+  const foundRows = store.listJobs({ stage: "found" }).rows;
+  expect(foundRows.map((row) => row.title).sort()).toEqual([
+    "Backend Engineer",
+    "Senior Full-Stack Engineer",
+  ]);
+  const scoredRow = foundRows.find(
+    (row) => row.title === "Senior Full-Stack Engineer",
+  )!;
+  expect(scoredRow.fitScore).toBe(88);
+  expect(store.getJob(scoredRow.id)?.postedAt).toBe("2026-06-03T00:00:00.000Z");
+
+  const hiddenRows = store.listJobs({ stage: "hidden" }).rows;
+  expect(hiddenRows).toHaveLength(1);
+  expect(hiddenRows[0]?.title).toBe("Platform Engineer");
+  const closedDbRow = store
+    .sql("SELECT stage, hide_owner FROM jobs WHERE id = ?")
+    .get(hiddenRows[0]!.id) as { stage: string; hide_owner: string | null };
+  expect(closedDbRow).toEqual({
+    stage: "hidden",
+    hide_owner: "closed_listing",
+  });
+});
+
+test("listsOnlyActiveOpenings ingests >7d unseen postings under postedWithin=week and skips already-seen postings on a second sync with zero redundant scoring", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "active-ats",
+    label: "Active ATS Board",
+    startingUrl: "https://active-ats.example.test/board",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Full-Stack Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Full-Stack Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const oldDate = new Date(Date.now() - 45 * 86_400_000).toISOString();
+  const activeOldCard: ListingCard = {
+    url: "https://active-ats.example.test/board/jobs/1",
+    title: "Senior Full-Stack Engineer",
+    text: "Senior Full-Stack Engineer at Active Co",
+    listingText: "Build distributed web platforms in TypeScript and Node.",
+    cardFingerprint: "fp-active-1",
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId: "1",
+    postedAt: oldDate,
+    listsOnlyActiveOpenings: true,
+    providerFacts: {
+      company: "Active Co",
+      location: "Remote",
+      workModes: ["remote"],
+      employmentType: "Full-time",
+      salaryText: null,
+      applyUrl: "https://active-ats.example.test/board/jobs/1/apply",
+      postedAt: oldDate,
+    },
+  };
+  const unrelatedOldCard: ListingCard = {
+    url: "https://active-ats.example.test/board/jobs/2",
+    title: "Account Executive",
+    text: "Account Executive at Active Co",
+    cardFingerprint: "fp-active-2",
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId: "2",
+    postedAt: oldDate,
+    listsOnlyActiveOpenings: true,
+  };
+
+  let screenedFreshCount = 0;
+  const readListings = vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((entry) => ({
+        title: entry.title,
+        company: "Active Co",
+        location: "Remote",
+        workModes: ["remote"],
+        url: entry.url,
+        applyUrl: entry.providerFacts?.applyUrl ?? null,
+        sourceId: entry.sourceId,
+        sourceLabel: entry.sourceLabel,
+        sourceJobId: entry.sourceJobId ?? null,
+        postedAt: entry.postedAt ?? null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: "Full-time",
+        summary: null,
+        description: entry.listingText ?? entry.text,
+        facts: { fullListingRead: true },
+        ...(entry.evidenceFingerprint
+          ? {
+              listingCardEvidence: {
+                url: entry.url,
+                sourceId: entry.sourceId,
+                fingerprint: entry.evidenceFingerprint,
+              },
+            }
+          : {}),
+      })),
+      failures: [],
+    }),
+  );
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(({ jobs }) =>
+    Promise.resolve(
+      jobs.map((job) => ({
+        id: job.id,
+        score: 84,
+        summary: "Strong match.",
+        reasons: ["Matches core stack"],
+        gaps: [],
+      })),
+    ),
+  );
+  const screenCards = vi.fn<JobSearchEngine["screenCards"]>((input) => {
+    const known = new Set(input.knownUrls(input.cards.map((c) => c.url)));
+    const seen = new Set(
+      input
+        .seenCards(input.cards, "roles")
+        .filter((c) => c.verdict === "unrelated")
+        .map((c) => c.url),
+    );
+    const fresh = input.cards.filter(
+      (c) =>
+        input.refreshUrls?.includes(c.url) ||
+        (!known.has(c.url) && !seen.has(c.url)),
+    );
+    screenedFreshCount += fresh.length;
+    return Promise.resolve({
+      related: fresh.filter((c) => c.title.includes("Engineer")),
+      seen: fresh
+        .filter((c) => !c.title.includes("Engineer"))
+        .map((c) => ({
+          url: c.url,
+          cardFingerprint: c.cardFingerprint,
+          roleGoalsKey: "roles",
+          verdict: "unrelated" as const,
+        })),
+      skipped: input.cards.length - fresh.length,
+    });
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(() =>
+        Promise.resolve({
+          cards: [activeOldCard, unrelatedOldCard],
+          pagesRead: 1,
+          complete: true,
+          listsOnlyActiveOpenings: true,
+          notes: [],
+        }),
+      ),
+      screenCards,
+      readListings,
+      fitJobs,
+    },
+  });
+  runners.push(runner);
+
+  // Sync 1: ingests >7d active open posting even under postedWithin="week", scores it, and leaves it in found.
+  const first = await runner.start({ depth: "quick", postedWithin: "week" });
+  await vi.waitFor(
+    () => expect(store.searches.get(first.id)?.finishedAt).not.toBeNull(),
+    { timeout: 5_000 },
+  );
+  expect(store.listJobs({ stage: "found" }).rows).toHaveLength(1);
+  expect(store.listJobs({ stage: "hidden" }).rows).toHaveLength(0);
+  expect(store.listJobs({ stage: "found" }).rows[0]).toMatchObject({
+    title: "Senior Full-Stack Engineer",
+    fitScore: 84,
+  });
+  expect(
+    store.getJob(store.listJobs({ stage: "found" }).rows[0]!.id)?.postedAt,
+  ).toBe(oldDate);
+  expect(screenedFreshCount).toBe(2);
+  expect(readListings).toHaveBeenCalledTimes(1);
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+
+  // Sync 2: repeat tick skips both already-saved and already-screened-unrelated postings with zero redundant reads/scoring.
+  screenedFreshCount = 0;
+  const second = await runner.start({ depth: "quick", postedWithin: "week" });
+  await vi.waitFor(
+    () => expect(store.searches.get(second.id)?.finishedAt).not.toBeNull(),
+    { timeout: 5_000 },
+  );
+  expect(screenedFreshCount).toBe(0);
+  expect(readListings).toHaveBeenCalledTimes(1);
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+  expect(store.listJobs({ stage: "found" }).rows).toHaveLength(1);
+});
+
+test("listsOnlyActiveOpenings restores legacy age_retention hidden rows while preserving existing scores and user dismissals", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "active-restore-board",
+    label: "Active Restore Board",
+    startingUrl: "https://boards.greenhouse.io/synthetic-restore",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Full-Stack Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Full-Stack Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const oldDate = new Date(Date.now() - 45 * 86_400_000).toISOString();
+  const ageHiddenUrl = "https://boards.greenhouse.io/synthetic-restore/jobs/1";
+  const userDismissedUrl =
+    "https://boards.greenhouse.io/synthetic-restore/jobs/2";
+
+  const seeded = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        title: "Senior Full-Stack Engineer",
+        company: "Restore Co",
+        location: "Remote",
+        workModes: ["remote"],
+        url: ageHiddenUrl,
+        applyUrl: null,
+        sourceId: target.id,
+        sourceLabel: target.label,
+        sourceJobId: "r-1",
+        postedAt: oldDate,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Full-stack engineering role.",
+        facts: { fullListingRead: true },
+        hiddenReason:
+          "Posted more than 30 days ago; this search kept newer listings. You can show it again.",
+        hideOwner: "age_retention",
+      },
+      {
+        title: "Principal Engineer",
+        company: "Restore Co",
+        location: "Remote",
+        workModes: ["remote"],
+        url: userDismissedUrl,
+        applyUrl: null,
+        sourceId: target.id,
+        sourceLabel: target.label,
+        sourceJobId: "r-2",
+        postedAt: oldDate,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Principal engineering role.",
+        facts: { fullListingRead: true },
+        hiddenReason: "Dismissed by person",
+        hideOwner: "person",
+      },
+    ],
+  });
+  const [ageHiddenId, userDismissedId] = seeded.ids ?? [];
+  // Give the legacy age_retention row a cached score.
+  store.setFit([
+    {
+      id: ageHiddenId!,
+      score: 86,
+      short: "Strong full-stack match",
+      summary: "Strong full-stack match.",
+      reasons: ["TypeScript"],
+      gaps: [],
+      scoredAt: new Date().toISOString(),
+    },
+  ]);
+
+  const readListings = vi.fn<JobSearchEngine["readListings"]>(() =>
+    Promise.resolve({ jobs: [], failures: [] }),
+  );
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([]));
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(() =>
+        Promise.resolve({
+          cards: [
+            {
+              url: ageHiddenUrl,
+              title: "Senior Full-Stack Engineer",
+              text: "Senior Full-Stack Engineer",
+              cardFingerprint: "fp-restore-1",
+              sourceId: target.id,
+              sourceLabel: target.label,
+              postedAt: oldDate,
+              listsOnlyActiveOpenings: true,
+            },
+            {
+              url: userDismissedUrl,
+              title: "Principal Engineer",
+              text: "Principal Engineer",
+              cardFingerprint: "fp-restore-2",
+              sourceId: target.id,
+              sourceLabel: target.label,
+              postedAt: oldDate,
+              listsOnlyActiveOpenings: true,
+            },
+          ],
+          pagesRead: 1,
+          complete: true,
+          listsOnlyActiveOpenings: true,
+          notes: [],
+        }),
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>((input) => {
+        const known = new Set(
+          store.findKnownUrls(input.cards.map((c) => c.url)),
+        );
+        return Promise.resolve({
+          related: input.cards.filter((c) => !known.has(c.url)),
+          seen: [],
+          skipped: input.cards.filter((c) => known.has(c.url)).length,
+        });
+      }),
+      readListings,
+      fitJobs,
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "month" });
+  await vi.waitFor(
+    () => expect(store.searches.get(started.id)?.finishedAt).not.toBeNull(),
+    { timeout: 5_000 },
+  );
+
+  // Legacy age_retention row restored to Found with its existing score preserved and zero redundant reads/scoring.
+  const foundRows = store.listJobs({ stage: "found" }).rows;
+  expect(foundRows).toHaveLength(1);
+  expect(foundRows[0]).toMatchObject({
+    id: ageHiddenId,
+    fitScore: 86,
+  });
+  expect(readListings).not.toHaveBeenCalled();
+  expect(fitJobs).not.toHaveBeenCalled();
+
+  // User-dismissed row remains hidden.
+  const hiddenRows = store.listJobs({ stage: "hidden" }).rows;
+  expect(hiddenRows).toHaveLength(1);
+  expect(hiddenRows[0]?.id).toBe(userDismissedId);
+});
+
+test("finishRead merges a late postedAt arriving during an in-flight detail read even without a longer description", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "late-date-board",
+    label: "Late Date Board",
+    startingUrl: "https://latedate.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Platform Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Platform Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const lateDate = "2026-10-15T00:00:00.000Z";
+  const initialCard: ListingCard = {
+    url: "https://latedate.example.test/jobs/1",
+    title: "Platform Engineer",
+    text: "Platform Engineer at LateDate Co",
+    cardFingerprint: "fp-late-date",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+
+  let readStartedResolve!: () => void;
+  const readStarted = new Promise<void>((resolve) => {
+    readStartedResolve = resolve;
+  });
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          await onCards?.([initialCard]);
+          await readStarted;
+          const datedCard: ListingCard = {
+            ...initialCard,
+            postedAt: lateDate,
+          };
+          await onCards?.([datedCard]);
+          releaseRead();
+          return {
+            cards: [datedCard],
+            pagesRead: 1,
+            complete: true,
+            notes: [],
+          };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(
+        async ({ cards }) => {
+          readStartedResolve();
+          await readGate;
+          return {
+            jobs: cards.map((card) => ({
+              title: card.title,
+              company: "LateDate Co",
+              location: "Remote",
+              workModes: ["remote"],
+              url: card.url,
+              applyUrl: null,
+              sourceId: card.sourceId,
+              sourceLabel: card.sourceLabel,
+              sourceJobId: "ld-1",
+              postedAt: null,
+              salaryText: null,
+              salaryMin: null,
+              salaryMax: null,
+              salaryCurrency: null,
+              seniority: null,
+              employmentType: null,
+              summary: null,
+              description: "Detailed platform role description from HTTP read.",
+              facts: { fullListingRead: true },
+            })),
+            failures: [],
+          };
+        },
+      ),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "week" });
+  await vi.waitFor(
+    () => expect(store.searches.get(started.id)?.finishedAt).not.toBeNull(),
+    { timeout: 5_000 },
+  );
+
+  const foundRows = store.listJobs({ stage: "found" }).rows;
+  expect(foundRows).toHaveLength(1);
+  expect(store.getJob(foundRows[0]!.id)?.postedAt).toBe(lateDate);
 });

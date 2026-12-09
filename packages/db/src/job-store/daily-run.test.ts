@@ -61,6 +61,7 @@ describe("daily run SQLite store", () => {
       cadence: "daily",
       timeLocal: DEFAULT_DAILY_RUN_TIME_LOCAL,
       minFit: null,
+      postedWithin: "month",
       dailySendCap: null,
       nextRunAt: null,
       lastRunAt: null,
@@ -73,6 +74,7 @@ describe("daily run SQLite store", () => {
         enabled: true,
         timeLocal: "08:30",
         minFit: 75,
+        postedWithin: "any",
         dailySendCap: 25,
         nextRunAtMs,
       },
@@ -88,6 +90,7 @@ describe("daily run SQLite store", () => {
       cadence: "daily",
       timeLocal: "08:30",
       minFit: 75,
+      postedWithin: "any",
       dailySendCap: 25,
       nextRunAt: new Date(nextRunAtMs).toISOString(),
       lastRunAt: null,
@@ -282,5 +285,47 @@ describe("daily run SQLite store", () => {
       .run(added[2]!);
 
     expect(daily.countConfirmedSendsSince(dayStart)).toBe(1);
+  });
+
+  it("upgrades an existing daily_run_schedule table lacking posted_within to default 'month'", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-run-upgrade-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+
+    const initial = openJobStore(dbPath);
+    initial.close();
+
+    // Simulate a pre-Track-D SQLite DB whose daily_run_schedule table predates posted_within.
+    const { DatabaseSync } = await import("node:sqlite");
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      DROP TABLE daily_run_schedule;
+      CREATE TABLE daily_run_schedule (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0,
+        cadence TEXT NOT NULL DEFAULT 'daily' CHECK (cadence IN ('daily')),
+        time_local TEXT NOT NULL DEFAULT '09:00',
+        daily_send_cap INTEGER,
+        min_fit INTEGER,
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        active_cycle_id TEXT,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO daily_run_schedule (id, enabled, cadence, time_local, daily_send_cap, min_fit, updated_at)
+        VALUES (1, 1, 'daily', '09:00', 30, 65, 100);
+    `);
+    raw.close();
+
+    const upgraded = openJobStore(dbPath);
+    stores.push(upgraded);
+    const daily = createDailyRunStore(upgraded);
+    expect(daily.readSchedule()).toMatchObject({
+      enabled: true,
+      timeLocal: "09:00",
+      dailySendCap: 30,
+      minFit: 65,
+      postedWithin: "month",
+    });
   });
 });

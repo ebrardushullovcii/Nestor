@@ -59,7 +59,10 @@ import {
   listingPageText,
 } from "./listing-detail-extraction";
 import { blockedByCheck } from "./bot-check";
-import { collectPublicFeed } from "./public-board-feed";
+import {
+  collectPublicFeed,
+  listsOnlyActiveOpeningsForUrl,
+} from "./public-board-feed";
 import { readAtsListing } from "./ats-public-feed";
 import { buildListingFitPerson } from "./listing-fit-person";
 import { fitSchema, fitResponseSchema } from "./listing-fit-response";
@@ -553,11 +556,15 @@ async function collectSourceObserved(
     visited = new Set<string>(),
     cards = new Map<string, ListingCard>(),
     notes: string[] = [];
+  const sourceListsOnlyActiveOpenings = listsOnlyActiveOpeningsForUrl(
+    input.source.url,
+  );
+  let sawActiveOpeningsFeed = sourceListsOnlyActiveOpenings;
   const trackers = new Map<
     string,
     ReturnType<typeof createPaginationWindowTracker>
   >();
-  const trackerFor = (streamKey: string) => {
+  const trackerFor = (streamKey: string, activeOpenings = false) => {
     let tracker = trackers.get(streamKey);
     if (!tracker) {
       tracker = createPaginationWindowTracker({
@@ -568,6 +575,9 @@ async function collectSourceObserved(
           ? { postedWithinDays: input.postedWithinDays }
           : {}),
         ...(input.depth ? { depth: input.depth } : {}),
+        ...(sourceListsOnlyActiveOpenings || activeOpenings
+          ? { listsOnlyActiveOpenings: true }
+          : {}),
       });
       trackers.set(streamKey, tracker);
     }
@@ -673,6 +683,7 @@ async function collectSourceObserved(
             if (feed.outsideWindowCount)
               feedOutsideWindow += feed.outsideWindowCount;
             if (feed.stoppedAtBoundary) stoppedAtBoundary = true;
+            if (feed.listsOnlyActiveOpenings) sawActiveOpeningsFeed = true;
             for (const card of feed.cards)
               cards.set(postingUrlKey(card.url), card);
             if (!feed.complete) unfinished();
@@ -758,13 +769,24 @@ async function collectSourceObserved(
         // Category and directory sections are indexes: their postings are
         // collected from their own pages, never read as one vacancy.
         follow(selectedDirectories, streamKey, true);
-        const pageCards = unselectedDirectorySet
+        const pageListsOnlyActiveOpenings =
+          sourceListsOnlyActiveOpenings ||
+          listsOnlyActiveOpeningsForUrl(url) ||
+          listsOnlyActiveOpeningsForUrl(page.finalUrl);
+        if (pageListsOnlyActiveOpenings) sawActiveOpeningsFeed = true;
+        const rawPageCards = unselectedDirectorySet
           ? parsed.cards.filter((card) => {
               const owners = parsed.cardDirectories.get(card.url);
               if (!owners?.length) return true;
               return owners.some((dir) => !unselectedDirectorySet.has(dir));
             })
           : parsed.cards;
+        const pageCards = pageListsOnlyActiveOpenings
+          ? rawPageCards.map((card) => ({
+              ...card,
+              listsOnlyActiveOpenings: true,
+            }))
+          : rawPageCards;
         if (!pageCards.length && parsed.directories.length) {
           recognized = true;
           if (!selectedDirectories.length) {
@@ -838,10 +860,10 @@ async function collectSourceObserved(
           ]);
           knownSet = new Set([...knownList, ...seenList]);
         }
-        const evaluation = trackerFor(streamKey).evaluatePage(
-          pageCards,
-          knownSet,
-        );
+        const evaluation = trackerFor(
+          streamKey,
+          pageListsOnlyActiveOpenings,
+        ).evaluatePage(pageCards, knownSet);
         const freshKeepCards: ListingCard[] = [];
         for (const card of evaluation.keepCards) {
           const key = postingUrlKey(card.url);
@@ -955,7 +977,15 @@ async function collectSourceObserved(
           notes: recovered.notes,
         };
     }
-    for (const card of fallback.cards) cards.set(postingUrlKey(card.url), card);
+    const fallbackActiveOpenings =
+      sawActiveOpeningsFeed || fallback.listsOnlyActiveOpenings === true;
+    for (const card of fallback.cards) {
+      const normalizedCard =
+        fallbackActiveOpenings && !card.listsOnlyActiveOpenings
+          ? { ...card, listsOnlyActiveOpenings: true }
+          : card;
+      cards.set(postingUrlKey(normalizedCard.url), normalizedCard);
+    }
     const totalOutsideWindow =
       outsideWindowCount + (fallback.outsideWindowCount ?? 0);
     return {
@@ -977,6 +1007,7 @@ async function collectSourceObserved(
       ...(stoppedAtBoundary || fallback.stoppedAtBoundary
         ? { stoppedAtBoundary: true }
         : {}),
+      ...(fallbackActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
     };
   }
   const covered =
@@ -999,6 +1030,7 @@ async function collectSourceObserved(
     ...(resumed ? { resumed: true } : {}),
     ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
     ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+    ...(sawActiveOpeningsFeed ? { listsOnlyActiveOpenings: true } : {}),
     notes,
   };
 }

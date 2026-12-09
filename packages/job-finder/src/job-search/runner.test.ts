@@ -1180,26 +1180,53 @@ test("a background search merges all sightings before fitting; repeat reads and 
   expect(runner.status().search?.alreadySaved).toBe(1);
 });
 
-test("a retention choice keeps full older listings without fit spend; Any can score them later", async () => {
+test("a chronological board skips dated older cards before screening/fit, while Any includes them and restores legacy age-hidden rows", async () => {
   const { runner, store, engine } = setup();
+  const oldIso = "2026-08-01T00:00:00Z";
+  engine.collectSource.mockImplementation(({ target }) =>
+    Promise.resolve({
+      cards: [
+        { ...card(target.id), postedAt: oldIso },
+        card(target.id, "Nurse"),
+      ],
+      pagesRead: 1,
+      complete: true,
+      notes: ["All observed pages covered."],
+    }),
+  );
   await runner.start({ postedWithin: "week" });
   await finished(runner);
-  const row = store.listJobs({ stage: "hidden" }).rows[0]!;
-  const detail = store.getJob(row.id)!;
-  expect(detail.stageNote).toContain("Posted more than 7 days ago");
-  expect(detail.description).toContain("Requirements: SQL");
-  expect(detail.fitScore).toBeNull();
+  expect(engine.readListings).not.toHaveBeenCalled();
   expect(engine.fitJobs).not.toHaveBeenCalled();
   expect(runner.status().search?.scored).toBe(0);
+  expect(store.listJobs({ stage: "found" }).rows).toHaveLength(0);
+
+  // Legacy age_retention rows from earlier builds still restore when widened to Any.
+  const { hidden } = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...found(card("legacy")),
+        url: "https://legacy.example/jobs/old",
+        company: "Legacy Employer",
+        hideOwner: "age_retention",
+        hiddenReason:
+          "Posted more than 7 days ago; this search kept newer listings. You can show it again.",
+      },
+    ],
+  });
+  expect(hidden).toHaveLength(1);
+
   await runner.start({ postedWithin: "any" });
   await finished(runner);
-  expect(store.getJob(row.id)?.stage).toBe("found");
-  expect(store.getJob(row.id)?.stageNote).toBeNull();
-  expect(store.getJob(row.id)?.fitScore).toBe(82);
+  expect(store.getJob(hidden[0]!)?.stage).toBe("found");
+  expect(store.getJob(hidden[0]!)?.stageNote).toBeNull();
+  expect(store.getJob(hidden[0]!)?.fitScore).toBe(82);
+  expect(store.listJobs({ stage: "found" }).rows).toHaveLength(2);
 });
 
 test.each(["week", "month"] as const)(
-  "%s skips only excluded older hidden listings, never an unknown posting date",
+  "%s keeps open live jobs whose older postedAt appears on detail read instead of auto-hiding them",
   async (postedWithin) => {
     const { runner, store, engine } = setup();
     engine.readListings.mockImplementation(({ cards }) =>
@@ -1215,27 +1242,43 @@ test.each(["week", "month"] as const)(
     await runner.start({ postedWithin });
     await finished(runner);
     const judged = engine.fitJobs.mock.calls.flatMap(([input]) => input.jobs);
-    expect(judged).toHaveLength(1);
-    expect(judged[0]?.postedAt).toBeNull();
-    expect(store.stageCounts()).toMatchObject({ found: 1, hidden: 1 });
-    expect(runner.status().search?.scored).toBe(1);
-    const hidden = store.listJobs({ stage: "hidden" }).rows[0]!;
-    expect(store.getJob(hidden.id)?.description).toContain("Requirements: SQL");
+    expect(judged).toHaveLength(2);
+    expect(store.stageCounts()).toMatchObject({ found: 2, hidden: 0 });
+    expect(runner.status().search?.scored).toBe(2);
+    const datedRow = store
+      .listJobs({ stage: "found" })
+      .rows.find((row) => row.company === "Synthetic employer one")!;
+    expect(store.getJob(datedRow.id)?.postedAt).toBe(
+      "2026-08-01T00:00:00.000Z",
+    );
   },
 );
 
-test("Month still scores a three-week-old listing that Week excludes", async () => {
+test("Month includes a three-week-old dated card that Week excludes on a chronological board", async () => {
   const { runner, engine } = setup();
+  const threeWeeksAgo = new Date(Date.now() - 21 * 86_400_000).toISOString();
+  engine.collectSource.mockImplementation(({ target }) =>
+    Promise.resolve({
+      cards: [{ ...card(target.id), postedAt: threeWeeksAgo }],
+      pagesRead: 1,
+      complete: true,
+      notes: ["All observed pages covered."],
+    }),
+  );
   engine.readListings.mockImplementation(({ cards }) =>
     Promise.resolve({
       jobs: cards.map((entry) => ({
         ...found(entry),
         company: `Synthetic employer ${entry.sourceId}`,
-        postedAt: new Date(Date.now() - 21 * 86_400_000).toISOString(),
+        postedAt: threeWeeksAgo,
       })),
       failures: [],
     }),
   );
+  await runner.start({ postedWithin: "week" });
+  await finished(runner);
+  expect(engine.fitJobs).not.toHaveBeenCalled();
+
   await runner.start({ postedWithin: "month" });
   await finished(runner);
   expect(

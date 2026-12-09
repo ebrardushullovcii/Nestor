@@ -152,6 +152,12 @@ interface PaginationWindowTrackerOptions {
   postedWithinCutoffMs?: number | null;
   postedWithinDays?: number | null;
   depth?: "quick" | "thorough";
+  /**
+   * True when the feed lists only currently open active requisitions (never a
+   * historical archive). Posting date is kept as a factual field without
+   * dropping unseen active openings or stopping on a date cutoff.
+   */
+  listsOnlyActiveOpenings?: boolean;
 }
 
 export interface PaginationProgressFact {
@@ -222,12 +228,17 @@ function cardPostedMs(card: ListingCard): number | null {
 export function createPaginationWindowTracker(
   options: PaginationWindowTrackerOptions,
 ) {
+  const activeOnly = options.listsOnlyActiveOpenings === true;
   const cutoffMs =
+    !activeOnly &&
     typeof options.postedWithinCutoffMs === "number" &&
     Number.isFinite(options.postedWithinCutoffMs)
       ? options.postedWithinCutoffMs
       : null;
-  const quick = options.depth === "quick";
+  // Active-openings catalogs walk provider pagination to exhaustion and rely
+  // on persisted deduplication to skip downstream work; keep Quick seen-page
+  // early stops for chronological aggregators.
+  const quick = !activeOnly && options.depth === "quick";
   const windowLabel =
     options.postedWithinDays === 7
       ? "7-day"

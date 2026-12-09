@@ -1955,8 +1955,119 @@ test.each(["boards.eu.greenhouse.io", "job-boards.eu.greenhouse.io"])(
   (host) => {
     expect(publicBoardFeed(`https://${host}/sample`)).toMatchObject({
       provider: "greenhouse",
+      listsOnlyActiveOpenings: true,
       url: "https://boards-api.greenhouse.io/v1/boards/sample/jobs?content=true",
     });
+  },
+);
+
+test.each([
+  {
+    label: "Greenhouse",
+    url: "https://job-boards.greenhouse.io/sample",
+    payload: (oldIso: string, freshIso: string) => ({
+      jobs: [
+        {
+          id: 101,
+          title: "Evergreen Staff Engineer",
+          absolute_url: "https://job-boards.greenhouse.io/sample/jobs/101",
+          location: { name: "Remote" },
+          first_published: oldIso,
+          content: "<p>Build distributed backend services.</p>",
+        },
+        {
+          id: 102,
+          title: "Fresh Full-Stack Engineer",
+          absolute_url: "https://job-boards.greenhouse.io/sample/jobs/102",
+          location: { name: "Remote" },
+          first_published: freshIso,
+          content: "<p>Build TypeScript web applications.</p>",
+        },
+      ],
+    }),
+    metadataResponse: JSON.stringify({ name: "Sample Co" }),
+  },
+  {
+    label: "Ashby",
+    url: "https://jobs.ashbyhq.com/sample",
+    payload: (oldIso: string, freshIso: string) => ({
+      jobs: [
+        {
+          id: "ash-1",
+          title: "Evergreen Staff Engineer",
+          jobUrl: "https://jobs.ashbyhq.com/sample/ash-1",
+          location: "Remote",
+          publishedAt: oldIso,
+          descriptionPlain: "Build distributed backend services.",
+        },
+        {
+          id: "ash-2",
+          title: "Fresh Full-Stack Engineer",
+          jobUrl: "https://jobs.ashbyhq.com/sample/ash-2",
+          location: "Remote",
+          publishedAt: freshIso,
+          descriptionPlain: "Build TypeScript web applications.",
+        },
+      ],
+    }),
+    metadataResponse: "<title>Jobs at Sample Co</title>",
+  },
+  {
+    label: "Lever",
+    url: "https://jobs.lever.co/sample",
+    payload: (oldIso: string, freshIso: string) => [
+      {
+        id: "lev-1",
+        text: "Evergreen Staff Engineer",
+        hostedUrl: "https://jobs.lever.co/sample/lev-1",
+        categories: { location: "Remote" },
+        createdAt: Date.parse(oldIso),
+        descriptionPlain: "Build distributed backend services.",
+      },
+      {
+        id: "lev-2",
+        text: "Fresh Full-Stack Engineer",
+        hostedUrl: "https://jobs.lever.co/sample/lev-2",
+        categories: { location: "Remote" },
+        createdAt: Date.parse(freshIso),
+        descriptionPlain: "Build TypeScript web applications.",
+      },
+    ],
+    metadataResponse: "<title>Careers @ Sample Co</title>",
+  },
+])(
+  "$label public active-openings feed ingests >7d active postings without dropping them under postedWithin=week",
+  async ({ url, payload, metadataResponse }) => {
+    const nowMs = Date.now();
+    const oldIso = new Date(nowMs - 45 * 86_400_000).toISOString();
+    const freshIso = new Date(nowMs - 2 * 86_400_000).toISOString();
+    const readPage = vi.fn((targetUrl: string) =>
+      Promise.resolve({
+        finalUrl: targetUrl,
+        html:
+          targetUrl === url || targetUrl.endsWith("/boards/sample")
+            ? metadataResponse
+            : JSON.stringify(payload(oldIso, freshIso)),
+      }),
+    );
+
+    const inventory = await collectSource({
+      source: { id: "ats-board", label: "Sample ATS", url },
+      readPage,
+      postedWithinCutoffMs: nowMs - 7 * 86_400_000,
+      postedWithinDays: 7,
+      depth: "quick",
+    });
+
+    expect(inventory.complete).toBe(true);
+    expect(inventory.listsOnlyActiveOpenings).toBe(true);
+    expect(inventory.outsideWindowCount).toBeUndefined();
+    expect(inventory.cards).toHaveLength(2);
+    expect(
+      inventory.cards.every((c) => c.listsOnlyActiveOpenings === true),
+    ).toBe(true);
+    expect(inventory.cards[0]?.postedAt).toBe(oldIso);
+    expect(inventory.cards[1]?.postedAt).toBe(freshIso);
   },
 );
 
@@ -4237,4 +4348,52 @@ test("undated paginated feeds stop cleanly on seen-cursor exhaustion, duplicate 
         }),
     }),
   ).rejects.toBe(providerRefusal);
+});
+
+test("collectSource preserves listsOnlyActiveOpenings when a recognized ATS board uses browser/HTML fallback", async () => {
+  const nowMs = Date.parse("2026-12-09T00:00:00.000Z");
+  const weekCutoff = nowMs - 7 * 86_400_000;
+  const boardUrl = "https://boards.greenhouse.io/synthetic-fallback";
+  const html = `<main>
+    <article class="job">
+      <p class="company">Synthetic Co</p>
+      <h2><a href="/synthetic-fallback/jobs/1">Recent Engineer</a></h2>
+      <p>Remote</p>
+      <time datetime="2026-12-07">Dec 7, 2026</time>
+    </article>
+    <article class="job">
+      <p class="company">Synthetic Co</p>
+      <h2><a href="/synthetic-fallback/jobs/2">Older Active Engineer</a></h2>
+      <p>Remote</p>
+      <time datetime="2026-09-10">Sep 10, 2026</time>
+    </article>
+  </main>`;
+
+  const result = await collectSource({
+    source: {
+      id: "gh-fallback",
+      label: "Synthetic ATS",
+      url: boardUrl,
+    },
+    lane: "browser",
+    depth: "quick",
+    postedWithinCutoffMs: weekCutoff,
+    postedWithinDays: 7,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html,
+      }),
+  });
+
+  expect(result.complete).toBe(true);
+  expect(result.listsOnlyActiveOpenings).toBe(true);
+  expect(result.outsideWindowCount).toBeUndefined();
+  expect(result.cards.map((c) => c.title)).toEqual([
+    "Recent Engineer",
+    "Older Active Engineer",
+  ]);
+  expect(result.cards.every((c) => c.listsOnlyActiveOpenings === true)).toBe(
+    true,
+  );
 });

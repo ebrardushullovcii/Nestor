@@ -67,6 +67,12 @@ export interface ListingCard {
   sourceJobId?: string;
   postedAt?: string;
   closed?: boolean;
+  /**
+   * True when collected from an active-openings feed whose catalog contains
+   * only currently open requisitions (so posting date is factual age, not an
+   * archive staleness cutoff).
+   */
+  listsOnlyActiveOpenings?: boolean;
   /** A collection-model decision for this search. Do not schedule a detail read. */
   searchRejection?: NonNullable<JobPosting["searchRejection"]>;
   /** Authoritative provider fields, mechanically read with its complete body. */
@@ -170,6 +176,11 @@ export interface SourceInventory {
    * Restored queued cards from an earlier run are not assumed deleted from the site.
    */
   stoppedAtBoundary?: boolean;
+  /**
+   * True when the collector adapter lists only currently open active
+   * requisitions rather than a historical archive feed.
+   */
+  listsOnlyActiveOpenings?: boolean;
 }
 
 /**

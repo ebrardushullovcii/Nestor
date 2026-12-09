@@ -611,3 +611,72 @@ test("collectRenderedInventory stops duplicate pagination loops and honors model
   expect(undatedResult?.pagesRead).toBe(5);
   expect(undatedResult?.cards).toHaveLength(5);
 });
+
+test("collectRenderedInventory preserves >7d open postings when listsOnlyActiveOpenings is true", async () => {
+  const cutoffMs = Date.parse("2026-12-02T00:00:00.000Z");
+  let current = "https://boards.greenhouse.io/synthetic-browser";
+  const html = `<main>
+    <article class="job">
+      <p class="company">Synthetic Co</p>
+      <h2><a href="/synthetic-browser/jobs/1">Recent Engineer</a></h2>
+      <p>Remote</p>
+      <time datetime="2026-12-07">Dec 7, 2026</time>
+    </article>
+    <article class="job">
+      <p class="company">Synthetic Co</p>
+      <h2><a href="/synthetic-browser/jobs/2">Active Backlog Engineer</a></h2>
+      <p>Remote</p>
+      <time datetime="2026-09-15">Sep 15, 2026</time>
+    </article>
+  </main>`;
+  const hands = {
+    observe: () =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          {
+            url: current,
+            title: "Jobs",
+            bodyText: "Open jobs",
+            headings: [],
+            links: [],
+            controls: [],
+            clickables: [],
+            openedTabs: [],
+            loading: false,
+            validationErrors: [],
+            stepLabel: null,
+            actions: [],
+          },
+          "2026-12-09T00:00:00Z",
+        ),
+      ),
+    navigate: vi.fn((url: string) => {
+      current = url;
+      return Promise.resolve({ ok: true, url });
+    }),
+  } as unknown as ApplyPageHands;
+  const result = await collectRenderedInventory({
+    page: {
+      url: () => current,
+      content: () => Promise.resolve(html),
+    },
+    hands,
+    source: { id: "gh-browser", label: "Synthetic Board" },
+    postedWithinCutoffMs: cutoffMs,
+    postedWithinDays: 7,
+    depth: "quick",
+    listsOnlyActiveOpenings: true,
+    allowUrl: () => true,
+    onPage: () => Promise.resolve(),
+  });
+  expect(result?.complete).toBe(true);
+  expect(result?.listsOnlyActiveOpenings).toBe(true);
+  expect(result?.outsideWindowCount).toBeUndefined();
+  expect(result?.cards.map((c) => c.title)).toEqual([
+    "Recent Engineer",
+    "Active Backlog Engineer",
+  ]);
+  expect(result?.cards.every((c) => c.listsOnlyActiveOpenings === true)).toBe(
+    true,
+  );
+});

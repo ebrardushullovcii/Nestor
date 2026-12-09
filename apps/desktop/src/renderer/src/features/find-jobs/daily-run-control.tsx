@@ -1,8 +1,11 @@
 import {
   DAILY_RUN_MIN_FIT_OPTIONS,
+  DAILY_RUN_POSTED_WITHIN_OPTIONS,
+  DEFAULT_DAILY_RUN_POSTED_WITHIN,
   DailyRunTimeLocalSchema,
   JOB_FIT_BANDS,
   type DailyRunCycle,
+  type DailyRunPostedWithin,
   type DailyRunState,
   type UpdateDailyRunInput,
 } from "@nestor/contracts";
@@ -16,7 +19,10 @@ import {
   Popover,
   type PopoverPlacement,
 } from "@renderer/components/ui/popover";
-import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import {
+  SegmentedControl,
+  type SegmentedControlOption,
+} from "@renderer/components/ui/segmented-control";
 import { Switch } from "@renderer/components/ui/switch";
 import { useToast } from "@renderer/components/ui/toast";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
@@ -39,6 +45,19 @@ const DAILY_RUN_FIT_OPTIONS = DAILY_RUN_MIN_FIT_OPTIONS.map((score) => ({
         ? `Shortlist and apply to Strong fit (${score}+) jobs`
         : `Shortlist and apply to jobs scoring ${score}+`,
 }));
+
+const DAILY_RUN_POSTED_OPTIONS: readonly SegmentedControlOption<DailyRunPostedWithin>[] =
+  DAILY_RUN_POSTED_WITHIN_OPTIONS.map((window) => ({
+    value: window,
+    label:
+      window === "week" ? "Week" : window === "month" ? "Month" : "Any time",
+    title:
+      window === "week"
+        ? "Keep chronological board listings posted within the last 7 days"
+        : window === "month"
+          ? "Keep chronological board listings posted within the last 30 days"
+          : "Keep listings of any posting age",
+  }));
 
 function describeError(error: unknown): string {
   return error instanceof Error
@@ -283,6 +302,8 @@ export function DailyRunControl() {
   const applyModeLabel =
     state?.applyMode === "autonomous_submit" ? "Send for me" : "Fill in for me";
   const effectiveMinFit = state?.effectiveMinFit ?? JOB_FIT_BANDS.good;
+  const effectivePostedWithin: DailyRunPostedWithin =
+    schedule?.postedWithin ?? DEFAULT_DAILY_RUN_POSTED_WITHIN;
 
   const commitTime = (raw: string) => {
     setTimeDraft(raw);
@@ -526,6 +547,29 @@ export function DailyRunControl() {
             segmentClassName="flex-1 justify-center px-2"
             size="toolbar"
             value={String(effectiveMinFit)}
+          />
+        </div>
+
+        <div className="grid gap-1.5">
+          <div className="flex items-center justify-between gap-2 text-(length:--text-small)">
+            <span className="text-foreground-soft">Posted within</span>
+          </div>
+          <SegmentedControl
+            className="w-full"
+            data-daily-run-posted-within
+            label="Daily run posted within"
+            onValueChange={(next) => {
+              if (next !== effectivePostedWithin) {
+                void applyUpdate({ postedWithin: next });
+              }
+            }}
+            options={DAILY_RUN_POSTED_OPTIONS.map((option) => ({
+              ...option,
+              disabled: busy,
+            }))}
+            segmentClassName="flex-1 justify-center px-2"
+            size="toolbar"
+            value={effectivePostedWithin}
           />
         </div>
 

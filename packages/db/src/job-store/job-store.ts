@@ -59,6 +59,7 @@ import {
   previewSavedJobsRescore,
   queueSavedJobsRescore,
   restoreAgeHidden,
+  restoreAgeHiddenUrls,
   migrateHideOwners,
   requestDeferredFits,
   unscoredJobIds,
@@ -198,6 +199,10 @@ export interface JobStore {
     alreadyQueued: number;
   };
   restoreAgeHidden(cutoff: number | null): number;
+  restoreAgeHiddenUrls(urls: readonly string[]): {
+    restoredIds: number[];
+    needsFitIds: number[];
+  };
   /** Saved jobs ready for a first score or a recheck. */
   unscoredJobIds(limit: number): number[];
   /** Ready rows belonging to bulk background/explicit re-score passes (never fit_stale=4). */
@@ -706,6 +711,20 @@ export function openJobStore(
             searchId: null,
           });
         return n;
+      });
+    },
+    restoreAgeHiddenUrls(urls) {
+      if (!urls.length) return { restoredIds: [], needsFitIds: [] };
+      return transaction(() => {
+        const result = restoreAgeHiddenUrls(sql, urls);
+        if (result.restoredIds.length)
+          notify({
+            cause: "stage",
+            stages: ["found", "hidden"],
+            ids: result.restoredIds,
+            searchId: null,
+          });
+        return result;
       });
     },
     unscoredJobIds: (limit) => unscoredJobIds(sql, limit),

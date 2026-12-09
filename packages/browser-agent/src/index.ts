@@ -20,6 +20,7 @@ export {
 } from "./search/pagination-exhaustion";
 export {
   hasStructuredAtsPostingAdapter,
+  listsOnlyActiveOpeningsForUrl,
   readStructuredAtsPosting,
 } from "./search/public-board-feed";
 export type { StructuredAtsPosting } from "./search/ats-public-feed";

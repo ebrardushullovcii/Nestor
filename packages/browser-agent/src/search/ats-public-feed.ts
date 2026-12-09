@@ -67,6 +67,8 @@ export interface StructuredAtsPosting {
 }
 interface Adapter {
   provider: string;
+  /** True when the feed lists only currently open active requisitions. */
+  listsOnlyActiveOpenings: boolean;
   match(url: URL): Address | null;
   rows: string;
   total(data: Data): number | null;
@@ -130,6 +132,7 @@ const httpUrlOrUndefined = (value: string): string | undefined => {
 const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
   {
     provider: "workday",
+    listsOnlyActiveOpenings: true,
     match(url) {
       if (!/(?:^|\.)myworkdayjobs\.com$/iu.test(url.hostname)) return null;
       const parts = url.pathname.split("/").filter(Boolean),
@@ -227,6 +230,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
   },
   {
     provider: "workable",
+    listsOnlyActiveOpenings: true,
     match(url) {
       if (url.hostname !== "apply.workable.com") return null;
       const parts = url.pathname.split("/").filter(Boolean);
@@ -378,6 +382,9 @@ export async function collectAtsFeed(
       ? { postedWithinDays: input.postedWithinDays }
       : {}),
     ...(input.depth ? { depth: input.depth } : {}),
+    ...(board.adapter.listsOnlyActiveOpenings
+      ? { listsOnlyActiveOpenings: true }
+      : {}),
   });
   let pagesRead = 0,
     total: number | null = null;
@@ -435,6 +442,9 @@ export async function collectAtsFeed(
         ...(facts.company ? { companyHint: facts.company } : {}),
         ...(facts.id ? { sourceJobId: facts.id } : {}),
         ...(facts.postedAt ? { postedAt: facts.postedAt } : {}),
+        ...(board.adapter.listsOnlyActiveOpenings
+          ? { listsOnlyActiveOpenings: true }
+          : {}),
       };
       pageCardMap.set(card.url, card);
       if (!seenInRun.has(card.url)) {
@@ -522,12 +532,22 @@ export async function collectAtsFeed(
     requiresBrowser: !complete,
     ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
     ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+    ...(board.adapter.listsOnlyActiveOpenings
+      ? { listsOnlyActiveOpenings: true }
+      : {}),
     notes: [
       `${cards.size} distinct listings collected from ${pagesRead} public provider pages${total !== null ? `; ${total} reported by the site` : ""}; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : "coverage incomplete"}.`,
       ...(stopNote ? [stopNote] : []),
       ...issues,
     ],
   };
+}
+
+export function isActiveOpeningsAtsFeedUrl(url: string): boolean {
+  const board = boardOf(url);
+  return Boolean(
+    board && !board.detail && board.adapter.listsOnlyActiveOpenings,
+  );
 }
 
 /**

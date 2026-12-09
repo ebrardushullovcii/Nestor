@@ -167,23 +167,15 @@ export function createSearchPipeline(input: {
       ? null
       : (startedAt ? Date.parse(startedAt) : Date.now()) -
         (settings.postedWithin === "week" ? 7 : 30) * 86_400_000;
-  const beforeCutoff = (postedAt: string | null | undefined) =>
-    cutoff !== null && !!postedAt && Date.parse(postedAt) < cutoff;
-  const save = (jobs: FoundJob[], inWindow: boolean) => {
+  const save = (jobs: FoundJob[]) => {
     signal.throwIfAborted();
     const kept = jobs.map((job) =>
-      !job.hiddenReason && !inWindow
-        ? {
-            ...job,
-            hideOwner: "age_retention" as const,
-            hiddenReason: `Posted more than ${settings.postedWithin === "week" ? 7 : 30} days ago; this search kept newer listings. You can show it again.`,
-          }
-        : job.hiddenReason?.startsWith("Closed:")
-          ? { ...job, hideOwner: "closed_listing" as const }
-          : job,
+      job.hiddenReason?.startsWith("Closed:")
+        ? { ...job, hideOwner: "closed_listing" as const }
+        : job,
     );
     const saved = deps.store.saveFoundJobs({
-      searchId: inWindow ? input.searchId : null,
+      searchId: input.searchId,
       jobs: kept,
     });
     deps.store.closeFoundUrls(
@@ -206,7 +198,7 @@ export function createSearchPipeline(input: {
         noteMissingSource("save_origin", sourceId, 1);
       }
     }
-    if (inWindow && saved.merged.length > 0) {
+    if (saved.merged.length > 0) {
       const countMerge = (sourceId: string | null | undefined) => {
         if (!sourceId) return;
         const source = sources.get(sourceId);
@@ -238,7 +230,6 @@ export function createSearchPipeline(input: {
         if (addedSet.has(id)) savedInRunAddedIds.set(key, id);
       }
     }
-    if (!inWindow) return;
     input.count({
       found: jobs.length,
       added: saved.added.length,
@@ -267,7 +258,6 @@ export function createSearchPipeline(input: {
   ) =>
     deps.store.transaction(() => {
       const currentJobs: FoundJob[] = [];
-      const olderJobs: FoundJob[] = [];
       const bySource = new Map<string, ListingCard[]>();
       for (const card of cards) {
         const group = bySource.get(card.sourceId) ?? [];
@@ -276,7 +266,6 @@ export function createSearchPipeline(input: {
       }
       const jobs = new Map<string, number>();
       const details = new Map<string, boolean>();
-      const inWindowByCard = new Map<string, boolean>();
       const closedCardKeys = new Set(
         cards
           .filter((card) => card.closed)
@@ -309,20 +298,35 @@ export function createSearchPipeline(input: {
         const lateUpdate = [...urls]
           .map((url) => lateCardUpdates.get(`${rawJob.sourceId}\n${url}`))
           .find(Boolean);
-        const enrichedRaw: FoundJob =
+        const latePostedAt = !markedClosed
+          ? (lateUpdate?.providerFacts?.postedAt ??
+            lateUpdate?.postedAt ??
+            null)
+          : null;
+        const hasLongerLateDescription = Boolean(
           !markedClosed &&
           lateUpdate?.listingText &&
-          lateUpdate.listingText.length > rawJob.description.length
+          lateUpdate.listingText.length > rawJob.description.length,
+        );
+        const enrichedRaw: FoundJob =
+          hasLongerLateDescription || (latePostedAt && !rawJob.postedAt)
             ? {
                 ...rawJob,
-                description: lateUpdate.listingText,
-                ...(lateUpdate.providerFacts?.facts
+                ...(hasLongerLateDescription && lateUpdate?.listingText
                   ? {
-                      facts: {
-                        ...rawJob.facts,
-                        ...lateUpdate.providerFacts.facts,
-                      },
+                      description: lateUpdate.listingText,
+                      ...(lateUpdate.providerFacts?.facts
+                        ? {
+                            facts: {
+                              ...rawJob.facts,
+                              ...lateUpdate.providerFacts.facts,
+                            },
+                          }
+                        : {}),
                     }
+                  : {}),
+                ...(latePostedAt && !rawJob.postedAt
+                  ? { postedAt: latePostedAt }
                   : {}),
               }
             : rawJob;
@@ -334,16 +338,13 @@ export function createSearchPipeline(input: {
                   "Closed: this vacancy is no longer accepting applications.",
               }
             : enrichedRaw;
-        const older = beforeCutoff(job.postedAt);
-        if (older) olderJobs.push(job);
-        else {
-          currentJobs.push(job);
-          jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
-        }
+        // Never auto-hide an open live job solely for posting age after reading;
+        // preserve postedAt as a factual field for the fit model.
+        currentJobs.push(job);
+        jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
         for (const url of urls) {
           const key = `${job.sourceId}\n${url}`;
           if (!markedClosed) savedInRunKeys.add(key);
-          inWindowByCard.set(key, !older || inWindowByCard.get(key) === true);
           if (job.facts?.fullListingRead === true) details.set(key, true);
           else if (
             job.facts?.fullListingRead === false &&
@@ -353,10 +354,7 @@ export function createSearchPipeline(input: {
             details.set(key, false);
         }
       }
-      if (currentJobs.length) save(currentJobs, true);
-      if (olderJobs.length) save(olderJobs, false);
-      const olderCard = (card: ListingCard) =>
-        inWindowByCard.get(`${card.sourceId}\n${card.url}`) === false;
+      if (currentJobs.length) save(currentJobs);
       const quality = (card: ListingCard) =>
         details.get(`${card.sourceId}\n${card.url}`);
       const failures = new Map(
@@ -370,19 +368,16 @@ export function createSearchPipeline(input: {
             .filter(
               (card) =>
                 sources.has(card.sourceId) &&
-                (olderCard(card) ||
-                  quality(card) === true ||
+                (quality(card) === true ||
                   (!failures.has(card.url) && quality(card) !== false)),
             )
             .map((card) => ({
               card,
-              outcome: olderCard(card)
-                ? "outside_window"
-                : closed.has(card.url)
-                  ? "related_removed"
-                  : quality(card) === true
-                    ? "related_full"
-                    : "related",
+              outcome: closed.has(card.url)
+                ? "related_removed"
+                : quality(card) === true
+                  ? "related_full"
+                  : "related",
             })),
         );
       for (const [id, group] of bySource) {
@@ -394,11 +389,6 @@ export function createSearchPipeline(input: {
         source.processed += group.length;
         source.row.found += jobs.get(id) ?? 0;
         for (const card of group) {
-          if (olderCard(card)) {
-            source.row.related--;
-            source.row.outsideWindow = (source.row.outsideWindow ?? 0) + 1;
-            continue;
-          }
           const full = quality(card);
           if (full === true)
             source.row.fullReads = (source.row.fullReads ?? 0) + 1;
@@ -780,6 +770,7 @@ export function createSearchPipeline(input: {
           ? observed
           : stored?.postedAtMs || undefined;
         if (
+          !card.listsOnlyActiveOpenings &&
           cutoff !== null &&
           date !== undefined &&
           date < cutoff &&
@@ -1230,16 +1221,22 @@ export function createSearchPipeline(input: {
         } else {
           if (nextSnap.closed) lateClosedKeys.add(key);
           else lateClosedKeys.delete(key);
-          if (nextSnap.rejected && !nextSnap.closed) {
+          if (
+            nextSnap.rejected &&
+            !nextSnap.closed &&
+            card.searchRejection?.category !== "preferences"
+          ) {
             lateRejectedKeys.add(key);
-            // If this run already persisted a brand-new row to Found before
-            // the late searchRejection arrived, move it out of Found with the
-            // model's rejection reason so the verdict is not dropped.
+            // If this run already persisted an unscored brand-new row to Found
+            // before a hard late searchRejection arrived, move it out of Found.
+            // Never auto-hide an open job once fit scoring has already scored
+            // it (fit_score >= 0), and never auto-hide on soft preference or
+            // posting-age rejections.
             const addedId = savedInRunAddedIds.get(key);
             if (addedId !== undefined) {
               const updated = deps.store
                 .sql(
-                  "UPDATE jobs SET stage = 'hidden', hide_owner = 'person', stage_at = ?, stage_note = ? WHERE id = ? AND stage = 'found'",
+                  "UPDATE jobs SET stage = 'hidden', hide_owner = 'person', stage_at = ?, stage_note = ? WHERE id = ? AND stage = 'found' AND fit_score < 0",
                 )
                 .run(
                   Date.now(),
@@ -1276,56 +1273,48 @@ export function createSearchPipeline(input: {
                 const fullListingRead =
                   pf?.facts?.fullListingRead === true ||
                   Boolean(card.listingText?.trim());
-                save(
-                  [
-                    {
-                      title: card.title,
-                      company: pf?.company ?? existingJob!.company,
-                      location: pf?.location ?? existingJob!.location,
-                      workModes: pf?.workModes ?? existingJob!.workModes,
-                      url: card.url,
-                      applyUrl: pf?.applyUrl ?? existingJob?.applyUrl ?? null,
-                      sourceId: card.sourceId,
-                      sourceLabel: card.sourceLabel,
-                      sourceJobId: card.sourceJobId ?? null,
-                      postedAt:
-                        pf?.postedAt ??
-                        card.postedAt ??
-                        existingJob?.postedAt ??
-                        null,
-                      description:
-                        card.listingText ??
-                        (card.text.length >
-                        (existingJob?.description.length ?? 0)
-                          ? card.text
-                          : (existingJob?.description ?? card.text)),
-                      ...(pf?.facts || fullListingRead
-                        ? {
-                            facts: {
-                              ...(pf?.facts ?? {}),
-                              ...(fullListingRead
-                                ? { fullListingRead: true }
-                                : {}),
-                            },
-                          }
-                        : {}),
-                      summary: existingJob?.summary ?? null,
-                      seniority: existingJob?.seniority ?? null,
-                      employmentType:
-                        pf?.employmentType ??
-                        existingJob?.employmentType ??
-                        null,
-                      salaryText:
-                        pf?.salaryText ?? existingJob?.salaryText ?? null,
-                      salaryMin: existingJob?.salary?.min ?? null,
-                      salaryMax: existingJob?.salary?.max ?? null,
-                      salaryCurrency: existingJob?.salary?.currency ?? null,
-                    },
-                  ],
-                  !beforeCutoff(
-                    pf?.postedAt ?? card.postedAt ?? existingJob?.postedAt,
-                  ),
-                );
+                save([
+                  {
+                    title: card.title,
+                    company: pf?.company ?? existingJob!.company,
+                    location: pf?.location ?? existingJob!.location,
+                    workModes: pf?.workModes ?? existingJob!.workModes,
+                    url: card.url,
+                    applyUrl: pf?.applyUrl ?? existingJob?.applyUrl ?? null,
+                    sourceId: card.sourceId,
+                    sourceLabel: card.sourceLabel,
+                    sourceJobId: card.sourceJobId ?? null,
+                    postedAt:
+                      pf?.postedAt ??
+                      card.postedAt ??
+                      existingJob?.postedAt ??
+                      null,
+                    description:
+                      card.listingText ??
+                      (card.text.length > (existingJob?.description.length ?? 0)
+                        ? card.text
+                        : (existingJob?.description ?? card.text)),
+                    ...(pf?.facts || fullListingRead
+                      ? {
+                          facts: {
+                            ...(pf?.facts ?? {}),
+                            ...(fullListingRead
+                              ? { fullListingRead: true }
+                              : {}),
+                          },
+                        }
+                      : {}),
+                    summary: existingJob?.summary ?? null,
+                    seniority: existingJob?.seniority ?? null,
+                    employmentType:
+                      pf?.employmentType ?? existingJob?.employmentType ?? null,
+                    salaryText:
+                      pf?.salaryText ?? existingJob?.salaryText ?? null,
+                    salaryMin: existingJob?.salary?.min ?? null,
+                    salaryMax: existingJob?.salary?.max ?? null,
+                    salaryCurrency: existingJob?.salary?.currency ?? null,
+                  },
+                ]);
               }
             }
           }
@@ -1336,6 +1325,18 @@ export function createSearchPipeline(input: {
         ...fresh.filter((card) => card.closed).map((card) => card.url),
       ];
       if (closed.length) deps.store.closeFoundUrls(closed);
+      const activeOpenUrls = fresh
+        .filter(
+          (card) =>
+            card.listsOnlyActiveOpenings === true &&
+            !card.closed &&
+            !card.searchRejection,
+        )
+        .map((card) => card.url);
+      if (activeOpenUrls.length) {
+        const { needsFitIds } = deps.store.restoreAgeHiddenUrls(activeOpenUrls);
+        if (needsFitIds.length) input.fits.enqueue(needsFitIds);
+      }
       if (fresh.length) {
         source.row.cards += fresh.length;
         input.write(source);

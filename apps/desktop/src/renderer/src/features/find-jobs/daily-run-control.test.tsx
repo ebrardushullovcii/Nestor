@@ -27,6 +27,7 @@ function makeState(overrides: Partial<DailyRunState> = {}): DailyRunState {
       cadence: "daily",
       timeLocal: "09:00",
       minFit: null,
+      postedWithin: "month",
       dailySendCap: null,
       nextRunAt: null,
       lastRunAt: null,
@@ -194,6 +195,28 @@ describe("DailyRunControl", () => {
     fireEvent.click(screen.getByRole("button", { name: "60+" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith({ minFit: 60 }));
 
+    // Posted within selector defaults cleanly to Month and persists Week / Any time / Month.
+    const monthButton = screen.getByRole("button", { name: "Month" });
+    expect(monthButton.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Any time" }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith({ postedWithin: "any" }),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Any time" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Week" }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith({ postedWithin: "week" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Week" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+
     // Link navigates directly to Settings > Applying authority anchor and closes popover.
     fireEvent.click(
       screen.getByRole("button", { name: /Settings > Applying/i }),
@@ -216,6 +239,7 @@ describe("DailyRunControl", () => {
           cadence: "daily",
           timeLocal: "09:00",
           minFit: 65,
+          postedWithin: "month",
           dailySendCap: 15,
           nextRunAt: new Date(Date.now() + 86_400_000).toISOString(),
           lastRunAt: null,
@@ -275,6 +299,7 @@ describe("DailyRunControl", () => {
         cadence: "daily",
         timeLocal: "09:00",
         minFit: 65,
+        postedWithin: "month",
         dailySendCap: 15,
         nextRunAt: new Date(Date.now() + 86_400_000).toISOString(),
         lastRunAt: null,

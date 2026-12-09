@@ -486,7 +486,7 @@ export function createDailyRunScheduler(
 
     const searchSettings = JobSearchSettingsSchema.parse({
       depth: "quick",
-      postedWithin: "week",
+      postedWithin: schedule.postedWithin,
       sites: { all: true, except: [] },
       picky,
       note: "",
@@ -498,7 +498,7 @@ export function createDailyRunScheduler(
         return { searchId: null, minFit, searchError: null };
 
       // Never adopt an already-running manual search (different sites/date range);
-      // wait cleanly for it to finish before launching Daily run's own Quick/Week search.
+      // wait cleanly for it to finish before launching Daily run's own search.
       if (deps.search.getStatus().search?.state === "running") {
         let pausedWhileWaiting = false;
         await waitForCondition(
@@ -778,7 +778,7 @@ export function createDailyRunScheduler(
         return;
       }
 
-      // 1. Search (Quick / Week across enabled sites)
+      // 1. Search (Quick across enabled sites using schedule.postedWithin)
       const { searchId, minFit, searchError } = await runSearchPhase(run);
       if (run.stopRequested || disposed) return;
       if (searchError) {
@@ -1205,6 +1205,7 @@ export function createDailyRunScheduler(
           : raw.schedule.dailySendCap;
       const nextMinFit =
         parsed.minFit !== undefined ? parsed.minFit : raw.schedule.minFit;
+      const nextPostedWithin = parsed.postedWithin ?? raw.schedule.postedWithin;
 
       let nextRunAtMs = raw.nextRunAtMs;
       if (!nextEnabled) {
@@ -1225,6 +1226,7 @@ export function createDailyRunScheduler(
           timeLocal: nextTimeLocal,
           dailySendCap: nextDailySendCap,
           minFit: nextMinFit,
+          postedWithin: nextPostedWithin,
           nextRunAtMs,
         },
         currentNow,

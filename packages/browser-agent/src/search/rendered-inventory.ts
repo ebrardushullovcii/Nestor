@@ -28,6 +28,7 @@ export async function collectRenderedInventory(input: {
   postedWithinCutoffMs?: number | null;
   postedWithinDays?: number | null;
   depth?: "quick" | "thorough";
+  listsOnlyActiveOpenings?: boolean;
   lookupKnownUrls?: (urls: readonly string[]) => Promise<readonly string[]>;
   selectDirectories?: (
     directories: readonly { url: string; label: string }[],
@@ -74,6 +75,9 @@ export async function collectRenderedInventory(input: {
           ? { postedWithinDays: input.postedWithinDays }
           : {}),
         ...(input.depth ? { depth: input.depth } : {}),
+        ...(input.listsOnlyActiveOpenings
+          ? { listsOnlyActiveOpenings: true }
+          : {}),
       });
       trackers.set(streamKey, tracker);
     }
@@ -99,6 +103,9 @@ export async function collectRenderedInventory(input: {
       complete: false,
       ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
       ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+      ...(input.listsOnlyActiveOpenings
+        ? { listsOnlyActiveOpenings: true }
+        : {}),
       notes: [
         reason +
           " Saved listings are kept; Continue unfinished sites checks remaining results.",
@@ -122,7 +129,12 @@ export async function collectRenderedInventory(input: {
         : null;
     pagesRead++;
 
-    let pageCards = inventory.cards;
+    let pageCards = input.listsOnlyActiveOpenings
+      ? inventory.cards.map((card) => ({
+          ...card,
+          listsOnlyActiveOpenings: true,
+        }))
+      : inventory.cards;
     let selectedDirectories = inventory.directories.filter(
       (next) => !visited.has(next) && input.allowUrl(next),
     );
@@ -345,6 +357,9 @@ export async function collectRenderedInventory(input: {
       complete: true,
       ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
       ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+      ...(input.listsOnlyActiveOpenings
+        ? { listsOnlyActiveOpenings: true }
+        : {}),
       notes: [
         `${cards.size} listings collected from ${pagesRead} rendered batches; ${stoppedAtBoundary ? "all in-window batches covered" : "every observed forward control is exhausted"}.`,
         ...stopNotes,

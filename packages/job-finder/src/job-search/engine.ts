@@ -15,6 +15,7 @@ import {
   cardScreeningFingerprint,
   collectSource,
   decideUndatedPaginationContinuation,
+  listsOnlyActiveOpeningsForUrl,
   screenCards,
   selectRelevantDirectories,
   readListings,
@@ -299,7 +300,10 @@ export function createListingSearchEngine(deps: {
         ...(artifact?.searchGuidance ?? []),
         ...(target.customInstructions ? [target.customInstructions] : []),
       ];
-      const toCards = (jobs: readonly JobPosting[]): ListingCard[] =>
+      const toCards = (
+        jobs: readonly JobPosting[],
+        activeOpenings = false,
+      ): ListingCard[] =>
         jobs.map((job) => ({
           url: job.canonicalUrl,
           title: job.title,
@@ -320,6 +324,7 @@ export function createListingSearchEngine(deps: {
             ? { locationHint: job.location }
             : {}),
           ...(job.postedAt ? { postedAt: job.postedAt } : {}),
+          ...(activeOpenings ? { listsOnlyActiveOpenings: true } : {}),
           ...(job.searchRejection?.category === "closed"
             ? { closed: true }
             : {}),
@@ -369,6 +374,9 @@ export function createListingSearchEngine(deps: {
             resumed: true,
           };
         const startUrl = portalUrl ?? target.startingUrl;
+        const activeOpeningsFallback =
+          listsOnlyActiveOpeningsForUrl(target.startingUrl) ||
+          (portalUrl ? listsOnlyActiveOpeningsForUrl(portalUrl) : false);
         const resumeUrl =
           earlier && /^https?:/iu.test(earlier.currentUrl)
             ? earlier.currentUrl
@@ -447,7 +455,7 @@ export function createListingSearchEngine(deps: {
                 input.message(
                   `Collected ${checkpoint.collectedJobs.length} listing cards; remaining batches are still being checked.`,
                 );
-                await input.onCards?.(toCards(changed));
+                await input.onCards?.(toCards(changed, activeOpeningsFallback));
                 for (const job of changed) accepted.set(job.canonicalUrl, job);
               }
               // A later detail can recover a rejected card. Publish its
@@ -504,7 +512,7 @@ export function createListingSearchEngine(deps: {
             aiClient: deps.aiClient,
           },
         );
-        const cards = toCards(result.jobs);
+        const cards = toCards(result.jobs, activeOpeningsFallback);
         const complete = result.agentMetadata
           ? result.agentMetadata.phaseCompletionMode === "structured_finish" &&
             result.agentMetadata.incomplete === false
@@ -539,6 +547,7 @@ export function createListingSearchEngine(deps: {
           ...(result.agentMetadata?.stoppedAtBoundary
             ? { stoppedAtBoundary: true }
             : {}),
+          ...(activeOpeningsFallback ? { listsOnlyActiveOpenings: true } : {}),
           ...(!complete && !needsYou ? { cutShort: true } : {}),
         };
         if (input.navigation) {
