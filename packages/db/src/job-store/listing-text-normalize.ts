@@ -10,34 +10,121 @@ export function normalizeListingWhitespace(value: string): string {
 }
 
 export const CARD_VOLATILE_BADGE_LINE =
-  /^(?:(?:(?:Posted|Reposted|Updated|Active)\s+)?(?:(?:<\s*)?\d+\+?\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|m|h|d|w|mo)\s+ago|today|yesterday|just\s+now)|Posted:\s+\d{4}-\d{2}-\d{2}|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+applicants?)$/iu;
+  /^(?:(?:(?:Posted|Reposted|Updated|Active|Published)\s*:?\s*(?:[^\p{L}\p{N}<]+\s*)?)?(?:(?:(?:<\s*)?\d+\+?|an?)\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|m|h|d|w|mo)\s+ago|today|yesterday|just\s+now)|(?:Posted|Updated|Published):\s+\d{4}-\d{2}-\d{2}|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Actively\s+(?:hiring|recruiting)|Easy\s+Apply|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+(?:applicants?|people\s+clicked\s+apply))$/iu;
 
-const INLINE_VOLATILE_SEGMENT =
-  /^(?:(?:(?:Posted|Reposted|Updated|Active)\s+)?(?:(?:<\s*)?\d+\+?\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|m|h|d|w|mo)\s+ago|today|yesterday|just\s+now)|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+applicants?)$/iu;
+const LEGACY_V3_CARD_VOLATILE_BADGE_LINE =
+  /^(?:(?:(?:Posted|Reposted|Updated|Active)\s+)?(?:(?:<\s*)?\d+\+?\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|m|h|d|w|mo)\s+ago|today|yesterday|just\s+now)|Posted:\s+\d{4}-\d{2}-\d{2}|Be\s+an\s+Early\s+Applicant|Early\s+applicant|Be\s+among\s+the\s+first\s+\d+\s+applicants?|(?:Over\s+)?\d+\+?\s+applicants?)$/iu;
 
 const TRAILING_RECOMMENDATION_HEADING =
   /^(?:#{1,6}\s+)?(?:\*\*)?(?:similar\s+jobs|similar\s+companies\s+hiring|related\s+jobs|recommended\s+jobs|more\s+jobs\s+like\s+this|people\s+also\s+viewed|jobs\s+you\s+may\s+like|explore\s+top\s+content[^\n]*)(?:\*\*)?:?$/iu;
 
 const SECTION_HEADING_LINE = /^(?:#{1,6}\s+\S|\*\*[^*]{2,80}\*\*:?$)/u;
 
+const TRAILING_FOOTER_NAV_LINE =
+  /(?:privacy\s+policy.*terms\s+of\s+service|terms\s+of\s+service.*privacy\s+policy|report\s+job|view\s+all\s+jobs\s+at\s+\S)/iu;
+
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(https?:\/\/[^)]+\)/giu;
 
-export function normalizeCardText(value: string): string {
+const BARE_IMAGE_URL_RE =
+  /https?:\/\/\S+\.(?:png|jpe?g|webp|gif|svg|avif|ico)(?:\?\S*)?/giu;
+
+const STRUCTURED_METADATA_LINE = /^[A-Za-z][A-Za-z0-9 /_-]{1,36}:\s+\S/u;
+const VOLATILE_METADATA_KEY = /^(?:Posted|Updated|Published|Active):/iu;
+const PROSE_SUMMARY_METADATA_KEY =
+  /^(?:(?:result[- ]?card|listing[- ]?card|card|role|job|posting)\s+)?(?:summary|blurb|snippet|excerpt|overview|description)(?:\s+from\s+[^:]{1,40})?:/iu;
+
+function normalizeCardTextWithBadgePattern(
+  value: string,
+  badgePattern: RegExp,
+): string {
   const cleanedLines: string[] = [];
   for (const rawLine of value.replace(/\r\n?/gu, "\n").split("\n")) {
     const trimmed = rawLine.trim();
-    if (!trimmed || CARD_VOLATILE_BADGE_LINE.test(trimmed)) continue;
+    if (!trimmed || badgePattern.test(trimmed)) continue;
     if (/\s*[•·|]\s*/u.test(trimmed)) {
       const parts = trimmed
         .split(/\s*[•·|]\s*/u)
         .map((part) => part.trim())
-        .filter((part) => part && !INLINE_VOLATILE_SEGMENT.test(part));
+        .filter((part) => part && !badgePattern.test(part));
       if (parts.length > 0) cleanedLines.push(parts.join(" | "));
     } else {
       cleanedLines.push(trimmed);
     }
   }
   return normalizeListingWhitespace(cleanedLines.join("\n"));
+}
+
+export function normalizeCardText(value: string): string {
+  return normalizeCardTextWithBadgePattern(value, CARD_VOLATILE_BADGE_LINE);
+}
+
+/** Pre-expansion `v3:` card text normalizer for silent baseline upgrades. */
+export function normalizeLegacyV3CardText(value: string): string {
+  return normalizeCardTextWithBadgePattern(
+    value,
+    LEGACY_V3_CARD_VOLATILE_BADGE_LINE,
+  );
+}
+
+/**
+ * Normalizes location strings for repeat-merge comparison so separator
+ * formatting variance ("Milan • Bari • Rome, Italy" vs "Milan, Bari, Rome, Italy"
+ * or "Poland – Remote" vs "Poland - Remote") does not spuriously invalidate fit,
+ * while any added, removed, or changed location word still compares unequal.
+ */
+export function normalizeLocationForCompare(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/(?:[•·|–—/,;()]+|\s+-\s+)/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+export function locationsMateriallyEqual(left: string, right: string): boolean {
+  const normLeft = normalizeLocationForCompare(left);
+  const normRight = normalizeLocationForCompare(right);
+  return normLeft.length > 0 && normLeft === normRight;
+}
+
+/**
+ * Normalizes compact metadata fields (employment type, seniority, salary text)
+ * so formatting-only dash/hyphen/case differences ("Full-Time" vs "Full Time",
+ * "$80k – $100k" vs "$80k - $100k") do not spuriously invalidate fit on
+ * unchanged repeat full reads.
+ */
+export function normalizeCompactFieldForCompare(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[–—-]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * Extracts stable structured `Key: Value` metadata lines from card text
+ * (excluding volatile date/age/applicant lines) so real structured feed
+ * metadata edits (e.g. `Work Authorization: US only`, `Application deadline: ...`)
+ * remain detectable while LLM-paraphrased browser card prose summaries do not
+ * churn unchanged full reads.
+ */
+export function extractStructuredCardMetadataLines(value: string): string[] {
+  const lines: string[] = [];
+  for (const rawLine of value.replace(/\r\n?/gu, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+    if (
+      !trimmed ||
+      CARD_VOLATILE_BADGE_LINE.test(trimmed) ||
+      VOLATILE_METADATA_KEY.test(trimmed) ||
+      PROSE_SUMMARY_METADATA_KEY.test(trimmed)
+    ) {
+      continue;
+    }
+    if (STRUCTURED_METADATA_LINE.test(trimmed)) {
+      lines.push(normalizeListingWhitespace(trimmed).toLowerCase());
+    }
+  }
+  lines.sort();
+  return lines;
 }
 
 function isTrailingRecommendationBlock(
@@ -55,7 +142,11 @@ function isTrailingRecommendationBlock(
     ) {
       return false;
     }
-    if (trimmed.length >= 200 && !trimmed.includes("http")) {
+    if (
+      trimmed.length >= 360 &&
+      !trimmed.includes("http") &&
+      !TRAILING_FOOTER_NAV_LINE.test(trimmed)
+    ) {
       return false;
     }
   }
@@ -68,8 +159,11 @@ export function canonicalizeDescriptionForMerge(value: string): string {
   const keptLines: string[] = [];
   for (let index = 0; index < rawLines.length; index += 1) {
     const rawLine = rawLines[index]!;
-    // Strip rotating CDN image URLs while preserving meaningful image alt text.
-    const trimmed = rawLine.replace(MARKDOWN_IMAGE_RE, "$1").trim();
+    // Strip rotating CDN image URLs (markdown or bare) while preserving meaningful alt/label text.
+    const trimmed = rawLine
+      .replace(MARKDOWN_IMAGE_RE, "$1")
+      .replace(BARE_IMAGE_URL_RE, "")
+      .trim();
     if (
       charCount >= 200 &&
       TRAILING_RECOMMENDATION_HEADING.test(trimmed) &&

@@ -7083,8 +7083,7 @@ test("continuously folds superseded browser search pages at 48K checkpoints whil
     turnChars.reduce((a, b) => a + b, 0) / turnChars.length;
   // Without 48K continuous folding, 8 full pages would exceed ~300K+ chars.
   const estimatedUncompactedPeak = singlePageViewChars * totalPages;
-  const estimatedUncompactedAvg =
-    (singlePageViewChars * (totalPages + 1)) / 2;
+  const estimatedUncompactedAvg = (singlePageViewChars * (totalPages + 1)) / 2;
   console.info("Browser search 8-page compaction footprint:", {
     avgUncompactedChars: Math.round(estimatedUncompactedAvg),
     avgCompactedChars: Math.round(avgCompactedChars),
@@ -7438,4 +7437,393 @@ test("readResultsPage automatically halves oversized chunks when the extraction 
 
   expect(attemptedLengths.some((len) => len > 20_000)).toBe(true);
   expect(result.jobs).toHaveLength(30);
+});
+
+test("known-posting annotations mark already-applied/shortlisted cards on listing views and skip LLM extraction when all structured cards are locked and no unframed listings remain", async () => {
+  const appliedUrl = "https://jobs.example.test/roles/applied-7422";
+  const shortlistedUrl = "https://jobs.example.test/roles/shortlisted-7423";
+  const pageText = [
+    `[Page item 1]\nSenior Backend Engineer → ${appliedUrl}\nAcme Corp — Prishtina\n[End page item 1]`,
+    `[Page item 2]\nPlatform Engineer → ${shortlistedUrl}\nBeta Labs — Remote\n[End page item 2]`,
+    "Next page → https://jobs.example.test/jobs?page=3",
+  ].join("\n");
+  const resultsObs = rawPage({
+    url: "https://jobs.example.test/jobs?page=2",
+    title: "Open Roles — Page 2",
+    bodyText: pageText,
+    links: [
+      {
+        index: 0,
+        label: "Senior Backend Engineer",
+        href: appliedUrl,
+        target: "",
+        visible: true,
+        topOffset: 40,
+      },
+      {
+        index: 1,
+        label: "Platform Engineer",
+        href: shortlistedUrl,
+        target: "",
+        visible: true,
+        topOffset: 80,
+      },
+    ],
+  });
+
+  const lookupKnownUrls = Object.assign(
+    (urls: readonly string[]) =>
+      Promise.resolve(
+        urls.filter((url) => url === appliedUrl || url === shortlistedUrl),
+      ),
+    {
+      lookupKnownPostings: (queries: readonly { url?: string | null }[]) => {
+        const out = new Map<
+          number,
+          {
+            status: "applied" | "shortlisted";
+            locked: boolean;
+            matchedBy: "url";
+            complete: boolean;
+          }
+        >();
+        queries.forEach((query, index) => {
+          if (query.url === appliedUrl) {
+            out.set(index, {
+              status: "applied",
+              locked: true,
+              matchedBy: "url",
+              complete: true,
+            });
+          } else if (query.url === shortlistedUrl) {
+            out.set(index, {
+              status: "shortlisted",
+              locked: true,
+              matchedBy: "url",
+              complete: true,
+            });
+          }
+        });
+        return Promise.resolve(out);
+      },
+    },
+  );
+
+  const extractJobsFromPage = vi.fn<JobExtractor["extractJobsFromPage"]>(() =>
+    Promise.resolve([]),
+  );
+  const seenPrompts: string[] = [];
+  let turn = 0;
+
+  const result = await runJobSearchAgent({
+    hands: hands({ current: resultsObs }),
+    config: config({
+      inventoryOnly: true,
+      lookupKnownUrls,
+    }),
+    jobExtractor: { extractJobsFromPage },
+    llmClient: {
+      chatWithTools: (messages) => {
+        seenPrompts.push(
+          messages
+            .map((m) => (typeof m.content === "string" ? m.content : ""))
+            .join("\n---\n"),
+        );
+        turn += 1;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `known_${turn}`,
+              type: "function" as const,
+              function:
+                turn === 1
+                  ? {
+                      name: "extract_jobs",
+                      arguments: JSON.stringify({ pageType: "search_results" }),
+                    }
+                  : {
+                      name: "finish",
+                      arguments: JSON.stringify({
+                        reason: "All cards on this page are already known.",
+                        coverageComplete: true,
+                      }),
+                    },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  // Zero-LLM fast-path: all 2 structured cards were locked in DB and only a
+  // pagination link remained outside item wrappers.
+  expect(extractJobsFromPage).not.toHaveBeenCalled();
+  expect(result.jobs).toEqual([]);
+  // First turn observation carried [already applied], [already shortlisted], and coverage counts.
+  expect(seenPrompts[0]).toContain("[Page item 1] [already applied]");
+  expect(seenPrompts[0]).toContain("[Page item 2] [already shortlisted]");
+  expect(seenPrompts[0]).toContain(
+    "Known-posting coverage on this view: 0 new, 2 already known (1 already applied, 1 already shortlisted).",
+  );
+  // Second turn received the zero-LLM extract_jobs tool result with coverage + pagination progress.
+  expect(seenPrompts[1]).toContain(
+    "No new postings were read from this page. Already-saved cards (1 already applied, 1 already shortlisted) were omitted before reading.",
+  );
+  expect(seenPrompts[1]).toContain(
+    "Known-posting coverage on this view: 0 new, 2 already known (1 already applied, 1 already shortlisted).",
+  );
+  expect(seenPrompts[1]).toContain("2 already-saved listings were skipped");
+});
+
+test("extraction still runs when unframed featured links sit outside locked page items or when unapplied found cards remain, and Thorough prompts never instruct early stop on known cards", async () => {
+  const appliedUrl = "https://jobs.example.test/roles/applied-7422";
+  const featuredUrl = "https://jobs.example.test/roles/featured-9999";
+  const foundUrl = "https://jobs.example.test/roles/unapplied-found";
+  const resultsObs = rawPage({
+    url: "https://jobs.example.test/jobs?page=1",
+    title: "Open Roles",
+    bodyText: [
+      `Featured: Principal Engineer → ${featuredUrl}`,
+      `[Page item 1]\nSenior Backend Engineer → ${appliedUrl}\nAcme\n[End page item 1]`,
+      `[Page item 2]\nSaved Unapplied Role → ${foundUrl}\nBeta\n[End page item 2]`,
+    ].join("\n"),
+    links: [],
+  });
+
+  const lookupKnownUrls = Object.assign(
+    (urls: readonly string[]) =>
+      Promise.resolve(urls.filter((url) => url === appliedUrl)),
+    {
+      lookupKnownPostings: (queries: readonly { url?: string | null }[]) => {
+        const out = new Map<
+          number,
+          {
+            status: "applied" | "saved";
+            locked: boolean;
+            matchedBy: "url";
+            complete: boolean;
+          }
+        >();
+        queries.forEach((query, index) => {
+          if (query.url === appliedUrl) {
+            out.set(index, {
+              status: "applied",
+              locked: true,
+              matchedBy: "url",
+              complete: true,
+            });
+          } else if (query.url === foundUrl) {
+            out.set(index, {
+              status: "saved",
+              locked: false,
+              matchedBy: "url",
+              complete: true,
+            });
+          }
+        });
+        return Promise.resolve(out);
+      },
+    },
+  );
+
+  const extractJobsFromPage = vi.fn<JobExtractor["extractJobsFromPage"]>(
+    ({ pageText }) => {
+      expect(pageText).not.toContain(appliedUrl);
+      expect(pageText).toContain(featuredUrl);
+      expect(pageText).toContain(foundUrl);
+      return Promise.resolve([
+        {
+          ...posting("Principal Engineer", "FeaturedCo", "featured-9999"),
+          canonicalUrl: featuredUrl,
+        },
+        {
+          ...posting("Saved Unapplied Role", "Beta", "found-1"),
+          canonicalUrl: foundUrl,
+        },
+      ]);
+    },
+  );
+  const systemPrompts: string[] = [];
+  let turn = 0;
+
+  const result = await runJobSearchAgent({
+    hands: hands({ current: resultsObs }),
+    config: config({
+      inventoryOnly: true,
+      lookupKnownUrls,
+      promptContext: {
+        ...config().promptContext,
+        searchRequest: {
+          intent: "",
+          freshness: "any",
+          sourceIds: ["board"],
+          depth: "thorough",
+        },
+      },
+    }),
+    jobExtractor: { extractJobsFromPage },
+    llmClient: {
+      chatWithTools: (messages) => {
+        if (messages[0]?.role === "system") {
+          systemPrompts.push(String(messages[0].content));
+        }
+        turn += 1;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `unframed_${turn}`,
+              type: "function" as const,
+              function:
+                turn === 1
+                  ? {
+                      name: "extract_jobs",
+                      arguments: JSON.stringify({ pageType: "search_results" }),
+                    }
+                  : {
+                      name: "finish",
+                      arguments: JSON.stringify({
+                        reason: "Done.",
+                        coverageComplete: true,
+                      }),
+                    },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(extractJobsFromPage).toHaveBeenCalledTimes(1);
+  // Locked applied posting was omitted; both unframed featured role and
+  // unapplied `found` posting flowed through so closure/edit detection stays intact.
+  expect(result.jobs.map((j) => j.canonicalUrl).sort()).toEqual([
+    featuredUrl,
+    foundUrl,
+  ]);
+  expect(systemPrompts[0]).toContain(
+    "In Thorough search, already-known cards from earlier runs are never a reason to stop paginating",
+  );
+  expect(systemPrompts[0]).not.toContain(
+    "when the current view or consecutive pages show 0 new cards and only already-known listings, stop cleanly",
+  );
+});
+
+test("unstructured listing extraction annotates known extracted cards, suppresses exact-match locked postings, and keeps incomplete found rows readable", async () => {
+  const appliedUrl = "https://jobs.example.test/roles/locked-applied";
+  const incompleteUrl = "https://jobs.example.test/roles/incomplete-found";
+  const freshUrl = "https://jobs.example.test/roles/brand-new";
+  // Unstructured listing text (no [Page item N] wrappers) so extractJobsFromPage runs.
+  const resultsObs = rawPage({
+    url: "https://jobs.example.test/board",
+    title: "Board",
+    bodyText:
+      "Senior Backend Engineer — Acme\nLegacy Role — Beta\nStaff Systems Engineer — Gamma",
+    links: [],
+  });
+
+  const lookupKnownUrls = Object.assign(
+    (urls: readonly string[]) =>
+      Promise.resolve(urls.filter((url) => url === appliedUrl)),
+    {
+      lookupKnownPostings: (queries: readonly { url?: string | null }[]) => {
+        const out = new Map<
+          number,
+          {
+            status: "applied" | "saved";
+            locked: boolean;
+            matchedBy: "url";
+            complete: boolean;
+          }
+        >();
+        queries.forEach((query, index) => {
+          if (query.url === appliedUrl) {
+            out.set(index, {
+              status: "applied",
+              locked: true,
+              matchedBy: "url",
+              complete: true,
+            });
+          } else if (query.url === incompleteUrl) {
+            out.set(index, {
+              status: "saved",
+              locked: false,
+              matchedBy: "url",
+              complete: false,
+            });
+          }
+        });
+        return Promise.resolve(out);
+      },
+    },
+  );
+
+  const toolResults: string[] = [];
+  let turn = 0;
+  const result = await runJobSearchAgent({
+    hands: hands({ current: resultsObs }),
+    config: config({
+      inventoryOnly: true,
+      lookupKnownUrls,
+    }),
+    jobExtractor: {
+      extractJobsFromPage: () =>
+        Promise.resolve([
+          {
+            ...posting("Senior Backend Engineer", "Acme", "locked"),
+            canonicalUrl: appliedUrl,
+          },
+          {
+            ...posting("Legacy Role", "Beta", "incomplete"),
+            canonicalUrl: incompleteUrl,
+          },
+          {
+            ...posting("Staff Systems Engineer", "Gamma", "fresh"),
+            canonicalUrl: freshUrl,
+          },
+        ]),
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        for (const msg of messages) {
+          if (msg.role === "tool" && typeof msg.content === "string") {
+            toolResults.push(msg.content);
+          }
+        }
+        turn += 1;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `unstruct_${turn}`,
+              type: "function" as const,
+              function:
+                turn === 1
+                  ? {
+                      name: "extract_jobs",
+                      arguments: JSON.stringify({ pageType: "search_results" }),
+                    }
+                  : {
+                      name: "finish",
+                      arguments: JSON.stringify({
+                        reason: "Done.",
+                        coverageComplete: true,
+                      }),
+                    },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  // Exact-match applied posting suppressed from collected; incomplete found + brand-new kept!
+  expect(result.jobs.map((j) => j.canonicalUrl).sort()).toEqual([
+    freshUrl,
+    incompleteUrl,
+  ]);
+  expect(toolResults.join("\n")).toContain(
+    "Senior Backend Engineer at Acme [already applied]",
+  );
+  expect(toolResults.join("\n")).toContain(
+    "Legacy Role at Beta [already saved — incomplete]",
+  );
 });

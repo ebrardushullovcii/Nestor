@@ -22,6 +22,10 @@ import { runJobCommand } from "../services/job-commands";
 import { getJobStore } from "../services/job-store";
 import { createSourceHandoffs } from "../services/job-finder/source-handoffs";
 import { registerServiceStopper } from "../services/service-stoppers";
+import {
+  createNeedsYouTriageRunner,
+  registerNeedsYouTriageRoute,
+} from "./needs-you-triage";
 
 let sourceHandoffs: Promise<ReturnType<typeof createSourceHandoffs>> | null =
   null;
@@ -155,6 +159,13 @@ function announceAiAccessChanges(): void {
 
 export function registerNeedsYouRoutes(ipcMain: IpcMain): void {
   announceAiAccessChanges();
+  registerNeedsYouTriageRoute(
+    ipcMain,
+    createNeedsYouTriageRunner({
+      store: getApplicationStore,
+      startApplying: applicationService,
+    }),
+  );
   ipcMain.handle(NEEDS_YOU_AI_ACCOUNT_CHANNEL, (event, request: unknown) => {
     if (event.senderFrame !== event.sender.mainFrame)
       throw new Error("Not allowed.");

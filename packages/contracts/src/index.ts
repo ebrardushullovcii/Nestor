@@ -71,6 +71,7 @@ export * from "./job-sites";
 
 export * from "./source-access";
 export * from "./needs-you-commands";
+export * from "./needs-you-triage";
 export * from "./application-answer-dependencies";
 export * from "./profile-store";
 export * from "./preferences-store";

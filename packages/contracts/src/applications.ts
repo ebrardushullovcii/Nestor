@@ -6,7 +6,10 @@ import { SourceAccessReferenceSchema } from "./source-access";
 import { optionalStoredField } from "./stored-json";
 import { z } from "zod";
 import { ApplicationQuestionAskReasonSchema } from "./application-question-reason";
-import { CandidateAnswerKindSchema } from "./profile";
+import {
+  CandidateAnswerKindSchema,
+  ProfileAnswerTargetSchema,
+} from "./profile";
 
 import {
   ApplyEmployerNeedsYouNoticeSchema,
@@ -311,6 +314,26 @@ export const FormAnswerScopeSchema = z
   .strict();
 export type FormAnswerScope = z.infer<typeof FormAnswerScopeSchema>;
 
+/**
+ * Where an answer belongs. `global`: the person's own fact, saved for every
+ * site and employer. `employer`: true only for this employer's form (an
+ * essay, a role-specific question). The apply model may say which at ask
+ * time; the person decides when answering.
+ */
+export const NeedsYouAnswerScopeSchema = z.enum(["global", "employer"]);
+export type NeedsYouAnswerScope = z.infer<typeof NeedsYouAnswerScopeSchema>;
+
+/** Optional links the apply model can give a question when it asks. */
+export const NeedsYouFactLinksSchema = z.object({
+  answerScope: NeedsYouAnswerScopeSchema.optional(),
+  /** The typed Profile field this answer fills. */
+  profileTarget: ProfileAnswerTargetSchema.optional(),
+  /** A stable name for the fact, shared by every form that asks it. */
+  factKey: z.string().trim().min(1).max(200).optional(),
+  /** An earlier open item asking the same fact. */
+  sameAsTaskId: z.number().int().positive().optional(),
+});
+
 export const NeedsYouTaskSchema = z.object({
   askReason: ApplicationQuestionAskReasonSchema.optional(),
   id: z.number().int().positive(),
@@ -341,6 +364,9 @@ export const NeedsYouTaskSchema = z.object({
       count: z.number().int().positive(),
     })
     .optional(),
+  ...NeedsYouFactLinksSchema.shape,
+  /** Set aside by the person for later; it never holds up other jobs at the employer. */
+  parkedAt: IsoDateTimeSchema.optional(),
 });
 export type NeedsYouTask = z.infer<typeof NeedsYouTaskSchema>;
 
@@ -402,6 +428,7 @@ export const RequestNeedsYouInputSchema = NeedsYouTaskSchema.omit({
   openedAt: true,
   source: true,
   waitingFor: true,
+  parkedAt: true,
 })
   .extend({
     applicationId: ApplicationIdSchema,
@@ -451,6 +478,13 @@ export const AnswerNeedsYouInputSchema = z
     id: z.number().int().positive(),
     answer: z.string().min(1).max(20000),
     remember: z.boolean(),
+    /**
+     * `global` saves the answer for every site and employer (and the
+     * Profile when `profileTarget` is given) and continues every open item
+     * linked to the same fact. Omitted keeps `remember`'s own scope.
+     */
+    answerScope: NeedsYouAnswerScopeSchema.optional(),
+    profileTarget: ProfileAnswerTargetSchema.optional(),
   })
   .strict();
 export type AnswerNeedsYouInput = z.infer<typeof AnswerNeedsYouInputSchema>;
@@ -540,6 +574,8 @@ export const SavedFormAnswersQuerySchema = z
     after: z.number().int().nonnegative().default(0),
     text: z.string().trim().max(200).default(""),
     limit: z.number().int().min(1).max(200).default(50),
+    /** true: only answers kept to one site; false: only answers for every site. */
+    siteScoped: z.boolean().optional(),
   })
   .strict();
 export type SavedFormAnswersQuery = z.input<typeof SavedFormAnswersQuerySchema>;

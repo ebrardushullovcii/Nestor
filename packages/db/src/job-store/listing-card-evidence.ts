@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import type { FoundJob, ListingCard } from "@nestor/contracts";
-import { normalizeUrl, sanitizeApplyUrl } from "./found-jobs";
+import { normalizeUrl, sameEmployer, sanitizeApplyUrl } from "./found-jobs";
 import { toWorkModeMask } from "./job-list";
 import {
   CARD_VOLATILE_BADGE_LINE,
   normalizeCardText,
+  normalizeLegacyV3CardText,
   normalizeListingWhitespace,
 } from "./listing-text-normalize";
+import { effectiveSubmittedLedgerOutcomes } from "./sent-postings";
 import type { Statements } from "./statements";
 
 export const LISTING_CARD_EVIDENCE_SCHEMA = `
@@ -124,7 +126,8 @@ function legacyJsonMetadataMatchesCard(
       const key = name.trim();
       if (!key || value === null || value === undefined) continue;
       const formatted = formatLegacyMetaValue(value);
-      if (formatted) legacyCustom.push(text(`${key}: ${formatted}`).toLowerCase());
+      if (formatted)
+        legacyCustom.push(text(`${key}: ${formatted}`).toLowerCase());
     }
   }
   const newCustom = bodyLines
@@ -257,6 +260,36 @@ function cardFingerprint(card: ListingCard): string {
           workModes: [...card.providerFacts.workModes].sort(),
           employmentType: card.providerFacts.employmentType,
           salaryText: card.providerFacts.salaryText,
+          applyUrl: card.providerFacts.applyUrl
+            ? normalizeUrl(card.providerFacts.applyUrl)
+            : card.providerFacts.applyUrl,
+        }
+      : undefined,
+  })}`;
+}
+
+/**
+ * Exact pre-expansion `v3:` card fingerprint (earlier badge pattern + raw
+ * `providerFacts.applyUrl`) so existing stored `v3:` baselines upgrade
+ * silently without triggering a one-time mass re-read on deploy.
+ */
+function legacyV3CardFingerprint(card: ListingCard): string {
+  return `${CARD_FINGERPRINT_VERSION}${hash({
+    title: card.title,
+    text: normalizeLegacyV3CardText(card.text),
+    company: card.companyHint,
+    location: card.locationHint,
+    closed: card.closed ?? false,
+    sourceJobId: card.sourceJobId,
+    listingText:
+      card.listingText === undefined ? undefined : text(card.listingText),
+    providerFacts: card.providerFacts
+      ? {
+          company: card.providerFacts.company,
+          location: card.providerFacts.location,
+          workModes: [...card.providerFacts.workModes].sort(),
+          employmentType: card.providerFacts.employmentType,
+          salaryText: card.providerFacts.salaryText,
           applyUrl: card.providerFacts.applyUrl,
         }
       : undefined,
@@ -286,6 +319,71 @@ function storedListing(sql: Statements, id: number): StoredListing {
     FROM jobs j JOIN job_details d ON d.job_id=j.id WHERE j.id=?`).get(
     id,
   ) as unknown as StoredListing;
+}
+
+interface StoredListingWithLock extends StoredListing {
+  stage: string;
+  hide_owner: string | null;
+  has_sent_app: number;
+  has_active_app: number;
+  has_send_outcome: number;
+}
+
+function storedListingWithLock(
+  sql: Statements,
+  id: number,
+): StoredListingWithLock | undefined {
+  return sql(
+    `SELECT j.id,j.title,j.company,j.location,j.work_modes,j.salary_text,j.apply_url,
+            d.description,d.seniority,d.employment_type,d.salary_min,d.salary_max,d.salary_currency,
+            coalesce(json_extract(d.facts_json,'$.fullListingRead'),0) AS full_read,
+            j.stage,
+            j.hide_owner,
+            EXISTS(
+              SELECT 1 FROM applications a
+              WHERE a.job_id = j.id
+                AND (a.submitted_at IS NOT NULL OR a.state IN ('submitted','uncertain'))
+            ) AS has_sent_app,
+            EXISTS(
+              SELECT 1 FROM applications a
+              WHERE a.job_id = j.id
+                AND a.state IN ('queued','running','submitting','needs_you','ready')
+            ) AS has_active_app,
+            EXISTS(
+              SELECT 1 FROM send_outcomes so
+              WHERE so.job_id = CAST(j.id AS TEXT)
+            ) AS has_send_outcome
+     FROM jobs j JOIN job_details d ON d.job_id=j.id WHERE j.id=?`,
+  ).get(id) as StoredListingWithLock | undefined;
+}
+
+/**
+ * Postings already submitted/applied (always) or complete rows past `found`
+ * (`shortlisted`, `resume`, active application, or person-dismissed `hidden`)
+ * never trigger repeat discovery detail reads. System-hidden `age_retention`
+ * rows and incomplete non-applied rows stay refreshable so reposts and
+ * partial-read completions still run.
+ */
+function isLockedListingRow(
+  sql: Statements,
+  row: StoredListingWithLock,
+): boolean {
+  const isApplied =
+    row.stage === "applied" ||
+    row.has_sent_app === 1 ||
+    (row.has_send_outcome === 1 &&
+      effectiveSubmittedLedgerOutcomes(sql, row.id).length > 0);
+  if (isApplied) return true;
+  if (row.stage === "hidden") {
+    return row.hide_owner === null || row.hide_owner === "person";
+  }
+  const complete = row.full_read === 1 && text(row.description).length > 0;
+  if (!complete) return false;
+  return (
+    row.stage === "shortlisted" ||
+    row.stage === "resume" ||
+    row.has_active_app === 1
+  );
 }
 
 /** Legacy application routes without a demonstrated connection need one own-page read.
@@ -371,7 +469,8 @@ function providerCardMatchesStoredRow(
     // Allow feeds that omit applyUrl when the saved row only points at the
     // listing URL itself or a followed board redirect; refresh if the feed
     // withdrew a previously supplied direct form URL.
-    const sameAsListing = normalizeUrl(row.apply_url) === normalizeUrl(card.url);
+    const sameAsListing =
+      normalizeUrl(row.apply_url) === normalizeUrl(card.url);
     const sameAsFollowed =
       Boolean(storedDetails?.followedUrl) &&
       normalizeUrl(row.apply_url) === normalizeUrl(storedDetails!.followedUrl!);
@@ -400,7 +499,11 @@ function legacyNeedsRead(card: ListingCard, row: StoredListing): boolean {
   const providerOmitsApplyUrl =
     card.providerFacts !== undefined &&
     sanitizeApplyUrl(card.providerFacts.applyUrl) === null;
-  if (!row.full_read || !description || (!row.apply_url && !providerOmitsApplyUrl))
+  if (
+    !row.full_read ||
+    !description ||
+    (!row.apply_url && !providerOmitsApplyUrl)
+  )
     return true;
   // Older readers could mark a description assembled from only the title
   // and location as complete. A new sighting should fetch the posting text.
@@ -464,20 +567,59 @@ export function prepareListingCards(
     cards: cards.map((card) => {
       const fingerprint = cardFingerprint(card),
         url = normalizeUrl(card.url);
-      const match = findJob.get(`url:${url}`) as { job_id: number } | undefined;
+      let match = findJob.get(`url:${url}`) as { job_id: number } | undefined;
+      let matchedById = false;
+      if (!match && card.sourceJobId?.trim()) {
+        match = findJob.get(
+          `id:${card.sourceId}:${card.sourceJobId.trim().toLowerCase()}`,
+        ) as { job_id: number } | undefined;
+        matchedById = match !== undefined;
+      }
       if (match) {
-        const row = storedListing(sql, match.job_id),
-          recordFingerprint = hash(row);
+        const storedWithLock = storedListingWithLock(sql, match.job_id);
+        if (!storedWithLock) {
+          return { ...card, evidenceFingerprint: fingerprint };
+        }
+        if (
+          matchedById &&
+          card.companyHint &&
+          !sameEmployer(storedWithLock.company, card.companyHint)
+        ) {
+          return { ...card, evidenceFingerprint: fingerprint };
+        }
+        if (isLockedListingRow(sql, storedWithLock)) {
+          return { ...card, evidenceFingerprint: fingerprint };
+        }
+        const {
+          stage: _stage,
+          hide_owner: _hideOwner,
+          has_sent_app: _hasSentApp,
+          has_active_app: _hasActiveApp,
+          has_send_outcome: _hasSendOutcome,
+          ...row
+        } = storedWithLock;
+        void _stage;
+        void _hideOwner;
+        void _hasSentApp;
+        void _hasActiveApp;
+        void _hasSendOutcome;
+        const recordFingerprint = hash(row);
         const prior = findEvidence.get(url, card.sourceId) as
           | { fingerprint: string; record_fingerprint: string }
           | undefined;
         const unfollowed = unfollowedBoardLink(sql, card, row);
         // Only run the legacy migration shortcut when no v2 evidence baseline
-        // exists yet. Once migrated, honor every change to the v2 fingerprint
-        // (including custom metadata or withdrawn provider apply URLs).
+        // exists yet. Once migrated, honor every change to the v3 fingerprint
+        // (while silently upgrading pre-expansion v3 baselines whose record
+        // fingerprint still matches).
         const alreadyMigrated =
           prior !== undefined &&
           prior.fingerprint.startsWith(CARD_FINGERPRINT_VERSION);
+        const canSilentlyUpgradeLegacyV3 =
+          alreadyMigrated &&
+          !card.closed &&
+          prior.record_fingerprint === recordFingerprint &&
+          prior.fingerprint === legacyV3CardFingerprint(card);
         const isProviderComplete =
           card.providerFacts !== undefined &&
           card.listingText !== undefined &&
@@ -496,7 +638,7 @@ export function prepareListingCards(
         const needsRefresh =
           !alreadyMigrated && isProviderComplete
             ? unfollowed || !providerCardMatchesStoredRow(sql, card, row)
-            : canSilentlyMigrateLegacyBrowser
+            : canSilentlyUpgradeLegacyV3 || canSilentlyMigrateLegacyBrowser
               ? unfollowed
               : (prior
                   ? prior.fingerprint !== fingerprint ||

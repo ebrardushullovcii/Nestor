@@ -350,7 +350,15 @@ function renderResult(result: AssistantToolResult): string {
             status: part.status,
           },
         ]
-      : [],
+      : part.type === "added_sources" && part.receiptId
+        ? [
+            {
+              receiptId: part.receiptId,
+              summary: part.summary,
+              status: part.status,
+            },
+          ]
+        : [],
   );
   if (changes?.length) lines.push(JSON.stringify({ changes }));
   if (result.data !== undefined) {

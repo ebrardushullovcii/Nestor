@@ -324,6 +324,25 @@ export const CandidateAnswerBankSchema = z.object({
 });
 export type CandidateAnswerBank = z.infer<typeof CandidateAnswerBankSchema>;
 
+/**
+ * Standing answers the person gives application forms again and again
+ * (Needs you "Save to Profile & all sites"). Each is the person's own words;
+ * the apply model reads them as facts. `standingFacts` holds other reusable
+ * personal facts as "question: answer" lines.
+ */
+export const CandidateApplicationFactsSchema = z.object({
+  /** In the person's words, e.g. "One month" (`workEligibility.noticePeriodDays` keeps the number). */
+  noticePeriod: NonEmptyStringSchema.nullable().default(null),
+  /** Whether and how they take contract / B2B work, in their words. */
+  contractB2bPreference: NonEmptyStringSchema.nullable().default(null),
+  /** Consent to AI-assisted screening or recorded AI interviews; null when never answered. */
+  aiScreeningConsent: z.boolean().nullable().default(null),
+  standingFacts: z.array(NonEmptyStringSchema).default([]),
+});
+export type CandidateApplicationFacts = z.infer<
+  typeof CandidateApplicationFactsSchema
+>;
+
 export const CandidateApplicationIdentitySchema = z.object({
   preferredEmail: NonEmptyStringSchema.nullable().default(null),
   preferredPhone: NonEmptyStringSchema.nullable().default(null),
@@ -415,6 +434,8 @@ export const CandidateProfileSchema = z.object({
   proofBank: z.array(CandidateProofBankEntrySchema).default([]),
   answerBank: CandidateAnswerBankSchema.default({}),
   applicationIdentity: CandidateApplicationIdentitySchema.default({}),
+  /** Absent in profiles from before it existed; read back as empty facts. */
+  applicationFacts: CandidateApplicationFactsSchema.optional(),
   skillGroups: CandidateSkillGroupSchema.default({}),
   targetRoles: z.array(NonEmptyStringSchema).default([]),
   locations: z.array(NonEmptyStringSchema).default([]),
@@ -427,3 +448,77 @@ export const CandidateProfileSchema = z.object({
   spokenLanguages: z.array(CandidateLanguageSchema).default([]),
 });
 export type CandidateProfile = z.infer<typeof CandidateProfileSchema>;
+
+/**
+ * Profile fields a Needs you answer can fill directly. `workAuthSummary` is
+ * `workEligibility.workAuthorizationInOwnWords`; a list target appends.
+ */
+export const PROFILE_ANSWER_TARGETS = {
+  githubUrl: { label: "GitHub", value: "text" },
+  linkedinUrl: { label: "LinkedIn", value: "text" },
+  portfolioUrl: { label: "Portfolio", value: "text" },
+  personalWebsiteUrl: { label: "Personal website", value: "text" },
+  phone: { label: "Phone", value: "text" },
+  currentLocation: { label: "Current location", value: "text" },
+  yearsExperience: { label: "Years of experience", value: "number" },
+  "workEligibility.workAuthorizationInOwnWords": {
+    label: "Work authorization",
+    value: "text",
+  },
+  "workEligibility.requiresVisaSponsorship": {
+    label: "Needs visa sponsorship",
+    value: "boolean",
+  },
+  "workEligibility.willingToRelocate": {
+    label: "Willing to relocate",
+    value: "boolean",
+  },
+  "workEligibility.willingToTravel": {
+    label: "Willing to travel",
+    value: "boolean",
+  },
+  "workEligibility.remoteEligible": {
+    label: "Can work remotely",
+    value: "boolean",
+  },
+  "workEligibility.noticePeriodDays": {
+    label: "Notice period (days)",
+    value: "number",
+  },
+  "workEligibility.availableStartDate": {
+    label: "Available from",
+    value: "text",
+  },
+  "applicationFacts.noticePeriod": { label: "Notice period", value: "text" },
+  "applicationFacts.contractB2bPreference": {
+    label: "Contract / B2B",
+    value: "text",
+  },
+  "applicationFacts.aiScreeningConsent": {
+    label: "AI screening consent",
+    value: "boolean",
+  },
+  "applicationFacts.standingFacts": { label: "Standing facts", value: "list" },
+} as const satisfies Record<
+  string,
+  { label: string; value: "text" | "number" | "boolean" | "list" }
+>;
+export type ProfileAnswerTarget = keyof typeof PROFILE_ANSWER_TARGETS;
+export const ProfileAnswerTargetSchema = z.enum(
+  Object.keys(PROFILE_ANSWER_TARGETS) as [
+    ProfileAnswerTarget,
+    ...ProfileAnswerTarget[],
+  ],
+);
+
+/** Whether a question with this input can fill `target` as given. */
+export function profileTargetFitsInput(
+  target: ProfileAnswerTarget,
+  input: "text" | "boolean" | "choice" | "multi_choice" | "number" | "file",
+): boolean {
+  const kind = PROFILE_ANSWER_TARGETS[target].value;
+  if (input === "file") return false;
+  if (kind === "list" || kind === "text") return input !== "multi_choice";
+  if (kind === "boolean") return input === "boolean";
+  return input === "number";
+}

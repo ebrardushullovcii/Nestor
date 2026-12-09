@@ -267,10 +267,12 @@ function compactPrompt(prompt: string): string {
 
 /**
  * Reads all currently unresolved application-linked `Needs you` items together
- * with the waiting application and job employer metadata.
+ * with the waiting application and job employer metadata. Items the person
+ * parked never hold up the employer, so they are left out unless asked for.
  */
 export function readOpenEmployerNeedsYouRows(
   store: Pick<JobStore, "sql">,
+  options: { includeParked?: boolean } = {},
 ): OpenEmployerNeedsYouRow[] {
   const rows = store
     .sql(
@@ -286,6 +288,7 @@ export function readOpenEmployerNeedsYouRows(
        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
        JOIN jobs j ON j.id = a.job_id
        WHERE t.resolved_at IS NULL
+         AND (? = 1 OR t.parked_at IS NULL)
          AND a.posting_closed = 0
          AND (a.disposition IS NULL OR a.disposition = 'blocked')
          AND a.submitted_at IS NULL
@@ -295,7 +298,7 @@ export function readOpenEmployerNeedsYouRows(
          )
        ORDER BY t.id, a.id`,
     )
-    .all() as Array<{
+    .all(options.includeParked ? 1 : 0) as Array<{
     task_id: number;
     kind: NeedsYouTask["kind"];
     prompt: string;
@@ -341,7 +344,10 @@ export function summarizeEmployerNeedsYouRows(
 
   const buckets = new Map<string, Bucket>();
   for (const row of rows) {
-    if (options.excludeJobId !== undefined && row.jobId === options.excludeJobId)
+    if (
+      options.excludeJobId !== undefined &&
+      row.jobId === options.excludeJobId
+    )
       continue;
     let bucket = buckets.get(row.employerKey);
     if (!bucket) {
@@ -466,7 +472,7 @@ export function openNeedsYouTaskIdsForEmployer(
   const trimmed = employer.trim();
   if (!trimmed) return [];
   const targetKey = normalizeEmployerKey(trimmed);
-  const rows = readOpenEmployerNeedsYouRows(store);
+  const rows = readOpenEmployerNeedsYouRows(store, { includeParked: true });
   const ids = new Set<number>();
   for (const row of rows) {
     if (
@@ -492,10 +498,11 @@ export function openNeedsYouTaskIdsForCompanyText(
     t.toLowerCase(),
   );
   if (tokens.length === 0) return [];
-  const rows = readOpenEmployerNeedsYouRows(store);
+  const rows = readOpenEmployerNeedsYouRows(store, { includeParked: true });
   const ids = new Set<number>();
   for (const row of rows) {
-    const haystack = `${row.company} ${row.employerKey} ${row.prompt}`.toLowerCase();
+    const haystack =
+      `${row.company} ${row.employerKey} ${row.prompt}`.toLowerCase();
     if (tokens.every((token) => haystack.includes(token))) {
       ids.add(row.taskId);
     }

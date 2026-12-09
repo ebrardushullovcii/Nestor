@@ -56,6 +56,7 @@ const PROFILE_TABLE: ScalarTable = {
     "workEligibility.willingToRelocate",
     "workEligibility.willingToTravel",
     "workEligibility.remoteEligible",
+    "applicationFacts.aiScreeningConsent",
   ],
   numbers: ["yearsExperience", "workEligibility.noticePeriodDays"],
   optional: profileFields.filter((key) => {
@@ -285,9 +286,15 @@ function initializeProfileStore(store: JobStore) {
     replace(input: StoredProfile): void {
       const next = StoredProfileSchema.parse(input);
       store.transaction(() => {
+        // A profile from before Application facts existed leaves them as saved.
+        const listKeys = Object.keys(ProfileListsSchema.shape).filter(
+          (key) =>
+            next.applicationFacts !== undefined ||
+            !key.startsWith("applicationFacts."),
+        );
         api.patch({
           fields: flatten(next, profileFields),
-          lists: flattenLists(next, Object.keys(ProfileListsSchema.shape)),
+          lists: flattenLists(next, listKeys),
         });
         for (const collection of ProfileRecordCollectionSchema.options) {
           const incoming = new Set(next[collection].map((row) => row.id));

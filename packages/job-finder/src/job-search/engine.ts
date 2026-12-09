@@ -50,6 +50,10 @@ import {
   readListingInBrowser,
 } from "../internal/browser-listing-read";
 import { coalesceScreening } from "./coalesce-screening";
+import {
+  createKnownUrlLookupWithDetails,
+  type KnownPostingDetailsLookup,
+} from "./known-postings";
 
 interface SearchInput {
   context: JobSearchContext;
@@ -66,6 +70,7 @@ export interface JobSearchEngine {
       onCards?: (cards: ListingCard[]) => Promise<void>;
       message(text: string): void;
       knownUrls(urls: readonly string[]): readonly string[];
+      lookupKnownPostings?: KnownPostingDetailsLookup;
       seenUrls?(
         cards: readonly Pick<SeenListingCard, "url" | "cardFingerprint">[],
         roleGoalsKey: string,
@@ -397,6 +402,15 @@ export function createListingSearchEngine(deps: {
           ...(remainingWork ? { remainingWork } : {}),
           ...(earlier?.unreadPages ? { unreadPages: earlier.unreadPages } : {}),
         };
+        const lookupKnownUrls = createKnownUrlLookupWithDetails({
+          ...(earlier && input.collectedUrls
+            ? { collectedUrls: (urls) => input.collectedUrls!(urls) }
+            : {}),
+          ...(input.lookupKnownPostings
+            ? { lookupKnownPostings: input.lookupKnownPostings }
+            : {}),
+          sourceId: target.id,
+        });
         const accepted = new Map<string, JobPosting>();
         // The runner bounds source navigation in its browser queue.
         // Do not also hold the detail-reader queue: a checkpoint can
@@ -424,12 +438,7 @@ export function createListingSearchEngine(deps: {
               ? { countryOptionFallbacks: context.countryOptionFallbacks }
               : {}),
             inventoryOnly: true,
-            ...(earlier && input.collectedUrls
-              ? {
-                  lookupKnownUrls: (urls: readonly string[]) =>
-                    Promise.resolve(input.collectedUrls!(urls)),
-                }
-              : {}),
+            ...(lookupKnownUrls ? { lookupKnownUrls } : {}),
             ...(earlier
               ? {
                   resumeCheckpoint: {

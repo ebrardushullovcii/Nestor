@@ -808,6 +808,33 @@ function AssistantSidebarPanel() {
         receiptId,
         await assistant?.captureContext({ mentions: [], attachments: [] }),
       ),
+    onRemoveSite: async (siteId) => {
+      const bridge = window.nestor?.jobs;
+      if (!bridge) return { status: "unavailable" };
+      const result = await bridge.run("remove_site", { id: siteId });
+      return result.removed
+        ? { status: "removed", undoId: result.undoId }
+        : { status: "already_removed" };
+    },
+    onUndoSiteChange: async (undoId) => {
+      const bridge = window.nestor?.jobs;
+      if (!bridge) return false;
+      const result = await bridge.run("undo_site_change", { undoId });
+      return result.changed > 0;
+    },
+    onCheckSitesExist: async (siteIds) => {
+      const bridge = window.nestor?.jobs;
+      if (!bridge) return new Set(siteIds);
+      const checked = await Promise.all(
+        siteIds.map(async (id) => ({
+          id,
+          site: await bridge.run("get_site", { id }),
+        })),
+      );
+      return new Set(
+        checked.filter((entry) => entry.site !== null).map((entry) => entry.id),
+      );
+    },
     onResolveProposal: resolveProposal,
     onAnswer: (questionId, answer) => {
       if (!assistant) return;

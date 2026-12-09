@@ -83,6 +83,7 @@ function parseProfileSection(value: string | null): ProfileSection | null {
     case "preferences":
     case "sources":
     case "files":
+    case "answers":
       return value;
     default:
       return null;
@@ -450,7 +451,9 @@ export function ProfileScreen(props: {
   // Job sources and Files hold no profile facts, so the assistant talks about
   // preferences while either tab is open.
   const copilotSection =
-    activeSection === "sources" || activeSection === "files"
+    activeSection === "sources" ||
+    activeSection === "files" ||
+    activeSection === "answers"
       ? "preferences"
       : activeSection;
   // The profile editor as the person sees it, for the assistant (ADR 0037):

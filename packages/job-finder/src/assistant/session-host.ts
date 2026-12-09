@@ -1555,7 +1555,8 @@ export class AssistantSessionHost {
         await this.repository.upsertChangeReceipt(receipt);
         // A card made earlier in this same turn is not stored yet.
         live.outputs.parts = live.outputs.parts.map((part) =>
-          part.type === "change" && part.receiptId === receipt.id
+          (part.type === "change" || part.type === "added_sources") &&
+          part.receiptId === receipt.id
             ? { ...part, status: receipt.status }
             : part,
         );
@@ -2446,7 +2447,7 @@ export class AssistantSessionHost {
     let changed = false;
     const parts = message.parts.map((part) => {
       if (
-        part.type === "change" &&
+        (part.type === "change" || part.type === "added_sources") &&
         part.receiptId === receipt.id &&
         part.status !== receipt.status
       ) {

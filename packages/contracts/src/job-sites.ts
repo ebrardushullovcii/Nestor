@@ -15,6 +15,9 @@ const SiteUrlSchema = z
     );
   }, "Use a public http or https address without credentials.");
 
+export const JobSiteAddedBySchema = z.enum(["user", "assistant"]);
+export type JobSiteAddedBy = z.infer<typeof JobSiteAddedBySchema>;
+
 export const JobSiteSchema = z.object({
   id: z.number().int().positive(),
   label: z.string().trim().min(1).max(300),
@@ -32,6 +35,10 @@ export const JobSiteSchema = z.object({
   lastDebugRunId: z.string().nullable(),
   lastVerifiedAt: z.string().nullable(),
   staleReason: z.string().nullable(),
+  addedBy: JobSiteAddedBySchema.default("user"),
+  batchId: z.string().max(200).nullable().default(null),
+  addedReason: z.string().max(500).nullable().default(null),
+  addedRequestSummary: z.string().max(500).nullable().default(null),
 });
 export type JobSite = z.infer<typeof JobSiteSchema>;
 export const JobSiteRuntimeUpdateSchema = JobSiteSchema.pick({
@@ -251,3 +258,110 @@ export function jobSiteLabel(address: string): string {
     ? `${url.host.replace(/^www\./iu, "")}/${first}`
     : url.hostname.replace(/^www\./iu, "");
 }
+
+const TRACKING_QUERY_PARAMS = new Set([
+  "ref",
+  "fbclid",
+  "gclid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "gh_src",
+]);
+
+/**
+ * Stable source-generic comparison key for deduplicating job-site URLs across
+ * scheme (http/https), optional www prefix, trailing slashes, path casing, and
+ * tracking query parameters.
+ */
+export function siteComparisonKey(value: string): string {
+  const canonical = canonicalJobSiteUrl(value);
+  if (!canonical) return value.trim().toLowerCase();
+  const parsed = new URL(canonical);
+  const host = parsed.host.toLowerCase().replace(/^www\./u, "");
+  const pathname = (
+    parsed.pathname.length > 1
+      ? parsed.pathname.replace(/\/+$/u, "") || "/"
+      : parsed.pathname
+  ).toLowerCase();
+  const keptParams: [string, string][] = [];
+  for (const [key, val] of parsed.searchParams.entries()) {
+    const lowerKey = key.toLowerCase();
+    if (lowerKey.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lowerKey)) {
+      continue;
+    }
+    keptParams.push([lowerKey, val]);
+  }
+  keptParams.sort(([aKey, aVal], [bKey, bVal]) =>
+    aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+  );
+  const query =
+    keptParams.length > 0
+      ? `?${keptParams.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`
+      : "";
+  return `${host}${pathname}${query}`;
+}
+
+export const BatchJobSourceEntrySchema = z
+  .object({
+    url: z.string().trim().min(1).max(2000),
+    label: z.string().trim().min(1).max(300).optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+    region: z.string().trim().min(1).max(160).optional(),
+    provider: z.string().trim().min(1).max(100).nullable().optional(),
+  })
+  .strict();
+export type BatchJobSourceEntry = z.infer<typeof BatchJobSourceEntrySchema>;
+
+export const BatchManageJobSourcesInputSchema = z
+  .object({
+    action: z.enum(["add", "remove"]),
+    sources: z.array(BatchJobSourceEntrySchema).max(50).default([]),
+    batchId: z.string().trim().min(1).max(200).optional(),
+    requestSummary: z.string().trim().min(1).max(500).optional(),
+    addedBy: JobSiteAddedBySchema.default("assistant"),
+  })
+  .strict();
+export type BatchManageJobSourcesInput = z.input<
+  typeof BatchManageJobSourcesInputSchema
+>;
+
+export const BatchAddedJobSiteSchema = z.object({
+  id: z.number().int().positive(),
+  label: z.string(),
+  url: z.string(),
+  provider: z.string().nullable(),
+  reason: z.string().nullable(),
+  region: z.string().nullable(),
+  addedBy: JobSiteAddedBySchema,
+  batchId: z.string(),
+});
+export type BatchAddedJobSite = z.infer<typeof BatchAddedJobSiteSchema>;
+
+export const BatchSkippedJobSiteSchema = z.object({
+  url: z.string(),
+  canonicalUrl: z.string(),
+  label: z.string(),
+  existingId: z.number().int().positive().nullable(),
+});
+export type BatchSkippedJobSite = z.infer<typeof BatchSkippedJobSiteSchema>;
+
+export const BatchRemovedJobSiteSchema = z.object({
+  id: z.number().int().positive(),
+  label: z.string(),
+  url: z.string(),
+  batchId: z.string().nullable(),
+});
+export type BatchRemovedJobSite = z.infer<typeof BatchRemovedJobSiteSchema>;
+
+export const BatchManageJobSourcesResultSchema = z.object({
+  action: z.enum(["add", "remove"]),
+  batchId: z.string().nullable(),
+  added: z.array(BatchAddedJobSiteSchema),
+  skippedDuplicates: z.array(BatchSkippedJobSiteSchema),
+  removed: z.array(BatchRemovedJobSiteSchema),
+  invalid: z.array(z.string()),
+});
+export type BatchManageJobSourcesResult = z.infer<
+  typeof BatchManageJobSourcesResultSchema
+>;

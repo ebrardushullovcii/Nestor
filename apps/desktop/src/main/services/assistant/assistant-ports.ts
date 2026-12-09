@@ -1,5 +1,5 @@
 import { savePageJobs } from "@nestor/job-finder/job-commands";
-import { createResumeStore } from "@nestor/db/job-store";
+import { createJobSitesStore, createResumeStore } from "@nestor/db/job-store";
 import { getJobStore } from "../job-store";
 import {
   readAssistantPersonalState,
@@ -234,6 +234,13 @@ export function createAssistantHostPorts(input: {
         notifyJobFinderChange(),
       );
       notifyJobFinderChange();
+    },
+    batchManageJobSources(batchInput) {
+      const sites = createJobSitesStore(getJobStore());
+      const result = sites.batchManage(batchInput);
+      const undo = sites.takeUndo();
+      notifyJobFinderChange();
+      return Promise.resolve({ ...result, ...undo });
     },
     async listDocuments() {
       const resumes = await listResumeDocuments();

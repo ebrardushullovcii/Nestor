@@ -516,9 +516,9 @@ test("legacy JSON migration catches custom eligibility edits and withdrawn provi
         applyUrl: null,
       },
     };
-    expect(
-      store.prepareListingCards([withdrawnApplyCard]).refreshUrls,
-    ).toEqual([atsUrl]);
+    expect(store.prepareListingCards([withdrawnApplyCard]).refreshUrls).toEqual(
+      [atsUrl],
+    );
   } finally {
     store.close();
   }
@@ -623,9 +623,8 @@ test("silently migrates legacy v1 browser listing_card_evidence rows to v2 witho
       .run("v2:legacy-v2-hash", "board.example.test/job/senior-ts-42", "13");
     // Unchanged v2 card with applicant badge silently upgrades to v3:
     expect(
-      store.prepareListingCards([
-        { ...unchangedCard, sourceJobId: "42" },
-      ]).refreshUrls,
+      store.prepareListingCards([{ ...unchangedCard, sourceJobId: "42" }])
+        .refreshUrls,
     ).toEqual([]);
     // Reset to v2 and change sourceJobId -> MUST enter refreshUrls!
     store
@@ -634,9 +633,8 @@ test("silently migrates legacy v1 browser listing_card_evidence rows to v2 witho
       )
       .run("v2:legacy-v2-hash", "board.example.test/job/senior-ts-42", "13");
     expect(
-      store.prepareListingCards([
-        { ...unchangedCard, sourceJobId: "9999" },
-      ]).refreshUrls,
+      store.prepareListingCards([{ ...unchangedCard, sourceJobId: "9999" }])
+        .refreshUrls,
     ).toEqual([browserUrl]);
   } finally {
     store.close();
@@ -831,9 +829,7 @@ test("repeat same-board browser merge ignores volatile clock badges, applicant c
 
     // Image alt-text edit and a real listing section following an embedded Similar Jobs heading
     // MUST still be detected as material edits (fit_stale = 1).
-    store.setFit([
-      { id, score: 86, summary: "Reset", reasons: [], gaps: [] },
-    ]);
+    store.setFit([{ id, score: 86, summary: "Reset", reasons: [], gaps: [] }]);
     store.saveFoundJobs({
       searchId: "c4",
       jobs: [
@@ -971,5 +967,725 @@ test("repeat same-board browser merge ignores volatile clock badges, applicant c
     });
   } finally {
     store.close();
+  }
+});
+
+test("prepareListingCards never schedules refresh reads for applied, shortlisted, resume, hidden, or active-application jobs", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-card-locked-"));
+  const store = openJobStore(path.join(folder, "jobs.sqlite"));
+  try {
+    const mkJob = (slug: string, sourceJobId: string): FoundJob => ({
+      ...job,
+      title: `Engineer ${slug}`,
+      company: "KosovaTech",
+      location: "Prishtina",
+      workModes: ["hybrid"],
+      url: `https://board.example.test/job/${slug}`,
+      applyUrl: null,
+      sourceId: "board-locked",
+      sourceLabel: "Board Locked",
+      sourceJobId,
+      description: "Initial full description.",
+      facts: { fullListingRead: true },
+    });
+
+    const saved = store.saveFoundJobs({
+      searchId: "s1",
+      jobs: [
+        mkJob("applied-1", "7422"),
+        mkJob("shortlisted-1", "7423"),
+        mkJob("resume-1", "7424"),
+        mkJob("hidden-1", "7425"),
+        mkJob("open-app-1", "7426"),
+        mkJob("ledger-sent-1", "7427"),
+        mkJob("found-editable-1", "7428"),
+      ],
+    });
+    const [
+      appliedId,
+      shortlistedId,
+      resumeId,
+      hiddenId,
+      openAppId,
+      ledgerSentId,
+      foundEditableId,
+    ] = saved.added as [number, number, number, number, number, number, number];
+
+    store.sql("UPDATE jobs SET stage = 'applied' WHERE id = ?").run(appliedId);
+    store
+      .sql("UPDATE jobs SET stage = 'shortlisted' WHERE id = ?")
+      .run(shortlistedId);
+    store.sql("UPDATE jobs SET stage = 'resume' WHERE id = ?").run(resumeId);
+    store.sql("UPDATE jobs SET stage = 'hidden' WHERE id = ?").run(hiddenId);
+    store
+      .sql(
+        `INSERT INTO applications(job_id, mode, state, queued_at, updated_at)
+         VALUES (?, 'confirm_before_submit', 'needs_you', 1000, 1000)`,
+      )
+      .run(openAppId);
+    store
+      .sql(
+        `INSERT INTO send_outcomes(id, job_id, value)
+         VALUES ('out-ledger-1', ?, ?)`,
+      )
+      .run(
+        String(ledgerSentId),
+        JSON.stringify({
+          id: "out-ledger-1",
+          jobId: String(ledgerSentId),
+          outcome: "submitted",
+          attemptedAt: "2026-12-09T10:00:00.000Z",
+        }),
+      );
+
+    // Every card has changed LLM summary text AND null applyUrl (which used to
+    // trigger refreshUrls on legacy/null-apply_url rows). Also test sourceJobId
+    // matching when the board URL slug changed on an already-applied job.
+    const cards: ListingCard[] = [
+      {
+        ...card,
+        url: "https://board.example.test/job/applied-1",
+        title: "Engineer applied-1",
+        text: "Completely different LLM card paraphrase for applied job",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7422",
+        companyHint: "KosovaTech",
+      },
+      {
+        ...card,
+        url: "https://board.example.test/job/applied-1-new-slug",
+        title: "Engineer applied-1",
+        text: "Same posting via sourceJobId under a new slug",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7422",
+        companyHint: "KosovaTech",
+      },
+      {
+        ...card,
+        url: "https://board.example.test/job/shortlisted-1",
+        title: "Engineer shortlisted-1",
+        text: "Paraphrased shortlisted card",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7423",
+      },
+      {
+        ...card,
+        url: "https://board.example.test/job/resume-1",
+        title: "Engineer resume-1",
+        text: "Paraphrased resume card",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7424",
+      },
+      {
+        ...card,
+        url: "https://board.example.test/job/hidden-1",
+        title: "Engineer hidden-1",
+        text: "Paraphrased hidden card",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7425",
+      },
+      {
+        ...card,
+        url: "https://board.example.test/job/open-app-1",
+        title: "Engineer open-app-1",
+        text: "Paraphrased open-app card",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7426",
+      },
+      {
+        ...card,
+        url: "https://board.example.test/job/ledger-sent-1",
+        title: "Engineer ledger-sent-1",
+        text: "Paraphrased ledger-sent card",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7427",
+      },
+      {
+        ...card,
+        url: "https://board.example.test/job/found-editable-1",
+        title: "Engineer found-editable-1",
+        text: "Updated card text on an unapplied found posting",
+        sourceId: "board-locked",
+        sourceLabel: "Board Locked",
+        sourceJobId: "7428",
+      },
+    ];
+
+    const prepared = store.prepareListingCards(cards);
+    expect(prepared.refreshUrls).toEqual([
+      "https://board.example.test/job/found-editable-1",
+    ]);
+    expect(store.getJob(foundEditableId)?.stage).toBe("found");
+  } finally {
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("volatile session sid=<uuid>, emoji/colon posted lines, bare CDN logos, long Similar Jobs footers, LLM card paraphrases, location separators, and cross-board secondary sightings stay at fit_stale=0 while preserving real edits", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-card-drift-"));
+  const store = openJobStore(path.join(folder, "jobs.sqlite"));
+  try {
+    const coreBody =
+      "Design, build, and operate high-throughput TypeScript microservices across distributed engineering teams. You will own API design, observability, automated testing, SQLite and PostgreSQL storage performance, and production reliability across European time zones.";
+    const longRecommendedBlurb =
+      "We are looking for a passionate engineer to help build our next-generation fintech analytics platform with modern cloud tooling, collaborative squads, and competitive equity across European time zones for fast-growing enterprise teams.";
+    const longFooterNav =
+      "Resources  Blog  Salary Guide  Remote Work Report  About Us  Contact  Privacy policy  Terms of service  Cookie preferences  Help Center  Report Job  View all jobs at AnotherCo  Copyright 2026 JobBoard Inc. All rights reserved.  Browse Remote Engineering Jobs  Browse Remote Product Jobs  Browse Remote Design Jobs  Browse Remote Data Jobs  Browse Remote DevOps Jobs  Browse Remote Security Jobs  Browse Remote Marketing Jobs  Browse Remote Sales Jobs";
+    expect(longRecommendedBlurb.length).toBeGreaterThan(200);
+    expect(longFooterNav.length).toBeGreaterThan(360);
+
+    // 1. Rotating session sid=<uuid> on ATS redirect apply_url + emoji/colon posted line +
+    //    bare CDN logo URL + long Similar Jobs footer + LLM card paraphrase + location separators
+    const postingUrl = "https://board.example.test/jobs/rocket-101";
+    const [id] = store.saveFoundJobs({
+      searchId: "c1",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Platform Engineer",
+          company: "RocketShipCo",
+          location: "Milan • Bari • Rome",
+          workModes: ["remote"],
+          url: postingUrl,
+          applyUrl:
+            "https://jobs.ats.example.test/publication/550e8400-e29b-41d4-a716-446655440000?dcr_ci=RocketShipCo&sid=998bc6c9-1111-4444-8888-1234567890ab",
+          sourceId: "board-a",
+          sourceLabel: "Board A",
+          sourceJobId: "rocket-101",
+          employmentType: "Full-Time",
+          salaryText: "$140k - $170k",
+          summary: "Lead TypeScript platform services.",
+          description: [
+            "https://cdn.example.test/assets/v1-hash/company-logo.png",
+            "Posted: 🕒 5 days ago",
+            "Actively Hiring",
+            "Easy Apply",
+            "Over 100 people clicked apply",
+            coreBody,
+            "",
+            "Similar Jobs",
+            "Staff Backend Engineer at OtherCo",
+            longRecommendedBlurb,
+            longFooterNav,
+          ].join("\n"),
+          facts: {
+            fullListingRead: true,
+            listingLocation: "Milan • Bari • Rome",
+            listingCardText:
+              "Result-card summary: Senior Platform Engineer building microservices at RocketShipCo.",
+            applyLinkFollowedUrl:
+              "https://jobs.ats.example.test/publication/550e8400-e29b-41d4-a716-446655440000?dcr_ci=RocketShipCo&sid=998bc6c9-1111-4444-8888-1234567890ab",
+          },
+        },
+      ],
+    }).added as [number];
+    store.setFit([
+      { id, score: 85, summary: "Strong match", reasons: [], gaps: [] },
+    ]);
+
+    store.saveFoundJobs({
+      searchId: "c2",
+      jobs: [
+        {
+          ...job,
+          title: "Senior Platform Engineer",
+          company: "RocketShipCo",
+          location: "Milan, Bari, Rome",
+          workModes: ["remote"],
+          url: postingUrl,
+          applyUrl:
+            "https://jobs.ats.example.test/publication/550e8400-e29b-41d4-a716-446655440000?dcr_ci=RocketShipCo&sid=aaaaaaaa-2222-4444-8888-abcdefabcdef",
+          sourceId: "board-a",
+          sourceLabel: "Board A",
+          sourceJobId: "rocket-101",
+          employmentType: "Full Time",
+          salaryText: "$140k – $170k",
+          summary: "Paraphrased summary for the same posting.",
+          description: [
+            "https://cdn.example.test/assets/v2-rotated/company-logo.webp",
+            "Posted: an hour ago",
+            "Updated: 2026-12-09",
+            "Actively recruiting",
+            coreBody,
+            "",
+            "Similar Companies Hiring",
+            "Principal Systems Engineer at ThirdCo",
+            `${longRecommendedBlurb} Rotating cohort copy.`,
+            longFooterNav,
+          ].join("\n"),
+          facts: {
+            fullListingRead: true,
+            listingLocation: "Milan/Bari/Rome",
+            listingCardText:
+              "Listing card blurb: RocketShipCo is hiring a Senior Platform Engineer in Italy.",
+            applyLinkFollowedUrl:
+              "https://jobs.ats.example.test/publication/550e8400-e29b-41d4-a716-446655440000?dcr_ci=RocketShipCo&sid=bbbbbbbb-3333-4444-8888-abcdefabcdef",
+          },
+        },
+      ],
+    });
+    expect(store.getJob(id)).toMatchObject({
+      fitScore: 85,
+      fitStale: false,
+    });
+
+    // 2. Cross-board secondary sighting must NOT backfill NULL fields or flip fit_stale=1
+    //    on an already-complete primary posting.
+    const [atsId] = store.saveFoundJobs({
+      searchId: "c1",
+      jobs: [
+        {
+          ...job,
+          title: "Database Engineer",
+          company: "PrimaryATS",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://jobs.primary-ats.test/primaryats/db-eng-1",
+          applyUrl: "https://jobs.primary-ats.test/primaryats/db-eng-1",
+          sourceId: "direct-ats",
+          sourceLabel: "Direct ATS",
+          sourceJobId: "db-eng-1",
+          salaryText: null,
+          seniority: null,
+          employmentType: null,
+          description: coreBody,
+          facts: { fullListingRead: true },
+        },
+      ],
+    }).added as [number];
+    store.setFit([
+      {
+        id: atsId,
+        score: 88,
+        summary: "Direct ATS score",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+    store.saveFoundJobs({
+      searchId: "c2",
+      jobs: [
+        {
+          ...job,
+          title: "Database Engineer",
+          company: "PrimaryATS",
+          location: "Remote",
+          workModes: ["remote", "hybrid"],
+          url: "https://aggregator-board.test/jobs/primaryats-db-eng",
+          applyUrl: "https://jobs.primary-ats.test/primaryats/db-eng-1",
+          sourceId: "agg-board",
+          sourceLabel: "Aggregator",
+          sourceJobId: "agg-99",
+          salaryText: "$180k - $220k (estimated)",
+          seniority: "Senior",
+          employmentType: "Full-time",
+          description: "Short aggregator snippet.",
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+    expect(store.getJob(atsId)).toMatchObject({
+      fitScore: 88,
+      fitStale: false,
+      salaryText: null,
+      seniority: null,
+      employmentType: null,
+      workModes: ["remote"],
+    });
+
+    // 3. Structured Key: Value card metadata change STILL fires fit_stale=1, and
+    //    legacy query-keyed `?sid=42` vs `?sid=43` stays distinct.
+    const [feedId] = store.saveFoundJobs({
+      searchId: "c1",
+      jobs: [
+        {
+          ...job,
+          title: "Backend Developer",
+          company: "FeedCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://legacy-board.example.test/posting?sid=42",
+          applyUrl: "https://legacy-board.example.test/apply?sid=42",
+          sourceId: "feed-board",
+          sourceLabel: "Feed Board",
+          sourceJobId: "42",
+          description: coreBody,
+          facts: {
+            fullListingRead: true,
+            listingCardText:
+              "Backend Developer\nCompany: FeedCo\nWork Authorization: Worldwide",
+          },
+        },
+      ],
+    }).added as [number];
+    store.setFit([
+      { id: feedId, score: 81, summary: "Feed match", reasons: [], gaps: [] },
+    ]);
+    store.saveFoundJobs({
+      searchId: "c2",
+      jobs: [
+        {
+          ...job,
+          title: "Backend Developer",
+          company: "FeedCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://legacy-board.example.test/posting?sid=42",
+          applyUrl: "https://legacy-board.example.test/apply?sid=42",
+          sourceId: "feed-board",
+          sourceLabel: "Feed Board",
+          sourceJobId: "42",
+          description: coreBody,
+          facts: {
+            fullListingRead: true,
+            listingCardText:
+              "Backend Developer\nCompany: FeedCo\nWork Authorization: US only",
+          },
+        },
+      ],
+    });
+    expect(store.getJob(feedId)?.fitStale).toBe(true);
+
+    // Distinct numeric `?sid=43` on a path without a posting ID is NOT collapsed onto `?sid=42`.
+    const secondLegacy = store.saveFoundJobs({
+      searchId: "c2",
+      jobs: [
+        {
+          ...job,
+          title: "Frontend Developer",
+          company: "OtherFeedCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://legacy-board.example.test/posting?sid=43",
+          applyUrl: "https://legacy-board.example.test/apply?sid=43",
+          sourceId: "feed-board",
+          sourceLabel: "Feed Board",
+          sourceJobId: "43",
+          description: coreBody,
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+    expect(secondLegacy.added).toHaveLength(1);
+    expect(secondLegacy.added[0]).not.toBe(feedId);
+    // Distinct numeric `?sid=43` on a path without a UUID leaf (even if an
+    // earlier path segment contains a digit like `/careers/2/apply`) is NOT
+    // collapsed onto `?sid=42`.
+    const pathDigitLegacy = store.saveFoundJobs({
+      searchId: "c2",
+      jobs: [
+        {
+          ...job,
+          title: "Systems Programmer",
+          company: "OtherFeedCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://legacy-board.example.test/careers/2/apply?sid=42",
+          applyUrl: "https://legacy-board.example.test/careers/2/apply?sid=42",
+          sourceId: "feed-board",
+          sourceLabel: "Feed Board",
+          sourceJobId: "42b",
+          description: coreBody,
+          facts: { fullListingRead: true },
+        },
+        {
+          ...job,
+          title: "Security Engineer",
+          company: "OtherFeedCo",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://legacy-board.example.test/careers/2/apply?sid=43",
+          applyUrl: "https://legacy-board.example.test/careers/2/apply?sid=43",
+          sourceId: "feed-board",
+          sourceLabel: "Feed Board",
+          sourceJobId: "43b",
+          description: coreBody,
+          facts: { fullListingRead: true },
+        },
+      ],
+    });
+    expect(pathDigitLegacy.added).toHaveLength(2);
+
+    // 4. En-dash vs space-hyphen-space location variance ("Poland – Remote" vs
+    //    "Poland - Remote") compares equal with fit_stale = 0.
+    const [dashId] = store.saveFoundJobs({
+      searchId: "c1",
+      jobs: [
+        {
+          ...job,
+          title: "Distributed Systems Engineer",
+          company: "DashCo",
+          location: "Poland – Remote",
+          workModes: ["remote"],
+          url: "https://board.example.test/jobs/dash-1",
+          applyUrl: "https://board.example.test/jobs/dash-1",
+          sourceId: "board-a",
+          sourceLabel: "Board A",
+          sourceJobId: "dash-1",
+          description: coreBody,
+          facts: { fullListingRead: true, listingLocation: "Poland – Remote" },
+        },
+      ],
+    }).added as [number];
+    store.setFit([
+      { id: dashId, score: 84, summary: "Dash match", reasons: [], gaps: [] },
+    ]);
+    store.saveFoundJobs({
+      searchId: "c2",
+      jobs: [
+        {
+          ...job,
+          title: "Distributed Systems Engineer",
+          company: "DashCo",
+          location: "Poland - Remote",
+          workModes: ["remote"],
+          url: "https://board.example.test/jobs/dash-1",
+          applyUrl: "https://board.example.test/jobs/dash-1",
+          sourceId: "board-a",
+          sourceLabel: "Board A",
+          sourceJobId: "dash-1",
+          description: coreBody,
+          facts: { fullListingRead: true, listingLocation: "Poland - Remote" },
+        },
+      ],
+    });
+    expect(store.getJob(dashId)?.fitStale).toBe(false);
+  } finally {
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("prepareListingCards silently upgrades pre-expansion v3 baselines and keeps age_retention hidden and incomplete shortlisted rows refreshable", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-card-v3-upgrade-"));
+  const store = openJobStore(path.join(folder, "jobs.sqlite"));
+  try {
+    const badgeCard: ListingCard = {
+      ...card,
+      url: "https://board.example.test/jobs/badge-1",
+      title: "Backend Engineer",
+      text: "Backend Engineer\nAcme\nRemote\nEasy Apply\nActively Hiring",
+      sourceId: "board-u",
+      sourceLabel: "Board U",
+      sourceJobId: "b1",
+      companyHint: "Acme",
+      locationHint: "Remote",
+    };
+    const providerCard: ListingCard = {
+      ...card,
+      url: "https://ats.example.test/co/jobs/prov-1",
+      title: "Platform Engineer",
+      text: "Platform Engineer\nCompany: Acme\nLocation: Remote",
+      sourceId: "ats-u",
+      sourceLabel: "ATS U",
+      sourceJobId: "p1",
+      companyHint: "Acme",
+      locationHint: "Remote",
+      listingText: "Complete platform responsibilities.",
+      providerFacts: {
+        company: "Acme",
+        location: "Remote",
+        workModes: ["remote"],
+        employmentType: "Full-time",
+        salaryText: null,
+        postedAt: null,
+        applyUrl:
+          "https://ats.example.test/co/jobs/prov-1/apply?utm_source=feed",
+      },
+    };
+    const ageHiddenCard: ListingCard = {
+      ...card,
+      url: "https://board.example.test/jobs/age-hidden-1",
+      title: "Reposted Engineer",
+      text: "Reposted Engineer\nAcme\nRemote\nFresh 2026 repost copy",
+      sourceId: "board-u",
+      sourceLabel: "Board U",
+      sourceJobId: "a1",
+    };
+    const incompleteShortlistCard: ListingCard = {
+      ...card,
+      url: "https://board.example.test/jobs/incomplete-short-1",
+      title: "Shortlisted Partial Role",
+      text: "Shortlisted Partial Role\nAcme\nRemote",
+      sourceId: "board-u",
+      sourceLabel: "Board U",
+      sourceJobId: "s1",
+    };
+
+    const saved = store.saveFoundJobs({
+      searchId: "s1",
+      jobs: [
+        {
+          ...job,
+          title: badgeCard.title,
+          company: "Acme",
+          location: "Remote",
+          url: badgeCard.url,
+          applyUrl: badgeCard.url,
+          sourceId: badgeCard.sourceId,
+          sourceLabel: badgeCard.sourceLabel,
+          sourceJobId: "b1",
+          description: "Complete badge description.",
+          facts: { fullListingRead: true },
+        },
+        {
+          ...job,
+          title: providerCard.title,
+          company: "Acme",
+          location: "Remote",
+          url: providerCard.url,
+          applyUrl: "https://ats.example.test/co/jobs/prov-1",
+          sourceId: providerCard.sourceId,
+          sourceLabel: providerCard.sourceLabel,
+          sourceJobId: "p1",
+          employmentType: "Full-time",
+          description: "Complete platform responsibilities.",
+          facts: { fullListingRead: true },
+        },
+        {
+          ...job,
+          title: ageHiddenCard.title,
+          company: "Acme",
+          location: "Remote",
+          url: ageHiddenCard.url,
+          applyUrl: ageHiddenCard.url,
+          sourceId: ageHiddenCard.sourceId,
+          sourceLabel: ageHiddenCard.sourceLabel,
+          sourceJobId: "a1",
+          description: "Older job description.",
+          facts: { fullListingRead: true },
+        },
+        {
+          ...job,
+          title: incompleteShortlistCard.title,
+          company: "Acme",
+          location: "Remote",
+          url: incompleteShortlistCard.url,
+          applyUrl: null,
+          sourceId: incompleteShortlistCard.sourceId,
+          sourceLabel: incompleteShortlistCard.sourceLabel,
+          sourceJobId: "s1",
+          description: "Short stub.",
+          facts: { fullListingRead: false },
+        },
+      ],
+    });
+    const [badgeId, providerId, ageHiddenId, incompleteShortId] =
+      saved.added as [number, number, number, number];
+
+    store
+      .sql(
+        "UPDATE jobs SET stage = 'hidden', hide_owner = 'age_retention' WHERE id = ?",
+      )
+      .run(ageHiddenId);
+    store
+      .sql("UPDATE jobs SET stage = 'shortlisted' WHERE id = ?")
+      .run(incompleteShortId);
+
+    // Seed exact pre-expansion `v3:` fingerprints (old badge regex kept "Easy Apply"
+    // / "Actively Hiring"; old provider hash kept raw `applyUrl`).
+    const seedPrepared = store.prepareListingCards([badgeCard, providerCard]);
+    saveRead(store, seedPrepared.cards[0]!, {
+      ...job,
+      title: badgeCard.title,
+      company: "Acme",
+      location: "Remote",
+      url: badgeCard.url,
+      applyUrl: badgeCard.url,
+      sourceId: badgeCard.sourceId,
+      sourceLabel: badgeCard.sourceLabel,
+      sourceJobId: "b1",
+      description: "Complete badge description.",
+      facts: { fullListingRead: true },
+    });
+    saveRead(store, seedPrepared.cards[1]!, {
+      ...job,
+      title: providerCard.title,
+      company: "Acme",
+      location: "Remote",
+      url: providerCard.url,
+      applyUrl: "https://ats.example.test/co/jobs/prov-1",
+      sourceId: providerCard.sourceId,
+      sourceLabel: providerCard.sourceLabel,
+      sourceJobId: "p1",
+      employmentType: "Full-time",
+      description: "Complete platform responsibilities.",
+      facts: { fullListingRead: true },
+    });
+
+    const hashObj = (value: unknown) =>
+      `v3:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
+    const legacyBadgeFp = hashObj({
+      title: badgeCard.title,
+      text: "Backend Engineer Acme Remote Easy Apply Actively Hiring",
+      company: badgeCard.companyHint,
+      location: badgeCard.locationHint,
+      closed: false,
+      sourceJobId: badgeCard.sourceJobId,
+      listingText: undefined,
+      providerFacts: undefined,
+    });
+    const legacyProviderFp = hashObj({
+      title: providerCard.title,
+      text: "Platform Engineer Company: Acme Location: Remote",
+      company: providerCard.companyHint,
+      location: providerCard.locationHint,
+      closed: false,
+      sourceJobId: providerCard.sourceJobId,
+      listingText: providerCard.listingText,
+      providerFacts: {
+        company: "Acme",
+        location: "Remote",
+        workModes: ["remote"],
+        employmentType: "Full-time",
+        salaryText: null,
+        applyUrl:
+          "https://ats.example.test/co/jobs/prov-1/apply?utm_source=feed",
+      },
+    });
+    store
+      .sql("UPDATE listing_card_evidence SET fingerprint = ? WHERE job_id = ?")
+      .run(legacyBadgeFp, badgeId);
+    store
+      .sql("UPDATE listing_card_evidence SET fingerprint = ? WHERE job_id = ?")
+      .run(legacyProviderFp, providerId);
+
+    const upgraded = store.prepareListingCards([
+      badgeCard,
+      providerCard,
+      ageHiddenCard,
+      incompleteShortlistCard,
+    ]);
+    // Both pre-expansion v3 rows upgraded silently with ZERO refreshUrls;
+    // age_retention hidden repost and incomplete shortlisted row still refresh.
+    expect(upgraded.refreshUrls).toEqual([
+      ageHiddenCard.url,
+      incompleteShortlistCard.url,
+    ]);
+    const storedBadgeFp = (
+      store
+        .sql("SELECT fingerprint FROM listing_card_evidence WHERE job_id = ?")
+        .get(badgeId) as { fingerprint: string }
+    ).fingerprint;
+    const storedProviderFp = (
+      store
+        .sql("SELECT fingerprint FROM listing_card_evidence WHERE job_id = ?")
+        .get(providerId) as { fingerprint: string }
+    ).fingerprint;
+    expect(storedBadgeFp).toBe(upgraded.cards[0]!.evidenceFingerprint);
+    expect(storedBadgeFp).not.toBe(legacyBadgeFp);
+    expect(storedProviderFp).toBe(upgraded.cards[1]!.evidenceFingerprint);
+    expect(storedProviderFp).not.toBe(legacyProviderFp);
+  } finally {
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
   }
 });
