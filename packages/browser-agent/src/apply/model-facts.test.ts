@@ -504,4 +504,72 @@ describe("model-facts proof-bank employer provenance", () => {
     ) as { attributionGuidance?: string };
     expect(minimalOwner.attributionGuidance).toBeUndefined();
   });
+
+  it("surfaces durable preparedSnapshot liveness and stale-session replay guidance in applicationResumeFactsMessage", () => {
+    const baseSnapshot = {
+      jobUrl: "https://jobs.example.test/roles/staff-eng",
+      formUrl: "https://jobs.example.test/roles/staff-eng/apply",
+      preparedAt: "2026-12-09T09:00:00.000Z",
+      resumeArtifact: {
+        id: "resume_1_abc",
+        fileName: "Alex-Rivera-Resume.pdf",
+        sha256: "a".repeat(64),
+        level: "tailored",
+        approvedAt: "2026-12-09T08:55:00.000Z",
+      },
+      fieldAnswersMap: {
+        "Full name": "Alex Rivera",
+        "Years of Rust experience": "5",
+      },
+      attachmentReceipts: [
+        {
+          field: "Resume",
+          fileName: "Alex-Rivera-Resume.pdf",
+          label: "Tailored resume",
+          savedSha256: "a".repeat(64),
+        },
+      ],
+      letterText: null,
+      preparedQuestions: ["Full name", "Years of Rust experience"],
+    };
+
+    const liveMessage = applicationResumeFactsMessage(
+      {
+        replay: {
+          answers: [],
+          attachments: [],
+          path: [],
+          preparedSnapshot: {
+            ...baseSnapshot,
+            liveness: "live_unchanged",
+            livenessReason: "The retained tab is live.",
+          },
+        },
+      },
+      "Continue sending.",
+    );
+    expect(liveMessage).toContain("retained tab is live");
+    expect(liveMessage).toContain("stale session or form token");
+    expect(liveMessage).toContain("never replay after outcome_uncertain or submitted");
+
+    const staleMessage = applicationResumeFactsMessage(
+      {
+        replay: {
+          answers: [],
+          attachments: [],
+          path: [],
+          preparedSnapshot: {
+            ...baseSnapshot,
+            liveness: "tab_missing",
+            livenessReason: "The prepared browser tab is no longer open.",
+          },
+        },
+      },
+      "Replay and send.",
+    );
+    expect(staleMessage).toContain("live tab probe: tab_missing");
+    expect(staleMessage).toContain("Alex-Rivera-Resume.pdf");
+    expect(staleMessage).toContain("do not re-tailor or re-ask");
+    expect(staleMessage).toContain("application_closed");
+  });
 });

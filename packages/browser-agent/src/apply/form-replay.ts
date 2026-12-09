@@ -5,6 +5,30 @@ import type {
 import { questionPrompt } from "./policy-executor";
 import type { ApplyFormControl, ApplyFormObservation } from "./types";
 
+export type FormReplayPreparedLiveness =
+  | "live_unchanged"
+  | "tab_missing"
+  | "page_closed_or_blank";
+
+export interface FormReplayPreparedSnapshot {
+  jobUrl: string;
+  formUrl: string | null;
+  preparedAt: string;
+  liveness: FormReplayPreparedLiveness;
+  livenessReason: string;
+  resumeArtifact: {
+    id: string;
+    fileName: string;
+    sha256: string;
+    level: string;
+    approvedAt: string | null;
+  };
+  fieldAnswersMap: Readonly<Record<string, string>>;
+  attachmentReceipts: readonly FormReplayAttachment[];
+  letterText: string | null;
+  preparedQuestions: readonly string[];
+}
+
 /**
  * What an earlier run recorded. These are facts for the model; only a new
  * model tool call can write them to a page.
@@ -16,6 +40,12 @@ export interface FormReplay {
   /** The page the earlier run's form was on. */
   formUrl?: string | undefined;
   formStep?: ApplicationAttemptProgress["step"];
+  /**
+   * Durable snapshot captured when `Fill in for me` parked this application at
+   * `ready`, together with the live-tab liveness probe when the person pressed
+   * Send later.
+   */
+  preparedSnapshot?: FormReplayPreparedSnapshot | undefined;
 }
 
 export interface FormReplayAnswer {

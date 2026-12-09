@@ -154,7 +154,9 @@ export function ShortlistedScreen() {
       setSheetOpen(true);
   }, [reading.measured, reading.sheet, setSheetOpen]);
   const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
-  const [busy, setBusy] = useState<"approve" | "apply" | "move" | null>(null);
+  const [busy, setBusy] = useState<
+    "approve" | "approve_apply" | "apply" | "move" | null
+  >(null);
   const [applySkips, setApplySkips] = useState<ApplyJobSkip[]>([]);
   const [applyEmployerNotices, setApplyEmployerNotices] = useState<
     ApplyEmployerNeedsYouNotice[]
@@ -416,85 +418,151 @@ export function ShortlistedScreen() {
   }, []);
 
   /** Approves the open resume, or the ticked ones, and opens the next. */
-  const approve = useCallback(async () => {
-    const { activeId, view, selection, tab, text, sort, busy } = latest.current;
-    if (busy !== null || approvalPending.current) return;
-    const ticked = selection.all || selection.ids.size > 0;
-    if (!ticked && (activeId === null || view.resume?.state !== "ready"))
-      return;
-    approvalPending.current = true;
-    setBusy("approve");
-    const approved: number[] = [];
-    try {
-      if (
-        view.job &&
-        (ticked ? isSelected(selection, view.job.id) : view.job.id === activeId)
-      )
-        await view.flush();
-      const ids: number[] = [];
-      if (selection.all) {
-        // Resolve the selection before any approval moves rows or changes a cursor.
-        let cursor: string | null = null;
-        do {
-          const page: ShortlistedPage = await window.nestor.resumes.run(
-            "list_shortlisted",
-            {
-              stage: tab,
-              text,
-              sort,
-              cursor,
-              limit: 200,
-            },
-          );
-          for (const row of page.rows)
-            if (isSelected(selection, row.id) && row.resume?.state === "ready")
-              ids.push(row.id);
-          cursor = page.nextCursor;
-        } while (cursor !== null);
-      } else if (ticked) {
-        for (const id of selection.ids) {
-          const candidate = await window.nestor.resumes.run("get_resume", {
-            jobId: id,
+  const approve = useCallback(
+    async (options: { queueApply?: boolean } = {}) => {
+      const { activeId, view, selection, tab, text, sort, busy } =
+        latest.current;
+      if (busy !== null || approvalPending.current) return;
+      const ticked = selection.all || selection.ids.size > 0;
+      if (!ticked && (activeId === null || view.resume?.state !== "ready"))
+        return;
+      approvalPending.current = true;
+      setBusy(options.queueApply ? "approve_apply" : "approve");
+      const approved: number[] = [];
+      let queuedCount = 0;
+      let queueError: string | null = null;
+      try {
+        if (
+          view.job &&
+          (ticked
+            ? isSelected(selection, view.job.id)
+            : view.job.id === activeId)
+        )
+          await view.flush();
+        const ids: number[] = [];
+        if (selection.all) {
+          // Resolve the selection before any approval moves rows or changes a cursor.
+          let cursor: string | null = null;
+          do {
+            const page: ShortlistedPage = await window.nestor.resumes.run(
+              "list_shortlisted",
+              {
+                stage: tab,
+                text,
+                sort,
+                cursor,
+                limit: 200,
+              },
+            );
+            for (const row of page.rows)
+              if (
+                isSelected(selection, row.id) &&
+                row.resume?.state === "ready"
+              )
+                ids.push(row.id);
+            cursor = page.nextCursor;
+          } while (cursor !== null);
+        } else if (ticked) {
+          for (const id of selection.ids) {
+            const candidate = await window.nestor.resumes.run("get_resume", {
+              jobId: id,
+            });
+            if (
+              candidate.job.stage === tab &&
+              candidate.resume?.state === "ready"
+            )
+              ids.push(id);
+          }
+        } else if (activeId !== null) ids.push(activeId);
+        if (ids.length === 0)
+          showToast({
+            title: "No resumes are ready to approve yet",
+            description: "They stay in To review.",
           });
-          if (
-            candidate.job.stage === tab &&
-            candidate.resume?.state === "ready"
-          )
-            ids.push(id);
+        for (const id of ids) {
+          await window.nestor.resumes.run("approve_resume", { jobId: id });
+          approved.push(id);
         }
-      } else if (activeId !== null) ids.push(activeId);
-      if (ids.length === 0)
-        showToast({
-          title: "No resumes are ready to approve yet",
-          description: "They stay in To review.",
-        });
-      for (const id of ids) {
-        await window.nestor.resumes.run("approve_resume", { jobId: id });
-        approved.push(id);
+        const jobFinder = (window.nestor as Partial<typeof window.nestor>)
+          .jobFinder;
+        if (options.queueApply && approved.length > 0 && jobFinder?.applyJobs) {
+          try {
+            const result = await jobFinder.applyJobs({
+              selection: { ids: approved },
+              ...(approved.length > 1 ? { bulk: true } : {}),
+            });
+            queuedCount = result.queued;
+            setApplySkips(result.skipped);
+            setApplyEmployerNotices(result.employerNeedsYouNotices ?? []);
+            for (const id of result.queuedJobIds) applyWatch.current.add(id);
+          } catch (error) {
+            queueError = describeError(error);
+          }
+        }
+      } catch (error) {
+        showToast({ title: describeError(error), tone: "warning" });
+      } finally {
+        const gone = new Set(approved);
+        const next = nextAfter((id) => gone.has(id));
+        latest.current.list.removeRows((id) => gone.has(id));
+        setActiveId(next?.id ?? null);
+        setSelection(NO_SELECTION);
+        clearFilterIfEmptied((id) => gone.has(id));
+        setBusy(null);
+        approvalPending.current = false;
+        if (approved.length > 0) {
+          if (queueError) {
+            showToast({
+              id: "shortlisted-approve",
+              title:
+                approved.length === 1 && !ticked
+                  ? `Approved ${view.job?.title ?? "the resume"}, but couldn’t queue Apply`
+                  : `Approved ${plural(approved.length, "resume")}, but couldn’t queue Apply`,
+              description: queueError,
+              tone: "warning",
+            });
+          } else if (options.queueApply && queuedCount > 0) {
+            showToast({
+              id: "shortlisted-approve",
+              title:
+                approved.length === 1 && !ticked
+                  ? `Approved & applying to ${view.job?.title ?? "the job"}`
+                  : `Approved & applying to ${plural(queuedCount, "job")}`,
+              description: "Each one moves to Applications once it is sent.",
+              tone: "success",
+            });
+          } else if (options.queueApply) {
+            showToast({
+              id: "shortlisted-approve",
+              title:
+                approved.length === 1 && !ticked
+                  ? `Approved ${view.job?.title ?? "the resume"}, but Apply skipped it`
+                  : `Approved ${plural(approved.length, "resume")}, but Apply skipped them`,
+              description:
+                "Check the notice above or retry from Approved.",
+              tone: "warning",
+            });
+          } else {
+            showToast({
+              id: "shortlisted-approve",
+              title:
+                approved.length === 1 && !ticked
+                  ? `Approved ${view.job?.title ?? "the resume"}`
+                  : `Approved ${plural(approved.length, "resume")}`,
+              description: "It waits in Approved. Apply works from either tab.",
+              tone: "success",
+            });
+          }
+        }
       }
-    } catch (error) {
-      showToast({ title: describeError(error), tone: "warning" });
-    } finally {
-      const gone = new Set(approved);
-      const next = nextAfter((id) => gone.has(id));
-      latest.current.list.removeRows((id) => gone.has(id));
-      setActiveId(next?.id ?? null);
-      setSelection(NO_SELECTION);
-      clearFilterIfEmptied((id) => gone.has(id));
-      setBusy(null);
-      approvalPending.current = false;
-      if (approved.length > 0)
-        showToast({
-          id: "shortlisted-approve",
-          title:
-            approved.length === 1 && !ticked
-              ? `Approved ${view.job?.title ?? "the resume"}`
-              : `Approved ${plural(approved.length, "resume")}`,
-          description: "It waits in Approved. Apply works from either tab.",
-          tone: "success",
-        });
-    }
-  }, [clearFilterIfEmptied, nextAfter, showToast]);
+    },
+    [clearFilterIfEmptied, nextAfter, showToast],
+  );
+
+  const approveAndApply = useCallback(
+    () => approve({ queueApply: true }),
+    [approve],
+  );
 
   // Jobs this screen just sent to Apply: if Apply fails one before it is
   // sent, the "Applying to…" toast is replaced by the failure, naming the
@@ -684,8 +752,8 @@ export function ShortlistedScreen() {
     loadMore: () => void list.loadMore(),
     filterSelector: `#${FILTER_ID}`,
   });
-  // Ctrl+Enter approves and opens the next one, even while editing: the edit
-  // is saved first.
+  // Cmd/Ctrl+Enter approves, queues Apply, and opens the next one, even while
+  // editing: the edit is saved first.
   useEffectWhileKeptRouteShown(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -693,16 +761,18 @@ export function ShortlistedScreen() {
       if (latest.current.tab !== "shortlisted") return;
       if (
         event.target instanceof Element &&
-        event.target.closest("[data-assistant-sidebar]")
+        (event.target.closest("[data-assistant-sidebar]") ||
+          event.target.closest("[data-rewrite-note-form]") ||
+          event.target.closest("[data-inline-diff-editor]"))
       )
         return;
       if (document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
-      void approve();
+      void approveAndApply();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [approve]);
+  }, [approveAndApply]);
 
   const toggle = useCallback(
     (id: number, shiftKey: boolean) =>
@@ -1018,6 +1088,7 @@ export function ShortlistedScreen() {
             }
             applying={busy === "apply"}
             approving={busy === "approve"}
+            approvingAndApplying={busy === "approve_apply"}
             list={rechecking ? "rows" : besideList(list)}
             listLoading={
               list.loading ||
@@ -1026,6 +1097,7 @@ export function ShortlistedScreen() {
             }
             onApply={() => void apply()}
             onApprove={() => void approve()}
+            onApproveAndApply={() => void approveAndApply()}
             onBack={sheet.close}
             onMoveBack={() => void moveBack()}
             bulkActive={selectedCount > 0}
@@ -1063,7 +1135,9 @@ export function ShortlistedScreen() {
                   pending={
                     tab === "shortlisted"
                       ? busy === "approve"
-                      : busy === "approve" || busy === "apply"
+                      : busy === "approve" ||
+                        busy === "approve_apply" ||
+                        busy === "apply"
                   }
                   size="toolbar"
                 >

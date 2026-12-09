@@ -529,6 +529,10 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   color: var(--foreground);
 }
 .browser-notice-action {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: auto !important;
   height: 28px !important;
   padding: 0 11px;
@@ -537,6 +541,15 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   color: var(--primary-fill-foreground) !important;
   font-weight: 600;
   white-space: nowrap;
+}
+.browser-notice-action:hover:not(:disabled) {
+  background: var(--primary-fill-hover) !important;
+  color: var(--primary-fill-foreground) !important;
+}
+.browser-notice-action.is-primary-handback {
+  height: 30px !important;
+  padding: 0 13px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--primary-fill) 32%, transparent);
 }
 /* A walk through sign-ins: where it is, then Done and Skip side by side. */
 .browser-notice.is-walk .browser-notice-text {
