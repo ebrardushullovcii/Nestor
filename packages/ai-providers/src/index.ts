@@ -31,7 +31,22 @@ export {
 export type { ModelReasoningTask } from "./openai-compatible-transport";
 
 export { buildResumeSkillContextFilter } from "./resume-skill-context";
-export { createModelUsageRecorder } from "./model-usage-scope";
+export {
+  createModelUsageRecorder,
+  getModelUsageContext,
+  parseUsageSiteId,
+  registerModelUsageSink,
+  withModelUsageContext,
+  type ModelUsageContext,
+  type ModelUsageSink,
+} from "./model-usage-scope";
+export {
+  buildEnvForResolvedAiRoute,
+  createDynamicStageRoutedJobFinderAiClient,
+  testAiProviderConnection,
+  type ResolvedAiRouteConfig,
+  type StageRoutedClientResolution,
+} from "./stage-routed-client";
 export { modelConversationKeys } from "./model-request-identity";
 export {
   withModelProviderProgress,

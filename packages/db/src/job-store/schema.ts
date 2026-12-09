@@ -43,6 +43,8 @@ import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
 import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
 import { PROOF_BANK_BACKFILL_SCHEMA } from "./proof-bank-backfill";
 import { DAILY_RUN_SCHEMA } from "./daily-run";
+import { AI_USAGE_SCHEMA } from "./ai-usage";
+import { AI_PROVIDER_SETTINGS_SCHEMA } from "./ai-provider-settings";
 
 /**
  * The layout the store keeps from. A file from before it (an earlier
@@ -1695,6 +1697,8 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   SEND_GUARDS_SCHEMA,
   PREPARED_FORMS_SCHEMA,
   DAILY_RUN_SCHEMA,
+  AI_USAGE_SCHEMA,
+  AI_PROVIDER_SETTINGS_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,
 ];

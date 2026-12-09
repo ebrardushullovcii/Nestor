@@ -71,6 +71,7 @@ import {
   type AiKeyOwner,
 } from "./ai-provider-access-state";
 import {
+  emitModelUsageEvent,
   recordModelRequestAttempt,
   recordModelRequestUsage,
 } from "./model-usage-scope";
@@ -1825,6 +1826,7 @@ async function performModelRequestAttempts(
       if (httpStatus !== undefined) event.httpStatus = httpStatus;
       if (failureKind !== undefined) event.failureKind = failureKind;
       recordModelRequestUsage(event);
+      emitModelUsageEvent(event);
       console.info("[AI usage]", JSON.stringify(event));
       try {
         input.onUsage?.(event);

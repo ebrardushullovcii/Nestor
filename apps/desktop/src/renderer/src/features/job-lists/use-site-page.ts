@@ -20,7 +20,8 @@ export function useSitePage(query: Omit<JobSiteListQuery, "cursor"> = {}) {
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
   const text = query.text ?? "",
-    filter = query.filter ?? "all";
+    filter = query.filter ?? "all",
+    sort = query.sort ?? "label";
   const selection = JSON.stringify(query.selection);
   const selectionRef = useRef(query.selection);
   selectionRef.current = query.selection;
@@ -29,7 +30,7 @@ export function useSitePage(query: Omit<JobSiteListQuery, "cursor"> = {}) {
   useEffect(() => {
     setCursors([null]);
     setPageIndex(0);
-  }, [text, filter]);
+  }, [text, filter, sort]);
   useEffect(() => {
     let live = true;
     setLoading(true);
@@ -37,6 +38,7 @@ export function useSitePage(query: Omit<JobSiteListQuery, "cursor"> = {}) {
       .run("list_sites", {
         text,
         filter,
+        ...(sort !== "label" ? { sort } : {}),
         limit,
         selection: selectionRef.current,
         cursor,
@@ -59,7 +61,7 @@ export function useSitePage(query: Omit<JobSiteListQuery, "cursor"> = {}) {
     return () => {
       live = false;
     };
-  }, [text, filter, selection, limit, cursor, revision]);
+  }, [text, filter, sort, selection, limit, cursor, revision]);
   useEffect(
     () =>
       window.nestor.jobs.onChange((change) => {

@@ -7,6 +7,7 @@ import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-typ
 import type {
   EditableSourceInstructionArtifact,
   JobSite,
+  JobSiteYieldMetrics,
   SourceInstructionArtifact,
   UpdateJobSiteInput,
 } from "@nestor/contracts";
@@ -14,6 +15,7 @@ import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "../open-outside-links";
 import { StatusBadge } from "../status-badge";
+import { ProfileSiteYieldCard } from "./profile-site-yield-card";
 import {
   DiscoveryTargetFormFields,
   DiscoveryTargetInstructions,
@@ -82,6 +84,7 @@ export function describeSiteVerification(
 export function ProfileDiscoveryTargetRow(
   props: SiteDebugActions & {
     target: JobSite;
+    yieldMetrics?: JobSiteYieldMetrics | undefined;
     instructionArtifact: SourceInstructionArtifact | null;
     onRemoved: () => void;
   },
@@ -293,6 +296,7 @@ export function ProfileDiscoveryTargetRow(
             {error}
           </p>
         ) : null}
+        <ProfileSiteYieldCard metrics={props.yieldMetrics} />
         <div
           className="min-w-0"
           onBlur={() => {

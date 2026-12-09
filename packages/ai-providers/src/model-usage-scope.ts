@@ -1,8 +1,83 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ModelTokenUsage, ModelUsageTotals } from "@nestor/contracts";
+import type {
+  ModelRequestUsage,
+  ModelTokenUsage,
+  ModelUsageTotals,
+} from "@nestor/contracts";
 
 type State = ModelUsageTotals & { reported: number };
 const scopes = new AsyncLocalStorage<State>();
+
+export interface ModelUsageContext {
+  searchId?: string | null;
+  siteId?: number | null;
+  jobId?: number | null;
+  applicationId?: number | null;
+  purpose?: string | null;
+}
+
+export type ModelUsageSink = (
+  event: ModelRequestUsage,
+  context: ModelUsageContext,
+) => void;
+
+const usageContexts = new AsyncLocalStorage<ModelUsageContext>();
+const usageSinks = new Set<ModelUsageSink>();
+
+export function parseUsageSiteId(
+  value: string | number | null | undefined,
+): number | null {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** Runs `work` with inherited attribution metadata for durable `ai_usage` logging. */
+export function withModelUsageContext<T>(
+  patch: Partial<ModelUsageContext>,
+  work: () => T,
+): T {
+  const parent = usageContexts.getStore() ?? {};
+  const next: ModelUsageContext = { ...parent };
+  if (patch.searchId !== undefined) next.searchId = patch.searchId;
+  if (patch.siteId !== undefined) next.siteId = patch.siteId;
+  if (patch.jobId !== undefined) next.jobId = patch.jobId;
+  if (patch.applicationId !== undefined)
+    next.applicationId = patch.applicationId;
+  if (patch.purpose !== undefined) next.purpose = patch.purpose;
+  return usageContexts.run(next, work);
+}
+
+export function getModelUsageContext(): ModelUsageContext {
+  return usageContexts.getStore() ?? {};
+}
+
+/** Registers a non-blocking global sink for every completed/failed/cancelled model request. */
+export function registerModelUsageSink(sink: ModelUsageSink): () => void {
+  usageSinks.add(sink);
+  return () => {
+    usageSinks.delete(sink);
+  };
+}
+
+/** Dispatches one model request usage event to registered sinks without ever throwing. */
+export function emitModelUsageEvent(event: ModelRequestUsage): void {
+  if (usageSinks.size === 0) return;
+  const context = getModelUsageContext();
+  for (const sink of [...usageSinks]) {
+    try {
+      sink(event, context);
+    } catch {
+      // Usage sinks are strictly non-blocking and must never fail a model request.
+    }
+  }
+}
+
 export function createModelUsageRecorder() {
   const state: State = {
     calls: 0,

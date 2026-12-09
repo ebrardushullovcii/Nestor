@@ -1,5 +1,8 @@
 import type { ConversationModel } from "@nestor/agent-runtime";
-import type { AssistantModelRoute } from "@nestor/ai-providers";
+import {
+  withModelUsageContext,
+  type AssistantModelRoute,
+} from "@nestor/ai-providers";
 
 import { createScriptedAssistantModel } from "./scripted-model";
 import type { AssistantModelHandle } from "./session-host";
@@ -21,13 +24,15 @@ export function createAssistantModelHandle(
       conversationId: string,
     ): ConversationModel["chatWithTools"] =>
     (messages, tools, options) =>
-      target.client.chatWithTools(messages, tools, {
-        ...(options?.signal ? { signal: options.signal } : {}),
-        ...(options?.onStreamEvent
-          ? { onStreamEvent: options.onStreamEvent }
-          : {}),
-        conversationKey: `assistant:${conversationId}`,
-      });
+      withModelUsageContext({ purpose: "assistant" }, () =>
+        target.client.chatWithTools(messages, tools, {
+          ...(options?.signal ? { signal: options.signal } : {}),
+          ...(options?.onStreamEvent
+            ? { onStreamEvent: options.onStreamEvent }
+            : {}),
+          conversationKey: `assistant:${conversationId}`,
+        }),
+      );
   return {
     name: route.model,
     scripted: false,
@@ -53,19 +58,21 @@ export function createAssistantModelHandle(
       };
     },
     async summarize(conversationId, prompt) {
-      const result = await route.client.chatWithTools(
-        [
+      const result = await withModelUsageContext({ purpose: "assistant" }, () =>
+        route.client.chatWithTools(
+          [
+            {
+              role: "system",
+              content:
+                "You write compact, exact JSON handoff summaries of conversations.",
+            },
+            { role: "user", content: prompt },
+          ],
+          [],
           {
-            role: "system",
-            content:
-              "You write compact, exact JSON handoff summaries of conversations.",
+            conversationKey: `assistant-summary:${conversationId}`,
           },
-          { role: "user", content: prompt },
-        ],
-        [],
-        {
-          conversationKey: `assistant-summary:${conversationId}`,
-        },
+        ),
       );
       return result.content ?? "";
     },

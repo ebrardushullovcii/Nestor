@@ -81,12 +81,20 @@ export const JobSiteSelectionSchema = z.union([
 ]);
 export type JobSiteSelection = z.infer<typeof JobSiteSelectionSchema>;
 
+export const JobSiteListSortSchema = z.enum([
+  "label",
+  "spend_desc",
+  "fit65_desc",
+]);
+export type JobSiteListSort = z.infer<typeof JobSiteListSortSchema>;
+
 export const JobSiteListQuerySchema = z
   .object({
     text: z.string().trim().max(300).default(""),
     filter: z
       .enum(["all", "enabled", "disabled", "needs_attention"])
       .default("all"),
+    sort: JobSiteListSortSchema.default("label"),
     selection: JobSiteSelectionSchema.optional(),
     cursor: z.string().nullable().default(null),
     limit: z.number().int().min(1).max(100).default(25),

@@ -5,6 +5,7 @@ import {
   getRejectedModelRequest,
   isAiProviderAccessMessage,
   withModelProviderProgress,
+  withModelUsageContext,
 } from "@nestor/ai-providers";
 import { traceEvent } from "@nestor/core/run-trace";
 import { APP_AI_ACCESS } from "../internal/ai-access-watch";
@@ -1591,14 +1592,16 @@ export function createJobSearchRunner(
           .then(() =>
             withProviderProgress(
               () =>
-                execute(run, context, targets, {
-                  ids: new Set(forced?.targets.map((target) => target.id)),
-                  full: forced?.full ?? false,
-                  ...(fullIds ? { fullIds } : {}),
-                  ...(forced?.rateLimitContinuation
-                    ? { rateLimitContinuation: forced.rateLimitContinuation }
-                    : {}),
-                }),
+                withModelUsageContext({ searchId: run.record!.id }, () =>
+                  execute(run, context, targets, {
+                    ids: new Set(forced?.targets.map((target) => target.id)),
+                    full: forced?.full ?? false,
+                    ...(fullIds ? { fullIds } : {}),
+                    ...(forced?.rateLimitContinuation
+                      ? { rateLimitContinuation: forced.rateLimitContinuation }
+                      : {}),
+                  }),
+                ),
               () => {
                 if (active === run && !run.controller.signal.aborted)
                   parkRejectedRequest();

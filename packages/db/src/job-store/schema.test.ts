@@ -132,6 +132,10 @@ const RELEASED_COLUMNS: Record<string, string> = {
     "id enabled cadence time_local daily_send_cap next_run_at last_run_at active_cycle_id updated_at",
   daily_run_cycles:
     "id trigger status phase started_at finished_at search_id found_count shortlisted_count applied_count sent_count needs_you_count skipped_blocked_employers_count skipped_cap_count error",
+  ai_usage:
+    "id request_id attempt created_at purpose provider model reasoning_effort input_tokens cached_input_tokens output_tokens reasoning_tokens estimated_cost_usd search_id site_id job_id application_id status",
+  ai_provider_settings:
+    "id configured_in_app provider_id base_url api_mode model reasoning_effort stage_overrides_json updated_at",
 };
 
 /** Every table but SQLite's own and the full-text indexes' shadow tables. */

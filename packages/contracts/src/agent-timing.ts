@@ -25,6 +25,8 @@ export interface ModelRequestUsage extends ModelTokenUsage {
   model: string;
   purpose: string;
   attempt: number;
+  reasoningEffort?: string;
+  providerReportedCostUsd?: number;
   outcome: "completed" | "failed" | "cancelled";
   httpStatus?: number;
   providerTotalTokens?: number;
