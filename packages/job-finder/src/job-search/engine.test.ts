@@ -1,6 +1,9 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
+import type {
+  AgentDiscoveryOptions,
+  BrowserSessionRuntime,
+} from "@nestor/browser-runtime";
 import { readRenderedPageHtml } from "@nestor/browser-runtime";
 import { chromium } from "playwright";
 import {
@@ -1676,4 +1679,134 @@ test("engine.collectSource hands undated pagination progress and screeningYield 
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("browser navigateFallback always supplies DB-backed lookupKnownUrls and attached lookupKnownPostings on fresh runs", async () => {
+  const seed = createSeed();
+  const appliedUrl = "https://board.example.test/jobs/applied-7422";
+  const incompleteUrl = "https://board.example.test/jobs/incomplete-7423";
+  const newUrl = "https://board.example.test/jobs/new-7424";
+  let capturedLookup:
+    | (NonNullable<AgentDiscoveryOptions["lookupKnownUrls"]> & {
+        lookupKnownPostings?: (
+          queries: readonly { url?: string | null; sourceId?: string | null }[],
+        ) => Promise<
+          ReadonlyMap<
+            number,
+            {
+              status: string;
+              locked: boolean;
+              matchedBy: string;
+              complete?: boolean;
+            }
+          >
+        >;
+      })
+    | undefined;
+
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(),
+    },
+    browserRuntime: {
+      readRenderedPage: () =>
+        Promise.resolve({
+          url: "https://board.example.test/jobs",
+          finalUrl: "https://board.example.test/jobs",
+          html: "<main><p>Loading...</p><script src='/app.js'></script></main>",
+        }),
+      runAgentDiscovery: (_source, options) => {
+        capturedLookup = options.lookupKnownUrls as typeof capturedLookup;
+        return Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            querySummary: "Fresh browser discovery",
+            warning: null,
+            jobs: [],
+            agentMetadata: {
+              pagesCovered: 1,
+              phaseCompletionMode: "structured_finish",
+              incomplete: false,
+            },
+          }),
+        );
+      },
+    },
+  });
+
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "board-browser",
+    label: "Board Browser",
+    startingUrl: "https://board.example.test/jobs",
+  });
+
+  await engine.collectSource({
+    target,
+    lane: "browser",
+    context: {
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    },
+    settings: JobSearchSettingsSchema.parse({
+      depth: "quick",
+      postedWithin: "any",
+    }),
+    signal: new AbortController().signal,
+    message: () => {},
+    knownUrls: (urls) =>
+      urls.filter((u) => u === appliedUrl || u === incompleteUrl),
+    lookupKnownPostings: (queries) => {
+      const matches = new Map<
+        number,
+        {
+          status: "applied" | "saved";
+          locked: boolean;
+          matchedBy: "url";
+          complete: boolean;
+        }
+      >();
+      queries.forEach((query, index) => {
+        if (query.url === appliedUrl) {
+          matches.set(index, {
+            status: "applied",
+            locked: true,
+            matchedBy: "url",
+            complete: true,
+          });
+        } else if (query.url === incompleteUrl) {
+          matches.set(index, {
+            status: "saved",
+            locked: false,
+            matchedBy: "url",
+            complete: false,
+          });
+        }
+      });
+      return Promise.resolve(matches);
+    },
+  });
+
+  expect(capturedLookup).toBeTypeOf("function");
+  expect(capturedLookup?.lookupKnownPostings).toBeTypeOf("function");
+  // Plain URL fallback skips locked/complete postings but keeps incomplete found rows readable.
+  expect(await capturedLookup!([appliedUrl, incompleteUrl, newUrl])).toEqual([
+    appliedUrl,
+  ]);
+  const details = await capturedLookup!.lookupKnownPostings!([
+    { url: appliedUrl, sourceId: target.id },
+    { url: incompleteUrl, sourceId: target.id },
+    { url: newUrl, sourceId: target.id },
+  ]);
+  expect(details.get(0)).toMatchObject({ status: "applied", locked: true });
+  expect(details.get(1)).toMatchObject({
+    status: "saved",
+    locked: false,
+    complete: false,
+  });
+  expect(details.has(2)).toBe(false);
 });

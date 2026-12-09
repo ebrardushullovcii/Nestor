@@ -41,6 +41,7 @@ import {
 } from "./fit-apply-coordinator";
 import { fitContextFingerprints } from "./fit-input";
 import { createSearchPipeline } from "./pipeline";
+import { lookupKnownPostingsInStore } from "./known-postings";
 import {
   settledState,
   sourceSettings,
@@ -1121,6 +1122,8 @@ export function createJobSearchRunner(
           ...(source.pageLog ? { pageLog: source.pageLog } : {}),
           ...(source.navigation ? { navigation: source.navigation } : {}),
           knownUrls: (urls) => deps.store.findKnownUrls(urls),
+          lookupKnownPostings: (queries) =>
+            Promise.resolve(lookupKnownPostingsInStore(deps.store, queries)),
           seenUrls: (cards, key) =>
             deps.store.lookupSeenCards(cards, key).map((card) => card.url),
           collectedUrls: (urls) => urls.filter((url) => source.urls.has(url)),

@@ -9,6 +9,10 @@ import { settledState, sourceSettings, type SourceWork } from "./source-work";
 import type { createFitQueue } from "./fit-queue";
 import { createCardWaves } from "./card-waves";
 import { abortable, concurrency } from "./async";
+import {
+  lookupKnownPostingsInStore,
+  partitionBrowserReadCards,
+} from "./known-postings";
 import { createSearchSourcesStore } from "@nestor/db/job-store";
 import { traceEvent } from "@nestor/core/run-trace";
 import {
@@ -570,10 +574,68 @@ export function createSearchPipeline(input: {
       });
     }
   };
-  const readInBrowser = (source: SourceWork, group: readonly ListingCard[]) => {
+  const skipKnownBrowserReads = (
+    source: SourceWork,
+    group: readonly ListingCard[],
+    stage: "before_defer" | "before_browser_queue" | "before_browser_read",
+  ): ListingCard[] => {
+    if (group.length === 0) return [];
+    const { read, skipped } = partitionBrowserReadCards(deps.store, group);
+    if (skipped.length === 0) return read;
+    let lockedCount = 0;
+    let unchangedV3Count = 0;
+    for (const item of skipped) {
+      if (item.reason === "locked_stage_or_application") lockedCount += 1;
+      else unchangedV3Count += 1;
+    }
+    deps.store.transaction(() => {
+      durable.acknowledgeCards(
+        input.searchId,
+        skipped.map(({ card }) => ({ card, outcome: "seen" as const })),
+      );
+      countPreviouslySaved(
+        skipped
+          .filter((item) => item.foundBy !== input.searchId)
+          .map((item) => item.jobId),
+      );
+      source.processed += skipped.length;
+      source.row.seen += skipped.length;
+      source.row.related = Math.max(0, source.row.related - skipped.length);
+      input.write(source);
+      durable.put(input.searchId, source.row);
+      input.settled(source);
+    });
+    traceEvent("search_browser_read_skipped_known", {
+      searchId: input.searchId,
+      sourceId: source.target.id,
+      stage,
+      count: skipped.length,
+      lockedCount,
+      unchangedV3Count,
+      urls: skipped.slice(0, 10).map((item) => item.card.url),
+    });
+    return read;
+  };
+  const readInBrowser = (
+    source: SourceWork,
+    group: readonly ListingCard[],
+    alreadyChecked = false,
+  ) => {
+    const queuedCards = alreadyChecked
+      ? [...group]
+      : skipKnownBrowserReads(source, group, "before_browser_queue");
+    if (queuedCards.length === 0) return;
     input.browser(
       source,
       async (browserSignal) => {
+        signal.throwIfAborted();
+        browserSignal.throwIfAborted();
+        const toRead = skipKnownBrowserReads(
+          source,
+          queuedCards,
+          "before_browser_read",
+        );
+        if (toRead.length === 0) return;
         // Each listing is kept as soon as its browser read ends, so a
         // restart does not lose the reads a long group had finished.
         const handled = new Set<ListingCard>();
@@ -583,7 +645,7 @@ export function createSearchPipeline(input: {
         ) => {
           signal.throwIfAborted();
           browserSignal.throwIfAborted();
-          const own = group.filter(
+          const own = toRead.filter(
             (card) =>
               !handled.has(card) &&
               cards.some(
@@ -621,7 +683,7 @@ export function createSearchPipeline(input: {
         let result: ReadListingResult;
         try {
           result = await deps.engine.readListings({
-            cards: group,
+            cards: toRead,
             context,
             signal: browserSignal,
             lane: "browser",
@@ -637,7 +699,7 @@ export function createSearchPipeline(input: {
             getAiProviderAccessFailure(error)
           )
             throw error;
-          const rest = group.filter((card) => !handled.has(card));
+          const rest = toRead.filter((card) => !handled.has(card));
           result = {
             jobs: [],
             failures: rest.map((card) => ({
@@ -648,7 +710,7 @@ export function createSearchPipeline(input: {
           keep(rest, result);
         }
         // A reader that does not hand listings over returns them all.
-        if (handled.size === 0) keep(group, result);
+        if (handled.size === 0) keep(toRead, result);
       },
       "read",
     );
@@ -712,8 +774,10 @@ export function createSearchPipeline(input: {
         noteMissingSource("defer_browser_reads", id, group.length, group);
         continue;
       }
-      durable.deferBrowserReads(input.searchId, group);
-      readInBrowser(source, group);
+      const toDefer = skipKnownBrowserReads(source, group, "before_defer");
+      if (toDefer.length === 0) continue;
+      durable.deferBrowserReads(input.searchId, toDefer);
+      readInBrowser(source, toDefer, true);
     }
   };
   const readRelated = async (relatedCards: readonly ListingCard[]) => {
@@ -1113,6 +1177,8 @@ export function createSearchPipeline(input: {
         // Checkpoints are keyed by the target's starting URL, including for sub-indexes.
         ...(source.navigation ? { navigation: source.navigation } : {}),
         knownUrls: (urls) => deps.store.findKnownUrls(urls),
+        lookupKnownPostings: (queries) =>
+          Promise.resolve(lookupKnownPostingsInStore(deps.store, queries)),
         seenUrls: (cards, key) =>
           deps.store.lookupSeenCards(cards, key).map((card) => card.url),
         collectedUrls: (urls) =>

@@ -10,7 +10,10 @@ import {
 import { toWorkModeMask } from "./job-list";
 import {
   descriptionsMateriallyEqual,
+  extractStructuredCardMetadataLines,
+  locationsMateriallyEqual,
   normalizeCardText,
+  normalizeCompactFieldForCompare,
   normalizeListingWhitespace,
 } from "./listing-text-normalize";
 import { joinSavedJobs } from "./same-postings";
@@ -25,9 +28,16 @@ import {
 import type { Statements } from "./statements";
 
 const TRACKING_PARAMETERS = new Set([
+  "_ga",
+  "_gl",
+  "fbclid",
+  "gclid",
   "gh_src",
   "lever-source",
+  "mc_cid",
+  "mc_eid",
   "ref",
+  "ref_src",
   "referrer",
   "source",
   "sourceid",
@@ -35,16 +45,48 @@ const TRACKING_PARAMETERS = new Set([
   "trk",
 ]);
 
+/**
+ * Per-session redirect query parameters (e.g. ATS redirect `sid=<uuid>`) that
+ * rotate across browser sessions without changing the target requisition.
+ * Only stripped when the value is UUID-shaped or the URL path already carries
+ * a posting identifier, so legacy query-keyed boards (`?sid=42`) stay distinct.
+ */
+const VOLATILE_SESSION_PARAMETERS = new Set([
+  "dcr_sid",
+  "session_id",
+  "sessionid",
+  "sid",
+]);
+
 export { sanitizeRecordedUrl };
 
-/** The URL without its ordinary anchor, credentials, and tracking parameters. */
+/** The URL without its ordinary anchor, credentials, and tracking/session parameters. */
 function withoutTracking(value: string): URL {
   const url = stripUrlCredentials(new URL(value.trim()));
   if (!url.hash.startsWith("#/") && !url.hash.startsWith("#!")) url.hash = "";
+  const rawSegments = url.pathname.split("/").filter(Boolean);
+  const leafPostingSegment =
+    rawSegments.length >= 2 &&
+    CANONICAL_POSTING_TAIL_SEGMENTS.has(rawSegments.at(-1)!.toLowerCase())
+      ? rawSegments.at(-2)
+      : rawSegments.at(-1);
+  const leafIsUuid =
+    leafPostingSegment !== undefined && UUID_SEGMENT.test(leafPostingSegment);
   for (const name of [...url.searchParams.keys()]) {
     const lower = name.toLowerCase();
     if (lower.startsWith("utm_") || TRACKING_PARAMETERS.has(lower)) {
       url.searchParams.delete(name);
+      continue;
+    }
+    if (VOLATILE_SESSION_PARAMETERS.has(lower)) {
+      const values = url.searchParams.getAll(name);
+      const isVolatileSession =
+        leafIsUuid ||
+        (values.length > 0 &&
+          values.every((val) => UUID_SEGMENT.test(val.trim())));
+      if (isVolatileSession) {
+        url.searchParams.delete(name);
+      }
     }
   }
   return url;
@@ -1589,14 +1631,16 @@ export function writeFoundJobs(
           normalizeListingWhitespace(existingRecord.title) &&
         normalizeListingWhitespace(job.company) ===
           normalizeListingWhitespace(existingRecord.company) &&
-        normalizeListingWhitespace(job.location) ===
-          normalizeListingWhitespace(existingRecord.location) &&
+        locationsMateriallyEqual(existingRecord.location, job.location) &&
         sameCanonicalApplyUrl &&
         descriptionsMateriallyEqual(
           existingRecord.description,
           job.description,
         );
 
+      // Another board's sighting must not overwrite or backfill an already-complete
+      // saved listing's own fields (and spuriously fire fit triggers).
+      const preserveOwnFacts = held || (otherBoard && existingFullRead === 1);
       let effectiveSalaryText = job.salaryText;
       let effectiveApplyUrl = applyUrl;
       let effectiveWorkModes = workModes;
@@ -1646,8 +1690,10 @@ export function writeFoundJobs(
         effectiveSalaryText =
           repeatFullReadCoreUnchanged && existingRecord
             ? job.salaryText !== null &&
-              normalizeListingWhitespace(job.salaryText) !==
-                normalizeListingWhitespace(existingRecord.salary_text ?? "")
+              normalizeCompactFieldForCompare(job.salaryText) !==
+                normalizeCompactFieldForCompare(
+                  existingRecord.salary_text ?? "",
+                )
               ? job.salaryText
               : existingRecord.salary_text
             : job.salaryText;
@@ -1684,24 +1730,25 @@ export function writeFoundJobs(
         url: string;
         apply_url: string | null;
       };
+      const upgradeApplyUrlFromOtherBoard =
+        keys.target !== null &&
+        employerApplyTarget(stored.url, stored.apply_url) === null;
       refreshJob.run(
         now,
-        effectiveSalaryText,
-        verifiedRepostDateUpdate ? 1 : 0,
+        preserveOwnFacts ? null : effectiveSalaryText,
+        !preserveOwnFacts && verifiedRepostDateUpdate ? 1 : 0,
         postedAt,
-        keys.target !== null &&
-          employerApplyTarget(stored.url, stored.apply_url) === null
-          ? 1
-          : 0,
-        effectiveApplyUrl,
-        effectiveApplyUrl,
-        effectiveWorkModes,
+        upgradeApplyUrlFromOtherBoard ? 1 : 0,
+        upgradeApplyUrlFromOtherBoard ? effectiveApplyUrl : null,
+        preserveOwnFacts
+          ? upgradeApplyUrlFromOtherBoard
+            ? effectiveApplyUrl
+            : null
+          : effectiveApplyUrl,
+        preserveOwnFacts ? 0 : effectiveWorkModes,
         id,
         id,
       );
-      // Another board's sighting must not overwrite an already-complete saved
-      // listing's own description or card facts (and spuriously fire fit triggers).
-      const preserveOwnFacts = held || (otherBoard && existingFullRead === 1);
       const replaces = preserveOwnFacts ? 0 : fullRead;
       const rawFactsPatch: Record<string, unknown> | undefined = fullRead
         ? preserveOwnFacts
@@ -1721,24 +1768,67 @@ export function writeFoundJobs(
                 ? { listingCardText: job.facts.listingCardText }
                 : {}),
             };
-      if (rawFactsPatch && !preserveOwnFacts && existingRecord) {
+      if (rawFactsPatch && existingRecord) {
         if (
-          typeof existingFacts.listingCardText === "string" &&
-          existingFacts.listingCardText.trim().length > 0 &&
-          typeof rawFactsPatch.listingCardText === "string" &&
-          normalizeCardText(existingFacts.listingCardText) ===
-            normalizeCardText(rawFactsPatch.listingCardText)
+          typeof existingFacts.applyLinkFollowedUrl === "string" &&
+          typeof rawFactsPatch.applyLinkFollowedUrl === "string" &&
+          sameNavigationUrl(
+            existingFacts.applyLinkFollowedUrl,
+            rawFactsPatch.applyLinkFollowedUrl,
+          )
         ) {
-          delete rawFactsPatch.listingCardText;
+          delete rawFactsPatch.applyLinkFollowedUrl;
         }
-        if (
-          typeof existingFacts.listingLocation === "string" &&
-          existingFacts.listingLocation.trim().length > 0 &&
-          typeof rawFactsPatch.listingLocation === "string" &&
-          normalizeListingWhitespace(existingFacts.listingLocation) ===
-            normalizeListingWhitespace(rawFactsPatch.listingLocation)
-        ) {
-          delete rawFactsPatch.listingLocation;
+        if (!preserveOwnFacts) {
+          if (
+            typeof existingFacts.listingCardText === "string" &&
+            existingFacts.listingCardText.trim().length > 0 &&
+            typeof rawFactsPatch.listingCardText === "string"
+          ) {
+            const cardTextNormalizedEqual =
+              normalizeCardText(existingFacts.listingCardText) ===
+              normalizeCardText(rawFactsPatch.listingCardText);
+            const structuredCardMetaUnchangedOnRepeatFull =
+              repeatFullReadCoreUnchanged &&
+              JSON.stringify(
+                extractStructuredCardMetadataLines(
+                  existingFacts.listingCardText,
+                ),
+              ) ===
+                JSON.stringify(
+                  extractStructuredCardMetadataLines(
+                    rawFactsPatch.listingCardText,
+                  ),
+                );
+            if (
+              cardTextNormalizedEqual ||
+              structuredCardMetaUnchangedOnRepeatFull
+            ) {
+              delete rawFactsPatch.listingCardText;
+            }
+          }
+          if (typeof rawFactsPatch.listingLocation === "string") {
+            const existingListingLocation =
+              typeof existingFacts.listingLocation === "string" &&
+              existingFacts.listingLocation.trim().length > 0
+                ? existingFacts.listingLocation
+                : null;
+            if (
+              existingListingLocation !== null
+                ? repeatFullReadCoreUnchanged ||
+                  locationsMateriallyEqual(
+                    existingListingLocation,
+                    rawFactsPatch.listingLocation,
+                  )
+                : repeatFullReadCoreUnchanged &&
+                  locationsMateriallyEqual(
+                    existingRecord.location,
+                    rawFactsPatch.listingLocation,
+                  )
+            ) {
+              delete rawFactsPatch.listingLocation;
+            }
+          }
         }
       }
       const effectiveFactsPatch = rawFactsPatch
@@ -1754,57 +1844,66 @@ export function writeFoundJobs(
         Object.keys(effectiveFactsPatch).length > 0;
 
       const nextDescription =
-        repeatFullReadCoreUnchanged && existingRecord
+        preserveOwnFacts && existingRecord && existingFullRead === 1
           ? existingRecord.description
-          : job.description;
-      const nextSummary =
-        repeatFullReadCoreUnchanged && existingRecord
-          ? job.summary !== null &&
-            normalizeListingWhitespace(job.summary) !==
-              normalizeListingWhitespace(existingRecord.summary ?? "")
-            ? job.summary
-            : existingRecord.summary
+          : repeatFullReadCoreUnchanged && existingRecord
+            ? existingRecord.description
+            : job.description;
+      const nextSummary = preserveOwnFacts
+        ? null
+        : repeatFullReadCoreUnchanged && existingRecord
+          ? existingRecord.summary !== null
+            ? existingRecord.summary
+            : job.summary
           : job.summary;
-      const nextSeniority =
-        repeatFullReadCoreUnchanged && existingRecord
+      const nextSeniority = preserveOwnFacts
+        ? null
+        : repeatFullReadCoreUnchanged && existingRecord
           ? job.seniority !== null &&
-            normalizeListingWhitespace(job.seniority) !==
-              normalizeListingWhitespace(existingRecord.seniority ?? "")
+            normalizeCompactFieldForCompare(job.seniority) !==
+              normalizeCompactFieldForCompare(existingRecord.seniority ?? "")
             ? job.seniority
             : existingRecord.seniority
           : job.seniority;
-      const nextEmploymentType =
-        repeatFullReadCoreUnchanged && existingRecord
+      const nextEmploymentType = preserveOwnFacts
+        ? null
+        : repeatFullReadCoreUnchanged && existingRecord
           ? job.employmentType !== null &&
-            normalizeListingWhitespace(job.employmentType) !==
-              normalizeListingWhitespace(existingRecord.employment_type ?? "")
+            normalizeCompactFieldForCompare(job.employmentType) !==
+              normalizeCompactFieldForCompare(
+                existingRecord.employment_type ?? "",
+              )
             ? job.employmentType
             : existingRecord.employment_type
           : job.employmentType;
-      const nextSalaryMin =
-        repeatFullReadCoreUnchanged && existingRecord
+      const nextSalaryMin = preserveOwnFacts
+        ? null
+        : repeatFullReadCoreUnchanged && existingRecord
           ? (job.salaryMin ?? existingRecord.salary_min)
           : job.salaryMin;
-      const nextSalaryMax =
-        repeatFullReadCoreUnchanged && existingRecord
+      const nextSalaryMax = preserveOwnFacts
+        ? null
+        : repeatFullReadCoreUnchanged && existingRecord
           ? (job.salaryMax ?? existingRecord.salary_max)
           : job.salaryMax;
-      const nextSalaryCurrency =
-        repeatFullReadCoreUnchanged && existingRecord
+      const nextSalaryCurrency = preserveOwnFacts
+        ? null
+        : repeatFullReadCoreUnchanged && existingRecord
           ? (job.salaryCurrency ?? existingRecord.salary_currency)
           : job.salaryCurrency;
 
-      const detailsChanged =
-        !repeatFullReadCoreUnchanged ||
-        !existingRecord ||
-        nextDescription !== existingRecord.description ||
-        hasFactsPatch ||
-        nextSummary !== existingRecord.summary ||
-        nextSeniority !== existingRecord.seniority ||
-        nextEmploymentType !== existingRecord.employment_type ||
-        nextSalaryMin !== existingRecord.salary_min ||
-        nextSalaryMax !== existingRecord.salary_max ||
-        nextSalaryCurrency !== existingRecord.salary_currency;
+      const detailsChanged = preserveOwnFacts
+        ? hasFactsPatch
+        : !repeatFullReadCoreUnchanged ||
+          !existingRecord ||
+          nextDescription !== existingRecord.description ||
+          hasFactsPatch ||
+          nextSummary !== existingRecord.summary ||
+          nextSeniority !== existingRecord.seniority ||
+          nextEmploymentType !== existingRecord.employment_type ||
+          nextSalaryMin !== existingRecord.salary_min ||
+          nextSalaryMax !== existingRecord.salary_max ||
+          nextSalaryCurrency !== existingRecord.salary_currency;
       if (detailsChanged) {
         refreshDetails.run(
           replaces,

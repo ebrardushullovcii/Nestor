@@ -2742,3 +2742,249 @@ test("repeat sync skips fitJobs for unchanged cached and view-deferred (fit_stal
     fitStale: false,
   });
 });
+
+test("readInBrowser pre-read dedup skips already-applied, shortlisted/active-app, and unchanged-v3 found cards across HTTP deferral, resumed browserReads, and mid-run stage changes", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const settings = JobSearchSettingsSchema.parse({ postedWithin: "any" });
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "browser-board",
+    label: "Browser Board",
+    startingUrl: "https://board.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Full-Stack Engineer",
+      summary: null,
+      currentLocation: "United States",
+      yearsExperience: 8,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Full-Stack Engineer"],
+      locations: ["United States"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const makeCard = (
+    slug: string,
+    sourceJobId: string,
+    text?: string,
+  ): ListingCard => ({
+    url: `https://board.example.test/jobs/${slug}`,
+    title: `Engineer ${slug}`,
+    text: text ?? `Engineer ${slug}\nAcme Corp\nRemote`,
+    cardFingerprint: `fp-${slug}`,
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId,
+    companyHint: "Acme Corp",
+  });
+
+  const appliedCard = makeCard(
+    "applied-7422",
+    "7422",
+    "Paraphrased card for applied job",
+  );
+  const openAppCard = makeCard(
+    "open-app-7423",
+    "7423",
+    "Paraphrased card for open app job",
+  );
+  const unchangedCard = makeCard("unchanged-7424", "7424");
+  const midRunAppliedCard = makeCard(
+    "midrun-7425",
+    "7425",
+    "Updated mid-run card",
+  );
+  const freshCard = makeCard("fresh-7426", "7426");
+  const resumedAppliedCard = makeCard("resumed-applied-7427", "7427");
+
+  const preparedUnchanged = store.prepareListingCards([unchangedCard]);
+  const unchangedFp = preparedUnchanged.cards[0]!.evidenceFingerprint!;
+
+  const mkStoredJob = (
+    card: ListingCard,
+    extra: Partial<FoundJob> = {},
+  ): FoundJob => ({
+    title: card.title,
+    company: "Acme Corp",
+    location: "Remote",
+    workModes: ["remote"],
+    url: card.url,
+    applyUrl: card.url,
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId: card.sourceJobId ?? null,
+    postedAt: null,
+    salaryText: null,
+    salaryMin: null,
+    salaryMax: null,
+    salaryCurrency: null,
+    seniority: null,
+    employmentType: "Full-time",
+    summary: null,
+    description: "Complete job description from earlier run.",
+    facts: { fullListingRead: true },
+    ...extra,
+  });
+
+  const saved = store.saveFoundJobs({
+    searchId: "prior-search",
+    jobs: [
+      mkStoredJob(appliedCard, { applyUrl: null }),
+      mkStoredJob(openAppCard, { applyUrl: null }),
+      mkStoredJob(unchangedCard, {
+        listingCardEvidence: {
+          url: unchangedCard.url,
+          sourceId: target.id,
+          fingerprint: unchangedFp,
+        },
+      }),
+      mkStoredJob(midRunAppliedCard, { applyUrl: null }),
+      mkStoredJob(resumedAppliedCard, { applyUrl: null }),
+    ],
+  });
+  const [appliedId, openAppId, , midRunId, resumedAppliedId] = saved.added as [
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  store.sql("UPDATE jobs SET stage = 'applied' WHERE id = ?").run(appliedId);
+  store
+    .sql(
+      `INSERT INTO applications(job_id, mode, state, queued_at, updated_at)
+       VALUES (?, 'confirm_before_submit', 'needs_you', 1000, 1000)`,
+    )
+    .run(openAppId);
+  store
+    .sql("UPDATE jobs SET stage = 'applied' WHERE id = ?")
+    .run(resumedAppliedId);
+
+  const search = store.searches.start(settings, 1);
+  const durable = createSearchSourcesStore(store);
+  durable.plan(search.id, target, false);
+
+  // Seed a pre-existing deferred browser_read=1 card for an already-applied job
+  // (simulating a restart where the user applied before resume).
+  const source = sourceWork(target, false);
+  durable.cardQueue(search.id).push([resumedAppliedCard]);
+  durable.deferBrowserReads(search.id, [resumedAppliedCard]);
+
+  const browserReadUrls: string[] = [];
+  const browserTasks: Array<() => Promise<void>> = [];
+  let alreadySavedCount = 0;
+
+  const deps: JobSearchRunnerDeps = {
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn(),
+      // Force all wave cards through to readRelated so we specifically exercise
+      // the pre-read dedup guard right before durable.deferBrowserReads & readInBrowser.
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(
+        ({ cards, lane }) => {
+          if (lane === "http") {
+            return Promise.resolve({
+              jobs: [],
+              failures: cards.map((card) => ({
+                url: card.url,
+                reason: "Embedded iframe requires browser.",
+                requiresBrowser: true,
+              })),
+            });
+          }
+          browserReadUrls.push(...cards.map((card) => card.url));
+          return Promise.resolve({
+            jobs: cards.map((card) => mkStoredJob(card)),
+            failures: [],
+          });
+        },
+      ),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+    },
+  };
+
+  const controller = new AbortController();
+  controllers.push(controller);
+  const fits = createFitQueue(
+    deps,
+    context,
+    controller.signal,
+    2,
+    () => {},
+    () => {},
+    settings,
+  );
+  const pipeline = createSearchPipeline({
+    deps,
+    context,
+    searchId: search.id,
+    settings,
+    signal: controller.signal,
+    fits,
+    sources: new Map([[target.id, source]]),
+    write: () => {},
+    settled: () => {},
+    count: (increments) => {
+      alreadySavedCount += increments.alreadySaved ?? 0;
+    },
+    needsAccess: () => {},
+    browser: (_src, work) => {
+      // Hold browser tasks until we simulate a mid-run transition to `applied`
+      // while the task is waiting in the browser queue.
+      browserTasks.push(() => work(controller.signal));
+    },
+  });
+
+  pipeline.restore(source);
+  await pipeline.start();
+  await pipeline.accept(source, [
+    appliedCard,
+    openAppCard,
+    unchangedCard,
+    midRunAppliedCard,
+    freshCard,
+  ]);
+  await pipeline.drain();
+
+  // Resumed already-applied card must have been skipped BEFORE acquiring a browser slot.
+  expect(durable.deferredBrowserUrls(search.id, target.id).sort()).toEqual([
+    freshCard.url,
+    midRunAppliedCard.url,
+  ]);
+
+  // Simulate midRunAppliedCard moving to `applied` while queued for a browser tab.
+  store.sql("UPDATE jobs SET stage = 'applied' WHERE id = ?").run(midRunId);
+  for (const runTask of browserTasks) {
+    await runTask();
+  }
+  await pipeline.drain();
+
+  // ONLY the single brand-new card ran readListings({ lane: "browser" })!
+  expect(browserReadUrls).toEqual([freshCard.url]);
+  expect(durable.deferredBrowserUrls(search.id, target.id)).toEqual([]);
+  expect(source.processed).toBe(6);
+  expect(source.row.cards).toBe(6);
+  expect(source.row.seen).toBe(5);
+  expect(source.row.related).toBe(1);
+  expect(alreadySavedCount).toBe(5);
+});
