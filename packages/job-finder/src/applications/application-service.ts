@@ -5,6 +5,8 @@ import {
   getAiProviderAccessFailure,
   getRejectedModelRequest,
   isAiProviderAccessMessage,
+  parseUsageSiteId,
+  withModelUsageContext,
   withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
@@ -2550,8 +2552,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     );
     const executeApplicationFlow: BrowserSessionRuntime["executeApplicationFlow"] =
       (...args) =>
-        withTraceScope({ runId: identity.resultId }, () =>
-          usageRecorder.run(() => browser.executeApplicationFlow(...args)),
+        withModelUsageContext(
+          {
+            applicationId: row.id,
+            jobId: job.id,
+            siteId: parseUsageSiteId(job.sightings[0]?.sourceId),
+          },
+          () =>
+            withTraceScope({ runId: identity.resultId }, () =>
+              usageRecorder.run(() => browser.executeApplicationFlow(...args)),
+            ),
         );
     const earlierStep = previous?.execution.stepReceipts?.findLast(
       (receipt) => receipt.kind === "final",
@@ -5436,177 +5446,265 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const { signal } = controller;
     const usageRecorder = createModelUsageRecorder();
     try {
-      const result = await withTraceScope(
-        { runId: `${identity.resultId}_check` },
+      const result = await withModelUsageContext(
+        {
+          applicationId: id,
+          jobId: job.id,
+          siteId: parseUsageSiteId(job.sightings[0]?.sourceId),
+        },
         () =>
-          usageRecorder.run(() =>
-            browser.executeApplicationFlow(
-              "target_site",
-              {
-                ...facts,
-                prepareApplicationForm: createApplyFormPreparer({
-                  history: applications.history(),
-                  executionInput: facts,
-                  applicationRecordId: identity.applicationRecordId,
-                  searchPreferences,
-                  aiClient: deps.aiClient,
-                  envelope: null,
-                  siteLabel: job.company,
-                  uncertainSendObservations,
-                  priorUncertainSendIds: earlierSend
-                    .filter((send) => !isWaitingSendOutcome(send))
-                    .map((send) => send.idempotencyKey),
-                  receiptOnly: true,
-                  readPriorSiteSendOutcomes: (siteOrigin) =>
-                    readPriorSiteSendOutcomes(
-                      deps.authorityRepository,
-                      siteOrigin,
-                      {
-                        applications: applications.history().applications,
-                        company: job.company,
-                      },
-                    ),
-                  // Verification-only: never replay or execute a submission press.
-                  submitApplication: () =>
-                    Promise.resolve({
-                      outcome: null,
-                      content:
-                        "Verification-only check: do not re-submit this application. Inspect the employer site and the person's signed-in mailbox for confirmation of the earlier send, then call record_send_investigation and record_send_outcome for the uncertain sendCallId.",
-                    }),
-                  recordSendOutcome: async (decision) => {
-                    signal.throwIfAborted();
-                    if (decision.outcome === "waiting") {
-                      return {
-                        recorded: false,
+          withTraceScope({ runId: `${identity.resultId}_check` }, () =>
+            usageRecorder.run(() =>
+              browser.executeApplicationFlow(
+                "target_site",
+                {
+                  ...facts,
+                  prepareApplicationForm: createApplyFormPreparer({
+                    history: applications.history(),
+                    executionInput: facts,
+                    applicationRecordId: identity.applicationRecordId,
+                    searchPreferences,
+                    aiClient: deps.aiClient,
+                    envelope: null,
+                    siteLabel: job.company,
+                    uncertainSendObservations,
+                    priorUncertainSendIds: earlierSend
+                      .filter((send) => !isWaitingSendOutcome(send))
+                      .map((send) => send.idempotencyKey),
+                    receiptOnly: true,
+                    readPriorSiteSendOutcomes: (siteOrigin) =>
+                      readPriorSiteSendOutcomes(
+                        deps.authorityRepository,
+                        siteOrigin,
+                        {
+                          applications: applications.history().applications,
+                          company: job.company,
+                        },
+                      ),
+                    // Verification-only: never replay or execute a submission press.
+                    submitApplication: () =>
+                      Promise.resolve({
+                        outcome: null,
                         content:
-                          "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.",
-                      };
-                    }
-                    const repository = deps.authorityRepository;
-                    const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
-                    let ledger =
-                      (await repository.getSubmissionIdempotencyRecord(
-                        decision.sendCallId,
-                      )) ??
-                      (await repository.getSubmissionIdempotencyRecord(
-                        reportedKey,
-                      ));
-                    if (!ledger) {
-                      const partitioned = partitionEffectiveApplicationSends(
-                        await readSendHistory(),
-                        identity.applicationRecordId,
-                      );
-                      const unsettled = partitioned.unsettled;
-                      if (unsettled.length > 1) {
-                        return {
-                          recorded: false,
-                          content: `Multiple unsettled send calls exist for this application (${unsettled.map((s) => `sendCallId=${s.idempotencyKey}`).join(", ")}). Call record_send_outcome with the exact sendCallId from the send ledger.`,
-                        };
-                      }
-                      if (
-                        unsettled.length === 1 &&
-                        (decision.inferSendCallId || earlierSend.length === 1)
-                      ) {
-                        ledger =
-                          await repository.getSubmissionIdempotencyRecord(
-                            unsettled[0]!.idempotencyKey,
-                          );
-                      } else if (
-                        decision.outcome === "confirmed" &&
-                        partitioned.submitted.length > 0 &&
-                        (decision.inferSendCallId || earlierSend.length === 1)
-                      ) {
-                        ledger =
-                          await repository.getSubmissionIdempotencyRecord(
-                            partitioned.submitted[0]!.idempotencyKey,
-                          );
-                      }
-                    }
-                    const previous = ledger?.outcomeId
-                      ? await repository.getSubmissionOutcomeRecord(
-                          ledger.outcomeId,
-                        )
-                      : null;
-                    const outcome =
-                      decision.outcome === "confirmed"
-                        ? "submitted"
-                        : decision.outcome === "failed"
-                          ? "not_submitted"
-                          : "outcome_uncertain";
-                    const sanitizedEvidence = sanitizeDurableMailboxEvidence(
-                      decision.evidence,
-                    );
-                    const at = new Date().toISOString();
-                    const baseReceipt =
-                      previousReceipt?.outcome === "outcome_uncertain"
-                        ? previousReceipt
-                        : null;
-                    const priorReceipt = previous ?? baseReceipt;
-                    const priorEvidenceUrls = (priorReceipt?.evidence ?? [])
-                      .map((entry) =>
-                        entry.destination
-                          ? `${entry.destination.origin}${entry.destination.safePath}`
-                          : null,
-                      )
-                      .filter((url): url is string => Boolean(url));
-                    const destination = priorReceipt
-                      ? resolveSafeSendDestinationUrl(
-                          snapshotFor(priorReceipt)?.observation.pageUrl,
-                          priorEvidenceUrls[0] ?? target,
-                          [...priorEvidenceUrls.slice(1), target, job.url],
-                        )
-                      : resolveSafeSendDestinationUrl(
-                          decision.pageUrl,
-                          target,
-                          [job.applyUrl, job.url],
-                        );
-                    const destinationRecord = {
-                      origin: destination.origin,
-                      safePath: destination.pathname,
-                    };
-                    const evidenceEntry = {
-                      id: `model_${randomUUID()}`,
-                      kind: "employer_site_state" as const,
-                      observedAt: at,
-                      destination: destinationRecord,
-                      artifactRefId: null,
-                      summary: sanitizedEvidence,
-                    };
-                    if (ledger && previous) {
-                      if (
-                        previous.applicationRecordId !==
-                          identity.applicationRecordId ||
-                        previous.jobId !== String(row.jobId)
-                      ) {
+                          "Verification-only check: do not re-submit this application. Inspect the employer site and the person's signed-in mailbox for confirmation of the earlier send, then call record_send_investigation and record_send_outcome for the uncertain sendCallId.",
+                      }),
+                    recordSendOutcome: async (decision) => {
+                      signal.throwIfAborted();
+                      if (decision.outcome === "waiting") {
                         return {
                           recorded: false,
                           content:
-                            "No send with that call ID belongs to this application. Read the send ledger facts.",
+                            "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.",
                         };
                       }
-                      if (
-                        previous.outcome === "submitted" &&
-                        outcome === "submitted"
-                      ) {
-                        retainCheckedReceipt(previous);
-                        checkedSummary =
-                          checkedSummary ??
-                          previous.evidence[0]?.summary ??
-                          sanitizedEvidence;
+                      const repository = deps.authorityRepository;
+                      const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
+                      let ledger =
+                        (await repository.getSubmissionIdempotencyRecord(
+                          decision.sendCallId,
+                        )) ??
+                        (await repository.getSubmissionIdempotencyRecord(
+                          reportedKey,
+                        ));
+                      if (!ledger) {
+                        const partitioned = partitionEffectiveApplicationSends(
+                          await readSendHistory(),
+                          identity.applicationRecordId,
+                        );
+                        const unsettled = partitioned.unsettled;
+                        if (unsettled.length > 1) {
+                          return {
+                            recorded: false,
+                            content: `Multiple unsettled send calls exist for this application (${unsettled.map((s) => `sendCallId=${s.idempotencyKey}`).join(", ")}). Call record_send_outcome with the exact sendCallId from the send ledger.`,
+                          };
+                        }
+                        if (
+                          unsettled.length === 1 &&
+                          (decision.inferSendCallId || earlierSend.length === 1)
+                        ) {
+                          ledger =
+                            await repository.getSubmissionIdempotencyRecord(
+                              unsettled[0]!.idempotencyKey,
+                            );
+                        } else if (
+                          decision.outcome === "confirmed" &&
+                          partitioned.submitted.length > 0 &&
+                          (decision.inferSendCallId || earlierSend.length === 1)
+                        ) {
+                          ledger =
+                            await repository.getSubmissionIdempotencyRecord(
+                              partitioned.submitted[0]!.idempotencyKey,
+                            );
+                        }
+                      }
+                      const previous = ledger?.outcomeId
+                        ? await repository.getSubmissionOutcomeRecord(
+                            ledger.outcomeId,
+                          )
+                        : null;
+                      const outcome =
+                        decision.outcome === "confirmed"
+                          ? "submitted"
+                          : decision.outcome === "failed"
+                            ? "not_submitted"
+                            : "outcome_uncertain";
+                      const sanitizedEvidence = sanitizeDurableMailboxEvidence(
+                        decision.evidence,
+                      );
+                      const at = new Date().toISOString();
+                      const baseReceipt =
+                        previousReceipt?.outcome === "outcome_uncertain"
+                          ? previousReceipt
+                          : null;
+                      const priorReceipt = previous ?? baseReceipt;
+                      const priorEvidenceUrls = (priorReceipt?.evidence ?? [])
+                        .map((entry) =>
+                          entry.destination
+                            ? `${entry.destination.origin}${entry.destination.safePath}`
+                            : null,
+                        )
+                        .filter((url): url is string => Boolean(url));
+                      const destination = priorReceipt
+                        ? resolveSafeSendDestinationUrl(
+                            snapshotFor(priorReceipt)?.observation.pageUrl,
+                            priorEvidenceUrls[0] ?? target,
+                            [...priorEvidenceUrls.slice(1), target, job.url],
+                          )
+                        : resolveSafeSendDestinationUrl(
+                            decision.pageUrl,
+                            target,
+                            [job.applyUrl, job.url],
+                          );
+                      const destinationRecord = {
+                        origin: destination.origin,
+                        safePath: destination.pathname,
+                      };
+                      const evidenceEntry = {
+                        id: `model_${randomUUID()}`,
+                        kind: "employer_site_state" as const,
+                        observedAt: at,
+                        destination: destinationRecord,
+                        artifactRefId: null,
+                        summary: sanitizedEvidence,
+                      };
+                      if (ledger && previous) {
+                        if (
+                          previous.applicationRecordId !==
+                            identity.applicationRecordId ||
+                          previous.jobId !== String(row.jobId)
+                        ) {
+                          return {
+                            recorded: false,
+                            content:
+                              "No send with that call ID belongs to this application. Read the send ledger facts.",
+                          };
+                        }
+                        if (
+                          previous.outcome === "submitted" &&
+                          outcome === "submitted"
+                        ) {
+                          retainCheckedReceipt(previous);
+                          checkedSummary =
+                            checkedSummary ??
+                            previous.evidence[0]?.summary ??
+                            sanitizedEvidence;
+                          return {
+                            recorded: true,
+                            sendCallId: previous.idempotencyKey,
+                            content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
+                          };
+                        }
+                        const baseOutcomeId = previous.id.replace(
+                          /(?:_model_[0-9a-f-]+)+$/iu,
+                          "",
+                        );
+                        const receipt = SubmissionOutcomeRecordSchema.parse({
+                          ...previous,
+                          id: `${baseOutcomeId || previous.id}_model_${randomUUID()}`,
+                          outcome,
+                          verifiedAt:
+                            outcome === "outcome_uncertain" ? null : at,
+                          evidence: [evidenceEntry],
+                          retry: {
+                            eligible: false,
+                            blockReason:
+                              outcome === "submitted"
+                                ? "submission_confirmed"
+                                : outcome === "not_submitted"
+                                  ? "policy_decision"
+                                  : "outcome_uncertain",
+                          },
+                          browserAction: {
+                            ...previous.browserAction,
+                            reason: "model_observed_outcome",
+                          },
+                        });
+                        const recorded =
+                          await repository.resolveSubmissionOutcome({
+                            expectedOutcomeId: previous.id,
+                            expectedIdempotencyRevision: ledger.revision,
+                            revisedAt: at,
+                            outcome: receipt,
+                          });
+                        if (
+                          recorded.status !== "recorded" &&
+                          recorded.status !== "duplicate"
+                        ) {
+                          return {
+                            recorded: false,
+                            content: `The ledger update returned ${recorded.status}; read its current state before deciding again.`,
+                          };
+                        }
+                        retainCheckedReceipt(receipt);
+                        checkedSummary = sanitizedEvidence;
+                        if (recorded.status === "recorded")
+                          traceVerificationOutcome(receipt, previous);
+                        if (
+                          outcome === "submitted" ||
+                          outcome === "not_submitted"
+                        ) {
+                          const siblings =
+                            await settleAllUnsettledApplicationSends({
+                              repository,
+                              jobId: String(row.jobId),
+                              applicationRecordId: identity.applicationRecordId,
+                              resolution: outcome,
+                              evidenceKind: "employer_site_state",
+                              summary: sanitizedEvidence,
+                              destination: destinationRecord,
+                              excludeSendCallIds: new Set([
+                                receipt.idempotencyKey,
+                              ]),
+                              browserActionReason: "model_observed_outcome",
+                              now: at,
+                              onRecorded: traceVerificationOutcome,
+                            });
+                          for (const sibling of siblings.outcomes) {
+                            retainCheckedReceipt(sibling);
+                          }
+                        }
                         return {
                           recorded: true,
-                          sendCallId: previous.idempotencyKey,
-                          content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
+                          sendCallId: receipt.idempotencyKey,
+                          content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
                         };
                       }
-                      const baseOutcomeId = previous.id.replace(
-                        /(?:_model_[0-9a-f-]+)+$/iu,
-                        "",
-                      );
+                      const fallbackKey =
+                        baseReceipt?.idempotencyKey ??
+                        `model_check_${identity.resultId}`;
                       const receipt = SubmissionOutcomeRecordSchema.parse({
-                        ...previous,
-                        id: `${baseOutcomeId || previous.id}_model_${randomUUID()}`,
+                        id: baseReceipt
+                          ? `${baseReceipt.id.replace(/(?:_model_[0-9a-f-]+)+$/iu, "")}_model_${randomUUID()}`
+                          : `${fallbackKey}_model_${randomUUID()}`,
+                        preflightId: baseReceipt?.preflightId ?? fallbackKey,
+                        idempotencyKey: fallbackKey,
+                        authorityEnvelopeId:
+                          baseReceipt?.authorityEnvelopeId ?? fallbackKey,
+                        authorityRevision: baseReceipt?.authorityRevision ?? 1,
+                        ...identity,
+                        jobId: String(row.jobId),
                         outcome,
+                        attemptedAt: baseReceipt?.attemptedAt ?? at,
                         verifiedAt: outcome === "outcome_uncertain" ? null : at,
                         evidence: [evidenceEntry],
                         retry: {
@@ -5619,35 +5717,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                                 : "outcome_uncertain",
                         },
                         browserAction: {
-                          ...previous.browserAction,
+                          ...(baseReceipt?.browserAction ?? {}),
                           reason: "model_observed_outcome",
                         },
                       });
-                      const recorded =
-                        await repository.resolveSubmissionOutcome({
-                          expectedOutcomeId: previous.id,
-                          expectedIdempotencyRevision: ledger.revision,
-                          revisedAt: at,
-                          outcome: receipt,
-                        });
-                      if (
-                        recorded.status !== "recorded" &&
-                        recorded.status !== "duplicate"
-                      ) {
-                        return {
-                          recorded: false,
-                          content: `The ledger update returned ${recorded.status}; read its current state before deciding again.`,
-                        };
-                      }
                       retainCheckedReceipt(receipt);
                       checkedSummary = sanitizedEvidence;
-                      if (recorded.status === "recorded")
-                        traceVerificationOutcome(receipt, previous);
                       if (
                         outcome === "submitted" ||
                         outcome === "not_submitted"
                       ) {
-                        const siblings =
+                        const remaining =
                           await settleAllUnsettledApplicationSends({
                             repository,
                             jobId: String(row.jobId),
@@ -5656,15 +5736,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             evidenceKind: "employer_site_state",
                             summary: sanitizedEvidence,
                             destination: destinationRecord,
-                            excludeSendCallIds: new Set([
-                              receipt.idempotencyKey,
-                            ]),
                             browserActionReason: "model_observed_outcome",
                             now: at,
                             onRecorded: traceVerificationOutcome,
                           });
-                        for (const sibling of siblings.outcomes) {
-                          retainCheckedReceipt(sibling);
+                        for (const settledEntry of remaining.outcomes) {
+                          retainCheckedReceipt(settledEntry);
                         }
                       }
                       return {
@@ -5672,71 +5749,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         sendCallId: receipt.idempotencyKey,
                         content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
                       };
-                    }
-                    const fallbackKey =
-                      baseReceipt?.idempotencyKey ??
-                      `model_check_${identity.resultId}`;
-                    const receipt = SubmissionOutcomeRecordSchema.parse({
-                      id: baseReceipt
-                        ? `${baseReceipt.id.replace(/(?:_model_[0-9a-f-]+)+$/iu, "")}_model_${randomUUID()}`
-                        : `${fallbackKey}_model_${randomUUID()}`,
-                      preflightId: baseReceipt?.preflightId ?? fallbackKey,
-                      idempotencyKey: fallbackKey,
-                      authorityEnvelopeId:
-                        baseReceipt?.authorityEnvelopeId ?? fallbackKey,
-                      authorityRevision: baseReceipt?.authorityRevision ?? 1,
-                      ...identity,
-                      jobId: String(row.jobId),
-                      outcome,
-                      attemptedAt: baseReceipt?.attemptedAt ?? at,
-                      verifiedAt: outcome === "outcome_uncertain" ? null : at,
-                      evidence: [evidenceEntry],
-                      retry: {
-                        eligible: false,
-                        blockReason:
-                          outcome === "submitted"
-                            ? "submission_confirmed"
-                            : outcome === "not_submitted"
-                              ? "policy_decision"
-                              : "outcome_uncertain",
-                      },
-                      browserAction: {
-                        ...(baseReceipt?.browserAction ?? {}),
-                        reason: "model_observed_outcome",
-                      },
-                    });
-                    retainCheckedReceipt(receipt);
-                    checkedSummary = sanitizedEvidence;
-                    if (
-                      outcome === "submitted" ||
-                      outcome === "not_submitted"
-                    ) {
-                      const remaining =
-                        await settleAllUnsettledApplicationSends({
-                          repository,
-                          jobId: String(row.jobId),
-                          applicationRecordId: identity.applicationRecordId,
-                          resolution: outcome,
-                          evidenceKind: "employer_site_state",
-                          summary: sanitizedEvidence,
-                          destination: destinationRecord,
-                          browserActionReason: "model_observed_outcome",
-                          now: at,
-                          onRecorded: traceVerificationOutcome,
-                        });
-                      for (const settledEntry of remaining.outcomes) {
-                        retainCheckedReceipt(settledEntry);
-                      }
-                    }
-                    return {
-                      recorded: true,
-                      sendCallId: receipt.idempotencyKey,
-                      content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
-                    };
-                  },
-                }),
-              },
-              { signal },
+                    },
+                  }),
+                },
+                { signal },
+              ),
             ),
           ),
       );

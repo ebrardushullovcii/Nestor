@@ -15,7 +15,9 @@ import {
   isAiProviderAccessMessage,
   isAiProviderRateLimited,
   isAiServiceBusy,
+  parseUsageSiteId,
   withModelProviderProgress,
+  withModelUsageContext,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 import {
@@ -675,7 +677,15 @@ export function createResumeService(deps: ResumeServiceDeps) {
       try {
         let job = requireJob(jobId);
         if (lease.level !== "original") {
-          job = await withListing(requireJob(jobId), signal);
+          const currentJob = requireJob(jobId);
+          job = await withModelUsageContext(
+            {
+              jobId,
+              siteId: parseUsageSiteId(currentJob.sightings[0]?.sourceId),
+              applicationId: null,
+            },
+            () => withListing(currentJob, signal),
+          );
           if (usesBrowserVerification) verifiers.recordSuccess();
         }
         const readyForStage2 =

@@ -5,6 +5,7 @@ import { createActivityBridge } from "./activity";
 import { createNeedsYouBridge } from "./needs-you";
 import { createTrackerBridge } from "./tracker";
 import { createDailyRunBridge } from "./daily-run";
+import { createAiBridge } from "./ai-settings";
 import type {
   AnswerNeedsYouInput,
   AnswerNeedsYouResult,
@@ -222,11 +223,17 @@ const dailyRunBridge = createDailyRunBridge({
   },
 });
 
+const aiBridge = createAiBridge({
+  invoke: (channel, ...args) =>
+    nativeIpcRenderer.invoke(channel, ...args) as Promise<unknown>,
+});
+
 const desktopApi = {
   browser: browserBridge,
   assistant: assistantBridge,
   jobs: jobsBridge,
   dailyRun: dailyRunBridge,
+  ai: aiBridge,
   resumes: createResumesBridge(nativeIpcRenderer),
   needsYou: createNeedsYouBridge(nativeIpcRenderer),
   tracker: createTrackerBridge(nativeIpcRenderer),

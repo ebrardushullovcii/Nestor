@@ -11,6 +11,7 @@ import {
   readPendingResetIntentSync,
   recordStartupResetRecoveryFact,
 } from "./job-finder/reset-intent-marker";
+import { attachAiUsageSink, detachAiUsageSink } from "./ai-usage-sink";
 
 let store: JobStore | null = null;
 
@@ -56,6 +57,7 @@ export function getJobStore(): JobStore {
   )
     console.info("[Job store] joined same postings", JSON.stringify(joined));
   store = opened;
+  attachAiUsageSink(opened);
   if (pending.status === "unreadable")
     recordStartupResetRecoveryFact({
       status: "degraded",
@@ -66,6 +68,7 @@ export function getJobStore(): JobStore {
 }
 
 export function closeJobStore(): void {
+  detachAiUsageSink();
   store?.close();
   store = null;
 }

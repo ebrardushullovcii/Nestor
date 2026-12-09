@@ -26,3 +26,12 @@ export const DAILY_RUN_UPDATE_CHANNEL = "daily-run:update";
 export const DAILY_RUN_ACTION_CHANNEL = "daily-run:action";
 export const DAILY_RUN_SUBSCRIBE_CHANNEL = "daily-run:subscribe";
 export const DAILY_RUN_CHANGED_CHANNEL = "daily-run:changed";
+
+export const AI_SETTINGS_GET_CHANNEL = "ai:get-settings";
+export const AI_SETTINGS_UPDATE_CHANNEL = "ai:update-settings";
+export const AI_SETTINGS_SAVE_KEY_CHANNEL = "ai:save-api-key";
+export const AI_SETTINGS_CLEAR_KEY_CHANNEL = "ai:clear-api-key";
+export const AI_SETTINGS_TEST_CONNECTION_CHANNEL = "ai:test-connection";
+export const AI_USAGE_SUMMARY_CHANNEL = "ai:usage-summary";
+export const AI_USAGE_SEARCH_CHANNEL = "ai:usage-search";
+export const AI_SITE_YIELD_METRICS_CHANNEL = "ai:site-yield-metrics";

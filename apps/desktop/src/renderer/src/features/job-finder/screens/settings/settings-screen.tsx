@@ -23,6 +23,7 @@ import {
   SETTINGS_AI_BEHAVIOR_LABEL,
   SettingsAiBehaviorSection,
 } from "./settings-ai-behavior-section";
+import { SettingsAiProviderSection } from "./settings-ai-provider-section";
 import { SettingsAppDeviceSection } from "./settings-app-device-section";
 import {
   SETTINGS_RESUME_LOOK_LABEL,
@@ -465,10 +466,13 @@ export function SettingsScreen(props: {
           <h2 className="sr-only" id="settings-ai-behavior-heading">
             {SETTINGS_AI_BEHAVIOR_LABEL}
           </h2>
-          <SettingsAiBehaviorSection
-            onUpdateAiBehavior={onUpdateAiBehavior}
-            settings={settings}
-          />
+          <div className="grid min-w-0 gap-3">
+            <SettingsAiProviderSection />
+            <SettingsAiBehaviorSection
+              onUpdateAiBehavior={onUpdateAiBehavior}
+              settings={settings}
+            />
+          </div>
         </section>
 
         <section

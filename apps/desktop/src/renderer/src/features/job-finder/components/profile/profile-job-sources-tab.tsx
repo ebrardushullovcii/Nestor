@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import type { SourceInstructionArtifact } from "@nestor/contracts";
+import type {
+  JobSiteListSort,
+  JobSiteYieldMetrics,
+  SourceInstructionArtifact,
+} from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { useToast } from "@renderer/components/ui/toast";
@@ -34,6 +38,7 @@ import {
 } from "./profile-discovery-target-row";
 import { SiteIcon } from "../site-icon";
 import { StatusBadge } from "../status-badge";
+import { formatSiteYieldRowLine } from "./profile-site-yield-card";
 
 export function ProfileJobSourcesTab(
   props: SiteDebugActions & {
@@ -46,14 +51,46 @@ export function ProfileJobSourcesTab(
   const [filter, setFilter] = useState<
     "all" | "enabled" | "disabled" | "needs_attention"
   >(props.requestedFilter === "needs_attention" ? "needs_attention" : "all");
-  const list = useSitePage({ text, filter, limit: 25 });
+  const [sort, setSort] = useState<JobSiteListSort>("label");
+  const list = useSitePage({ text, filter, sort, limit: 25 });
+  const [yieldBySiteId, setYieldBySiteId] = useState<
+    Record<string, JobSiteYieldMetrics>
+  >({});
   const [activeId, setActiveId] = useState<number | null>(null);
   const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
   const { site, error: detailError } = useSiteDetail(activeId);
   useEffect(() => {
+    const aiBridge = window.nestor?.ai;
+    if (!aiBridge) return;
+    let live = true;
+    const loadYield = () => {
+      void aiBridge
+        .getSiteYieldMetrics({ windowDays: 30 })
+        .then((response) => {
+          if (live) setYieldBySiteId(response.bySiteId);
+        })
+        .catch(() => undefined);
+    };
+    loadYield();
+    const stop = window.nestor.jobs.onChange((change) => {
+      if (
+        change.cause === "sites" ||
+        change.cause === "found" ||
+        change.cause === "fit" ||
+        change.cause === "application"
+      ) {
+        loadYield();
+      }
+    });
+    return () => {
+      live = false;
+      stop();
+    };
+  }, []);
+  useEffect(() => {
     setSelection(clearSelected);
     setActiveId(null);
-  }, [text, filter]);
+  }, [text, filter, sort]);
   useEffect(() => {
     if (activeId === null && !list.loading)
       setActiveId(list.rows[0]?.id ?? null);
@@ -154,6 +191,18 @@ export function ProfileJobSourcesTab(
                     <option value="disabled">Disabled</option>
                     <option value="needs_attention">Needs attention</option>
                   </select>
+                  <select
+                    aria-label="Site sort"
+                    className="h-8 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
+                    value={sort}
+                    onChange={(event) =>
+                      setSort(event.target.value as JobSiteListSort)
+                    }
+                  >
+                    <option value="label">Name</option>
+                    <option value="spend_desc">30d spend</option>
+                    <option value="fit65_desc">30d fit ≥ 65</option>
+                  </select>
                 </>
               }
               bulkActions={
@@ -185,6 +234,12 @@ export function ProfileJobSourcesTab(
               }
               renderRow={(row, state) => {
                 const verification = describeSiteVerification(row);
+                const yieldLine = formatSiteYieldRowLine(
+                  yieldBySiteId[String(row.id)],
+                );
+                const statusLine = yieldLine
+                  ? `${describeHealth(row.health)} · ${yieldLine}`
+                  : describeHealth(row.health);
                 return (
                   <ListRowFrame
                     {...state}
@@ -192,7 +247,7 @@ export function ProfileJobSourcesTab(
                     title={row.label}
                     titleLead={<SiteIcon url={row.url} />}
                     meta={row.url}
-                    status={describeHealth(row.health)}
+                    status={statusLine}
                     trailing={
                       verification ? (
                         <StatusBadge tone={verification.tone}>
@@ -250,6 +305,7 @@ export function ProfileJobSourcesTab(
                 key={site.id}
                 {...props}
                 target={site}
+                yieldMetrics={yieldBySiteId[String(site.id)]}
                 instructionArtifact={
                   props.sourceInstructionArtifacts.find(
                     (artifact) =>

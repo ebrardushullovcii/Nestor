@@ -28,7 +28,7 @@ import {
   type BrowserVisualObservationSet,
   createDeterministicJobFinderAiClient,
   createBrowserVisualAnalysisProviderFromEnvironment,
-  createJobFinderAiClientFromEnvironment,
+  createDynamicStageRoutedJobFinderAiClient,
   createDeterministicResumeVisionProvider,
   createResumeVisionProviderFromEnvironment,
 } from "@nestor/ai-providers";
@@ -60,11 +60,9 @@ import {
   setJobSearchServiceFactory,
   suspendJobSearch,
 } from "../job-commands";
-import {
-  rearmDailyRunForStartup,
-  stopDailyRunScheduler,
-} from "../daily-run";
+import { rearmDailyRunForStartup, stopDailyRunScheduler } from "../daily-run";
 import { getJobStore } from "../job-store";
+import { resolveDesktopAiRouting } from "../ai-provider-control";
 import { getSendGuards } from "../send-guards";
 import {
   createLocalJobFinderDocumentManager,
@@ -192,7 +190,9 @@ export function createDesktopJobFinderAiClient(
     );
   }
 
-  const aiClient = createJobFinderAiClientFromEnvironment(env);
+  const aiClient = createDynamicStageRoutedJobFinderAiClient(() =>
+    resolveDesktopAiRouting(env),
+  );
 
   if (aiClient.analyzeBrowserVisualSnapshot) {
     return aiClient;
@@ -742,7 +742,10 @@ export async function shutdownJobFinderRuntime() {
   runtimePromise = undefined;
   if (starting) {
     const runtime = await starting.catch((error: unknown) => {
-      console.warn("[Desktop] Job Finder did not start before shutdown.", error);
+      console.warn(
+        "[Desktop] Job Finder did not start before shutdown.",
+        error,
+      );
       return undefined;
     });
     runtime?.applicationService.stop();

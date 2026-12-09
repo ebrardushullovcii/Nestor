@@ -21,6 +21,7 @@ import { getJobFinderUserDataDirectory } from "../job-finder/paths";
 import { isDesktopTestApiEnabled } from "../job-finder/test-api";
 import { onJobFinderChange } from "../job-finder/changes";
 import { getJobStore } from "../job-store";
+import { resolveDesktopAssistantEnv } from "../ai-provider-control";
 import { createAssistantWorkspaceCommands } from "./workspace-commands";
 import { createAssistantHostPorts } from "./assistant-ports";
 
@@ -82,7 +83,8 @@ export function resolveAssistantModel(
       ),
     };
   }
-  const resolution = resolveAssistantModelRouteFromEnvironment(env);
+  const effectiveEnv = resolveDesktopAssistantEnv(env);
+  const resolution = resolveAssistantModelRouteFromEnvironment(effectiveEnv);
   if (!resolution.available) {
     return { kind: "unavailable", detail: resolution.detail };
   }

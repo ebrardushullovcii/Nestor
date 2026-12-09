@@ -24,6 +24,7 @@ import type {
   ApplicationStoreDemoResult,
 } from "@nestor/contracts";
 import type {
+  DesktopAiBridge,
   DesktopAssistantBridge,
   DesktopBrowserBridge,
   DesktopDailyRunBridge,
@@ -92,6 +93,7 @@ declare global {
       assistant: DesktopAssistantBridge;
       jobs: DesktopJobsBridge;
       dailyRun: DesktopDailyRunBridge;
+      ai: DesktopAiBridge;
       resumes: DesktopResumesBridge;
       needsYou: DesktopNeedsYouBridge;
       tracker: DesktopTrackerBridge;

@@ -2,6 +2,8 @@ import {
   getAiProviderAccessFailure,
   getRejectedModelRequest,
   modelConversationKeys,
+  parseUsageSiteId,
+  withModelUsageContext,
   type JobFinderAiClient,
   type ModelStreamEvent,
 } from "@nestor/ai-providers";
@@ -707,10 +709,17 @@ export function createListingSearchEngine(deps: {
         },
         ...(input.lane === "browser" ? { navigateFallback } : {}),
       };
-      const inventory = await (input.lane === "browser" &&
-      input.navigation?.read(target.startingUrl)
-        ? navigateFallback()
-        : collectSource(collectInput));
+      const inventory = await withModelUsageContext(
+        {
+          siteId: parseUsageSiteId(target.id),
+          jobId: null,
+          applicationId: null,
+        },
+        () =>
+          input.lane === "browser" && input.navigation?.read(target.startingUrl)
+            ? navigateFallback()
+            : collectSource(collectInput),
+      );
       if (!blockedBy) return inventory;
       // The source Needs you flow asks the person to sign in. A security
       // check belongs in the search result, including on a linked index.
@@ -737,32 +746,44 @@ export function createListingSearchEngine(deps: {
           decisions.delete(decisions.keys().next().value!);
       }
       const startedAt = Date.now();
-      return withTraceScope(
-        {
-          sourceId: undefined,
-          sourceUrl: undefined,
-          sourceIds: [...new Set(input.cards.map((card) => card.sourceId))],
-        },
+      const uniqueSourceIds = [
+        ...new Set(input.cards.map((card) => card.sourceId)),
+      ];
+      const singleSiteId =
+        uniqueSourceIds.length === 1
+          ? parseUsageSiteId(uniqueSourceIds[0])
+          : null;
+      return withModelUsageContext(
+        { siteId: singleSiteId, jobId: null, applicationId: null },
         () =>
-          screenCards({
-            ...modelContext(),
-            conversationKey: modelConversationKeys.listingScreening(
-              input.context.profile,
-            ),
-            decisions: cache,
-            client,
-            onUsage,
-            cards: input.cards,
-            signal: input.signal,
-            goals,
-            lookupKnownUrls: (urls) => Promise.resolve(input.knownUrls(urls)),
-            refreshUrls: input.refreshUrls ?? [],
-            lookupSeenCards: (cards, key) =>
-              Promise.resolve(input.seenCards(cards, key)),
-            readPage,
-            ...(input.onRelated ? { onRelated: input.onRelated } : {}),
-            ...(input.onSeen ? { onSeen: input.onSeen } : {}),
-          }),
+          withTraceScope(
+            {
+              sourceId: undefined,
+              sourceUrl: undefined,
+              sourceIds: uniqueSourceIds,
+            },
+            () =>
+              screenCards({
+                ...modelContext(),
+                conversationKey: modelConversationKeys.listingScreening(
+                  input.context.profile,
+                ),
+                decisions: cache,
+                client,
+                onUsage,
+                cards: input.cards,
+                signal: input.signal,
+                goals,
+                lookupKnownUrls: (urls) =>
+                  Promise.resolve(input.knownUrls(urls)),
+                refreshUrls: input.refreshUrls ?? [],
+                lookupSeenCards: (cards, key) =>
+                  Promise.resolve(input.seenCards(cards, key)),
+                readPage,
+                ...(input.onRelated ? { onRelated: input.onRelated } : {}),
+                ...(input.onSeen ? { onSeen: input.onSeen } : {}),
+              }),
+          ),
       ).finally(() =>
         timing("screen", startedAt, {
           count: input.cards.length,
@@ -772,16 +793,51 @@ export function createListingSearchEngine(deps: {
     },
     async readListings(input) {
       const { onRead, ...request } = input;
+      const batchSourceIds = [
+        ...new Set(input.cards.map((card) => card.sourceId)),
+      ];
+      const batchSiteId =
+        batchSourceIds.length === 1
+          ? parseUsageSiteId(batchSourceIds[0])
+          : null;
       if (input.lane !== "browser" || !input.context) {
         if (!onRead)
           return followBoardApplyLinks(
-            await withTraceScope(
+            await withModelUsageContext(
+              { siteId: batchSiteId, jobId: null, applicationId: null },
+              () =>
+                withTraceScope(
+                  {
+                    sourceId: undefined,
+                    sourceUrl: undefined,
+                    sourceIds: batchSourceIds,
+                  },
+                  () =>
+                    readListings({
+                      client,
+                      conversationKey:
+                        modelConversationKeys.listingPageReading(),
+                      onUsage,
+                      ...request,
+                      readPage,
+                      ...modelContext(),
+                    }),
+                ),
+            ),
+            readPage,
+            input.signal,
+          );
+        // Each finished group is handed over with its apply links followed,
+        // before the other groups end.
+        const all: ReadListingResult = { jobs: [], failures: [] };
+        await withModelUsageContext(
+          { siteId: batchSiteId, jobId: null, applicationId: null },
+          () =>
+            withTraceScope(
               {
                 sourceId: undefined,
                 sourceUrl: undefined,
-                sourceIds: [
-                  ...new Set(input.cards.map((card) => card.sourceId)),
-                ],
+                sourceIds: batchSourceIds,
               },
               () =>
                 readListings({
@@ -791,43 +847,22 @@ export function createListingSearchEngine(deps: {
                   ...request,
                   readPage,
                   ...modelContext(),
+                  onRead: async (cards, part) => {
+                    const followed = await followBoardApplyLinks(
+                      part,
+                      readPage,
+                      input.signal,
+                    );
+                    all.jobs.push(...followed.jobs);
+                    all.failures.push(...followed.failures);
+                    if (followed.indexes?.length)
+                      (all.indexes ??= []).push(...followed.indexes);
+                    if (followed.closed?.length)
+                      (all.closed ??= []).push(...followed.closed);
+                    await onRead(cards, followed);
+                  },
                 }),
             ),
-            readPage,
-            input.signal,
-          );
-        // Each finished group is handed over with its apply links followed,
-        // before the other groups end.
-        const all: ReadListingResult = { jobs: [], failures: [] };
-        await withTraceScope(
-          {
-            sourceId: undefined,
-            sourceUrl: undefined,
-            sourceIds: [...new Set(input.cards.map((card) => card.sourceId))],
-          },
-          () =>
-            readListings({
-              client,
-              conversationKey: modelConversationKeys.listingPageReading(),
-              onUsage,
-              ...request,
-              readPage,
-              ...modelContext(),
-              onRead: async (cards, part) => {
-                const followed = await followBoardApplyLinks(
-                  part,
-                  readPage,
-                  input.signal,
-                );
-                all.jobs.push(...followed.jobs);
-                all.failures.push(...followed.failures);
-                if (followed.indexes?.length)
-                  (all.indexes ??= []).push(...followed.indexes);
-                if (followed.closed?.length)
-                  (all.closed ??= []).push(...followed.closed);
-                await onRead(cards, followed);
-              },
-            }),
         );
         return all;
       }
@@ -852,19 +887,24 @@ export function createListingSearchEngine(deps: {
           sourceUrl: undefined,
           listingUrl: card.url,
         };
+        const cardSiteId = parseUsageSiteId(card.sourceId);
         const passive = deps.browserRuntime.readRenderedPage
-          ? await withTraceScope(traceScope, () =>
-              readListings({
-                client,
-                conversationKey: modelConversationKeys.listingPageReading(),
-                ...modelContext(),
-                cards: [card],
-                lane: "browser",
-                continueInBrowser: true,
-                signal: input.signal,
-                readPage,
-                onUsage,
-              }),
+          ? await withModelUsageContext(
+              { siteId: cardSiteId, jobId: null, applicationId: null },
+              () =>
+                withTraceScope(traceScope, () =>
+                  readListings({
+                    client,
+                    conversationKey: modelConversationKeys.listingPageReading(),
+                    ...modelContext(),
+                    cards: [card],
+                    lane: "browser",
+                    continueInBrowser: true,
+                    signal: input.signal,
+                    readPage,
+                    onUsage,
+                  }),
+                ),
             )
           : null;
         if (
@@ -876,24 +916,28 @@ export function createListingSearchEngine(deps: {
           continue;
         }
         try {
-          const discovery = await withTraceScope(traceScope, () =>
-            readListingInBrowser(
-              {
-                browserRuntime: deps.browserRuntime,
-                aiClient: deps.aiClient,
-              },
-              {
-                listing: {
-                  url: card.url,
-                  title: card.title,
-                  text: card.text,
-                },
-                sourceId: card.sourceId,
-                sourceLabel: card.sourceLabel,
-                context,
-                signal: input.signal,
-              },
-            ),
+          const discovery = await withModelUsageContext(
+            { siteId: cardSiteId, jobId: null, applicationId: null },
+            () =>
+              withTraceScope(traceScope, () =>
+                readListingInBrowser(
+                  {
+                    browserRuntime: deps.browserRuntime,
+                    aiClient: deps.aiClient,
+                  },
+                  {
+                    listing: {
+                      url: card.url,
+                      title: card.title,
+                      text: card.text,
+                    },
+                    sourceId: card.sourceId,
+                    sourceLabel: card.sourceLabel,
+                    context,
+                    signal: input.signal,
+                  },
+                ),
+              ),
           );
           const indexUrl = discovery.agentMetadata?.listingIndexUrl;
           if (indexUrl)
@@ -1018,35 +1062,45 @@ export function createListingSearchEngine(deps: {
         ? result
         : followBoardApplyLinks(result, readPage, input.signal);
     },
-    fitJobs: (input) =>
-      withTraceScope(
-        {
-          sourceId: undefined,
-          sourceUrl: undefined,
-          listingUrl: undefined,
-          sourceIds: [
-            ...new Set(
-              input.jobs.flatMap((job) =>
-                job.sightings.map((sighting) => sighting.sourceId),
-              ),
-            ),
-          ],
-          jobIds: input.jobs.map((job) => job.id),
-        },
+    fitJobs: (input) => {
+      const fitSourceIds = [
+        ...new Set(
+          input.jobs.flatMap((job) =>
+            job.sightings.map((sighting) => sighting.sourceId),
+          ),
+        ),
+      ];
+      const fitSiteId =
+        fitSourceIds.length === 1 ? parseUsageSiteId(fitSourceIds[0]) : null;
+      const fitJobId =
+        input.jobs.length === 1 ? (input.jobs[0]?.id ?? null) : null;
+      return withModelUsageContext(
+        { siteId: fitSiteId, jobId: fitJobId, applicationId: null },
         () =>
-          fitJobs({
-            ...modelContext(),
-            client,
-            conversationKey: modelConversationKeys.fitJudging(
-              input.context.profile,
-            ),
-            ...input,
-            onUsage: (usage, stage) => {
-              onUsage(usage, stage);
-              input.onUsage?.(usage);
+          withTraceScope(
+            {
+              sourceId: undefined,
+              sourceUrl: undefined,
+              listingUrl: undefined,
+              sourceIds: fitSourceIds,
+              jobIds: input.jobs.map((job) => job.id),
             },
-            ...fitWireContext(input.context),
-          }),
-      ),
+            () =>
+              fitJobs({
+                ...modelContext(),
+                client,
+                conversationKey: modelConversationKeys.fitJudging(
+                  input.context.profile,
+                ),
+                ...input,
+                onUsage: (usage, stage) => {
+                  onUsage(usage, stage);
+                  input.onUsage?.(usage);
+                },
+                ...fitWireContext(input.context),
+              }),
+          ),
+      );
+    },
   };
 }

@@ -42,6 +42,17 @@ export function createModelRequestUsage(
     "utf8",
   );
   let usage: ModelUsagePayload = {};
+  let providerReportedCostUsd: number | undefined;
+  const reasoningEffort =
+    typeof input.body.reasoning_effort === "string"
+      ? input.body.reasoning_effort
+      : record(input.body.reasoning) &&
+          typeof input.body.reasoning.effort === "string"
+        ? input.body.reasoning.effort
+        : record(input.body.output_config) &&
+            typeof input.body.output_config.effort === "string"
+          ? input.body.output_config.effort
+          : undefined;
   const metadata = {
     requestId: randomUUID(),
     startedAt: new Date().toISOString(),
@@ -49,6 +60,7 @@ export function createModelRequestUsage(
     model: typeof input.body.model === "string" ? input.body.model : "unknown",
     purpose: input.purpose ?? "unspecified",
     attempt,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   };
   let deltaBytes = 0;
   let outputBytes = 0;
@@ -68,6 +80,18 @@ export function createModelRequestUsage(
     // can still carry valid, billable provider usage.
     if (record(response.usage)) {
       const next = response.usage;
+      const opencode = record(next.opencode) ? next.opencode : null;
+      const reportedCost =
+        typeof opencode?.list_cost === "number" &&
+        Number.isFinite(opencode.list_cost) &&
+        opencode.list_cost >= 0
+          ? opencode.list_cost
+          : typeof next.cost === "number" &&
+              Number.isFinite(next.cost) &&
+              next.cost >= 0
+            ? next.cost
+            : undefined;
+      if (reportedCost !== undefined) providerReportedCostUsd = reportedCost;
       const promptDetails = record(next.prompt_tokens_details)
         ? next.prompt_tokens_details
         : record(next.input_tokens_details)
@@ -209,6 +233,9 @@ export function createModelRequestUsage(
             : {}),
           ...(usage.cache_creation_input_tokens !== undefined
             ? { cacheWriteInputTokens: usage.cache_creation_input_tokens }
+            : {}),
+          ...(providerReportedCostUsd !== undefined
+            ? { providerReportedCostUsd }
             : {}),
           ...metadata,
           finishedAt: new Date().toISOString(),

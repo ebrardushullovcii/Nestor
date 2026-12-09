@@ -1,5 +1,7 @@
 import {
   completeTailoredResumeDraft,
+  parseUsageSiteId,
+  withModelUsageContext,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
@@ -199,9 +201,17 @@ export function writeResume(
   deps: ResumeWriterDeps,
   input: WriteResumeInput,
 ): Promise<ResumeDraft | null> {
-  return withTraceScope(
-    { jobId: input.job.id, runId: `resume_writer_job_${input.job.id}` },
-    () => writeJobResume(deps, input),
+  return withModelUsageContext(
+    {
+      jobId: input.job.id,
+      siteId: parseUsageSiteId(input.job.sightings[0]?.sourceId),
+      applicationId: null,
+    },
+    () =>
+      withTraceScope(
+        { jobId: input.job.id, runId: `resume_writer_job_${input.job.id}` },
+        () => writeJobResume(deps, input),
+      ),
   );
 }
 

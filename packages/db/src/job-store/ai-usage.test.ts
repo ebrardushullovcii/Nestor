@@ -1,0 +1,390 @@
+import { describe, expect, it } from "vitest";
+import {
+  createAiProviderSettingsStore,
+  createAiUsageStore,
+  createJobSitesStore,
+  openJobStore,
+} from "./job-store";
+
+const DAY_MS = 86_400_000;
+
+describe("ai_usage ledger, provider settings, and site yield metrics", () => {
+  it("persists usage rows, deduplicates by (request_id, attempt), and aggregates windows and dimensions", () => {
+    const store = openJobStore(":memory:");
+    try {
+      const usage = createAiUsageStore(store);
+      const nowMs = new Date(2026, 11, 9, 15, 30, 0).getTime();
+
+      expect(
+        usage.record({
+          requestId: "req-1",
+          attempt: 1,
+          createdAt: nowMs - 60_000,
+          purpose: "search",
+          provider: "https://opencode.ai",
+          model: "deepseek-v4.1-flash",
+          reasoningEffort: "high",
+          inputTokens: 100_000,
+          cachedInputTokens: 80_000,
+          outputTokens: 10_000,
+          reasoningTokens: 7_500,
+          estimatedCostUsd: 0.05,
+          searchId: "search-1",
+          siteId: 10,
+          status: "ok",
+        }),
+      ).toBe(true);
+
+      // Duplicate (request_id, attempt) is ignored idempotently.
+      expect(
+        usage.record({
+          requestId: "req-1",
+          attempt: 1,
+          createdAt: nowMs - 60_000,
+          purpose: "search",
+          provider: "https://opencode.ai",
+          model: "deepseek-v4.1-flash",
+          inputTokens: 999_999,
+          cachedInputTokens: 0,
+          outputTokens: 999_999,
+          reasoningTokens: 0,
+          estimatedCostUsd: 99,
+          searchId: "search-1",
+          siteId: 10,
+          status: "ok",
+        }),
+      ).toBe(false);
+
+      // Retry attempt 2 of same request_id is recorded separately.
+      expect(
+        usage.record({
+          requestId: "req-1",
+          attempt: 2,
+          createdAt: nowMs - 30_000,
+          purpose: "fit_batch",
+          provider: "https://opencode.ai",
+          model: "deepseek-v4.1-flash",
+          reasoningEffort: "low",
+          inputTokens: 50_000,
+          cachedInputTokens: 25_000,
+          outputTokens: 5_000,
+          reasoningTokens: 2_500,
+          estimatedCostUsd: 0.02,
+          searchId: "search-1",
+          siteId: 10,
+          status: "ok",
+        }),
+      ).toBe(true);
+
+      // Row from 5 days ago (in 7d and 30d, not today).
+      usage.record({
+        requestId: "req-7d",
+        attempt: 1,
+        createdAt: nowMs - 5 * DAY_MS,
+        purpose: "resume_writer",
+        provider: "https://api.openai.com",
+        model: "gpt-6.2-sol",
+        reasoningEffort: "high",
+        inputTokens: 40_000,
+        cachedInputTokens: 20_000,
+        outputTokens: 4_000,
+        reasoningTokens: 2_000,
+        estimatedCostUsd: 0.12,
+        jobId: 42,
+        status: "ok",
+      });
+
+      // Row from 20 days ago (in 30d only, cancelled).
+      usage.record({
+        requestId: "req-30d",
+        attempt: 1,
+        createdAt: nowMs - 20 * DAY_MS,
+        purpose: "apply",
+        provider: "https://opencode.ai",
+        model: "deepseek-v4.1-flash",
+        inputTokens: 10_000,
+        cachedInputTokens: 5_000,
+        outputTokens: 1_000,
+        reasoningTokens: 0,
+        estimatedCostUsd: 0.01,
+        applicationId: 7,
+        siteId: 11,
+        status: "cancelled",
+      });
+
+      // Row from 45 days ago (outside 30d).
+      usage.record({
+        requestId: "req-old",
+        attempt: 1,
+        createdAt: nowMs - 45 * DAY_MS,
+        purpose: "search",
+        provider: "https://opencode.ai",
+        model: "deepseek-v4.1-flash",
+        inputTokens: 500_000,
+        cachedInputTokens: 0,
+        outputTokens: 50_000,
+        reasoningTokens: 0,
+        estimatedCostUsd: 5.0,
+        status: "error",
+      });
+
+      const summary = usage.summary({ windowDays: 30, nowMs });
+      expect(summary.today.calls).toBe(2);
+      expect(summary.today.estimatedCostUsd).toBeCloseTo(0.07, 6);
+      expect(summary.today.cacheHitRate).toBeCloseTo(105_000 / 150_000, 6);
+      expect(summary.today.reasoningShare).toBeCloseTo(10_000 / 15_000, 6);
+
+      expect(summary.last7d.calls).toBe(3);
+      expect(summary.last7d.estimatedCostUsd).toBeCloseTo(0.19, 6);
+
+      expect(summary.last30d.calls).toBe(4);
+      expect(summary.last30d.okCalls).toBe(3);
+      expect(summary.last30d.cancelledCalls).toBe(1);
+      expect(summary.last30d.estimatedCostUsd).toBeCloseTo(0.2, 6);
+
+      expect(summary.byModel).toHaveLength(2);
+      expect(summary.byModel[0]).toMatchObject({
+        model: "gpt-6.2-sol",
+        calls: 1,
+      });
+      expect(summary.bySite).toHaveLength(2);
+      expect(summary.bySite[0]).toMatchObject({ siteId: 10, calls: 2 });
+
+      const bySearch = usage.bySearchId("search-1");
+      expect(bySearch.totals.calls).toBe(2);
+      expect(bySearch.totals.estimatedCostUsd).toBeCloseTo(0.07, 6);
+      expect(bySearch.byPurpose.map((p) => p.purpose)).toEqual([
+        "search",
+        "fit_batch",
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("joins 30d ai_usage, jobs, and applications for per-site yield metrics and supports spend/fit sorting", () => {
+    const store = openJobStore(":memory:");
+    try {
+      const sites = createJobSitesStore(store);
+      const usage = createAiUsageStore(store);
+      const nowMs = Date.now();
+
+      sites.add({
+        text: "https://burner.example.test/jobs\nhttps://direct-ats.example.test/jobs\nhttps://idle.example.test/jobs",
+      });
+      const allSites = sites.list().rows;
+      const burner = allSites.find((s) => s.url.includes("burner"))!;
+      const direct = allSites.find((s) => s.url.includes("direct-ats"))!;
+      const idle = allSites.find((s) => s.url.includes("idle"))!;
+
+      // Burner site: $1.50 spend, 2 low-fit jobs (< 65), 0 fit >= 65.
+      usage.record({
+        requestId: "burner-1",
+        attempt: 1,
+        createdAt: nowMs - 1_000,
+        purpose: "search",
+        provider: "https://opencode.ai",
+        model: "deepseek-v4.1-flash",
+        inputTokens: 1_000_000,
+        cachedInputTokens: 0,
+        outputTokens: 100_000,
+        reasoningTokens: 50_000,
+        estimatedCostUsd: 1.5,
+        siteId: burner.id,
+        status: "ok",
+      });
+      const burnerSaved = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          {
+            title: "Unrelated Role 1",
+            company: "Alpha Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: "https://burner.example.test/jobs/1",
+            applyUrl: null,
+            sourceId: String(burner.id),
+            sourceLabel: burner.label,
+            sourceJobId: "b1",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Low fit role",
+          },
+        ],
+      });
+      store.setFit([
+        {
+          id: burnerSaved.ids[0]!,
+          score: 35,
+          summary: "Weak match",
+          reasons: [],
+          gaps: ["Role mismatch"],
+        },
+      ]);
+
+      // Direct ATS site: $0.12 spend, 2 fit >= 65 jobs, 2 applications (1 submitted, 1 needs_you).
+      usage.record({
+        requestId: "direct-1",
+        attempt: 1,
+        createdAt: nowMs - 1_000,
+        purpose: "fit_batch",
+        provider: "https://opencode.ai",
+        model: "deepseek-v4.1-flash",
+        inputTokens: 200_000,
+        cachedInputTokens: 100_000,
+        outputTokens: 20_000,
+        reasoningTokens: 10_000,
+        estimatedCostUsd: 0.12,
+        siteId: direct.id,
+        status: "ok",
+      });
+      const directSaved = store.saveFoundJobs({
+        searchId: null,
+        jobs: [1, 2].map((n) => ({
+          title: `Senior Engineer ${n}`,
+          company: `Direct Co ${n}`,
+          location: "Remote",
+          workModes: ["remote"],
+          url: `https://direct-ats.example.test/jobs/${n}`,
+          applyUrl: null,
+          sourceId: String(direct.id),
+          sourceLabel: direct.label,
+          sourceJobId: `d${n}`,
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Great match",
+        })),
+      });
+      store.setFit(
+        directSaved.ids.map((id) => ({
+          id,
+          score: 82,
+          summary: "Strong fit",
+          reasons: ["Exact stack"],
+          gaps: [],
+        })),
+      );
+      store.setStage(directSaved.ids, "resume");
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at)
+           VALUES (?, 'autonomous_submit', 'submitted', ?, ?, ?)`,
+        )
+        .run(directSaved.ids[0]!, nowMs - 2_000, nowMs - 1_000, nowMs - 1_000);
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at)
+           VALUES (?, 'autonomous_submit', 'needs_you', ?, ?, NULL)`,
+        )
+        .run(directSaved.ids[1]!, nowMs - 2_000, nowMs - 1_000);
+
+      // An untouched queued application on burner must NOT inflate started count.
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+           VALUES (?, 'autonomous_submit', 'queued', 0, ?, ?, NULL)`,
+        )
+        .run(burnerSaved.ids[0]!, nowMs - 500, nowMs - 500);
+
+      const yieldRes = usage.siteYieldMetrics({ windowDays: 30, nowMs });
+      expect(yieldRes.bySiteId[String(burner.id)]).toMatchObject({
+        siteId: burner.id,
+        spendUsd: 1.5,
+        aiCalls: 1,
+        jobsFound: 1,
+        fit65Found: 0,
+        costPerFit65Usd: null,
+        applicationsStarted: 0,
+        applicationsSubmitted: 0,
+        submitRate: null,
+      });
+      expect(yieldRes.bySiteId[String(direct.id)]).toMatchObject({
+        siteId: direct.id,
+        spendUsd: 0.12,
+        aiCalls: 1,
+        jobsFound: 2,
+        fit65Found: 2,
+        costPerFit65Usd: 0.06,
+        applicationsStarted: 2,
+        applicationsSubmitted: 1,
+        submitRate: 0.5,
+      });
+      expect(yieldRes.bySiteId[String(idle.id)]).toMatchObject({
+        siteId: idle.id,
+        spendUsd: 0,
+        fit65Found: 0,
+      });
+
+      // Spend sort puts burner first, then direct, then idle.
+      const bySpend = sites.list({ sort: "spend_desc", limit: 2 });
+      expect(bySpend.rows.map((s) => s.id)).toEqual([burner.id, direct.id]);
+      expect(bySpend.nextCursor).not.toBeNull();
+      const bySpendPage2 = sites.list({
+        sort: "spend_desc",
+        limit: 2,
+        cursor: bySpend.nextCursor,
+      });
+      expect(bySpendPage2.rows.map((s) => s.id)).toEqual([idle.id]);
+
+      // Fit >= 65 sort puts direct first.
+      const byFit = sites.list({ sort: "fit65_desc", limit: 3 });
+      expect(byFit.rows[0]!.id).toBe(direct.id);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("persists non-secret ai_provider_settings and per-stage overrides without API keys", () => {
+    const store = openJobStore(":memory:");
+    try {
+      const settingsStore = createAiProviderSettingsStore(store);
+      expect(settingsStore.read()).toMatchObject({
+        configuredInApp: false,
+        providerId: "opencode_go",
+        model: "deepseek-v4.1-flash",
+        stageOverrides: {},
+      });
+
+      const updated = settingsStore.update({
+        configuredInApp: true,
+        providerId: "deepseek",
+        model: "deepseek-chat",
+        reasoningEffort: "medium",
+        stageOverrides: {
+          writing: {
+            providerId: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            apiMode: "responses",
+            model: "gpt-6.2-sol",
+            reasoningEffort: "high",
+          },
+        },
+      });
+      expect(updated.configuredInApp).toBe(true);
+      expect(updated.providerId).toBe("deepseek");
+      expect(updated.stageOverrides.writing?.model).toBe("gpt-6.2-sol");
+
+      // Schema contains zero API key columns.
+      const columns = (
+        store.db
+          .prepare("SELECT name FROM pragma_table_info('ai_provider_settings')")
+          .all() as { name: string }[]
+      ).map((col) => col.name);
+      expect(columns.some((col) => /key|secret|token/iu.test(col))).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+});

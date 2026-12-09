@@ -31,6 +31,7 @@ import {
   stopDailyRunScheduler,
 } from "./services/daily-run";
 import { registerDailyRunRoutes } from "./routes/daily-run";
+import { registerAiSettingsRoutes } from "./routes/ai-settings";
 import { registerResumeRoutes } from "./routes/resumes";
 import { registerHomeRoutes } from "./routes/home";
 import { registerProfileWorkflowRoutes } from "./routes/profile-workflow";
@@ -226,8 +227,7 @@ const quitLifecycle = createQuitLifecycleController({
       closeEmbeddedBrowserIfLoaded(),
     ]);
     const firstRejection = results.find(
-      (result): result is PromiseRejectedResult =>
-        result.status === "rejected",
+      (result): result is PromiseRejectedResult => result.status === "rejected",
     );
     if (firstRejection) throw firstRejection.reason;
   },
@@ -239,7 +239,10 @@ const quitLifecycle = createQuitLifecycleController({
     );
   },
   onShutdownError: (error) => {
-    console.warn("[Desktop] Failed to shut down Job Finder before quit.", error);
+    console.warn(
+      "[Desktop] Failed to shut down Job Finder before quit.",
+      error,
+    );
   },
 });
 
@@ -348,6 +351,7 @@ if (hasSingleInstanceLock) {
   registerProfileWorkflowRoutes(ipcMain);
   registerActivityRoutes(ipcMain);
   registerDailyRunRoutes(ipcMain);
+  registerAiSettingsRoutes(ipcMain);
   ipcMain.handle(LAUNCH_CONTEXT_CHANNEL, () =>
     readLaunchContext(getJobStore()),
   );

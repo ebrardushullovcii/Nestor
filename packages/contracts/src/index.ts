@@ -90,6 +90,18 @@ export * from "./apply-send-outcome";
 export * from "./answer-sheet-cleanup";
 export * from "./employer-needs-you";
 export * from "./model-application-settings";
+export * from "./ai-usage";
+export * from "./ai-settings";
+export {
+  AI_SETTINGS_CLEAR_KEY_CHANNEL,
+  AI_SETTINGS_GET_CHANNEL,
+  AI_SETTINGS_SAVE_KEY_CHANNEL,
+  AI_SETTINGS_TEST_CONNECTION_CHANNEL,
+  AI_SETTINGS_UPDATE_CHANNEL,
+  AI_SITE_YIELD_METRICS_CHANNEL,
+  AI_USAGE_SEARCH_CHANNEL,
+  AI_USAGE_SUMMARY_CHANNEL,
+} from "./ipc-channels";
 export {
   ApplicationAttemptProgressSchema,
   ApplicationSendInvestigationSchema,
