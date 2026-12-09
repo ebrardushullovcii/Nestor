@@ -60,6 +60,11 @@ import {
   type ResumeWriterDeps,
   type ResumeWriterInputs,
 } from "./write-resume";
+import {
+  attachUserRewriteNoteToDraft,
+  extractUserRewriteNoteFromDraft,
+  stripPendingUserRewriteNote,
+} from "./resume-change-diff";
 
 type ResumePipelineLimits = {
   /** Stage 1 (browser listing verification) concurrent slots when idle. */
@@ -188,6 +193,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
   const running = new Map<number, AbortController>();
   const runningLeases = new Map<number, ResumeWriteLease>();
   const pendingImmediate = new Set<number>();
+  const pendingRewriteNotes = new Map<number, string>();
   const rejectedRequests = new Set<number>();
   const scheduled = new Map<number, ReturnType<typeof setTimeout>>();
   const withListing = createResumeListingReader({
@@ -667,6 +673,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
         if (readAtRevision === profileRevision) waitingForProfile = true;
         return;
       }
+      const rewriteNote =
+        pendingRewriteNotes.get(jobId) ??
+        extractUserRewriteNoteFromDraft(resumes.get(jobId)?.draft) ??
+        null;
       const lease = resumes.startWritingLease(
         jobId,
         resolveProfileResumeLevel(inputs),
@@ -745,6 +755,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
           level: lease.level,
           signal,
           ...(isImmediate ? { bypassPrefixWarm: true } : {}),
+          ...(rewriteNote ? { rewriteNote } : {}),
         });
         if (
           stopped ||
@@ -754,6 +765,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
           return;
         if (resumes.finishWriting(jobId, draft, lease)) {
           settled = true;
+          pendingRewriteNotes.delete(jobId);
           writers.recordSuccess();
         }
       } catch (error) {
@@ -996,10 +1008,29 @@ export function createResumeService(deps: ResumeServiceDeps) {
     return running.has(jobId);
   }
 
-  function setLevel(jobId: number, level: ResumeLevel) {
+  function setLevelInternal(
+    jobId: number,
+    level: ResumeLevel,
+    options?: { preserveRewriteNote?: boolean },
+  ) {
     rejectedRequests.delete(jobId);
+    if (!options?.preserveRewriteNote) {
+      pendingRewriteNotes.delete(jobId);
+      const existing = resumes.get(jobId);
+      if (
+        existing?.draft &&
+        extractUserRewriteNoteFromDraft(existing.draft) !== null
+      ) {
+        resumes.saveDraft(
+          jobId,
+          stripPendingUserRewriteNote(existing.draft),
+          existing.updatedAt,
+        );
+      }
+    }
     if (level === "original") {
       pendingImmediate.delete(jobId);
+      pendingRewriteNotes.delete(jobId);
       running.get(jobId)?.abort();
     } else if (running.has(jobId)) {
       pendingImmediate.add(jobId);
@@ -1016,6 +1047,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
     });
     if (level !== "original") pump(jobId);
     return resume;
+  }
+
+  function setLevel(jobId: number, level: ResumeLevel) {
+    return setLevelInternal(jobId, level);
   }
 
   async function renderPdf(
@@ -1098,6 +1133,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
       writeOnShortlistRead++;
       syncWriteOnShortlistInFlight = false;
       pendingImmediate.clear();
+      pendingRewriteNotes.clear();
       for (const [jobId, lease] of runningLeases) {
         resumes.releaseWriteLease(jobId, lease);
       }
@@ -1158,6 +1194,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
 
     undoLevel(jobId: number, changeId?: string) {
       pendingImmediate.delete(jobId);
+      pendingRewriteNotes.delete(jobId);
       const restored = resumes.undoLevel(jobId, changeId);
       running.get(jobId)?.abort();
       return restored;
@@ -1173,6 +1210,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
         pump(jobId);
         return null;
       }
+      const persistedNote = extractUserRewriteNoteFromDraft(current.draft);
+      if (persistedNote) {
+        pendingRewriteNotes.set(jobId, persistedNote);
+      }
       if (current.state === "failed") {
         rejectedRequests.delete(jobId);
         if (resumes.requeueFailed(jobId)) {
@@ -1180,7 +1221,28 @@ export function createResumeService(deps: ResumeServiceDeps) {
           return resumes.get(jobId);
         }
       }
-      return setLevel(jobId, current.level);
+      return setLevelInternal(jobId, current.level, {
+        preserveRewriteNote: true,
+      });
+    },
+
+    /** Writes a job's resume again at its own level with a direct user instruction. */
+    rewriteWithNote(jobId: number, note: string) {
+      const trimmed = note.trim();
+      const current = resumes.get(jobId);
+      if (trimmed) {
+        pendingRewriteNotes.set(jobId, trimmed);
+        if (current?.state === "ready" && current.draft) {
+          resumes.saveDraft(
+            jobId,
+            attachUserRewriteNoteToDraft(current.draft, trimmed),
+            current.updatedAt,
+          );
+        }
+      } else {
+        pendingRewriteNotes.delete(jobId);
+      }
+      return this.rewrite(jobId);
     },
 
     async approve(jobId: number) {

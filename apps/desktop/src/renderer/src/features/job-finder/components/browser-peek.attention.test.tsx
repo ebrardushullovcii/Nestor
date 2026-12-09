@@ -720,3 +720,215 @@ it("names each import row by its browser and profile, and offers Google sign-in 
     vi.unstubAllGlobals();
   }
 });
+
+describe("BrowserPeek Done — check now handback bar", () => {
+  it("resumes held automation before checking matching Needs you tasks (including scope.siteOrigin) and keeps Done — check now reachable", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const previous = window.nestor;
+    const callOrder: string[] = [];
+    const peek = peekBridge({
+      ...openPage,
+      phase: "needs_you",
+      automationPaused: false,
+      attention: {
+        kind: "challenge",
+        title: "Solve security check",
+        detail: "Complete the challenge on this page so Nestor can continue.",
+      },
+    });
+    peek.command.mockImplementation((cmd: { type: string }) => {
+      callOrder.push(`browser:${cmd.type}`);
+      return Promise.resolve({
+        ...openPage,
+        phase: "needs_you",
+        attention: {
+          kind: "challenge",
+          title: "Solve security check",
+          detail: "Complete the challenge on this page so Nestor can continue.",
+        },
+      });
+    });
+    const needsYouRun = vi.fn((name: string, input: unknown) => {
+      if (name === "list_needs_you") {
+        const kind = (input as { kind?: string }).kind;
+        if (kind === "captcha") {
+          return Promise.resolve({
+            rows: [
+              {
+                id: 11,
+                kind: "captcha",
+                key: "cap:11",
+                scope: { country: "", siteOrigin: "http://127.0.0.1:47950" },
+                prompt: "Solve security check",
+                input: "text",
+                options: [],
+                openedAt: "2026-12-09T10:00:00.000Z",
+              },
+            ],
+            counts: { total: 1, questions: 0, signIn: 0, captcha: 1, mfa: 0, other: 0 },
+            nextCursor: null,
+            total: 1,
+          });
+        }
+        return Promise.resolve({
+          rows: [],
+          counts: { total: 0, questions: 0, signIn: 0, captcha: 0, mfa: 0, other: 0 },
+          nextCursor: null,
+          total: 0,
+        });
+      }
+      if (name === "check_need") {
+        callOrder.push(`check_need:${(input as { id: number }).id}`);
+        expect(input).toEqual({ id: 11 });
+        return Promise.resolve(true);
+      }
+      return Promise.resolve(false);
+    });
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: {
+        browser: peek.browser,
+        needsYou: { run: needsYouRun },
+      },
+    });
+    try {
+      render(<BrowserPeek hasUnresolvedAttention />);
+      const doneButton = await screen.findByRole("button", {
+        name: "Done — check now",
+      });
+      expect(doneButton.hasAttribute("data-browser-done-check-now")).toBe(true);
+      fireEvent.click(doneButton);
+      await waitFor(() => {
+        expect(needsYouRun).toHaveBeenCalledWith("list_needs_you", {
+          kind: "captcha",
+          limit: 50,
+        });
+        expect(needsYouRun).toHaveBeenCalledWith("check_need", { id: 11 });
+      });
+      // `resume` runs BEFORE `check_need` so held tabs are reclaimed first.
+      expect(callOrder.indexOf("browser:resume")).toBeGreaterThanOrEqual(0);
+      expect(callOrder.indexOf("browser:resume")).toBeLessThan(
+        callOrder.indexOf("check_need:11"),
+      );
+      expect(
+        await screen.findByText("Checked — waiting applications are continuing."),
+      ).toBeTruthy();
+      // Button stays 1-click reachable even while feedback text is shown.
+      expect(
+        screen.getByRole("button", { name: "Done — check now" }),
+      ).toBeTruthy();
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "nestor", {
+        configurable: true,
+        value: previous,
+      });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retries matching site sign-in tasks and does not blast unrelated sites when multiple open tasks do not match", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const previous = window.nestor;
+    const peek = peekBridge({
+      ...openPage,
+      phase: "needs_you",
+      automationPaused: true,
+      attention: {
+        kind: "sign_in",
+        title: "Sign in to continue",
+        detail: "Sign in on this page, then let Nestor check now.",
+      },
+    });
+    const needsYouRun = vi.fn((name: string, input: unknown) => {
+      if (name === "list_needs_you") {
+        const kind = (input as { kind?: string }).kind;
+        if (kind === "sign_in") {
+          return Promise.resolve({
+            rows: [
+              {
+                id: 21,
+                kind: "sign_in",
+                key: "src:21",
+                scope: { country: "", siteOrigin: "http://127.0.0.1:47950" },
+                prompt: "Sign in to job board",
+                input: "text",
+                options: [],
+                openedAt: "2026-12-09T10:00:00.000Z",
+                source: {
+                  id: 9,
+                  label: "Replica Board",
+                  url: "http://127.0.0.1:47950/jobs",
+                },
+              },
+              {
+                id: 22,
+                kind: "sign_in",
+                key: "src:22",
+                scope: { country: "", siteOrigin: "https://other-site.example.test" },
+                prompt: "Sign in to unrelated board",
+                input: "text",
+                options: [],
+                openedAt: "2026-12-09T10:00:00.000Z",
+                source: {
+                  id: 10,
+                  label: "Other Board",
+                  url: "https://other-site.example.test/jobs",
+                },
+              },
+            ],
+            counts: { total: 2, questions: 0, signIn: 2, captcha: 0, mfa: 0, other: 0 },
+            nextCursor: null,
+            total: 2,
+          });
+        }
+        return Promise.resolve({
+          rows: [],
+          counts: { total: 0, questions: 0, signIn: 0, captcha: 0, mfa: 0, other: 0 },
+          nextCursor: null,
+          total: 0,
+        });
+      }
+      return Promise.resolve(true);
+    });
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: {
+        browser: peek.browser,
+        needsYou: { run: needsYouRun },
+      },
+    });
+    try {
+      render(<BrowserPeek hasUnresolvedAttention />);
+      const doneButton = await screen.findByRole("button", {
+        name: "Done — check now",
+      });
+      fireEvent.click(doneButton);
+      await waitFor(() => {
+        expect(peek.command).toHaveBeenCalledWith({ type: "resume" });
+        expect(needsYouRun).toHaveBeenCalledWith("retry_need", { id: 21 });
+      });
+      // Unrelated site task must not be blasted.
+      expect(needsYouRun).not.toHaveBeenCalledWith("retry_need", { id: 22 });
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "nestor", {
+        configurable: true,
+        value: previous,
+      });
+      vi.unstubAllGlobals();
+    }
+  });
+});

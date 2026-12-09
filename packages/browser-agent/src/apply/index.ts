@@ -5,6 +5,8 @@ export {
   type FormReplay,
   type FormReplayAnswer,
   type FormReplayAttachment,
+  type FormReplayPreparedLiveness,
+  type FormReplayPreparedSnapshot,
 } from "./form-replay";
 export { explicitApplicationCountry } from "./concrete-answer-claims";
 export {

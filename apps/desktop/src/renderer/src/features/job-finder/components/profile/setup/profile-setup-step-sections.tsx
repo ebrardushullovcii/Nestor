@@ -56,6 +56,7 @@ import {
   workAuthorizationInOwnWordsExample,
 } from "../profile-work-constraints-copy";
 import { ResumeImportProgress } from "../resume-import-progress";
+import { WorkflowPresetPicker } from "../../../screens/settings/workflow-preset-picker";
 import { SetupAgentPermissions } from "./setup-agent-permissions";
 
 const booleanSelectOptions = [
@@ -915,6 +916,8 @@ export function ProfileSetupTargetingStep(props: {
           profileForm={props.profileForm}
           suggestedCountry={props.suggestedWorkCountry ?? null}
         />
+
+        <WorkflowPresetPicker surface="onboarding" />
 
         <SetupAgentPermissions />
 

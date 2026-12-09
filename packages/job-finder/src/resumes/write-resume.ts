@@ -35,6 +35,10 @@ import {
 } from "../internal/resume-workspace-language";
 import { extractCleanRoleTitle } from "../internal/resume-workspace-structure";
 import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
+import {
+  annotateDraftWithChangeReasons,
+  buildAllModesResumeCraftContext,
+} from "./resume-change-diff";
 
 /** What every resume is written from: the person's profile and settings. */
 export interface ResumeWriterInputs {
@@ -191,6 +195,8 @@ type WriteResumeInput = ResumeWriterInputs & {
   level: ResumeLevel;
   signal?: AbortSignal;
   bypassPrefixWarm?: boolean;
+  /** Optional direct instruction from the candidate ("Regenerate with note"). */
+  rewriteNote?: string | null;
 };
 
 /**
@@ -320,6 +326,7 @@ async function writeJobResume(
     profileLanguageFields: collectResumeLanguageFields(profileLanguageDraft),
     targetPageCount: baseDraft.targetPageCount,
     layoutSource: buildResumeRenderDocument(profile, baseDraft),
+    researchContext: buildAllModesResumeCraftContext(job, input.rewriteNote),
     renderPreview: async ({ draft, templateId, signal: previewSignal }) => {
       const template = templates.find((entry) => entry.id === templateId);
       if (!template || !isResumeTemplateApplyEligible(template)) {
@@ -458,8 +465,15 @@ async function writeJobResume(
       rendered = nextRendered;
     }
   }
+  const annotated = annotateDraftWithChangeReasons({
+    draft: localized,
+    baseDraft,
+    profile,
+    job,
+    rewriteNote: input.rewriteNote ?? null,
+  });
   return {
-    ...localized,
+    ...annotated,
     status: "draft",
     writerVersion: RESUME_WRITER_VERSION,
   };

@@ -30,6 +30,7 @@ import {
   SettingsApplicationDefaultsSection,
 } from "./settings-application-defaults-section";
 import { SettingsApplyModeSection } from "./settings-apply-mode-section";
+import { WorkflowPresetPicker } from "./workflow-preset-picker";
 import {
   SettingsDirtySectionsProvider,
   useSettingsDirtySections,
@@ -512,6 +513,15 @@ export function SettingsScreen(props: {
             }}
             headingId="settings-application-authority-heading"
             mode={settings.applicationAutomationMode ?? "confirm_before_submit"}
+            topSlot={
+              <WorkflowPresetPicker
+                onUpdateAiBehavior={onUpdateAiBehavior}
+                onUpdateApplicationDefaults={onUpdateApplicationDefaults}
+                onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
+                settings={settings}
+                surface="settings"
+              />
+            }
             onSave={async (input) => {
               const saved = await onUpdateApplicationDefaults({
                 applicationAutomationMode: input.mode,

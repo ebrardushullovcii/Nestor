@@ -58,6 +58,8 @@ export function SettingsApplyModeSection(props: {
     value: ApplicationSalaryDisclosureRule,
   ) => Promise<void>;
   isSaving?: boolean;
+  /** Optional starting setups rendered at the top of the Applying panel. */
+  topSlot?: ReactNode;
   /** What an application writes, rendered inside this one Applying panel. */
   children?: ReactNode;
 }) {
@@ -141,6 +143,8 @@ export function SettingsApplyModeSection(props: {
           </p>
         </div>
       </div>
+
+      {props.topSlot}
 
       <ChoiceCards
         aria-label="Default application mode"

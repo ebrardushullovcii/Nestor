@@ -14,6 +14,17 @@ export {
   type ResumeServiceDeps,
 } from "./resume-service";
 export { writeResume, type ResumeWriterInputs } from "./write-resume";
+export {
+  TAILOR_APPLIED_NOTE_SOURCE_ID,
+  TAILOR_BASE_PREFIX,
+  TAILOR_REASON_PREFIX,
+  TAILOR_REWRITE_NOTE_SOURCE_ID,
+  annotateDraftWithChangeReasons,
+  attachUserRewriteNoteToDraft,
+  buildAllModesResumeCraftContext,
+  extractUserRewriteNoteFromDraft,
+  stripPendingUserRewriteNote,
+} from "./resume-change-diff";
 
 export { createResumeCommandReads } from "./resume-commands";
 // The key a written line's claim check is stored under, for evals that read

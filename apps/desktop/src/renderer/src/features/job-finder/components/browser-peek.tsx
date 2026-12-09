@@ -309,6 +309,7 @@ export function BrowserPeek(props: {
   ]);
   const [address, setAddress] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [checkingNow, setCheckingNow] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [passwordPanel, setPasswordPanel] = useState(false);
   // App chrome cannot paint above the native page view, so while a menu or
@@ -645,6 +646,98 @@ export function BrowserPeek(props: {
     await command({ type: "navigate", url: GOOGLE_SIGN_IN_URL });
   }
 
+  /**
+   * Hands the live page back from Needs you and wakes waiting applications /
+   * site checks in 1 click without closing the browser sheet.
+   *
+   * Calls `resume` first so held tabs are reclaimed back to automation and
+   * `state.attention` clears before `check_need` / `retry_need` wakes runs.
+   */
+  async function doneCheckNow() {
+    if (checkingNow) return;
+    setCheckingNow(true);
+    try {
+      // Unpause automation, reclaim person-held tabs, and clear attention first
+      // so woken applications / site checks do not race against a paused hold.
+      if (paused || needsYou || !!state.attention) {
+        await command({ type: "resume" });
+      }
+      const needsYouBridge = (
+        window.nestor as Partial<typeof window.nestor> | undefined
+      )?.needsYou;
+      let checked = 0;
+      let stillOpen = 0;
+      if (needsYouBridge?.run) {
+        // Query each non-question kind explicitly so open question rows never
+        // crowd out browser sign-in/CAPTCHA/MFA tasks past a single page limit.
+        const browserKinds = ["sign_in", "captcha", "mfa", "other"] as const;
+        const pages = await Promise.all(
+          browserKinds.map((kind) =>
+            needsYouBridge.run("list_needs_you", { kind, limit: 50 }),
+          ),
+        );
+        const byId = new Map<number, (typeof pages)[number]["rows"][number]>();
+        for (const page of pages) {
+          for (const task of page.rows) {
+            if (task.kind !== "question") byId.set(task.id, task);
+          }
+        }
+        const actionable = [...byId.values()];
+        const activeUrl = active?.url ?? "";
+        const activeOrigin = activeUrl
+          ? (URL.parse(activeUrl)?.origin ?? null)
+          : null;
+        const matched = actionable.filter((task) => {
+          const candidates = [
+            task.pageUrl,
+            task.blockedUrl,
+            task.source?.url,
+            task.scope?.siteOrigin,
+          ].filter((value): value is string => Boolean(value));
+          return candidates.some((candidate) => {
+            if (candidate === activeUrl) return true;
+            const origin = URL.parse(candidate)?.origin ?? null;
+            return Boolean(activeOrigin && origin && origin === activeOrigin);
+          });
+        });
+        // Never blast unrelated sites on no-match; only fall back if there is a
+        // single open browser task (e.g., after an OAuth/SSO cross-origin hop).
+        const targets =
+          matched.length > 0
+            ? matched
+            : actionable.length === 1
+              ? actionable
+              : [];
+        for (const task of targets) {
+          checked += 1;
+          if (task.source) {
+            await needsYouBridge.run("retry_need", { id: task.id });
+          } else {
+            const cleared = await needsYouBridge.run("check_need", {
+              id: task.id,
+            });
+            if (!cleared) stillOpen += 1;
+          }
+        }
+      }
+      setMessage(
+        checked > 0
+          ? stillOpen > 0
+            ? "Checking now — waiting applications are re-checking this page."
+            : "Checked — waiting applications are continuing."
+          : "Handed back to Nestor to continue.",
+      );
+    } catch (error) {
+      setMessage(
+        describeFailure(error, {
+          unknownSentence: "Couldn’t check right now. Try again.",
+        }).userMessage,
+      );
+    } finally {
+      setCheckingNow(false);
+    }
+  }
+
   const status =
     state.phase === "closing"
       ? "Closing"
@@ -683,8 +776,12 @@ export function BrowserPeek(props: {
     ...new Set(importable.map((source) => source.browserLabel)),
   ];
   // During a walk through sign-ins its own bar says what to do next.
-  const showNotice =
-    addingJob || !!message || (!!state.attention && !blank && !signingIn);
+  const canCheckNeedsYou =
+    !blank &&
+    !signingIn &&
+    (needsYou ||
+      (!!state.attention && props.hasUnresolvedAttention !== false));
+  const showNotice = addingJob || !!message || canCheckNeedsYou;
   const isSecure = !!active?.url.startsWith("https://");
   const currentAddress = blank ? "" : (active?.url ?? "");
   const typing = address.trim() !== "" && address !== currentAddress;
@@ -1097,7 +1194,7 @@ export function BrowserPeek(props: {
               ) : null}
               {showNotice && (
                 <div
-                  className={`browser-notice ${needsYou && !message ? "is-needs-you" : ""}`}
+                  className={`browser-notice ${canCheckNeedsYou && !message ? "is-needs-you" : ""}`}
                   role="status"
                 >
                   <span className="browser-notice-text">
@@ -1106,7 +1203,11 @@ export function BrowserPeek(props: {
                     )}
                     {addingJob
                       ? "Adding this job…"
-                      : (message ?? state.attention?.detail)}
+                      : (message ??
+                        state.attention?.detail ??
+                        (canCheckNeedsYou
+                          ? "Finished on this page? Let Nestor check and continue."
+                          : null))}
                   </span>
                   {savedJob && !addingJob ? (
                     <button
@@ -1116,6 +1217,26 @@ export function BrowserPeek(props: {
                       onClick={() => void shortlistSavedJob()}
                     >
                       {shortlisting ? "Shortlisting…" : "Shortlist"}
+                    </button>
+                  ) : null}
+                  {canCheckNeedsYou && !addingJob && !savedJob ? (
+                    <button
+                      type="button"
+                      className="browser-notice-action is-primary-handback"
+                      data-browser-done-check-now
+                      disabled={checkingNow}
+                      onClick={() => void doneCheckNow()}
+                    >
+                      {checkingNow ? (
+                        <LoaderCircle
+                          size={14}
+                          className="browser-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Check size={14} aria-hidden="true" />
+                      )}
+                      {checkingNow ? "Checking…" : "Done — check now"}
                     </button>
                   ) : null}
                   {message && !addingJob ? (
@@ -1129,7 +1250,7 @@ export function BrowserPeek(props: {
                     >
                       <X size={14} />
                     </button>
-                  ) : paused ? (
+                  ) : !canCheckNeedsYou && paused ? (
                     <button
                       type="button"
                       className="browser-notice-action"

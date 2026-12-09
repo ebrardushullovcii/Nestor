@@ -18,3 +18,18 @@ export {
   readPartitionedApplicationSends,
   settleAllUnsettledApplicationSends,
 } from "./uncertain-send-settlement";
+export {
+  PREPARED_APPLICATION_SNAPSHOT_CHECKPOINT_ID,
+  PreparedApplicationSnapshotSchema,
+  buildPreparedApplicationSnapshot,
+  buildPreparedSnapshotSendInstruction,
+  embedPreparedApplicationSnapshotCheckpoint,
+  probePreparedTabLiveness,
+  readPreparedApplicationSnapshot,
+  stripPreparedSnapshotCheckpoints,
+  toFormReplayPreparedSnapshot,
+  verifyPreparedResumeArtifact,
+  type PreparedApplicationSnapshot,
+  type PreparedTabLivenessProbe,
+  type VerifiedResumeArtifactCheck,
+} from "./prepared-application-snapshot";

@@ -32,6 +32,17 @@ import {
   supplementOwnBrowserIdentityAnswers,
 } from "./uncertain-send-settlement";
 import {
+  buildPreparedApplicationSnapshot,
+  buildPreparedSnapshotSendInstruction,
+  embedPreparedApplicationSnapshotCheckpoint,
+  probePreparedTabLiveness,
+  readPreparedApplicationSnapshot,
+  stripPreparedSnapshotCheckpoints,
+  toFormReplayPreparedSnapshot,
+  verifyPreparedResumeArtifact,
+  type PreparedTabLivenessProbe,
+} from "./prepared-application-snapshot";
+import {
   buildApplyFormObservation,
   compactAfterPressObservations,
   compactResponseText,
@@ -1448,7 +1459,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // Verify live posting status (closed, waitlist/closed-intake,
     // region-ineligibility, employer cooldown) BEFORE invoking resume_writer,
     // both for on-demand resume generation and for retiring legacy drafts.
+    // A person-confirmed Send on a Fill-in-for-me application reuses its
+    // prepared/approved resume artifact directly and never re-tailors.
     const needsLegacyRewrite =
+      !personSendEarly &&
       !needsOnDemandResume &&
       resume!.level !== "original" &&
       resume!.draft?.writerVersion !== RESUME_WRITER_VERSION;
@@ -1815,12 +1829,27 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         "This job's resume is being written again. Apply again once it is ready.",
       );
     let previous = applications.getWork(row.id);
+    const preparedSnapshot = personSendEarly
+      ? readPreparedApplicationSnapshot(previous, job)
+      : null;
     // An interrupted run can have a file on the employer's form before it
     // has saved any execution result. Reuse the recorded file independently.
     const existingArtifact =
       previous?.resumeArtifact ?? applications.getResumeArtifact(row.id);
+    const verifiedPreparedArtifact =
+      preparedSnapshot &&
+      existingArtifact &&
+      Boolean(existingArtifact.sha256) &&
+      existingArtifact.filePath === preparedSnapshot.resumeArtifact.filePath &&
+      existingArtifact.sha256!.toLowerCase() ===
+        preparedSnapshot.resumeArtifact.sha256.toLowerCase() &&
+      (await verifyPreparedResumeArtifact(preparedSnapshot)).ok
+        ? existingArtifact
+        : null;
     let artifact: ApplicationResumeArtifact;
-    if (resume.draft && !resume.pdfPath) {
+    if (verifiedPreparedArtifact) {
+      artifact = verifiedPreparedArtifact;
+    } else if (resume.draft && !resume.pdfPath) {
       // Written and not approved: rendered now, as approval would render it.
       artifact = await renderReadyJobResume({
         resume,
@@ -1891,6 +1920,26 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       )
     )
       return;
+    // `setResumeArtifact` clears `execution_json` and `review_json` while a new
+    // attempt runs. On a person-confirmed Send backed by a durable snapshot,
+    // immediately restore the snapshot + review card in SQLite so a crash,
+    // abort, or provider failure mid-replay never loses the prepared snapshot.
+    if (preparedSnapshot && previous) {
+      applications.saveWork(row.id, {
+        attempt: row.attempt,
+        resumeArtifact: artifact,
+        execution: {
+          ...previous.execution,
+          checkpoints: embedPreparedApplicationSnapshotCheckpoint(
+            previous.execution.checkpoints,
+            preparedSnapshot,
+          ),
+        },
+        reviewCard: previous.reviewCard,
+        authorityEnvelopeId: null,
+        profileDigest,
+      });
+    }
     // An email apply link has no site; the run starts on the listing.
     const target = applicationPageUrl(job);
     applications.recordOrigin(row.id, new URL(target).origin);
@@ -1931,6 +1980,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let startingUrl = siteStep?.pageUrl ?? undefined;
     // A continue keeps the page, and with it the files already attached.
     let keptPage = false;
+    let transferredPage:
+      | Awaited<
+          ReturnType<NonNullable<BrowserSessionRuntime["readApplicationPageBinding"]>>
+        >
+      | null = null;
     let sourceAttempt: number | null = null;
     if (browser.hasApplicationPageBinding) {
       for (let attempt = row.attempt - 1; attempt >= 1; attempt -= 1) {
@@ -2043,14 +2097,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       if (!current(row) || signal.aborted) return;
       // N-1 was a different, failed page. Its replay and attachment claims cannot describe this tab.
       if (transferred && older) previous = null;
-      if (transferred)
-        startingUrl =
-          (
-            await browser.readApplicationPageBinding?.(
-              "target_site",
-              identity.resultId,
-            )
-          )?.url ?? startingUrl;
+      if (transferred) {
+        transferredPage =
+          (await browser
+            .readApplicationPageBinding?.("target_site", identity.resultId)
+            .catch(() => null)) ?? null;
+        startingUrl = transferredPage?.url ?? startingUrl;
+      }
       const reenterForAccess =
         previous?.accessRecheck &&
         !siteStep &&
@@ -2064,6 +2117,28 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       if (transferred && reenterForAccess) startingUrl = target;
       keptPage = Boolean(transferred) && !reenterForAccess;
       break;
+    }
+    let preparedSnapshotProbe: PreparedTabLivenessProbe | null = null;
+    if (personSend && preparedSnapshot) {
+      preparedSnapshotProbe = probePreparedTabLiveness({
+        hasBinding: keptPage,
+        page: keptPage ? transferredPage : null,
+      });
+      if (preparedSnapshotProbe.status !== "live_unchanged") {
+        if (keptPage) {
+          await browser
+            .releaseApplicationPageBinding?.("target_site", identity.resultId)
+            .catch(() => undefined);
+        }
+        keptPage = false;
+        startingUrl = preparedSnapshot.jobUrl;
+      }
+      instructions.push(
+        buildPreparedSnapshotSendInstruction(
+          preparedSnapshot,
+          preparedSnapshotProbe,
+        ),
+      );
     }
     const earlierReview = previous?.reviewCard ?? null;
     const retainedReview =
@@ -2893,7 +2968,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             uploadsConfirmedByPerson: confirmedUploadFields(row),
             earlierAttachments: retainedReview?.attachments ?? [],
             priorUploadReceipts: verifiedUploadReceipts,
-            earlierActivity: previous?.execution.checkpoints ?? [],
+            earlierActivity: stripPreparedSnapshotCheckpoints(
+              previous?.execution.checkpoints,
+            ),
             earlierAttemptProgress: earlierAttemptProgress.map(
               ({
                 sends,
@@ -2945,18 +3022,28 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             },
             // Earlier recorded answers, files and path are facts for the model.
             // Only its explicit tool calls may restore anything to the page.
-            ...(previous &&
-            (previous.reviewCard || previous.execution.replay.lastUrl)
+            ...(preparedSnapshot ||
+            (previous &&
+              (previous.reviewCard || previous.execution.replay.lastUrl))
               ? {
                   replay: {
-                    answers: previous.reviewCard?.answers ?? [],
+                    answers:
+                      previous?.reviewCard?.answers ??
+                      (preparedSnapshot?.answers ?? []).map((entry) => ({
+                        ...entry,
+                        written: false,
+                        groundedIn: [],
+                      })),
                     attachments: keptPage
                       ? []
-                      : (previous.reviewCard?.attachments ?? []),
-                    path: previous.execution.formPath ?? [],
+                      : (previous?.reviewCard?.attachments ??
+                        preparedSnapshot?.attachmentReceipts ??
+                        []),
+                    path: previous?.execution.formPath ?? [],
                     formUrl:
-                      previous.reviewCard?.pageUrl ??
-                      previous.execution.replay.lastUrl ??
+                      previous?.reviewCard?.pageUrl ??
+                      previous?.execution.replay.lastUrl ??
+                      preparedSnapshot?.formUrl ??
                       undefined,
                     ...(earlierStep
                       ? {
@@ -2965,6 +3052,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             index: earlierStep.stepIndex,
                             total: earlierStep.stepTotal,
                           },
+                        }
+                      : {}),
+                    ...(preparedSnapshot && preparedSnapshotProbe
+                      ? {
+                          preparedSnapshot: toFormReplayPreparedSnapshot(
+                            preparedSnapshot,
+                            preparedSnapshotProbe,
+                          ),
                         }
                       : {}),
                   },
@@ -3701,8 +3796,39 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         )
         .map((entry) => entry.usage!),
     );
+    // A review card resolved from an immutable pre-press send snapshot was
+    // already filtered against pre-press invalidations at capture time; post-submit
+    // form clears or redirects must never strip its verified attachments.
+    const finalWorkReview = reviewResolvedFromSendSnapshot
+      ? review
+      : filterInvalidatedReviewAttachments(
+          review,
+          attemptProgress?.invalidatedUploadReceipts,
+          attemptProgress?.pageUrl,
+        );
+    const parksReadyForPerson =
+      result.state === "ready" &&
+      !effectiveSubmitted &&
+      (!prepared?.readyToSend || !sends);
+    const finalWorkCheckpoints = parksReadyForPerson
+      ? embedPreparedApplicationSnapshotCheckpoint(
+          sanitizedResult.checkpoints,
+          buildPreparedApplicationSnapshot({
+            job,
+            reviewCard: finalWorkReview,
+            resumeArtifact: artifact,
+            execution: sanitizedResult,
+          }),
+        )
+      : preparedSnapshot && !effectiveSubmitted
+        ? embedPreparedApplicationSnapshotCheckpoint(
+            sanitizedResult.checkpoints,
+            preparedSnapshot,
+          )
+        : sanitizedResult.checkpoints;
     const finalWorkExecution = {
       ...sanitizedResult,
+      checkpoints: finalWorkCheckpoints,
       ...(effectiveSubmitted
         ? {
             state: "submitted" as const,
@@ -3721,16 +3847,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applyUsageTotals: finalUsageTotals,
       answerDependencies: answerDependencies.snapshot(),
     };
-    // A review card resolved from an immutable pre-press send snapshot was
-    // already filtered against pre-press invalidations at capture time; post-submit
-    // form clears or redirects must never strip its verified attachments.
-    const finalWorkReview = reviewResolvedFromSendSnapshot
-      ? review
-      : filterInvalidatedReviewAttachments(
-          review,
-          attemptProgress?.invalidatedUploadReceipts,
-          attemptProgress?.pageUrl,
-        );
     const priorSubmittedResume =
       priorSubmittedAttempt !== null
         ? applications.getResumeArtifact(row.id, priorSubmittedAttempt)
@@ -5038,7 +5154,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
      */
     async sendPrepared(id: number, callId?: string): Promise<boolean> {
       const row = applications.getApplication(id);
-      if (!row || !applications.getWork(id) || !jobs.getJob(row.jobId))
+      if (
+        !row ||
+        row.state === "running" ||
+        !applications.getWork(id) ||
+        !jobs.getJob(row.jobId)
+      )
         return false;
       const claimed = applications.claimPersonSend(
         id,
