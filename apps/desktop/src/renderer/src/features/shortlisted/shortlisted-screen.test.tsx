@@ -199,6 +199,9 @@ it("defaults to Best fit, shows the scores, and switches to Recent order", async
     { id: high, score: 78, summary: "Strong overlap", reasons: [], gaps: [] },
     { id: low, score: 20, summary: "Employer cooldown", reasons: [], gaps: [] },
   ]);
+  // Shortlisted jobs lock their fit score against background re-scoring, so a
+  // legacy/forced fit_stale flag still displays the locked fit label instead
+  // of "Earlier score".
   store.sql("UPDATE jobs SET fit_stale=1 WHERE id=?").run(low);
   render(
     <MemoryRouter>
@@ -211,11 +214,12 @@ it("defaults to Best fit, shows the scores, and switches to Recent order", async
     name: /^Instructional Designer 1, 78, Good fit/,
   });
   const lowRow = screen.getByRole("button", {
-    name: /^Instructional Designer 3, 20, Earlier score/,
+    name: /^Instructional Designer 3, 20, Weak fit/,
   });
   expect(within(highRow).getByText("78")).toBeTruthy();
   expect(within(lowRow).getByText("20")).toBeTruthy();
-  expect(within(lowRow).getByText("Earlier score")).toBeTruthy();
+  expect(within(lowRow).getByText("Weak fit")).toBeTruthy();
+  expect(within(lowRow).queryByText("Earlier score")).toBeNull();
   const rowIds = () =>
     screen
       .getAllByRole("button", { name: /^Instructional Designer \d,/ })
