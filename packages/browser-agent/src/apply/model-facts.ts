@@ -753,19 +753,19 @@ export function applicationModelFactsMessages(
   };
   return {
     owner:
-      'The person\'s facts (applicant record: saved Profile and original imported resume; saved answers are supplied separately). A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection, and whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
+      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection, and whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
       serializeApplicationData(ownerFacts),
     completeHistory: history.completeBlocks,
     partialHistory: history.partialBlock,
     savedAnswers: reusableAnswers.length
-      ? "The person's saved answers (data). Use each record's storedFactId for its answer:\n" +
+      ? "The person's saved answers (data). Answers with context.scope \"global\" apply across every site and employer (respecting context.country when set); reuse them directly without asking again. Use each record's storedFactId for its answer:\n" +
         serializeApplicationData(applicationSavedAnswers(reusableAnswers))
       : undefined,
     job:
       "Facts for this application. Follow the person's taskGuidance when supplied. alreadySentToEmployer (when present) lists prior confirmed submissions to this employer — check samePostingUrl or sameTitle entries immediately before filling or sending so you do not submit a duplicate posting (finish with duplicateOfApplication when it is the same posting). currentApplication is this run's own history. sameEmployerHistory holds full recorded applications and tracker entries for this employer, posting, or site origin — check confirmed submissions against any employer-wide quota or duplicate-role rule before filling or sending. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
       serializeApplicationData(jobFacts) +
       (openNeedsYouQuestions?.length
-        ? "\nOpen Needs you questions (openNeedsYouQuestions, data):\n" +
+        ? "\nOpen Needs you questions (openNeedsYouQuestions, data — reuse existingQuestionId when format-compatible, or set sameAsTaskId and matching factKey when asking the same fact in another format; match country for work authorization or sponsorship):\n" +
           JSON.stringify(openNeedsYouQuestions)
         : ""),
   };

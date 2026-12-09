@@ -523,6 +523,82 @@ export function storedFacts(
       "the username from your code profile",
     );
   }
+  add(
+    profile.workEligibility.workAuthorizationInOwnWords,
+    "profile.workEligibility.workAuthorizationInOwnWords",
+    "your work authorization",
+  );
+  if (profile.workEligibility.requiresVisaSponsorship !== null) {
+    add(
+      profile.workEligibility.requiresVisaSponsorship ? "Yes" : "No",
+      "profile.workEligibility.requiresVisaSponsorship",
+      "whether you require visa sponsorship",
+    );
+  }
+  if (profile.workEligibility.willingToRelocate !== null) {
+    add(
+      profile.workEligibility.willingToRelocate ? "Yes" : "No",
+      "profile.workEligibility.willingToRelocate",
+      "whether you are willing to relocate",
+    );
+  }
+  if (profile.workEligibility.willingToTravel !== null) {
+    add(
+      profile.workEligibility.willingToTravel ? "Yes" : "No",
+      "profile.workEligibility.willingToTravel",
+      "whether you are willing to travel",
+    );
+  }
+  if (profile.workEligibility.remoteEligible !== null) {
+    add(
+      profile.workEligibility.remoteEligible ? "Yes" : "No",
+      "profile.workEligibility.remoteEligible",
+      "whether you can work remotely",
+    );
+  }
+  if (profile.workEligibility.noticePeriodDays !== null) {
+    add(
+      String(profile.workEligibility.noticePeriodDays),
+      "profile.workEligibility.noticePeriodDays",
+      "your notice period in days",
+    );
+  }
+  add(
+    profile.workEligibility.availableStartDate,
+    "profile.workEligibility.availableStartDate",
+    "your available start date",
+  );
+  add(
+    profile.workEligibility.securityClearance,
+    "profile.workEligibility.securityClearance",
+    "your security clearance",
+  );
+  if (profile.applicationFacts) {
+    add(
+      profile.applicationFacts.noticePeriod,
+      "profile.applicationFacts.noticePeriod",
+      "your notice period",
+    );
+    add(
+      profile.applicationFacts.contractB2bPreference,
+      "profile.applicationFacts.contractB2bPreference",
+      "your contract or B2B preference",
+    );
+    if (profile.applicationFacts.aiScreeningConsent !== null) {
+      add(
+        profile.applicationFacts.aiScreeningConsent ? "Yes" : "No",
+        "profile.applicationFacts.aiScreeningConsent",
+        "your AI screening consent",
+      );
+    }
+    profile.applicationFacts.standingFacts.forEach((fact, index) =>
+      add(
+        fact,
+        `profile.applicationFacts.standingFacts.${index}`,
+        "your standing application facts",
+      ),
+    );
+  }
   for (const saved of sources.reusableAnswers) {
     add(
       saved.answer,

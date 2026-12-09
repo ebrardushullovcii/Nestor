@@ -5,7 +5,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
-import { createApplicationStore } from "./applications";
+import {
+  createApplicationStore,
+  readSavedApplicationAnswers,
+} from "./applications";
 import { readOpenEmployerNeedsYouRows } from "./employer-needs-you";
 import {
   approveOriginalResumesForTests,
@@ -675,4 +678,381 @@ it("an answer never puts a closed posting back in the queue", () => {
   expect(result).toMatchObject({ resolved: 2, queued: 1 });
   expect(state(jobs, acme!.id).state).toBe("needs_you");
   expect(state(jobs, globex!.id).state).toBe("queued");
+});
+
+it("openQuestions exposes fact links and country, keeps sameAsTaskId isolated across countries, and resolves transitive sameAsTaskId links", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme, globex, initech, umbrella] = running(store, [
+    "Acme",
+    "Globex",
+    "Initech",
+    "Umbrella",
+  ]);
+  const germany = ask(applications, acme!, {
+    key: "work-auth-de",
+    prompt: "Are you allowed to work here?",
+    input: "boolean",
+    answerScope: "global",
+    factKey: "work_authorization",
+    scope: { country: "DE", siteOrigin: "https://acme.example.test" },
+    askReason: eligibility("DE", "a"),
+  });
+  const britain = ask(applications, globex!, {
+    key: "work-auth-gb",
+    prompt: "Are you eligible to work here?",
+    input: "boolean",
+    answerScope: "global",
+    factKey: "work_authorization",
+    sameAsTaskId: germany.id,
+    scope: { country: "GB", siteOrigin: "https://globex.example.test" },
+    askReason: eligibility("GB", "b"),
+  });
+  const noticeLead = ask(applications, initech!, {
+    key: "notice-initech",
+    prompt: "What is your notice period?",
+    input: "text",
+    answerScope: "global",
+    profileTarget: "applicationFacts.noticePeriod",
+    factKey: "notice_period",
+    scope: { siteOrigin: "https://initech.example.test" },
+  });
+  const noticeSiblingA = ask(applications, umbrella!, {
+    key: "notice-umbrella-a",
+    prompt: "How soon can you join?",
+    input: "text",
+    sameAsTaskId: noticeLead.id,
+    scope: { siteOrigin: "https://umbrella.example.test" },
+  });
+  const [fifth] = running(store, ["Hooli"]);
+  const noticeSiblingB = ask(applications, fifth!, {
+    key: "notice-hooli-b",
+    prompt: "Earliest possible start notice?",
+    input: "text",
+    sameAsTaskId: noticeLead.id,
+    scope: { siteOrigin: "https://hooli.example.test" },
+  });
+
+  // openQuestions surfaces structured links & effective country for the apply model.
+  const openList = applications.needsYou.openQuestions();
+  expect(openList.find((q) => q.id === germany.id)).toMatchObject({
+    id: germany.id,
+    country: "DE",
+    answerScope: "global",
+    factKey: "work_authorization",
+  });
+  expect(openList.find((q) => q.id === noticeLead.id)).toMatchObject({
+    id: noticeLead.id,
+    answerScope: "global",
+    profileTarget: "applicationFacts.noticePeriod",
+    factKey: "notice_period",
+  });
+  expect(openList.find((q) => q.id === noticeSiblingA.id)).toMatchObject({
+    id: noticeSiblingA.id,
+    sameAsTaskId: noticeLead.id,
+  });
+  expect(openList.find((q) => q.id === noticeSiblingB.id)).toMatchObject({
+    id: noticeSiblingB.id,
+    sameAsTaskId: noticeLead.id,
+  });
+
+  // triage() NEVER merges DE and GB even if sameAsTaskId pointed across countries.
+  const triage = applications.needsYou.triage();
+  const deGroup = triage.answerOnce.find((g) => g.taskIds.includes(germany.id));
+  const gbGroup = triage.answerOnce.find((g) => g.taskIds.includes(britain.id));
+  expect(deGroup?.taskIds).toEqual([germany.id]);
+  expect(gbGroup?.taskIds).toEqual([britain.id]);
+
+  // Answering a Germany work-auth task writes a country-tagged standing fact when
+  // saving to Profile, without resolving UK.
+  applications.needsYou.answerGroup({
+    taskIds: [germany.id],
+    answer: "Yes",
+    answerScope: "global",
+  });
+  expect(
+    createProfileStore(jobs).read().applicationFacts?.standingFacts,
+  ).toEqual(["Are you allowed to work here? (DE): Yes"]);
+  expect(state(jobs, globex!.id).state).toBe("needs_you");
+
+  // Transitive sameAsTaskId: answering noticeSiblingA resolves lead + noticeSiblingB too,
+  // fills Profile, and saves a global form answer with context.scope = "global".
+  const answeredNotice = applications.needsYou.answerGroup({
+    taskIds: [noticeSiblingA.id],
+    answer: "One month",
+    answerScope: "global",
+  });
+  expect(answeredNotice).toMatchObject({
+    resolved: 3,
+    queued: 3,
+    savedToProfile: true,
+  });
+  expect(createProfileStore(jobs).read().applicationFacts?.noticePeriod).toBe(
+    "One month",
+  );
+  const saved = readSavedApplicationAnswers(jobs);
+  expect(
+    saved.some(
+      (entry) =>
+        entry.answer === "One month" && entry.context?.scope === "global",
+    ),
+  ).toBe(true);
+  expect(
+    saved.some(
+      (entry) =>
+        entry.answer === "Yes" &&
+        entry.context?.country === "DE" &&
+        entry.context?.scope === "site",
+    ),
+  ).toBe(true);
+});
+
+it("isolates job-conditional and country-less eligibility, blocks cross-country existingQuestionId/consolidation, preserves multi-origin same-country answers, and safely handles mixed-input targets, decimal numbers, cycles, and undo", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [dePartTime, deFullTime, deEmployerA, deEmployerB, regionEu, gbApp] =
+    running(store, [
+      "PartTime DE",
+      "FullTime DE",
+      "Berlin A",
+      "Berlin B",
+      "EU Remote Co",
+      "London Co",
+    ]);
+
+  // 1. Job-conditional eligibility (jobId !== null) never merges with country-wide DE
+  //    or another conditional DE job, and never writes to global standingFacts.
+  const condA = ask(applications, dePartTime!, {
+    key: "cond-de-1",
+    prompt: "Are you authorized to work here?",
+    input: "boolean",
+    factKey: "work_authorization",
+    scope: { country: "DE", siteOrigin: "https://parttime.example.test" },
+    askReason: {
+      kind: "no_source",
+      detail: "Conditional permit.",
+      eligibilityContext: {
+        kind: "work_authorization",
+        country: "DE",
+        fingerprint: "1".repeat(64),
+        jobId: dePartTime!.jobId,
+      },
+    },
+  });
+  const condB = ask(applications, deFullTime!, {
+    key: "cond-de-2",
+    prompt: "Are you authorized to work here?",
+    input: "boolean",
+    factKey: "work_authorization",
+    sameAsTaskId: condA.id,
+    scope: { country: "DE", siteOrigin: "https://fulltime.example.test" },
+    askReason: {
+      kind: "no_source",
+      detail: "Conditional permit.",
+      eligibilityContext: {
+        kind: "work_authorization",
+        country: "DE",
+        fingerprint: "2".repeat(64),
+        jobId: deFullTime!.jobId,
+      },
+    },
+  });
+  // Country-less eligibility (country: null) also stays out of global standingFacts.
+  const regionTask = ask(applications, regionEu!, {
+    key: "region-eu",
+    prompt: "Are you authorized to work here?",
+    input: "boolean",
+    factKey: "work_authorization",
+    scope: { siteOrigin: "https://eu-remote.example.test" },
+    askReason: {
+      kind: "no_source",
+      detail: "Regional permit.",
+      eligibilityContext: {
+        kind: "work_authorization",
+        country: null,
+        fingerprint: "3".repeat(64),
+        jobId: null,
+      },
+    },
+  });
+  // Two distinct employers in the same country (DE) sharing the same answer_key:
+  // both origins' form_answers rows must be written when answered together.
+  const deA = ask(applications, deEmployerA!, {
+    key: "shared-de-auth",
+    prompt: "Are you authorized to work in Germany?",
+    input: "boolean",
+    factKey: "work_authorization",
+    scope: { country: "DE", siteOrigin: "https://berlin-a.example.test" },
+    askReason: eligibility("DE", "d"),
+  });
+  const deB = ask(applications, deEmployerB!, {
+    key: "shared-de-auth",
+    prompt: "Are you authorized to work in Germany?",
+    input: "boolean",
+    factKey: "work_authorization",
+    scope: { country: "DE", siteOrigin: "https://berlin-b.example.test" },
+    askReason: eligibility("DE", "d"),
+  });
+  // Cross-country existingQuestionId degrades cleanly to its own GB task instead of
+  // binding UK onto Germany's row or overwriting DE's askReason.
+  const gbRequested = applications.needsYou.request(
+    {
+      applicationId: gbApp!.id,
+      attempt: gbApp!.attempt,
+      fieldKey: "auth-gb",
+      kind: "question",
+      key: "gb-auth",
+      scope: { country: "GB", siteOrigin: "https://london.example.test" },
+      prompt: "Are you authorized to work in the UK?",
+      input: "boolean",
+      options: [],
+      existingQuestionId: deA.id,
+      consolidateQuestionIds: [deB.id],
+      askReason: eligibility("GB", "e"),
+    },
+    { reuseAnswers: false, degradeOnConflict: true },
+  );
+  expect(gbRequested.status).toBe("needs_you");
+  if (gbRequested.status !== "needs_you") throw new Error("Expected task");
+  expect(gbRequested.task.id).not.toBe(deA.id);
+  expect(gbRequested.task.scope.country).toBe("GB");
+  expect(
+    applications.needsYou.details(deA.id)?.task.askReason?.eligibilityContext
+      ?.country,
+  ).toBe("DE");
+
+  const triageBefore = applications.needsYou.triage();
+  // condA, condB, regionTask, gbTask are each isolated; deA + deB group together.
+  expect(
+    triageBefore.answerOnce.find((g) => g.taskIds.includes(condA.id))?.taskIds,
+  ).toEqual([condA.id]);
+  expect(
+    triageBefore.answerOnce.find((g) => g.taskIds.includes(condB.id))?.taskIds,
+  ).toEqual([condB.id]);
+  expect(
+    triageBefore.answerOnce.find((g) => g.taskIds.includes(deA.id))?.taskIds,
+  ).toEqual([deA.id, deB.id]);
+
+  // Answering conditional or country-less eligibility does not pollute global standingFacts.
+  const condAnswered = applications.needsYou.answerGroup({
+    taskIds: [condA.id],
+    answer: "Yes",
+    answerScope: "global",
+  });
+  expect(condAnswered).toMatchObject({ resolved: 1, savedToProfile: false });
+  expect(state(jobs, deFullTime!.id).state).toBe("needs_you");
+  const regionAnswered = applications.needsYou.answerGroup({
+    taskIds: [regionTask.id],
+    answer: "Yes",
+    answerScope: "global",
+  });
+  expect(regionAnswered).toMatchObject({ resolved: 1, savedToProfile: false });
+  expect(
+    createProfileStore(jobs).read().applicationFacts?.standingFacts,
+  ).toEqual([]);
+
+  // Answering deA + deB writes site-scoped form_answers for BOTH Berlin origins.
+  const deAnswered = applications.needsYou.answerGroup({
+    taskIds: [deA.id, deB.id],
+    answer: "Yes",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  expect(deAnswered).toMatchObject({ resolved: 2, queued: 2 });
+  const deOrigins = (
+    jobs
+      .sql(
+        "SELECT site_origin FROM form_answers WHERE answer_key = 'shared-de-auth' AND country = 'DE' ORDER BY site_origin",
+      )
+      .all() as Array<{ site_origin: string }>
+  ).map((row) => row.site_origin);
+  expect(deOrigins).toEqual([
+    "https://berlin-a.example.test",
+    "https://berlin-b.example.test",
+  ]);
+
+  // 2. Mixed-input group: triage() skips incompatible number profileTarget on a text lead
+  //    and picks the fitting text target; decimal number answer falls back to standingFacts.
+  const [mixA, mixB, mixC, decApp, cycA, cycB] = running(store, [
+    "Mix A",
+    "Mix B",
+    "Mix C",
+    "Decimal Co",
+    "Cycle A",
+    "Cycle B",
+  ]);
+  const textLead = ask(applications, mixA!, {
+    key: "mix-1",
+    prompt: "Notice period?",
+    input: "text",
+    factKey: "mix_notice",
+  });
+  ask(applications, mixB!, {
+    key: "mix-2",
+    prompt: "Notice period in days?",
+    input: "number",
+    factKey: "mix_notice",
+    profileTarget: "workEligibility.noticePeriodDays",
+  });
+  ask(applications, mixC!, {
+    key: "mix-3",
+    prompt: "What is your notice period?",
+    input: "text",
+    factKey: "mix_notice",
+    profileTarget: "applicationFacts.noticePeriod",
+  });
+  const mixGroup = applications.needsYou
+    .triage()
+    .answerOnce.find((g) => g.taskIds.includes(textLead.id));
+  expect(mixGroup?.profileTarget).toBe("applicationFacts.noticePeriod");
+
+  const decimalYears = ask(applications, decApp!, {
+    key: "decimal-years",
+    prompt: "Years of TypeScript experience?",
+    input: "number",
+    profileTarget: "yearsExperience",
+  });
+  const decResult = applications.needsYou.answerGroup({
+    taskIds: [decimalYears.id],
+    answer: "3.5",
+    answerScope: "global",
+  });
+  expect(decResult).toMatchObject({
+    resolved: 1,
+    queued: 1,
+    savedToProfile: true,
+  });
+  expect(createProfileStore(jobs).read().yearsExperience).toBeNull();
+  expect(
+    createProfileStore(jobs).read().applicationFacts?.standingFacts,
+  ).toContain("Years of TypeScript experience?: 3.5");
+
+  // 3. Cyclic same_as_task_id (A -> B -> A) terminates cleanly and undo restores both.
+  const taskCycleA = ask(applications, cycA!, {
+    key: "cyc-a",
+    prompt: "Preferred work timezone?",
+    input: "text",
+  });
+  const taskCycleB = ask(applications, cycB!, {
+    key: "cyc-b",
+    prompt: "What timezone do you overlap with?",
+    input: "text",
+    sameAsTaskId: taskCycleA.id,
+  });
+  jobs
+    .sql("UPDATE needs_you SET same_as_task_id = ? WHERE id = ?")
+    .run(taskCycleB.id, taskCycleA.id);
+  const cycAnswered = applications.needsYou.answerGroup({
+    taskIds: [taskCycleA.id],
+    answer: "CET",
+    answerScope: "global",
+  });
+  expect(cycAnswered).toMatchObject({ resolved: 2, queued: 2 });
+  expect(cycAnswered.undoId).not.toBeNull();
+  const undone = applications.needsYou.undoBulk({
+    undoId: cycAnswered.undoId!,
+  });
+  expect(undone.changed).toBeGreaterThan(0);
+  expect(applications.needsYou.details(taskCycleA.id)).not.toBeNull();
+  expect(applications.needsYou.details(taskCycleB.id)).not.toBeNull();
 });

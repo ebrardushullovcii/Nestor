@@ -252,6 +252,7 @@ export const CandidateReusableAnswerSchema = z.object({
     .object({
       options: z.array(z.string()).optional(),
       siteOrigin: z.string().optional(),
+      scope: z.enum(["global", "site"]).optional(),
       company: z.string().optional(),
       savedAt: z.number().optional(),
       givenBy: z.string().optional(),

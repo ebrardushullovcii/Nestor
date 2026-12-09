@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProfileAnswerTargetSchema } from "./profile";
 
 /**
  * An explicit account-wide or site-wide application quota refusal observed on
@@ -60,6 +61,27 @@ export const ConsolidateQuestionIdsSchema = z.array(
   z.number().int().positive(),
 );
 
+/**
+ * Where an answer belongs. `global`: the person's own fact, saved for every
+ * site and employer. `employer`: true only for this employer's form (an
+ * essay, a role-specific question). The apply model may say which at ask
+ * time; the person decides when answering.
+ */
+export const NeedsYouAnswerScopeSchema = z.enum(["global", "employer"]);
+export type NeedsYouAnswerScope = z.infer<typeof NeedsYouAnswerScopeSchema>;
+
+/** Optional links the apply model can give a question when it asks. */
+export const NeedsYouFactLinksSchema = z.object({
+  answerScope: NeedsYouAnswerScopeSchema.optional(),
+  /** The typed Profile field this answer fills. */
+  profileTarget: ProfileAnswerTargetSchema.optional(),
+  /** A stable name for the fact, shared by every form that asks it. */
+  factKey: z.string().trim().min(1).max(200).optional(),
+  /** An earlier open item asking the same fact. */
+  sameAsTaskId: z.number().int().positive().optional(),
+});
+export type NeedsYouFactLinks = z.infer<typeof NeedsYouFactLinksSchema>;
+
 /** A field question, one question for several fields, or a browser handoff. */
 export const ApplyPersonRequestSchema = z.union([
   z.string(),
@@ -69,6 +91,7 @@ export const ApplyPersonRequestSchema = z.union([
       question: z.string().trim().min(1).optional(),
       existingQuestionId: z.number().int().positive().optional(),
       consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
+      ...NeedsYouFactLinksSchema.shape,
     })
     .strict()
     .refine(
@@ -86,6 +109,7 @@ export const ApplyPersonRequestSchema = z.union([
       question: z.string().trim().min(1),
       existingQuestionId: z.number().int().positive().optional(),
       consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
+      ...NeedsYouFactLinksSchema.shape,
     })
     .strict()
     .refine(

@@ -2248,6 +2248,28 @@ async function runApplyAgentPrivate(
         typeof item === "object" && "consolidateQuestionIds" in item
           ? item.consolidateQuestionIds
           : undefined;
+      const answerScope =
+        typeof item === "object" && "answerScope" in item
+          ? item.answerScope
+          : undefined;
+      const profileTarget =
+        typeof item === "object" && "profileTarget" in item
+          ? item.profileTarget
+          : undefined;
+      const factKey =
+        typeof item === "object" && "factKey" in item
+          ? item.factKey
+          : undefined;
+      const sameAsTaskId =
+        typeof item === "object" && "sameAsTaskId" in item
+          ? item.sameAsTaskId
+          : undefined;
+      const factLinks = {
+        ...(answerScope ? { answerScope } : {}),
+        ...(profileTarget ? { profileTarget } : {}),
+        ...(factKey ? { factKey } : {}),
+        ...(sameAsTaskId ? { sameAsTaskId } : {}),
+      };
       if (typeof item !== "string" && "refs" in item) {
         const observation = page;
         const members = groupedControls(item.refs);
@@ -2324,6 +2346,7 @@ async function runApplyAgentPrivate(
           id: `group_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`,
           existingQuestionId,
           consolidateQuestionIds,
+          ...factLinks,
           prompt: cleanNeedsYouPrompt(item.question),
           description: [...new Set(descriptions.filter(Boolean))].join("\n"),
           kind: (radioGroup ? first : picker)?.questionKind ?? "other",
@@ -2415,6 +2438,7 @@ async function runApplyAgentPrivate(
             : {}),
           existingQuestionId,
           consolidateQuestionIds,
+          ...factLinks,
         });
         continue;
       }

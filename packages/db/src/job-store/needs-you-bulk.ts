@@ -16,6 +16,7 @@ import {
   isStepHandoverPrompt,
   isUploadRepairPrompt,
   normalizeFormQuestionPrompt,
+  profileTargetFitsInput,
   type AnswerNeedsYouInput,
   type AnswerNeedsYouResult,
   type NeedsYouAnswerGroup,
@@ -37,14 +38,30 @@ import { invalidateEmployerFits } from "./confirmed-submission-details";
 import { normalizeEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
-import type { Task } from "./needs-you";
+import { effectiveTaskCountryScope, type Task } from "./needs-you";
 import { createProfileStore } from "./profile-store";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
-/** The country a question is asked for: its hiring country, else its scope. */
-const EFFECTIVE_COUNTRY = `COALESCE(NULLIF(CASE WHEN json_valid(t.ask_reason_json)
-  THEN json_extract(t.ask_reason_json, '$.eligibilityContext.country') END, ''), t.country)`;
+/** The country or job-conditional eligibility scope a question is asked for. */
+const EFFECTIVE_COUNTRY = `CASE
+  WHEN json_valid(t.ask_reason_json)
+    AND json_extract(t.ask_reason_json, '$.eligibilityContext.jobId') IS NOT NULL
+    THEN 'elig:' || COALESCE(NULLIF(json_extract(t.ask_reason_json, '$.eligibilityContext.fingerprint'), ''), CAST(t.id AS TEXT))
+  ELSE COALESCE(
+    NULLIF(CASE WHEN json_valid(t.ask_reason_json)
+      THEN json_extract(t.ask_reason_json, '$.eligibilityContext.country') END, ''),
+    NULLIF(t.country, ''),
+    CASE WHEN json_valid(t.ask_reason_json)
+      AND json_extract(t.ask_reason_json, '$.eligibilityContext') IS NOT NULL
+      THEN 'elig:' || COALESCE(NULLIF(json_extract(t.ask_reason_json, '$.eligibilityContext.fingerprint'), ''), CAST(t.id AS TEXT))
+      ELSE '' END
+  )
+END`;
 const STANDING_FACTS = "applicationFacts.standingFacts";
+
+function effectiveCountryScope(task: Task, parsed: NeedsYouTask): string {
+  return effectiveTaskCountryScope(task.country, parsed.askReason, task.id);
+}
 
 type Row = Record<string, SQLInputValue>;
 type UndoTable =
@@ -396,16 +413,24 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       if (first === undefined) byKey.set(key, id);
       else union(first, id);
     };
+    const countryById = new Map<number, string>();
+    for (const task of reusable) {
+      countryById.set(task.id, effectiveCountryScope(task, deps.toTask(task)));
+    }
     for (const task of reusable) {
       find(task.id);
-      const country =
-        deps.toTask(task).askReason?.eligibilityContext?.country ??
-        task.country;
+      const country = countryById.get(task.id)!;
       if (task.fact_key) join(`fact|${country}|${task.fact_key}`, task.id);
       if (task.profile_target)
         join(`profile|${country}|${task.profile_target}`, task.id);
-      if (task.same_as_task_id && open.has(task.same_as_task_id))
-        union(task.id, task.same_as_task_id);
+      if (task.same_as_task_id) {
+        if (
+          open.has(task.same_as_task_id) &&
+          countryById.get(task.same_as_task_id) === country
+        )
+          union(task.id, task.same_as_task_id);
+        join(`sameAs|${country}|${task.same_as_task_id}`, task.id);
+      }
       join(
         `prompt|${country}|${deps.inputOf(task)}|${task.options_json}|${normalizeFormQuestionPrompt(task.prompt)}`,
         task.id,
@@ -452,14 +477,23 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           ids.has(id),
         ),
       ).length;
-      const target = active.find((m) => m.profile_target)?.profile_target;
-      const profileTarget = target
-        ? ProfileAnswerTargetSchema.safeParse(target).data
-        : undefined;
+      const head = active[0]!;
+      const headInput = deps.inputOf(head) as NeedsYouTask["input"];
+      const headEligibility = deps.toTask(head).askReason?.eligibilityContext;
+      const profileTarget = active
+        .map((m) => ProfileAnswerTargetSchema.safeParse(m.profile_target).data)
+        .find(
+          (candidate): candidate is ProfileAnswerTarget =>
+            candidate !== undefined &&
+            profileTargetFitsInput(candidate, headInput) &&
+            !(
+              headEligibility &&
+              candidate === "workEligibility.requiresVisaSponsorship"
+            ),
+        );
       const declared = active.find((m) => m.answer_scope)?.answer_scope as
         | NeedsYouAnswerScope
         | undefined;
-      const head = active[0]!;
       answerOnce.push({
         key: `group:${head.id}`,
         taskIds: active.map((m) => m.id),
@@ -601,7 +635,13 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       "scope = 'profile' AND owner = '1' AND field = ?",
       [STANDING_FACTS],
     );
-    const question = cleanFormQuestionPrompt(lead.prompt) || lead.prompt;
+    const baseQuestion = cleanFormQuestionPrompt(lead.prompt) || lead.prompt;
+    const country =
+      deps.toTask(lead).askReason?.eligibilityContext?.country || lead.country;
+    const question =
+      country && !baseQuestion.includes(`(${country})`)
+        ? `${baseQuestion} (${country})`
+        : baseQuestion;
     let shown = answer;
     if (deps.inputOf(lead) === "multi_choice")
       try {
@@ -627,18 +667,31 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
    * the same country: a work permit for one country never answers another's.
    */
   function linkedQuestions(ids: readonly number[]): Task[] {
-    return sql(`WITH chosen AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
-        WHERE t.id IN (SELECT value FROM json_each(?))),
+    return sql(`WITH RECURSIVE
       open AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
-        WHERE t.kind = 'question' AND t.resolved_at IS NULL)
-      SELECT t.* FROM open t
-      WHERE t.id NOT IN (SELECT id FROM chosen)
-        AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id = t.id)
-        AND EXISTS (SELECT 1 FROM chosen c WHERE c.effective = t.effective AND (
-          (c.fact_key IS NOT NULL AND c.fact_key = t.fact_key)
-          OR (c.profile_target IS NOT NULL AND c.profile_target = t.profile_target)
-          OR t.same_as_task_id = c.id OR c.same_as_task_id = t.id
-        )) ORDER BY t.id`).all(JSON.stringify(ids)) as Task[];
+        WHERE t.kind = 'question' AND t.input <> 'file'
+          AND COALESCE(t.answer_scope, '') <> 'employer'
+          AND t.resolved_at IS NULL),
+      seed AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
+        WHERE t.id IN (SELECT value FROM json_each(?))),
+      reached(id, effective, fact_key, profile_target, same_as_task_id) AS (
+        SELECT id, effective, fact_key, profile_target, same_as_task_id FROM seed
+        UNION
+        SELECT o.id, o.effective, o.fact_key, o.profile_target, o.same_as_task_id
+        FROM open o
+        JOIN reached r ON o.effective = r.effective AND (
+          (r.fact_key IS NOT NULL AND r.fact_key = o.fact_key)
+          OR (r.profile_target IS NOT NULL AND r.profile_target = o.profile_target)
+          OR o.same_as_task_id = r.id
+          OR r.same_as_task_id = o.id
+          OR (r.same_as_task_id IS NOT NULL AND r.same_as_task_id = o.same_as_task_id)
+        )
+        WHERE NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id = o.id)
+      )
+      SELECT o.* FROM open o
+      WHERE o.id IN (SELECT id FROM reached)
+        AND o.id NOT IN (SELECT id FROM seed)
+      ORDER BY o.id`).all(JSON.stringify(ids)) as Task[];
   }
 
   function answerGroup(
@@ -703,11 +756,22 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           leftOpen.push(task.id);
         }
       // One answer for every site: saved under each key the forms used,
-      // replacing any copy kept to one site.
+      // replacing any copy kept to one site. Country-scoped eligibility rows
+      // keep their site_origin so distinct employers in the same country are
+      // each persisted without clobbering one another.
       const keys = new Map<string, Task>();
       for (const task of all)
-        if (fitted.has(task.id) && task.input !== "file")
-          keys.set(JSON.stringify([task.answer_key, task.country]), task);
+        if (fitted.has(task.id) && task.input !== "file") {
+          const eligibility = deps.toTask(task).askReason?.eligibilityContext;
+          keys.set(
+            JSON.stringify([
+              task.answer_key,
+              task.country,
+              eligibility ? task.site_origin : "",
+            ]),
+            task,
+          );
+        }
       for (const task of keys.values()) {
         captureAnswers(entry, task.answer_key, task.country);
         const eligibility = deps.toTask(task).askReason?.eligibilityContext;
@@ -737,14 +801,43 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             : {}),
         });
       }
-      // null: saved answers only. Unset: the field the model named, else a
-      // standing fact.
-      if (value.profileTarget !== null) {
-        const target =
-          value.profileTarget ??
-          ProfileAnswerTargetSchema.safeParse(
-            all.find((task) => task.profile_target)?.profile_target,
-          ).data;
+      // null: saved answers only. Unset: the field the model named (when its
+      // value type fits this card's input and answer), else a standing fact.
+      // Country-less or job-conditional eligibility answers stay in form_answers
+      // unless the person explicitly chooses a Profile target.
+      const leadEligibility = deps.toTask(lead).askReason?.eligibilityContext;
+      const skipAutoProfileForConditionalEligibility =
+        value.profileTarget === undefined &&
+        leadEligibility !== undefined &&
+        (leadEligibility.country === null || leadEligibility.jobId !== null);
+      if (
+        value.profileTarget !== null &&
+        !skipAutoProfileForConditionalEligibility
+      ) {
+        const leadInput = deps.inputOf(lead) as NeedsYouTask["input"];
+        const fallbackTarget = all
+          .map(
+            (task) =>
+              ProfileAnswerTargetSchema.safeParse(task.profile_target).data,
+          )
+          .find((candidate): candidate is ProfileAnswerTarget => {
+            if (
+              candidate === undefined ||
+              !profileTargetFitsInput(candidate, leadInput)
+            )
+              return false;
+            if (
+              leadEligibility &&
+              candidate === "workEligibility.requiresVisaSponsorship"
+            )
+              return false;
+            if (PROFILE_ANSWER_TARGETS[candidate].value === "number") {
+              const numeric = Number(answer);
+              if (!Number.isInteger(numeric) || numeric < 0) return false;
+            }
+            return true;
+          });
+        const target = value.profileTarget ?? fallbackTarget;
         saveToProfile(entry, lead, answer, target);
         savedToProfile = true;
       }

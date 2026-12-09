@@ -550,7 +550,9 @@ describe("model-facts proof-bank employer provenance", () => {
     );
     expect(liveMessage).toContain("retained tab is live");
     expect(liveMessage).toContain("stale session or form token");
-    expect(liveMessage).toContain("never replay after outcome_uncertain or submitted");
+    expect(liveMessage).toContain(
+      "never replay after outcome_uncertain or submitted",
+    );
 
     const staleMessage = applicationResumeFactsMessage(
       {
@@ -571,5 +573,160 @@ describe("model-facts proof-bank employer provenance", () => {
     expect(staleMessage).toContain("Alex-Rivera-Resume.pdf");
     expect(staleMessage).toContain("do not re-tailor or re-ask");
     expect(staleMessage).toContain("application_closed");
+  });
+
+  it("injects profile applicationFacts, standingFacts, global saved answers, and structured openNeedsYouQuestions into apply model messages", () => {
+    const sources = makeSources([]);
+    sources.profile = CandidateProfileSchema.parse({
+      ...sources.profile,
+      applicationFacts: {
+        noticePeriod: "One month",
+        contractB2bPreference: "Open to B2B",
+        aiScreeningConsent: false,
+        standingFacts: ["Can you work CET overlap hours?: Yes"],
+      },
+    });
+    sources.reusableAnswers = [
+      {
+        id: "form_answer_1",
+        kind: "notice_period",
+        label: "What is your notice period?",
+        question: "What is your notice period?",
+        answer: "One month",
+        context: { scope: "global", givenBy: "person" },
+        roleFamilies: [],
+        proofEntryIds: [],
+      },
+      {
+        id: "form_answer_2",
+        kind: "work_authorization",
+        label: "Work permit in Germany?",
+        question: "Work permit in Germany?",
+        answer: "Yes",
+        context: {
+          scope: "site",
+          siteOrigin: "https://acme.example.test",
+          country: "DE",
+          givenBy: "person",
+        },
+        roleFamilies: [],
+        proofEntryIds: [],
+      },
+    ];
+    const openNeedsYouQuestions = [
+      {
+        id: 19,
+        prompt: "What is your expected salary in EUR?",
+        input: "text" as const,
+        options: [],
+        siteOrigin: "https://globex.example.test",
+        answerScope: "global" as const,
+        factKey: "salary_expectation_eur",
+        applications: [
+          { id: 10, jobId: 20, title: "Engineer", company: "Globex" },
+        ],
+      },
+      {
+        id: 20,
+        prompt: "Are you legally authorized to work in Germany?",
+        input: "boolean" as const,
+        options: ["Yes", "No"],
+        siteOrigin: "https://acme.example.test",
+        country: "DE",
+        answerScope: "global" as const,
+        factKey: "work_authorization_de",
+        applications: [
+          { id: 11, jobId: 21, title: "Backend", company: "Acme" },
+        ],
+      },
+    ];
+
+    const messages = applicationModelFactsMessages(
+      sources,
+      true,
+      "application_1",
+      openNeedsYouQuestions,
+    );
+
+    const ownerFacts = JSON.parse(
+      messages.owner.slice(messages.owner.indexOf("{")),
+    ) as {
+      applicationFacts: {
+        noticePeriod: string;
+        contractB2bPreference: string;
+        aiScreeningConsent: boolean;
+        standingFacts: string[];
+      };
+      storedFactCatalog: Array<{ id: string; value?: string; at?: string }>;
+    };
+    expect(ownerFacts.applicationFacts).toEqual({
+      noticePeriod: "One month",
+      contractB2bPreference: "Open to B2B",
+      aiScreeningConsent: false,
+      standingFacts: ["Can you work CET overlap hours?: Yes"],
+    });
+    expect(
+      ownerFacts.storedFactCatalog.some(
+        (entry) => entry.id === "profile.applicationFacts.standingFacts.0",
+      ),
+    ).toBe(true);
+    expect(messages.savedAnswers).toContain('context.scope "global"');
+    expect(messages.savedAnswers).toContain('"scope":"global"');
+    expect(messages.savedAnswers).toContain('"country":"DE"');
+    expect(messages.job).toContain(JSON.stringify(openNeedsYouQuestions));
+    expect(messages.job).toContain("sameAsTaskId");
+
+    // Long standingFacts and workAuthorizationInOwnWords dereference via JSON Pointer `at`.
+    const longStanding =
+      "Detailed standing travel and shift preference: " +
+      "Available for occasional quarterly European team offsites with advance notice. ".repeat(
+        4,
+      );
+    const longWorkAuth =
+      "Remote work authorization statement: " +
+      "Authorized to work remotely from home country without sponsorship; onsite EU requires employer sponsorship. ".repeat(
+        3,
+      );
+    const longSources = makeSources([]);
+    longSources.profile = CandidateProfileSchema.parse({
+      ...longSources.profile,
+      workEligibility: {
+        workAuthorizationInOwnWords: longWorkAuth.trim(),
+      },
+      applicationFacts: {
+        standingFacts: [longStanding.trim()],
+      },
+    });
+    const longMessages = applicationModelFactsMessages(longSources, false);
+    const longOwner = JSON.parse(
+      longMessages.owner.slice(longMessages.owner.indexOf("{")),
+    ) as {
+      workEligibility: { workAuthorizationInOwnWords: string };
+      applicationFacts: { standingFacts: string[] };
+      storedFactCatalog: Array<{ id: string; at?: string; value?: string }>;
+    };
+    expect(
+      longOwner.storedFactCatalog.find(
+        (entry) => entry.id === "profile.applicationFacts.standingFacts.0",
+      ),
+    ).toEqual({
+      id: "profile.applicationFacts.standingFacts.0",
+      at: "/applicationFacts/standingFacts/0",
+    });
+    expect(longOwner.applicationFacts.standingFacts[0]).toBe(
+      longStanding.trim(),
+    );
+    expect(
+      longOwner.storedFactCatalog.find(
+        (entry) =>
+          entry.id === "profile.workEligibility.workAuthorizationInOwnWords",
+      ),
+    ).toEqual({
+      id: "profile.workEligibility.workAuthorizationInOwnWords",
+      at: "/workEligibility/workAuthorizationInOwnWords",
+    });
+    expect(longOwner.workEligibility.workAuthorizationInOwnWords).toBe(
+      longWorkAuth.trim(),
+    );
   });
 });

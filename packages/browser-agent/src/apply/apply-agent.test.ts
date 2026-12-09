@@ -19593,3 +19593,254 @@ test("multi-step upload across wizard route transition (ApplicationMethods?jobId
     uploadsAttempted: 1,
   });
 });
+
+test("finish propagates model-emitted answerScope, profileTarget, factKey, and cross-format sameAsTaskId while validating incompatible profileTarget and stale sameAsTaskId in-loop", async () => {
+  const input = config(
+    page({
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "notice",
+          name: "notice",
+          label: "What is your notice period?",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "why",
+          name: "why",
+          tagName: "textarea",
+          label: "Why do you want to work at Example?",
+          value: "",
+        },
+      ],
+    }),
+    {
+      openNeedsYouQuestions: [
+        {
+          id: 88,
+          prompt: "How much notice must you give?",
+          input: "choice",
+          options: ["Immediately", "One month", "Two months"],
+          siteOrigin: "https://other.example.test",
+          answerScope: "global",
+          profileTarget: "applicationFacts.noticePeriod",
+          factKey: "notice_period",
+          applications: [
+            { id: 9, jobId: 19, title: "Staff Engineer", company: "Other Co" },
+          ],
+        },
+      ],
+    },
+  );
+
+  // Turn 1: incompatible profileTarget ("workEligibility.noticePeriodDays" expects number,
+  // but c0 is text) + stale sameAsTaskId=999 -> rejected in-loop so model self-corrects!
+  // Turn 2: valid cross-format sameAsTaskId=88 (choice open task linked from text control)
+  // + profileTarget="applicationFacts.noticePeriod" + factKey + answerScope.
+  const client = model([
+    {
+      name: "finish",
+      args: {
+        reason: "Need notice period and motivation.",
+        needsPerson: true,
+        forPerson: [
+          {
+            ref: "c0",
+            answerScope: "global",
+            profileTarget: "workEligibility.noticePeriodDays",
+            factKey: "notice_period",
+            sameAsTaskId: 999,
+          },
+        ],
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason: "Need notice period and motivation.",
+        needsPerson: true,
+        forPerson: [
+          {
+            ref: "c0",
+            answerScope: "global",
+            profileTarget: "applicationFacts.noticePeriod",
+            factKey: "notice_period",
+            sameAsTaskId: 88,
+          },
+          {
+            ref: "c1",
+            answerScope: "employer",
+          },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("paused");
+  const secondTurnMessages = vi.mocked(client.chatWithTools).mock.calls[1]?.[0];
+  const toolFeedback = secondTurnMessages?.find(
+    (msg) =>
+      msg.role === "tool" &&
+      String(msg.content).includes("workEligibility.noticePeriodDays"),
+  );
+  expect(String(toolFeedback?.content)).toContain(
+    "applicationFacts.noticePeriod",
+  );
+  expect(String(toolFeedback?.content)).toContain("sameAsTaskId=999");
+
+  expect(result.pauses[0]?.questions).toHaveLength(2);
+  expect(result.pauses[0]?.questions?.[0]).toMatchObject({
+    prompt: "What is your notice period?",
+    answerScope: "global",
+    profileTarget: "applicationFacts.noticePeriod",
+    factKey: "notice_period",
+    sameAsTaskId: 88,
+  });
+  expect(result.pauses[0]?.questions?.[1]).toMatchObject({
+    prompt: "Why do you want to work at Example?",
+    answerScope: "employer",
+  });
+});
+
+test("finish validates sameAsTaskId collisions with settledQuestionIds/consolidateQuestionIds and propagates fact links on grouped refs", async () => {
+  const input = config(
+    page({
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "comp_min",
+          name: "comp_min",
+          label: "Minimum salary",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "comp_max",
+          name: "comp_max",
+          label: "Maximum salary",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          id: "notice",
+          name: "notice",
+          label: "Notice period",
+          value: "",
+        },
+      ],
+    }),
+    {
+      openNeedsYouQuestions: [
+        {
+          id: 50,
+          prompt: "What is your notice period?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://a.example.test",
+          applications: [
+            { id: 1, jobId: 10, title: "Engineer", company: "Alpha" },
+          ],
+        },
+        {
+          id: 51,
+          prompt: "How much notice must you give?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://b.example.test",
+          applications: [
+            { id: 2, jobId: 11, title: "Engineer", company: "Beta" },
+          ],
+        },
+        {
+          id: 52,
+          prompt: "Expected salary range in EUR?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://c.example.test",
+          factKey: "salary_expectation_eur",
+          applications: [
+            { id: 3, jobId: 12, title: "Engineer", company: "Gamma" },
+          ],
+        },
+      ],
+    },
+  );
+
+  // Turn 1: sameAsTaskId=51 collides with consolidateQuestionIds=[51] AND sameAsTaskId=52
+  // collides with settledQuestionIds=[52] -> rejected in-loop.
+  // Turn 2: clean grouped { refs, question } with answerScope + factKey + sameAsTaskId=52.
+  const client = model([
+    {
+      name: "finish",
+      args: {
+        reason: "Need notice period and salary range.",
+        needsPerson: true,
+        settledQuestionIds: [52],
+        forPerson: [
+          {
+            ref: "c2",
+            existingQuestionId: 50,
+            consolidateQuestionIds: [51],
+            sameAsTaskId: 51,
+          },
+          {
+            refs: ["c0", "c1"],
+            question: "What is your expected salary range in EUR?",
+            answerScope: "global",
+            factKey: "salary_expectation_eur",
+            sameAsTaskId: 52,
+          },
+        ],
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason: "Need notice period and salary range.",
+        needsPerson: true,
+        forPerson: [
+          {
+            ref: "c2",
+            existingQuestionId: 50,
+            consolidateQuestionIds: [51],
+            answerScope: "global",
+            factKey: "notice_period",
+          },
+          {
+            refs: ["c0", "c1"],
+            question: "What is your expected salary range in EUR?",
+            answerScope: "global",
+            factKey: "salary_expectation_eur",
+            sameAsTaskId: 52,
+          },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("paused");
+  const secondTurnMessages = vi.mocked(client.chatWithTools).mock.calls[1]?.[0];
+  const toolFeedback = secondTurnMessages?.find(
+    (msg) =>
+      msg.role === "tool" && String(msg.content).includes("sameAsTaskId=52"),
+  );
+  expect(String(toolFeedback?.content)).toContain("settledQuestionIds");
+  expect(String(toolFeedback?.content)).toContain("sameAsTaskId=51");
+  expect(String(toolFeedback?.content)).toContain("consolidated into 50");
+
+  expect(result.pauses[0]?.questions).toHaveLength(2);
+  expect(result.pauses[0]?.questions?.[1]).toMatchObject({
+    prompt: "What is your expected salary range in EUR?",
+    answerScope: "global",
+    factKey: "salary_expectation_eur",
+    sameAsTaskId: 52,
+  });
+});

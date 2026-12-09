@@ -199,6 +199,28 @@ function compatibleYesNoFormat(
   return fits(task.input, options) && fits(value.input, value.options);
 }
 
+/**
+ * Effective country or job-conditional eligibility scope for a Needs you task
+ * or request. Job-conditional and country-less eligibility questions isolate
+ * by fingerprint so different roles or regions never merge onto one card.
+ */
+export function effectiveTaskCountryScope(
+  country: string,
+  askReason: NeedsYouTask["askReason"],
+  fallbackId?: number,
+): string {
+  const eligibility = askReason?.eligibilityContext;
+  if (eligibility?.jobId != null) {
+    return `elig:${eligibility.fingerprint || fallbackId || ""}`;
+  }
+  if (eligibility?.country) return eligibility.country;
+  if (country) return country;
+  if (eligibility) {
+    return `elig:${eligibility.fingerprint || fallbackId || ""}`;
+  }
+  return "";
+}
+
 /** One reusable Yes/No question may be rendered as plain text or native choices. */
 function compatibleYesNoQuestion(
   task: Task,
@@ -478,12 +500,27 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     format: Task;
     answer: { input: NeedsYouTask["input"]; options: string[] };
   } => {
+    const survivorScope = effectiveTaskCountryScope(
+      survivor.country,
+      toTask(survivor).askReason,
+      survivor.id,
+    );
     const uniqueIds = [...new Set(ids)].filter((id) => id !== survivor.id);
     if (!degradeOnConflict) {
       const duplicates = uniqueIds.map((id) => {
         const task = get(id);
         if (task?.kind !== "question" || task.resolved_at !== null)
           throw new Error(`Needs you question ${id} is no longer open.`);
+        if (
+          effectiveTaskCountryScope(
+            task.country,
+            toTask(task).askReason,
+            task.id,
+          ) !== survivorScope
+        )
+          throw new Error(
+            `Needs you question ${id} belongs to a different country or eligibility scope.`,
+          );
         return task;
       });
       // A native Yes/No field needs a Yes/No answer even when another site used text.
@@ -512,6 +549,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     for (const id of uniqueIds) {
       const candidate = get(id);
       if (candidate?.kind !== "question" || candidate.resolved_at !== null)
+        continue;
+      if (
+        effectiveTaskCountryScope(
+          candidate.country,
+          toTask(candidate).askReason,
+          candidate.id,
+        ) !== survivorScope
+      )
         continue;
       if (
         !sameFormat(candidate, answer) &&
@@ -1132,13 +1177,30 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           "SELECT * FROM needs_you WHERE kind='question' AND input<>'file' AND resolved_at IS NULL ORDER BY id",
         ).all() as Task[]
       ).map((row) => {
-        const { id, prompt, input, options, scope } = toTask(row);
+        const {
+          id,
+          prompt,
+          input,
+          options,
+          scope,
+          answerScope,
+          profileTarget,
+          factKey,
+          sameAsTaskId,
+          askReason,
+        } = toTask(row);
+        const country = askReason?.eligibilityContext?.country || scope.country;
         return {
           id,
           prompt,
           input,
           options,
           siteOrigin: scope.siteOrigin,
+          ...(country ? { country } : {}),
+          ...(answerScope ? { answerScope } : {}),
+          ...(profileTarget ? { profileTarget } : {}),
+          ...(factKey ? { factKey } : {}),
+          ...(sameAsTaskId ? { sameAsTaskId } : {}),
           applications: [] as Array<{
             id: number;
             jobId: number;
@@ -1883,6 +1945,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             : applicationAccessKey(value.applicationId, value.fieldKey);
         let effectiveExistingQuestionId = value.existingQuestionId;
         let effectiveConsolidateQuestionIds = value.consolidateQuestionIds;
+        const incomingScope = effectiveTaskCountryScope(
+          value.scope.country,
+          value.askReason,
+        );
         const named =
           value.kind === "question" && effectiveExistingQuestionId
             ? get(effectiveExistingQuestionId)
@@ -1890,6 +1956,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         const explicit =
           named?.kind === "question" &&
           named.resolved_at === null &&
+          effectiveTaskCountryScope(
+            named.country,
+            toTask(named).askReason,
+            named.id,
+          ) === incomingScope &&
           (sameFormat(named, value) || compatibleYesNoFormat(named, value))
             ? named
             : undefined;

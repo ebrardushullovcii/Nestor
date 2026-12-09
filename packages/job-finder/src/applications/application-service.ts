@@ -73,6 +73,7 @@ import {
   normalizeEmployerKey,
   normalizeFormQuestionPrompt,
   NESTOR_REQUEST_REJECTED_MESSAGE,
+  profileTargetFitsInput,
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
   writesResumesOnShortlist,
@@ -181,6 +182,7 @@ import {
 } from "./answer-dependencies";
 import {
   describeFormQuestion,
+  eligibilityQuestionContext,
   toKnownFormAnswer,
   type FormQuestion,
 } from "./questions";
@@ -1980,11 +1982,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let startingUrl = siteStep?.pageUrl ?? undefined;
     // A continue keeps the page, and with it the files already attached.
     let keptPage = false;
-    let transferredPage:
-      | Awaited<
-          ReturnType<NonNullable<BrowserSessionRuntime["readApplicationPageBinding"]>>
-        >
-      | null = null;
+    let transferredPage: Awaited<
+      ReturnType<
+        NonNullable<BrowserSessionRuntime["readApplicationPageBinding"]>
+      >
+    > | null = null;
     let sourceAttempt: number | null = null;
     if (browser.hasApplicationPageBinding) {
       for (let attempt = row.attempt - 1; attempt >= 1; attempt -= 1) {
@@ -4156,7 +4158,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           const description = question.description
             ?.replace(/\s+/gu, " ")
             .trim();
-          const askReason = duplicatedLongSummary
+          const baseAskReason = duplicatedLongSummary
             ? {
                 ...rawReason,
                 detail:
@@ -4167,6 +4169,50 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     : `Needs your answer for "${conciseLabel}". See the application summary for full run context.`,
               }
             : rawReason;
+          const eligibility = eligibilityQuestionContext(
+            question,
+            job,
+            profile,
+          );
+          const eligibilityCountry =
+            eligibility?.country && /^[A-Z]{2}$/u.test(eligibility.country)
+              ? eligibility.country
+              : null;
+          const askReason =
+            eligibility && !baseAskReason.eligibilityContext
+              ? {
+                  ...baseAskReason,
+                  eligibilityContext: {
+                    kind: eligibility.kind,
+                    country: eligibilityCountry,
+                    fingerprint: createHash("sha256")
+                      .update(
+                        JSON.stringify({
+                          kind: eligibility.kind,
+                          country: eligibilityCountry,
+                          jobId: eligibility.jobId,
+                          location: eligibilityCountry
+                            ? null
+                            : normalizeFormQuestionPrompt(job.location),
+                        }),
+                      )
+                      .digest("hex"),
+                    jobId: eligibility.jobId,
+                  },
+                }
+              : baseAskReason;
+          // A country-scoped or job-conditional eligibility question must never
+          // overwrite the global Profile sponsorship boolean.
+          const validProfileTarget =
+            question.profileTarget &&
+            profileTargetFitsInput(question.profileTarget, known.input) &&
+            !(
+              eligibility &&
+              question.profileTarget ===
+                "workEligibility.requiresVisaSponsorship"
+            )
+              ? question.profileTarget
+              : undefined;
           applications.needsYou.request(
             {
               applicationId: row.id,
@@ -4175,6 +4221,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               kind: "question",
               key: known.key,
               scope: {
+                ...(eligibilityCountry ? { country: eligibilityCountry } : {}),
                 siteOrigin: new URL(
                   question.currentFieldBinding?.pageUrl ??
                     agent?.finalUrl ??
@@ -4187,6 +4234,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               reusePrompt: known.reusePrompt,
               existingQuestionId: question.existingQuestionId,
               consolidateQuestionIds: question.consolidateQuestionIds,
+              ...(question.answerScope
+                ? { answerScope: question.answerScope }
+                : {}),
+              ...(validProfileTarget
+                ? { profileTarget: validProfileTarget }
+                : {}),
+              ...(question.factKey ? { factKey: question.factKey } : {}),
+              ...(question.sameAsTaskId
+                ? { sameAsTaskId: question.sameAsTaskId }
+                : {}),
               askReason,
             },
             { reuseAnswers: false, degradeOnConflict: true },

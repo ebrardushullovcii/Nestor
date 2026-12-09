@@ -22,6 +22,10 @@ import { ApplicationReviewCardSchema } from "./apply";
 import {
   ApplyAlreadyAppliedSchema,
   ConsolidateQuestionIdsSchema,
+  NeedsYouAnswerScopeSchema,
+  NeedsYouFactLinksSchema,
+  type NeedsYouAnswerScope,
+  type NeedsYouFactLinks,
 } from "./apply-send-outcome";
 import {
   ApplicationApplyModeSchema,
@@ -314,25 +318,12 @@ export const FormAnswerScopeSchema = z
   .strict();
 export type FormAnswerScope = z.infer<typeof FormAnswerScopeSchema>;
 
-/**
- * Where an answer belongs. `global`: the person's own fact, saved for every
- * site and employer. `employer`: true only for this employer's form (an
- * essay, a role-specific question). The apply model may say which at ask
- * time; the person decides when answering.
- */
-export const NeedsYouAnswerScopeSchema = z.enum(["global", "employer"]);
-export type NeedsYouAnswerScope = z.infer<typeof NeedsYouAnswerScopeSchema>;
-
-/** Optional links the apply model can give a question when it asks. */
-export const NeedsYouFactLinksSchema = z.object({
-  answerScope: NeedsYouAnswerScopeSchema.optional(),
-  /** The typed Profile field this answer fills. */
-  profileTarget: ProfileAnswerTargetSchema.optional(),
-  /** A stable name for the fact, shared by every form that asks it. */
-  factKey: z.string().trim().min(1).max(200).optional(),
-  /** An earlier open item asking the same fact. */
-  sameAsTaskId: z.number().int().positive().optional(),
-});
+export {
+  NeedsYouAnswerScopeSchema,
+  NeedsYouFactLinksSchema,
+  type NeedsYouAnswerScope,
+  type NeedsYouFactLinks,
+};
 
 export const NeedsYouTaskSchema = z.object({
   askReason: ApplicationQuestionAskReasonSchema.optional(),

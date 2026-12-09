@@ -93,6 +93,7 @@ export * from "./employer-needs-you";
 export * from "./model-application-settings";
 export * from "./ai-usage";
 export * from "./ai-settings";
+export * from "./upload-scope";
 export {
   AI_SETTINGS_CLEAR_KEY_CHANNEL,
   AI_SETTINGS_GET_CHANNEL,

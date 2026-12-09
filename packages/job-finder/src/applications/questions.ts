@@ -48,7 +48,7 @@ export type FormQuestion = Pick<
   | "repeatedAtDifferentStep"
   | "currentFieldBinding"
 > &
-  Partial<Pick<ApplicationAttemptQuestion, "id">>;
+  Partial<Pick<ApplicationAttemptQuestion, "id" | "profileTarget">>;
 
 const normalize = normalizeFormQuestionPrompt;
 const digest = (value: string) =>
@@ -184,20 +184,23 @@ export function eligibilityQuestionContext(
   job: { id: number; location: string },
   profile?: Pick<CandidateProfile, "workEligibility">,
 ) {
-  if (
-    question.kind !== "work_authorization" &&
-    question.kind !== "visa_sponsorship"
-  )
-    return null;
+  const kind: "work_authorization" | "visa_sponsorship" | null =
+    question.kind === "work_authorization" ||
+    question.kind === "visa_sponsorship"
+      ? question.kind
+      : question.profileTarget === "workEligibility.requiresVisaSponsorship"
+        ? "visa_sponsorship"
+        : null;
+  if (!kind) return null;
   const country =
     explicitApplicationCountry(question.prompt) ??
     resolveListingCountry(job.location);
   const conditional = Boolean(
     question.repeatedAtDifferentStep ||
-      profile?.workEligibility.limitedWorkPermissions?.length,
+    profile?.workEligibility.limitedWorkPermissions?.length,
   );
   return {
-    kind: question.kind,
+    kind,
     country,
     jobId:
       conditional || (!country && !normalize(job.location)) ? job.id : null,
@@ -210,15 +213,14 @@ export function describeFormQuestion(
   profile?: Pick<CandidateProfile, "workEligibility">,
 ): ReturnType<typeof describeLegacyFormQuestion> {
   const legacy = describeLegacyFormQuestion(question, job);
-  if (!["work_authorization", "visa_sponsorship"].includes(question.kind))
-    return legacy;
   const eligibility = eligibilityQuestionContext(question, job, profile);
+  if (!eligibility) return legacy;
   const country =
-    eligibility?.country ??
+    eligibility.country ??
     explicitApplicationCountry(question.prompt) ??
     resolveListingCountry(job.location);
   const context =
-    eligibility?.jobId !== null
+    eligibility.jobId !== null
       ? `job ${job.id}|${country ?? "unknown"}`
       : country
         ? `country ${country}`
