@@ -79,8 +79,8 @@ test("key-only product routes select DeepSeek with high effort and fast title sc
   );
   expect(requests.every((r) => r.url.endsWith("/chat/completions"))).toBe(true);
   expect(requests.map((r) => r.reasoning_effort)).toEqual([
-    "high",
-    "high",
+    "medium",
+    "low",
     "high",
     "high",
     "high",

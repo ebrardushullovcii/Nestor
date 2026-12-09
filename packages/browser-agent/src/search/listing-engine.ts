@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   ModelOutputLimitError,
   isModelOutputLimit,
@@ -12,6 +13,7 @@ import {
   professionEvidence,
   professionInstructions,
   screeningInstructions,
+  stripRelativeCardAgeLines,
   encodeScreeningEvidence,
 } from "./listing-screening";
 import {
@@ -1119,9 +1121,12 @@ export async function screenCards(
     return key;
   };
   const groups = new Map<string, ListingCard[]>();
+  const cardKey = new Map<ListingCard, string>();
+  const keyOf = (card: ListingCard) => cardKey.get(card) ?? titleKey(card);
   for (const card of fresh) {
     const key = titleKey(card),
       group = groups.get(key) ?? [];
+    cardKey.set(card, key);
     group.push(card);
     groups.set(key, group);
   }
@@ -1159,8 +1164,8 @@ export async function screenCards(
       (card) =>
         !kept.has(card) &&
         !gone.has(card.url) &&
-        decisions.get(titleKey(card)) === true &&
-        !failedTitles.has(titleKey(card)) &&
+        decisions.get(keyOf(card)) === true &&
+        !failedTitles.has(keyOf(card)) &&
         !input.refreshUrls?.includes(card.url),
     );
     for (const card of decided) kept.add(card);
@@ -1171,9 +1176,9 @@ export async function screenCards(
       ...remembered,
       ...fresh.filter(
         (card) =>
-          positive.has(titleKey(card)) &&
+          positive.has(keyOf(card)) &&
           !gone.has(card.url) &&
-          !failedTitles.has(titleKey(card)),
+          !failedTitles.has(keyOf(card)),
       ),
     ].filter((card) => !published.has(card));
     for (const card of ready) published.add(card);
@@ -1202,7 +1207,7 @@ export async function screenCards(
         input,
         `${screeningInstructions(hasWorkPlaces)} Each titles row is [index, title, cardEvidence, fullListingDutyEvidence]. Evidence fields are arrays of ids into evidenceBlocks: reconstruct each field by joining those exact block strings with a newline, preserving order and repeats. Null means not supplied. Published vacancy duties are identified separately from additional visible page evidence; site navigation and a read failure are not job duties. Preserve the two-stage screening gate: first judge only the title and card evidence. A broader profession that can contain the requested specialty stays ambiguous unless the card explicitly identifies incompatible work. Missing specialty keywords, generic duties, or rank do not prove a different profession. Never infer pure management from rank alone when the advertised duties are unknown. Keep a requested, substantially overlapping or genuinely ambiguous card${hasWorkPlaces ? " (unless its card text explicitly names an unreachable place or work-eligibility restriction under goals.workPlaces)" : ""} even if its full listing would receive a low fit score. Full listing duties can rescue a card that otherwise looks clearly unrelated; they cannot revoke a keep from the card gate. Return 0 only when the card is clearly a different profession${hasWorkPlaces ? " or explicitly restricted to an unreachable location/eligibility scope" : ""} and the full duties, when supplied, do not rescue it. Fit is judged separately after saving. ${
           stage === "card"
-            ? `In this card stage you may also return 2 for a title whose card looks like a different profession but is too thin to be sure and has no full duties supplied: Nestor then reads its full listing from the site and asks you again with those duties. Each such read is a request to that site, so return 0 when the card already shows a clearly different profession${hasWorkPlaces ? " or an explicitly unreachable place (never return 2 solely to check an unclear location — return 1 and let full reading and Fit judge unclear locations)" : ""}.`
+            ? `In this card stage you may also return 2 for a title whose card looks like a different profession but is too thin to be sure and has no full duties supplied: Nestor then supplies its full listing (from cached feed text when already in hand, or by reading the page) and asks you again with those duties. Return 0 when the card already shows a clearly different profession${hasWorkPlaces ? " or an explicitly unreachable place (never return 2 solely to check an unclear location — return 1 and let full reading and Fit judge unclear locations)" : ""}.`
             : "These are the titles you asked to check. fullListingDutyEvidence now holds their full listings, or why a read did not finish. Return 1 when the duties rescue the title and 0 when they confirm a different profession."
         }`,
         {
@@ -1303,131 +1308,158 @@ export async function screenCards(
     error instanceof DiscoveryPageReadError &&
     (error.status === 404 || error.status === 410);
   /**
-   * One title's full duties. A listing the site answers as removed is gone:
-   * it is recorded closed, never re-requested in a browser or judged.
+   * Read full duties for each card in a Stage-1 group that requested verdict 2.
+   * Distinct vacancies sharing one compact Stage-1 card are split by their own
+   * duty text hash so unrelated vacancies never inherit another vacancy's keep
+   * or reject verdict (within this wave or across later waves), while identical
+   * duty bodies still deduplicate into a single Stage-2 judgment.
    */
-  const readDuties = async (key: string): Promise<void> => {
-    const group = groups.get(key)!;
-    const bodies: string[] = [];
+  const readCardDutyEvidence = async (
+    card: ListingCard,
+    stage1Key: string,
+  ): Promise<{ bodyKey: string; dutyEvidence: string } | null> => {
     try {
-      for (const card of group) {
-        if (card.listingText) {
-          bodies.push(card.listingText);
-          continue;
-        }
-        const sourceReadPage = input.readPage;
-        const readPage = sourceReadPage
-          ? (((url, options) =>
-              withTraceScope(
-                {
-                  sourceId: card.sourceId,
-                  sourceUrl: undefined,
-                  listingUrl: card.url,
-                },
-                () => sourceReadPage(url, options),
-              )) as ListingSearchReader["readPage"])
-          : undefined;
-        if (!readPage && !card.listingPage)
-          throw new Error("The full listing could not be read.");
-        const render = () =>
-          readPage!(card.url, {
-            signal: input.signal,
-            rendered: true,
-            ready: (html) => {
-              const detail = readListingHtml(html, card.title);
-              return (
-                !blockedByCheck(html) &&
-                detail.detailHeading &&
-                Boolean(detail.text)
-              );
-            },
-          });
-        let page: Awaited<ReturnType<ListingSearchReader["readPage"]>>;
-        let body: ReturnType<typeof readListingHtml>;
+      if (card.listingText) {
+        const body = card.listingText;
+        return {
+          bodyKey: body,
+          dutyEvidence: `Full listing duty evidence:\n${body}`,
+        };
+      }
+      const sourceReadPage = input.readPage;
+      const readPage = sourceReadPage
+        ? (((url, options) =>
+            withTraceScope(
+              {
+                sourceId: card.sourceId,
+                sourceUrl: undefined,
+                listingUrl: card.url,
+              },
+              () => sourceReadPage(url, options),
+            )) as ListingSearchReader["readPage"])
+        : undefined;
+      if (!readPage && !card.listingPage)
+        throw new Error("The full listing could not be read.");
+      const render = () =>
+        readPage!(card.url, {
+          signal: input.signal,
+          rendered: true,
+          ready: (html) => {
+            const detail = readListingHtml(html, card.title);
+            return (
+              !blockedByCheck(html) &&
+              detail.detailHeading &&
+              Boolean(detail.text)
+            );
+          },
+        });
+      let page: Awaited<ReturnType<ListingSearchReader["readPage"]>>;
+      let body: ReturnType<typeof readListingHtml>;
+      try {
+        let rendered = false;
         try {
-          let rendered = false;
-          try {
-            page =
-              card.listingPage ??
-              (await readPage!(card.url, { signal: input.signal }));
-          } catch (error) {
-            input.signal?.throwIfAborted();
-            if (isGone(error)) throw error;
-            rendered = true;
-            page = await render();
-          }
-          body = readListingHtml(page.html, card.title);
-          // Profession judgments need the actual duties. HTTP cannot
-          // finish script rendering or a passive security redirect; use the
-          // same isolated browser reader as full listing reads, without
-          // clicking consent, authentication or security controls.
-          if (
-            !rendered &&
-            readPage &&
-            (blockedByCheck(page.html) || body.renderSuggested)
-          ) {
-            page = await render();
-            body = readListingHtml(page.html, card.title);
-          }
+          page =
+            card.listingPage ??
+            (await readPage!(card.url, { signal: input.signal }));
         } catch (error) {
           input.signal?.throwIfAborted();
-          if (!isGone(error)) throw error;
-          gone.add(card.url);
-          continue;
+          if (isGone(error)) throw error;
+          rendered = true;
+          page = await render();
         }
-        if (!body.text)
-          throw new Error(
-            "The listing needs browser interaction before its duties can be read.",
-          );
-        enriched.set(card.url, {
-          ...card,
-          listingPage: page,
-          listingText: body.text,
-        });
-        const published = extractListingDetailFromHtml({
-          html: page.html,
-          url: page.finalUrl,
-          expectedTitle: card.title,
-        });
-        // The body fallback can include an unmarked site menu. Use this
-        // vacancy's published description for duties, keeping every visible
-        // page fact separately rather than presenting navigation as duties.
-        bodies.push(
-          published?.description
-            ? `Published vacancy duties:\n${published.description}\n\nAdditional visible page evidence:\n${body.text}`
-            : `Visible listing page evidence (may include site navigation):\n${body.text}`,
-        );
+        body = readListingHtml(page.html, card.title);
+        // Profession judgments need the actual duties. HTTP cannot
+        // finish script rendering or a passive security redirect; use the
+        // same isolated browser reader as full listing reads, without
+        // clicking consent, authentication or security controls.
+        if (
+          !rendered &&
+          readPage &&
+          (blockedByCheck(page.html) || body.renderSuggested)
+        ) {
+          page = await render();
+          body = readListingHtml(page.html, card.title);
+        }
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        if (!isGone(error)) throw error;
+        gone.add(card.url);
+        return null;
       }
-      if (!bodies.length) return;
-      evidence.set(
-        key,
-        `Full listing duty evidence. Keep this shared card identity if any listing contains requested or ambiguous work:\n${bodies.join("\n\n---\n\n")}`,
-      );
+      if (!body.text)
+        throw new Error(
+          "The listing needs browser interaction before its duties can be read.",
+        );
+      enriched.set(card.url, {
+        ...card,
+        listingPage: page,
+        listingText: body.text,
+      });
+      const published = extractListingDetailFromHtml({
+        html: page.html,
+        url: page.finalUrl,
+        expectedTitle: card.title,
+      });
+      // The body fallback can include an unmarked site menu. Use this
+      // vacancy's published description for duties, keeping every visible
+      // page fact separately rather than presenting navigation as duties.
+      const formatted = published?.description
+        ? `Published vacancy duties:\n${published.description}\n\nAdditional visible page evidence:\n${body.text}`
+        : `Visible listing page evidence (may include site navigation):\n${body.text}`;
+      return {
+        bodyKey: formatted,
+        dutyEvidence: `Full listing duty evidence:\n${formatted}`,
+      };
     } catch (error) {
       input.signal?.throwIfAborted();
+      const message = error instanceof Error ? error.message : String(error);
       // A read failure is evidence, not a profession verdict. Give the
       // model the card and the failure; full reads can use the browser.
-      evidence.set(
-        key,
-        `${bodies.join("\n\n---\n\n")}\n${cardEvidence.get(key) ?? ""}\nFull listing read did not finish: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const fallback = `${cardEvidence.get(stage1Key) ?? ""}\nFull listing read did not finish: ${message}`;
+      return {
+        bodyKey: `read-failure:${card.url}:${message}`,
+        dutyEvidence: fallback,
+      };
+    }
+  };
+  const stage2Keys = new Set<string>();
+  const cachedStage2Unrelated: ListingCard[] = [];
+  const readDuties = async (stage1Key: string): Promise<void> => {
+    const group = groups.get(stage1Key)!;
+    for (const card of group) {
+      const result = await readCardDutyEvidence(card, stage1Key);
+      if (!result) continue;
+      const dutyHash = createHash("sha256")
+        .update(result.bodyKey)
+        .digest("hex")
+        .slice(0, 16);
+      const stage2Key = `${stage1Key}\n__duties__:${dutyHash}`;
+      cardKey.set(card, stage2Key);
+      const bucket = groups.get(stage2Key) ?? [];
+      bucket.push(card);
+      groups.set(stage2Key, bucket);
+      cardEvidence.set(stage2Key, cardEvidence.get(stage1Key) ?? "");
+      evidence.set(stage2Key, result.dutyEvidence);
+      if (decisions.get(stage2Key) === true) {
+        positive.add(stage2Key);
+      } else if (decisions.get(stage2Key) === false) {
+        unrelated.add(stage2Key);
+        cachedStage2Unrelated.push(card);
+      } else {
+        stage2Keys.add(stage2Key);
+      }
     }
   };
   const allGone = (key: string) =>
     groups.get(key)!.every((card) => gone.has(card.url));
   const weight = (key: string) => evidence.get(key)?.length ?? 0;
-  // The model decides from each card first. Duties already in hand (a feed
-  // body or the source page itself) go with the card; a listing is fetched
-  // only when the model asks to check it, never for every new card.
+  // Always run Stage-1 screening from compact structured card metadata only.
+  // Never dump thousands of full-text ATS descriptions into Stage-1; if the
+  // model finds a title or card genuinely ambiguous it returns verdict 2, and
+  // Stage-2 supplies the full duties (from already-cached card.listingText with
+  // zero extra HTTP fetch when present, or by reading the listing page).
   const unresolved = allTitles.filter(
     (key) => !positive.has(key) && !decisions.has(key),
-  );
-  await mapConcurrent(
-    unresolved.filter((key) =>
-      groups.get(key)!.every((card) => card.listingText || card.listingPage),
-    ),
-    6,
-    readDuties,
   );
   const screenBatchSize = 25;
   const screenBatchConcurrency = 4;
@@ -1443,9 +1475,15 @@ export async function screenCards(
   );
   const checks = [...readRequests].filter((key) => !failedTitles.has(key));
   await mapConcurrent(checks, 6, readDuties);
+  if (cachedStage2Unrelated.length) {
+    await input.onSeen?.(
+      cachedStage2Unrelated.map((card) => seenCard(card, "unrelated")),
+    );
+  }
+  await publishRelated();
   await mapConcurrent(
     batches(
-      checks.filter((key) => !allGone(key)),
+      [...stage2Keys].filter((key) => !allGone(key)),
       screenBatchSize,
       weight,
       360000,
@@ -1458,7 +1496,7 @@ export async function screenCards(
     unrelated.delete(key);
   }
   const seen = fresh
-    .filter((card) => !gone.has(card.url) && unrelated.has(titleKey(card)))
+    .filter((card) => !gone.has(card.url) && unrelated.has(keyOf(card)))
     .map((card) => seenCard(card, "unrelated"));
   return {
     related: [
@@ -1467,8 +1505,8 @@ export async function screenCards(
         .filter(
           (card) =>
             !gone.has(card.url) &&
-            !unrelated.has(titleKey(card)) &&
-            !failedTitles.has(titleKey(card)),
+            !unrelated.has(keyOf(card)) &&
+            !failedTitles.has(keyOf(card)),
         )
         .map((card) => enriched.get(card.url) ?? card),
     ],
@@ -1479,10 +1517,10 @@ export async function screenCards(
         .map((card) => card.url),
     ],
     failed: fresh
-      .filter((card) => !gone.has(card.url) && failedTitles.has(titleKey(card)))
+      .filter((card) => !gone.has(card.url) && failedTitles.has(keyOf(card)))
       .map((card) => ({
         url: card.url,
-        reason: failedTitles.get(titleKey(card))!,
+        reason: failedTitles.get(keyOf(card))!,
       })),
     seen,
     skipped: input.cards.length - fresh.length - remembered.length,
@@ -1886,9 +1924,13 @@ export async function readListings(
         ...(read.card.locationHint
           ? { listingLocation: read.card.locationHint }
           : {}),
-        ...(read.card.text && !description.includes(read.card.text)
-          ? { listingCardText: read.card.text }
-          : {}),
+        ...(read.card.text &&
+        (() => {
+          const cleanCardText = stripRelativeCardAgeLines(read.card.text);
+          return cleanCardText && !description.includes(cleanCardText)
+            ? { listingCardText: cleanCardText }
+            : {};
+        })()),
         fullListingRead,
       },
       summary: null,
@@ -2310,7 +2352,7 @@ function listingFitPrefix(input: ListingFitPrefixInput) {
   // deterministic nested key ordering. Per-search fields (assessmentDate,
   // request, postedWithin) and per-listing company history travel after the
   // shared prefix so prompt caches stay hot across searches and background fit.
-  const compactResume = compactFacts(resume);
+  const compactResume = canonicalizeStableValue(compactFacts(resume));
   const compactRest = canonicalizeStableValue(
     compactFacts({ ...career, workEligibility }),
   );

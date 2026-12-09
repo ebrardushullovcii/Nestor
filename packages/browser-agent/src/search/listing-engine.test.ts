@@ -2322,29 +2322,37 @@ test("malformed screening retries only its unfinished titles in small groups", a
   expect(calls).toBe(7);
 });
 
-test("ambiguous provider titles include cached full duties in their first judgment", async () => {
+test("ambiguous provider titles stay compact in Stage-1 and reuse cached full duties on verdict 2 without refetching", async () => {
   const listing = {
     ...card("Software Engineer - Marketplaces"),
     listingText: "Our team develops and operates backend services.",
   };
+  const readPage = vi.fn(() =>
+    Promise.reject(new Error("Should reuse cached listingText without HTTP fetch")),
+  );
+  const requests: string[] = [];
   const client = {
     chatWithTools: vi.fn(
-      (messages: Parameters<LLMClient["chatWithTools"]>[0]) =>
-        Promise.resolve({
+      (messages: Parameters<LLMClient["chatWithTools"]>[0]) => {
+        const content = String(messages[1].content);
+        requests.push(content);
+        return Promise.resolve({
           content: JSON.stringify({
             keep: {
-              0: messages[1].content.includes(
+              0: content.includes(
                 "Our team develops and operates backend services",
               )
                 ? 1
-                : 0,
+                : 2,
             },
           }),
-        }),
+        });
+      },
     ),
   };
   const result = await screenCards({
     client,
+    readPage,
     cards: [listing],
     goals: {
       targetRoles: ["Backend Engineer"],
@@ -2353,8 +2361,16 @@ test("ambiguous provider titles include cached full duties in their first judgme
     },
   });
   expect(result.related).toEqual([listing]);
+  expect(result.related[0]?.listingText).toBe(listing.listingText);
   expect(result.seen).toEqual([]);
-  expect(client.chatWithTools).toHaveBeenCalledTimes(1);
+  expect(readPage).not.toHaveBeenCalled();
+  expect(client.chatWithTools).toHaveBeenCalledTimes(2);
+  expect(requests[0]).not.toContain(
+    "Our team develops and operates backend services",
+  );
+  expect(requests[1]).toContain(
+    "Our team develops and operates backend services",
+  );
 });
 
 test("uncertain metadata receives the complete listing on its first model call", async () => {

@@ -41,16 +41,39 @@ export function encodeScreeningEvidence(
   return { evidenceBlocks: blocks, titles };
 }
 
+const RELATIVE_CARD_AGE_LINE =
+  /^(?:Posted\s+)?\d+\s+(?:minutes?|hours?|days?|weeks?)\s+ago$/iu;
+const SCREENING_POSTED_DATE_LINE = /^Posted:\s+\d{4}-\d{2}-\d{2}$/iu;
+
+/**
+ * Strip relative age badges ("2 days ago") from card text so clock ticks do
+ * not perturb stored `listingCardText` or fit input fingerprints.
+ */
+export function stripRelativeCardAgeLines(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !RELATIVE_CARD_AGE_LINE.test(line.trim()))
+    .join("\n")
+    .trim();
+}
+
 /**
  * Keep all published card evidence available for the model's screening
  * decision, including an explicit locationHint when card.text omits it.
+ * Strips volatile relative age badges and posting-date lines so identical
+ * roles deduplicate cleanly across a board and screening cache keys stay stable.
  */
 export function professionEvidence(card: ListingCard): string {
   const base = card.text
-    .replace(
-      /^(?:Posted\s+)?\d+\s+(?:minutes?|hours?|days?|weeks?)\s+ago\s*$/gimu,
-      "",
-    )
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trim();
+      return (
+        !RELATIVE_CARD_AGE_LINE.test(trimmed) &&
+        !SCREENING_POSTED_DATE_LINE.test(trimmed)
+      );
+    })
+    .join("\n")
     .trim();
   const locationHint = card.locationHint?.trim();
   if (

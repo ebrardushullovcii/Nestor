@@ -504,3 +504,61 @@ test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes b
   expect(liveFitJobs).toHaveBeenCalledTimes(1);
   liveController.abort();
 });
+
+test("enqueue ignores already-scored (fit_stale=0) and view-deferred (fit_stale=4) jobs without scheduling fitJobs", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const cachedId = seedJob(store, 60);
+  const deferredId = seedJob(store, 61);
+  const staleEditedId = seedJob(store, 62);
+  store.setFit([
+    { id: cachedId, score: 25, summary: "Cached low fit", reasons: [], gaps: [] },
+    { id: deferredId, score: 31, summary: "Deferred low fit", reasons: [], gaps: [] },
+    { id: staleEditedId, score: 40, summary: "Old score", reasons: [], gaps: [] },
+  ]);
+  store.sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?").run(deferredId);
+  store
+    .sql("UPDATE job_details SET description = ? WHERE job_id = ?")
+    .run("Updated responsibilities and stack requirements.", staleEditedId);
+
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(({ jobs }) =>
+    Promise.resolve(
+      jobs.map((job) => ({
+        id: job.id,
+        score: 86,
+        summary: "Updated match",
+        reasons: [],
+        gaps: [],
+      })),
+    ),
+  );
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+  );
+
+  queue.enqueue([cachedId, deferredId], { fresh: false });
+  expect(queue.pendingCount).toBe(0);
+  await queue.drain();
+  expect(fitJobs).not.toHaveBeenCalled();
+
+  // Only the row whose content actually changed (fit_stale=1) is accepted & scored.
+  queue.enqueue([cachedId, deferredId, staleEditedId], { fresh: false });
+  await queue.drain();
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+  expect(fitJobs.mock.calls[0]![0].jobs.map((job) => job.id)).toEqual([
+    staleEditedId,
+  ]);
+  expect(
+    store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(deferredId),
+  ).toEqual({ fit_stale: 4 });
+  controller.abort();
+});

@@ -14,6 +14,88 @@ import type { Statements } from "./statements";
 // 5 = explicit user-requested fresh re-score (bypasses fingerprint reuse once).
 export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2,5))";
 
+/**
+ * Unconditionally terminal outcomes on any stage (including `found`) that
+ * must never trigger automatic background fit re-scoring:
+ * - closed stage note
+ * - submitted or posting-closed applications
+ * - archived tracker rows
+ */
+export const ALWAYS_TERMINAL_FIT_OUTCOME = `(
+  coalesce(j.stage_note, '') LIKE 'Closed:%'
+  OR EXISTS (
+    SELECT 1 FROM applications a
+    WHERE a.job_id = j.id
+      AND (
+        a.submitted_at IS NOT NULL
+        OR a.posting_closed = 1
+        OR a.state = 'submitted'
+      )
+  )
+  OR EXISTS (
+    SELECT 1 FROM tracker t
+    WHERE t.job_id = j.id
+      AND t.archived_at IS NOT NULL
+  )
+)`;
+
+/**
+ * Terminal/non-actionable outcomes on a job row that must never trigger
+ * automatic background fit re-scoring on context updates.
+ * Note: moving a job back to `found` sets any prior application row to
+ * `stopped` via trigger and should allow profile edits to refresh its score,
+ * so non-recoverable failed resumes and `stopped`/`failed` applications only
+ * mark `shortlisted`/`resume` rows as dead/terminal.
+ */
+export const TERMINAL_FIT_OUTCOME = `(
+  ${ALWAYS_TERMINAL_FIT_OUTCOME}
+  OR (
+    j.stage IN ('shortlisted', 'resume')
+    AND (
+      EXISTS (
+        SELECT 1 FROM resumes r
+        WHERE r.job_id = j.id
+          AND r.state = 'failed'
+          AND coalesce(r.recoverable_read, 0) = 0
+      )
+      OR EXISTS (
+        SELECT 1 FROM applications a
+        WHERE a.job_id = j.id
+          AND a.state IN ('stopped', 'failed')
+      )
+    )
+  )
+)`;
+
+/**
+ * Parked `needs_you` applications are waiting on the person (e.g. CAPTCHA or
+ * custom form question), so scorer bumps and employer-history updates should
+ * not eagerly auto-rescore them; profile/goals edits leave them view-deferred.
+ */
+export const PARKED_NEEDS_YOU_APPLICATION = `EXISTS (
+  SELECT 1 FROM applications a
+  WHERE a.job_id = j.id
+    AND a.state = 'needs_you'
+)`;
+
+/**
+ * Unresolved `needs_you` and `uncertain` applications stay parked during
+ * global scorer/profile context bumps (`syncFitContext`) so they are not
+ * auto-queued, while `uncertain` still responds to employer-history updates.
+ */
+const PARKED_CONTEXT_SYNC_APPLICATION = `EXISTS (
+  SELECT 1 FROM applications a
+  WHERE a.job_id = j.id
+    AND a.state IN ('needs_you', 'uncertain')
+)`;
+
+/** Genuinely actionable `shortlisted`/`resume` rows eligible for eager auto-rescore. */
+export const ACTIONABLE_PIPELINE_JOB = `(
+  j.stage IN ('shortlisted', 'resume')
+  AND NOT ${TERMINAL_FIT_OUTCOME}
+  AND NOT ${PARKED_CONTEXT_SYNC_APPLICATION}
+)`;
+
 const RESCORE_BATCH_TOKENS = 50_000;
 const RESCORE_BATCH_JOBS = 48;
 const RESCORE_CHARS_PER_TOKEN = 3.5;
@@ -83,30 +165,36 @@ export function syncFitContext(
     fingerprint,
     scoringFingerprint,
   );
-  // Scorer-version bump: auto-rescore only shortlisted/resume (fit_stale=1) and
-  // leave found/hidden cached at their existing fit_stale (0 for cached rows).
-  // Saved-answer-only edits stay view-deferred (fit_stale=4).
-  // Profile / Search Goals edits auto-rescore shortlisted/resume (fit_stale=1)
-  // and mark non-closed found/hidden view-deferred (fit_stale=4), preserving
-  // any row already queued for a listing edit or employer-history change.
+  // Scorer-version bump: auto-rescore only genuinely actionable
+  // shortlisted/resume rows (fit_stale=1), skipping dead/terminal/parked rows
+  // (failed pre-resume vets, submitted/stopped/failed/uncertain/needs_you apps,
+  // archived tracker entries, closed notes), and leave found/hidden cached at
+  // their existing fit_stale (0 for cached rows).
+  // Saved-answer-only edits stay view-deferred (fit_stale=4) on non-terminal rows.
+  // Profile / Search Goals edits auto-rescore actionable shortlisted/resume
+  // (fit_stale=1), view-defer non-terminal found/hidden and parked needs_you
+  // rows (fit_stale=4), skip terminal rows altogether, and preserve any row
+  // already queued for a listing edit or explicit user re-score.
   if (scorerChanged) {
     sql(`UPDATE jobs AS j SET fit_stale=CASE WHEN j.fit_stale=5 THEN 5 ELSE 1 END
-      WHERE j.fit_score>=0 AND j.stage IN ('shortlisted','resume')
+      WHERE j.fit_score>=0 AND ${ACTIONABLE_PIPELINE_JOB}
       AND j.hide_owner IS NOT 'closed_listing'`).run();
   } else if (onlySavedAnswers) {
     sql(`UPDATE jobs AS j SET fit_stale=4
       WHERE j.fit_score>=0 AND j.stage IN ('found','shortlisted','resume','hidden')
       AND j.hide_owner IS NOT 'closed_listing'
+      AND NOT ${TERMINAL_FIT_OUTCOME}
       AND j.fit_stale <> 4 AND NOT ${READY_FOR_FIT}`).run();
   } else {
     sql(`UPDATE jobs AS j SET fit_stale=CASE
         WHEN j.fit_stale = 5 THEN 5
-        WHEN j.stage IN ('shortlisted','resume') THEN 1
+        WHEN ${ACTIONABLE_PIPELINE_JOB} THEN 1
         WHEN j.fit_stale IN (1,2) THEN j.fit_stale
         ELSE 4
       END
       WHERE j.fit_score>=0 AND j.stage IN ('found','shortlisted','resume','hidden')
-      AND j.hide_owner IS NOT 'closed_listing'`).run();
+      AND j.hide_owner IS NOT 'closed_listing'
+      AND NOT ${TERMINAL_FIT_OUTCOME}`).run();
   }
   return true;
 }

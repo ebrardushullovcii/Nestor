@@ -960,18 +960,17 @@ export function createFitQueue(
       if (signal.aborted) return;
       const isFresh = enqueueOptions?.fresh !== false;
       let added = false;
-      for (const id of ids)
-        if (
-          !seen.has(id) ||
-          (!inFlight.has(id) &&
-            !pending.has(id) &&
-            deps.store.getJobForFit(id)?.fitStale)
-        ) {
+      for (const id of ids) {
+        if (inFlight.has(id) || pending.has(id) || waiting.has(id)) continue;
+        const job = deps.store.getJobForFit(id);
+        if (!eligible(job)) continue;
+        if (!seen.has(id) || job.fitStale) {
           seen.add(id);
           if (isFresh) freshIds.add(id);
           addPending(id);
           added = true;
         }
+      }
       if (!added) return;
       pump();
       onProgress();

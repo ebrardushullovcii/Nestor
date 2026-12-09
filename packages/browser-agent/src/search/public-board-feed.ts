@@ -444,6 +444,80 @@ function feedWorkModes(job: Record<string, unknown>): WorkMode[] {
   }
 }
 
+function formatCompensationComponent(entry: unknown): string {
+  const item = object(entry);
+  const label = (
+    string(item.label) ||
+    string(item.compensationType) ||
+    string(item.summary)
+  ).trim();
+  const min =
+    typeof item.minValue === "number" && Number.isFinite(item.minValue)
+      ? String(item.minValue)
+      : "";
+  const max =
+    typeof item.maxValue === "number" && Number.isFinite(item.maxValue)
+      ? String(item.maxValue)
+      : "";
+  const bounds =
+    min && max ? (min === max ? min : `${min}–${max}`) : min || max;
+  const currency = string(item.currencyCode || item.currency).trim();
+  const interval = string(item.interval).trim();
+  const valuePart = [
+    min && max ? "" : min ? "From" : max ? "Up to" : "",
+    currency,
+    bounds,
+    interval ? `(${interval})` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (label && valuePart) return `${label}: ${valuePart}`;
+  return valuePart || label;
+}
+
+function formatItemizedCompensation(
+  compensation: Record<string, unknown>,
+): string[] {
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const pushLine = (line: string) => {
+    const cleaned = line.trim();
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    lines.push(cleaned);
+  };
+  if (Array.isArray(compensation.summaryComponents)) {
+    for (const component of compensation.summaryComponents) {
+      pushLine(formatCompensationComponent(component));
+    }
+  }
+  if (Array.isArray(compensation.compensationTiers)) {
+    for (const tier of compensation.compensationTiers) {
+      const tierObj = object(tier);
+      const tierTitle = string(tierObj.title).trim();
+      const tierParts = Array.isArray(tierObj.components)
+        ? tierObj.components
+            .map((component) => formatCompensationComponent(component))
+            .filter(Boolean)
+        : [];
+      const tierSummary = string(tierObj.tierSummary).trim();
+      if (tierSummary) {
+        pushLine(tierTitle ? `${tierTitle}: ${tierSummary}` : tierSummary);
+      } else if (tierParts.length > 0) {
+        const joined = tierParts.join("; ");
+        pushLine(
+          tierTitle && tierParts.length > 1
+            ? `${tierTitle}: ${joined}`
+            : joined,
+        );
+      }
+    }
+  }
+  return lines;
+}
+
 function feedSalary(job: Record<string, unknown>): string | null {
   const range = object(job.salaryRange);
   const min = typeof range.min === "number" ? String(range.min) : "";
@@ -472,7 +546,24 @@ function feedSalary(job: Record<string, unknown>): string | null {
       string(compensation.compensationTierSummary) ||
       string(compensation.scrapeableCompensationSalarySummary),
   );
-  return [amount, note].filter(Boolean).join("\n") || null;
+  const itemized = formatItemizedCompensation(compensation);
+  const parts = [amount, note].filter(Boolean);
+  if (!parts.length && itemized.length) {
+    parts.push(...itemized);
+  } else if (parts.length && itemized.length) {
+    // Keep non-salary itemized components (e.g. equity/bonus) when a top-level
+    // summary omits them, without duplicating the base range or leaking tier IDs.
+    const existing = parts.join(" ").toLowerCase();
+    for (const line of itemized) {
+      const label = line.split(":")[0]?.trim().toLowerCase() ?? "";
+      const isBaseOnly =
+        label === "base salary" || label === "salary" || label === "";
+      if (!isBaseOnly && !existing.includes(label)) {
+        parts.push(line);
+      }
+    }
+  }
+  return parts.join("\n") || null;
 }
 
 function extractPostingBody(job: Record<string, unknown>): string {
@@ -505,7 +596,7 @@ function extractPostingBody(job: Record<string, unknown>): string {
   return [opening, body, sections, additional].filter(Boolean).join("\n\n");
 }
 
-function extractPostingDate(job: Record<string, unknown>): string | null {
+function extractStablePublishDate(job: Record<string, unknown>): string | null {
   const firstPublished = Date.parse(string(job.first_published));
   if (Number.isFinite(firstPublished)) {
     return new Date(firstPublished).toISOString();
@@ -515,6 +606,12 @@ function extractPostingDate(job: Record<string, unknown>): string | null {
   if (typeof job.createdAt === "number" && Number.isFinite(job.createdAt)) {
     return new Date(job.createdAt).toISOString();
   }
+  return null;
+}
+
+function extractPostingDate(job: Record<string, unknown>): string | null {
+  const published = extractStablePublishDate(job);
+  if (published) return published;
   const updatedAt = Date.parse(string(job.updated_at));
   return Number.isFinite(updatedAt) ? new Date(updatedAt).toISOString() : null;
 }
@@ -793,10 +890,151 @@ async function readFeedEmployer(
   return { company, companyEvidence };
 }
 
+function formatMetadataValue(
+  raw: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): string {
+  if (typeof raw === "string") return raw.replace(/\s+/gu, " ").trim();
+  if (typeof raw === "number" || typeof raw === "boolean") return String(raw);
+  if (Array.isArray(raw)) {
+    if (seen.has(raw)) return "";
+    seen.add(raw);
+    try {
+      return raw
+        .map((entry) => formatMetadataValue(entry, seen))
+        .filter(Boolean)
+        .join(", ");
+    } finally {
+      seen.delete(raw);
+    }
+  }
+  if (raw && typeof raw === "object") {
+    if (seen.has(raw)) return "";
+    seen.add(raw);
+    try {
+      const record = raw as Record<string, unknown>;
+      const entries = Object.entries(record).filter(
+        ([, value]) => value !== null && value !== undefined,
+      );
+      if (!entries.length) return "";
+      const nonIdEntries = entries.filter(
+        ([key]) => !/^(?:id|uuid)$/iu.test(key),
+      );
+      const effective = nonIdEntries.length ? nonIdEntries : entries;
+      const onlyEntry = effective.length === 1 ? effective[0] : undefined;
+      if (onlyEntry) {
+        const [onlyKey, onlyValue] = onlyEntry;
+        if (/^(?:name|label|title|value|text)$/iu.test(onlyKey)) {
+          return formatMetadataValue(onlyValue, seen);
+        }
+      }
+      return effective
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, value]) => {
+          const formatted = formatMetadataValue(value, seen);
+          return formatted ? `${key}: ${formatted}` : "";
+        })
+        .filter(Boolean)
+        .join(", ");
+    } finally {
+      seen.delete(raw);
+    }
+  }
+  return "";
+}
+
+function formatCustomMetadataLines(job: Record<string, unknown>): string[] {
+  if (!Array.isArray(job.metadata)) return [];
+  const lines: string[] = [];
+  for (const entry of job.metadata) {
+    const item = object(entry);
+    const name = string(item.name).trim();
+    const raw = item.value;
+    if (!name || raw === null || raw === undefined) continue;
+    const formatted = formatMetadataValue(raw);
+    if (formatted) lines.push(`${name}: ${formatted}`);
+  }
+  return lines;
+}
+
+function formatFeedCardText(input: {
+  title: string;
+  company: string;
+  locationHint: string;
+  workModes: readonly WorkMode[];
+  workplaceType: string;
+  department: string;
+  team: string;
+  employmentType: string;
+  stablePublishedAt: string | null;
+  applicationDeadline: string;
+  salaryText: string | null;
+  customMetadataLines: readonly string[];
+  additional: string;
+  hasListingText: boolean;
+}): string {
+  const title = input.title.trim();
+  const lines: string[] = [title];
+  const seen = new Set<string>([title.toLowerCase()]);
+  const push = (line: string) => {
+    const cleaned = line.trim();
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    lines.push(cleaned);
+  };
+  if (input.company && !isProviderBrandName(input.company)) {
+    push(`Company: ${input.company}`);
+  }
+  if (input.locationHint) {
+    push(`Location: ${input.locationHint}`);
+  }
+  const workModeLabel =
+    input.workplaceType.trim() || input.workModes.join(", ");
+  if (workModeLabel) {
+    push(`Work mode: ${workModeLabel}`);
+  }
+  if (input.department) {
+    push(`Department: ${input.department}`);
+  }
+  if (
+    input.team &&
+    input.team.toLowerCase() !== input.department.toLowerCase()
+  ) {
+    push(`Team: ${input.team}`);
+  }
+  if (input.employmentType) {
+    push(`Employment type: ${input.employmentType}`);
+  }
+  if (input.stablePublishedAt) {
+    const isoDay = /^\d{4}-\d{2}-\d{2}/u.exec(input.stablePublishedAt)?.[0];
+    if (isoDay) push(`Posted: ${isoDay}`);
+  }
+  if (input.applicationDeadline) {
+    push(`Application deadline: ${input.applicationDeadline}`);
+  }
+  if (input.salaryText) {
+    const salaryLine = input.salaryText
+      .split("\n")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join(" — ");
+    if (salaryLine) push(`Compensation: ${salaryLine}`);
+  }
+  for (const metaLine of input.customMetadataLines) {
+    push(metaLine);
+  }
+  if (!input.hasListingText && input.additional) {
+    push(input.additional);
+  }
+  return lines.join("\n");
+}
+
 function feedCards(
   rows: readonly unknown[],
   source: { id: string; label: string },
-  { company, companyEvidence }: Awaited<ReturnType<typeof readFeedEmployer>>,
+  { company }: Awaited<ReturnType<typeof readFeedEmployer>>,
   listsOnlyActiveOpenings: boolean,
 ): ListingCard[] {
   return rows
@@ -807,9 +1045,24 @@ function feedCards(
       const title = string(job.title) || string(job.text);
       const url =
         string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
-      const { locationHint, offices } = extractPostingLocations(job);
+      const { locationHint } = extractPostingLocations(job);
       const salaryText = feedSalary(job);
+      const stablePublishedAt = extractStablePublishDate(job);
       const postedAt = extractPostingDate(job);
+      const workModes = feedWorkModes(job);
+      const department =
+        string(job.department).trim() ||
+        string(categories.department).trim() ||
+        (Array.isArray(job.departments)
+          ? job.departments
+              .map((entry) => string(object(entry).name).trim())
+              .filter(Boolean)
+              .join(", ")
+          : "");
+      const team = string(job.team).trim() || string(categories.team).trim();
+      const employmentType =
+        string(job.employmentType).trim() ||
+        string(categories.commitment).trim();
       const opening = htmlToPlainText(
         string(job.openingPlain) || string(job.opening),
       );
@@ -842,23 +1095,26 @@ function feedCards(
           : undefined;
       if (!title || !url || !/^https?:/u.test(url))
         throw new Error("Provider returned an invalid listing URL or title.");
-      const customMetadata = extractCustomMetadata(job, offices);
-      const text = JSON.stringify({
-        id: job.id,
+      const applicationDeadline =
+        string(job.application_deadline).trim() ||
+        string(job.applicationDeadline).trim() ||
+        string(job.valid_through).trim() ||
+        string(job.validThrough).trim();
+      const text = formatFeedCardText({
         title,
-        location: job.location,
-        ...(locationHint ? { locationSummary: locationHint } : {}),
-        ...(offices.length > 0 ? { offices } : {}),
-        ...(Object.keys(customMetadata).length > 0
-          ? { metadata: customMetadata }
-          : {}),
-        categories,
-        workplaceType: job.workplaceType,
-        employmentType: job.employmentType,
-        compensation: job.compensation,
-        ...(salaryText ? { salaryText } : {}),
-        companyEvidence,
-        ...(!listingText && additional ? { additional } : {}),
+        company,
+        locationHint,
+        workModes,
+        workplaceType: string(job.workplaceType),
+        department,
+        team,
+        employmentType,
+        stablePublishedAt,
+        applicationDeadline,
+        salaryText,
+        customMetadataLines: formatCustomMetadataLines(job),
+        additional,
+        hasListingText: Boolean(listingText),
       });
       return {
         url,
@@ -874,11 +1130,8 @@ function feedCards(
               providerFacts: {
                 company,
                 location: locationHint,
-                workModes: feedWorkModes(job),
-                employmentType:
-                  string(job.employmentType) ||
-                  string(categories.commitment) ||
-                  null,
+                workModes,
+                employmentType: employmentType || null,
                 salaryText,
                 applyUrl: string(job.applyUrl) || null,
                 postedAt,

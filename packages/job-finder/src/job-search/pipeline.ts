@@ -236,11 +236,20 @@ export function createSearchPipeline(input: {
       merged: saved.merged.length,
     });
     countPreviouslySaved(saved.alreadySaved ?? []);
-    input.fits.enqueue(
-      savedIds.filter(
-        (id) => !origins.get(id)?.stageNote?.startsWith("Closed:"),
-      ),
-    );
+    const isNotClosed = (id: number) =>
+      !origins.get(id)?.stageNote?.startsWith("Closed:");
+    const freshToFit = [...saved.added, ...saved.hidden].filter(isNotClosed);
+    if (freshToFit.length) input.fits.enqueue(freshToFit);
+    // Only enqueue merged rows that genuinely need a fit judgment right now
+    // (unscored or listing content changed -> fit_stale=1). Unchanged cached
+    // rows (fit_stale=0), view-deferred rows (fit_stale=4), and explicit bulk
+    // re-scores (fit_stale=5, drained in post-search recovery) stay untouched.
+    const mergedToFit = saved.merged.filter((id) => {
+      if (!isNotClosed(id)) return false;
+      const job = deps.store.getJobForFit(id);
+      return Boolean(job && !job.fitForceRescore);
+    });
+    if (mergedToFit.length) input.fits.enqueue(mergedToFit, { fresh: false });
   };
   // Latest live card updates for URLs that already left `waves` (entered
   // screening/reading or already saved), so late closures, rejections, and
