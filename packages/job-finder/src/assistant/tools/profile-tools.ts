@@ -1080,9 +1080,34 @@ export async function undoReceipt(
           ])
           .parse(result.data);
         const changed = "moved" in outcome ? outcome.moved : outcome.changed;
-        if (changed > 0) undone.push(...receipt.fieldLabels);
-        if (changed < undo.expectedCount)
-          conflicts.push(...receipt.fieldLabels);
+        const siteInsertEntries =
+          undo.name === "undo_site_change" &&
+          receipt.entries.length > 0 &&
+          receipt.entries.every(
+            (entry) =>
+              entry.kind === "insert" &&
+              entry.path[0] === "sites" &&
+              Number.isInteger(Number(entry.path[1])),
+          )
+            ? receipt.entries
+            : null;
+        if (siteInsertEntries && changed < undo.expectedCount) {
+          // Distinguishes sites already removed individually from sites whose
+          // user-owned fields were edited since adding (real conflicts).
+          for (const entry of siteInsertEntries) {
+            const siteId = Number(entry.path[1]);
+            const label = entry.label ?? `Site ${siteId}`;
+            const existing = await context.ports.readCommand("get_site", {
+              id: siteId,
+            });
+            if (existing) conflicts.push(label);
+            else undone.push(label);
+          }
+        } else {
+          if (changed > 0) undone.push(...receipt.fieldLabels);
+          if (changed < undo.expectedCount)
+            conflicts.push(...receipt.fieldLabels);
+        }
       } else undone.push(...receipt.fieldLabels);
     } catch (error) {
       if (error instanceof AssistantToolError && error.kind === "conflict")

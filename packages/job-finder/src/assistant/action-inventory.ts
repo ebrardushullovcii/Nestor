@@ -144,6 +144,8 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "list_sites",
       "get_site",
       "add_sites",
+      "probe_job_sources",
+      "batch_manage_job_sources",
       "update_site",
       "remove_site",
       "set_sites_enabled",

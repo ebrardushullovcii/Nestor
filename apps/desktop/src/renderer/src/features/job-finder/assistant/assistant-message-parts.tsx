@@ -12,6 +12,7 @@ import {
 import type { AssistantMessage, AssistantMessagePart } from "@nestor/contracts";
 
 import { cn } from "@renderer/lib/cn";
+import { AddedSourcesCard } from "./added-sources-card";
 import { AssistantMarkdown } from "./assistant-markdown";
 
 /**
@@ -20,8 +21,18 @@ import { AssistantMarkdown } from "./assistant-markdown";
  * for every sentence.
  */
 
+export type AssistantSiteRemoveResult =
+  | { status: "removed"; undoId: number | null }
+  | { status: "already_removed" }
+  | { status: "unavailable" };
+
 export interface AssistantPartActions {
   onUndo: (receiptId: string) => Promise<string | null>;
+  onRemoveSite?: (siteId: number) => Promise<AssistantSiteRemoveResult>;
+  onUndoSiteChange?: (undoId: number) => Promise<boolean>;
+  onCheckSitesExist?: (
+    siteIds: readonly number[],
+  ) => Promise<ReadonlySet<number>>;
   onResolveProposal: (input: {
     messageId: string;
     proposalId: string;
@@ -529,6 +540,10 @@ export function AssistantMessageParts(props: {
                 <FileText aria-hidden="true" className="size-3" />
                 {part.attachment.fileName}
               </span>
+            );
+          case "added_sources":
+            return (
+              <AddedSourcesCard actions={props.actions} key={key} part={part} />
             );
           default:
             return null;

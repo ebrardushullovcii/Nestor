@@ -27,7 +27,7 @@ export function createRowUndo(
       table === "tracker"
         ? "job_id, status, status_at, status_change_id, archived_at"
         : table === "job_sites"
-          ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason"
+          ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason, added_by, batch_id, added_reason, added_request_summary"
           : "*";
     return (
       (store
@@ -41,15 +41,27 @@ export function createRowUndo(
   };
   const same = (a: Row | null, b: Row | null) =>
     JSON.stringify(a) === JSON.stringify(b);
-  // Pre-archive tracker undo snapshots lacked `archived_at`; treat missing
-  // `archived_at` as NULL so upgrading never skips untouched legacy rows.
-  const normalizeLegacyTrackerRow = (
+  // Pre-upgrade undo snapshots lacked later additive columns; fill their
+  // schema defaults so upgrading never skips untouched legacy rows.
+  const normalizeLegacyRow = (
     table: Target["table"],
     row: Row | null,
-  ): Row | null =>
-    table === "tracker" && row && !("archived_at" in row)
-      ? { ...row, archived_at: null }
-      : row;
+  ): Row | null => {
+    if (!row) return null;
+    if (table === "tracker" && !("archived_at" in row)) {
+      return { ...row, archived_at: null };
+    }
+    if (table === "job_sites" && !("added_by" in row)) {
+      return {
+        ...row,
+        added_by: "user",
+        batch_id: null,
+        added_reason: null,
+        added_request_summary: null,
+      };
+    }
+    return row;
+  };
   const changes = (undoId: number | null): Change[] => {
     const saved = store
       .sql(`SELECT items_json FROM ${options.journal} WHERE id = ?`)
@@ -92,25 +104,31 @@ export function createRowUndo(
         let skipped = 0;
         for (const item of [...items].reverse()) {
           const current = read(item.target);
-          const before = normalizeLegacyTrackerRow(
-            item.target.table,
-            item.before,
-          );
-          const after = normalizeLegacyTrackerRow(
-            item.target.table,
-            item.after,
-          );
+          const before = normalizeLegacyRow(item.target.table, item.before);
+          const after = normalizeLegacyRow(item.target.table, item.after);
           const siteColumns =
             item.target.table === "job_sites" && before && after
               ? Object.keys(before).filter(
                   (column) => before[column] !== after[column],
                 )
               : null;
+          // For job_sites inserts, compare only person-owned fields so automated
+          // search metadata (last_searched_at, health, lane, sign_in_state, provider)
+          // never silently blocks undoing a newly added site.
+          const siteInsertUserColumns =
+            item.target.table === "job_sites" && before === null && after
+              ? (["label", "url", "enabled", "custom_instructions"] as const)
+              : null;
           if (
             siteColumns
               ? !current ||
                 siteColumns.some((column) => current[column] !== after![column])
-              : !same(current, after)
+              : siteInsertUserColumns
+                ? !current ||
+                  siteInsertUserColumns.some(
+                    (column) => current[column] !== after![column],
+                  )
+                : !same(current, after)
           ) {
             skipped++;
             continue;
@@ -166,10 +184,7 @@ export function createRowUndo(
               .sql(
                 `UPDATE job_sites SET ${siteColumns.map((column) => `${column} = ?`).join(", ")} WHERE id = ?`,
               )
-              .run(
-                ...siteColumns.map((column) => before[column]!),
-                before.id!,
-              );
+              .run(...siteColumns.map((column) => before[column]!), before.id!);
           } else if (before === null) {
             store
               .sql(

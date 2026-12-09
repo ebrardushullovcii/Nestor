@@ -24,6 +24,63 @@ import { useSitePage } from "@renderer/features/job-lists/use-site-page";
 import { useSiteDetail } from "@renderer/features/job-lists/use-site-detail";
 import { AddSites } from "@renderer/features/job-lists/add-sites";
 import { ListEmpty } from "@renderer/features/job-lists/list-empty";
+import { AskAssistantButton } from "../../assistant/ask-assistant-button";
+
+export interface FindJobSitesPromptContext {
+  targetRoles?: readonly string[] | undefined;
+  locations?: readonly string[] | undefined;
+  workModes?: readonly string[] | undefined;
+  currentLocation?: string | null | undefined;
+  headline?: string | null | undefined;
+}
+
+/** Builds a strictly user-initiated starter prompt tailored to the person's saved roles and area. */
+export function buildFindJobSitesStarterPrompt(
+  context?: FindJobSitesPromptContext,
+): string {
+  const roles = (context?.targetRoles ?? [])
+    .map((role) => role.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  const headline = context?.headline?.trim() || null;
+  const roleLabel = roles.length > 0 ? roles.join(" / ") : headline;
+  const savedLocations = (context?.locations ?? [])
+    .map((place) => place.trim())
+    .filter(Boolean);
+  const currentLocation = context?.currentLocation?.trim() || null;
+  const dedupedLocations: string[] = [];
+  const addUniqueLocation = (place: string) => {
+    const normalized = place.toLowerCase();
+    const overlapsExisting = dedupedLocations.some((existing) => {
+      const existingLower = existing.toLowerCase();
+      return (
+        existingLower === normalized ||
+        existingLower.startsWith(`${normalized},`) ||
+        normalized.startsWith(`${existingLower},`)
+      );
+    });
+    if (!overlapsExisting) dedupedLocations.push(place);
+  };
+  for (const place of savedLocations) addUniqueLocation(place);
+  if (currentLocation) addUniqueLocation(currentLocation);
+  const locations = dedupedLocations.slice(0, 3);
+  const wantsRemote = (context?.workModes ?? []).some(
+    (mode) => mode.trim().toLowerCase() === "remote",
+  );
+
+  const scopeParts: string[] = [];
+  if (wantsRemote) scopeParts.push("remote");
+  if (locations.length > 0) scopeParts.push(locations.join(" / "));
+  const scopeText = scopeParts.length > 0 ? `${scopeParts.join(" and ")} ` : "";
+
+  if (roleLabel) {
+    return `Find and add verified job sites for my profile: direct company career boards (Greenhouse, Ashby, Lever) and ${scopeText}job boards for ${roleLabel} roles. Check each candidate first and skip anything unreachable or already in my list.`;
+  }
+  if (scopeParts.length > 0) {
+    return `Read my profile and find verified job sites to add: direct company career boards (Greenhouse, Ashby, Lever) and relevant ${scopeText}job boards for my roles. Check each candidate first and skip anything unreachable or already in my list.`;
+  }
+  return "Read my profile and find verified job sites to add: direct company career boards (Greenhouse, Ashby, Lever) and relevant regional or domain job boards for my target roles and area. Check each candidate first and skip anything unreachable or already in my list.";
+}
 
 /** A source's health in a sentence-case word or two. */
 function describeHealth(health: string): string {
@@ -44,6 +101,7 @@ export function ProfileJobSourcesTab(
   props: SiteDebugActions & {
     requestedFilter?: string | null;
     sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
+    assistantStarterContext?: FindJobSitesPromptContext | undefined;
   },
 ) {
   const { showToast } = useToast();
@@ -139,16 +197,27 @@ export function ProfileJobSourcesTab(
       setChanging(null);
     }
   };
+  const findSitesPrompt = buildFindJobSitesStarterPrompt(
+    props.assistantStarterContext,
+  );
   return (
     <section
       className="grid grid-cols-[minmax(0,1fr)] gap-4"
       aria-label="Job sites"
     >
-      <AddSites
-        onAdded={(id) => {
-          setActiveId(id);
-        }}
-      />
+      <div className="relative">
+        <AddSites
+          onAdded={(id) => {
+            setActiveId(id);
+          }}
+        />
+        <div className="mt-2 sm:absolute sm:top-0 sm:right-0 sm:mt-0">
+          <AskAssistantButton
+            label="Find sites with Assistant"
+            prompt={findSitesPrompt}
+          />
+        </div>
+      </div>
       {(list.error ?? detailError) ? (
         <p role="alert">{list.error ?? detailError}</p>
       ) : null}
