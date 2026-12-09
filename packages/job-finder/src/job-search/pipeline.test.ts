@@ -2442,3 +2442,303 @@ test("finishRead merges a late postedAt arriving during an in-flight detail read
   expect(foundRows).toHaveLength(1);
   expect(store.getJob(foundRows[0]!.id)?.postedAt).toBe(lateDate);
 });
+
+test("repeat sync skips fitJobs for unchanged cached and view-deferred (fit_stale=4) merged jobs while rescoring only changed content", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "ats-repeat",
+    label: "Synthetic ATS",
+    startingUrl: "https://job-boards.greenhouse.io/synthetic-repeat",
+  });
+  const unchangedUrl = `${target.startingUrl}/jobs/1001`;
+  const deferredUrl = `${target.startingUrl}/jobs/1002`;
+  const changedUrl = `${target.startingUrl}/jobs/1003`;
+
+  const initialSaved = store.saveFoundJobs({
+    searchId: "prior-search",
+    jobs: [
+      {
+        title: "Staff Platform Engineer",
+        company: "Synthetic Repeat Co",
+        location: "Remote",
+        workModes: ["remote"],
+        url: unchangedUrl,
+        applyUrl: null,
+        sourceId: target.id,
+        sourceLabel: target.label,
+        sourceJobId: "1001",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: "Full-time",
+        summary: null,
+        description: "Unchanged cached posting text.",
+        facts: { fullListingRead: true },
+      },
+      {
+        title: "Solutions Engineer",
+        company: "Synthetic Repeat Co",
+        location: "Remote, US",
+        workModes: ["remote"],
+        url: deferredUrl,
+        applyUrl: null,
+        sourceId: target.id,
+        sourceLabel: target.label,
+        sourceJobId: "1002",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: "Full-time",
+        summary: null,
+        description: "Old low-fit US-only posting text.",
+        facts: { fullListingRead: true },
+      },
+      {
+        title: "Backend Engineer",
+        company: "Synthetic Repeat Co",
+        location: "Remote",
+        workModes: ["remote"],
+        url: changedUrl,
+        applyUrl: null,
+        sourceId: target.id,
+        sourceLabel: target.label,
+        sourceJobId: "1003",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: "Full-time",
+        summary: null,
+        description: "Original description before role edit.",
+        facts: { fullListingRead: true },
+      },
+    ],
+  });
+  const [unchangedId, deferredId, changedId] = initialSaved.added as [
+    number,
+    number,
+    number,
+  ];
+  store.setFit([
+    { id: unchangedId, score: 82, summary: "Cached", reasons: [], gaps: [] },
+    { id: deferredId, score: 22, summary: "US only", reasons: [], gaps: [] },
+    { id: changedId, score: 68, summary: "Before edit", reasons: [], gaps: [] },
+  ]);
+  // Mark deferredId as view-deferred (fit_stale = 4), mimicking post-profile-edit state.
+  store.sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?").run(deferredId);
+
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic-repeat",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Backend Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 6,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-12-01T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Backend Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+  const settings = JobSearchSettingsSchema.parse({
+    depth: "quick",
+    postedWithin: "month",
+  });
+  const search = store.searches.start(settings, 1);
+  const source = sourceWork(target, true);
+  createSearchSourcesStore(store).plan(search.id, target, true);
+
+  const makeAtsCard = (
+    url: string,
+    title: string,
+    location: string,
+    sourceJobId: string,
+    listingText: string,
+  ): ListingCard => ({
+    url,
+    title,
+    text: `${title}\nCompany: Synthetic Repeat Co\nLocation: ${location}\nEmployment type: Full-time`,
+    cardFingerprint: title.toLowerCase(),
+    sourceId: target.id,
+    sourceLabel: target.label,
+    locationHint: location,
+    sourceJobId,
+    listingText,
+    providerFacts: {
+      company: "Synthetic Repeat Co",
+      location,
+      workModes: ["remote"],
+      employmentType: "Full-time",
+      salaryText: null,
+      applyUrl: null,
+      postedAt: null,
+    },
+  });
+
+  const cards: ListingCard[] = [
+    makeAtsCard(
+      unchangedUrl,
+      "Staff Platform Engineer",
+      "Remote",
+      "1001",
+      "Unchanged cached posting text.",
+    ),
+    makeAtsCard(
+      deferredUrl,
+      "Solutions Engineer",
+      "Remote, US",
+      "1002",
+      "Old low-fit US-only posting text.",
+    ),
+    makeAtsCard(
+      changedUrl,
+      "Backend Engineer",
+      "Remote",
+      "1003",
+      "Updated description with new Go and Kubernetes requirements.",
+    ),
+  ];
+
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(({ jobs }) =>
+    Promise.resolve(
+      jobs.map((job) => ({
+        id: job.id,
+        score: 88,
+        summary: "Re-scored after real content change",
+        reasons: [],
+        gaps: [],
+      })),
+    ),
+  );
+  const screenCards = vi.fn<JobSearchEngine["screenCards"]>((input) => {
+    const waveCards = input.cards;
+    const known = new Set(input.knownUrls(waveCards.map((c) => c.url)));
+    const refresh = new Set(input.refreshUrls ?? []);
+    return Promise.resolve({
+      related: waveCards.filter(
+        (card) => refresh.has(card.url) || !known.has(card.url),
+      ),
+      seen: [],
+      skipped: waveCards.filter(
+        (card) => known.has(card.url) && !refresh.has(card.url),
+      ).length,
+    });
+  });
+  const readListings = vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((card) => ({
+        title: card.title,
+        company: card.providerFacts!.company,
+        location: card.providerFacts!.location,
+        workModes: [...card.providerFacts!.workModes],
+        url: card.url,
+        applyUrl: card.providerFacts!.applyUrl,
+        sourceId: card.sourceId,
+        sourceLabel: card.sourceLabel,
+        sourceJobId: card.sourceJobId ?? null,
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: card.providerFacts!.employmentType,
+        summary: null,
+        description: card.listingText!,
+        facts: { fullListingRead: true },
+        ...(card.evidenceFingerprint
+          ? {
+              listingCardEvidence: {
+                url: card.url,
+                sourceId: card.sourceId,
+                fingerprint: card.evidenceFingerprint,
+              },
+            }
+          : {}),
+      })),
+      failures: [],
+    }),
+  );
+
+  const deps: JobSearchRunnerDeps = {
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn(),
+      screenCards,
+      readListings,
+      fitJobs,
+    },
+  };
+  const controller = new AbortController();
+  controllers.push(controller);
+  const fits = createFitQueue(
+    deps,
+    context,
+    controller.signal,
+    2,
+    () => {},
+    () => {},
+    settings,
+  );
+  const pipeline = createSearchPipeline({
+    deps,
+    context,
+    searchId: search.id,
+    settings,
+    signal: controller.signal,
+    fits,
+    sources: new Map([[target.id, source]]),
+    write: () => {},
+    settled: () => {},
+    count: () => {},
+    needsAccess: () => {},
+    browser: () => {},
+  });
+
+  await pipeline.start();
+  await pipeline.accept(source, cards);
+  await pipeline.drain();
+  await fits.drain();
+
+  // Only changedUrl entered refreshUrls -> readListings -> fitJobs!
+  expect(screenCards.mock.calls[0]?.[0].refreshUrls).toEqual([changedUrl]);
+  expect(
+    readListings.mock.calls.flatMap(([req]) => req.cards.map((c) => c.url)),
+  ).toEqual([changedUrl]);
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+  expect(fitJobs.mock.calls[0]![0].jobs.map((j) => j.id)).toEqual([changedId]);
+  expect(store.getJob(unchangedId)).toMatchObject({
+    fitScore: 82,
+    fitStale: false,
+  });
+  expect(
+    store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(deferredId),
+  ).toEqual({ fit_stale: 4 });
+  expect(store.getJob(changedId)).toMatchObject({
+    fitScore: 88,
+    fitStale: false,
+  });
+});

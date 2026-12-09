@@ -676,12 +676,18 @@ const TASK_REASONING_EFFORT_SETTINGS: Record<
   // extractJobsFromPage (39/39 recall) with zero quality regression. Still
   // overridable via NESTOR_AI_PAGE_READ_REASONING_EFFORT.
   page_read: { env: "NESTOR_AI_PAGE_READ_REASONING_EFFORT", fallback: "low" },
-  fit_batch: { env: "NESTOR_AI_FIT_REASONING_EFFORT", fallback: null },
-  // Which job-board listings are worth keeping, from title and place only.
-  // Kept on main effort: benchmark showed low was 0.68x (no speedup over high).
+  // Bulk batch fit scoring: medium preserves scoring quality while curbing
+  // runaway 11k+ thinking essays per batch. Individual listing reads,
+  // pre-resume vetting (listing_read), Apply, and Resume Writer keep full main
+  // effort. Overridable via NESTOR_AI_FIT_REASONING_EFFORT.
+  fit_batch: { env: "NESTOR_AI_FIT_REASONING_EFFORT", fallback: "medium" },
+  // Bulk board-card triage (title + structured card metadata + explicit
+  // workPlaces): low curbs ~95% invisible reasoning output while preserving
+  // recall. Pre-resume structured vetting uses listing_read so it keeps full
+  // main effort. Overridable via NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT.
   listing_screen: {
     env: "NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT",
-    fallback: null,
+    fallback: "low",
   },
   claim_check: {
     env: "NESTOR_AI_CLAIM_CHECK_REASONING_EFFORT",

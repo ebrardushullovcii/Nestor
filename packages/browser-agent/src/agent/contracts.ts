@@ -24,6 +24,7 @@ export type AgentExtractorPageType = "search_results" | "job_detail";
  */
 export type BrowserAgentReasoningTask =
   | "search"
+  | "listing_read"
   | "listing_screen"
   | "page_read"
   | "fit_batch"

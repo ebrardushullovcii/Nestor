@@ -1260,7 +1260,7 @@ export function writeFoundJobs(
        description = CASE WHEN ? THEN ?
          WHEN coalesce(json_extract(facts_json, '$.fullListingRead'), 0) = 0 AND length(?) > length(description) THEN ?
          ELSE description END,
-       facts_json = json_patch(facts_json, ?),
+       facts_json = CASE WHEN ? THEN json_patch(facts_json, ?) ELSE facts_json END,
        summary = CASE WHEN ? THEN ? ELSE coalesce(summary, ?) END,
        seniority = CASE WHEN ? THEN ? ELSE coalesce(seniority, ?) END,
        employment_type = CASE WHEN ? THEN ? ELSE coalesce(employment_type, ?) END,
@@ -1382,12 +1382,49 @@ export function writeFoundJobs(
     // A job with a sent application keeps the employer, role and posting it
     // was applied to. Only its own listing's read rewrites them; any other
     // listing of it adds its sighting.
+    const storedListingRow = match
+      ? (oldListing.get(match.job_id) as {
+          url: string;
+          apply_url: string | null;
+        })
+      : undefined;
     const held =
       match !== undefined &&
+      storedListingRow !== undefined &&
       hasSentApplication(sql, match.job_id) &&
-      normalizeUrl((oldListing.get(match.job_id) as { url: string }).url) !==
-        normalizeUrl(job.url);
+      normalizeUrl(storedListingRow.url) !== normalizeUrl(job.url);
     if (held) otherBoard = true;
+    // Even after a strong-key match (such as a repeat sighting of an
+    // aggregator URL already linked to a canonical ATS job), treat an
+    // incoming sighting from a different board as otherBoard unless it owns
+    // the saved listing URL/alias or upgrades an aggregator row whose
+    // apply_url already points at this employer board.
+    if (match && storedListingRow && !otherBoard) {
+      const normalizedStoredUrl = normalizeUrl(storedListingRow.url);
+      const normalizedIncomingUrl = normalizeUrl(job.url);
+      const ownUrlMatch =
+        normalizedStoredUrl === normalizedIncomingUrl ||
+        keys.listingUrls.has(normalizedStoredUrl) ||
+        Boolean(
+          sql("SELECT 1 FROM job_keys WHERE job_id=? AND key=?").get(
+            match.job_id,
+            `alias:${normalizedIncomingUrl}`,
+          ),
+        );
+      const upgradingFromAggregatorApplyTarget =
+        storedListingRow.apply_url !== null &&
+        (normalizeUrl(storedListingRow.apply_url) === normalizedIncomingUrl ||
+          (boardOf(storedListingRow.url) !==
+            boardOf(storedListingRow.apply_url) &&
+            boardOf(storedListingRow.apply_url) === boardOf(job.url)));
+      if (
+        !ownUrlMatch &&
+        !upgradingFromAggregatorApplyTarget &&
+        boardOf(storedListingRow.url) !== boardOf(job.url)
+      ) {
+        otherBoard = true;
+      }
+    }
 
     const postedAt = toMs(job.postedAt);
     const workModes = toWorkModeMask(job.workModes);
@@ -1516,23 +1553,42 @@ export function writeFoundJobs(
         id,
         id,
       );
-      const replaces = held ? 0 : fullRead;
-      const facts = fullRead
-        ? held
-          ? { applyLinkFollowedUrl: job.facts?.applyLinkFollowedUrl }
+      const existingFullRead = Number(
+        (
+          sql(
+            "SELECT coalesce(json_extract(facts_json, '$.fullListingRead'), 0) AS full_read FROM job_details WHERE job_id=?",
+          ).get(id) as { full_read: number } | undefined
+        )?.full_read ?? 0,
+      );
+      // Another board's sighting must not overwrite an already-complete saved
+      // listing's own description or card facts (and spuriously fire fit triggers).
+      const preserveOwnFacts = held || (otherBoard && existingFullRead === 1);
+      const replaces = preserveOwnFacts ? 0 : fullRead;
+      const factsPatch = fullRead
+        ? preserveOwnFacts
+          ? job.facts?.applyLinkFollowedUrl !== undefined
+            ? { applyLinkFollowedUrl: job.facts.applyLinkFollowedUrl }
+            : undefined
           : job.facts
-        : held
+        : preserveOwnFacts
           ? undefined
           : {
-              listingLocation: job.facts?.listingLocation,
-              listingCardText: job.facts?.listingCardText,
+              ...(job.facts?.listingLocation !== undefined
+                ? { listingLocation: job.facts.listingLocation }
+                : {}),
+              ...(job.facts?.listingCardText !== undefined
+                ? { listingCardText: job.facts.listingCardText }
+                : {}),
             };
+      const hasFactsPatch =
+        factsPatch !== undefined && Object.keys(factsPatch).length > 0;
       refreshDetails.run(
         replaces,
         job.description,
         job.description,
         job.description,
-        JSON.stringify(facts ?? {}),
+        hasFactsPatch ? 1 : 0,
+        hasFactsPatch ? JSON.stringify(factsPatch) : "{}",
         ...[
           job.summary,
           job.seniority,

@@ -36,6 +36,36 @@ export function describeRemoteHandling(config: AgentConfig): string | null {
  * could take a job. They belong to the person, not the site, and sit in the
  * part of the prompt every site of one search shares.
  */
+function canonicalizeValue(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      return value.map((entry: unknown) => canonicalizeValue(entry, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (value && typeof value === "object") {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+          .filter(([, entry]) => entry !== undefined)
+          .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+          .map(([key, entry]) => [key, canonicalizeValue(entry, seen)]),
+      );
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return value;
+}
+
 export function wherePersonCanWork(config: AgentConfig) {
   const profile = config.userProfile;
   return {
@@ -59,10 +89,14 @@ export function wherePersonCanWork(config: AgentConfig) {
         }
       : {}),
     ...(config.countryOptionFallbacks?.length
-      ? { countryOptionFallbacks: config.countryOptionFallbacks }
+      ? {
+          countryOptionFallbacks: canonicalizeValue(
+            config.countryOptionFallbacks,
+          ),
+        }
       : {}),
     ...(config.savedAnswers?.length
-      ? { savedAnswers: config.savedAnswers }
+      ? { savedAnswers: canonicalizeValue(config.savedAnswers) }
       : {}),
   };
 }
@@ -144,7 +178,6 @@ export function createJobSearchPrompts(
       return {
         system: [
           KEYBOARD_INSTRUCTIONS,
-          `Today's UTC date is ${today}.`,
           "Pre-writer posting verification: verify whether this supplied vacancy is currently open and eligible for this candidate before a tailored resume is written. Never apply.",
           "Confirm live open status and hard eligibility directly on the employer's own live posting. Keep the requested listing identity separate from the page you land on. Do NOT stop on a third-party job board or aggregator page just because a description is visible there: follow the Apply or employer posting link to the employer's live posting whenever the current page is a job board or leaves hiring-country, physical-residence, or work-authorization scope unconfirmed. Check the posting's header, location metadata (including multi-location lists), URL/country labels, full description, explicit required spoken/written languages, and any visible application-entry eligibility or cooldown notices — not only the prose body. Preserve this vacancy's own full text, live employer location, and any real direct application URL shown (never record a login, account, error, or blog/article URL as applicationUrl or canonicalUrl; leave applicationUrl null when no direct employer apply URL exists). Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone.",
           LISTING_INDEX_GUIDANCE,
@@ -153,6 +186,7 @@ export function createJobSearchPrompts(
           buildSharedEligibilityGuidance(),
           describeBrowserPermissions(config),
           "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use the browser's imported session, prepare_saved_sign_in for a vault login, and the observed Google sign-in controls when needed. Passwords stay in the vault. Attempt sign-in and site checks before handing off a missing secret, non-email MFA or a real attempt that still failed on the open page. Finish with the exact outcome for this vacancy.",
+          `Today's UTC date is ${today}.`,
         ].join("\n"),
         user: [
           `This site: ${promptContext.siteLabel}.`,
@@ -302,10 +336,6 @@ export function createJobSearchPrompts(
     packet ? null : buildSharedEligibilityGuidance(),
     ACCESS_BLOCKER_GUIDANCE,
     packet ? null : remoteHandling,
-    !packet && searchIntent
-      ? `The person asked for: ${JSON.stringify(searchIntent)}. Interpret this request with their full profile in mind. ${selectivity === "best_matches" ? "Best matches only keeps the saved target roles, locations, and work modes as hard filters. This request may narrow them but cannot override them. If no job can satisfy both the request and those filters, save no jobs: do not fall back to the saved role when the person asked for a different role instead. Explain the conflict in your finish reason and tell the person which saved preference needs changing." : "It may narrow or redirect the saved target roles and defaults below."}`
-      : null,
-    packet ? null : (postingWindow ?? freshnessInstruction),
     "",
     "About the person:",
     config.userProfile.headline
@@ -375,6 +405,10 @@ export function createJobSearchPrompts(
           "Your finish reason is what the person reads. Use ordinary language and source names; leave out tool names and internal identifiers. Explain matches and exclusions without claiming saved or new result counts: the app calculates those after duplicate checks. Never state how many jobs the site has unless the page itself showed that number, and never call every result a strong fit. Say how far you got (for example, pages 1 to 13 of 24) and whether results were left unvisited, which pages you were on, what you tried, what the site did, and what they would have to do themselves. 'The listings load, but every posting opens a sign-in page before the details' is a report; 'could not complete' is not.",
         ]),
     "",
+    !packet && searchIntent
+      ? `The person asked for: ${JSON.stringify(searchIntent)}. Interpret this request with their full profile in mind. ${selectivity === "best_matches" ? "Best matches only keeps the saved target roles, locations, and work modes as hard filters. This request may narrow them but cannot override them. If no job can satisfy both the request and those filters, save no jobs: do not fall back to the saved role when the person asked for a different role instead. Explain the conflict in your finish reason and tell the person which saved preference needs changing." : "It may narrow or redirect the saved target roles and defaults below."}`
+      : null,
+    packet ? null : (postingWindow ?? freshnessInstruction),
     `This site: ${promptContext.siteLabel}.`,
     goal,
     learned.length > 0

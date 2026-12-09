@@ -163,8 +163,9 @@ test.each([
 );
 
 test.each([
-  [undefined, "high"],
+  [undefined, "medium"],
   ["low", "low"],
+  ["high", "high"],
 ] as const)(
   "bundled fit effort honors %s while a full read keeps its own effort",
   async (override, expected) => {

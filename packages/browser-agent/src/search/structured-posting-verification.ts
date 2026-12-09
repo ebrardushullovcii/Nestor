@@ -303,7 +303,7 @@ export async function verifyStructuredAtsPosting(
           ...(input.onStreamEvent
             ? { onStreamEvent: input.onStreamEvent }
             : {}),
-          reasoningTask: "listing_screen",
+          reasoningTask: "listing_read",
           includeUsage: true,
           oneShot: true,
           stableSystem: VERIFICATION_SYSTEM_PROMPT,
@@ -356,7 +356,7 @@ export async function verifyStructuredAtsPosting(
       }
 
       input.signal?.throwIfAborted();
-      if (reply.usage) input.onUsage?.(reply.usage, "listing_screen");
+      if (reply.usage) input.onUsage?.(reply.usage, "listing_read");
 
       if (reply.toolCalls?.length) {
         messages.push({

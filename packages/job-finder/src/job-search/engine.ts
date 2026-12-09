@@ -260,7 +260,6 @@ export function createListingSearchEngine(deps: {
       settings.depth === "thorough"
         ? ("wide_net" as const)
         : ("related_roles" as const),
-    request: settings.note,
     workPlaces: buildRoleScreenWorkPlaces({
       profile: context.profile,
       searchPreferences: context.searchPreferences,
@@ -272,6 +271,7 @@ export function createListingSearchEngine(deps: {
         ? { savedAnswers: context.savedAnswers }
         : {}),
     }),
+    request: settings.note,
   });
 
   return {

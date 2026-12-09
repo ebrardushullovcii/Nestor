@@ -416,7 +416,7 @@ export function getJob(
     record.salary_currency !== null;
   const facts = JobListingFactsSchema.parse(JSON.parse(record.facts_json));
   return {
-    ...toRow(record),
+    ...toRow(record, forFit),
     url: record.url,
     applyUrl: record.apply_url,
     seenAt: toIso(record.seen_at),

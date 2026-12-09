@@ -617,8 +617,25 @@ describe("verifyStructuredAtsPosting", () => {
       },
     };
 
+    const usageStages: string[] = [];
     const result = await verifyStructuredAtsPosting({
-      client,
+      client: {
+        chatWithTools: async (messages, tools, options) => {
+          const reply = await client.chatWithTools(messages, tools, options);
+          return {
+            ...reply,
+            usage: {
+              inputTokens: 100,
+              cachedInputTokens: 0,
+              outputTokens: 20,
+              reasoningTokens: 0,
+            },
+          };
+        },
+      },
+      onUsage: (_usage, stage) => {
+        usageStages.push(stage);
+      },
       conversationKey: "structured-vetting:profile-synthetic-1",
       today: "2026-12-08",
       profile: syntheticProfile,
@@ -627,7 +644,8 @@ describe("verifyStructuredAtsPosting", () => {
     });
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.options?.reasoningTask).toBe("listing_screen");
+    expect(calls[0]?.options?.reasoningTask).toBe("listing_read");
+    expect(usageStages).toEqual(["listing_read"]);
     expect(calls[0]?.options?.oneShot).toBe(true);
     expect(calls[0]?.options?.stableSystem).toBeTruthy();
     expect(calls[0]?.options?.stableLead).toBeTruthy();

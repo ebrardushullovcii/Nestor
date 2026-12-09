@@ -1,5 +1,7 @@
 import type { FoundJob } from "@nestor/contracts";
 import { afterEach, expect, test } from "vitest";
+import { createApplicationStore } from "./applications";
+import { invalidateEmployerFits } from "./confirmed-submission-details";
 import { openJobStore } from "./job-store";
 
 const store = openJobStore(":memory:");
@@ -667,4 +669,160 @@ test("previewSavedJobsRescore returns zeroed preview on empty store and realisti
   expect(preview.estimatedListCostUsd).toBeLessThanOrEqual(6.0);
   expect(preview.estimatedAllowanceUsd).toBeGreaterThanOrEqual(2.5);
   expect(preview.estimatedAllowanceUsd).toBeLessThanOrEqual(3.6);
+});
+
+test("syncFitContext and invalidateEmployerFits skip dead/terminal shortlisted rows while still marking actionable rows stale", () => {
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 10 }, (_, index) => ({
+      ...job(index + 1),
+      company: "Acme Corp",
+    })),
+  });
+  const [
+    actionableUnvetted,
+    actionableReadyResume,
+    actionableRecoverableVet,
+    failedVet,
+    stoppedApp,
+    failedApp,
+    submittedApp,
+    uncertainApp,
+    needsYouApp,
+    archivedTracker,
+  ] = saved.added as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const now = Date.now();
+  store.syncFitContext("ctx-v21", "inputsA:21");
+  store.setFit(
+    saved.added.map((id) => ({
+      id,
+      score: 72,
+      summary: "Scored",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  store.setStage(saved.added, "shortlisted");
+
+  // Seed resumes / applications / tracker states mirroring real dead shortlisted backlog.
+  const insertResume = store.sql(
+    `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read)
+     VALUES (?, 'tailored', ?, ?, ?, ?)`,
+  );
+  insertResume.run(actionableReadyResume, "ready", now, null, 0);
+  insertResume.run(
+    actionableRecoverableVet,
+    "failed",
+    now,
+    "Temporary challenge",
+    1,
+  );
+  insertResume.run(
+    failedVet,
+    "failed",
+    now,
+    "Region ineligible: US only",
+    0,
+  );
+
+  const insertApp = store.sql(
+    `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at)
+     VALUES (?, 'autonomous_submit', ?, ?, ?, ?)`,
+  );
+  insertApp.run(stoppedApp, "stopped", now, now, null);
+  insertApp.run(failedApp, "failed", now, now, null);
+  insertApp.run(submittedApp, "submitted", now, now, now);
+  insertApp.run(uncertainApp, "uncertain", now, now, null);
+  insertApp.run(needsYouApp, "needs_you", now, now, null);
+
+  store
+    .sql(
+      `INSERT INTO tracker (job_id, status, status_at, archived_at)
+       VALUES (?, 'not_sent', ?, ?)`,
+    )
+    .run(archivedTracker, now, now);
+
+  const staleOf = (id: number) =>
+    (
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+        fit_stale: number;
+      }
+    ).fit_stale;
+
+  // 1. Scorer-version bump (:21 -> :22): ONLY actionable shortlisted rows get fit_stale=1.
+  expect(store.syncFitContext("ctx-v22", "inputsA:22")).toBe(true);
+  expect(staleOf(actionableUnvetted)).toBe(1);
+  expect(staleOf(actionableReadyResume)).toBe(1);
+  expect(staleOf(actionableRecoverableVet)).toBe(1);
+  expect(staleOf(failedVet)).toBe(0);
+  expect(staleOf(stoppedApp)).toBe(0);
+  expect(staleOf(failedApp)).toBe(0);
+  expect(staleOf(submittedApp)).toBe(0);
+  expect(staleOf(uncertainApp)).toBe(0);
+  expect(staleOf(needsYouApp)).toBe(0);
+  expect(staleOf(archivedTracker)).toBe(0);
+  expect(store.unscoredJobIds(20).sort((a, b) => a - b)).toEqual(
+    [actionableUnvetted, actionableReadyResume, actionableRecoverableVet].sort(
+      (a, b) => a - b,
+    ),
+  );
+
+  // Reset all to 0 and test Profile/Goals edit.
+  store.sql("UPDATE jobs SET fit_stale=0").run();
+  expect(store.syncFitContext("ctx-v22-edit", "inputsB:22")).toBe(true);
+  expect(staleOf(actionableUnvetted)).toBe(1);
+  expect(staleOf(actionableReadyResume)).toBe(1);
+  expect(staleOf(actionableRecoverableVet)).toBe(1);
+  // Parked needs_you and unresolved uncertain rows are view-deferred (4), NOT auto-queued (1).
+  expect(staleOf(needsYouApp)).toBe(4);
+  expect(staleOf(uncertainApp)).toBe(4);
+  // Terminal rows are skipped completely (0).
+  expect(staleOf(failedVet)).toBe(0);
+  expect(staleOf(stoppedApp)).toBe(0);
+  expect(staleOf(failedApp)).toBe(0);
+  expect(staleOf(submittedApp)).toBe(0);
+  expect(staleOf(archivedTracker)).toBe(0);
+
+  // Reset all to 0 and test saved-answers-only edit.
+  store.sql("UPDATE jobs SET fit_stale=0").run();
+  expect(store.syncFitContext("ctx-v22-answers", "inputsB:22")).toBe(true);
+  expect(staleOf(actionableUnvetted)).toBe(4);
+  expect(staleOf(needsYouApp)).toBe(4);
+  expect(staleOf(failedVet)).toBe(0);
+  expect(staleOf(stoppedApp)).toBe(0);
+  expect(staleOf(archivedTracker)).toBe(0);
+
+  // Reset all to 0 and verify employer-history invalidation (on submission)
+  // likewise skips dead/terminal shortlisted siblings while refreshing actionable ones.
+  store.sql("UPDATE jobs SET fit_stale=0").run();
+  void createApplicationStore(store);
+  invalidateEmployerFits(store, "Acme Corp");
+  expect(staleOf(actionableUnvetted)).toBe(1);
+  expect(staleOf(actionableReadyResume)).toBe(1);
+  expect(staleOf(actionableRecoverableVet)).toBe(1);
+  expect(staleOf(needsYouApp)).toBe(4);
+  expect(staleOf(uncertainApp)).toBe(1);
+  expect(staleOf(failedVet)).toBe(0);
+  expect(staleOf(stoppedApp)).toBe(0);
+  expect(staleOf(failedApp)).toBe(0);
+  expect(staleOf(submittedApp)).toBe(0);
+  expect(staleOf(archivedTracker)).toBe(0);
+
+  // Moving a failed-resume row back to `found` unfreezes it so subsequent
+  // profile edits mark it view-deferred (`fit_stale = 4`).
+  store.setStage([failedVet], "found");
+  store.sql("UPDATE jobs SET fit_stale=0 WHERE id=?").run(failedVet);
+  expect(store.syncFitContext("ctx-v22-edit-2", "inputsC:22")).toBe(true);
+  expect(staleOf(failedVet)).toBe(4);
 });

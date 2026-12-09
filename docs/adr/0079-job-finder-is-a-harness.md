@@ -92,9 +92,14 @@ reasoning effort on mechanical discovery steps (`#611`):
 
 Per the owner's 2026-12-02 direction, mechanical `page_read` and
 `extractJobsFromPage` default to `low` reasoning effort (overridable via
-`NESTOR_AI_PAGE_READ_REASONING_EFFORT`). All decision steps (`apply`,
-`resume_writer`, `fit_batch`, `site_check`, `search`, `listing_screen`,
-`claim_check`, and `resume_import`) remain at `high`.
+`NESTOR_AI_PAGE_READ_REASONING_EFFORT`). Following the 2026-12-09 cost audit
+and owner approval for quality-preserving bulk-triage effort tuning (with zero
+output-token caps), bulk `listing_screen` defaults to `low` (overridable via
+`NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT`) and bulk `fit_batch` defaults to
+`medium` (overridable via `NESTOR_AI_FIT_REASONING_EFFORT`). All high-stakes
+decision steps (`apply`, `resume_writer`, `listing_read` including pre-resume
+vetting and individual `assessJobFit`, `site_check`, `search`, `claim_check`,
+and `resume_import`) remain at `high`.
 
 ### Superseded decisions
 

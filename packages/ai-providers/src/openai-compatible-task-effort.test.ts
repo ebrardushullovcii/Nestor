@@ -237,7 +237,7 @@ const claimInput = {
 };
 
 test.each(["high", "medium"])(
-  "decision tasks inherit main effort %s while mechanical page_read defaults to low",
+  "high-stakes decision tasks inherit main effort %s while bulk extraction/triage default to low/medium",
   async (effort) => {
     const requests = captureEfforts();
     const client = createJobFinderAiClientFromEnvironment(
@@ -259,6 +259,7 @@ test.each(["high", "medium"])(
     await turn("resume_import");
     await turn("claim_check");
     await turn("resume_writer");
+    await turn("listing_read");
     await turn(undefined);
     await client.extractJobsFromPage({
       pageText: "Analyst at Northwind",
@@ -280,15 +281,16 @@ test.each(["high", "medium"])(
     });
 
     expect(requests.map((request) => request.effort)).toEqual([
-      effort, // search
-      effort, // listing screen
+      effort, // search (including browser vetting)
+      "low", // bulk listing_screen triage
       effort, // apply
       effort, // resume import
       effort, // claim check
       effort, // resume writer
+      effort, // listing_read (including structured ATS vetting)
       "high", // untagged turn
       "low", // mechanical page extraction (page_read default)
-      effort, // batch scoring
+      "medium", // bulk fit_batch scoring
       effort, // resume claim check
       effort, // individual fit assessment
     ]);
@@ -504,9 +506,11 @@ test("extractJobsFromPage uses page_read low effort by default (with or without 
   ]);
 });
 
-test("resolveTaskReasoningEffortsFromEnvironment defaults mechanical page_read to low and honors explicit env overrides", () => {
+test("resolveTaskReasoningEffortsFromEnvironment defaults mechanical bulk triage to low/medium while keeping high-stakes tasks on main effort and honoring explicit env overrides", () => {
   expect(resolveTaskReasoningEffortsFromEnvironment({})).toEqual({
     page_read: "low",
+    fit_batch: "medium",
+    listing_screen: "low",
   });
   expect(
     resolveTaskReasoningEffortsFromEnvironment({
@@ -521,4 +525,87 @@ test("resolveTaskReasoningEffortsFromEnvironment defaults mechanical page_read t
     fit_batch: "low",
     listing_screen: "none",
   });
+});
+
+test("right-sizing bulk triage effort never injects task-level max_output_tokens or max_tokens caps (ADR 0079)", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(
+        JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<
+          string,
+          unknown
+        >,
+      );
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "{}" }, finish_reason: "stop" }],
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      );
+    }),
+  );
+
+  // Use a model without a published route ceiling so neither max_tokens nor max_output_tokens is sent.
+  const client = createJobFinderAiClientFromEnvironment(
+    createEnvironment({
+      ...ownerEnvironment,
+      NESTOR_AI_MODEL: "custom-model-no-fixed-limit",
+    }),
+  );
+  for (const reasoningTask of [
+    "listing_screen",
+    "page_read",
+    "fit_batch",
+    "apply",
+    "resume_writer",
+    "listing_read",
+  ] as const) {
+    await client.chatWithTools!(
+      [{ role: "user", content: "Synthetic request" }],
+      [],
+      { reasoningTask },
+    );
+  }
+  expect(bodies.map((body) => body.reasoning_effort)).toEqual([
+    "low",
+    "low",
+    "medium",
+    "high",
+    "high",
+    "high",
+  ]);
+  for (const body of bodies) {
+    expect(body).not.toHaveProperty("max_tokens");
+    expect(body).not.toHaveProperty("max_output_tokens");
+  }
+
+  // On configured routes, every task keeps the full model output limit with zero task-level caps.
+  bodies.length = 0;
+  const configuredClient = createJobFinderAiClientFromEnvironment(
+    createEnvironment({
+      ...ownerEnvironment,
+      NESTOR_AI_MODEL: "deepseek-v4.1-flash",
+    }),
+  );
+  for (const reasoningTask of [
+    "listing_screen",
+    "page_read",
+    "fit_batch",
+    "apply",
+    "resume_writer",
+    "listing_read",
+  ] as const) {
+    await configuredClient.chatWithTools!(
+      [{ role: "user", content: "Synthetic request" }],
+      [],
+      { reasoningTask },
+    );
+  }
+  expect(bodies.map((body) => body.max_tokens)).toEqual([
+    384_000, 384_000, 384_000, 384_000, 384_000, 384_000,
+  ]);
 });
