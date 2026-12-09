@@ -93,7 +93,11 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
         taskIds: TaskIdsSchema,
         answer: z.string().trim().min(1).max(20000),
         answerScope: NeedsYouAnswerScopeSchema,
-        profileTarget: ProfileAnswerTargetSchema.optional(),
+        /**
+         * The Profile field a global answer fills. null: saved answers only.
+         * Omitted: the field the model named, else a standing fact.
+         */
+        profileTarget: ProfileAnswerTargetSchema.nullable().optional(),
       })
       .strict(),
     output: UndoSchema.extend({
@@ -112,8 +116,11 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
     output: UndoSchema.extend({
       skipped: z.number().int().nonnegative(),
       closedItems: z.number().int().nonnegative(),
-      /** Applications a run is working on right now; left as they are. */
-      running: z.number().int().nonnegative(),
+      /**
+       * Applications left as they are: a run is working on them, a send
+       * waits for its proof, or the posting closed (Archive closed settles it).
+       */
+      kept: z.number().int().nonnegative(),
     }),
   },
   park_needs_you: {

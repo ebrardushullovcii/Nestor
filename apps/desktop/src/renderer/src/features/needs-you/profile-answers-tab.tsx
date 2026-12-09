@@ -59,33 +59,86 @@ function useProfileFacts() {
   return { overview, error, refresh };
 }
 
+const PAGE = 200;
+
 function useSavedAnswers(text: string) {
   const [rows, setRows] = useState<SavedFormAnswerSummary[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [siteScopedTotal, setSiteScopedTotal] = useState(0);
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
+  const shown = useRef(PAGE);
   const refresh = useCallback(async () => {
     const read = ++latest.current;
     try {
-      const page = await window.nestor.needsYou.run("list_form_answers", {
+      // Keeps every row already shown, page by page.
+      const all: SavedFormAnswerSummary[] = [];
+      let after = 0;
+      let page;
+      do {
+        page = await window.nestor.needsYou.run("list_form_answers", {
+          text,
+          after,
+          limit: PAGE,
+        });
+        all.push(...page.rows);
+        after = page.nextCursor ?? 0;
+      } while (page.nextCursor !== null && all.length < shown.current);
+      const scoped = await window.nestor.needsYou.run("list_form_answers", {
         text,
-        limit: 200,
+        limit: 1,
+        siteScoped: true,
       });
       if (read === latest.current) {
-        setRows(page.rows);
+        setRows(all);
+        setTotal(page.total);
+        setNextCursor(page.nextCursor);
+        setSiteScopedTotal(scoped.total);
         setError(null);
       }
     } catch (reason) {
       if (read === latest.current) setError(describeError(reason));
     }
   }, [text]);
+  const loadMore = useCallback(() => {
+    shown.current += PAGE;
+    void refresh();
+  }, [refresh]);
   useEffect(() => {
+    shown.current = PAGE;
     void refresh();
     return window.nestor.jobs.onChange((change) => {
       if (change.cause === "saved_answers" || change.cause === "application")
         void refresh();
     });
   }, [refresh]);
-  return { rows, error, refresh };
+  return {
+    rows,
+    total,
+    siteScopedTotal,
+    nextCursor,
+    error,
+    refresh,
+    loadMore,
+  };
+}
+
+/** Every answer kept to one site that matches the filter, past any page. */
+async function siteScopedIds(text: string): Promise<number[]> {
+  const ids: number[] = [];
+  let after = 0;
+  for (;;) {
+    const page = await window.nestor.needsYou.run("list_form_answers", {
+      text,
+      after,
+      limit: PAGE,
+      siteScoped: true,
+    });
+    ids.push(...page.rows.map((row) => row.id));
+    if (page.nextCursor === null) return ids;
+    after = page.nextCursor;
+  }
 }
 
 const siteLabel = (origin: string) => {
@@ -112,22 +165,26 @@ export function ProfileAnswersTab() {
   const [busy, setBusy] = useState(false);
   const [newFact, setNewFact] = useState("");
 
-  const patch = async (input: PatchProfileInput) => {
+  const patch = async (input: PatchProfileInput): Promise<boolean> => {
     try {
       await window.nestor.jobs.run("patch_profile", input);
       await facts.refresh();
       showToast({ title: "Saved to Profile.", tone: "success" });
+      return true;
     } catch (reason) {
       showToast({ title: describeError(reason), tone: "warning" });
+      return false;
     }
   };
   const fields = facts.overview?.fields;
   const standing = facts.overview?.lists[STANDING] ?? [];
-  const siteScoped = (saved.rows ?? []).filter((row) => row.scope.siteOrigin);
-  const promote = (ids: number[]) => {
+  const promote = (ids: number[] | "all") => {
     setBusy(true);
     void undoable(
-      () => runTriage("promote_form_answers", { ids }),
+      async () =>
+        runTriage("promote_form_answers", {
+          ids: ids === "all" ? await siteScopedIds(text) : ids,
+        }),
       (result) =>
         `Using ${result.promoted === 1 ? "this answer" : `${result.promoted.toLocaleString()} answers`} on every site.${result.queued ? ` ${result.queued.toLocaleString()} ${result.queued === 1 ? "application continues" : "applications continue"}.` : ""}`,
     ).finally(() => setBusy(false));
@@ -160,10 +217,10 @@ export function ProfileAnswersTab() {
           <FactInput
             disabled={!fields}
             hint={fact.hint}
-            key={`${fact.field}:${fields?.[fact.field] ?? ""}`}
+            key={fact.field}
             label={fact.label}
             onSave={(value) =>
-              void patch({ fields: { [fact.field]: value || null } })
+              patch({ fields: { [fact.field]: value || null } })
             }
             value={fields?.[fact.field] ?? ""}
           />
@@ -286,7 +343,7 @@ export function ProfileAnswersTab() {
             <h3 className="font-medium">
               Saved answers{" "}
               <span className="text-foreground-muted">
-                {(saved.rows?.length ?? 0).toLocaleString()}
+                {saved.total.toLocaleString()}
               </span>
             </h3>
             <p className="text-(length:--text-small) text-foreground-soft">
@@ -294,16 +351,16 @@ export function ProfileAnswersTab() {
               everywhere.
             </p>
           </div>
-          {siteScoped.length ? (
+          {saved.siteScopedTotal ? (
             <Button
               disabled={busy}
-              onClick={() => promote(siteScoped.map((row) => row.id))}
+              onClick={() => promote("all")}
               size="sm"
               variant="outline"
             >
-              {siteScoped.length === 1
+              {saved.siteScopedTotal === 1
                 ? "Apply it everywhere"
-                : `Apply all ${siteScoped.length.toLocaleString()} everywhere`}
+                : `Apply all ${saved.siteScopedTotal.toLocaleString()} everywhere`}
             </Button>
           ) : null}
         </div>
@@ -393,6 +450,16 @@ export function ProfileAnswersTab() {
             ))}
           </ul>
         )}
+        {saved.nextCursor !== null && saved.rows?.length ? (
+          <Button
+            className="justify-self-start"
+            onClick={saved.loadMore}
+            size="sm"
+            variant="ghost"
+          >
+            Show more
+          </Button>
+        ) : null}
       </section>
     </div>
   );
@@ -404,14 +471,27 @@ function FactInput(props: {
   hint: string;
   value: string;
   disabled: boolean;
-  onSave: (value: string) => void;
+  onSave: (value: string) => Promise<boolean>;
 }) {
   const [value, setValue] = useState(props.value);
   const saved = useRef(props.value);
+  const saving = useRef(false);
+  // A change from elsewhere shows here unless the person is mid-edit.
+  useEffect(() => {
+    setValue((current) =>
+      current.trim() === saved.current ? props.value : current,
+    );
+    saved.current = props.value;
+  }, [props.value]);
   const commit = () => {
-    if (value.trim() === saved.current) return;
-    saved.current = value.trim();
-    props.onSave(value.trim());
+    const next = value.trim();
+    if (next === saved.current || saving.current) return;
+    saving.current = true;
+    void props.onSave(next).then((ok) => {
+      saving.current = false;
+      // Only a save that went through counts; a failed one can be retried.
+      if (ok) saved.current = next;
+    });
   };
   return (
     <label className="grid gap-1.5">

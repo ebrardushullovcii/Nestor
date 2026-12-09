@@ -41,6 +41,9 @@ import type { Task } from "./needs-you";
 import { createProfileStore } from "./profile-store";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
+/** The country a question is asked for: its hiring country, else its scope. */
+const EFFECTIVE_COUNTRY = `COALESCE(NULLIF(CASE WHEN json_valid(t.ask_reason_json)
+  THEN json_extract(t.ask_reason_json, '$.eligibilityContext.country') END, ''), t.country)`;
 const STANDING_FACTS = "applicationFacts.standingFacts";
 
 type Row = Record<string, SQLInputValue>;
@@ -60,6 +63,15 @@ const KEYS: Record<UndoTable, readonly string[]> = {
   form_answers: ["id"],
   profile: ["id"],
   profile_items: ["id"],
+};
+const RESTORE_ORDER: Record<UndoTable, number> = {
+  profile: 0,
+  profile_items: 0,
+  form_answers: 0,
+  applications: 1,
+  application_needs_you: 2,
+  needs_you_drafts: 3,
+  needs_you: 4,
 };
 interface UndoItem {
   table: UndoTable;
@@ -140,13 +152,23 @@ function createJournal(store: JobStore) {
       const tables = new Set<UndoTable>();
       let changed = 0;
       let skipped = 0;
-      for (const item of [...items].reverse()) {
+      // Parents before the rows that point at them; an item reopens last,
+      // once its applications and links are back.
+      const ordered = [...items].sort(
+        (a, b) => RESTORE_ORDER[a.table] - RESTORE_ORDER[b.table],
+      );
+      const applicationsBefore = new Map(
+        items
+          .filter((item) => item.table === "applications")
+          .map((item) => [Number(item.key.id), item.before]),
+      );
+      for (const item of ordered) {
         if (!same(read(item.table, item.key), item.after)) {
           skipped++;
           continue;
         }
         const before = item.before;
-        if (before && conflicts(item.table, before)) {
+        if (before && conflicts(item.table, before, applicationsBefore)) {
           skipped++;
           continue;
         }
@@ -168,8 +190,28 @@ function createJournal(store: JobStore) {
       return { changed, skipped, tables };
     },
   };
-  /** A restored row may not take another row's unique place. */
-  function conflicts(table: UndoTable, before: Row): boolean {
+  /**
+   * A restored row may not take another row's unique place, point at a row
+   * that is gone, tie an item to an application that has moved on, or
+   * reopen an item nothing waits on any more.
+   */
+  function conflicts(
+    table: UndoTable,
+    before: Row,
+    applicationsBefore: ReadonlyMap<number, Row | null>,
+  ): boolean {
+    if (table === "application_needs_you") {
+      const application = read("applications", { id: before.application_id! });
+      if (!application || !read("needs_you", { id: before.task_id! }))
+        return true;
+      // The link returns only to the application as the action found it.
+      const earlier = applicationsBefore.get(Number(before.application_id));
+      return earlier !== undefined
+        ? !same(application, earlier)
+        : application.attempt !== before.attempt;
+    }
+    if (table === "needs_you_drafts")
+      return !read("needs_you", { id: before.task_id! });
     if (table === "form_answers")
       return !!sql(
         "SELECT 1 FROM form_answers WHERE answer_key = ? AND country = ? AND site_origin = ? AND id <> ?",
@@ -180,14 +222,24 @@ function createJournal(store: JobStore) {
         before.id!,
       );
     if (table === "needs_you" && before.resolved_at === null)
-      return !!sql(
-        "SELECT 1 FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ? AND site_origin = ? AND resolved_at IS NULL AND id <> ?",
-      ).get(
-        before.kind!,
-        before.answer_key!,
-        before.country!,
-        before.site_origin!,
-        before.id!,
+      return (
+        !!sql(
+          "SELECT 1 FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ? AND site_origin = ? AND resolved_at IS NULL AND id <> ?",
+        ).get(
+          before.kind!,
+          before.answer_key!,
+          before.country!,
+          before.site_origin!,
+          before.id!,
+        ) ||
+        !sql(`SELECT 1 WHERE EXISTS (SELECT 1 FROM application_needs_you n
+            JOIN applications a ON a.id = n.application_id
+            WHERE n.task_id = ? AND n.attempt <= a.attempt
+              AND a.state IN ('queued', 'running', 'needs_you', 'failed'))
+          OR EXISTS (SELECT 1 FROM source_needs_you WHERE task_id = ?)`).get(
+          before.id!,
+          before.id!,
+        )
       );
     if (table === "applications" && before.job_id != null)
       return !sql("SELECT 1 FROM jobs WHERE id = ?").get(before.job_id);
@@ -242,6 +294,8 @@ export interface NeedsYouBulkDeps {
   validateAnswer: (task: Task, answer: string) => string;
   resolve: (task: Task, answer: string | null) => number;
   writeAnswer: (input: RememberFormAnswerInput) => number;
+  /** Removes the copies kept to one site (recorded for the answer-change undo too). */
+  forgetSiteAnswers: (key: string, country: string) => void;
   answerOne: (input: AnswerNeedsYouInput) => AnswerNeedsYouResult;
   bumpFactsRevision: () => void;
   savedAnswersChanged: () => void;
@@ -252,9 +306,17 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
   const journal = createJournal(store);
 
   const openTasks = () =>
-    sql(`SELECT t.*, s.id AS source_id, s.label AS source_label, s.url AS source_url
+    sql(`SELECT t.*, s.id AS source_id, s.label AS source_label, s.url AS source_url,
+        w.company AS waiting_company, w.title AS waiting_title,
+        (SELECT count(DISTINCT a.id) FROM application_needs_you n
+          JOIN applications a ON a.id = n.application_id
+          WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed')) AS waiting_count
       FROM needs_you t LEFT JOIN source_needs_you sn ON sn.task_id = t.id
       LEFT JOIN job_sites s ON s.id = sn.source_id
+      LEFT JOIN jobs w ON w.id = (SELECT a.job_id FROM application_needs_you n
+        JOIN applications a ON a.id = n.application_id
+        WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed')
+        ORDER BY a.id LIMIT 1)
       WHERE t.resolved_at IS NULL ORDER BY t.id`).all() as Task[];
   /** Each open item's applications in their current attempt. */
   const openLinks = () =>
@@ -560,22 +622,23 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     });
   }
 
-  /** Open questions the model linked to the same fact as any of `ids`. */
+  /**
+   * Open questions the model linked to the same fact as any of `ids`, for
+   * the same country: a work permit for one country never answers another's.
+   */
   function linkedQuestions(ids: readonly number[]): Task[] {
-    return sql(`WITH chosen AS (SELECT t.* FROM needs_you t
-        WHERE t.id IN (SELECT value FROM json_each(?)))
-      SELECT t.* FROM needs_you t
-      WHERE t.kind = 'question' AND t.resolved_at IS NULL
-        AND t.id NOT IN (SELECT id FROM chosen)
+    return sql(`WITH chosen AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
+        WHERE t.id IN (SELECT value FROM json_each(?))),
+      open AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
+        WHERE t.kind = 'question' AND t.resolved_at IS NULL)
+      SELECT t.* FROM open t
+      WHERE t.id NOT IN (SELECT id FROM chosen)
         AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id = t.id)
-        AND (
-          EXISTS (SELECT 1 FROM chosen c WHERE c.fact_key IS NOT NULL
-            AND c.fact_key = t.fact_key AND c.country = t.country)
-          OR EXISTS (SELECT 1 FROM chosen c WHERE c.profile_target IS NOT NULL
-            AND c.profile_target = t.profile_target AND c.country = t.country)
-          OR t.same_as_task_id IN (SELECT id FROM chosen)
-          OR t.id IN (SELECT same_as_task_id FROM chosen)
-        ) ORDER BY t.id`).all(JSON.stringify(ids)) as Task[];
+        AND EXISTS (SELECT 1 FROM chosen c WHERE c.effective = t.effective AND (
+          (c.fact_key IS NOT NULL AND c.fact_key = t.fact_key)
+          OR (c.profile_target IS NOT NULL AND c.profile_target = t.profile_target)
+          OR t.same_as_task_id = c.id OR c.same_as_task_id = t.id
+        )) ORDER BY t.id`).all(JSON.stringify(ids)) as Task[];
   }
 
   function answerGroup(
@@ -606,8 +669,6 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           entry,
           chosen.map((task) => task.id),
         );
-        for (const task of chosen)
-          captureAnswers(entry, task.answer_key, task.country);
         for (const task of chosen) {
           let fitted: string;
           try {
@@ -616,12 +677,12 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             leftOpen.push(task.id);
             continue;
           }
+          // "This company only": the answer goes to the applications
+          // waiting on this item, never into the answers every form reads.
           const outcome = deps.answerOne({
             id: task.id,
             answer: fitted,
-            // A file or a form's own button belongs to one application.
-            remember:
-              task.input !== "file" && !perApplicationPrompt(task.prompt),
+            remember: false,
           });
           if (outcome.resolved) resolved++;
           queued += outcome.queued;
@@ -649,13 +710,16 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           keys.set(JSON.stringify([task.answer_key, task.country]), task);
       for (const task of keys.values()) {
         captureAnswers(entry, task.answer_key, task.country);
-        sql(
-          "DELETE FROM form_answers WHERE answer_key = ? AND country = ? AND site_origin <> ''",
-        ).run(task.answer_key, task.country);
         const eligibility = deps.toTask(task).askReason?.eligibilityContext;
+        // A work-eligibility answer belongs to its hiring country, which the
+        // saved-answer scope cannot name: it stays where the form asked it.
+        if (!eligibility) deps.forgetSiteAnswers(task.answer_key, task.country);
         deps.writeAnswer({
           key: task.answer_key,
-          scope: { country: task.country, siteOrigin: "" },
+          scope: {
+            country: task.country,
+            siteOrigin: eligibility ? task.site_origin : "",
+          },
           prompt: task.prompt,
           input: deps.inputOf(task) as NeedsYouTask["input"],
           options: JSON.parse(task.options_json) as string[],
@@ -663,18 +727,27 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           ...(eligibility
             ? {
                 kind: eligibility.kind,
-                proofEntryIds: [`eligibility:${eligibility.fingerprint}`],
+                proofEntryIds: [
+                  `eligibility:${eligibility.fingerprint}`,
+                  ...(eligibility.legacyAnswerId
+                    ? [`legacy_form_answer:${eligibility.legacyAnswerId}`]
+                    : []),
+                ],
               }
             : {}),
         });
       }
-      const target =
-        value.profileTarget ??
-        ProfileAnswerTargetSchema.safeParse(
-          all.find((task) => task.profile_target)?.profile_target,
-        ).data;
-      saveToProfile(entry, lead, answer, target);
-      savedToProfile = true;
+      // null: saved answers only. Unset: the field the model named, else a
+      // standing fact.
+      if (value.profileTarget !== null) {
+        const target =
+          value.profileTarget ??
+          ProfileAnswerTargetSchema.safeParse(
+            all.find((task) => task.profile_target)?.profile_target,
+          ).data;
+        saveToProfile(entry, lead, answer, target);
+        savedToProfile = true;
+      }
       for (const task of all) {
         const text = fitted.get(task.id);
         if (text === undefined || deps.get(task.id)?.resolved_at !== null)
@@ -701,16 +774,28 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       NEEDS_YOU_TRIAGE_COMMANDS.skip_needs_you.input.parse(input);
     return store.transaction(() => {
       const ids = JSON.stringify(taskIds);
-      const applications =
-        sql(`SELECT DISTINCT a.id, a.state, j.company FROM application_needs_you n
-        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+      const applications = sql(`SELECT DISTINCT a.id, a.state, a.posting_closed,
+          a.submission_outcome_json IS NOT NULL AS sent, j.company
+        FROM application_needs_you n
+        JOIN applications a ON a.id = n.application_id AND n.attempt <= a.attempt
         JOIN jobs j ON j.id = a.job_id
         WHERE n.task_id IN (SELECT value FROM json_each(?)) AND a.submitted_at IS NULL
           AND a.state IN ('queued', 'running', 'submitting', 'needs_you', 'failed')`).all(
-          ids,
-        ) as Array<{ id: number; state: string; company: string }>;
+        ids,
+      ) as Array<{
+        id: number;
+        state: string;
+        posting_closed: number;
+        sent: number;
+        company: string;
+      }>;
+      // A run at work keeps going; a form that may already have been sent
+      // waits for its proof; a closed posting is archived, not skipped.
       const skippable = applications.filter(
-        (a) => !["running", "submitting"].includes(a.state),
+        (a) =>
+          !["running", "submitting"].includes(a.state) &&
+          !a.sent &&
+          !a.posting_closed,
       );
       const appIds = JSON.stringify(skippable.map((a) => a.id));
       const affected = (
@@ -749,7 +834,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       sql(`UPDATE needs_you SET resolved_at = ? WHERE id IN (SELECT value FROM json_each(?))
         AND resolved_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM application_needs_you n JOIN applications a ON a.id = n.application_id
-          WHERE n.task_id = needs_you.id AND n.attempt = a.attempt
+          WHERE n.task_id = needs_you.id AND n.attempt <= a.attempt
             AND a.state IN ('queued', 'running', 'submitting', 'needs_you', 'failed'))
         AND NOT EXISTS (SELECT 1 FROM source_needs_you s WHERE s.task_id = needs_you.id)`).run(
         now,
@@ -770,7 +855,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       return {
         skipped: skippable.length,
         closedItems: openBefore - openAfter,
-        running: applications.length - skippable.length,
+        kept: applications.length - skippable.length,
         undoId: entry.finish("skip"),
       };
     });
@@ -859,6 +944,9 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           ON json_extract(k.value, '$[0]') = t.answer_key AND json_extract(k.value, '$[1]') = t.country
         WHERE t.kind = 'question' AND t.resolved_at IS NULL
           AND (t.reuse_prompt = 1 OR t.ask_reason_json IS NULL)
+          -- A hiring country's question waits for its form's own check.
+          AND NOT (json_valid(t.ask_reason_json)
+            AND json_extract(t.ask_reason_json, '$.eligibilityContext') IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id = t.id)`).all(
         JSON.stringify(rows.map((row) => [row.answer_key, row.country])),
       ) as Task[];

@@ -2527,3 +2527,99 @@ it("Profile › Answers applies a site-only saved answer everywhere, with Undo",
     ),
   );
 });
+
+it("keeps a global answer to saved answers when the person picks no Profile field, and Enter on the picker never saves", async () => {
+  useWorkbench();
+  request(0, {
+    key: "github",
+    prompt: "GitHub profile",
+    profileTarget: "githubUrl",
+  });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: "GitHub profile" });
+  const picker = within(card).getByRole("combobox");
+  expect((picker as HTMLSelectElement).value).toBe("githubUrl");
+  fireEvent.change(within(card).getByRole("textbox"), {
+    target: { value: "https://github.com/someone" },
+  });
+  fireEvent.change(picker, { target: { value: "" } });
+  fireEvent.keyDown(picker, { key: "Enter" });
+  expect(applications.needsYou.findAnswer("github")).toBeFalsy();
+  fireEvent.keyDown(within(card).getByRole("textbox"), { key: "Enter" });
+  await screen.findByText(/^Saved\. /u);
+  expect(applications.needsYou.findAnswer("github")).toBe(
+    "https://github.com/someone",
+  );
+  expect(createProfileStore(jobs).read().githubUrl).toBeNull();
+});
+
+it("says nothing was skipped when every waiting application is running, and keeps the card", async () => {
+  useWorkbench();
+  ask(0, "travel", "Can you travel?", "boolean");
+  jobs
+    .sql("UPDATE applications SET state='running' WHERE id=?")
+    .run(claimed[0]!.id);
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: "Can you travel?" });
+  fireEvent.click(within(card).getByRole("button", { name: "Skip" }));
+  await screen.findByText(
+    /Nothing skipped\. 1 application is left as they are/u,
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("running");
+  expect(screen.getByRole("article", { name: "Can you travel?" })).toBeTruthy();
+});
+
+it("a job site sign-in offers Park, not Skip", async () => {
+  useWorkbench();
+  const url = "https://board.example.test/search";
+  const { id: site } = jobs
+    .sql(
+      `INSERT INTO job_sites (label, url, enabled, lane, health, sign_in_state, instruction_status)
+       VALUES ('Board', ?, 0, 'auto', 'unknown', 'required', 'missing') RETURNING id`,
+    )
+    .get(url) as { id: number };
+  const { id: task } = jobs
+    .sql(
+      `INSERT INTO needs_you (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+       VALUES ('sign_in', 'source-access', '', 'https://board.example.test', 'Sign in', 'text', '[]', ?) RETURNING id`,
+    )
+    .get(Date.now()) as { id: number };
+  jobs
+    .sql(
+      "INSERT INTO source_needs_you (source_id, task_id, requested_url) VALUES (?, ?, ?)",
+    )
+    .run(site, task, url);
+  show("/job-finder/actions");
+  const region = await screen.findByRole("region", { name: "Do on a page" });
+  expect(within(region).getByRole("button", { name: "Park" })).toBeTruthy();
+  expect(within(region).queryByRole("button", { name: "Skip" })).toBeNull();
+});
+
+it("I sent it says so when the application already moved on, instead of claiming Applied", async () => {
+  useWorkbench();
+  const step = request(0, {
+    kind: "sign_in",
+    key: "access:https://jobs.example.test",
+    fieldKey: "site_access",
+    prompt:
+      "Open https://jobs.example.test/0 in Chrome. The site refused this browser.",
+    scope: { siteOrigin: "https://jobs.example.test" },
+    blockedUrl: "https://jobs.example.test/0",
+  });
+  applications.block(
+    claimed[0]!.id,
+    claimed[0]!.attempt,
+    "The site refused this browser.",
+  );
+  Object.assign(window.nestor, {
+    jobFinder: { reportApplicationSend: vi.fn(() => Promise.resolve(false)) },
+  });
+  show("/job-finder/actions");
+  const article = await screen.findByRole("article", {
+    name: "Finish it in your own browser",
+  });
+  fireEvent.click(within(article).getByRole("button", { name: "I sent it" }));
+  await within(article).findByText(/already moved on/u);
+  expect(screen.queryByText("Moved to Applied.")).toBeNull();
+  expect(applications.needsYou.details(step.id)?.task.id).toBe(step.id);
+});

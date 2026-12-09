@@ -168,16 +168,28 @@ function PageStep(props: {
   const markSent = () =>
     run("sent", async () => {
       const now = await window.nestor.needsYou.run("get_need", { id: task.id });
-      const application = now?.applications[0];
-      if (!now || !application) {
+      if (!now) {
         props.onResolved();
+        showToast({ title: "That step is already done.", tone: "success" });
         return;
       }
+      if (!now.applications.length)
+        throw new Error(
+          "No application is waiting on this now. Check it in Applications.",
+        );
+      let moved = 0;
       for (const waiting of now.applications)
-        await window.nestor.jobFinder.reportApplicationSend({
-          id: waiting.id,
-          sent: true,
-        });
+        if (
+          await window.nestor.jobFinder.reportApplicationSend({
+            id: waiting.id,
+            sent: true,
+          })
+        )
+          moved++;
+      if (!moved)
+        throw new Error(
+          "This application had already moved on. Check it in Applications.",
+        );
       props.onResolved();
       showToast({ title: "Moved to Applied.", tone: "success" });
     });
@@ -250,14 +262,17 @@ function PageStep(props: {
         >
           Park
         </Button>
-        <Button
-          disabled={disabled}
-          onClick={props.onSkip}
-          size="sm"
-          variant="ghost"
-        >
-          Skip
-        </Button>
+        {/* A job site's sign-in is not an application to skip: Park it. */}
+        {task.source ? null : (
+          <Button
+            disabled={disabled}
+            onClick={props.onSkip}
+            size="sm"
+            variant="ghost"
+          >
+            Skip
+          </Button>
+        )}
         <Button
           onClick={() => void navigate(itemDetailsRoute(task.id))}
           size="sm"

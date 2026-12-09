@@ -14,7 +14,10 @@ type Handlers = {
   ) => NeedsYouTriageCommandOutput<K>;
 };
 const handlers: Handlers = {
-  needs_you_triage: (store) => store.triage(),
+  needs_you_triage: (store, input) => {
+    NEEDS_YOU_TRIAGE_COMMANDS.needs_you_triage.input.parse(input ?? {});
+    return store.triage();
+  },
   answer_needs_you_group: (store, input) =>
     store.answerGroup(
       NEEDS_YOU_TRIAGE_COMMANDS.answer_needs_you_group.input.parse(input),

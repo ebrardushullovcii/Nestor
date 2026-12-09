@@ -86,10 +86,14 @@ export function TriageWorkbench(props: {
   );
   useEffect(() => {
     if (!focusNext) return;
-    const target = inputs.current.get(focusNext);
-    if (!target) return;
-    target.focus();
+    // The next card, or the first one left when it closed too (a linked
+    // question answered along with this one).
+    const first = triage.answerOnce[0]?.key;
+    const target =
+      inputs.current.get(focusNext) ??
+      (first ? inputs.current.get(first) : undefined);
     setFocusNext(null);
+    target?.focus();
   }, [focusNext, triage]);
 
   /** Takes items off the screen at once; the next read confirms it. */
@@ -118,15 +122,27 @@ export function TriageWorkbench(props: {
   };
   const skip = (ids: readonly number[]) =>
     act(async () => {
-      const done = await undoable(
+      const result = await undoable(
         () => runTriage("skip_needs_you", { taskIds: [...ids] }),
-        (result) =>
-          result.skipped
-            ? `Skipped ${plural(result.skipped, "application", "applications")}.${result.running ? ` ${plural(result.running, "is", "are")} running and kept.` : ""}`
-            : "Closed. No application was waiting on it.",
+        (result) => {
+          const kept = result.kept
+            ? ` ${plural(result.kept, "application is", "applications are")} left as they are: running, waiting for a sent form's proof, or closed.`
+            : "";
+          if (result.skipped)
+            return `Skipped ${plural(result.skipped, "application", "applications")}.${kept}`;
+          if (result.closedItems)
+            return "Closed. No application was waiting on it.";
+          return {
+            title: kept
+              ? `Nothing skipped.${kept}`
+              : "Nothing skipped: a job site sign-in stays until you sign in.",
+            tone: "warning",
+          };
+        },
       );
-      if (done) drop(ids);
-      return done;
+      // Cards leave only when something closed; the next read shows the rest.
+      if (result && (result.skipped || result.closedItems)) drop(ids);
+      return result !== null;
     });
   const park = (ids: readonly number[], parked: boolean) =>
     act(async () => {
@@ -138,19 +154,16 @@ export function TriageWorkbench(props: {
             : `Brought back ${plural(result.changed, "item", "items")}.`,
       );
       if (done && parked) drop(ids);
-      return done;
+      return done !== null;
     });
-  const archive = (ids?: readonly number[]) =>
-    act(() =>
-      undoable(
-        () =>
-          runTriage(
-            "archive_closed_needs_you",
-            ids ? { taskIds: [...ids] } : {},
-          ),
-        (result) =>
-          `Archived ${plural(result.archived, "closed item", "closed items")}.`,
-      ),
+  const archive = (ids: readonly number[]) =>
+    act(
+      async () =>
+        (await undoable(
+          () => runTriage("archive_closed_needs_you", { taskIds: [...ids] }),
+          (result) =>
+            `Archived ${plural(result.archived, "closed item", "closed items")}.`,
+        )) !== null,
     );
   const answerGroup = (
     group: NeedsYouAnswerGroup,
@@ -172,7 +185,8 @@ export function TriageWorkbench(props: {
             taskIds: group.taskIds,
             answer,
             answerScope: scope,
-            ...(scope === "global" && target ? { profileTarget: target } : {}),
+            // null keeps it to saved answers; no Profile field is written.
+            ...(scope === "global" ? { profileTarget: target } : {}),
           }),
         (result) =>
           [
@@ -191,7 +205,7 @@ export function TriageWorkbench(props: {
         drop(group.taskIds);
         setFocusNext(next);
       }
-      return done;
+      return done !== null;
     });
   const answerItem = (item: NeedsYouTriageItem, answer: string) =>
     act(async () => {
@@ -208,7 +222,7 @@ export function TriageWorkbench(props: {
             : "Saved.",
       );
       if (done) drop([item.task.id]);
-      return done;
+      return done !== null;
     });
 
   const toggle = (ids: readonly number[], on: boolean) =>
@@ -225,7 +239,11 @@ export function TriageWorkbench(props: {
   const closedChosen = all
     .filter((unit) => unit.closed && unit.ids.some((id) => selected.has(id)))
     .flatMap((unit) => unit.ids);
-  const closedAll = all.filter((unit) => unit.closed).flatMap((u) => u.ids);
+  // Parked items count too: the sweep archives every closed one.
+  const closedAll = [
+    ...all.filter((unit) => unit.closed).flatMap((u) => u.ids),
+    ...triage.parked.filter((item) => item.closed).map((item) => item.task.id),
+  ];
   const empty =
     triage.answerOnce.length === 0 &&
     triage.onPage.length === 0 &&
@@ -303,7 +321,7 @@ export function TriageWorkbench(props: {
                 (chosen.length ? closedChosen.length : closedAll.length) === 0
               }
               onClick={() =>
-                void archive(chosen.length ? closedChosen : undefined)
+                void archive(chosen.length ? closedChosen : closedAll)
               }
               size="sm"
               variant="outline"

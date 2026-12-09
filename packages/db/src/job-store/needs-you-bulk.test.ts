@@ -274,7 +274,7 @@ it("adds a global answer without a Profile field as one standing fact, replacing
   ).toEqual(["Are you open to a B2B contract?: Yes"]);
 });
 
-it("keeps an employer-only answer to that site and leaves an answer that does not fit another form open", () => {
+it("keeps an employer-only answer to the applications waiting on it and leaves an answer that does not fit another form open", () => {
   const store = open();
   const { jobs, applications } = store;
   const [acme, globex] = running(store, ["Acme", "Globex"]);
@@ -302,9 +302,13 @@ it("keeps an employer-only answer to that site and leaves an answer that does no
     leftOpen: [other.id],
     savedToProfile: false,
   });
-  expect(jobs.sql("SELECT site_origin FROM form_answers").all()).toEqual([
-    { site_origin: "https://acme.example.test" },
-  ]);
+  // "This company only" is never saved for other forms to read, not even on
+  // its own site (a shared job board's host serves every employer).
+  expect(jobs.sql("SELECT site_origin FROM form_answers").all()).toEqual([]);
+  expect(
+    jobs.sql("SELECT answer FROM needs_you WHERE id = ?").get(choice.id),
+  ).toEqual({ answer: "Berlin" });
+  expect(state(jobs, acme!.id).state).toBe("queued");
   expect(() =>
     applications.needsYou.answerGroup({
       taskIds: [other.id],
@@ -336,7 +340,7 @@ it("skips the waiting applications, closes their items and releases the employer
   const result = applications.needsYou.skip({
     taskIds: [captcha.id, essay.id],
   });
-  expect(result).toMatchObject({ skipped: 2, closedItems: 2, running: 0 });
+  expect(result).toMatchObject({ skipped: 2, closedItems: 2, kept: 0 });
   expect(state(jobs, acme!.id)).toEqual({
     state: "stopped",
     disposition: "skipped",
@@ -511,4 +515,164 @@ it("adds the workbench columns and Profile facts to an existing file, keeping it
     parked: true,
   });
   expect(parked.undoId).toEqual(expect.any(Number));
+});
+
+const eligibility = (country: string, seed: string) => ({
+  kind: "no_source" as const,
+  detail: "The form asks about the right to work.",
+  eligibilityContext: {
+    kind: "work_authorization" as const,
+    country,
+    fingerprint: seed.repeat(64),
+    jobId: null,
+  },
+});
+
+it("answers a work permit only for its own hiring country and keeps it to that form's site", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme, globex] = running(store, ["Acme", "Globex"]);
+  const germany = ask(applications, acme!, {
+    key: "work-permit",
+    prompt: "Are you allowed to work here?",
+    input: "boolean",
+    factKey: "work_authorization",
+    scope: { siteOrigin: "https://acme.example.test" },
+    askReason: eligibility("DE", "a"),
+  });
+  const britain = ask(applications, globex!, {
+    key: "work-permit",
+    prompt: "Are you allowed to work here?",
+    input: "boolean",
+    factKey: "work_authorization",
+    scope: { siteOrigin: "https://globex.example.test" },
+    askReason: eligibility("GB", "b"),
+  });
+  expect(applications.needsYou.triage().answerOnce).toHaveLength(2);
+  const result = applications.needsYou.answerGroup({
+    taskIds: [germany.id],
+    answer: "Yes",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  expect(result).toMatchObject({ resolved: 1, savedToProfile: false });
+  expect(state(jobs, globex!.id).state).toBe("needs_you");
+  expect(
+    jobs.sql("SELECT resolved_at FROM needs_you WHERE id = ?").get(britain.id),
+  ).toEqual({ resolved_at: null });
+  expect(jobs.sql("SELECT site_origin FROM form_answers").all()).toEqual([
+    { site_origin: "https://acme.example.test" },
+  ]);
+});
+
+it("saves to saved answers only when the person picks no Profile field, even if the model named one", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme] = running(store, ["Acme"]);
+  const task = ask(applications, acme!, {
+    key: "github",
+    prompt: "GitHub profile",
+    profileTarget: "githubUrl",
+  });
+  const result = applications.needsYou.answerGroup({
+    taskIds: [task.id],
+    answer: "https://github.com/someone",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  expect(result).toMatchObject({ resolved: 1, savedToProfile: false });
+  const profile = createProfileStore(jobs).read();
+  expect(profile.githubUrl).toBeNull();
+  expect(profile.applicationFacts?.standingFacts).toEqual([]);
+  expect(jobs.sql("SELECT site_origin FROM form_answers").all()).toEqual([
+    { site_origin: "" },
+  ]);
+});
+
+it("skip leaves a form that may already have been sent and a closed posting as they are", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [sent, closed, open1] = running(store, ["Acme", "Acme", "Acme"]);
+  const shared = { kind: "captcha" as const, key: "captcha" };
+  for (const app of [sent!, closed!, open1!])
+    ask(applications, app, {
+      ...shared,
+      prompt: "Solve the CAPTCHA",
+      scope: { siteOrigin: "https://acme.example.test" },
+    });
+  jobs
+    .sql(
+      `UPDATE applications SET submission_outcome_json = '{"outcome":"outcome_uncertain"}' WHERE id = ?`,
+    )
+    .run(sent!.id);
+  jobs
+    .sql("UPDATE applications SET posting_closed = 1 WHERE id = ?")
+    .run(closed!.id);
+  const taskIds = [sent!, closed!, open1!].map(
+    (app) => applications.needsYou.forApplication(app.id)[0]!.id,
+  );
+  const result = applications.needsYou.skip({ taskIds });
+  expect(result).toMatchObject({ skipped: 1, closedItems: 1, kept: 2 });
+  expect(state(jobs, open1!.id)).toEqual({
+    state: "stopped",
+    disposition: "skipped",
+  });
+  expect(state(jobs, sent!.id)).toEqual({
+    state: "needs_you",
+    disposition: null,
+  });
+  expect(state(jobs, closed!.id)).toEqual({
+    state: "needs_you",
+    disposition: null,
+  });
+});
+
+it("undo leaves an application that moved on since the skip, and does not tie it back to the item", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme] = running(store, ["Acme"]);
+  const captcha = ask(applications, acme!, {
+    kind: "captcha",
+    key: "captcha",
+    prompt: "Solve the CAPTCHA",
+    scope: { siteOrigin: "https://acme.example.test" },
+  });
+  const result = applications.needsYou.skip({ taskIds: [captcha.id] });
+  // The person retried it from Applications meanwhile.
+  jobs
+    .sql(
+      "UPDATE applications SET state = 'queued', disposition = NULL, error = NULL WHERE id = ?",
+    )
+    .run(acme!.id);
+  const undone = applications.needsYou.undoBulk({ undoId: result.undoId! });
+  expect(undone.skipped).toBeGreaterThan(0);
+  expect(state(jobs, acme!.id).state).toBe("queued");
+  expect(
+    jobs
+      .sql("SELECT count(*) AS n FROM application_needs_you WHERE task_id = ?")
+      .get(captcha.id),
+  ).toEqual({ n: 0 });
+  expect(applications.needsYou.counts().captcha).toBe(0);
+});
+
+it("an answer never puts a closed posting back in the queue", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme, globex] = running(store, ["Acme", "Globex"]);
+  const one = ask(applications, acme!, {
+    key: "notice",
+    factKey: "notice_period",
+  });
+  ask(applications, globex!, { key: "notice-2", factKey: "notice_period" });
+  jobs
+    .sql("UPDATE applications SET posting_closed = 1 WHERE id = ?")
+    .run(acme!.id);
+  const result = applications.needsYou.answerGroup({
+    taskIds: [one.id],
+    answer: "One month",
+    answerScope: "global",
+  });
+  expect(result).toMatchObject({ resolved: 2, queued: 1 });
+  expect(state(jobs, acme!.id).state).toBe("needs_you");
+  expect(state(jobs, globex!.id).state).toBe("queued");
 });

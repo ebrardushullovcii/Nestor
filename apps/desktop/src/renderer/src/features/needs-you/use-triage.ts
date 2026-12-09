@@ -39,7 +39,11 @@ export function useTriage() {
       if (
         change.cause === "application" ||
         change.cause === "saved_answers" ||
-        change.cause === "profile"
+        change.cause === "profile" ||
+        // A job site signed in or moved, or a job closed or was hidden.
+        change.cause === "sites" ||
+        change.cause === "stage" ||
+        change.cause === "move"
       )
         void refresh();
     });
@@ -52,24 +56,29 @@ export function useTriage() {
   return { triage, setTriage, error, refresh };
 }
 
+/** What the action's toast says; a warning when it did not do what was asked. */
+export type UndoableTitle = string | { title: string; tone: "warning" };
+
 /**
  * Runs one workbench action and offers its Undo for ten seconds. The undo
- * restores only what no later change has touched, and says so.
+ * restores only what no later change has touched, and says so. Resolves
+ * with the action's result, or null when it failed.
  */
 export function useUndoableAction(refresh: () => Promise<void>) {
   const { showToast } = useToast();
   return useCallback(
     async <T extends { undoId: number | null }>(
       action: () => Promise<T>,
-      title: (result: T) => string,
-    ): Promise<boolean> => {
+      title: (result: T) => UndoableTitle,
+    ): Promise<T | null> => {
       try {
         const result = await action();
         void refresh();
         const undoId = result.undoId;
+        const said = title(result);
         showToast({
-          title: title(result),
-          tone: "success",
+          title: typeof said === "string" ? said : said.title,
+          tone: typeof said === "string" ? "success" : said.tone,
           duration: UNDO_MS,
           ...(undoId
             ? {
@@ -99,10 +108,10 @@ export function useUndoableAction(refresh: () => Promise<void>) {
               }
             : {}),
         });
-        return true;
+        return result;
       } catch (reason) {
         showToast({ title: describeError(reason), tone: "warning" });
-        return false;
+        return null;
       }
     },
     [refresh, showToast],

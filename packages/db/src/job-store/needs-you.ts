@@ -589,6 +589,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
          SELECT n.application_id FROM application_needs_you n
          JOIN applications a ON a.id = n.application_id
          WHERE n.task_id = ? AND n.attempt = a.attempt AND a.state IN ('needs_you','failed')
+           -- A closed posting does not continue; Archive closed settles it.
+           AND a.posting_closed = 0
        ) AND NOT EXISTS (
          SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
          WHERE n.application_id = applications.id AND n.attempt = applications.attempt
@@ -682,6 +684,17 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     if (given && !sameSavedChoice(given.primary, answer))
       throw new Error("A fallback rule must start with the saved answer.");
     return given ? JSON.stringify(given) : null;
+  }
+
+  /** Removes the copies of an answer kept to one site, recorded for the answer-change undo. */
+  function forgetSiteAnswers(key: string, country: string): void {
+    const where = "answer_key = ? AND country = ? AND site_origin <> ''";
+    for (const row of sql(`SELECT id FROM form_answers WHERE ${where}`).all(
+      key,
+      country,
+    ) as { id: number }[])
+      answerChange?.capture({ table: "form_answers", id: row.id });
+    sql(`DELETE FROM form_answers WHERE ${where}`).run(key, country);
   }
 
   function writeAnswer(input: RememberFormAnswerInput): number {
@@ -1067,6 +1080,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     validateAnswer,
     resolve,
     writeAnswer,
+    forgetSiteAnswers,
     answerOne: (input: AnswerNeedsYouInput) => api.answer(input),
     bumpFactsRevision: bumpApplicationFactsRevision,
     savedAnswersChanged,
@@ -2264,7 +2278,16 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             ? { profileTarget: value.profileTarget }
             : {}),
         });
-        return { resolved: true, queued: result.queued };
+        // This path keeps its own saved-answer undo; the workbench entry
+        // would never be offered.
+        if (result.undoId !== null)
+          sql("DELETE FROM needs_you_bulk_undo WHERE id = ?").run(
+            result.undoId,
+          );
+        return {
+          resolved: !result.leftOpen.includes(value.id),
+          queued: result.queued,
+        };
       }
       return store.transaction(() => {
         const task = get(value.id);

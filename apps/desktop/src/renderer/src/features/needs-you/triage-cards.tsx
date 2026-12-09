@@ -93,8 +93,11 @@ export function AnswerCard(props: {
       ),
     [lead.input],
   );
-  const [target, setTarget] = useState<ProfileAnswerTarget | null>(
-    group.profileTarget ?? null,
+  const [target, setTarget] = useState<ProfileAnswerTarget | null>(() =>
+    // A field that cannot hold this answer is never preselected.
+    group.profileTarget && targets.includes(group.profileTarget)
+      ? group.profileTarget
+      : null,
   );
   const instant = savesOnClick(lead);
   const save = (answer: string) => {
@@ -120,6 +123,9 @@ export function AnswerCard(props: {
         )
           return;
         const target = event.target as HTMLElement;
+        // Only the answer itself saves on Enter; the Profile field picker
+        // and the scope pills keep their own keys.
+        if (!target.closest("[data-inline-answer]")) return;
         if (!["INPUT", "SELECT"].includes(target.tagName)) return;
         if (target.getAttribute("role") === "checkbox") return;
         event.preventDefault();
@@ -159,7 +165,7 @@ export function AnswerCard(props: {
         </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div className="min-w-0 flex-1 basis-64">
+        <div className="min-w-0 flex-1 basis-64" data-inline-answer>
           <InlineAnswer
             disabled={busy}
             onChange={(next) => {
@@ -288,6 +294,7 @@ export function WriteCard(props: {
         const box = target.tagName === "TEXTAREA";
         if (box ? !(event.metaKey || event.ctrlKey) : event.shiftKey) return;
         if (!["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+        if (!target.closest("[data-inline-answer]")) return;
         event.preventDefault();
         save(value);
       }}
@@ -335,7 +342,7 @@ export function WriteCard(props: {
         </div>
       ) : (
         <div className="flex min-w-0 flex-wrap items-end gap-2">
-          <div className="min-w-0 flex-1 basis-64">
+          <div className="min-w-0 flex-1 basis-64" data-inline-answer>
             <InlineAnswer
               disabled={props.busy}
               long
