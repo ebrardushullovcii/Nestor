@@ -52,6 +52,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   jobs_text: "title company location",
   needs_you:
     "id kind answer_key country site_origin prompt prompt_key reuse_prompt input options_json opened_at resolved_at answer",
+  needs_you_bulk_undo: "id at action items_json",
   needs_you_counts: "kind n",
   needs_you_drafts: "task_id answer remember revision",
   needs_you_text: "prompt",

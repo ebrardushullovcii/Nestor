@@ -24,10 +24,13 @@ import { ToastProvider } from "@renderer/components/ui/toast";
 import { createNeedsYouCommandRunner } from "@nestor/job-finder/applications";
 import { createTrackerCommandRunner } from "../../../../main/services/tracker-commands";
 import { NeedsYouScreen } from "./needs-you-screen";
+import { ProfileAnswersTab } from "./profile-answers-tab";
+import { createNeedsYouTriageRunner } from "../../../../main/routes/needs-you-triage";
 import { SourceNeedPane } from "./source-need-pane";
 import { workThrough } from "./work-through";
 import {
   createJobSitesStore,
+  createProfileStore,
   createSourceAccessStore,
 } from "@nestor/db/job-store";
 import { waitForDisplayedDestination } from "../job-finder/assistant/navigation-display";
@@ -168,7 +171,7 @@ function ask(
   if (result.status !== "needs_you") throw new Error("Missing question");
   return result.task;
 }
-function show(route = "/job-finder/actions", nextRoute?: string) {
+function show(route = "/job-finder/actions?view=list", nextRoute?: string) {
   return render(
     <MemoryRouter initialEntries={[route]}>
       <ToastProvider>
@@ -180,6 +183,8 @@ function show(route = "/job-finder/actions", nextRoute?: string) {
     </MemoryRouter>,
   );
 }
+
+const SAVED_ROUTE = `/job-finder/actions?needs=${encodeURIComponent(JSON.stringify({ tab: "saved" }))}`;
 
 function savedAnswer(index: number) {
   return applications.needsYou.remember({
@@ -436,7 +441,7 @@ it("keeps unsaved typing when a new chat navigation requests another question", 
     "When are you available for interviews?",
   );
   show(
-    "/job-finder/actions",
+    "/job-finder/actions?view=list",
     `/job-finder/actions?needs=${encodeURIComponent(JSON.stringify({ text: "interviews", focusId: second.id }))}`,
   );
   const editor = await screen.findByRole("textbox", { name: first.prompt });
@@ -855,10 +860,7 @@ it("restores an exact question draft after leaving and returning", async () => {
 it("edits and forgets remembered answers from Needs you", async () => {
   const first = ask(0, "travel", "Can you travel?", "boolean");
   applications.needsYou.answer({ id: first.id, answer: "No", remember: true });
-  show();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Saved answers 1" }),
-  );
+  show(SAVED_ROUTE);
   const pane = await screen.findByRole("region", { name: "Saved answer" });
   fireEvent.click(await within(pane).findByRole("button", { name: "Yes" }));
   fireEvent.click(within(pane).getByRole("button", { name: "Save answer" }));
@@ -870,10 +872,7 @@ it("edits and forgets remembered answers from Needs you", async () => {
 });
 
 it("saves numeric answers before Apply and reuses the same facts in number or text fields", async () => {
-  show();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Saved answers 0" }),
-  );
+  show(SAVED_ROUTE);
   for (const [prompt, answer] of [
     ["Years of analysis experience", "5"],
     ["Years of coordination experience", "14"],
@@ -1120,10 +1119,7 @@ it("updates tab counts while a saved answer is being edited, without moving the 
     input: "text",
     options: [],
   });
-  show();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Saved answers 1" }),
-  );
+  show(SAVED_ROUTE);
   const answer = await screen.findByRole("textbox", {
     name: "What is your notice period?",
   });
@@ -1132,11 +1128,11 @@ it("updates tab counts while a saved answer is being edited, without moving the 
   act(() => {
     task = ask(0, "travel", "Can you travel?", "boolean");
   });
-  await screen.findByRole("button", { name: "Needs you 1" });
+  await screen.findByRole("button", { name: "All items 1" });
   act(() => {
     expect(ask(1, "travel", "Can you travel?", "boolean").id).toBe(task.id);
   });
-  expect(screen.getByRole("button", { name: "Needs you 1" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "All items 1" })).toBeTruthy();
   expect(
     screen.getByRole("textbox", { name: "What is your notice period?" }),
   ).toBe(answer);
@@ -1148,7 +1144,7 @@ it("updates tab counts while a saved answer is being edited, without moving the 
       remember: false,
     });
   });
-  await screen.findByRole("button", { name: "Needs you 0" });
+  await screen.findByRole("button", { name: "All items 0" });
   expect(answer).toHaveProperty("value", "Six weeks");
 });
 
@@ -1387,7 +1383,7 @@ it("lists filled forms under their own group, and says so when nothing is blocke
   // Its own collection, beside a count that agrees with the tab.
   expect(screen.getByText("Ready to send · 1")).toBeTruthy();
   expect(screen.getByText("Nothing needs you · 1 ready to send")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Needs you 0" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "All items 0" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Review and send" }));
   await waitFor(() => expect(openApplication).toHaveBeenCalledWith({ id: 31 }));
   openApplication.mockClear();
@@ -1743,7 +1739,7 @@ it("recovers its counts with the list on Try again: no all-clear above waiting i
   await waitFor(() =>
     expect(
       screen
-        .getByRole("button", { name: "Needs you 1" })
+        .getByRole("button", { name: "All items 1" })
         .getAttribute("aria-pressed") ?? "present",
     ).toBeTruthy(),
   );
@@ -2290,4 +2286,244 @@ it("shows employer grouping pills and filters unresolved tasks by ?employer=", a
       name: /What was your high school mathematics grade\?/u,
     }),
   ).toBeTruthy();
+});
+
+// ── Workbench ─────────────────────────────────────────────────────────────
+
+function useWorkbench() {
+  const startApplying = vi.fn(() => Promise.resolve());
+  Object.assign(window.nestor.needsYou, {
+    triage: createNeedsYouTriageRunner({
+      store: () => applications,
+      startApplying,
+    }),
+  });
+  return startApplying;
+}
+
+function request(
+  index: number,
+  overrides: Partial<Parameters<ApplicationStore["needsYou"]["request"]>[0]>,
+) {
+  const row = claimed[index]!;
+  const result = applications.needsYou.request({
+    applicationId: row.id,
+    attempt: row.attempt,
+    fieldKey: overrides.key ?? "notice",
+    key: "notice",
+    scope: {},
+    prompt: "What is your notice period?",
+    kind: "question",
+    input: "text",
+    options: [],
+    ...overrides,
+  });
+  if (result.status !== "needs_you") throw new Error("Missing item");
+  return result.task;
+}
+
+it("opens on the workbench with Answer once, Do on a page and Write or upload, and links Saved answers to Profile", async () => {
+  useWorkbench();
+  ask(0);
+  ask(1);
+  request(2, {
+    kind: "captcha",
+    key: "captcha",
+    prompt: "Solve the CAPTCHA",
+    scope: { siteOrigin: "https://jobs.example.test" },
+  });
+  request(2, { key: "why", prompt: "Why this team?", answerScope: "employer" });
+  show("/job-finder/actions");
+  const answerOnce = await screen.findByRole("region", { name: "Answer once" });
+  const card = within(answerOnce).getByRole("article", {
+    name: "What is your notice period?",
+  });
+  expect(card.textContent).toMatch(/Unlocks 2 · Employer [01], Employer [01]/u);
+  expect(
+    within(card)
+      .getByRole("button", { name: "Profile & all sites" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  const onPage = screen.getByRole("region", { name: "Do on a page" });
+  expect(within(onPage).getByText(/Blocking 1 queued job at Employer 2/u));
+  expect(
+    within(onPage).getByRole("button", { name: "Open page" }),
+  ).toBeTruthy();
+  expect(
+    within(onPage).getByRole("button", { name: "Done — check now" }),
+  ).toBeTruthy();
+  const write = screen.getByRole("region", { name: "Write or upload" });
+  expect(within(write).getByRole("textbox", { name: "Why this team?" }));
+  expect(screen.getByRole("button", { name: "Saved answers" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^All items/u }));
+  await screen.findByRole("list", { name: "Things needing you" });
+});
+
+it("saves an inline answer on Enter for every application, then focuses the next card", async () => {
+  const startApplying = useWorkbench();
+  request(0, { key: "notice-a", factKey: "notice_period" });
+  request(1, {
+    key: "notice-b",
+    prompt: "How soon could you start?",
+    factKey: "notice_period",
+  });
+  request(2, {
+    key: "city",
+    prompt: "Which city do you live in?",
+    factKey: "current_city",
+  });
+  show("/job-finder/actions");
+  const region = await screen.findByRole("region", { name: "Answer once" });
+  const cards = within(region).getAllByRole("article");
+  expect(cards).toHaveLength(2);
+  const notice = cards.find((card) =>
+    card.getAttribute("aria-label")?.includes("notice"),
+  )!;
+  const other = cards.find((card) => card !== notice)!;
+  const input = within(notice).getByRole("textbox");
+  fireEvent.change(input, { target: { value: "One month" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText(/2 applications continue/u);
+  expect(applications.needsYou.findAnswer("notice-a")).toBe("One month");
+  expect(applications.needsYou.findAnswer("notice-b")).toBe("One month");
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
+  expect(applications.getApplication(claimed[1]!.id)?.state).toBe("queued");
+  expect(startApplying).toHaveBeenCalled();
+  await waitFor(() =>
+    expect(document.activeElement).toBe(within(other).getByRole("textbox")),
+  );
+});
+
+it("saves a Yes/No answer in one click and undoes it from the toast", async () => {
+  useWorkbench();
+  const task = ask(0, "travel", "Can you travel?", "boolean");
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: "Can you travel?" });
+  fireEvent.click(within(card).getByRole("button", { name: "Yes" }));
+  await waitFor(() =>
+    expect(applications.needsYou.findAnswer("travel")).toBe("Yes"),
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(applications.needsYou.findAnswer("travel")).toBeFalsy();
+  expect(applications.needsYou.details(task.id)?.task.id).toBe(task.id);
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
+  await screen.findByRole("article", { name: "Can you travel?" });
+});
+
+it("skips and parks selected items in bulk, each with Undo", async () => {
+  useWorkbench();
+  ask(0);
+  ask(1);
+  const essay = request(2, {
+    key: "why",
+    prompt: "Why this team?",
+    answerScope: "employer",
+  });
+  show("/job-finder/actions");
+  await screen.findByRole("region", { name: "Answer once" });
+  fireEvent.click(
+    screen.getByRole("checkbox", {
+      name: "Select What is your notice period?",
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Skip selected" }));
+  await screen.findByText("Skipped 2 applications.");
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("skipped");
+  expect(applications.getApplication(claimed[1]!.id)?.state).toBe("skipped");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
+  await screen.findByRole("region", { name: "Answer once" });
+
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "Select Why this team?" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Park" }));
+  await screen.findByText(/Parked 1 item/u);
+  expect(applications.needsYou.details(essay.id)?.task.parkedAt).toBeTruthy();
+  fireEvent.click(await screen.findByText("Parked 1"));
+  fireEvent.click(screen.getByRole("button", { name: "Unpark" }));
+  await waitFor(() =>
+    expect(
+      applications.needsYou.details(essay.id)?.task.parkedAt,
+    ).toBeUndefined(),
+  );
+});
+
+it("opens a page step and checks it again from its card", async () => {
+  useWorkbench();
+  const captcha = request(0, {
+    kind: "captcha",
+    key: "captcha",
+    prompt: "Solve the CAPTCHA",
+    scope: { siteOrigin: "https://jobs.example.test" },
+  });
+  const run = vi.spyOn(window.nestor.needsYou, "run");
+  show("/job-finder/actions");
+  const region = await screen.findByRole("region", { name: "Do on a page" });
+  fireEvent.click(within(region).getByRole("button", { name: "Open page" }));
+  await waitFor(() =>
+    expect(run).toHaveBeenCalledWith("open_need", { id: captcha.id }),
+  );
+  await within(region).findByText(/Opened in Nestor's browser/u);
+  fireEvent.click(
+    within(region).getByRole("button", { name: "Done — check now" }),
+  );
+  await waitFor(() =>
+    expect(run).toHaveBeenCalledWith("check_need", { id: captcha.id }),
+  );
+  await within(region).findByText(/The site still needs the step/u);
+});
+
+it("Profile › Answers applies a site-only saved answer everywhere, with Undo", async () => {
+  const profile = createProfileStore(jobs);
+  Object.assign(window.nestor.jobs, {
+    run: (name: string, input: unknown) =>
+      Promise.resolve(
+        name === "get_profile"
+          ? profile.overview()
+          : name === "patch_profile"
+            ? profile.patch(input as Parameters<typeof profile.patch>[0])
+            : null,
+      ),
+  });
+  useWorkbench();
+  applications.needsYou.remember({
+    key: "notice",
+    prompt: "What is your notice period?",
+    answer: "Four weeks",
+    scope: { siteOrigin: "https://jobs.example.test" },
+    input: "text",
+    options: [],
+  });
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ProfileAnswersTab />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const list = await screen.findByRole("list", { name: "Saved answers" });
+  await within(list).findByText("jobs.example.test");
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Apply everywhere" }),
+  );
+  await within(list).findByText("Every site");
+  expect(applications.needsYou.listAnswers({ siteScoped: true }).total).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await within(list).findByText("jobs.example.test");
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Notice period" }), {
+    target: { value: "One month" },
+  });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Notice period" }), {
+    key: "Enter",
+  });
+  await waitFor(() =>
+    expect(profile.overview().fields["applicationFacts.noticePeriod"]).toBe(
+      "One month",
+    ),
+  );
 });

@@ -23,7 +23,14 @@ const NEEDS_YOU_TABLE = `CREATE TABLE IF NOT EXISTS needs_you (
   options_json TEXT NOT NULL,
   opened_at INTEGER NOT NULL,
   resolved_at INTEGER,
-  answer TEXT
+  answer TEXT,
+  -- Optional links the apply model gives at ask time (Needs you workbench).
+  answer_scope TEXT,
+  profile_target TEXT,
+  fact_key TEXT,
+  same_as_task_id INTEGER,
+  -- Set aside by the person; never holds up other jobs at the employer.
+  parked_at INTEGER
 );`;
 
 // A recheck keeps its earlier open cards until the new attempt settles them.
@@ -43,7 +50,8 @@ export function migrateNeedsYouKinds(db: DatabaseSync): void {
   if (!table || table.sql.includes("'other'")) return;
   const columns = `ask_reason_json, blocked_url, page_url, id, kind, answer_key,
     country, site_origin, prompt, prompt_key, reuse_prompt, input, multiple,
-    options_json, opened_at, resolved_at, answer`;
+    options_json, opened_at, resolved_at, answer, answer_scope, profile_target,
+    fact_key, same_as_task_id, parked_at`;
   db.exec(`
     ${NEEDS_YOU_TABLE.replace("IF NOT EXISTS needs_you", "needs_you_expanded")}
     INSERT INTO needs_you_expanded (${columns}) SELECT ${columns} FROM needs_you;

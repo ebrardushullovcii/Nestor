@@ -60,8 +60,9 @@ import {
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
+import { createNeedsYouBulk } from "./needs-you-bulk";
 
-type Task = {
+export type Task = {
   ask_reason_json?: string | null;
   id: number;
   kind: NeedsYouTask["kind"];
@@ -86,6 +87,11 @@ type Task = {
   waiting_count?: number | null;
   blocked_url?: string | null;
   page_url?: string | null;
+  answer_scope?: string | null;
+  profile_target?: string | null;
+  fact_key?: string | null;
+  same_as_task_id?: number | null;
+  parked_at?: number | null;
 };
 
 type SavedLookup = {
@@ -135,7 +141,7 @@ function uniquePromptAnswer<T extends { prompt: string; answer: string }>(
  * A row's answer format. `needs_you` keeps multi_choice as `choice` with
  * `multiple = 1`; `form_answers` stores it as written.
  */
-function inputOf(row: { input: string; multiple?: number }): string {
+export function inputOf(row: { input: string; multiple?: number }): string {
   return row.multiple === 1 ? "multi_choice" : row.input;
 }
 
@@ -210,7 +216,7 @@ function compatibleYesNoQuestion(
   );
 }
 
-function toTask(row: Task): NeedsYouTask {
+export function toTask(row: Task): NeedsYouTask {
   const options: unknown = JSON.parse(row.options_json);
   return NeedsYouTaskSchema.parse({
     ...(row.ask_reason_json
@@ -235,6 +241,11 @@ function toTask(row: Task): NeedsYouTask {
           },
         }
       : {}),
+    ...(row.answer_scope ? { answerScope: row.answer_scope } : {}),
+    ...(row.profile_target ? { profileTarget: row.profile_target } : {}),
+    ...(row.fact_key ? { factKey: row.fact_key } : {}),
+    ...(row.same_as_task_id ? { sameAsTaskId: row.same_as_task_id } : {}),
+    ...(row.parked_at ? { parkedAt: toIso(row.parked_at) } : {}),
     ...(row.waiting_count && row.waiting_title != null
       ? {
           waitingFor: {
@@ -281,7 +292,9 @@ function selectionFilter(
         );
         params.push(match, JSON.stringify(companyTaskIds));
       } else if (match) {
-        filters.push(`id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`);
+        filters.push(
+          `id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`,
+        );
         params.push(match);
       } else if (companyTaskIds.length > 0) {
         filters.push("id IN (SELECT value FROM json_each(?))");
@@ -291,14 +304,16 @@ function selectionFilter(
       }
     } else {
       filters.push(
-        match ? `id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)` : "0",
+        match
+          ? `id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`
+          : "0",
       );
       if (match) params.push(match);
     }
   }
   return { where: filters.join(" AND "), params };
 }
-function validateAnswer(
+export function validateAnswer(
   task: { input: string; multiple?: number; options_json: string },
   answer: string,
 ): string {
@@ -928,7 +943,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       if (candidateEligibilityCountry !== targetEligibilityCountry)
         return queued;
       if (
-        !taskEmployerCompatible(candidate, sourceEmployer, task.site_origin, true)
+        !taskEmployerCompatible(
+          candidate,
+          sourceEmployer,
+          task.site_origin,
+          true,
+        )
       )
         return queued;
       if (!uniqueWaitingTarget(candidate, task.prompt, answer)) return queued;
@@ -1039,7 +1059,19 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     return Number(result.changes);
   }
 
-  return {
+  const bulk = createNeedsYouBulk(store, {
+    changed,
+    get,
+    toTask,
+    inputOf,
+    validateAnswer,
+    resolve,
+    writeAnswer,
+    answerOne: (input: AnswerNeedsYouInput) => api.answer(input),
+    bumpFactsRevision: bumpApplicationFactsRevision,
+    savedAnswersChanged,
+  });
+  const api = {
     counts,
     forApplication(id: number): NeedsYouTask[] {
       return (
@@ -1303,7 +1335,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     listAnswers(input: SavedFormAnswersQuery = {}): SavedFormAnswersPage {
       const query = SavedFormAnswersQuerySchema.parse(input);
       const countsNow = counts();
-      const { where, params } = selectionFilter(store, "saved", query.text, null);
+      const filter = selectionFilter(store, "saved", query.text, null);
+      const where =
+        query.siteScoped === undefined
+          ? filter.where
+          : `${filter.where} AND site_origin ${query.siteScoped ? "<>" : "="} ''`;
+      const { params } = filter;
       const records =
         sql(`SELECT id,answer_key,kind,label,needs_confirmation,prompt,CASE input WHEN 'multi_choice' THEN answer ELSE substr(answer,1,140) END AS preview,country,site_origin,input,updated_at
         FROM form_answers WHERE ${where} AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`).all(
@@ -1324,13 +1361,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           input: Task["input"];
           updated_at: number;
         }>;
-      const total = query.text
-        ? (
-            sql(
-              `SELECT count(*) AS n FROM (SELECT id FROM form_answers WHERE ${where} LIMIT ?)`,
-            ).get(...params, totalCap + 1) as { n: number }
-          ).n
-        : countsNow.saved;
+      const total =
+        query.text || query.siteScoped !== undefined
+          ? (
+              sql(
+                `SELECT count(*) AS n FROM (SELECT id FROM form_answers WHERE ${where} LIMIT ?)`,
+              ).get(...params, totalCap + 1) as { n: number }
+            ).n
+          : countsNow.saved;
       const rows = records.slice(0, query.limit).map((row) => ({
         id: row.id,
         key: row.answer_key,
@@ -2130,6 +2168,26 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           );
           task = get(task.id)!;
         }
+        if (
+          value.answerScope ||
+          value.profileTarget ||
+          value.factKey ||
+          value.sameAsTaskId
+        ) {
+          // The model's links for this fact; a later ask without them keeps them.
+          sql(`UPDATE needs_you SET answer_scope=COALESCE(?,answer_scope),
+            profile_target=COALESCE(?,profile_target), fact_key=COALESCE(?,fact_key),
+            same_as_task_id=COALESCE(?,same_as_task_id) WHERE id=?`).run(
+            value.answerScope ?? null,
+            value.profileTarget ?? null,
+            value.factKey ?? null,
+            value.sameAsTaskId && value.sameAsTaskId !== task.id
+              ? value.sameAsTaskId
+              : null,
+            task.id,
+          );
+          task = get(task.id)!;
+        }
         sql(
           "UPDATE applications SET state = 'needs_you', updated_at = ? WHERE id = ?",
         ).run(Date.now(), value.applicationId);
@@ -2192,6 +2250,22 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
     answer(input: AnswerNeedsYouInput): AnswerNeedsYouResult {
       const value = AnswerNeedsYouInputSchema.parse(input);
+      if (value.answerScope === "global") {
+        const task = get(value.id);
+        if (!task || task.resolved_at !== null)
+          return { resolved: false, queued: 0 };
+        if (task.kind !== "question")
+          throw new Error("Finish this step in the browser.");
+        const result = bulk.answerGroup({
+          taskIds: [value.id],
+          answer: value.answer,
+          answerScope: "global",
+          ...(value.profileTarget
+            ? { profileTarget: value.profileTarget }
+            : {}),
+        });
+        return { resolved: true, queued: result.queued };
+      }
       return store.transaction(() => {
         const task = get(value.id);
         if (!task || task.resolved_at !== null)
@@ -2444,5 +2518,15 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         return !!result.changes;
       });
     },
+  };
+  return {
+    ...api,
+    triage: bulk.triage,
+    answerGroup: bulk.answerGroup,
+    skip: bulk.skip,
+    park: bulk.park,
+    archiveClosed: bulk.archiveClosed,
+    promoteAnswers: bulk.promoteAnswers,
+    undoBulk: bulk.undo,
   };
 }

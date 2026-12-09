@@ -1,6 +1,10 @@
 import {
   NEEDS_YOU_AI_ACCOUNT_CHANNEL,
   NEEDS_YOU_RUN_CHANNEL,
+  NEEDS_YOU_TRIAGE_CHANNEL,
+  type NeedsYouTriageCommandInput,
+  type NeedsYouTriageCommandName,
+  type NeedsYouTriageCommandOutput,
   type AiAccountNeed,
   type NeedsYouCommandName,
   type NeedsYouCommandInput,
@@ -12,6 +16,11 @@ export interface DesktopNeedsYouBridge {
     name: K,
     input: NeedsYouCommandInput<K>,
   ): Promise<NeedsYouCommandOutput<K>>;
+  /** The workbench: sorted items and its bulk actions, each with Undo. */
+  triage<K extends NeedsYouTriageCommandName>(
+    name: K,
+    input: NeedsYouTriageCommandInput<K>,
+  ): Promise<NeedsYouTriageCommandOutput<K>>;
   /** The AI account step only the person can take, while one is open. */
   aiAccount: {
     list(): Promise<AiAccountNeed[]>;
@@ -29,6 +38,10 @@ export function createNeedsYouBridge(ipc: {
     run: (name, input) =>
       ipc.invoke(NEEDS_YOU_RUN_CHANNEL, { name, input }) as Promise<
         NeedsYouCommandOutput<typeof name>
+      >,
+    triage: (name, input) =>
+      ipc.invoke(NEEDS_YOU_TRIAGE_CHANNEL, { name, input }) as Promise<
+        NeedsYouTriageCommandOutput<typeof name>
       >,
     aiAccount: {
       list: () =>
