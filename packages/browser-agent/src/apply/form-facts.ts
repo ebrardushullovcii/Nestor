@@ -704,6 +704,7 @@ export function observedAttachmentLifecycle(
     upload &&
     textShowsFileNamePositively(uiText, fileName, {
       allowTruncated: true,
+      allowServerRenamed: true,
       excludeInProgress: true,
     }),
   );
@@ -712,6 +713,7 @@ export function observedAttachmentLifecycle(
     !uiShowsPositive &&
     textShowsFileNamePositively(uiText, fileName, {
       allowTruncated: true,
+      allowServerRenamed: true,
       excludeInProgress: false,
     }),
   );
@@ -791,11 +793,20 @@ export function holdsAnswer(control: FileControl): boolean {
   return (
     (control.answered && !control.answerUnverified) ||
     (control.kind === "file" &&
+      control.upload?.network !== "rejected" &&
+      !control.upload?.error &&
+      !control.upload?.ariaInvalid &&
       (control.upload?.network === "accepted" ||
         (!!control.upload?.selectedFileName &&
-          `${control.upload.described}\n${control.upload.nearby}`
-            .toLowerCase()
-            .includes(control.upload.selectedFileName.toLowerCase()))))
+          textShowsFileNamePositively(
+            `${control.upload.described}\n${control.upload.nearby}`,
+            control.upload.selectedFileName,
+            {
+              allowTruncated: true,
+              allowServerRenamed: true,
+              excludeInProgress: true,
+            },
+          ))))
   );
 }
 
@@ -863,6 +874,26 @@ export function describeControlAnswered(
     return typed
       ? `nothing selected · search text in the box: ${JSON.stringify(typed)}`
       : "nothing selected";
+  }
+  if (
+    control.kind === "file" &&
+    !control.upload?.error &&
+    !control.upload?.ariaInvalid &&
+    control.upload?.network !== "rejected" &&
+    (control.upload?.network === "pending" ||
+      (Boolean(control.upload?.selectedFileName) &&
+        !holdsAnswer(control) &&
+        textShowsFileNamePositively(
+          `${control.upload?.described ?? ""}\n${control.upload?.nearby ?? ""}`,
+          control.upload!.selectedFileName!,
+          {
+            allowTruncated: true,
+            allowServerRenamed: true,
+            excludeInProgress: false,
+          },
+        )))
+  ) {
+    return "upload in progress";
   }
   if (!holdsAnswer(control)) return "empty";
   if (

@@ -217,8 +217,12 @@ function describeControl(
             },
           ]);
     const count = held.length;
+    const clearedConfirmed =
+      count === 0 && Boolean(upload.selectedFileName) && holdsAnswer(control)
+        ? " (cleared after selection; attachment confirmed on page/network)"
+        : "";
     parts.push(
-      `native file input: ${count} ${count === 1 ? "file" : "files"}${count ? ` ${JSON.stringify(held)}` : ""}`,
+      `native file input: ${count} ${count === 1 ? "file" : "files"}${count ? ` ${JSON.stringify(held)}` : clearedConfirmed}`,
     );
     parts.push(`upload facts: ${JSON.stringify(upload)}`);
   }

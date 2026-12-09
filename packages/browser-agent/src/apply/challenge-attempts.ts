@@ -2,6 +2,7 @@ import type {
   ApplyWriteResult,
   BrowserPageImage,
   BrowserPointerInput,
+  RawApplyEmbeddedFrame,
   SubmissionActionRequest,
 } from "@nestor/contracts";
 import {
@@ -30,10 +31,13 @@ interface ScreenChallengeState {
   viewport: ViewportBounds | null;
   knownFrames: ScreenshotFrame[];
   framesVerified: boolean;
+  domChallengeFrames: string[];
   visibleChallengeFrames: string[];
   hasSeenChallengeRequest: boolean;
   pointerActions: number;
+  failedPointerActions: number;
   clickActions: number;
+  disabledActionClicks: number;
   verifySubmissions: number;
   puzzlesLoaded: number;
   challengeReloads: number;
@@ -44,6 +48,8 @@ interface ScreenChallengeState {
   totalWaitMs: number;
   screenshotsAfterAttempt: number;
   challengeStillPresent: boolean;
+  disabledSubmitOrLoginControls: string[];
+  alternativeSignInControls: string[];
   pageSignals: string[];
   browserVerificationRefusals: string[];
   recentEvents: RecentEvent[];
@@ -71,6 +77,12 @@ const BROWSER_VERIFICATION_REFUSAL_PATTERN =
 
 const RECAPTCHA_FRAME_NAME = /^[ac]-[a-z0-9_-]+$/iu;
 const CHALLENGE_FRAME_NAME = /captcha|turnstile|challenge|arkose|datadome/iu;
+const SUBMIT_OR_LOGIN_LABEL_PATTERN =
+  /\b(?:log\s*in|sign\s*in|submit|apply(?:\s+now)?|continue|next|register|create\s+account)\b/iu;
+const ALTERNATIVE_SIGNIN_LABEL_PATTERN =
+  /\b(?:(?:sign\s*in|log\s*in)\s+with\s+(?!email\b|password\b|your\s+(?:email|password)\b)\S+|continue\s+with\s+(?:google|microsoft|apple|github|okta|single\s+sign[- ]on|sso\b|passkey\b|oauth\b|federated\b)|single\s+sign[- ]on|\bsso\b|passkey)\b/iu;
+const DISABLED_REFUSAL_REASON_PATTERN =
+  /\b(?:disabled|not\s+enabled|cannot\s+be\s+(?:clicked|pressed))\b/iu;
 
 function normalizeHost(hostOrOrigin: string | null | undefined): string {
   const raw = hostOrOrigin?.trim();
@@ -547,6 +559,84 @@ function pushEvent(state: ScreenChallengeState, text: string): void {
   }
 }
 
+function formatDomChallengeFrame(frame: RawApplyEmbeddedFrame): string {
+  const origin =
+    frame.origin && frame.origin !== "null" ? frame.origin : "opaque-origin";
+  const dims =
+    frame.width > 0 && frame.height > 0
+      ? `, ${Math.round(frame.width)}x${Math.round(frame.height)}`
+      : "";
+  const namePart = frame.name?.trim() ? ` [${frame.name.trim()}]` : "";
+  return `embedded${namePart} (${origin}${dims})`;
+}
+
+function extractDomChallengeFrames(
+  observation: ApplyFormObservation | null,
+  context: {
+    hasVerificationControl: boolean;
+    hasSeenChallengeRequest: boolean;
+    hasChallengePageSignal: boolean;
+  },
+): string[] {
+  if (!observation?.embeddedFrames?.length) return [];
+  return observation.embeddedFrames
+    .filter(
+      (frame) =>
+        frame.width >= 20 &&
+        frame.height >= 20 &&
+        isChallengeFrameOrigin(frame.origin, frame.name, context),
+    )
+    .map(formatDomChallengeFrame);
+}
+
+function extractBlockedAuthControls(observation: ApplyFormObservation | null): {
+  disabledSubmitOrLoginControls: string[];
+  alternativeSignInControls: string[];
+} {
+  if (!observation) {
+    return {
+      disabledSubmitOrLoginControls: [],
+      alternativeSignInControls: [],
+    };
+  }
+  const disabledSubmitOrLoginControls = [
+    ...observation.actions,
+    ...observation.clickables,
+  ]
+    .filter(
+      (entry) =>
+        entry.visible &&
+        entry.disabled &&
+        SUBMIT_OR_LOGIN_LABEL_PATTERN.test(entry.label),
+    )
+    .map((entry) => entry.label.trim())
+    .filter(Boolean);
+
+  const alternativeSignInControls = [
+    ...observation.actions,
+    ...observation.clickables,
+    ...observation.links,
+  ]
+    .filter(
+      (entry) =>
+        entry.visible &&
+        !("disabled" in entry && entry.disabled) &&
+        ALTERNATIVE_SIGNIN_LABEL_PATTERN.test(entry.label),
+    )
+    .map((entry) => entry.label.trim())
+    .filter(Boolean);
+
+  return {
+    disabledSubmitOrLoginControls: [
+      ...new Set(disabledSubmitOrLoginControls),
+    ].slice(0, 4),
+    alternativeSignInControls: [...new Set(alternativeSignInControls)].slice(
+      0,
+      4,
+    ),
+  };
+}
+
 function hasObservationChallengeControl(
   observation: ApplyFormObservation,
   context: {
@@ -590,10 +680,13 @@ export function createChallengeAttemptLedger() {
         viewport: null,
         knownFrames: [],
         framesVerified: false,
+        domChallengeFrames: [],
         visibleChallengeFrames: [],
         hasSeenChallengeRequest: false,
         pointerActions: 0,
+        failedPointerActions: 0,
         clickActions: 0,
+        disabledActionClicks: 0,
         verifySubmissions: 0,
         puzzlesLoaded: 0,
         challengeReloads: 0,
@@ -604,6 +697,8 @@ export function createChallengeAttemptLedger() {
         totalWaitMs: 0,
         screenshotsAfterAttempt: 0,
         challengeStillPresent: false,
+        disabledSubmitOrLoginControls: [],
+        alternativeSignInControls: [],
         pageSignals: [],
         browserVerificationRefusals: [],
         recentEvents: [],
@@ -618,19 +713,37 @@ export function createChallengeAttemptLedger() {
   const hasAnyAttempt = (state: ScreenChallengeState): boolean =>
     state.pointerActions > 0 ||
     state.clickActions > 0 ||
+    state.disabledActionClicks > 0 ||
     state.waitsAfterAttempt > 0 ||
     state.submitRefusals > 0 ||
     state.browserVerificationRefusals.length > 0;
 
+  /**
+   * True when an active challenge is corroborated by more than a passive DOM
+   * badge iframe (e.g. a screenshot-verified frame, challenge blocker, explicit
+   * page identity wording, observed challenge network traffic, or a prior
+   * challenge interaction/refusal on this screen).
+   */
+  const hasCorroboratedChallenge = (
+    state: ScreenChallengeState,
+    observation: ApplyFormObservation | null,
+  ): boolean => {
+    const obsCtx = observationChallengeContext(observation);
+    return (
+      state.hasSeenChallengeRequest ||
+      (state.framesVerified && state.visibleChallengeFrames.length > 0) ||
+      state.pointerActions > 0 ||
+      state.clickActions > 0 ||
+      state.submitRefusals > 0 ||
+      state.browserVerificationRefusals.length > 0 ||
+      obsCtx.hasChallengePageSignal
+    );
+  };
+
   const hasChallengeContext = (
     state: ScreenChallengeState,
     observation: ApplyFormObservation | null,
-  ): boolean =>
-    state.hasSeenChallengeRequest ||
-    state.visibleChallengeFrames.length > 0 ||
-    hasAnyAttempt(state) ||
-    hasVerificationResponseControl(observation) ||
-    hasChallengeBlocker(observation);
+  ): boolean => hasCorroboratedChallenge(state, observation) || hasAnyAttempt(state);
 
   const mergeRefusals = (
     state: ScreenChallengeState,
@@ -658,6 +771,7 @@ export function createChallengeAttemptLedger() {
     observation: ApplyFormObservation | null,
   ): {
     visible: string[];
+    domVisible: string[];
     signals: string[];
     hasIdentitySignal: boolean;
     refusals: string[];
@@ -674,15 +788,26 @@ export function createChallengeAttemptLedger() {
       hasChallengePageSignal:
         hasChallengeBlocker(observation) || extracted.hasIdentitySignal,
     };
-    const visible = state.knownFrames
+    const screenshotVisible = state.knownFrames
       .filter((frame) => isVisibleFrame(frame, state.viewport))
       .filter((frame) =>
         isChallengeFrameOrigin(frame.origin, frame.name, context),
       )
       .map(formatFrameLabel);
+    const domVisible = extractDomChallengeFrames(observation, context);
+    state.domChallengeFrames = domVisible;
+    const visible =
+      state.framesVerified && screenshotVisible.length > 0
+        ? screenshotVisible
+        : domVisible;
     state.visibleChallengeFrames = visible;
+    const authControls = extractBlockedAuthControls(observation);
+    state.disabledSubmitOrLoginControls =
+      authControls.disabledSubmitOrLoginControls;
+    state.alternativeSignInControls = authControls.alternativeSignInControls;
     return {
       visible,
+      domVisible,
       signals: extracted.signals,
       hasIdentitySignal: extracted.hasIdentitySignal,
       refusals: extracted.refusals,
@@ -773,13 +898,15 @@ export function createChallengeAttemptLedger() {
       const reqInfo = describeObservedRequests(requests);
       if (reqInfo.classified.length > 0) state.hasSeenChallengeRequest = true;
 
-      const { visible, signals, hasIdentitySignal } = sameScreenAfter
-        ? refreshVisibleChallengeFrames(state, sameScreenAfter)
-        : {
-            visible: state.visibleChallengeFrames,
-            signals: state.pageSignals,
-            hasIdentitySignal: false,
-          };
+      const { visible, domVisible, signals, hasIdentitySignal } =
+        sameScreenAfter
+          ? refreshVisibleChallengeFrames(state, sameScreenAfter)
+          : {
+              visible: state.visibleChallengeFrames,
+              domVisible: state.domChallengeFrames,
+              signals: state.pageSignals,
+              hasIdentitySignal: false,
+            };
       const context = {
         hasVerificationControl: hasVerificationResponseControl(sameScreenAfter),
         hasSeenChallengeRequest: state.hasSeenChallengeRequest,
@@ -793,6 +920,15 @@ export function createChallengeAttemptLedger() {
         hitFrame &&
         isChallengeFrameOrigin(hitFrame.origin, hitFrame.name, context),
       );
+      const corroborated = hasCorroboratedChallenge(state, sameScreenAfter);
+      const hasUnverifiedDomChallenge = Boolean(
+        !state.framesVerified &&
+        !urlChanged &&
+        domVisible.length > 0 &&
+        ((!result.ok &&
+          /\b(?:timed?\s*out|timeout|idle)\b/iu.test(result.error)) ||
+          corroborated),
+      );
       const hasInlineChallenge = Boolean(
         sameScreenAfter &&
         visible.length === 0 &&
@@ -804,6 +940,7 @@ export function createChallengeAttemptLedger() {
       const shouldRecord =
         reqInfo.classified.length > 0 ||
         hitIsChallengeFrame ||
+        hasUnverifiedDomChallenge ||
         (hasInlineChallenge && !hitUnrelatedFrame && !urlChanged);
 
       if (!shouldRecord) return;
@@ -812,12 +949,13 @@ export function createChallengeAttemptLedger() {
       const hadPriorWaitOnChallenge =
         state.waitsAfterAttempt > 0 && state.challengeStillPresent;
       state.pointerActions += 1;
+      if (!result.ok) state.failedPointerActions += 1;
       recordPuzzleLoadAndReload(state, reqInfo, hadPriorAttempt);
       if (
         !urlChanged &&
         hadPriorWaitOnChallenge &&
         reqInfo.classified.length === 0 &&
-        (hitIsChallengeFrame || hasInlineChallenge)
+        (hitIsChallengeFrame || hasUnverifiedDomChallenge || hasInlineChallenge)
       ) {
         state.challengeResets += 1;
       }
@@ -831,6 +969,8 @@ export function createChallengeAttemptLedger() {
         }
         state.challengeStillPresent =
           (state.framesVerified && visible.length > 0) ||
+          (domVisible.length > 0 &&
+            (corroborated || hasUnverifiedDomChallenge)) ||
           hasChallengeBlocker(sameScreenAfter) ||
           signals.length > 0 ||
           reqInfo.hasPuzzleLoad ||
@@ -859,10 +999,11 @@ export function createChallengeAttemptLedger() {
         ref: string;
         label?: string | undefined;
         frameOrigin?: string | undefined;
+        disabled?: boolean | undefined;
       },
       clickFacts: ApplyWriteResult["clickFacts"] | undefined,
       after: ApplyFormObservation | null,
-      options?: { refused?: boolean },
+      options?: { refused?: boolean; reason?: string | undefined },
     ): void {
       const urlChanged =
         clickFacts?.urlChanged === true ||
@@ -874,7 +1015,29 @@ export function createChallengeAttemptLedger() {
       const reqInfo = describeObservedRequests(requests);
       if (reqInfo.classified.length > 0) state.hasSeenChallengeRequest = true;
 
-      if (options?.refused && reqInfo.classified.length === 0) return;
+      if (options?.refused && reqInfo.classified.length === 0) {
+        const beforeCorroborated = hasCorroboratedChallenge(state, before);
+        const blockedControls = extractBlockedAuthControls(
+          sameScreenAfter ?? before,
+        );
+        const label = target.label?.trim() ?? "";
+        const targetMatchesDisabledSubmitOrLogin = Boolean(
+          beforeCorroborated &&
+          label &&
+          SUBMIT_OR_LOGIN_LABEL_PATTERN.test(label) &&
+          (target.disabled === true ||
+            DISABLED_REFUSAL_REASON_PATTERN.test(options.reason ?? "") ||
+            blockedControls.disabledSubmitOrLoginControls.some(
+              (entry) => entry.toLowerCase() === label.toLowerCase(),
+            )),
+        );
+        if (!targetMatchesDisabledSubmitOrLogin) return;
+        refreshVisibleChallengeFrames(state, sameScreenAfter ?? before);
+        state.disabledActionClicks += 1;
+        state.challengeStillPresent = true;
+        pushEvent(state, `click "${label}" -> refused (control disabled)`);
+        return;
+      }
 
       const beforeExtracted = extractChallengePageSignals(
         before,
@@ -884,6 +1047,7 @@ export function createChallengeAttemptLedger() {
         ? refreshVisibleChallengeFrames(state, sameScreenAfter)
         : {
             visible: state.visibleChallengeFrames,
+            domVisible: state.domChallengeFrames,
             signals: state.pageSignals,
             hasIdentitySignal: false,
           };
@@ -930,6 +1094,7 @@ export function createChallengeAttemptLedger() {
       state.challengeStillPresent =
         !urlChanged &&
         ((state.framesVerified && afterInfo.visible.length > 0) ||
+          afterInfo.domVisible.length > 0 ||
           hasChallengeBlocker(sameScreenAfter) ||
           afterInfo.signals.length > 0 ||
           reqInfo.hasPuzzleLoad ||
@@ -973,6 +1138,9 @@ export function createChallengeAttemptLedger() {
         if (!challengePresentBeforeWait) return;
       }
       const state = ensure(beforeScreen, sameScreenAfter);
+      const corroboratedBeforeWait =
+        hasCorroboratedChallenge(state, sameScreenAfter) ||
+        hasVisibleFrameFromScreenshot;
       state.waitsAfterAttempt += 1;
       state.totalWaitMs += Math.max(0, Math.round(milliseconds));
       state.framesVerified = false;
@@ -981,7 +1149,7 @@ export function createChallengeAttemptLedger() {
       if (urlChanged) {
         state.challengeStillPresent = false;
       } else {
-        const { visible, signals, hasIdentitySignal } =
+        const { visible, domVisible, signals, hasIdentitySignal } =
           refreshVisibleChallengeFrames(state, sameScreenAfter);
         hadPriorVisibleFrames = visible.length > 0;
         const context = {
@@ -993,6 +1161,7 @@ export function createChallengeAttemptLedger() {
         };
         observedStillPresent =
           hasChallengeBlocker(sameScreenAfter) ||
+          (corroboratedBeforeWait && domVisible.length > 0) ||
           signals.length > 0 ||
           (sameScreenAfter
             ? hasObservationChallengeControl(sameScreenAfter, context)
@@ -1014,7 +1183,7 @@ export function createChallengeAttemptLedger() {
       const state = byScreen.get(screen);
       if (!state) return;
       state.knownFrames = [];
-      state.visibleChallengeFrames = [];
+      state.visibleChallengeFrames = [...state.domChallengeFrames];
       state.framesVerified = false;
     },
 
@@ -1028,7 +1197,7 @@ export function createChallengeAttemptLedger() {
       if (observation.url) {
         state.url = sanitizeRecordedUrl(observation.url) ?? state.url;
       }
-      const { visible, signals, hasIdentitySignal } =
+      const { visible, domVisible, signals, hasIdentitySignal } =
         refreshVisibleChallengeFrames(state, observation);
       const context = {
         hasVerificationControl: hasVerificationResponseControl(observation),
@@ -1041,6 +1210,8 @@ export function createChallengeAttemptLedger() {
         state.browserVerificationRefusals.length > 0 ||
         hasChallengeBlocker(observation) ||
         hasObservationChallengeControl(observation, context) ||
+        (hasCorroboratedChallenge(state, observation) &&
+          domVisible.length > 0) ||
         (state.framesVerified && visible.length > 0);
     },
 
@@ -1141,7 +1312,13 @@ export function createChallengeAttemptLedger() {
         ...(state.pointerActions > 0
           ? { pointerActions: state.pointerActions }
           : {}),
+        ...(state.failedPointerActions > 0
+          ? { failedPointerActions: state.failedPointerActions }
+          : {}),
         ...(state.clickActions > 0 ? { clickActions: state.clickActions } : {}),
+        ...(state.disabledActionClicks > 0
+          ? { disabledActionClicks: state.disabledActionClicks }
+          : {}),
         ...(state.verifySubmissions > 0
           ? { verifySubmissions: state.verifySubmissions }
           : {}),
@@ -1169,6 +1346,19 @@ export function createChallengeAttemptLedger() {
         challengeStillPresent: state.challengeStillPresent,
         ...(state.framesVerified && state.visibleChallengeFrames.length > 0
           ? { visibleChallengeFrames: state.visibleChallengeFrames }
+          : state.domChallengeFrames.length > 0
+            ? { challengeFramesInDom: state.domChallengeFrames }
+            : {}),
+        ...(state.challengeStillPresent &&
+        state.disabledSubmitOrLoginControls.length > 0
+          ? {
+              disabledSubmitOrLoginControls:
+                state.disabledSubmitOrLoginControls,
+            }
+          : {}),
+        ...(state.challengeStillPresent &&
+        state.alternativeSignInControls.length > 0
+          ? { alternativeSignInControls: state.alternativeSignInControls }
           : {}),
         ...(state.browserVerificationRefusals.length > 0
           ? { browserVerificationRefusals: state.browserVerificationRefusals }

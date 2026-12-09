@@ -195,10 +195,16 @@ export async function pointerPage(
       observedValue: input.action,
       clickFacts: await press.finish(),
     };
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const timedOut = /\b(?:idle|timed?\s*out|timeout|abort(?:ed)?)\b/iu.test(
+      message,
+    );
     return {
       ok: false,
-      error: "The browser pointer action failed; look at the page again.",
+      error: timedOut
+        ? "The browser pointer action timed out waiting for the page or embedded frame to respond; look at the page again."
+        : "The browser pointer action failed; look at the page again.",
       clickFacts: await press.finish(),
     };
   }
