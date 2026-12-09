@@ -1,0 +1,37 @@
+{
+  "discovery": {
+    "providerId": "opencode_go",
+    "baseUrl": "https://opencode.ai/zen/go/v1",
+    "apiMode": "chat_completions",
+    "model": "deepseek-v4.1-flash",
+    "reasoningEffort": "low"
+  },
+  "fit": {
+    "providerId": "deepseek",
+    "baseUrl": "https://api.deepseek.com/v1",
+    "apiMode": "chat_completions",
+    "model": "deepseek-chat",
+    "reasoningEffort": "medium"
+  },
+  "writing": {
+    "providerId": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "apiMode": "responses",
+    "model": "gpt-6.2-sol",
+    "reasoningEffort": "high"
+  },
+  "apply": {
+    "providerId": "anthropic",
+    "baseUrl": "https://api.anthropic.com/v1",
+    "apiMode": "messages",
+    "model": "claude-opus-5-5",
+    "reasoningEffort": "xhigh"
+  },
+  "assistant": {
+    "providerId": "custom",
+    "baseUrl": "https://model.example.test/v1",
+    "apiMode": "chat_completions",
+    "model": "custom-model",
+    "reasoningEffort": "none"
+  }
+}

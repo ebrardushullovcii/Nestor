@@ -1,4 +1,5 @@
 import {
+  AiStageOverridesSchema,
   ApplicationAttemptProgressSchema,
   ApplicationResumeArtifactSchema,
   ApplicationReviewCardSchema,
@@ -50,6 +51,7 @@ interface StoredJsonSchema {
 }
 
 const STORED_JSON: Record<string, StoredJsonSchema> = {
+  AiStageOverridesSchema,
   JobDiscoveryTargetSchema,
   ResumeDraftSchema,
   JobSearchSettingsSchema,
@@ -79,6 +81,7 @@ const STORED_JSON: Record<string, StoredJsonSchema> = {
 };
 
 const FIXTURES: Record<string, string> = {
+  AiStageOverridesSchema: "ai-stage-overrides",
   JobDiscoveryTargetSchema: "job-discovery-target",
   ResumeDraftSchema: "resume-draft",
   JobSearchSettingsSchema: "job-search-settings",
