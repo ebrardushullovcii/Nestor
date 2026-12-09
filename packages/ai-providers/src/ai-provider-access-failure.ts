@@ -16,11 +16,16 @@ export {
   AI_ACCESS_MESSAGES,
   AI_ACCESS_STEPS,
   AI_SERVICE_PAUSED_MESSAGE,
+  LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS,
   aiAccessMessage,
+  formatRetryAfterDuration,
+  isLongRetryAfterAccountPause,
   markAiKeyAsNestors,
   AI_ACCESS_RECHECK_MS,
   aiAccessBlocks,
+  aiAccessNextRetryAt,
   aiAccessStatus,
+  isAccountQuotaRefusal,
   isAiProviderAccessMessage,
   onAiAccessChange,
   onAiAccessRecheck,
@@ -86,6 +91,8 @@ export function getAiProviderAccessFailure(
             current.status,
             current.message,
             current.keyOwner,
+            current.retryAfterMs,
+            current.errorCode,
           );
           if (failure) return failure;
         }

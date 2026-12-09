@@ -769,6 +769,7 @@ export function describeMessagesError(error: unknown):
       status: number;
       message: string;
       retryAfter: string | null;
+      errorCode?: string | null;
     }
   | { kind: "network"; message: string }
   | { kind: "abort" }
@@ -797,5 +798,6 @@ export function describeMessagesError(error: unknown):
     message: type ? `${type}: ${message}` : message,
     retryAfter:
       (error.headers as Headers | undefined)?.get("retry-after") ?? null,
+    errorCode: type,
   };
 }

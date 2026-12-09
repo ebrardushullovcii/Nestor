@@ -102,24 +102,63 @@ interface InspectableMutationResponse {
   url?: () => string;
   request?: () => MutationResponsePermit["authorizedCarrier"];
 }
+const FILE_CONTEXT_CONTAINER_KEY_RE =
+  /^(?:uploads?|files?|attachments?|resumeattachments?|documents?|resumes?)$/u;
+
+const FILE_METADATA_SIBLING_KEY_RE =
+  /^(?:filename|originalfilename|storedfilename|filesize|fileextension|fileurl|downloadurl|attachmenturl)$/u;
+
+const FILE_MEDIA_TYPE_KEY_RE = /^(?:contenttype|mimetype|mediatype)$/u;
+
+const UPLOAD_FILE_MEDIA_TYPE_RE =
+  /^(?:application\/(?:pdf|msword|rtf|octet-stream|vnd\.(?:openxmlformats-officedocument|ms-word|oasis\.opendocument))|text\/(?:plain|rtf)|image\/(?:png|jpeg|jpg|webp|gif|tiff|bmp))(?:$|;)/iu;
+
+function hasFileMetadataSibling(value: Record<string, unknown>): boolean {
+  return Object.entries(value).some(([name, item]) => {
+    const key = name.replace(/[-_\s]/gu, "").toLowerCase();
+    if (FILE_METADATA_SIBLING_KEY_RE.test(key)) {
+      if (typeof item === "string") return item.trim().length > 0;
+      if (typeof item === "number") return Number.isFinite(item) && item > 0;
+      return false;
+    }
+    if (FILE_MEDIA_TYPE_KEY_RE.test(key) && typeof item === "string") {
+      return UPLOAD_FILE_MEDIA_TYPE_RE.test(item.trim());
+    }
+    return false;
+  });
+}
+
 function uploadReceipt(
   value: unknown,
   depth = 0,
   fileContext = false,
 ): boolean {
   if (depth > 8 || !value || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    return value.some((entry) => uploadReceipt(entry, depth + 1, fileContext));
+  }
+  const record = value as Record<string, unknown>;
+  const inFileContext = fileContext || hasFileMetadataSibling(record);
   const token = (item: unknown) =>
     typeof item === "number"
       ? Number.isSafeInteger(item) && item > 0
       : typeof item === "string" &&
         /^[\w./:%?&#=+~-]+$/u.test(item) &&
         !/^(?:none|null|false|unknown|pending|0)$/iu.test(item);
-  return Object.entries(value).some(([name, item]) => {
+  return Object.entries(record).some(([name, item]) => {
     const key = name.replace(/[-_\s]/gu, "").toLowerCase();
     if (
-      (["uploadid", "fileid", "attachmentid", "key"].includes(key) ||
+      ([
+        "uploadid",
+        "fileid",
+        "attachmentid",
+        "documentid",
+        "blobid",
+        "assetid",
+        "key",
+      ].includes(key) ||
         /^(?:upload|file|attachment|document|resume)storageid$/u.test(key) ||
-        (key === "id" && fileContext) ||
+        ((key === "id" || key === "wid" || key === "uuid") && inFileContext) ||
         (key === "location" &&
           typeof item === "string" &&
           /^https?:\/\//u.test(item))) &&
@@ -129,7 +168,7 @@ function uploadReceipt(
     return uploadReceipt(
       item,
       depth + 1,
-      ["upload", "file", "attachment"].includes(key),
+      FILE_CONTEXT_CONTAINER_KEY_RE.test(key),
     );
   });
 }

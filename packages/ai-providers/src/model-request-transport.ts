@@ -57,12 +57,17 @@ import {
   finishModelRequestProgress,
 } from "./model-request-events";
 import {
-  ACCOUNT_REFUSAL_PATTERN,
+  ACCOUNT_REFUSAL_CODE_PATTERN,
   cachedAiProviderRejection,
+  describeAiAccessFailure,
+  formatRetryAfterDuration,
+  isAccountQuotaRefusal,
+  isLongRetryAfterAccountPause,
   nextAiProviderRequestSeq,
   aiKeyOwnerOf,
   noteAiProviderAccessFailure,
   noteAiProviderRequestSucceeded,
+  parseAdvisedRetryAfterMs,
   type AiKeyOwner,
 } from "./ai-provider-access-state";
 import {
@@ -144,6 +149,8 @@ export interface PerformModelRequestInput extends ModelRequestResilienceOptions 
 export class ModelRequestHttpError extends Error {
   readonly status: number;
   readonly retryAfterMs: number | null;
+  /** Structured provider error code/type/name when the response supplied one. */
+  readonly errorCode: string | null;
   /** Whose key the refused call used; set by the transport. */
   keyOwner: AiKeyOwner;
 
@@ -152,12 +159,13 @@ export class ModelRequestHttpError extends Error {
     status: number,
     retryAfterMs: number | null,
     keyOwner: AiKeyOwner = "person",
-    options?: ErrorOptions,
+    options?: ErrorOptions & { errorCode?: string | null },
   ) {
     super(message, options);
     this.name = "ModelRequestHttpError";
     this.status = status;
     this.retryAfterMs = retryAfterMs;
+    this.errorCode = options?.errorCode ?? null;
     this.keyOwner = keyOwner;
   }
 }
@@ -276,7 +284,7 @@ function createAbortError(): DOMException {
  * Responses stream answers 200, then `insufficient_quota` (R14, live).
  */
 function reportedError(message: string): Error {
-  return ACCOUNT_REFUSAL_PATTERN.test(message)
+  return isAccountQuotaRefusal(message)
     ? new ModelRequestHttpError(message, 402, null)
     : new Error(message);
 }
@@ -285,21 +293,58 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function readStructuredErrorCode(
+  source: Record<string, unknown> | null,
+): string | null {
+  if (!source) return null;
+  for (const field of [source.code, source.type, source.name]) {
+    if (typeof field === "string" && field.trim()) return field.trim();
+  }
+  return null;
+}
+
+function readErrorCode(payload: unknown): string | null {
+  if (!isRecord(payload)) return null;
+  const nested = isRecord(payload.error) ? payload.error : null;
+  return readStructuredErrorCode(nested) ?? readStructuredErrorCode(payload);
+}
+
+function formatStructuredErrorMessage(
+  source: Record<string, unknown>,
+  rawMessage: string,
+): string {
+  for (const field of [source.code, source.type, source.name]) {
+    if (typeof field !== "string") continue;
+    const code = field.trim();
+    if (!code || !ACCOUNT_REFUSAL_CODE_PATTERN.test(code)) continue;
+    if (
+      code.toLowerCase() === "insufficient_quota" ||
+      !rawMessage.toLowerCase().includes(code.toLowerCase())
+    ) {
+      return `[${code}] ${rawMessage}`;
+    }
+    break;
+  }
+  return rawMessage;
+}
+
 function readErrorMessage(payload: unknown): string | null {
   if (!isRecord(payload)) {
     return null;
   }
   const error = payload.error;
   if (typeof error === "string" && error.trim()) {
-    return error.trim();
+    return formatStructuredErrorMessage(payload, error.trim());
   }
   if (isRecord(error) && typeof error.message === "string" && error.message) {
-    if (
-      error.code === "insufficient_quota" ||
-      error.type === "insufficient_quota"
-    )
-      return `[insufficient_quota] ${error.message}`;
-    return error.message;
+    return formatStructuredErrorMessage(error, error.message);
+  }
+  if (typeof payload.message === "string" && payload.message.trim()) {
+    return formatStructuredErrorMessage(payload, payload.message.trim());
+  }
+  const data = isRecord(payload.data) ? payload.data : null;
+  if (data && typeof data.message === "string" && data.message.trim()) {
+    return formatStructuredErrorMessage(payload, data.message.trim());
   }
   return null;
 }
@@ -423,20 +468,7 @@ export function computeRetryDelayMs(input: {
 
 /** Some gateways give their delay only in the error body. */
 function advisedDelayMs(message: string): number | null {
-  const match =
-    /(?:retry(?: shortly)?\s*\(?\s*(?:after|in)|try again in)\s*(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?|minutes?|m)\b/i.exec(
-      message,
-    );
-  if (!match) return null;
-  const unit = match[2]!.toLowerCase();
-  return (
-    Number(match[1]) *
-    (unit.startsWith("ms") || unit.startsWith("millisecond")
-      ? 1
-      : unit.startsWith("m")
-        ? 60_000
-        : 1_000)
-  );
+  return parseAdvisedRetryAfterMs(message);
 }
 
 async function sleepWithAbort(
@@ -946,7 +978,13 @@ async function readTextWithActivity(
 function classifyRetry(
   error: unknown,
 ): { reason: ModelRequestRetryReason; retryAfterMs: number | null } | null {
-  if (error instanceof Error && ACCOUNT_REFUSAL_PATTERN.test(error.message))
+  if (
+    error instanceof Error &&
+    isAccountQuotaRefusal(
+      error.message,
+      error instanceof ModelRequestHttpError ? error.errorCode : null,
+    )
+  )
     return null;
   if (error instanceof ModelRequestTimeoutError) {
     return error.kind === "idle"
@@ -954,10 +992,14 @@ function classifyRetry(
       : null;
   }
   if (error instanceof ModelRequestHttpError) {
+    const retryAfterMs = error.retryAfterMs ?? advisedDelayMs(error.message);
+    if (isLongRetryAfterAccountPause(error.status, retryAfterMs)) {
+      return null;
+    }
     return RETRYABLE_HTTP_STATUSES.has(error.status) || error.status >= 500
       ? {
           reason: "http_status",
-          retryAfterMs: error.retryAfterMs ?? advisedDelayMs(error.message),
+          retryAfterMs,
         }
       : null;
   }
@@ -978,6 +1020,55 @@ function classifyRetry(
     };
   }
   return null;
+}
+
+const SAFE_DIAGNOSTIC_ERROR_CODE_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/u;
+const SECRET_LIKE_CODE_PREFIX_RE =
+  /^(?:sk|rk|pk|ak|ghp|gho|glpat|xox[baprs])-|^(?:eyJ|bearer)/iu;
+
+function sanitizeDiagnosticErrorCode(
+  code: string | null | undefined,
+): string | null {
+  if (!code) return null;
+  const trimmed = code.trim();
+  if (
+    !SAFE_DIAGNOSTIC_ERROR_CODE_RE.test(trimmed) ||
+    SECRET_LIKE_CODE_PREFIX_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeDiagnosticSnippet(text: string, maxLength = 200): string {
+  const scrubbed = text
+    .replace(
+      /\b(cookie|set-cookie)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\r\n"')]+)/giu,
+      "$1$2[redacted]",
+    )
+    .replace(
+      /\b(authorization)\s*([:=])\s*(?:[A-Za-z0-9_-]+\s+)?(?:"[^"]*"|'[^']*'|[^\s,;'"]+)/giu,
+      "$1$2[redacted]",
+    )
+    .replace(
+      /\b(x-api-key|api[-_]?key|access[-_]?token|auth[-_]?token|secret|password|passwd|session[-_]?id)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;'"]+)/giu,
+      "$1$2[redacted]",
+    )
+    .replace(/\b(?:Bearer|Basic)\s+\S+/giu, "Bearer [redacted]")
+    .replace(
+      /\b(?:sk|rk|pk|ak|ghp|gho|glpat|xox[baprs])-[A-Za-z0-9_-]{8,}\b/gu,
+      "[redacted-key]",
+    )
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu,
+      "[redacted-jwt]",
+    )
+    .replace(/(https?:\/\/[^\s<>"'`?]+)\?[^\s<>"'`]+/giu, "$1?[redacted-query]")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return scrubbed.length > maxLength
+    ? `${scrubbed.slice(0, maxLength - 1)}…`
+    : scrubbed;
 }
 
 function describeError(error: unknown): string {
@@ -1121,8 +1212,9 @@ export async function performModelRequest(
     throw new ModelRequestHttpError(
       rejection.providerMessage,
       rejection.status,
-      null,
+      rejection.retryAfterMs,
       keyOwner,
+      { errorCode: rejection.errorCode },
     );
   }
   const startedSeq = nextAiProviderRequestSeq();
@@ -1133,8 +1225,21 @@ export async function performModelRequest(
   } catch (error) {
     if (error instanceof ModelRequestHttpError) {
       error.keyOwner = keyOwner;
+      const effectiveRetryAfterMs =
+        error.retryAfterMs ?? advisedDelayMs(error.message);
+      const accessFailure = describeAiAccessFailure(
+        error.status,
+        error.message,
+        keyOwner,
+        effectiveRetryAfterMs,
+        error.errorCode,
+      );
       let retryAt = Date.now();
-      if (error.status === 401 || error.status === 402)
+      if (
+        error.status === 401 ||
+        error.status === 402 ||
+        accessFailure?.reason === "funding"
+      )
         retryAt += MODEL_AUTH_FAILURE_PAUSE_MS;
       noteAiProviderAccessFailure({
         credentials,
@@ -1142,6 +1247,8 @@ export async function performModelRequest(
         provider: originOf(input.url),
         status: error.status,
         providerMessage: error.message,
+        errorCode: error.errorCode,
+        retryAfterMs: effectiveRetryAfterMs,
         retryAt,
         owner: keyOwner,
       });
@@ -1425,7 +1532,12 @@ async function performModelRequestAttempts(
               described.status,
               parseRetryAfterMs(described.retryAfter),
               "person",
-              { cause: error },
+              {
+                cause: error,
+                ...(described.errorCode
+                  ? { errorCode: described.errorCode }
+                  : {}),
+              },
             );
           }
           if (described?.kind === "network") {
@@ -1473,7 +1585,8 @@ async function performModelRequestAttempts(
         }
         observedResponse(parsed);
         const message = readErrorMessage(parsed);
-        throw new ModelRequestHttpError(
+        const errorCode = readErrorCode(parsed);
+        const finalMessage =
           readRequestRejectionDetail(
             response.status,
             parsed,
@@ -1481,10 +1594,14 @@ async function performModelRequestAttempts(
             response.headers.get("content-type"),
             message,
           ) ??
-            message ??
-            `Model request failed with status ${response.status}`,
+          message ??
+          `Model request failed with status ${response.status}`;
+        throw new ModelRequestHttpError(
+          finalMessage,
           response.status,
           parseRetryAfterMs(response.headers.get("retry-after")),
+          "person",
+          errorCode ? { errorCode } : undefined,
         );
       }
 
@@ -1597,6 +1714,49 @@ async function performModelRequestAttempts(
                 : "other";
 
       const retry = classifyRetry(normalized);
+      if (
+        normalized instanceof ModelRequestHttpError &&
+        normalized.status === 429
+      ) {
+        const effectiveRetryAfterMs =
+          normalized.retryAfterMs ??
+          retry?.retryAfterMs ??
+          advisedDelayMs(normalized.message);
+        const isAccountRefusal =
+          !retry &&
+          describeAiAccessFailure(
+            normalized.status,
+            normalized.message,
+            aiKeyOwnerOf(input.headers),
+            effectiveRetryAfterMs,
+            normalized.errorCode,
+          ) !== null;
+        const safeErrorCode = sanitizeDiagnosticErrorCode(normalized.errorCode);
+        console.warn(
+          "[AI http 429]",
+          JSON.stringify({
+            provider: originOf(input.url),
+            ...(typeof input.body.model === "string"
+              ? { model: input.body.model }
+              : {}),
+            ...(input.purpose ? { purpose: input.purpose } : {}),
+            attempt,
+            httpStatus: 429,
+            ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
+            retryAfterMs: effectiveRetryAfterMs,
+            retryAfterFormatted:
+              effectiveRetryAfterMs !== null
+                ? formatRetryAfterDuration(effectiveRetryAfterMs)
+                : null,
+            disposition: retry
+              ? "retry_scheduled"
+              : isAccountRefusal
+                ? "ai_account_refusal"
+                : "failed",
+            snippet: sanitizeDiagnosticSnippet(normalized.message),
+          }),
+        );
+      }
       if (!retry) {
         throw toError(normalized);
       }

@@ -251,3 +251,37 @@ test("XSSI-prefixed JSON 200 responses with null/false error fields are not misc
   expect(framedTruncated.accepted).toBe(false);
   expect(framedTruncated.judgment).toBe("unconfirmed");
 });
+
+test("recognizes file-metadata storage receipts (Workday-style id+fileName, attachments array, documentId) without weakening bare responses", async () => {
+  for (const body of [
+    { id: "a387f6576c5c9001", fileName: "resume.pdf", fileSize: 72229 },
+    { wid: "a387f6576c5c9001", contentType: "application/pdf" },
+    { attachments: [{ id: "att_9981" }] },
+    { resumeAttachment: { id: "ra_4412" } },
+    { documentId: "doc_7710" },
+  ]) {
+    expect(
+      await inspectMutationResponse({
+        status: () => 200,
+        headers: () => ({ "content-type": "application/json" }),
+        text: () => Promise.resolve(JSON.stringify(body)),
+      }),
+    ).toMatchObject({ judgment: "accepted", accepted: true });
+  }
+
+  for (const body of [
+    { id: "12345" },
+    { id: "candidate-123", contentType: "application/json" },
+    { id: "page-1", mimeType: "text/html" },
+    { status: "complete", success: true },
+    { attachments: [{ status: "pending", id: "att_9981" }] },
+  ]) {
+    expect(
+      await inspectMutationResponse({
+        status: () => 200,
+        headers: () => ({ "content-type": "application/json" }),
+        text: () => Promise.resolve(JSON.stringify(body)),
+      }),
+    ).toMatchObject({ judgment: "unconfirmed", accepted: false });
+  }
+});

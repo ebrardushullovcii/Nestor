@@ -19057,3 +19057,88 @@ test("cross-posting navigation on same ATS never promotes posting A's pending up
     }),
   ]);
 });
+
+test("deduplicates unchanged Upload facts checkpoints across unrelated field edits while recording initial, upload, and changed states", async () => {
+  const fileName = "alex-resume.pdf";
+  const fileCtrl: RawApplyControl = {
+    ...nameControl(),
+    index: 2,
+    id: "resume",
+    name: "resume",
+    label: "Resume/CV",
+    inputType: "file",
+    value: "",
+    upload: {
+      described: "",
+      nearby: "Drop files here\nor\nSelect files",
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const controls: RawApplyControl[] = [
+    {
+      ...nameControl(),
+      index: 0,
+      id: "title",
+      name: "title",
+      label: "Job Title",
+      value: "",
+    },
+    {
+      ...nameControl(),
+      index: 1,
+      id: "company",
+      name: "company",
+      label: "Company",
+      value: "",
+    },
+    fileCtrl,
+  ];
+  const source = page({ controls });
+  const input = config(source);
+  input.sources.documents = [
+    {
+      id: "resume",
+      fileName,
+      label: "Tailored resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([37, 80, 68, 70])),
+    },
+  ];
+  input.hands.fillText = (ref, text) => {
+    const idx = Number(ref.slice(1));
+    const target = controls[idx];
+    if (target) target.value = text;
+    return Promise.resolve({ ok: true, observedValue: text });
+  };
+  input.hands.uploadFile = () => {
+    fileCtrl.upload = {
+      described: "",
+      nearby: `${fileName}\nSuccessfully Uploaded!`,
+      shown: false,
+      inputFiles: [],
+      selectedFileName: fileName,
+      selectedFileSize: 4,
+      network: "accepted",
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "type", args: { ref: "c0", text: "Senior Engineer" } },
+      { name: "type", args: { ref: "c1", text: "Acme Corp" } },
+      { name: "upload", args: { ref: "c2", documentId: "resume" } },
+      { name: "type", args: { ref: "c0", text: "Staff Engineer" } },
+      done,
+    ]),
+  );
+  const uploadFactNotes = result.notes.filter((entry) =>
+    entry.startsWith("Upload facts:"),
+  );
+  // 1 initial before upload (second unrelated type deduped) + 1 on upload (post-upload unrelated type deduped) = 2 total.
+  expect(uploadFactNotes).toHaveLength(2);
+  expect(uploadFactNotes[0]).toContain("Select files");
+  expect(uploadFactNotes[1]).toContain("Successfully Uploaded!");
+});

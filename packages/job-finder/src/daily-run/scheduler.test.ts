@@ -1,3 +1,4 @@
+import type { AiAccessBlock, AiAccessStatus } from "@nestor/ai-providers";
 import {
   DEFAULT_DAILY_RUN_TIME_LOCAL,
   JobSearchSettingsSchema,
@@ -17,6 +18,7 @@ import {
 } from "@nestor/db/job-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { AiAccessWatch } from "../internal/ai-access-watch";
 import {
   computeNextDailySlotMs,
   createDailyRunScheduler,
@@ -1279,5 +1281,307 @@ describe("Daily run scheduler", () => {
       depth: "quick",
       postedWithin: "week",
     });
+  });
+
+  it("pauses Daily run cleanly on ai_account refusal during searching and auto-resumes the parked search once AI access recovers", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+
+    const blocker = createFakePowerSaveBlocker();
+    const timers = createFakeTimerHarness();
+    const applications = createApplicationStore(store);
+
+    let aiStatus: AiAccessStatus = "available";
+    const changeListeners = new Set<(status: AiAccessStatus) => void>();
+    const refusalListeners = new Set<(block: AiAccessBlock) => void>();
+    const letCallsThrough = vi.fn();
+    const checkAgain = vi.fn(() => true);
+    const aiAccess: AiAccessWatch = {
+      status: () => aiStatus,
+      onChange: (listener) => {
+        changeListeners.add(listener);
+        return () => changeListeners.delete(listener);
+      },
+      onRefused: (listener) => {
+        refusalListeners.add(listener);
+        return () => refusalListeners.delete(listener);
+      },
+      onRecheck: () => () => undefined,
+      letCallsThrough,
+      checkAgain,
+    };
+
+    let activeSearchId = "";
+    let emitSearch!: (status: JobSearchStatus) => void;
+    const search = createFakeSearch(store, (searchId, _settings, emit) => {
+      activeSearchId = searchId;
+      emitSearch = emit;
+    });
+
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      powerSaveBlocker: blocker.port,
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      search: search.port,
+      aiAccess,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() => expect(activeSearchId).not.toBe(""));
+    expect(blocker.activeCount()).toBe(1);
+
+    // Simulate a weekly usage-limit 429 refusal: search parks (state stays running)
+    // and Daily run pauses cleanly with the formatted reset window.
+    aiStatus = "blocked";
+    const block: AiAccessBlock = {
+      id: "blk_weekly_quota",
+      provider: "https://model.example.test",
+      reason: "funding",
+      owner: "person",
+      message: "Your AI account has run out of credit.",
+      providerMessage: "Weekly usage limit reached — resets in 4d 21h.",
+      actionUrl: "https://model.example.test/console/go",
+      since: new Date().toISOString(),
+    };
+    for (const listener of refusalListeners) listener(block);
+    for (const listener of changeListeners) listener("blocked");
+
+    await vi.waitFor(() => {
+      const state = scheduler.getState();
+      expect(state.paused).toBe(true);
+      expect(state.activeCycle?.status).toBe("paused");
+      expect(state.activeCycle?.phase).toBe("paused");
+    });
+    expect(scheduler.getState().pauseReason).toContain("resets in 4d 21h");
+    expect(scheduler.getState().pauseReason).toContain("Settings > AI");
+    expect(blocker.activeCount()).toBe(0);
+    // Preserves the parked search queue rather than calling search.stop().
+    expect(search.stopCalls).toBe(0);
+
+    // Account recovers: Daily run resumes and attaches to the same search without starting a duplicate.
+    aiStatus = "available";
+    for (const listener of changeListeners) listener("available");
+    await vi.waitFor(() => {
+      expect(scheduler.getState().paused).toBe(false);
+      expect(scheduler.getState().activeCycle?.phase).toBe("searching");
+    });
+    expect(search.startedCalls).toHaveLength(1);
+    expect(blocker.activeCount()).toBe(1);
+
+    // Parked search finishes cleanly -> cycle completes.
+    const done = store.searches.finish(activeSearchId, "done", null);
+    emitSearch({
+      search: done,
+      sources: [],
+      progress: null,
+      sourceRevision: 2,
+    });
+    await scheduler.whenIdle();
+    expect(scheduler.getState().activeCycle).toBeNull();
+    expect(scheduler.getState().lastCycle?.status).toBe("completed");
+    expect(blocker.activeCount()).toBe(0);
+
+    // Unattended scheduled tick skips before the quota reset window, then probes recovery once the reset window elapses.
+    const nowMs = new Date(2026, 11, 9, 9, 0, 0, 0).getTime();
+    let clock = nowMs;
+    const resetAtMs = new Date(2026, 11, 11, 8, 0, 0, 0).getTime();
+    const timers2 = createFakeTimerHarness();
+    let probeSearchId = "";
+    const search2 = createFakeSearch(store, (searchId, _settings, emit) => {
+      probeSearchId = searchId;
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+    const probeLetCallsThrough = vi.fn(() => {
+      aiStatus = "available";
+    });
+    const probeAiAccess: AiAccessWatch = {
+      ...aiAccess,
+      letCallsThrough: probeLetCallsThrough,
+      nextRetryAtMs: () => (aiStatus === "blocked" ? resetAtMs : null),
+    };
+    const scheduler2 = createDailyRunScheduler({
+      store,
+      applications,
+      now: () => clock,
+      setTimer: timers2.setTimer,
+      clearTimer: timers2.clearTimer,
+      search: search2.port,
+      aiAccess: probeAiAccess,
+    });
+    schedulers.push(scheduler2);
+    scheduler2.start();
+    scheduler2.update({ enabled: true, timeLocal: "09:00" });
+    aiStatus = "blocked";
+    // Day 1 (before resetAtMs): skips without launching a doomed cycle.
+    clock = new Date(2026, 11, 10, 9, 1, 0, 0).getTime();
+    timers2.fireAll();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(search2.startedCalls).toHaveLength(0);
+    expect(probeLetCallsThrough).not.toHaveBeenCalled();
+    expect(scheduler2.getState().activeCycle).toBeNull();
+
+    // Day 2 (after resetAtMs): automatically probes recovery so a stale block never suppresses future runs.
+    clock = new Date(2026, 11, 11, 9, 1, 0, 0).getTime();
+    timers2.fireAll();
+    await vi.waitFor(() => expect(probeSearchId).not.toBe(""));
+    await scheduler2.whenIdle();
+    expect(probeLetCallsThrough).toHaveBeenCalledTimes(1);
+    expect(search2.startedCalls).toHaveLength(1);
+  });
+
+  it("keeps quota-failed applications pending in the paused cycle without setting global activityControl pause, and finishes cleanly after recovery", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: { writeResumesOnShortlist: false },
+    });
+
+    const blocker = createFakePowerSaveBlocker();
+    const applications = createApplicationStore(store);
+    const activityStore = createActivityControlStore(store);
+
+    let aiStatus: AiAccessStatus = "available";
+    const changeListeners = new Set<(status: AiAccessStatus) => void>();
+    const refusalListeners = new Set<(block: AiAccessBlock) => void>();
+    const letCallsThrough = vi.fn(() => {
+      aiStatus = "available";
+    });
+    const checkAgain = vi.fn(() => {
+      // Simulate ApplicationService.checkWithOneApplication re-queueing the quota-failed row.
+      store
+        .sql(
+          "UPDATE applications SET state = 'queued', error = NULL WHERE job_id = ?",
+        )
+        .run(appliedJobId);
+      store.notify({
+        cause: "application",
+        stages: ["applied"],
+        ids: [appliedJobId],
+        searchId: null,
+      });
+      return true;
+    });
+    const aiAccess: AiAccessWatch = {
+      status: () => aiStatus,
+      onChange: (listener) => {
+        changeListeners.add(listener);
+        return () => changeListeners.delete(listener);
+      },
+      onRefused: (listener) => {
+        refusalListeners.add(listener);
+        return () => refusalListeners.delete(listener);
+      },
+      onRecheck: () => () => undefined,
+      letCallsThrough,
+      checkAgain,
+    };
+
+    const wakeApplications = vi.fn();
+    let appliedJobId = 0;
+    const search = createFakeSearch(store, (searchId, _settings, emit) => {
+      const { added } = store.saveFoundJobs({
+        searchId,
+        jobs: [makeFoundJob(1, "QuotaPauseCo")],
+      });
+      appliedJobId = added[0]!;
+      store.setFit([
+        {
+          id: appliedJobId,
+          score: 85,
+          summary: "Strong fit.",
+          reasons: ["Matches stack"],
+          gaps: [],
+        },
+      ]);
+      store.searches.count(searchId, { found: 1, added: 1, scored: 1 });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      powerSaveBlocker: blocker.port,
+      search: search.port,
+      wakeApplications,
+      aiAccess,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() => {
+      expect(scheduler.getState().activeCycle?.phase).toBe("applying");
+      expect(applications.forJobs([appliedJobId])[0]?.state).toBe("queued");
+    });
+
+    // AI quota refusal during applying pauses Daily run WITHOUT setting global
+    // activityControl pause (so ApplicationService's periodic recheck is never deadlocked).
+    aiStatus = "blocked";
+    const block: AiAccessBlock = {
+      id: "blk_apply_quota",
+      provider: "https://model.example.test",
+      reason: "funding",
+      owner: "person",
+      message: "Your AI account has run out of credit.",
+      providerMessage: "Weekly usage limit reached — resets in 2d 4h.",
+      actionUrl: null,
+      since: new Date().toISOString(),
+    };
+    for (const listener of refusalListeners) listener(block);
+    for (const listener of changeListeners) listener("blocked");
+
+    // ApplicationService records the refused application as `failed` with the AI access message.
+    store
+      .sql(
+        "UPDATE applications SET state = 'failed', error = ? WHERE job_id = ?",
+      )
+      .run("Your AI account has run out of credit.", appliedJobId);
+    store.notify({
+      cause: "application",
+      stages: ["applied"],
+      ids: [appliedJobId],
+      searchId: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Cycle stays paused (never prematurely marked completed while waiting for quota recovery).
+    expect(scheduler.getState().paused).toBe(true);
+    expect(scheduler.getState().activeCycle?.status).toBe("paused");
+    expect(activityStore.read().paused).toBe(false);
+    expect(blocker.activeCount()).toBe(0);
+
+    // Manual resume lets calls through, triggers recheck (re-queueing the refused app), and wakes applications.
+    await scheduler.action({ action: "resume" });
+    expect(letCallsThrough).toHaveBeenCalledTimes(1);
+    expect(checkAgain).toHaveBeenCalledTimes(1);
+    expect(scheduler.getState().paused).toBe(false);
+    expect(scheduler.getState().activeCycle?.phase).toBe("applying");
+    expect(wakeApplications.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(blocker.activeCount()).toBe(1);
+
+    store
+      .sql(
+        "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+      )
+      .run(Date.now(), appliedJobId);
+    store.notify({
+      cause: "application",
+      stages: ["applied"],
+      ids: [appliedJobId],
+      searchId: null,
+    });
+    await scheduler.whenIdle();
+    expect(scheduler.getState().activeCycle).toBeNull();
+    expect(scheduler.getState().lastCycle?.status).toBe("completed");
+    expect(scheduler.getState().lastCycle?.sentCount).toBe(1);
+    expect(blocker.activeCount()).toBe(0);
   });
 });

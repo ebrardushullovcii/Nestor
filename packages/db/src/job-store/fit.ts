@@ -446,11 +446,62 @@ export function restoreAgeHiddenUrls(
   return { restoredIds, needsFitIds };
 }
 
-/** Recognize only the exact notes emitted by the old retention writer. */
+/**
+ * Matches only legacy automated search/vetting hide notes that explicitly state
+ * an age/cutoff exclusion against the internal `postedWithin` window (e.g.
+ * "Posted June 03, 2026 — clearly outside the 7-day postedWithin window (today 2026-12-08).").
+ * Never matches notes saying a listing was within the window, genuine user
+ * dismissals, region exclusions, or closed listings.
+ */
+const LEGACY_POSTED_WITHIN_NOTE_RE =
+  /\b(?:outside|beyond|older\s+than|past|exceeds?|fails?|failed)\b[^.;]{0,48}\bpostedWithin\b|\bpostedWithin\b(?:\s+(?:window|cutoff|filter|limit|range))?\s+(?:exceeded|expired|violation)\b/iu;
+
+/** Recognize exact legacy retention notes and automated postedWithin-cutoff hides. */
 export function migrateHideOwners(sql: Statements): void {
   sql(`UPDATE jobs SET hide_owner=CASE
     WHEN stage_note IN ('Posted more than 7 days ago; this search kept newer listings. You can show it again.',
       'Posted more than 30 days ago; this search kept newer listings. You can show it again.') THEN 'age_retention'
     WHEN stage_note='Closed: this vacancy is no longer accepting applications.' THEN 'closed_listing'
     ELSE 'person' END WHERE stage='hidden' AND hide_owner IS NULL`).run();
+
+  const legacyCandidates = sql(
+    `SELECT j.id, j.stage_note
+     FROM jobs j
+     WHERE j.stage = 'hidden'
+       AND j.hide_owner = 'person'
+       AND j.stage_note IS NOT NULL
+       AND j.stage_note LIKE '%postedWithin%'
+       AND j.stage_note NOT LIKE 'Closed:%'
+       AND NOT EXISTS (
+         SELECT 1
+         FROM job_move_items i
+         JOIN job_moves m ON m.id = i.move_id
+         WHERE i.job_id = j.id
+           AND m.to_stage = 'hidden'
+           AND m.at = j.stage_at
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM applications a
+         WHERE a.job_id = j.id
+           AND a.posting_closed = 1
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM resumes r
+         WHERE r.job_id = j.id
+           AND r.error LIKE '%The posting is closed:%'
+       )`,
+  ).all() as { id: number; stage_note: string }[];
+  const reclassifyIds = legacyCandidates
+    .filter((row) => LEGACY_POSTED_WITHIN_NOTE_RE.test(row.stage_note))
+    .map((row) => row.id);
+  if (reclassifyIds.length) {
+    sql(
+      `UPDATE jobs SET hide_owner = 'age_retention'
+       WHERE id IN (SELECT value FROM json_each(?))
+         AND stage = 'hidden'
+         AND hide_owner = 'person'`,
+    ).run(JSON.stringify(reclassifyIds));
+  }
 }

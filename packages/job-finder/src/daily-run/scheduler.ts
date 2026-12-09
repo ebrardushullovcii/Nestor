@@ -1,4 +1,8 @@
 import {
+  isAiProviderAccessMessage,
+  type AiAccessBlock,
+} from "@nestor/ai-providers";
+import {
   DEFAULT_APPLICATION_APPLY_MODE,
   DEFAULT_DAILY_RUN_TIME_LOCAL,
   DailyRunActionInputSchema,
@@ -36,6 +40,8 @@ import {
   type DailyRunStore,
   type JobStore,
 } from "@nestor/db/job-store";
+
+import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 
 /** Max timer wait so DST / wall-clock jumps are re-evaluated without spinning. */
 const MAX_TIMER_SLICE_MS = 60 * 60 * 1000;
@@ -146,6 +152,8 @@ export interface DailyRunSchedulerDeps {
   onExplicitStart?: () => void;
   /** True when the person deliberately closed the Job Finder browser; unattended ticks respect it. */
   isBrowserClosedByPerson?: () => boolean | Promise<boolean>;
+  /** AI account refusal/recovery stream; defaults to the shared app-wide watch. */
+  aiAccess?: AiAccessWatch;
   onStateChange?: (state: DailyRunState) => void;
 }
 
@@ -165,7 +173,10 @@ interface ActiveRun {
   controller: AbortController;
   phaseBeforePause: DailyRunPhase;
   paused: boolean;
+  pausedByManual: boolean;
   pausedBySuspend: boolean;
+  pausedByAiAccount: boolean;
+  searchStoppedByPause: boolean;
   pauseReason: string | null;
   pausedActivityByScheduler: boolean;
   stopRequested: boolean;
@@ -175,6 +186,21 @@ interface ActiveRun {
   skippedBlockedEmployersCount: number;
   skippedCapCount: number;
   promise: Promise<void>;
+}
+
+function formatAiAccountPauseReason(block: AiAccessBlock): string {
+  if (block.owner === "nestor") return block.message;
+  const providerWords = block.providerMessage?.replace(/\s+/gu, " ").trim();
+  if (!providerWords) return block.message;
+  const trimmed =
+    providerWords.length > 240
+      ? `${providerWords.slice(0, 239)}…`
+      : providerWords;
+  if (/\b(?:Needs you|Settings\s*>\s*AI)\b/iu.test(trimmed)) {
+    return trimmed;
+  }
+  const suffix = trimmed.endsWith(".") ? "" : ".";
+  return `${trimmed}${suffix} Open Needs you or Settings > AI.`;
 }
 
 function errorMessage(error: unknown): string {
@@ -204,6 +230,7 @@ export function createDailyRunScheduler(
   const now = deps.now ?? Date.now;
   const setTimer = deps.setTimer ?? defaultSetTimer;
   const clearTimer = deps.clearTimer ?? clearTimeout;
+  const aiAccess = deps.aiAccess ?? APP_AI_ACCESS;
 
   const readSettingsSync = (): JobFinderSettings => preferences.settings.read();
   const readSettings = async (): Promise<JobFinderSettings> =>
@@ -239,6 +266,8 @@ export function createDailyRunScheduler(
   let timerHandle: ReturnType<typeof setTimeout> | null = null;
   let unsubscribePowerMonitor: (() => void) | null = null;
   let unsubscribeStore: (() => void) | null = null;
+  let unsubscribeAiRefused: (() => void) | null = null;
+  let unsubscribeAiChange: (() => void) | null = null;
   let blockerId: number | null = null;
   let activeRun: ActiveRun | null = null;
   let dueCheckInFlight = false;
@@ -444,7 +473,10 @@ export function createDailyRunScheduler(
     return row.n;
   };
 
-  const countActiveApplications = (jobIds: readonly number[]): number => {
+  const countActiveApplications = (
+    jobIds: readonly number[],
+    includeQuotaPending = false,
+  ): number => {
     if (jobIds.length === 0) return 0;
     const rows = applications.forJobs(jobIds);
     let active = 0;
@@ -452,7 +484,10 @@ export function createDailyRunScheduler(
       if (
         row.state === "queued" ||
         row.state === "running" ||
-        row.state === "submitting"
+        row.state === "submitting" ||
+        (includeQuotaPending &&
+          row.state === "failed" &&
+          isAiProviderAccessMessage(row.error))
       ) {
         active += 1;
       }
@@ -492,60 +527,108 @@ export function createDailyRunScheduler(
       note: "",
     });
 
+    let cycleSearchId: string | null = null;
+
     for (;;) {
       await waitWhilePaused(run);
       if (run.stopRequested || disposed)
-        return { searchId: null, minFit, searchError: null };
+        return { searchId: cycleSearchId, minFit, searchError: null };
 
-      // Never adopt an already-running manual search (different sites/date range);
-      // wait cleanly for it to finish before launching Daily run's own search.
-      if (deps.search.getStatus().search?.state === "running") {
-        let pausedWhileWaiting = false;
-        await waitForCondition(
-          run,
-          () => {
-            if (run.paused) {
-              pausedWhileWaiting = true;
-              return true;
-            }
-            return deps.search.getStatus().search?.state !== "running";
-          },
-          (notify) => {
-            const unsubStatus = deps.search.onStatus?.(() => notify());
-            run.pauseStateListeners.add(notify);
-            return () => {
-              run.pauseStateListeners.delete(notify);
-              unsubStatus?.();
-            };
-          },
-        );
-        if (run.stopRequested || disposed)
+      let searchId: string | null = null;
+      let lastReportedSearchId: string | null = null;
+      let lastReportedFoundCount = 0;
+
+      if (cycleSearchId !== null) {
+        const current = deps.search.getStatus();
+        const matchingCurrent =
+          current.search && current.search.id === cycleSearchId
+            ? current.search
+            : null;
+        const persisted = matchingCurrent ?? store.searches.get(cycleSearchId);
+        if (persisted?.state === "running") {
+          searchId = persisted.id;
+          lastReportedSearchId = persisted.id;
+          lastReportedFoundCount = persisted.found;
+          setPhase(run, "searching");
+          dailyRunStore.updateCycle(run.cycleId, {
+            searchId,
+            foundCount: lastReportedFoundCount,
+          });
+          emitState();
+        } else if (persisted && persisted.state !== "stopped") {
+          const foundCount = persisted.found;
+          const searchError =
+            persisted.state === "failed" && foundCount === 0
+              ? (persisted.error ?? "Search failed.")
+              : null;
+          dailyRunStore.updateCycle(run.cycleId, {
+            searchId: persisted.id,
+            foundCount,
+          });
+          emitState();
+          return {
+            searchId: persisted.id,
+            minFit,
+            searchError,
+          };
+        } else {
+          cycleSearchId = null;
+        }
+      }
+
+      if (searchId === null) {
+        // Never adopt an already-running manual search (different sites/date range);
+        // wait cleanly for it to finish before launching Daily run's own search.
+        if (deps.search.getStatus().search?.state === "running") {
+          let pausedWhileWaiting = false;
+          await waitForCondition(
+            run,
+            () => {
+              if (run.paused) {
+                pausedWhileWaiting = true;
+                return true;
+              }
+              return deps.search.getStatus().search?.state !== "running";
+            },
+            (notify) => {
+              const unsubStatus = deps.search.onStatus?.(() => notify());
+              run.pauseStateListeners.add(notify);
+              return () => {
+                run.pauseStateListeners.delete(notify);
+                unsubStatus?.();
+              };
+            },
+          );
+          if (run.stopRequested || disposed)
+            return { searchId: null, minFit, searchError: null };
+          if (pausedWhileWaiting || run.paused) continue;
+        }
+
+        if (
+          run.trigger !== "manual" &&
+          deps.isBrowserClosedByPerson &&
+          (await Promise.resolve(deps.isBrowserClosedByPerson()).catch(
+            () => false,
+          ))
+        ) {
+          run.stopRequested = true;
           return { searchId: null, minFit, searchError: null };
-        if (pausedWhileWaiting || run.paused) continue;
-      }
+        }
 
-      if (
-        run.trigger !== "manual" &&
-        deps.isBrowserClosedByPerson &&
-        (await Promise.resolve(deps.isBrowserClosedByPerson()).catch(
-          () => false,
-        ))
-      ) {
-        run.stopRequested = true;
-        return { searchId: null, minFit, searchError: null };
-      }
-
-      setPhase(run, "searching");
-      const startedStatus = await deps.search.start(searchSettings);
-      const searchId = startedStatus.search?.id ?? null;
-      let lastReportedSearchId: string | null = searchId;
-      let lastReportedFoundCount = startedStatus.search?.found ?? 0;
-      if (searchId) {
-        dailyRunStore.updateCycle(run.cycleId, {
-          searchId,
-          foundCount: lastReportedFoundCount,
-        });
-        emitState();
+        setPhase(run, "searching");
+        run.searchStoppedByPause = false;
+        const startedStatus = await deps.search.start(searchSettings);
+        searchId = startedStatus.search?.id ?? null;
+        cycleSearchId = searchId;
+        lastReportedSearchId = searchId;
+        lastReportedFoundCount = startedStatus.search?.found ?? 0;
+        if (searchId) {
+          dailyRunStore.updateCycle(run.cycleId, {
+            searchId,
+            foundCount: lastReportedFoundCount,
+          });
+          emitState();
+        }
       }
 
       const reportSearchProgress = (
@@ -604,7 +687,12 @@ export function createDailyRunScheduler(
       if (run.stopRequested || disposed)
         return { searchId, minFit, searchError: null };
       if (pausedDuringSearch || run.paused) {
-        // Suspended or paused while searching: wait for resume and finish a clean pass.
+        // An AI-account pause keeps the parked search queue intact so recovery
+        // resumes unfinished sites; manual/suspend pauses stop search cleanly.
+        if (run.searchStoppedByPause) {
+          cycleSearchId = null;
+          run.searchStoppedByPause = false;
+        }
         continue;
       }
 
@@ -745,16 +833,27 @@ export function createDailyRunScheduler(
           run,
           () => {
             refreshCycleApplicationCounters(run);
-            return countActiveApplications(queuedInWave) === 0;
+            if (run.paused) return false;
+            const awaitingQuotaRecovery =
+              run.pausedByAiAccount || aiAccess.status() === "blocked";
+            return (
+              countActiveApplications(queuedInWave, awaitingQuotaRecovery) === 0
+            );
           },
-          (notify) =>
-            store.onChange((change) => {
+          (notify) => {
+            const unsubStore = store.onChange((change) => {
               if (change.cause === "application") {
                 refreshCycleApplicationCounters(run);
                 emitState();
                 notify();
               }
-            }),
+            });
+            run.pauseStateListeners.add(notify);
+            return () => {
+              run.pauseStateListeners.delete(notify);
+              unsubStore();
+            };
+          },
         );
       }
 
@@ -834,6 +933,8 @@ export function createDailyRunScheduler(
         );
       }
       if (run.stopRequested || disposed) return;
+      await waitWhilePaused(run);
+      if (run.stopRequested || disposed) return;
 
       // 4. Apply (inheriting Settings > Applying authority, skipping blocked employers & uncertain sends, respecting dailySendCap)
       await runApplyPhase(run, eligibleIds);
@@ -892,7 +993,10 @@ export function createDailyRunScheduler(
       controller,
       phaseBeforePause: "searching",
       paused: false,
+      pausedByManual: false,
       pausedBySuspend: false,
+      pausedByAiAccount: false,
+      searchStoppedByPause: false,
       pauseReason: null,
       pausedActivityByScheduler: false,
       stopRequested: false,
@@ -910,21 +1014,53 @@ export function createDailyRunScheduler(
 
   const pauseActiveRun = async (
     reason: string,
-    bySuspend: boolean,
+    source: "manual" | "suspend" | "ai_account",
   ): Promise<void> => {
     const run = activeRun;
     if (!run || run.stopRequested || disposed) return;
     if (run.paused) {
-      // Never downgrade an explicit manual pause into an auto-resumable suspend pause.
-      if (!bySuspend) {
+      // Never downgrade an explicit manual pause into an auto-resumable pause.
+      if (source === "manual") {
+        const wasAiAccountOnly =
+          run.pausedByAiAccount && !run.pausedByManual && !run.pausedBySuspend;
+        run.pausedByManual = true;
         run.pausedBySuspend = false;
+        run.pausedByAiAccount = false;
         run.pauseReason = reason;
+        if (wasAiAccountOnly && run.phaseBeforePause === "searching") {
+          run.searchStoppedByPause = true;
+          try {
+            deps.search.stop();
+          } catch {
+            // Best-effort pause of parked search.
+          }
+        } else if (wasAiAccountOnly && run.phaseBeforePause === "applying") {
+          const currentControl = await readActivityControl().catch(() => null);
+          if (currentControl && !currentControl.paused) {
+            run.pausedActivityByScheduler = true;
+            await setActivityControl({
+              paused: true,
+              pauseBehavior: "finish_current",
+              reason,
+            }).catch(() => undefined);
+          }
+        }
         emitState();
+      } else if (source === "ai_account") {
+        run.pausedByAiAccount = true;
+        if (!run.pausedByManual) {
+          run.pauseReason = reason;
+          emitState();
+        }
+      } else {
+        run.pausedBySuspend = true;
       }
       return;
     }
     run.paused = true;
-    run.pausedBySuspend = bySuspend;
+    run.pausedByManual = source === "manual";
+    run.pausedBySuspend = source === "suspend";
+    run.pausedByAiAccount = source === "ai_account";
     run.pauseReason = reason;
     for (const listener of run.pauseStateListeners) listener();
     releasePowerSaveBlocker();
@@ -933,13 +1069,17 @@ export function createDailyRunScheduler(
       phase: "paused",
     });
 
-    if (run.phaseBeforePause === "searching") {
+    if (run.phaseBeforePause === "searching" && source !== "ai_account") {
+      run.searchStoppedByPause = true;
       try {
         deps.search.stop();
       } catch {
         // Best-effort pause of in-flight search.
       }
-    } else if (run.phaseBeforePause === "applying") {
+    } else if (run.phaseBeforePause === "applying" && source !== "ai_account") {
+      // Reserve global activityControl pause for manual/suspend pauses:
+      // ApplicationService natively parks on aiAccess.status() === "blocked"
+      // while still allowing periodic onAiAccessRecheck recovery probes.
       const currentControl = await readActivityControl().catch(() => null);
       if (currentControl && !currentControl.paused) {
         run.pausedActivityByScheduler = true;
@@ -953,14 +1093,32 @@ export function createDailyRunScheduler(
     emitState();
   };
 
-  const resumeActiveRun = async (manual: boolean): Promise<void> => {
+  const resumeActiveRun = async (
+    trigger: "manual" | "suspend" | "ai_account",
+  ): Promise<void> => {
     const run = activeRun;
     if (!run || !run.paused || run.stopRequested || disposed) return;
-    if (!manual && !run.pausedBySuspend) return;
+    if (trigger === "suspend") {
+      if (!run.pausedBySuspend) return;
+      run.pausedBySuspend = false;
+      if (run.pausedByManual || run.pausedByAiAccount) return;
+    } else if (trigger === "ai_account") {
+      if (!run.pausedByAiAccount) return;
+      run.pausedByAiAccount = false;
+      if (run.pausedByManual || run.pausedBySuspend) return;
+    } else {
+      deps.onExplicitStart?.();
+      const wasAiAccount = run.pausedByAiAccount;
+      run.pausedByManual = false;
+      run.pausedBySuspend = false;
+      run.pausedByAiAccount = false;
+      if (wasAiAccount || aiAccess.status() === "blocked") {
+        aiAccess.letCallsThrough();
+        aiAccess.checkAgain?.();
+      }
+    }
 
-    if (manual) deps.onExplicitStart?.();
     run.paused = false;
-    run.pausedBySuspend = false;
     run.pauseReason = null;
 
     // If a scheduled slot elapsed while paused, advance nextRunAt past now so
@@ -992,6 +1150,14 @@ export function createDailyRunScheduler(
       status: "running",
       phase: run.phaseBeforePause,
     });
+    if (run.phaseBeforePause === "applying") {
+      await deps.wakeApplications?.();
+    }
+    // Yield one microtask so synchronous aiAccess.onChange subscribers (such as
+    // ApplicationService re-queueing quota-failed rows) commit before wave waits
+    // re-evaluate.
+    await Promise.resolve();
+    for (const listener of run.pauseStateListeners) listener();
     wakePauseWaiters(run);
     emitState();
     armTimer();
@@ -1002,7 +1168,9 @@ export function createDailyRunScheduler(
     if (!run || disposed) return;
     run.stopRequested = true;
     run.paused = false;
+    run.pausedByManual = false;
     run.pausedBySuspend = false;
+    run.pausedByAiAccount = false;
     run.pauseReason = null;
     releasePowerSaveBlocker();
     dailyRunStore.updateCycle(run.cycleId, { phase: "stopping" });
@@ -1101,9 +1269,22 @@ export function createDailyRunScheduler(
           )
         : false;
       if (disposed || activeRun !== null) return;
-      if (control?.paused || browserClosed) {
-        // Respect the person's global pause or deliberate browser close;
-        // advance slot without starting unattended work or reopening the browser.
+      const aiBlocked = aiAccess.status() === "blocked";
+      const aiBlockedUntilMs = aiBlocked
+        ? (aiAccess.nextRetryAtMs?.() ?? null)
+        : null;
+      const aiReadyForScheduledProbe =
+        aiBlocked &&
+        aiBlockedUntilMs !== null &&
+        currentNow >= aiBlockedUntilMs;
+      if (
+        control?.paused ||
+        browserClosed ||
+        (aiBlocked && !aiReadyForScheduledProbe)
+      ) {
+        // Respect the person's global pause, deliberate browser close, or an
+        // active AI account block whose reset window has not elapsed yet;
+        // advance slot without starting doomed work.
         dailyRunStore.saveSchedule(
           { nextRunAtMs: nextFutureSlotMs },
           currentNow,
@@ -1111,6 +1292,11 @@ export function createDailyRunScheduler(
         armTimer();
         emitState();
         return;
+      }
+      if (aiReadyForScheduledProbe) {
+        // The known quota reset / retry window has elapsed: let the scheduled
+        // run probe recovery so a stale block never suppresses future slots.
+        aiAccess.letCallsThrough();
       }
 
       launchCycle(trigger, nextFutureSlotMs);
@@ -1122,8 +1308,8 @@ export function createDailyRunScheduler(
 
   const handlePowerSuspend = (): void => {
     if (disposed) return;
-    if (activeRun && !activeRun.paused && !activeRun.stopRequested) {
-      void pauseActiveRun("Paused while computer slept.", true);
+    if (activeRun && !activeRun.stopRequested) {
+      void pauseActiveRun("Paused while computer slept.", "suspend");
     }
   };
 
@@ -1131,14 +1317,34 @@ export function createDailyRunScheduler(
     if (disposed) return;
     if (activeRun) {
       if (activeRun.paused && activeRun.pausedBySuspend) {
-        void resumeActiveRun(false);
+        void resumeActiveRun("suspend");
       } else {
-        // Still running (or manually paused): advance nextRunAt if elapsed without stacking.
+        // Still running (or manually/AI-account paused): advance nextRunAt if elapsed without stacking.
         void handleDueCheck("catch_up");
       }
       return;
     }
     void handleDueCheck("catch_up");
+  };
+
+  const handleAiAccessRefused = (block: AiAccessBlock): void => {
+    if (disposed) return;
+    if (activeRun && !activeRun.stopRequested) {
+      void pauseActiveRun(formatAiAccountPauseReason(block), "ai_account");
+    }
+  };
+
+  const handleAiAccessChange = (
+    status: ReturnType<AiAccessWatch["status"]>,
+  ): void => {
+    if (disposed) return;
+    if (
+      status === "available" &&
+      activeRun?.paused &&
+      activeRun.pausedByAiAccount
+    ) {
+      void resumeActiveRun("ai_account");
+    }
   };
 
   return {
@@ -1155,6 +1361,9 @@ export function createDailyRunScheduler(
           onSuspend: handlePowerSuspend,
           onResume: handlePowerResume,
         }) ?? null;
+
+      unsubscribeAiRefused = aiAccess.onRefused(handleAiAccessRefused);
+      unsubscribeAiChange = aiAccess.onChange(handleAiAccessChange);
 
       unsubscribeStore = store.onChange((change) => {
         if (disposed) return;
@@ -1243,8 +1452,11 @@ export function createDailyRunScheduler(
 
       if (action === "run_now") {
         deps.onExplicitStart?.();
+        if (aiAccess.status() === "blocked") {
+          aiAccess.letCallsThrough();
+        }
         if (activeRun?.paused) {
-          await resumeActiveRun(true);
+          await resumeActiveRun("manual");
           return buildState();
         }
         if (!activeRun) {
@@ -1262,12 +1474,12 @@ export function createDailyRunScheduler(
       }
 
       if (action === "pause") {
-        await pauseActiveRun("Paused by you.", false);
+        await pauseActiveRun("Paused by you.", "manual");
         return buildState();
       }
 
       if (action === "resume") {
-        await resumeActiveRun(true);
+        await resumeActiveRun("manual");
         return buildState();
       }
 
@@ -1295,6 +1507,10 @@ export function createDailyRunScheduler(
       clearScheduledTimer();
       unsubscribePowerMonitor?.();
       unsubscribePowerMonitor = null;
+      unsubscribeAiRefused?.();
+      unsubscribeAiRefused = null;
+      unsubscribeAiChange?.();
+      unsubscribeAiChange = null;
       unsubscribeStore?.();
       unsubscribeStore = null;
       releasePowerSaveBlocker();

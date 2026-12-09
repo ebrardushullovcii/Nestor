@@ -384,7 +384,9 @@ function UncertainSendsCard(props: {
   async function checkOneWithAi(
     id: number,
     options: { silentToast?: boolean } = {},
-  ): Promise<"submitted" | "not_submitted" | "uncertain" | "skipped" | "error"> {
+  ): Promise<
+    "submitted" | "not_submitted" | "uncertain" | "skipped" | "error"
+  > {
     const check = window.nestor.jobFinder?.checkUncertainSend;
     if (typeof check !== "function") {
       if (!options.silentToast) {
@@ -499,9 +501,7 @@ function UncertainSendsCard(props: {
         else if (outcome === "uncertain") stillUncertain += 1;
         else if (outcome === "error") failed += 1;
         if (mountedRef.current) {
-          setCheckingAll((prev) =>
-            prev ? { ...prev, completed } : null,
-          );
+          setCheckingAll((prev) => (prev ? { ...prev, completed } : null));
         }
       }
       if (!mountedRef.current) return;
@@ -1173,8 +1173,7 @@ export function NeedsYouScreen() {
   // forms as their own collection beside it.
   // Until the counts are read, the rows read so far are the only count
   // there is: never an all-clear beside items that wait.
-  const blocked =
-    text || kind || employer || !countsKnown ? total : totalTasks;
+  const blocked = text || kind || employer || !countsKnown ? total : totalTasks;
   const summary =
     tab === "tasks" ? (
       <span className="tabular-nums">
@@ -1340,7 +1339,13 @@ export function NeedsYouScreen() {
           />
           {tab === "tasks"
             ? accountNeeds.map((need) => (
-                <AiAccountNeedItem key={need.id} need={need} />
+                <AiAccountNeedItem
+                  key={need.id}
+                  need={need}
+                  onOpenSettings={() =>
+                    void navigateTo("/job-finder/settings#settings-ai-behavior")
+                  }
+                />
               ))
             : null}
           {tab === "tasks" && uncertainCount > 0 ? (

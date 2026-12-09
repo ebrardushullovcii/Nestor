@@ -526,6 +526,155 @@ it("migrates only exact legacy age notes to automatic ownership", () => {
   });
 });
 
+it("reclassifies only legacy automated postedWithin-window hides to age_retention while preserving genuine user dismissals and region hides", () => {
+  withFile((file) => {
+    const original = openJobStore(file);
+    const saved = original.saveFoundJobs({
+      searchId: "legacy-search",
+      jobs: [
+        { ...foundJob(1), url: "https://jobs.example.test/open-1" },
+        { ...foundJob(2), url: "https://jobs.example.test/open-2" },
+        { ...foundJob(3), url: "https://jobs.example.test/region-excluded" },
+        {
+          ...foundJob(4),
+          url: "https://jobs.example.test/user-dismissed-note",
+        },
+        { ...foundJob(5), url: "https://jobs.example.test/user-moved" },
+        {
+          ...foundJob(6),
+          url: "https://jobs.example.test/closed-posted-within",
+        },
+        {
+          ...foundJob(7),
+          url: "https://jobs.example.test/within-window-onsite-excluded",
+        },
+        {
+          ...foundJob(8),
+          url: "https://jobs.example.test/app-posting-closed",
+        },
+      ],
+    });
+    const [
+      legacyA,
+      legacyB,
+      regionExcluded,
+      userNote,
+      userMoved,
+      closedRow,
+      withinWindowExcluded,
+      appPostingClosed,
+    ] = saved.added;
+    // Simulate legacy Batch #13 automated postedWithin hides saved with hide_owner='person'.
+    original
+      .sql(
+        "UPDATE jobs SET stage='hidden', hide_owner='person', stage_note=? WHERE id=?",
+      )
+      .run(
+        "Posted June 03, 2026 — clearly outside the 7-day postedWithin window (today 2026-12-08).",
+        legacyA!,
+      );
+    original
+      .sql(
+        "UPDATE jobs SET stage='hidden', hide_owner='person', stage_note=? WHERE id=?",
+      )
+      .run(
+        "Posted November 20, 2026 — outside the 7-day postedWithin window (today 2026-12-08).",
+        legacyB!,
+      );
+    // Genuine region/eligibility exclusion saved with hide_owner='person'.
+    original
+      .sql(
+        "UPDATE jobs SET stage='hidden', hide_owner='person', stage_note=? WHERE id=?",
+      )
+      .run(
+        "Remote role limited to one country; candidate lacks authorization there.",
+        regionExcluded!,
+      );
+    // Genuine user dismissal with manual age wording (no postedWithin cutoff).
+    original
+      .sql(
+        "UPDATE jobs SET stage='hidden', hide_owner='person', stage_note=? WHERE id=?",
+      )
+      .run("Posted more than 30 days ago; I chose to hide this", userNote!);
+    // Genuine user Hide via triage moveJobs.
+    original.moveJobs({ selection: { ids: [userMoved!] }, to: "hidden" });
+    // Closed listing whose text happens to mention postedWithin must never reopen.
+    original
+      .sql(
+        "UPDATE jobs SET stage='hidden', hide_owner='person', stage_note=? WHERE id=?",
+      )
+      .run("Closed: outside the 7-day postedWithin window.", closedRow!);
+    // Non-age exclusion that states the listing was WITHIN the postedWithin window must stay hidden.
+    original
+      .sql(
+        "UPDATE jobs SET stage='hidden', hide_owner='person', stage_note=? WHERE id=?",
+      )
+      .run(
+        "Within the postedWithin window; excluded because the role is on-site only.",
+        withinWindowExcluded!,
+      );
+    // Old postedWithin note whose application recorded posting_closed=1 must never reopen.
+    original
+      .sql(
+        "UPDATE jobs SET stage='hidden', hide_owner='person', stage_note=? WHERE id=?",
+      )
+      .run(
+        "Posted June 03, 2026 — outside the 7-day postedWithin window.",
+        appPostingClosed!,
+      );
+    original
+      .sql(
+        `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, posting_closed)
+         VALUES (?, 'confirm_before_submit', 'stopped', 1, ?, ?, 1)`,
+      )
+      .run(appPostingClosed!, Date.now(), Date.now());
+    original.close();
+
+    const reopened = openJobStore(file);
+    try {
+      const ownerOf = (id: number) =>
+        (
+          reopened.sql("SELECT hide_owner FROM jobs WHERE id = ?").get(id) as {
+            hide_owner: string | null;
+          }
+        ).hide_owner;
+      expect(ownerOf(legacyA!)).toBe("age_retention");
+      expect(ownerOf(legacyB!)).toBe("age_retention");
+      expect(ownerOf(regionExcluded!)).toBe("person");
+      expect(ownerOf(userNote!)).toBe("person");
+      expect(ownerOf(userMoved!)).toBe("person");
+      expect(ownerOf(closedRow!)).toBe("person");
+      expect(ownerOf(withinWindowExcluded!)).toBe("person");
+      expect(ownerOf(appPostingClosed!)).toBe("person");
+
+      // Active live ATS feed resurfaces ONLY the reclassified legacy age-hidden rows.
+      const { restoredIds } = reopened.restoreAgeHiddenUrls([
+        "https://jobs.example.test/open-1",
+        "https://jobs.example.test/open-2",
+        "https://jobs.example.test/region-excluded",
+        "https://jobs.example.test/user-dismissed-note",
+        "https://jobs.example.test/user-moved",
+        "https://jobs.example.test/closed-posted-within",
+        "https://jobs.example.test/within-window-onsite-excluded",
+        "https://jobs.example.test/app-posting-closed",
+      ]);
+      expect(restoredIds.sort((a, b) => a - b)).toEqual(
+        [legacyA!, legacyB!].sort((a, b) => a - b),
+      );
+      expect(reopened.getJob(legacyA!)?.stage).toBe("found");
+      expect(reopened.getJob(legacyB!)?.stage).toBe("found");
+      expect(reopened.getJob(regionExcluded!)?.stage).toBe("hidden");
+      expect(reopened.getJob(userNote!)?.stage).toBe("hidden");
+      expect(reopened.getJob(userMoved!)?.stage).toBe("hidden");
+      expect(reopened.getJob(closedRow!)?.stage).toBe("hidden");
+      expect(reopened.getJob(withinWindowExcluded!)?.stage).toBe("hidden");
+      expect(reopened.getJob(appPostingClosed!)?.stage).toBe("hidden");
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
 describe("legacy state startup reconciliation", () => {
   it("preserves SPA route keys and rebuilds ordinary anchors on startup", () => {
     withFile((file) => {

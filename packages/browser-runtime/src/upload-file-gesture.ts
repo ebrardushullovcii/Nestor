@@ -8,6 +8,7 @@ import type { Locator, Page } from "playwright";
 import {
   hasCorrelatedUploadActivity,
   rememberAttachedFile,
+  waitForPendingUploadSettle,
 } from "./attachment-upload-ledger";
 import { clickClosedShadowControl } from "./closed-shadow-controls";
 import {
@@ -119,6 +120,26 @@ export async function executeUploadFileGesture(input: {
           'Dropping the file onto this control did not confirm attachment (no file state, attachment UI, or upload request changed). Try method "chooser" or "input".',
       };
     }
+    const settleRefs =
+      attachedControlRef && attachedControlRef !== ref
+        ? [ref, attachedControlRef]
+        : [ref];
+    let expectAsyncUpload =
+      outcome.heldInInput === false ||
+      Boolean(outcome.targetDisconnected) ||
+      closedShadow;
+    if (!expectAsyncUpload && locator && beforeSnapshot) {
+      const afterSnapshot = await readUploadTargetSnapshot(locator, file.name);
+      if (
+        afterSnapshot.boxText !== beforeSnapshot.boxText ||
+        afterSnapshot.documentFileMentions > beforeSnapshot.documentFileMentions
+      ) {
+        expectAsyncUpload = true;
+      }
+    }
+    await waitForPendingUploadSettle(page, settleRefs, {
+      startWaitMs: expectAsyncUpload ? 400 : 50,
+    });
     return {
       ok: true,
       observedValue: file.name,
