@@ -715,4 +715,157 @@ describe("createChallengeAttemptLedger", () => {
     });
     expect(ledger.fact(screen)).toBe("");
   });
+
+  it("grounds corroborated challenge visibility in DOM embeddedFrames across waits, tracks timed-out pointers and disabled Login clicks, and excludes non-auth Continue buttons", () => {
+    const ledger = createChallengeAttemptLedger();
+    const screen = "https://portal.employer.test/login/role-654";
+    const loginObs = makeObservation({
+      url: screen,
+      origin: "https://portal.employer.test",
+      embeddedFrames: [
+        {
+          origin: "https://www.google.com",
+          name: "a-recaptcha123",
+          width: 304,
+          height: 78,
+          crossOrigin: true,
+          readable: false,
+          controlCount: 0,
+          actionCount: 0,
+        },
+      ],
+      actions: [
+        {
+          ref: "a0",
+          label: "Login",
+          kind: "advance",
+          visible: true,
+          disabled: true,
+        },
+        {
+          ref: "a1",
+          label: "Sign in with Google",
+          kind: "advance",
+          visible: true,
+          disabled: false,
+        },
+        {
+          ref: "a2",
+          label: "Continue with application",
+          kind: "advance",
+          visible: true,
+          disabled: false,
+        },
+      ],
+    });
+
+    ledger.recordObservation(screen, loginObs);
+    // Screenshot corroborates the visible reCAPTCHA frame on the login page.
+    ledger.recordScreenshot(
+      screen,
+      loginObs,
+      undefined,
+      makeScreenshot([
+        {
+          id: "frame1",
+          name: "a-recaptcha123",
+          origin: "https://www.google.com",
+          bounds: { x: 400, y: 380, width: 304, height: 78 },
+        },
+      ]),
+    );
+    // Refused click on disabled Login while corroborated challenge is active.
+    ledger.recordClick(
+      screen,
+      screen,
+      loginObs,
+      { ref: "a0", label: "Login", disabled: true },
+      undefined,
+      loginObs,
+      { refused: true, reason: "The control is disabled." },
+    );
+    // Wait drops screenshot verification, yet DOM embeddedFrames keeps challenge visible.
+    ledger.recordWait(screen, screen, 25_000, loginObs);
+    // Timed-out pointer action after wait still records cleanly.
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 520, y: 410 },
+      {
+        ok: false,
+        error:
+          "The browser pointer action timed out waiting for the page or embedded frame to respond; look at the page again.",
+      },
+      loginObs,
+    );
+
+    const fact = ledger.fact(screen);
+    expect(fact).toContain(
+      "Challenge / CAPTCHA attempt history on this screen (data):",
+    );
+    const json = JSON.parse(fact.slice(fact.indexOf("{"))) as Record<
+      string,
+      unknown
+    >;
+    expect(json.disabledActionClicks).toBe(1);
+    expect(json.pointerActions).toBe(1);
+    expect(json.failedPointerActions).toBe(1);
+    expect(json.waits).toBe(1);
+    expect(json.totalWaitMs).toBe(25_000);
+    expect(json.challengeStillPresent).toBe(true);
+    expect(json.challengeFramesInDom).toEqual([
+      "embedded [a-recaptcha123] (https://www.google.com, 304x78)",
+    ]);
+    expect(json.disabledSubmitOrLoginControls).toEqual(["Login"]);
+    expect(json.alternativeSignInControls).toEqual(["Sign in with Google"]);
+    expect(json.recentEvents).toContain(
+      'click "Login" -> refused (control disabled)',
+    );
+  });
+
+  it("does not misclassify a passive reCAPTCHA v3 badge on an ordinary form with disabled Submit and a wait as an active challenge", () => {
+    const ledger = createChallengeAttemptLedger();
+    const screen = "https://careers.employer.test/apply/ordinary-form";
+    const ordinaryObs = makeObservation({
+      url: screen,
+      origin: "https://careers.employer.test",
+      bodyTextExcerpt:
+        "Apply for Backend Engineer\nProtected by reCAPTCHA Privacy Policy and Terms of Service",
+      embeddedFrames: [
+        {
+          origin: "https://www.google.com",
+          name: "a-v3badge99",
+          width: 256,
+          height: 60,
+          crossOrigin: true,
+          readable: false,
+          controlCount: 0,
+          actionCount: 0,
+        },
+      ],
+      actions: [
+        {
+          ref: "a0",
+          label: "Submit application",
+          kind: "final",
+          visible: true,
+          disabled: true,
+        },
+      ],
+    });
+
+    ledger.recordObservation(screen, ordinaryObs);
+    ledger.recordWait(screen, screen, 3_000, ordinaryObs);
+    ledger.recordClick(
+      screen,
+      screen,
+      ordinaryObs,
+      { ref: "a0", label: "Submit application", disabled: true },
+      undefined,
+      ordinaryObs,
+      { refused: true, reason: "The control is disabled." },
+    );
+
+    expect(ledger.fact(screen)).toBe("");
+  });
 });

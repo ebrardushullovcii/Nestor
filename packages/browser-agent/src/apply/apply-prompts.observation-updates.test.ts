@@ -254,3 +254,63 @@ test("an updated option replaces its whole group and removed option handles are 
     `Removed fields (do not use these handles): ${no.ref}`,
   );
 });
+
+test("cleared native file input clarifies when the selected attachment is already confirmed on page or network, and omits the note on error or unattached inputs", () => {
+  const confirmed = observation();
+  const file = confirmed.controls.find((control) => control.kind === "file")!;
+  file.upload = {
+    described: "",
+    nearby: "Resume\nUpload\ncandidate-resume.pdf",
+    shown: true,
+    inputFiles: [],
+    selectedFileName: "candidate-resume.pdf",
+    selectedFileSize: 64_000,
+  };
+  const confirmedText = describeObservation(confirmed);
+  expect(confirmedText).toContain(
+    "native file input: 0 files (cleared after selection; attachment confirmed on page/network)",
+  );
+
+  const rejected = structuredClone(confirmed);
+  const rejFile = rejected.controls.find((control) => control.kind === "file")!;
+  rejFile.upload = {
+    ...rejFile.upload!,
+    network: "rejected",
+    error: "Invalid file",
+  };
+  const rejectedText = describeObservation(rejected);
+  expect(rejectedText).toContain("native file input: 0 files");
+  expect(rejectedText).not.toContain("cleared after selection");
+
+  // Pending / uploading files report "upload in progress" instead of "empty".
+  const uploading = structuredClone(confirmed);
+  const upFile = uploading.controls.find((control) => control.kind === "file")!;
+  upFile.upload = {
+    described: "",
+    nearby: "Uploading candidate-resume.pdf...",
+    shown: true,
+    inputFiles: [],
+    selectedFileName: "candidate-resume.pdf",
+    selectedFileSize: 64_000,
+    network: "pending",
+  };
+  const uploadingText = describeObservation(uploading);
+  expect(uploadingText).toContain("upload in progress");
+  expect(uploadingText).not.toContain("cleared after selection");
+
+  // Unselected answered file control never claims "cleared after selection".
+  const preExisting = structuredClone(confirmed);
+  const preFile = preExisting.controls.find(
+    (control) => control.kind === "file",
+  )!;
+  preFile.answered = true;
+  preFile.upload = {
+    described: "",
+    nearby: "existing.pdf",
+    shown: true,
+    inputFiles: [],
+  };
+  expect(describeObservation(preExisting)).not.toContain(
+    "cleared after selection",
+  );
+});

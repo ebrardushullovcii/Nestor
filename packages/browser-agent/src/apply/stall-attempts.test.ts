@@ -565,4 +565,251 @@ describe("createInteractionLoopLedger", () => {
     );
     expect(detourFact).toContain('"onboardingOrProfileDetourPages":3');
   });
+
+  it("persists failed send history across post-submit bounce redirects and detects 3-page revisit cycles, resetting on confirmed send", () => {
+    const ledger = createInteractionLoopLedger();
+    const formUrl = "https://portal.employer.test/submit-profile/role-654";
+    const submissionsUrl = "https://portal.employer.test/submissions";
+    const detailsUrl = "https://portal.employer.test/job-details/role-654";
+    const formScreen = `primary|${formUrl}`;
+    const formObs = makeObservation({
+      url: formUrl,
+      origin: "https://portal.employer.test",
+    });
+    const submissionsObs = makeObservation({
+      url: submissionsUrl,
+      origin: "https://portal.employer.test",
+      bodyTextExcerpt: "No submissions found",
+    });
+    const detailsObs = makeObservation({
+      url: detailsUrl,
+      origin: "https://portal.employer.test",
+    });
+
+    ledger.recordObservation(formScreen, formObs);
+    // Submit bounces to /submissions -> /job-details -> model records send failed.
+    ledger.recordSubmitAttempt({
+      beforeScreen: formScreen,
+      afterScreen: `primary|${submissionsUrl}`,
+      before: formObs,
+      after: submissionsObs,
+      ref: "a0",
+      label: "Apply",
+      outcome: "outcome_uncertain",
+      content: "Redirected to submissions",
+      browserPressIssued: true,
+    });
+    ledger.recordObservation(`primary|${submissionsUrl}`, submissionsObs);
+    ledger.recordObservation(`primary|${detailsUrl}`, detailsObs);
+    ledger.recordFailedSendOutcome({
+      sendCallId: "send-bounce-1",
+      formUrl,
+      currentUrl: detailsUrl,
+      evidence: "Portal shows No submissions found and still offers Apply.",
+    });
+    // Returning to /submit-profile completes the 3-page cycle and revisits failed form URL.
+    ledger.recordObservation(formScreen, formObs);
+
+    const fact = ledger.fact(formScreen);
+    expect(fact).toContain("Failed submit history in this run (data):");
+    expect(fact).toContain('"failedSendAttempts":1');
+    expect(fact).toContain('"revisitingFailedFormUrl":true');
+    expect(fact).toContain(
+      "Navigation revisit / detour history in this run (data):",
+    );
+    expect(fact).toContain("revisitCycles");
+
+    // Confirmed send clears run-wide failed send and cycle history.
+    ledger.clear();
+    expect(ledger.fact(formScreen)).toBe("");
+  });
+
+  it("detects DOM-jitter / dropdown-toggle oscillations and same-screen wait/observe streaks, resetting cleanly on real form progress", () => {
+    const ledger = createInteractionLoopLedger();
+    const screen = "primary|https://portal.employer.test/submit-profile/role-9";
+    const baseControl: ApplyFormObservation["controls"][number] = {
+      ref: "c0",
+      kind: "combobox",
+      label: "Work Authorization",
+      groupLabel: "",
+      placeholder: "Select",
+      value: "",
+      selectedOptionLabel: "",
+      checked: false,
+      answered: false,
+      answerUnverified: false,
+      required: true,
+      disabled: false,
+      readOnly: false,
+      visible: true,
+      invalid: false,
+      validationMessage: "",
+      options: ["Yes", "No"],
+      questionKind: "other",
+      answerControlType: "single_choice",
+    };
+    const closedObs = makeObservation({
+      url: "https://portal.employer.test/submit-profile/role-9",
+      origin: "https://portal.employer.test",
+      signature: "sig-closed",
+      controls: [baseControl],
+    });
+    const openObs = makeObservation({
+      url: "https://portal.employer.test/submit-profile/role-9",
+      origin: "https://portal.employer.test",
+      signature: "sig-open",
+      bodyTextExcerpt: "Application form\nYes\nNo",
+      controls: [baseControl],
+    });
+
+    ledger.recordObservation(screen, closedObs);
+    // Open -> close -> open -> close without committing a value oscillates signatures.
+    ledger.recordClick({
+      beforeScreen: screen,
+      afterScreen: screen,
+      before: closedObs,
+      after: openObs,
+      ref: "c0",
+      label: "Work Authorization",
+    });
+    ledger.recordClick({
+      beforeScreen: screen,
+      afterScreen: screen,
+      before: openObs,
+      after: closedObs,
+      ref: "c0",
+      label: "Work Authorization",
+    });
+    ledger.recordClick({
+      beforeScreen: screen,
+      afterScreen: screen,
+      before: closedObs,
+      after: openObs,
+      ref: "c0",
+      label: "Work Authorization",
+    });
+    ledger.recordWaitOrObserve(screen, screen, "wait", openObs, openObs);
+
+    const oscillatedFact = ledger.fact(screen);
+    expect(oscillatedFact).toContain(
+      "Unresponsive control / interaction history on this screen (data):",
+    );
+    expect(oscillatedFact).toContain(
+      "Same-screen no-progress streak on this screen (data):",
+    );
+    expect(oscillatedFact).toContain('"signatureOscillations":2');
+
+    // Genuine form progress (committing an answer) resets the streak.
+    const answeredObs = makeObservation({
+      url: "https://portal.employer.test/submit-profile/role-9",
+      origin: "https://portal.employer.test",
+      signature: "sig-answered",
+      controls: [
+        {
+          ...baseControl,
+          value: "Yes",
+          selectedOptionLabel: "Yes",
+          answered: true,
+        },
+      ],
+    });
+    ledger.recordObservation(screen, answeredObs);
+    expect(ledger.fact(screen)).not.toContain(
+      "Same-screen no-progress streak on this screen (data):",
+    );
+
+    // Repeated waits/observes on a plain screen (no cross-origin iframe) surface a streak.
+    const waitLedger = createInteractionLoopLedger();
+    waitLedger.recordObservation(screen, closedObs);
+    waitLedger.recordWaitOrObserve(screen, screen, "wait", closedObs, closedObs);
+    waitLedger.recordWaitOrObserve(
+      screen,
+      screen,
+      "observe",
+      closedObs,
+      closedObs,
+    );
+    waitLedger.recordWaitOrObserve(screen, screen, "wait", closedObs, closedObs);
+    const waitFact = waitLedger.fact(screen);
+    expect(waitFact).toContain(
+      "Same-screen no-progress streak on this screen (data):",
+    );
+    expect(waitFact).toContain('"waits":2');
+    expect(waitFact).toContain('"observes":1');
+
+    // Revealing a hidden control counts as real form progress and resets the streak.
+    const hiddenThenVisible = makeObservation({
+      url: "https://portal.employer.test/submit-profile/role-9",
+      origin: "https://portal.employer.test",
+      signature: "sig-revealed",
+      controls: [
+        baseControl,
+        {
+          ...baseControl,
+          ref: "c1",
+          label: "Visa details",
+          visible: true,
+        },
+      ],
+    });
+    const hiddenBefore = makeObservation({
+      url: "https://portal.employer.test/submit-profile/role-9",
+      origin: "https://portal.employer.test",
+      signature: "sig-hidden",
+      controls: [
+        baseControl,
+        {
+          ...baseControl,
+          ref: "c1",
+          label: "Visa details",
+          visible: false,
+        },
+      ],
+    });
+    const revealLedger = createInteractionLoopLedger();
+    revealLedger.recordObservation(screen, hiddenBefore);
+    revealLedger.recordWaitOrObserve(
+      screen,
+      screen,
+      "wait",
+      hiddenBefore,
+      hiddenBefore,
+    );
+    revealLedger.recordWaitOrObserve(
+      screen,
+      screen,
+      "wait",
+      hiddenBefore,
+      hiddenBefore,
+    );
+    revealLedger.recordWaitOrObserve(
+      screen,
+      screen,
+      "wait",
+      hiddenBefore,
+      hiddenBefore,
+    );
+    expect(revealLedger.fact(screen)).toContain(
+      "Same-screen no-progress streak on this screen (data):",
+    );
+    revealLedger.recordObservation(screen, hiddenThenVisible);
+    expect(revealLedger.fact(screen)).toBe("");
+
+    // Leaving a screen and returning later resets consecutive streak counts.
+    const leaveLedger = createInteractionLoopLedger();
+    leaveLedger.recordObservation(screen, closedObs);
+    leaveLedger.recordWaitOrObserve(screen, screen, "wait", closedObs, closedObs);
+    leaveLedger.recordWaitOrObserve(screen, screen, "wait", closedObs, closedObs);
+    const otherUrl = "https://portal.employer.test/other-step";
+    leaveLedger.recordObservation(
+      `primary|${otherUrl}`,
+      makeObservation({
+        url: otherUrl,
+        origin: "https://portal.employer.test",
+      }),
+    );
+    leaveLedger.recordObservation(screen, closedObs);
+    leaveLedger.recordWaitOrObserve(screen, screen, "wait", closedObs, closedObs);
+    expect(leaveLedger.fact(screen)).toBe("");
+  });
 });

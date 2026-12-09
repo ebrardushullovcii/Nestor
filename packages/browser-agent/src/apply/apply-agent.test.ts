@@ -19142,3 +19142,454 @@ test("deduplicates unchanged Upload facts checkpoints across unrelated field edi
   expect(uploadFactNotes[0]).toContain("Select files");
   expect(uploadFactNotes[1]).toContain("Successfully Uploaded!");
 });
+
+test("multi-step upload across wizard route transition (ApplicationMethods?jobId -> Register?jobId) preserves 4-way SHA-256 and file_uploaded receipt while cross-posting jump or failed upload stays upload_unconfirmed", async () => {
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+  const resumeBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10]);
+  const resumeSha = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "candidate-resume.pdf";
+  const documentId = "document_resume_multistep_1";
+
+  // Case A: Step 1 uploads PDF on ApplicationMethods?jobId=20932, navigates
+  // to Step 2 Register?jobId=20932 (parsed skills, optional extra file input,
+  // Step 1 input unmounted, PRG navigation network:"unconfirmed") -> submits.
+  const step1Url =
+    "https://apply.employer-portal.test/en_US/careers/ApplicationMethods?jobId=20932&source=Board";
+  const step2Url =
+    "https://apply.employer-portal.test/en_US/careers/Register?jobId=20932&source=Board";
+  const cvControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "upload-cv",
+    name: "cv",
+    inputType: "file",
+    label: "Upload CV",
+    value: "",
+    upload: {
+      described: "",
+      nearby: "Upload CV",
+      shown: false,
+      formSubmits: true,
+      inputFiles: [],
+    },
+  };
+  const current = page({
+    url: step1Url,
+    headings: [{ level: 1, text: "Application methods" }],
+    controls: [cvControl],
+    actions: [{ index: 0, label: "Continue", visible: true, disabled: false }],
+  });
+  const captured: CapturedSnapshot[] = [];
+  const input = config(current, {
+    submitApplication: (_decision, snapshot) => {
+      captured.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-multistep-ok",
+        content: "Submitted.",
+      });
+    },
+  });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = step1Url;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Tailored resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  input.hands.uploadFile = () => {
+    cvControl.upload = {
+      described: "",
+      nearby: `Upload CV\n${fileName}`,
+      shown: true,
+      formSubmits: true,
+      fileName,
+      fileSize: resumeBytes.length,
+      selectedFileName: fileName,
+      selectedFileSize: resumeBytes.length,
+      inputFiles: [{ name: fileName, size: resumeBytes.length }],
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  input.hands.clickElement = () => {
+    current.url = step2Url;
+    current.headings = [{ level: 1, text: "Complete registration" }];
+    current.uploads = [{ fileName, network: "unconfirmed" }];
+    current.controls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "skills",
+        name: "skills",
+        label: "Skills",
+        value: "TypeScript, Node.js",
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "additional-doc",
+        name: "additionalDoc",
+        inputType: "file",
+        label: "Additional document for application",
+        value: "",
+        upload: {
+          described: "",
+          nearby: "Additional document for application",
+          shown: false,
+          inputFiles: [],
+        },
+      },
+    ];
+    current.actions = [
+      { index: 0, label: "Submit", visible: true, disabled: false },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "Continue" });
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "upload", args: { ref: "c0", documentId } },
+      { name: "click", args: { ref: "a0" } },
+      {
+        name: "submit_application",
+        id: "send-multistep-ok",
+        args: { ref: "a0" },
+      },
+      done,
+    ]),
+  );
+  expect(captured).toHaveLength(1);
+  expect(captured[0]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://apply.employer-portal.test",
+    }),
+  ]);
+  expect(captured[0]?.review.attachmentReceipt).toEqual({
+    mode: "file_uploaded",
+    fileInputObserved: true,
+    uploadsAttempted: 1,
+  });
+  expect(result.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+    }),
+  ]);
+  expect(result.attachmentReceipt).toEqual({
+    mode: "file_uploaded",
+    fileInputObserved: true,
+    uploadsAttempted: 1,
+  });
+
+  // Case B: Navigating to a DIFFERENT posting (?jobId=99999) on the same origin
+  // must NOT carry Step 1's upload onto the other posting (stays upload_unconfirmed).
+  const otherPostingUrl =
+    "https://apply.employer-portal.test/en_US/careers/Register?jobId=99999&source=Board";
+  const cvControlB: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "upload-cv-b",
+    name: "cv",
+    inputType: "file",
+    label: "Upload CV",
+    value: "",
+    upload: {
+      described: "",
+      nearby: "Upload CV",
+      shown: false,
+      formSubmits: true,
+      inputFiles: [],
+    },
+  };
+  const currentB = page({
+    url: step1Url,
+    controls: [cvControlB],
+    actions: [{ index: 0, label: "Continue", visible: true, disabled: false }],
+  });
+  const capturedB: CapturedSnapshot[] = [];
+  const inputB = config(currentB, {
+    submitApplication: (_decision, snapshot) => {
+      capturedB.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-wrong-posting",
+        content: "Submitted.",
+      });
+    },
+  });
+  inputB.authority.mode = "autonomous_submit";
+  inputB.application.startingUrl = step1Url;
+  inputB.sources.documents = input.sources.documents;
+  inputB.hands.uploadFile = () => {
+    cvControlB.upload = {
+      described: "",
+      nearby: `Upload CV\n${fileName}`,
+      shown: true,
+      formSubmits: true,
+      fileName,
+      fileSize: resumeBytes.length,
+      selectedFileName: fileName,
+      selectedFileSize: resumeBytes.length,
+      inputFiles: [{ name: fileName, size: resumeBytes.length }],
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  inputB.hands.clickElement = () => {
+    currentB.url = otherPostingUrl;
+    currentB.controls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "name-b",
+        name: "name",
+        label: "Full name",
+        value: "Taylor Candidate",
+      },
+    ];
+    currentB.actions = [
+      { index: 0, label: "Submit", visible: true, disabled: false },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "Continue" });
+  };
+  const resultB = await runApplyAgent(
+    inputB,
+    model([
+      { name: "upload", args: { ref: "c0", documentId } },
+      { name: "click", args: { ref: "a0" } },
+      {
+        name: "submit_application",
+        id: "send-wrong-posting",
+        args: { ref: "a0" },
+      },
+      done,
+    ]),
+  );
+  expect(capturedB[0]?.review.reviewAttachments).toEqual([]);
+  expect(resultB.attachmentReceipt).toEqual({
+    mode: "upload_unconfirmed",
+    fileInputObserved: true,
+    uploadsAttempted: 1,
+  });
+
+  // Case C: Async dropzone clearing <input type="file"> (0 files in input)
+  // while rendering the uploaded filename chip preserves file_uploaded + SHA-256,
+  // whereas an actually rejected upload stays upload_unconfirmed.
+  const asyncCtrl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "async-resume",
+    name: "resume",
+    inputType: "file",
+    label: "Resume",
+    value: "",
+    upload: {
+      described: "",
+      nearby: "Browse Files",
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const asyncPage = page({
+    url: "https://portal.employer-async.test/submit-profile/role-42",
+    controls: [asyncCtrl],
+    actions: [{ index: 0, label: "Apply", visible: true, disabled: false }],
+  });
+  const capturedC: CapturedSnapshot[] = [];
+  const inputC = config(asyncPage, {
+    submitApplication: (_decision, snapshot) => {
+      capturedC.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-async-chip",
+        content: "Submitted.",
+      });
+    },
+  });
+  inputC.authority.mode = "autonomous_submit";
+  inputC.sources.documents = input.sources.documents;
+  inputC.hands.uploadFile = () => {
+    asyncCtrl.upload = {
+      described: "",
+      nearby: `Resume\nUpload\n${fileName}`,
+      shown: true,
+      inputFiles: [],
+      selectedFileName: fileName,
+      selectedFileSize: resumeBytes.length,
+      network: "unconfirmed",
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const resultC = await runApplyAgent(
+    inputC,
+    model([
+      { name: "upload", args: { ref: "c0", documentId } },
+      {
+        name: "submit_application",
+        id: "send-async-chip",
+        args: { ref: "a0" },
+      },
+      done,
+    ]),
+  );
+  expect(capturedC[0]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({ fileName, documentId, savedSha256: resumeSha }),
+  ]);
+  expect(resultC.attachmentReceipt).toEqual({
+    mode: "file_uploaded",
+    fileInputObserved: true,
+    uploadsAttempted: 1,
+  });
+
+  // Case D: Rejected upload never fabricates file_uploaded.
+  const rejectedCtrl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "rej-resume",
+    name: "resume",
+    inputType: "file",
+    label: "Resume",
+    value: "",
+    upload: {
+      described: "",
+      nearby: "Browse Files",
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const rejectedPage = page({
+    url: "https://portal.employer-async.test/submit-profile/role-43",
+    controls: [rejectedCtrl],
+    actions: [{ index: 0, label: "Apply", visible: true, disabled: false }],
+  });
+  const inputD = config(rejectedPage, {
+    submitApplication: () =>
+      Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-rej",
+        content: "Submitted.",
+      }),
+  });
+  inputD.authority.mode = "autonomous_submit";
+  inputD.sources.documents = input.sources.documents;
+  inputD.hands.uploadFile = () => {
+    rejectedCtrl.upload = {
+      described: "",
+      nearby: "Upload failed",
+      shown: false,
+      inputFiles: [],
+      selectedFileName: fileName,
+      selectedFileSize: resumeBytes.length,
+      network: "rejected",
+      error: "File rejected by server",
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const resultD = await runApplyAgent(
+    inputD,
+    model([
+      { name: "upload", args: { ref: "c0", documentId } },
+      { name: "submit_application", id: "send-rej", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(resultD.reviewAttachments).toEqual([]);
+  expect(resultD.attachmentReceipt).toEqual({
+    mode: "upload_unconfirmed",
+    fileInputObserved: true,
+    uploadsAttempted: 1,
+  });
+
+  // Case E: Categorical query values (?role=engineering) across distinct
+  // posting paths (/jobs/backend/apply -> /jobs/frontend/apply) never merge.
+  const catCtrl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "cat-cv",
+    name: "cv",
+    inputType: "file",
+    label: "Upload CV",
+    value: "",
+    upload: {
+      described: "",
+      nearby: "Upload CV",
+      shown: false,
+      formSubmits: true,
+      inputFiles: [],
+    },
+  };
+  const catStartUrl =
+    "https://jobs.employer-cat.test/jobs/backend/apply?role=engineering";
+  const catPage = page({
+    url: catStartUrl,
+    controls: [catCtrl],
+    actions: [{ index: 0, label: "Next", visible: true, disabled: false }],
+  });
+  const capturedE: CapturedSnapshot[] = [];
+  const inputE = config(catPage, {
+    submitApplication: (_decision, snapshot) => {
+      capturedE.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-cat-other",
+        content: "Submitted.",
+      });
+    },
+  });
+  inputE.authority.mode = "autonomous_submit";
+  inputE.application.startingUrl = catStartUrl;
+  inputE.sources.documents = input.sources.documents;
+  inputE.hands.uploadFile = () => {
+    catCtrl.upload = {
+      described: "",
+      nearby: `Upload CV\n${fileName}`,
+      shown: true,
+      formSubmits: true,
+      fileName,
+      fileSize: resumeBytes.length,
+      selectedFileName: fileName,
+      selectedFileSize: resumeBytes.length,
+      inputFiles: [{ name: fileName, size: resumeBytes.length }],
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  inputE.hands.clickElement = () => {
+    catPage.url =
+      "https://jobs.employer-cat.test/jobs/frontend/apply?role=engineering";
+    catPage.controls = [nameControl()];
+    catPage.actions = [
+      { index: 0, label: "Submit", visible: true, disabled: false },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "Next" });
+  };
+  const resultE = await runApplyAgent(
+    inputE,
+    model([
+      { name: "upload", args: { ref: "c0", documentId } },
+      { name: "click", args: { ref: "a0" } },
+      {
+        name: "submit_application",
+        id: "send-cat-other",
+        args: { ref: "a0" },
+      },
+      done,
+    ]),
+  );
+  expect(capturedE[0]?.review.reviewAttachments).toEqual([]);
+  expect(resultE.attachmentReceipt).toEqual({
+    mode: "upload_unconfirmed",
+    fileInputObserved: true,
+    uploadsAttempted: 1,
+  });
+});

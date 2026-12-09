@@ -77,10 +77,13 @@ interface FileIdentity {
   size: number;
   sha256?: string;
   startedAfter?: number;
+  /** Main-frame URL-commit epoch (`framenavigated`, including pushState). */
+  navigationEpoch?: number;
 }
 
 const ledgers = new WeakMap<Page, UploadRecord[]>();
 const settleWaiters = new WeakMap<Page, Set<() => void>>();
+const mainFrameNavEpoch = new WeakMap<Page, number>();
 const applicationSubmitRequests = new WeakSet<Request>();
 
 function notifyUploadActivity(page: Page): void {
@@ -119,7 +122,11 @@ export function rememberAttachedFile(
   let files = given.get(page);
   if (!files) given.set(page, (files = new Map<string, FileIdentity>()));
   const previous = files.get(ref);
-  const entry: FileIdentity = { ...file, startedAfter: sequence };
+  const entry: FileIdentity = {
+    ...file,
+    startedAfter: sequence,
+    navigationEpoch: mainFrameNavEpoch.get(page) ?? 0,
+  };
   files.set(ref, entry);
   return () => {
     const current = given.get(page);
@@ -312,12 +319,44 @@ function tokensIn(
   return into;
 }
 
+/** True when this request (or its redirect source) is a main-frame document navigation. */
+function isMainFrameDocumentNavigation(page: Page, request: Request): boolean {
+  try {
+    if (
+      typeof page.mainFrame === "function" &&
+      typeof request.frame === "function" &&
+      request.frame() !== page.mainFrame()
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let current: Request | null = request;
+  while (current) {
+    if (
+      (typeof current.isNavigationRequest === "function" &&
+        current.isNavigationRequest()) ||
+      (typeof current.resourceType === "function" &&
+        current.resourceType() === "document")
+    ) {
+      return true;
+    }
+    current =
+      typeof current.redirectedFrom === "function"
+        ? current.redirectedFrom()
+        : null;
+  }
+  return false;
+}
+
 /** Match passive page-side file metadata in request order, without touching traffic. */
 async function observeRequestFiles(
+  page: Page,
   record: UploadRecord,
   request: Request,
 ): Promise<void> {
-  if (record.names.length) return;
+  if (record.names.length || record.identity) return;
   const key = await request
     .frame()
     .evaluate(
@@ -351,18 +390,40 @@ async function observeRequestFiles(
     )
     .catch(() => null);
   if (!key) return;
+  if (key.startsWith("bytes:")) {
+    const parsedSize = Number(key.slice("bytes:".length));
+    if (Number.isSafeInteger(parsedSize) && parsedSize > 0) {
+      record.size ??= parsedSize;
+      const selected = [...(given.get(page)?.values() ?? [])];
+      if (selected.some((file) => file.size === parsedSize)) {
+        record.carriesFile = true;
+      }
+    }
+    return;
+  }
   try {
     const parsed = JSON.parse(key) as unknown;
     if (
       Array.isArray(parsed) &&
       parsed[0] === "files" &&
       Array.isArray(parsed[1])
-    )
-      for (const part of parsed[1] as unknown[])
+    ) {
+      const entries = parsed[1] as unknown[];
+      for (const part of entries)
         if (Array.isArray(part) && typeof part[1] === "string") {
           record.names = [...record.names, part[1].toLowerCase()];
           record.carriesFile = true;
+          if (
+            entries.length === 1 &&
+            record.size === null &&
+            typeof part[2] === "number" &&
+            Number.isSafeInteger(part[2]) &&
+            part[2] > 0
+          ) {
+            record.size = part[2];
+          }
         }
+    }
   } catch {
     /* A text or byte-only request has no file names. */
   }
@@ -386,7 +447,21 @@ async function settle(page: Page, record: UploadRecord, response: Response) {
       record.carriesFile = true;
     }
   }
-  await observeRequestFiles(record, request);
+  await observeRequestFiles(page, record, request);
+  const contentType = (response.headers()["content-type"] ?? "").toLowerCase();
+  if (
+    record.httpStatus >= 200 &&
+    record.httpStatus < 300 &&
+    contentType.includes("text/html") &&
+    isMainFrameDocumentNavigation(page, request)
+  ) {
+    // Classic multipart/form document navigations (e.g. POST -> 302 -> GET
+    // next-step HTML) return full webpage chrome/legal copy rather than an API
+    // verdict. Leave the network verdict unconfirmed so live DOM evidence and
+    // wizard-step progression govern retention truthfully without false rejections.
+    record.status = "unconfirmed";
+    return;
+  }
   const { judgment, body } = await inspectPageMutationResponse(page, response);
   if (judgment === "refused") {
     record.status = "rejected";
@@ -426,6 +501,16 @@ export function watchAttachmentUploads(page: Page): void {
   if (ledgers.has(page) || typeof page.on !== "function") return;
   const records: UploadRecord[] = [];
   ledgers.set(page, records);
+  mainFrameNavEpoch.set(page, 0);
+  page.on("framenavigated", (frame) => {
+    try {
+      if (typeof page.mainFrame === "function" && frame === page.mainFrame()) {
+        mainFrameNavEpoch.set(page, (mainFrameNavEpoch.get(page) ?? 0) + 1);
+      }
+    } catch {
+      // Ignore closed/mocked frames.
+    }
+  });
   if (typeof page.addInitScript === "function")
     void page
       .addInitScript(installMutationResponseBodyObserver)
@@ -464,10 +549,36 @@ export function watchAttachmentUploads(page: Page): void {
             record.identity = exact[0]!;
             record.carriesFile = true;
           }
+        } else if (
+          !followed &&
+          request.method() === "POST" &&
+          (request.headers()["content-type"] ?? "")
+            .toLowerCase()
+            .includes("multipart/form-data") &&
+          isMainFrameDocumentNavigation(page, request)
+        ) {
+          // Chromium omits postDataBuffer() for native multipart <form> file
+          // uploads. When exactly one file was placed during the current
+          // main-frame navigation epoch and has not already been accepted by an
+          // async upload carrier, correlate this document POST with that file so
+          // genuine 4xx/5xx rejections still reject while 2xx PRG HTML avoids
+          // false refusals and never downgrades an already-accepted async upload.
+          const currentEpoch = mainFrameNavEpoch.get(page) ?? 0;
+          const sameEpochSelected = [...(given.get(page)?.values() ?? [])].filter(
+            (file) => (file.navigationEpoch ?? 0) === currentEpoch,
+          );
+          if (sameEpochSelected.length === 1) {
+            const only = sameEpochSelected[0]!;
+            if (attachmentUploadOutcome(page, only) !== "accepted") {
+              record.names = [only.name.toLowerCase()];
+              record.size = only.size;
+              record.carriesFile = true;
+            }
+          }
         }
         tracked.set(request, record);
         notifyUploadActivity(page);
-        void observeRequestFiles(record, request).finally(() => {
+        void observeRequestFiles(page, record, request).finally(() => {
           notifyUploadActivity(page);
         });
       }

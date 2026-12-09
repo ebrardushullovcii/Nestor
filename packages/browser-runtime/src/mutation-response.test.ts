@@ -285,3 +285,33 @@ test("recognizes file-metadata storage receipts (Workday-style id+fileName, atta
     ).toMatchObject({ judgment: "unconfirmed", accepted: false });
   }
 });
+
+test("ignores inline script, style, and comment text in HTML responses while still refusing visible HTML error pages", async () => {
+  const htmlWithInlineScript = `<!doctype html>
+    <html>
+      <head>
+        <style>.error-banner { color: red; /* invalid state */ }</style>
+        <script>function onFail() { throw new Error("Upload failed"); }</script>
+      </head>
+      <body>
+        <!-- cannot process earlier draft -->
+        <main><h1>Step 2: Registration</h1><p>Resume parsed.</p></main>
+      </body>
+    </html>`;
+  expect(
+    await inspectMutationResponse({
+      status: () => 200,
+      headers: () => ({ "content-type": "text/html; charset=utf-8" }),
+      text: () => Promise.resolve(htmlWithInlineScript),
+    }),
+  ).toMatchObject({ judgment: "unconfirmed", accepted: false });
+
+  const visibleErrorHtml = `<!doctype html><html><body><h1>Upload failed: unsupported file type</h1></body></html>`;
+  expect(
+    await inspectMutationResponse({
+      status: () => 200,
+      headers: () => ({ "content-type": "text/html; charset=utf-8" }),
+      text: () => Promise.resolve(visibleErrorHtml),
+    }),
+  ).toMatchObject({ judgment: "refused", accepted: false });
+});
