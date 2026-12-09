@@ -402,6 +402,50 @@ export function restoreAgeHidden(
   );
 }
 
+/**
+ * Restores legacy `age_retention`-hidden rows when an active-openings feed
+ * confirms their URL is still live and open. Never touches user dismissals
+ * (`hide_owner = 'person'`) or upstream closures (`hide_owner = 'closed_listing'`).
+ */
+export function restoreAgeHiddenUrls(
+  sql: Statements,
+  urls: readonly string[],
+): { restoredIds: number[]; needsFitIds: number[] } {
+  if (!urls.length) return { restoredIds: [], needsFitIds: [] };
+  const rows = sql(`SELECT DISTINCT j.id, j.fit_score, j.fit_stale
+    FROM jobs j
+    WHERE j.stage = 'hidden' AND j.hide_owner = 'age_retention'
+      AND (
+        j.url IN (SELECT value FROM json_each(?))
+        OR EXISTS (
+          SELECT 1 FROM job_sightings s
+          WHERE s.job_id = j.id AND s.url IN (SELECT value FROM json_each(?))
+        )
+      )`).all(JSON.stringify(urls), JSON.stringify(urls)) as {
+    id: number;
+    fit_score: number;
+    fit_stale: number;
+  }[];
+  if (!rows.length) return { restoredIds: [], needsFitIds: [] };
+  const restoredIds = rows.map((row) => row.id);
+  sql(`UPDATE jobs SET stage='found',stage_at=?,stage_note=NULL,hide_owner=NULL
+    WHERE id IN (SELECT value FROM json_each(?))
+      AND stage='hidden' AND hide_owner='age_retention'`).run(
+    Date.now(),
+    JSON.stringify(restoredIds),
+  );
+  const needsFitIds = rows
+    .filter(
+      (row) =>
+        row.fit_score < 0 ||
+        row.fit_stale === 1 ||
+        row.fit_stale === 2 ||
+        row.fit_stale === 5,
+    )
+    .map((row) => row.id);
+  return { restoredIds, needsFitIds };
+}
+
 /** Recognize only the exact notes emitted by the old retention writer. */
 export function migrateHideOwners(sql: Statements): void {
   sql(`UPDATE jobs SET hide_owner=CASE

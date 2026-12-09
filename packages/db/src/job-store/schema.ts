@@ -255,6 +255,13 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "min_fit",
     definition: "INTEGER",
   },
+  // Persisted Daily run posting-age window ('week' | 'month' | 'any'); defaults cleanly to 'month'.
+  {
+    table: "daily_run_schedule",
+    column: "posted_within",
+    definition:
+      "TEXT NOT NULL DEFAULT 'month' CHECK (posted_within IN ('week', 'month', 'any'))",
+  },
   // 1 when queued by an unattended wave (Daily run) that surfaces Needs you without raising BrowserPeek.
   {
     table: "applications",

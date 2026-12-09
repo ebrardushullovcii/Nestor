@@ -1,9 +1,11 @@
 import {
+  DEFAULT_DAILY_RUN_POSTED_WITHIN,
   DEFAULT_DAILY_RUN_TIME_LOCAL,
   DailyRunCadenceSchema,
   DailyRunCycleSchema,
   DailyRunCycleStatusSchema,
   DailyRunPhaseSchema,
+  DailyRunPostedWithinSchema,
   DailyRunScheduleSchema,
   DailyRunTimeLocalSchema,
   DailyRunTriggerSchema,
@@ -11,6 +13,7 @@ import {
   type DailyRunCycle,
   type DailyRunCycleStatus,
   type DailyRunPhase,
+  type DailyRunPostedWithin,
   type DailyRunSchedule,
   type DailyRunTimeLocal,
   type DailyRunTrigger,
@@ -29,6 +32,7 @@ CREATE TABLE IF NOT EXISTS daily_run_schedule (
   time_local TEXT NOT NULL DEFAULT '09:00',
   daily_send_cap INTEGER,
   min_fit INTEGER,
+  posted_within TEXT NOT NULL DEFAULT 'month' CHECK (posted_within IN ('week', 'month', 'any')),
   next_run_at INTEGER,
   last_run_at INTEGER,
   active_cycle_id TEXT,
@@ -63,6 +67,7 @@ type ScheduleRow = {
   time_local: DailyRunTimeLocal;
   daily_send_cap: number | null;
   min_fit: number | null;
+  posted_within: string | null;
   next_run_at: number | null;
   last_run_at: number | null;
   active_cycle_id: string | null;
@@ -90,6 +95,9 @@ function toSchedule(row: ScheduleRow | undefined): DailyRunSchedule {
   if (!row) {
     return DailyRunScheduleSchema.parse({});
   }
+  const parsedPostedWithin = DailyRunPostedWithinSchema.safeParse(
+    row.posted_within,
+  );
   return DailyRunScheduleSchema.parse({
     enabled: row.enabled === 1,
     cadence: DailyRunCadenceSchema.parse(row.cadence),
@@ -98,6 +106,9 @@ function toSchedule(row: ScheduleRow | undefined): DailyRunSchedule {
     ),
     dailySendCap: row.daily_send_cap ?? null,
     minFit: row.min_fit ?? null,
+    postedWithin: parsedPostedWithin.success
+      ? parsedPostedWithin.data
+      : DEFAULT_DAILY_RUN_POSTED_WITHIN,
     nextRunAt: row.next_run_at === null ? null : toIso(row.next_run_at),
     lastRunAt: row.last_run_at === null ? null : toIso(row.last_run_at),
     activeCycleId: row.active_cycle_id ?? null,
@@ -130,6 +141,7 @@ export interface SaveDailyRunSchedulePatch {
   timeLocal?: DailyRunTimeLocal;
   dailySendCap?: number | null;
   minFit?: number | null;
+  postedWithin?: DailyRunPostedWithin;
   nextRunAtMs?: number | null;
   lastRunAtMs?: number | null;
   activeCycleId?: string | null;
@@ -166,7 +178,7 @@ export function createDailyRunStore(store: JobStore) {
   const readScheduleRow = (): ScheduleRow | undefined => {
     ensureSingletonRow();
     return sql(
-      `SELECT enabled, cadence, time_local, daily_send_cap, min_fit, next_run_at, last_run_at, active_cycle_id
+      `SELECT enabled, cadence, time_local, daily_send_cap, min_fit, posted_within, next_run_at, last_run_at, active_cycle_id
        FROM daily_run_schedule WHERE id = 1`,
     ).get() as ScheduleRow | undefined;
   };
@@ -224,6 +236,15 @@ export function createDailyRunStore(store: JobStore) {
           patch.minFit !== undefined
             ? patch.minFit
             : (current?.min_fit ?? null);
+        const currentPostedWithin = DailyRunPostedWithinSchema.safeParse(
+          current?.posted_within,
+        );
+        const postedWithin = DailyRunPostedWithinSchema.parse(
+          patch.postedWithin ??
+            (currentPostedWithin.success
+              ? currentPostedWithin.data
+              : DEFAULT_DAILY_RUN_POSTED_WITHIN),
+        );
         const nextRunAt =
           patch.nextRunAtMs !== undefined
             ? patch.nextRunAtMs
@@ -240,7 +261,7 @@ export function createDailyRunStore(store: JobStore) {
         sql(
           `UPDATE daily_run_schedule
            SET enabled = ?, cadence = ?, time_local = ?, daily_send_cap = ?, min_fit = ?,
-               next_run_at = ?, last_run_at = ?, active_cycle_id = ?, updated_at = ?
+               posted_within = ?, next_run_at = ?, last_run_at = ?, active_cycle_id = ?, updated_at = ?
            WHERE id = 1`,
         ).run(
           enabled,
@@ -248,6 +269,7 @@ export function createDailyRunStore(store: JobStore) {
           timeLocal,
           dailySendCap,
           minFit,
+          postedWithin,
           nextRunAt,
           lastRunAt,
           activeCycleId,

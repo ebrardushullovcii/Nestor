@@ -9,6 +9,7 @@ import { htmlToPlainText } from "./listing-detail-extraction";
 import {
   collectAtsFeed,
   hasAtsPostingDetailAdapter,
+  isActiveOpeningsAtsFeedUrl,
   readAtsPostingDetail,
   type StructuredAtsPosting,
 } from "./ats-public-feed";
@@ -33,6 +34,8 @@ interface PublicBoardRule {
   metadata: string | null;
   items: string | null;
   pageSize: number;
+  /** True when the feed lists only currently open active requisitions. */
+  listsOnlyActiveOpenings: boolean;
   matchBoard?(url: URL): string | null;
   matchPosting(url: URL): {
     board: string;
@@ -57,6 +60,7 @@ const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
     metadata: "https://boards-api.greenhouse.io/v1/boards/{board}",
     items: "jobs",
     pageSize: 0,
+    listsOnlyActiveOpenings: true,
     matchBoard(url) {
       if (url.searchParams.has("gh_jid")) return null;
       const parts = url.pathname.split("/").filter(Boolean);
@@ -135,6 +139,7 @@ const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
     metadata: null,
     items: null,
     pageSize: 250,
+    listsOnlyActiveOpenings: true,
     matchPosting(url) {
       const parts = url.pathname.split("/").filter(Boolean);
       const isDetail =
@@ -158,6 +163,7 @@ const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
     metadata: null,
     items: null,
     pageSize: 250,
+    listsOnlyActiveOpenings: true,
     matchPosting(url) {
       const parts = url.pathname.split("/").filter(Boolean);
       const isDetail =
@@ -181,6 +187,7 @@ const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
     metadata: null,
     items: "jobs",
     pageSize: 0,
+    listsOnlyActiveOpenings: true,
     matchPosting(url) {
       const parts = url.pathname.split("/").filter(Boolean);
       const isDetail =
@@ -790,6 +797,7 @@ function feedCards(
   rows: readonly unknown[],
   source: { id: string; label: string },
   { company, companyEvidence }: Awaited<ReturnType<typeof readFeedEmployer>>,
+  listsOnlyActiveOpenings: boolean,
 ): ListingCard[] {
   return rows
     .filter((row) => object(row).isListed !== false)
@@ -858,6 +866,7 @@ function feedCards(
         text,
         ...(locationHint ? { locationHint } : {}),
         ...(postedAt ? { postedAt } : {}),
+        ...(listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
         ...(listingText ? { listingText } : {}),
         cardFingerprint: fingerprint(title.trim().toLowerCase()),
         ...(listingText && company && !isProviderBrandName(company)
@@ -883,6 +892,12 @@ function feedCards(
           : {}),
       };
     });
+}
+
+/** True when the URL belongs to a recognized active-openings ATS board adapter. */
+export function listsOnlyActiveOpeningsForUrl(url: string): boolean {
+  if (isActiveOpeningsAtsFeedUrl(url)) return true;
+  return publicBoardFeed(url)?.listsOnlyActiveOpenings === true;
 }
 
 export async function collectPublicFeed(
@@ -921,6 +936,7 @@ export async function collectPublicFeed(
       ? { postedWithinDays: input.postedWithinDays }
       : {}),
     ...(input.depth ? { depth: input.depth } : {}),
+    ...(feed.listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
   });
   let employer: Awaited<ReturnType<typeof readFeedEmployer>> | undefined;
   let pagesRead = 0;
@@ -954,7 +970,9 @@ export async function collectPublicFeed(
         );
         pagesRead++;
       }
-      const pageCards = employer ? feedCards(rows, input.source, employer) : [];
+      const pageCards = employer
+        ? feedCards(rows, input.source, employer, feed.listsOnlyActiveOpenings)
+        : [];
       const freshRaw = pageCards.filter((card) => !seenInRun.has(card.url));
       if (pageCards.length && !freshRaw.length) {
         incomplete = "The provider returned a page of listings already read.";
@@ -1050,6 +1068,7 @@ export async function collectPublicFeed(
     ...(cutShort ? { cutShort: true } : {}),
     ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
     ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
+    ...(feed.listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
     notes: [
       `${cards.size} listings collected from the public provider feed; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : (incomplete ?? "coverage incomplete: no listings were read")}.`,
       ...(stopNote ? [stopNote] : []),

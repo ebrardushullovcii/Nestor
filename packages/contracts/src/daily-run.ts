@@ -99,6 +99,18 @@ export const DailyRunTriggerSchema = z.enum([
 ]);
 export type DailyRunTrigger = z.infer<typeof DailyRunTriggerSchema>;
 
+/** Posting-age windows offered in the Daily run popover. */
+export const DAILY_RUN_POSTED_WITHIN_OPTIONS = [
+  "week",
+  "month",
+  "any",
+] as const;
+export const DailyRunPostedWithinSchema = z.enum(
+  DAILY_RUN_POSTED_WITHIN_OPTIONS,
+);
+export type DailyRunPostedWithin = z.infer<typeof DailyRunPostedWithinSchema>;
+export const DEFAULT_DAILY_RUN_POSTED_WITHIN: DailyRunPostedWithin = "month";
+
 export const DEFAULT_DAILY_RUN_TIME_LOCAL: DailyRunTimeLocal = "09:00";
 
 export const DailyRunScheduleSchema = z.object({
@@ -109,6 +121,10 @@ export const DailyRunScheduleSchema = z.object({
   dailySendCap: z.number().int().min(1).max(1000).nullable().default(null),
   /** Optional explicit minimum fit score (0-100); null falls back to profile selectivity. */
   minFit: z.number().int().min(0).max(100).nullable().default(null),
+  /** Posting-age filter for chronological boards during Daily run search (default: "month"). */
+  postedWithin: DailyRunPostedWithinSchema.default(
+    DEFAULT_DAILY_RUN_POSTED_WITHIN,
+  ),
   nextRunAt: IsoDateTimeSchema.nullable().default(null),
   lastRunAt: IsoDateTimeSchema.nullable().default(null),
   activeCycleId: z.string().min(1).nullable().default(null),
@@ -156,6 +172,7 @@ export const UpdateDailyRunInputSchema = z
     timeLocal: DailyRunTimeLocalSchema.optional(),
     dailySendCap: z.number().int().min(1).max(1000).nullable().optional(),
     minFit: z.number().int().min(0).max(100).nullable().optional(),
+    postedWithin: DailyRunPostedWithinSchema.optional(),
   })
   .strict();
 export type UpdateDailyRunInput = z.input<typeof UpdateDailyRunInputSchema>;

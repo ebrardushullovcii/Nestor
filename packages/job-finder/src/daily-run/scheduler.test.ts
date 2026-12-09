@@ -327,7 +327,7 @@ describe("Daily run scheduler", () => {
     expect(search.startedCalls).toHaveLength(1);
     expect(search.startedCalls[0]).toMatchObject({
       depth: "quick",
-      postedWithin: "week",
+      postedWithin: "month",
       sites: { all: true, except: [] },
     });
     expect(wakeApplications).toHaveBeenCalledTimes(1);
@@ -1248,5 +1248,36 @@ describe("Daily run scheduler", () => {
     const cleared = scheduler.update({ minFit: null });
     expect(cleared.schedule.minFit).toBeNull();
     expect(cleared.effectiveMinFit).toBe(85);
+    expect(scheduler.getState().schedule.postedWithin).toBe("month");
+    expect(
+      scheduler.update({ postedWithin: "any" }).schedule.postedWithin,
+    ).toBe("any");
+
+    const secondRun = createFakeSearch(store, (searchId, _settings, emit) => {
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+    const scheduler2 = createDailyRunScheduler({
+      store,
+      applications,
+      search: secondRun.port,
+    });
+    schedulers.push(scheduler2);
+    scheduler2.start();
+    expect(scheduler2.getState().schedule.postedWithin).toBe("any");
+    await scheduler2.action({ action: "run_now" });
+    await scheduler2.whenIdle();
+    expect(secondRun.startedCalls[0]).toMatchObject({
+      depth: "quick",
+      postedWithin: "any",
+    });
+
+    scheduler2.update({ postedWithin: "week" });
+    await scheduler2.action({ action: "run_now" });
+    await scheduler2.whenIdle();
+    expect(secondRun.startedCalls[1]).toMatchObject({
+      depth: "quick",
+      postedWithin: "week",
+    });
   });
 });

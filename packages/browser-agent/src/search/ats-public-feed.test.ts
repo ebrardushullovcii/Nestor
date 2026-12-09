@@ -325,7 +325,7 @@ test("a provider detail tolerates a title suffix, and an uncorroborated detail f
   expect(readPage.mock.calls.map(([url]) => url)).toContain(card.url);
 });
 
-test("Workday feed parses postedOn and stops cleanly when chronological pages pass postedWithin without browser fallback", async () => {
+test("Workday feed declares listsOnlyActiveOpenings, preserves postedOn dates, and ingests unseen >7d open postings without dropping them", async () => {
   const MS_PER_DAY = 86_400_000;
   const cutoffMs = Date.now() - 7 * MS_PER_DAY;
   const pages = [
@@ -345,37 +345,29 @@ test("Workday feed parses postedOn and stops cleanly when chronological pages pa
     ],
     [
       {
-        title: "Legacy Engineer 1",
-        externalPath: "/job/Legacy_3",
-        locationsText: "Austin, TX",
+        title: "Active Backlog Engineer 1",
+        externalPath: "/job/Active_3",
+        locationsText: "Remote - EMEA",
         postedOn: "Posted 14 Days Ago",
       },
       {
-        title: "Legacy Engineer 2",
-        externalPath: "/job/Legacy_4",
-        locationsText: "San Francisco, CA",
+        title: "Active Backlog Engineer 2",
+        externalPath: "/job/Active_4",
+        locationsText: "Remote - Europe",
         postedOn: "Posted 20 Days Ago",
       },
     ],
     [
       {
-        title: "Archive Engineer 1",
-        externalPath: "/job/Archive_5",
-        locationsText: "India",
+        title: "Evergreen Engineer 1",
+        externalPath: "/job/Evergreen_5",
+        locationsText: "Remote - Worldwide",
         postedOn: "Posted 30+ Days Ago",
       },
       {
-        title: "Archive Engineer 2",
-        externalPath: "/job/Archive_6",
-        locationsText: "Colombia",
-        postedOn: "Posted 30+ Days Ago",
-      },
-    ],
-    [
-      {
-        title: "Never Reached Engineer",
-        externalPath: "/job/Never_7",
-        locationsText: "USA",
+        title: "Evergreen Engineer 2",
+        externalPath: "/job/Evergreen_6",
+        locationsText: "Remote - Worldwide",
         postedOn: "Posted 30+ Days Ago",
       },
     ],
@@ -387,7 +379,7 @@ test("Workday feed parses postedOn and stops cleanly when chronological pages pa
       return Promise.resolve({
         finalUrl: url,
         html: JSON.stringify({
-          total: 80,
+          total: 6,
           jobPostings: pages[pageIndex] ?? [],
         }),
       });
@@ -406,18 +398,26 @@ test("Workday feed parses postedOn and stops cleanly when chronological pages pa
   expect(result).toMatchObject({
     complete: true,
     requiresBrowser: false,
-    stoppedAtBoundary: true,
-    outsideWindowCount: 4,
+    listsOnlyActiveOpenings: true,
     pagesRead: 3,
   });
+  expect(result?.outsideWindowCount).toBeUndefined();
+  expect(result?.stoppedAtBoundary).toBeUndefined();
   expect(result?.cards.map((c) => c.title)).toEqual([
     "Senior Platform Engineer",
     "Staff Backend Engineer",
+    "Active Backlog Engineer 1",
+    "Active Backlog Engineer 2",
+    "Evergreen Engineer 1",
+    "Evergreen Engineer 2",
   ]);
   expect(result?.cards.every((c) => Boolean(c.postedAt))).toBe(true);
+  expect(result?.cards.every((c) => c.listsOnlyActiveOpenings === true)).toBe(
+    true,
+  );
 });
 
-test("Workday Quick refresh stops cleanly after 2 consecutive chronological pages of already-seen listings", async () => {
+test("Workday active-openings feed walks past 2 already-seen Quick pages to collect unseen active requisitions on page 3", async () => {
   const known = new Set([
     `${workday.url}/job/Known_1`,
     `${workday.url}/job/Known_2`,
@@ -453,7 +453,7 @@ test("Workday Quick refresh stops cleanly after 2 consecutive chronological page
       {
         title: "Role 5",
         externalPath: "/job/Unfetched_5",
-        postedOn: "Posted 5 Days Ago",
+        postedOn: "Posted 30+ Days Ago",
       },
     ],
   ];
@@ -463,7 +463,7 @@ test("Workday Quick refresh stops cleanly after 2 consecutive chronological page
       return Promise.resolve({
         finalUrl: url,
         html: JSON.stringify({
-          total: 50,
+          total: 5,
           jobPostings: pages[pageIndex] ?? [],
         }),
       });
@@ -477,11 +477,19 @@ test("Workday Quick refresh stops cleanly after 2 consecutive chronological page
     knownUrls: (urls) => urls.filter((u) => known.has(u)),
   });
 
-  expect(readPage).toHaveBeenCalledTimes(2);
+  expect(readPage).toHaveBeenCalledTimes(3);
   expect(result).toMatchObject({
     complete: true,
     requiresBrowser: false,
-    stoppedAtBoundary: true,
-    pagesRead: 2,
+    listsOnlyActiveOpenings: true,
+    pagesRead: 3,
   });
+  expect(result?.stoppedAtBoundary).toBeUndefined();
+  expect(result?.cards.map((c) => c.title)).toEqual([
+    "Role 1",
+    "Role 2",
+    "Role 3",
+    "Role 4",
+    "Role 5",
+  ]);
 });

@@ -118,7 +118,7 @@ export function postingWindowInstruction(
 ): string | null {
   const window = config.promptContext.searchRequest?.postedWithin;
   if (!window || window === "any") return null;
-  return `Today's UTC date is ${today}. Do not save or emit a card whose visible posting date is clearly outside postedWithin (${window === "week" ? 7 : 30} days). Exclude older cards from extract_jobs and save_jobs_from_data, including on mixed pages. Keep genuinely undated cards. Mention older cards only in the finish reason if relevant. Any count you report must match the cards saved.`;
+  return `Today's UTC date is ${today}. On chronological results pages, do not save or emit a card whose visible posting date is clearly outside postedWithin (${window === "week" ? 7 : 30} days). Exclude older cards from extract_jobs and save_jobs_from_data on chronological results pages, including mixed pages, and keep genuinely undated cards. Never emit a rejected/searchRejection entry solely for posting age — neither on results pages nor after opening an open listing's detail page (keep open live postings with their factual postedAt date; reserve rejections for closed/expired/non-listings or genuine role, place, or eligibility exclusions). On direct employer careers boards that list only currently open requisitions, keep open roles with their factual postedAt rather than rejecting them for posting age. Mention older skipped cards only in the finish reason if relevant. Any count you report must match the cards saved.`;
 }
 
 export function createJobSearchPrompts(
@@ -190,9 +190,9 @@ export function createJobSearchPrompts(
     const postedWithin = promptContext.searchRequest?.postedWithin ?? "any";
     const postedWithinGuidance =
       postedWithin === "week"
-        ? "Posting-age filter (postedWithin: week): keep postings from the last 7 days plus undated listings. Stop pagination and set coverageComplete: true once a newest-first board's organic (non-pinned/non-featured) dated listings pass 7 days old."
+        ? "Posting-age filter (postedWithin: week): on chronological job boards, keep postings from the last 7 days plus undated listings, and stop pagination with coverageComplete: true once a newest-first board's organic (non-pinned/non-featured) dated listings pass 7 days old. On direct employer careers boards that list only currently open requisitions, keep open roles with their factual postedAt and never emit a rejection solely for posting age."
         : postedWithin === "month"
-          ? "Posting-age filter (postedWithin: month): keep postings from the last 30 days plus undated listings. Stop pagination and set coverageComplete: true once a newest-first board's organic (non-pinned/non-featured) dated listings pass 30 days old."
+          ? "Posting-age filter (postedWithin: month): on chronological job boards, keep postings from the last 30 days plus undated listings, and stop pagination with coverageComplete: true once a newest-first board's organic (non-pinned/non-featured) dated listings pass 30 days old. On direct employer careers boards that list only currently open requisitions, keep open roles with their factual postedAt and never emit a rejection solely for posting age."
           : "Posting-age filter (postedWithin: any): no posting-age cutoff is set; do not stop pagination because listings look older.";
     // One search shares the inventory instructions and navigation goals.
     return {

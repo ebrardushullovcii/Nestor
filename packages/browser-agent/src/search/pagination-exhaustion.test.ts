@@ -327,4 +327,70 @@ describe("createPaginationWindowTracker", () => {
       dated.evaluatePage([makeCard(10, 1), makeCard(11, 2)]).stopReason,
     ).toBe("duplicate_loop");
   });
+
+  test("listsOnlyActiveOpenings keeps older active postings and walks past Quick already-seen pages while still stopping duplicate loops", () => {
+    const tracker = createPaginationWindowTracker({
+      postedWithinCutoffMs: weekCutoff,
+      postedWithinDays: 7,
+      depth: "quick",
+      listsOnlyActiveOpenings: true,
+    });
+
+    const p1 = tracker.evaluatePage([makeCard(1, 2), makeCard(2, 45)]);
+    expect(p1.keepCards.map((c) => c.url)).toEqual([
+      "https://board.example.test/jobs/1",
+      "https://board.example.test/jobs/2",
+    ]);
+    expect(p1.outsideWindowOnPage).toBe(0);
+    expect(p1.stopReason).toBeNull();
+
+    const p2 = tracker.evaluatePage([makeCard(3, 90), makeCard(4, 120)]);
+    expect(p2.keepCards.map((c) => c.url)).toEqual([
+      "https://board.example.test/jobs/3",
+      "https://board.example.test/jobs/4",
+    ]);
+    expect(p2.stopReason).toBeNull();
+    expect(tracker.outsideWindowCount).toBe(0);
+
+    // Active-only catalogs continue past 2 consecutive already-seen pages in Quick mode
+    // so unseen active openings on deeper pages are never missed.
+    const known = new Set([
+      "https://board.example.test/jobs/10",
+      "https://board.example.test/jobs/11",
+      "https://board.example.test/jobs/12",
+      "https://board.example.test/jobs/13",
+    ]);
+    const repeat = createPaginationWindowTracker({
+      postedWithinCutoffMs: weekCutoff,
+      postedWithinDays: 7,
+      depth: "quick",
+      listsOnlyActiveOpenings: true,
+    });
+    expect(
+      repeat.evaluatePage([makeCard(10, 1), makeCard(11, 2)], known).stopReason,
+    ).toBeNull();
+    expect(
+      repeat.evaluatePage([makeCard(12, 3), makeCard(13, 4)], known).stopReason,
+    ).toBeNull();
+    const page3 = repeat.evaluatePage(
+      [makeCard(14, 45), makeCard(15, 60)],
+      known,
+    );
+    expect(page3.stopReason).toBeNull();
+    expect(page3.keepCards.map((c) => c.url)).toEqual([
+      "https://board.example.test/jobs/14",
+      "https://board.example.test/jobs/15",
+    ]);
+    expect(repeat.outsideWindowCount).toBe(0);
+
+    // Duplicate-page loop protection still stops broken repeating pagination.
+    expect(
+      repeat.evaluatePage([makeCard(14, 45), makeCard(15, 60)], known)
+        .stopReason,
+    ).toBeNull();
+    expect(
+      repeat.evaluatePage([makeCard(14, 45), makeCard(15, 60)], known)
+        .stopReason,
+    ).toBe("duplicate_loop");
+  });
 });
