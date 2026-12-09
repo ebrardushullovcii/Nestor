@@ -95,10 +95,10 @@ import {
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
 import {
   createPacingAndQuotaMethods,
-  EMPLOYER_PACING_WINDOW_MS,
   formatEmployerPacingSkipDetail,
   formatSiteQuotaSkipDetail,
   normalizeHttpOrigin,
+  readEmployerPacingUsageMap,
 } from "./pacing-and-quota";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
@@ -561,27 +561,10 @@ export function createApplicationStore(store: JobStore) {
             app_state: string | null;
             app_submitted_at: number | null;
           }>;
-          const usedByEmployer = new Map<string, number>();
-          if (employerLimit !== null) {
-            const cutoff = now - EMPLOYER_PACING_WINDOW_MS;
-            const existingRows = sql(
-              `SELECT j.company, a.state, a.submitted_at, a.updated_at
-               FROM applications a JOIN jobs j ON j.id = a.job_id
-               WHERE (a.state = 'submitted' AND COALESCE(a.submitted_at, a.updated_at) >= ?)
-                  OR (a.state = 'uncertain' AND a.updated_at >= ?)
-                  OR a.state IN ('queued', 'running', 'submitting')`,
-            ).all(cutoff, cutoff) as Array<{
-              company: string;
-              state: string;
-              submitted_at: number | null;
-              updated_at: number;
-            }>;
-            for (const existing of existingRows) {
-              const key = normalizeEmployerKey(existing.company);
-              if (!key) continue;
-              usedByEmployer.set(key, (usedByEmployer.get(key) ?? 0) + 1);
-            }
-          }
+          const usedByEmployer =
+            employerLimit !== null
+              ? readEmployerPacingUsageMap(sql, now)
+              : new Map<string, number>();
           for (const candidate of candidates) {
             // Only apply bulk gating to candidates that would actually be inserted or re-queued.
             const canInsertOrRequeue =
@@ -686,6 +669,9 @@ export function createApplicationStore(store: JobStore) {
           job_id: number;
         }[];
         for (const { id, job_id } of result) {
+          sql(
+            `UPDATE jobs SET fit_stale = 0 WHERE id = ? AND fit_stale <> 0`,
+          ).run(job_id);
           sql(
             `UPDATE tracker SET status = 'applying', status_at = ?, archived_at = NULL
              WHERE job_id = ? AND status IN ('withdrawn', 'not_sent') AND applied_at IS NULL`,

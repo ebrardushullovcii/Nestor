@@ -8,6 +8,11 @@ import {
   stripUrlCredentials,
 } from "@nestor/core/run-trace";
 import { toWorkModeMask } from "./job-list";
+import {
+  descriptionsMateriallyEqual,
+  normalizeCardText,
+  normalizeListingWhitespace,
+} from "./listing-text-normalize";
 import { joinSavedJobs } from "./same-postings";
 import {
   effectiveSubmittedLedgerOutcomes,
@@ -44,6 +49,33 @@ function withoutTracking(value: string): URL {
   }
   return url;
 }
+
+/**
+ * Compares two URLs by actual navigation destination (scheme/host/path/query/SPA-hash),
+ * ignoring tracking parameters and trailing slashes while preserving route
+ * differences such as `/job/123` vs `/job/123/apply`.
+ */
+function sameNavigationUrl(left: string, right: string): boolean {
+  try {
+    const a = withoutTracking(left);
+    const b = withoutTracking(right);
+    a.searchParams.sort();
+    b.searchParams.sort();
+    const normPath = (pathname: string) => pathname.replace(/\/+$/u, "") || "/";
+    return (
+      a.protocol.toLowerCase() === b.protocol.toLowerCase() &&
+      a.host.toLowerCase() === b.host.toLowerCase() &&
+      normPath(a.pathname) === normPath(b.pathname) &&
+      a.search === b.search &&
+      a.hash === b.hash
+    );
+  } catch {
+    return left.trim() === right.trim();
+  }
+}
+
+const REPOST_MIN_ADVANCE_MS = 7 * 24 * 60 * 60 * 1000;
+const REPOST_MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
 
 const UUID_SEGMENT =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/iu;
@@ -1245,7 +1277,7 @@ export function writeFoundJobs(
   const refreshJob = sql(
     `UPDATE jobs SET seen_at = max(seen_at, ?),
        salary_text = coalesce(salary_text, ?),
-       posted_at = CASE WHEN posted_at = 0 THEN ? ELSE posted_at END,
+       posted_at = CASE WHEN posted_at = 0 OR ? THEN ? ELSE posted_at END,
        apply_url = CASE WHEN ? THEN ? ELSE coalesce(apply_url, ?) END,
        work_modes = CASE WHEN work_modes = 0 THEN ? ELSE work_modes END,
        source_count = (SELECT count(DISTINCT site) FROM job_sightings WHERE job_id = ?)
@@ -1496,6 +1528,78 @@ export function writeFoundJobs(
       addKey.run(`${keys.role}${id}`, id);
     }
     if (match) {
+      const existingRecord = sql(
+        `SELECT j.title, j.company, j.location, j.work_modes, j.salary_text,
+                j.apply_url, j.posted_at,
+                d.description, d.summary, d.seniority, d.employment_type,
+                d.salary_min, d.salary_max, d.salary_currency, d.facts_json
+         FROM jobs j
+         JOIN job_details d ON d.job_id = j.id
+         WHERE j.id = ?`,
+      ).get(id) as
+        | {
+            title: string;
+            company: string;
+            location: string;
+            work_modes: number;
+            salary_text: string | null;
+            apply_url: string | null;
+            posted_at: number;
+            description: string;
+            summary: string | null;
+            seniority: string | null;
+            employment_type: string | null;
+            salary_min: number | null;
+            salary_max: number | null;
+            salary_currency: string | null;
+            facts_json: string;
+          }
+        | undefined;
+      let existingFacts: Record<string, unknown> = {};
+      if (existingRecord?.facts_json) {
+        try {
+          const parsed: unknown = JSON.parse(existingRecord.facts_json);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            existingFacts = parsed as Record<string, unknown>;
+          }
+        } catch {
+          existingFacts = {};
+        }
+      }
+      const existingFullRead = existingFacts.fullListingRead === true ? 1 : 0;
+      const sameCanonicalApplyUrl =
+        existingRecord !== undefined &&
+        ((existingRecord.apply_url === null && applyUrl === null) ||
+          (existingRecord.apply_url !== null &&
+            applyUrl !== null &&
+            sameNavigationUrl(existingRecord.apply_url, applyUrl)));
+      // Advance posted_at on genuine multi-week same-board reposts while ignoring
+      // ±1–2 day relative-age clock jitter ("9 days ago" shifting by minutes/hours).
+      const verifiedRepostDateUpdate =
+        !otherBoard &&
+        fullRead === 1 &&
+        existingRecord !== undefined &&
+        existingRecord.posted_at > 0 &&
+        postedAt > existingRecord.posted_at + REPOST_MIN_ADVANCE_MS &&
+        postedAt <= now + REPOST_MAX_FUTURE_SKEW_MS;
+      const repeatFullReadCoreUnchanged =
+        Boolean(fullRead && !otherBoard && existingFullRead === 1) &&
+        existingRecord !== undefined &&
+        normalizeListingWhitespace(job.title) ===
+          normalizeListingWhitespace(existingRecord.title) &&
+        normalizeListingWhitespace(job.company) ===
+          normalizeListingWhitespace(existingRecord.company) &&
+        normalizeListingWhitespace(job.location) ===
+          normalizeListingWhitespace(existingRecord.location) &&
+        sameCanonicalApplyUrl &&
+        descriptionsMateriallyEqual(
+          existingRecord.description,
+          job.description,
+        );
+
+      let effectiveSalaryText = job.salaryText;
+      let effectiveApplyUrl = applyUrl;
+      let effectiveWorkModes = workModes;
       if (fullRead && !otherBoard) {
         const previous = oldListing.get(id) as {
           url: string;
@@ -1521,15 +1625,56 @@ export function writeFoundJobs(
               obsoleteKey,
             );
         }
-        rebindListing.run(
-          job.title,
-          job.company,
-          job.location,
-          workModes,
-          job.salaryText,
-          applyUrl,
-          id,
-        );
+        const nextTitle =
+          repeatFullReadCoreUnchanged && existingRecord
+            ? existingRecord.title
+            : job.title;
+        const nextCompany =
+          repeatFullReadCoreUnchanged && existingRecord
+            ? existingRecord.company
+            : job.company;
+        const nextLocation =
+          repeatFullReadCoreUnchanged && existingRecord
+            ? existingRecord.location
+            : job.location;
+        effectiveWorkModes =
+          repeatFullReadCoreUnchanged && existingRecord
+            ? workModes !== 0
+              ? workModes
+              : existingRecord.work_modes
+            : workModes;
+        effectiveSalaryText =
+          repeatFullReadCoreUnchanged && existingRecord
+            ? job.salaryText !== null &&
+              normalizeListingWhitespace(job.salaryText) !==
+                normalizeListingWhitespace(existingRecord.salary_text ?? "")
+              ? job.salaryText
+              : existingRecord.salary_text
+            : job.salaryText;
+        effectiveApplyUrl =
+          repeatFullReadCoreUnchanged && existingRecord
+            ? existingRecord.apply_url
+            : applyUrl;
+
+        const rowChanged =
+          !existingRecord ||
+          nextTitle !== existingRecord.title ||
+          nextCompany !== existingRecord.company ||
+          nextLocation !== existingRecord.location ||
+          effectiveWorkModes !== existingRecord.work_modes ||
+          effectiveSalaryText !== existingRecord.salary_text ||
+          effectiveApplyUrl !== existingRecord.apply_url;
+        if (rowChanged) {
+          rebindListing.run(
+            nextTitle,
+            nextCompany,
+            nextLocation,
+            effectiveWorkModes,
+            effectiveSalaryText,
+            effectiveApplyUrl,
+            id,
+          );
+        }
         sql(
           "DELETE FROM job_keys WHERE job_id=? AND key LIKE 'facts:%' AND key IS NOT ?",
         ).run(id, keys.facts);
@@ -1541,35 +1686,31 @@ export function writeFoundJobs(
       };
       refreshJob.run(
         now,
-        job.salaryText,
+        effectiveSalaryText,
+        verifiedRepostDateUpdate ? 1 : 0,
         postedAt,
         keys.target !== null &&
           employerApplyTarget(stored.url, stored.apply_url) === null
           ? 1
           : 0,
-        applyUrl,
-        applyUrl,
-        workModes,
+        effectiveApplyUrl,
+        effectiveApplyUrl,
+        effectiveWorkModes,
         id,
         id,
-      );
-      const existingFullRead = Number(
-        (
-          sql(
-            "SELECT coalesce(json_extract(facts_json, '$.fullListingRead'), 0) AS full_read FROM job_details WHERE job_id=?",
-          ).get(id) as { full_read: number } | undefined
-        )?.full_read ?? 0,
       );
       // Another board's sighting must not overwrite an already-complete saved
       // listing's own description or card facts (and spuriously fire fit triggers).
       const preserveOwnFacts = held || (otherBoard && existingFullRead === 1);
       const replaces = preserveOwnFacts ? 0 : fullRead;
-      const factsPatch = fullRead
+      const rawFactsPatch: Record<string, unknown> | undefined = fullRead
         ? preserveOwnFacts
           ? job.facts?.applyLinkFollowedUrl !== undefined
             ? { applyLinkFollowedUrl: job.facts.applyLinkFollowedUrl }
             : undefined
           : job.facts
+            ? { ...job.facts }
+            : undefined
         : preserveOwnFacts
           ? undefined
           : {
@@ -1580,25 +1721,109 @@ export function writeFoundJobs(
                 ? { listingCardText: job.facts.listingCardText }
                 : {}),
             };
+      if (rawFactsPatch && !preserveOwnFacts && existingRecord) {
+        if (
+          typeof existingFacts.listingCardText === "string" &&
+          existingFacts.listingCardText.trim().length > 0 &&
+          typeof rawFactsPatch.listingCardText === "string" &&
+          normalizeCardText(existingFacts.listingCardText) ===
+            normalizeCardText(rawFactsPatch.listingCardText)
+        ) {
+          delete rawFactsPatch.listingCardText;
+        }
+        if (
+          typeof existingFacts.listingLocation === "string" &&
+          existingFacts.listingLocation.trim().length > 0 &&
+          typeof rawFactsPatch.listingLocation === "string" &&
+          normalizeListingWhitespace(existingFacts.listingLocation) ===
+            normalizeListingWhitespace(rawFactsPatch.listingLocation)
+        ) {
+          delete rawFactsPatch.listingLocation;
+        }
+      }
+      const effectiveFactsPatch = rawFactsPatch
+        ? Object.fromEntries(
+            Object.entries(rawFactsPatch).filter(
+              ([key, value]) =>
+                JSON.stringify(existingFacts[key]) !== JSON.stringify(value),
+            ),
+          )
+        : undefined;
       const hasFactsPatch =
-        factsPatch !== undefined && Object.keys(factsPatch).length > 0;
-      refreshDetails.run(
-        replaces,
-        job.description,
-        job.description,
-        job.description,
-        hasFactsPatch ? 1 : 0,
-        hasFactsPatch ? JSON.stringify(factsPatch) : "{}",
-        ...[
-          job.summary,
-          job.seniority,
-          job.employmentType,
-          job.salaryMin,
-          job.salaryMax,
-          job.salaryCurrency,
-        ].flatMap((value) => [replaces, value, value]),
-        id,
-      );
+        effectiveFactsPatch !== undefined &&
+        Object.keys(effectiveFactsPatch).length > 0;
+
+      const nextDescription =
+        repeatFullReadCoreUnchanged && existingRecord
+          ? existingRecord.description
+          : job.description;
+      const nextSummary =
+        repeatFullReadCoreUnchanged && existingRecord
+          ? job.summary !== null &&
+            normalizeListingWhitespace(job.summary) !==
+              normalizeListingWhitespace(existingRecord.summary ?? "")
+            ? job.summary
+            : existingRecord.summary
+          : job.summary;
+      const nextSeniority =
+        repeatFullReadCoreUnchanged && existingRecord
+          ? job.seniority !== null &&
+            normalizeListingWhitespace(job.seniority) !==
+              normalizeListingWhitespace(existingRecord.seniority ?? "")
+            ? job.seniority
+            : existingRecord.seniority
+          : job.seniority;
+      const nextEmploymentType =
+        repeatFullReadCoreUnchanged && existingRecord
+          ? job.employmentType !== null &&
+            normalizeListingWhitespace(job.employmentType) !==
+              normalizeListingWhitespace(existingRecord.employment_type ?? "")
+            ? job.employmentType
+            : existingRecord.employment_type
+          : job.employmentType;
+      const nextSalaryMin =
+        repeatFullReadCoreUnchanged && existingRecord
+          ? (job.salaryMin ?? existingRecord.salary_min)
+          : job.salaryMin;
+      const nextSalaryMax =
+        repeatFullReadCoreUnchanged && existingRecord
+          ? (job.salaryMax ?? existingRecord.salary_max)
+          : job.salaryMax;
+      const nextSalaryCurrency =
+        repeatFullReadCoreUnchanged && existingRecord
+          ? (job.salaryCurrency ?? existingRecord.salary_currency)
+          : job.salaryCurrency;
+
+      const detailsChanged =
+        !repeatFullReadCoreUnchanged ||
+        !existingRecord ||
+        nextDescription !== existingRecord.description ||
+        hasFactsPatch ||
+        nextSummary !== existingRecord.summary ||
+        nextSeniority !== existingRecord.seniority ||
+        nextEmploymentType !== existingRecord.employment_type ||
+        nextSalaryMin !== existingRecord.salary_min ||
+        nextSalaryMax !== existingRecord.salary_max ||
+        nextSalaryCurrency !== existingRecord.salary_currency;
+      if (detailsChanged) {
+        refreshDetails.run(
+          replaces,
+          nextDescription,
+          nextDescription,
+          nextDescription,
+          hasFactsPatch ? 1 : 0,
+          hasFactsPatch ? JSON.stringify(effectiveFactsPatch) : "{}",
+          ...[
+            nextSummary,
+            nextSeniority,
+            nextEmploymentType,
+            nextSalaryMin,
+            nextSalaryMax,
+            nextSalaryCurrency,
+          ].flatMap((value) => [replaces, value, value]),
+          id,
+        );
+      }
       merged.add(id);
       if (searchId === null || match.found_by !== searchId)
         alreadySaved.add(id);

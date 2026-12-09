@@ -23,15 +23,22 @@ const listing: FoundJob = {
   description: "Maintain the deployment platform.",
 };
 
-test("employer evidence queues non-applied jobs for urgent fit while excluding already-applied jobs from background rescoring", () => {
+test("employer evidence queues found jobs for urgent fit while keeping shortlisted/resume/applied jobs locked from background rescoring", () => {
   const store = openJobStore(":memory:");
   try {
     const {
-      added: [activeResume, movedToApplied, historical, neverScored],
+      added: [foundOpen, activeResume, movedToApplied, historical, neverScored],
     } = store.saveFoundJobs({
       searchId: null,
       jobs: [
         listing,
+        {
+          ...listing,
+          title: "Backend Engineer",
+          url: "https://board.example.test/jobs/resume-one",
+          applyUrl: "https://employer.example.test/jobs/resume-one",
+          sourceJobId: "resume-one",
+        },
         {
           ...listing,
           title: "Staff Engineer",
@@ -55,7 +62,7 @@ test("employer evidence queues non-applied jobs for urgent fit while excluding a
         },
       ],
     });
-    const scoredIds = [activeResume!, movedToApplied!, historical!];
+    const scoredIds = [foundOpen!, activeResume!, movedToApplied!, historical!];
     store.syncFitContext("original-profile");
     store.setFit(
       scoredIds.map((id) => ({
@@ -72,25 +79,35 @@ test("employer evidence queues non-applied jobs for urgent fit while excluding a
       pageUrl: "https://employer.example.test/jobs/one",
       quote: "Remote, Canada; Remote, United States",
     };
-    store.recordEmployerPageLocation(activeResume!, evidence);
+    store.recordEmployerPageLocation(foundOpen!, evidence);
+    store.recordEmployerPageLocation(activeResume!, {
+      pageUrl: "https://employer.example.test/jobs/resume-one",
+      quote: "Remote, Canada; Remote, United States",
+    });
     store.recordEmployerPageLocation(movedToApplied!, {
       pageUrl: "https://employer.example.test/jobs/applied-one",
       quote: "Remote, Canada; Remote, United States",
     });
-    expect(store.getJob(activeResume!)).toMatchObject({
+    expect(store.getJob(foundOpen!)).toMatchObject({
       location: "Remote, Canada; Remote, United States",
       facts: {
         listingLocation: "Remote, Worldwide",
         employerPageLocation: evidence,
       },
     });
+    expect(store.getJob(activeResume!)).toMatchObject({
+      stage: "resume",
+      location: "Remote, Canada; Remote, United States",
+      fitScore: 78,
+      fitStale: false,
+    });
     store.setStage([movedToApplied!], "applied");
 
     store.syncFitContext("updated-profile");
-    // Non-applied resume job stays durably queued; already-applied rows are never background-rescored.
-    expect(store.unscoredJobIds(10)).toEqual([activeResume]);
-    expect(store.getJobForFit(activeResume!)).toMatchObject({
-      stage: "resume",
+    // Found job stays durably queued; resume and applied rows persist facts without background rescoring.
+    expect(store.unscoredJobIds(10)).toEqual([foundOpen]);
+    expect(store.getJobForFit(foundOpen!)).toMatchObject({
+      stage: "found",
       location: "Remote, Canada; Remote, United States",
       fitStale: true,
       facts: {
@@ -98,6 +115,7 @@ test("employer evidence queues non-applied jobs for urgent fit while excluding a
         employerPageLocation: evidence,
       },
     });
+    expect(store.getJobForFit(activeResume!)).toBeNull();
     expect(store.getJobForFit(movedToApplied!)).toBeNull();
     expect(store.getJob(movedToApplied!)).toMatchObject({
       stage: "applied",
@@ -109,7 +127,7 @@ test("employer evidence queues non-applied jobs for urgent fit while excluding a
 
     store.setFit([
       {
-        id: activeResume!,
+        id: foundOpen!,
         score: 25,
         summary: "Employer limits remote eligibility",
         reasons: [],
@@ -117,8 +135,8 @@ test("employer evidence queues non-applied jobs for urgent fit while excluding a
       },
     ]);
     expect(store.unscoredJobIds(10)).toEqual([]);
-    expect(store.getJob(activeResume!)).toMatchObject({
-      stage: "resume",
+    expect(store.getJob(foundOpen!)).toMatchObject({
+      stage: "found",
       location: "Remote, Canada; Remote, United States",
       fitScore: 25,
       fitStale: false,

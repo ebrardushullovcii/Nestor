@@ -287,7 +287,7 @@ export function readOpenEmployerNeedsYouRows(
        JOIN jobs j ON j.id = a.job_id
        WHERE t.resolved_at IS NULL
          AND a.posting_closed = 0
-         AND a.disposition IS NULL
+         AND (a.disposition IS NULL OR a.disposition = 'blocked')
          AND a.submitted_at IS NULL
          AND (
            a.state IN ('needs_you', 'failed')

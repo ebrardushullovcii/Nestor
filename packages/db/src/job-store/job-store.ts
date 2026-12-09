@@ -50,6 +50,7 @@ import { lookupSeenCards, rememberSeenCards } from "./seen-cards";
 import {
   prepareListingCards,
   rememberListingCardReads,
+  syncListingCardRecordFingerprint,
 } from "./listing-card-evidence";
 import {
   backgroundFitJobIds,
@@ -91,7 +92,13 @@ export { createJobSitesStore, type JobSitesStore } from "./job-sites";
 export { createSourceAccessStore } from "./source-access";
 export { createSearchSourcesStore } from "./search-sources";
 export { createTrackerStore, type TrackerStore } from "./tracker";
-export { createDailyRunStore, type DailyRunStore } from "./daily-run";
+export {
+  createDailyRunStore,
+  type DailyRunEligibleFoundJobsInput,
+  type DailyRunEligibleJobCandidate,
+  type DailyRunPreGateDecision,
+  type DailyRunStore,
+} from "./daily-run";
 export { createAiUsageStore, type AiUsageStore } from "./ai-usage";
 export {
   createAiProviderSettingsStore,
@@ -635,26 +642,33 @@ export function openJobStore(
         ).run(fact, jobId, fact);
         if (!changed.changes) return;
         const syncedLocation = normalizeSyncedEmployerLocation(evidence);
+        const fitStaleExpr = `CASE
+          WHEN stage IN ('shortlisted', 'resume', 'applied')
+            OR EXISTS (
+              SELECT 1 FROM applications a
+              WHERE a.job_id = jobs.id
+                AND (
+                  a.submitted_at IS NOT NULL
+                  OR a.state IN ('queued', 'running', 'submitting', 'needs_you', 'ready', 'submitted', 'uncertain')
+                )
+            ) THEN 0
+          WHEN hide_owner = 'closed_listing' THEN fit_stale
+          WHEN fit_stale = 5 THEN 5
+          ELSE 1
+        END`;
         const { stage } = syncedLocation
           ? (sql(
               `UPDATE jobs
-               SET location=?,
-                   fit_stale=CASE
-                     WHEN stage='applied' OR hide_owner='closed_listing' THEN fit_stale
-                     WHEN fit_stale=5 THEN 5
-                     ELSE 1
-                   END
-               WHERE id=? RETURNING stage`,
+               SET location = ?,
+                   fit_stale = ${fitStaleExpr}
+               WHERE id = ? RETURNING stage`,
             ).get(syncedLocation, jobId) as { stage: JobStage })
           : (sql(
               `UPDATE jobs
-               SET fit_stale=CASE
-                 WHEN stage='applied' OR hide_owner='closed_listing' THEN fit_stale
-                 WHEN fit_stale=5 THEN 5
-                 ELSE 1
-               END
-               WHERE id=? RETURNING stage`,
+               SET fit_stale = ${fitStaleExpr}
+               WHERE id = ? RETURNING stage`,
             ).get(jobId) as { stage: JobStage });
+        syncListingCardRecordFingerprint(sql, jobId);
         notify({ cause: "fit", stages: [stage], ids: [jobId], searchId: null });
       });
     },
@@ -670,7 +684,7 @@ export function openJobStore(
         if (changed)
           notify({
             cause: "fit",
-            stages: ["found", "shortlisted", "resume", "hidden"],
+            stages: ["found", "hidden"],
             ids: null,
             searchId: null,
           });

@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import type { FoundJob, ListingCard } from "@nestor/contracts";
 import { normalizeUrl, sanitizeApplyUrl } from "./found-jobs";
 import { toWorkModeMask } from "./job-list";
+import {
+  CARD_VOLATILE_BADGE_LINE,
+  normalizeCardText,
+  normalizeListingWhitespace,
+} from "./listing-text-normalize";
 import type { Statements } from "./statements";
 
 export const LISTING_CARD_EVIDENCE_SCHEMA = `
@@ -16,22 +21,15 @@ CREATE TABLE IF NOT EXISTS listing_card_evidence (
 CREATE INDEX IF NOT EXISTS listing_card_evidence_by_job ON listing_card_evidence(job_id);
 `;
 
-const CARD_FINGERPRINT_VERSION = "v2:";
+const CARD_FINGERPRINT_VERSION = "v3:";
+const LEGACY_V2_FINGERPRINT_VERSION = "v2:";
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const text = (value: string) => value.replace(/\s+/gu, " ").trim();
-const CARD_AGE_OR_POSTED_LINE =
+const text = normalizeListingWhitespace;
+const LEGACY_V2_AGE_OR_POSTED_LINE =
   /^(?:(?:Posted\s+)?\d+\s+(?:minutes?|hours?|days?|weeks?)\s+ago|Posted:\s+\d{4}-\d{2}-\d{2})$/iu;
 const STANDARD_FEED_CARD_PREFIX =
   /^(?:Company|Location|Work mode|Department|Team|Employment type|Posted|Application deadline|Compensation):/iu;
-function normalizeCardText(value: string): string {
-  return text(
-    value
-      .split("\n")
-      .filter((line) => !CARD_AGE_OR_POSTED_LINE.test(line.trim()))
-      .join("\n"),
-  );
-}
 function formatLegacyMetaValue(
   raw: unknown,
   seen: WeakSet<object> = new WeakSet(),
@@ -132,7 +130,7 @@ function legacyJsonMetadataMatchesCard(
   const newCustom = bodyLines
     .filter(
       (line) =>
-        !CARD_AGE_OR_POSTED_LINE.test(line) &&
+        !CARD_VOLATILE_BADGE_LINE.test(line) &&
         !STANDARD_FEED_CARD_PREFIX.test(line),
     )
     .map((line) => text(line).toLowerCase());
@@ -141,6 +139,106 @@ function legacyJsonMetadataMatchesCard(
   if (legacyCustom.length !== newCustom.length) return false;
   return legacyCustom.every((line, index) => line === newCustom[index]);
 }
+function legacyV1CardFingerprint(card: ListingCard): string {
+  return hash({
+    title: card.title,
+    text: text(
+      card.text.replace(
+        /^(?:Posted\s+)?\d+\s+(?:minutes?|hours?|days?|weeks?)\s+ago\s*$/gimu,
+        "",
+      ),
+    ),
+    company: card.companyHint,
+    location: card.locationHint,
+    closed: card.closed ?? false,
+    sourceJobId: card.sourceJobId,
+    listingText:
+      card.listingText === undefined ? undefined : text(card.listingText),
+    providerFacts: card.providerFacts
+      ? {
+          company: card.providerFacts.company,
+          location: card.providerFacts.location,
+          workModes: [...card.providerFacts.workModes].sort(),
+          employmentType: card.providerFacts.employmentType,
+          salaryText: card.providerFacts.salaryText,
+          applyUrl: card.providerFacts.applyUrl,
+        }
+      : undefined,
+  });
+}
+
+function legacyV2CardFingerprint(card: ListingCard): string {
+  const legacyV2Text = text(
+    card.text
+      .split("\n")
+      .filter((line) => !LEGACY_V2_AGE_OR_POSTED_LINE.test(line.trim()))
+      .join("\n"),
+  );
+  return `${LEGACY_V2_FINGERPRINT_VERSION}${hash({
+    title: card.title,
+    text: legacyV2Text,
+    company: card.companyHint,
+    location: card.locationHint,
+    closed: card.closed ?? false,
+    sourceJobId: card.sourceJobId,
+    listingText:
+      card.listingText === undefined ? undefined : text(card.listingText),
+    providerFacts: card.providerFacts
+      ? {
+          company: card.providerFacts.company,
+          location: card.providerFacts.location,
+          workModes: [...card.providerFacts.workModes].sort(),
+          employmentType: card.providerFacts.employmentType,
+          salaryText: card.providerFacts.salaryText,
+          applyUrl: card.providerFacts.applyUrl,
+        }
+      : undefined,
+  })}`;
+}
+
+function legacyBrowserCardMatchesStoredRow(
+  sql: Statements,
+  card: ListingCard,
+  row: StoredListing,
+): boolean {
+  if (card.closed || !row.full_read) return false;
+  const description = text(row.description);
+  if (
+    !description ||
+    description === text(row.title) ||
+    description === text([row.title, row.location].join(" "))
+  ) {
+    return false;
+  }
+  if (text(card.title) !== text(row.title)) return false;
+  if (card.companyHint && text(card.companyHint) !== text(row.company))
+    return false;
+  if (card.locationHint && text(card.locationHint) !== text(row.location))
+    return false;
+  if (
+    card.listingText !== undefined &&
+    text(card.listingText) !== description
+  ) {
+    return false;
+  }
+  if (card.sourceJobId?.trim()) {
+    const idKey = `id:${card.sourceId}:${card.sourceJobId.trim().toLowerCase()}`;
+    const hasKey = sql(
+      "SELECT 1 FROM job_keys WHERE job_id = ? AND key = ? LIMIT 1",
+    ).get(row.id, idKey);
+    if (!hasKey) return false;
+  }
+  const storedDetails = sql(
+    `SELECT json_extract(facts_json, '$.listingCardText') AS cardText
+     FROM job_details WHERE job_id = ?`,
+  ).get(row.id) as { cardText: string | null } | undefined;
+  const storedCardText = storedDetails?.cardText;
+  if (!storedCardText || storedCardText.trimStart().startsWith("{")) {
+    return false;
+  }
+  return normalizeCardText(storedCardText) === normalizeCardText(card.text);
+}
+
 function cardFingerprint(card: ListingCard): string {
   return `${CARD_FINGERPRINT_VERSION}${hash({
     title: card.title,
@@ -384,13 +482,26 @@ export function prepareListingCards(
           card.providerFacts !== undefined &&
           card.listingText !== undefined &&
           !card.closed;
+        const canSilentlyMigrateLegacyBrowser =
+          prior !== undefined &&
+          !alreadyMigrated &&
+          !isProviderComplete &&
+          !card.closed &&
+          prior.record_fingerprint === recordFingerprint &&
+          row.full_read === 1 &&
+          text(row.description).length > 0 &&
+          (prior.fingerprint === legacyV1CardFingerprint(card) ||
+            prior.fingerprint === legacyV2CardFingerprint(card) ||
+            legacyBrowserCardMatchesStoredRow(sql, card, row));
         const needsRefresh =
           !alreadyMigrated && isProviderComplete
             ? unfollowed || !providerCardMatchesStoredRow(sql, card, row)
-            : (prior
-                ? prior.fingerprint !== fingerprint ||
-                  prior.record_fingerprint !== recordFingerprint
-                : legacyNeedsRead(card, row)) || unfollowed;
+            : canSilentlyMigrateLegacyBrowser
+              ? unfollowed
+              : (prior
+                  ? prior.fingerprint !== fingerprint ||
+                    prior.record_fingerprint !== recordFingerprint
+                  : legacyNeedsRead(card, row)) || unfollowed;
         if (needsRefresh) refreshUrls.push(card.url);
         else if (
           !prior ||
@@ -409,6 +520,27 @@ export function prepareListingCards(
     }),
     refreshUrls,
   };
+}
+
+/**
+ * Re-syncs `listing_card_evidence.record_fingerprint` after a trusted internal
+ * update (such as pre-writer live listing refresh or employer-page location
+ * evidence) so unchanged source cards do not trigger a redundant re-read on
+ * the next discovery cycle.
+ */
+export function syncListingCardRecordFingerprint(
+  sql: Statements,
+  jobId: number,
+): void {
+  const hasEvidence = sql(
+    "SELECT 1 FROM listing_card_evidence WHERE job_id = ? LIMIT 1",
+  ).get(jobId);
+  if (!hasEvidence) return;
+  const row = storedListing(sql, jobId);
+  if (!row) return;
+  sql(
+    "UPDATE listing_card_evidence SET record_fingerprint = ? WHERE job_id = ?",
+  ).run(hash(row), jobId);
 }
 
 /** Bind only the exact card whose full read succeeded. A new model decision,

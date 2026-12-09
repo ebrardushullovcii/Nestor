@@ -328,4 +328,82 @@ describe("daily run SQLite store", () => {
       postedWithin: "month",
     });
   });
+
+  it("un-strands older Found backlog across prior searches, honors postedWithin while keeping active-openings ATS roles, and orders by fit_score DESC, found_at DESC, id DESC", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+
+    const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+    const dayMs = 86_400_000;
+    const { added } = store.saveFoundJobs({
+      searchId: "older_search_14",
+      jobs: [
+        {
+          ...makeJob(1),
+          url: "https://generic-board.example.test/jobs/1",
+          postedAt: new Date(nowMs - 45 * dayMs).toISOString(),
+        },
+        {
+          ...makeJob(2),
+          url: "https://jobs.greenhouse.io/acme/jobs/2",
+          postedAt: new Date(nowMs - 60 * dayMs).toISOString(),
+        },
+        {
+          ...makeJob(3),
+          url: "https://generic-board.example.test/jobs/3",
+          postedAt: null,
+        },
+        {
+          ...makeJob(4),
+          url: "https://generic-board.example.test/jobs/4",
+          postedAt: new Date(nowMs - 5 * dayMs).toISOString(),
+        },
+      ],
+    });
+    const [oldGeneric, oldAts, undated, recentSameFit] = added as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    // Backdate seen_at and set distinct found_at timestamps for tie-break ordering.
+    store
+      .sql("UPDATE jobs SET seen_at = ?, found_at = ? WHERE id = ?")
+      .run(nowMs - 20 * dayMs, nowMs - 20 * dayMs, oldGeneric);
+    store
+      .sql("UPDATE jobs SET seen_at = ?, found_at = ? WHERE id = ?")
+      .run(nowMs - 15 * dayMs, nowMs - 15 * dayMs, oldAts);
+    store
+      .sql("UPDATE jobs SET seen_at = ?, found_at = ? WHERE id = ?")
+      .run(nowMs - 10 * dayMs, nowMs - 10 * dayMs, undated);
+    store
+      .sql("UPDATE jobs SET seen_at = ?, found_at = ? WHERE id = ?")
+      .run(nowMs - 5 * dayMs, nowMs - 5 * dayMs, recentSameFit);
+
+    store.setFit([
+      { id: oldGeneric, score: 98, summary: "Old generic", reasons: [], gaps: [] },
+      { id: oldAts, score: 85, summary: "Old ATS", reasons: [], gaps: [] },
+      { id: undated, score: 90, summary: "Undated", reasons: [], gaps: [] },
+      {
+        id: recentSameFit,
+        score: 90,
+        summary: "Newer tie",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+
+    const eligible = daily.findEligibleFoundJobsForCycle({
+      searchId: "brand_new_search_17",
+      sinceMs: nowMs,
+      minFit: 65,
+      postedAfterMs: nowMs - 30 * dayMs,
+      isActiveOpeningsJob: ({ url }) => url.includes("greenhouse.io"),
+    });
+
+    // oldGeneric excluded (>30d non-active-openings); recentSameFit beats undated (same fit 90, newer found_at),
+    // followed by oldAts (fit 85, exempted by isActiveOpeningsJob).
+    expect(eligible).toEqual([recentSameFit, undated, oldAts]);
+  });
 });

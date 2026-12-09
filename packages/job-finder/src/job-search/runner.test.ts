@@ -2206,7 +2206,7 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
     );
   });
 
-  const affected = [skipped, uncertain, capped];
+  const affected = [capped];
   engine.fitJobs.mockImplementation(({ jobs }) => {
     expect(affected).toEqual(expect.arrayContaining(jobs.map(({ id }) => id)));
     for (const job of jobs)
@@ -2234,23 +2234,30 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
       })),
     );
   });
-  expect(await runner.scoreUnscored()).toBe(affected.length + 1);
+  // Initial pass scores fresh + capped; mid-batch skip updates employer history so
+  // unscored `capped` re-scores cleanly with the new stop reason while applied/resume
+  // open-app rows (sent, skipped, uncertain) remain locked at their prior scores.
+  expect(await runner.scoreUnscored()).toBe(2);
   const rechecks = engine.fitJobs.mock.calls.slice(1).map(([input]) => input);
   expect(rechecks[0]).toMatchObject({
     prefixWarm: false,
     jobs: [expect.anything()],
   });
-  expect(
-    rechecks.flatMap(({ jobs }) => jobs.map(({ id }) => id)).toSorted(),
-  ).toEqual(affected.toSorted());
+  expect(rechecks.flatMap(({ jobs }) => jobs.map(({ id }) => id))).toEqual(
+    affected,
+  );
   expect(store.getJob(fresh)?.fitScore).toBe(82);
   expect(store.getJob(sent)?.fitStale).toBe(false);
-  for (const id of affected)
-    expect(store.getJob(id)).toMatchObject({
-      fitScore: 27,
-      fitShort: "API fit; company cap reached",
-      fitStale: false,
-    });
+  expect(store.getJob(skipped)).toMatchObject({ fitScore: 75, fitStale: false });
+  expect(store.getJob(uncertain)).toMatchObject({
+    fitScore: 75,
+    fitStale: false,
+  });
+  expect(store.getJob(capped)).toMatchObject({
+    fitScore: 27,
+    fitShort: "API fit; company cap reached",
+    fitStale: false,
+  });
 });
 
 const LONG_LISTING = "Complete listing requirements. ".repeat(500);
@@ -2259,12 +2266,13 @@ test.each(["finish", "stop", "suspend"] as const)(
   "Apply history wakes a warm Fit queue immediately, with sent requests following %s",
   async (outcome) => {
     const { runner, store, engine } = setup();
-    const [approved, related] = seedBacklog(store, 2, LONG_LISTING) as [
-      number,
-      number,
-    ];
+    const [approved, relatedOne, relatedTwo] = seedBacklog(
+      store,
+      3,
+      LONG_LISTING,
+    ) as [number, number, number];
     await runner.scoreUnscored();
-    store.setStage([approved, related], "shortlisted");
+    store.setStage([approved], "shortlisted");
     approveOriginalResumesForTests(store, [approved]);
     const applications = createApplicationStore(store);
     applications.applyJobs({ selection: { ids: [approved] } });
@@ -2283,22 +2291,28 @@ test.each(["finish", "stop", "suspend"] as const)(
       expect(model.open.map(({ ids }) => ids)).toEqual([[unrelated]]);
 
       const reason = "Employer application cap reached.";
+      // Mark the two related `found` siblings priority-ready (e.g. viewed/edited) right
+      // before `applications.skip` emits `application_fit` while `approved` stays locked in `resume`.
+      store
+        .sql("UPDATE jobs SET fit_stale = 1 WHERE id IN (?, ?)")
+        .run(relatedOne, relatedTwo);
       expect(applications.skip(attempt.id, attempt.attempt, reason)).toBe(true);
       expect(store.getJob(approved)).toMatchObject({
         stage: "resume",
-        fitStale: true,
+        fitStale: false,
       });
-      expect(store.getJob(related)?.fitStale).toBe(true);
+      expect(store.getJob(relatedOne)?.fitStale).toBe(true);
+      expect(store.getJob(relatedTwo)?.fitStale).toBe(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(model.open.map(({ ids }) => ids)).toEqual([
         [unrelated],
-        [approved],
+        [relatedOne],
       ]);
       expect(engine.fitJobs.mock.lastCall?.[0]).toMatchObject({
         prefixWarm: false,
         jobs: [
           {
-            id: approved,
+            id: relatedOne,
             companyApplicationHistory: { priorStops: [{ reason }] },
           },
         ],
@@ -2306,12 +2320,12 @@ test.each(["finish", "stop", "suspend"] as const)(
 
       model.answerAll();
       await vi.advanceTimersByTimeAsync(0);
-      expect(model.open.map(({ ids }) => ids)).toEqual([[related]]);
+      expect(model.open.map(({ ids }) => ids)).toEqual([[relatedTwo]]);
       expect(engine.fitJobs.mock.lastCall?.[0]).toMatchObject({
         prefixWarm: true,
         jobs: [
           {
-            id: related,
+            id: relatedTwo,
             companyApplicationHistory: { priorStops: [{ reason }] },
           },
         ],
@@ -2323,18 +2337,18 @@ test.each(["finish", "stop", "suspend"] as const)(
       await vi.advanceTimersByTimeAsync(5000);
 
       if (outcome !== "suspend") {
-        for (const id of [approved, related])
+        for (const id of [relatedOne, relatedTwo])
           expect(store.getJob(id)).toMatchObject({
             fitScore: 70,
             fitStale: false,
           });
       } else {
         expect(runner.status().fitRunning).toBe(false);
-        expect(store.getJob(approved)).toMatchObject({
+        expect(store.getJob(relatedOne)).toMatchObject({
           fitScore: 70,
           fitStale: false,
         });
-        expect(store.getJob(related)).toMatchObject({
+        expect(store.getJob(relatedTwo)).toMatchObject({
           fitScore: 82,
           fitStale: true,
         });
@@ -2361,26 +2375,26 @@ test("Apply promotes a stale employer sibling ahead of an in-progress unscored b
     48 * 6,
     "Build and maintain API services.",
   );
-  const [attempted, sibling] = store.saveFoundJobs({
+  const [attempted, siblingOne, siblingTwo] = store.saveFoundJobs({
     searchId: null,
-    jobs: [1, 2].map((number) => ({
+    jobs: [1, 2, 3].map((number) => ({
       ...found(card("employer")),
       company: "Related Employer",
       title: `Backend Engineer ${number}`,
       url: `https://employer.example/jobs/${number}`,
       sourceJobId: String(number),
     })),
-  }).added as [number, number];
+  }).added as [number, number, number];
   store.setFit(
-    [attempted, sibling].map((id) => ({
+    [attempted, siblingOne, siblingTwo].map((id) => ({
       id,
-      score: id === sibling ? 30 : 90,
+      score: id === attempted ? 90 : 30,
       summary: "Previous judgment",
       reasons: [],
       gaps: [],
     })),
   );
-  store.setStage([attempted, sibling], "shortlisted");
+  store.setStage([attempted], "shortlisted");
   approveOriginalResumesForTests(store, [attempted]);
   const applications = createApplicationStore(store);
   applications.applyJobs({ selection: { ids: [attempted] } });
@@ -2395,17 +2409,25 @@ test("Apply promotes a stale employer sibling ahead of an in-progress unscored b
     model.answerAll();
     await vi.advanceTimersByTimeAsync(0);
     expect(model.open).toHaveLength(4);
-    expect(model.open.flatMap(({ ids }) => ids)).not.toContain(sibling);
+    expect(model.open.flatMap(({ ids }) => ids)).not.toContain(siblingOne);
+    expect(model.open.flatMap(({ ids }) => ids)).not.toContain(siblingTwo);
 
     const reason = "The employer accepts one application every 90 days.";
+    // Mark siblingOne & siblingTwo ready (e.g. viewed/edited) right before skip notifies application_fit.
+    store
+      .sql("UPDATE jobs SET fit_stale = 1 WHERE id IN (?, ?)")
+      .run(siblingOne, siblingTwo);
     expect(applications.skip(attempt.id, attempt.attempt, reason)).toBe(true);
-    expect(store.unscoredJobIds(2)).toEqual([attempted, sibling]);
-    // Completing one in-flight backlog batch frees a slot for the promoted employer sibling.
+    expect(store.getJob(attempted)?.fitStale).toBe(false);
+    expect(store.unscoredJobIds(2).toSorted((a, b) => a - b)).toEqual(
+      [siblingOne, siblingTwo].toSorted((a, b) => a - b),
+    );
+    // Completing one in-flight backlog batch frees a slot for the promoted employer siblings.
     model.open.shift()!.answer();
     await vi.advanceTimersByTimeAsync(0);
     const lead = model.open.at(-1)?.ids ?? [];
     expect(lead).toHaveLength(1);
-    expect([attempted, sibling]).toContain(lead[0]);
+    expect([siblingOne, siblingTwo]).toContain(lead[0]);
     expect(engine.fitJobs.mock.calls[5]?.[0]).toMatchObject({
       prefixWarm: false,
       jobs: [{ companyApplicationHistory: { priorStops: [{ reason }] } }],
@@ -2413,12 +2435,16 @@ test("Apply promotes a stale employer sibling ahead of an in-progress unscored b
     model.open.pop()!.answer();
     await vi.advanceTimersByTimeAsync(0);
     expect(model.open.at(-1)?.ids).toContain(
-      lead[0] === attempted ? sibling : attempted,
+      lead[0] === siblingOne ? siblingTwo : siblingOne,
     );
     expect(engine.fitJobs.mock.calls[6]?.[0].prefixWarm).toBe(true);
     model.open.pop()!.answer();
     await vi.advanceTimersByTimeAsync(0);
-    expect(store.getJob(sibling)).toMatchObject({
+    expect(store.getJob(siblingOne)).toMatchObject({
+      fitScore: 70,
+      fitStale: false,
+    });
+    expect(store.getJob(siblingTwo)).toMatchObject({
       fitScore: 70,
       fitStale: false,
     });
@@ -2508,20 +2534,22 @@ test("a burst of saved profile edits scores the latest inputs, visible and short
     expect(engine.fitJobs).not.toHaveBeenCalled();
     expect(store.getJob(visible)?.fitScore).toBe(10);
     await vi.advanceTimersByTimeAsync(1);
-    // Profile edit auto-rescores only visible + shortlisted + resume, leaving
-    // unviewed found jobs (high, low) view-deferred (fit_stale=4).
-    expect(await fit).toBe(3);
+    // Profile edit auto-rescores only visible found jobs, locking shortlisted/resume
+    // at fit_stale=0 and leaving unviewed found jobs (high, low) view-deferred (fit_stale=4).
+    expect(await fit).toBe(1);
     expect(engine.fitJobs).toHaveBeenCalledOnce();
     const request = engine.fitJobs.mock.calls[0]![0];
     expect(request.context.profile.headline).toBe(
       "Database reliability engineer",
     );
-    expect(request.jobs.map(({ id }) => id)).toEqual([
-      visible,
-      shortlisted,
-      ready,
-    ]);
+    expect(request.jobs.map(({ id }) => id)).toEqual([visible]);
     expect(store.unscoredJobIds(10)).toHaveLength(0);
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(shortlisted),
+    ).toEqual({ fit_stale: 0 });
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(ready),
+    ).toEqual({ fit_stale: 0 });
     expect(
       store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(high),
     ).toEqual({ fit_stale: 4 });
@@ -2592,13 +2620,11 @@ test.each(["matching", "mismatched"] as const)(
         ids.map(() => false),
       );
     } else {
-      // Scorer-version bump (v14 -> current) auto-rescores ONLY shortlisted + resume
-      // and leaves found rows (including visible) cached at fit_stale=0 ($0).
-      expect(engine.fitJobs).toHaveBeenCalledTimes(1);
-      expect(asked.toSorted((a, b) => a - b)).toEqual(
-        [shortlisted!, ready!].toSorted((a, b) => a - b),
-      );
-      for (const cachedId of [high!, visible!, low!]) {
+      // Scorer-version bump (v14 -> current) keeps shortlisted/resume locked and
+      // leaves found rows (including visible) cached at fit_stale=0 ($0).
+      expect(engine.fitJobs).not.toHaveBeenCalled();
+      expect(asked).toEqual([]);
+      for (const cachedId of [high!, visible!, shortlisted!, ready!, low!]) {
         expect(store.getJob(cachedId)).toMatchObject({
           fitScore: cachedId === high ? 40 : 39,
           fitStale: false,
@@ -2669,11 +2695,11 @@ test.each(["legacy", "versioned"] as const)(
     const sorted = (values: number[]) => values.toSorted((a, b) => a - b);
     await runner.scoreUnscored();
     const order = asked();
-    // Scorer bump rescores ONLY shortlisted/resume + genuinely unscored + listing-edited;
-    // all other found/hidden/applied/closed rows stay cached at fit_stale=0 ($0).
-    expect(sorted(order)).toEqual(
-      sorted([shortlisted, ready, listingEdited, brandNew]),
-    );
+    // Scorer bump rescores ONLY genuinely unscored + listing-edited found rows;
+    // shortlisted/resume stay locked and all other found/hidden/applied/closed rows stay cached at fit_stale=0 ($0).
+    expect(sorted(order)).toEqual(sorted([listingEdited, brandNew]));
+    expect(order).not.toContain(shortlisted);
+    expect(order).not.toContain(ready);
     expect(order).not.toContain(visible);
     expect(order).not.toContain(applied);
     expect(order).not.toContain(hidden);
@@ -2810,9 +2836,15 @@ test("saving a Needs you answer waits for a job view and sends the full answer b
     await vi.advanceTimersByTimeAsync(300);
     expect(chatWithTools).not.toHaveBeenCalled();
     expect(store.unscoredJobIds(10)).toEqual([]);
-    for (const id of [opened, high, ready, shortlisted, low]) {
+    for (const id of [opened, high, low]) {
       expect(store.getJob(id)).toMatchObject({
         fitStale: true,
+        fit: { summary: "Earlier score" },
+      });
+    }
+    for (const id of [ready, shortlisted]) {
+      expect(store.getJob(id)).toMatchObject({
+        fitStale: false,
         fit: { summary: "Earlier score" },
       });
     }
@@ -2842,16 +2874,17 @@ test("saving a Needs you answer waits for a job view and sends the full answer b
     engine.fitJobs.mockClear();
     context.profile.headline = "SQL database engineer";
     await runner.scoreUnscored();
-    const requested = engine.fitJobs.mock.calls.flatMap(([input]) =>
-      input.jobs.map(({ id }) => id),
-    );
-    // Profile edit auto-rescores ONLY shortlisted + resume; unviewed found jobs stay view-deferred (fit_stale=4).
-    expect(requested.toSorted((a, b) => a - b)).toEqual(
-      [ready, shortlisted].toSorted((a, b) => a - b),
-    );
+    // Profile edit keeps shortlisted/resume locked and unviewed found jobs view-deferred (fit_stale=4).
+    expect(engine.fitJobs).not.toHaveBeenCalled();
     expect(store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(low)).toEqual(
       { fit_stale: 4 },
     );
+    expect(store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(ready)).toEqual(
+      { fit_stale: 0 },
+    );
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(shortlisted),
+    ).toEqual({ fit_stale: 0 });
     expect(store.unscoredJobIds(10)).toEqual([]);
     // Viewing low promotes ONLY low without sweeping opened or high.
     engine.fitJobs.mockClear();

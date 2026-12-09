@@ -15,6 +15,8 @@ import {
 import type { JobStore } from "./job-store";
 import type { Statements } from "./statements";
 import { toFilterSql } from "./job-list";
+import { FIT_LOCKED_JOB } from "./fit";
+import { syncListingCardRecordFingerprint } from "./listing-card-evidence";
 import {
   APPLICATION_NOT_SENT_BY_PERSON,
   STOPPED_WITHOUT_RECORDED_REASON,
@@ -927,7 +929,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const stages: JobStage[] = ["shortlisted"];
         if (previous.approvedAt !== null && stageOf(jobId) === "shortlisted") {
           sql(
-            "UPDATE jobs SET stage = 'resume', stage_at = ? WHERE id = ?",
+            "UPDATE jobs SET stage = 'resume', stage_at = ?, fit_stale = 0 WHERE id = ?",
           ).run(now, jobId);
           stages.push("resume");
         }
@@ -980,6 +982,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
       store.transaction(() => {
         const prior = sql(
           `SELECT j.stage, j.hide_owner, j.fit_score, j.fit_stale,
+                  CASE WHEN ${FIT_LOCKED_JOB} THEN 1 ELSE 0 END AS fit_locked,
                   d.description, d.facts_json
            FROM jobs j
            LEFT JOIN job_details d ON d.job_id = j.id
@@ -990,6 +993,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
               hide_owner: string | null;
               fit_score: number;
               fit_stale: number;
+              fit_locked: number;
               description: string | null;
               facts_json: string | null;
             }
@@ -1002,7 +1006,17 @@ export function createResumeStore(store: JobStore): ResumeStore {
              )
            ) WHERE job_id = ?`,
         ).run(description, JSON.stringify(facts), jobId);
+        // Keep listing_card_evidence.record_fingerprint synced so pre-writer
+        // live refreshes never make unchanged ATS/board cards look mutated on
+        // the next discovery cycle.
+        syncListingCardRecordFingerprint(sql, jobId);
         if (prior === undefined) return;
+        if (prior.fit_locked === 1) {
+          sql("UPDATE jobs SET fit_stale = 0 WHERE id = ? AND fit_stale <> 0").run(
+            jobId,
+          );
+          return;
+        }
         const updated = sql(
           "SELECT description, facts_json FROM job_details WHERE job_id = ?",
         ).get(jobId) as
@@ -1015,7 +1029,6 @@ export function createResumeStore(store: JobStore): ResumeStore {
           updatedFacts.listingCardText !== priorFacts.listingCardText ||
           updatedFacts.fullListingRead !== priorFacts.fullListingRead;
         const nextFitStale =
-          prior.stage === "applied" ||
           prior.hide_owner === "closed_listing" ||
           prior.fit_score < 0 ||
           prior.fit_stale !== 0
@@ -1060,7 +1073,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const stages: JobStage[] = ["shortlisted"];
         if (stageOf(jobId) === "shortlisted") {
           sql(
-            "UPDATE jobs SET stage = 'resume', stage_at = ? WHERE id = ?",
+            "UPDATE jobs SET stage = 'resume', stage_at = ?, fit_stale = 0 WHERE id = ?",
           ).run(now, jobId);
           stages.push("resume");
         }

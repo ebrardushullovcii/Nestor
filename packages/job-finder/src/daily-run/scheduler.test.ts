@@ -25,6 +25,7 @@ import {
   startOfLocalDayMs,
   type DailyRunPowerMonitor,
   type DailyRunPowerSaveBlocker,
+  type DailyRunSchedulerDeps,
   type DailyRunSearchPort,
 } from "./scheduler";
 
@@ -1105,10 +1106,12 @@ describe("Daily run scheduler", () => {
     for (const fn of listeners) fn();
     await scheduler.whenIdle();
 
+    // Daily run waited and launched its own search instead of adopting the manual search,
+    // and backlog intake picked up both eligible in-window found jobs in fit order.
     expect(startedIds).toHaveLength(1);
     expect(startedIds[0]).not.toBe(manualSearch.id);
-    expect(appliedIds).toHaveLength(1);
-    expect(appliedIds).not.toContain(manualAdded[0]!);
+    expect(appliedIds).toHaveLength(2);
+    expect(appliedIds[0]).toBe(manualAdded[0]!);
     expect(scheduler.getState().lastCycle?.searchId).toBe(startedIds[0]);
   });
 
@@ -1583,5 +1586,509 @@ describe("Daily run scheduler", () => {
     expect(scheduler.getState().lastCycle?.status).toBe("completed");
     expect(scheduler.getState().lastCycle?.sentCount).toBe(1);
     expect(blocker.activeCount()).toBe(0);
+  });
+
+  it("enforces maxApplicationsPerEmployerPerWeek, skips blocked/paced/cooldown siblings before shortlisting or writing resumes, and persists skip counts even when every candidate is skipped", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: true,
+        "aiBehavior.applying.maxApplicationsPerEmployerPerWeek": 2,
+      },
+    });
+
+    const applications = createApplicationStore(store);
+
+    // Seed a pre-existing Deel application stuck in needs_you WITH disposition='blocked'
+    // (the exact Batch #16 Deel CAPTCHA wall shape).
+    const [deelBlockedExisting] = store.saveFoundJobs({
+      searchId: "prior",
+      jobs: [makeFoundJob(900, "DeelBlockedCo")],
+    }).added as [number];
+    store.setFit([
+      {
+        id: deelBlockedExisting,
+        score: 88,
+        summary: "Fit",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+    store.setStage([deelBlockedExisting], "shortlisted");
+    approveOriginalResumesForTests(store, [deelBlockedExisting]);
+    applications.applyJobs({ selection: { ids: [deelBlockedExisting] } });
+    const deelAttempt = applications.claimNext()!;
+    applications.needsYou.request({
+      applicationId: deelAttempt.id,
+      attempt: deelAttempt.attempt,
+      kind: "captcha",
+      fieldKey: "deel-captcha",
+      key: "deel-captcha",
+      scope: { siteOrigin: "https://jobs.deel.example.test" },
+      prompt: "Complete the security check on Deel.",
+      input: "text",
+      options: [],
+    });
+    store
+      .sql("UPDATE applications SET disposition = 'blocked' WHERE id = ?")
+      .run(deelAttempt.id);
+
+    // Record an active site quota cooldown on quota.example.test.
+    applications.recordSiteQuotaCooldown({
+      origin: "https://quota.example.test/roles/1",
+      quote: "Weekly application limit reached.",
+      scope: "account",
+      resetHint: "Resets Monday",
+      cooldownHours: 48,
+      sourceApplicationId: deelAttempt.id,
+    });
+
+    let cycleJobIds: number[] = [];
+    const search = createFakeSearch(store, (searchId, _settings, emit) => {
+      const { added } = store.saveFoundJobs({
+        searchId,
+        jobs: [
+          makeFoundJob(1, "PacedCo"),
+          makeFoundJob(2, "PacedCo"),
+          makeFoundJob(3, "PacedCo"),
+          makeFoundJob(4, "PacedCo"),
+          makeFoundJob(5, "PacedCo"),
+          makeFoundJob(6, "DeelBlockedCo"),
+          makeFoundJob(7, "DeelBlockedCo"),
+          {
+            ...makeFoundJob(8, "CooldownCo"),
+            url: "https://quota.example.test/roles/8",
+            applyUrl: "https://quota.example.test/roles/8/apply",
+          },
+          makeFoundJob(9, "HealthyCo"),
+          makeFoundJob(10, "HealthyCo"),
+        ],
+      });
+      cycleJobIds = added;
+      store.setFit(
+        added.map((id, idx) => ({
+          id,
+          score: 95 - idx,
+          summary: "Strong fit",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+      store.searches.count(searchId, { found: added.length, added: added.length, scored: added.length });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+
+    const shortlistedEvents: number[] = [];
+    store.onChange((change) => {
+      if (
+        change.cause === "move" &&
+        change.stages.includes("shortlisted") &&
+        change.ids
+      ) {
+        shortlistedEvents.push(...change.ids);
+        const idsToApprove = [...change.ids];
+        queueMicrotask(() => {
+          approveOriginalResumesForTests(store, idsToApprove);
+          store.notify({
+            cause: "resume",
+            stages: ["shortlisted", "resume"],
+            ids: idsToApprove,
+            searchId: null,
+          });
+        });
+      }
+    });
+
+    const receivedOptions: Array<{
+      maxApplicationsPerEmployerPerWeek?: number | null;
+    }> = [];
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: search.port,
+      applyJobs: (input, mode, options) => {
+        receivedOptions.push(options ?? {});
+        const result = applications.applyJobs(input, mode, undefined, options);
+        queueMicrotask(() => {
+          for (const id of result.queuedJobIds ?? []) {
+            store
+              .sql(
+                "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+              )
+              .run(Date.now(), id);
+          }
+          store.notify({
+            cause: "application",
+            stages: ["applied"],
+            ids: result.queuedJobIds ?? null,
+            searchId: null,
+          });
+        });
+        return result;
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+
+    const [
+      paced1,
+      paced2,
+      paced3,
+      paced4,
+      paced5,
+      deel1,
+      deel2,
+      cooldown1,
+      healthy1,
+      healthy2,
+    ] = cycleJobIds as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+
+    // Weekly limit (2) passed through to applyJobs.
+    expect(receivedOptions).toEqual([{ maxApplicationsPerEmployerPerWeek: 2 }]);
+    // ONLY the 2 highest-fit PacedCo roles and 2 HealthyCo roles were shortlisted/resumed.
+    expect(shortlistedEvents).toEqual([paced1, paced2, healthy1, healthy2]);
+    // Blocked, paced-over-limit, and cooled-down siblings stayed in `found` with zero wasted resumes.
+    for (const untouchedId of [paced3, paced4, paced5, deel1, deel2, cooldown1]) {
+      expect(store.getJob(untouchedId)?.stage).toBe("found");
+      expect(applications.forJobs([untouchedId])).toHaveLength(0);
+    }
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      shortlistedCount: 4,
+      appliedCount: 4,
+      sentCount: 4,
+      skippedBlockedEmployersCount: 6,
+      skippedCapCount: 0,
+    });
+
+    // Cycle 2: every remaining `found` backlog job is blocked/paced/cooldown (0 queued).
+    // Skip accounting must still persist skippedBlockedEmployersCount cleanly!
+    const emptySearch = createFakeSearch(store, (searchId, _settings, emit) => {
+      store.searches.count(searchId, { found: 0, added: 0, scored: 0 });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+    const scheduler2 = createDailyRunScheduler({
+      store,
+      applications,
+      search: emptySearch.port,
+    });
+    schedulers.push(scheduler2);
+    scheduler2.start();
+    await scheduler2.action({ action: "run_now" });
+    await scheduler2.whenIdle();
+
+    expect(scheduler2.getState().lastCycle).toMatchObject({
+      status: "completed",
+      shortlistedCount: 0,
+      appliedCount: 0,
+      sentCount: 0,
+      skippedBlockedEmployersCount: 6,
+      skippedCapCount: 0,
+    });
+  });
+
+  it("drains eligible Found backlog across prior searches respecting postedWithin and active-openings ATS catalogs, and bounds shortlisting to dailySendCap in both autonomous and Fill-only modes", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+
+    const fixedNow = Date.UTC(2026, 11, 9, 9, 0, 0);
+    const dayMs = 86_400_000;
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+    const applications = createApplicationStore(store);
+
+    // Seed 4 prior-search backlog jobs (different found_by, old seen_at):
+    const { added: priorIds } = store.saveFoundJobs({
+      searchId: "prior_batch_14",
+      jobs: [
+        {
+          ...makeFoundJob(201, "PriorOldBoardCo"),
+          url: "https://generic-board.example.test/jobs/201",
+          postedAt: new Date(fixedNow - 60 * dayMs).toISOString(),
+        },
+        {
+          ...makeFoundJob(202, "PriorFreshCo"),
+          url: "https://generic-board.example.test/jobs/202",
+          postedAt: new Date(fixedNow - 5 * dayMs).toISOString(),
+        },
+        {
+          ...makeFoundJob(203, "PriorOldAtsCo"),
+          url: "https://jobs.ashbyhq.com/priorold/req-203",
+          applyUrl: "https://jobs.ashbyhq.com/priorold/req-203/application",
+          postedAt: new Date(fixedNow - 90 * dayMs).toISOString(),
+        },
+        {
+          ...makeFoundJob(204, "PriorOverflowCo"),
+          url: "https://generic-board.example.test/jobs/204",
+          postedAt: new Date(fixedNow - 2 * dayMs).toISOString(),
+        },
+      ],
+    });
+    const [oldBoardId, freshId, oldAtsId, overflowId] = priorIds as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    // Backdate seen_at well before the cycle starts so legacy seen_at filter would have stranded them.
+    store
+      .sql("UPDATE jobs SET seen_at = ? WHERE id IN (?, ?, ?, ?)")
+      .run(fixedNow - 10 * dayMs, oldBoardId, freshId, oldAtsId, overflowId);
+    store.setFit([
+      { id: oldBoardId, score: 99, summary: "Old board", reasons: [], gaps: [] },
+      { id: freshId, score: 96, summary: "Fresh", reasons: [], gaps: [] },
+      { id: oldAtsId, score: 92, summary: "Open ATS", reasons: [], gaps: [] },
+      { id: overflowId, score: 85, summary: "Overflow", reasons: [], gaps: [] },
+    ]);
+
+    const emptySearch = createFakeSearch(store, (searchId, _settings, emit) => {
+      store.searches.count(searchId, { found: 0, added: 0, scored: 0 });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+
+    const appliedOrder: number[] = [];
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      now: () => fixedNow,
+      search: emptySearch.port,
+      applyJobs: (input, mode, options) => {
+        const result = applications.applyJobs(input, mode, undefined, options);
+        appliedOrder.push(...(result.queuedJobIds ?? []));
+        queueMicrotask(() => {
+          for (const id of result.queuedJobIds ?? []) {
+            store
+              .sql(
+                "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+              )
+              .run(fixedNow, id);
+          }
+          store.notify({
+            cause: "application",
+            stages: ["applied"],
+            ids: result.queuedJobIds ?? null,
+            searchId: null,
+          });
+        });
+        return result;
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    scheduler.update({
+      enabled: true,
+      minFit: 65,
+      postedWithin: "month",
+      dailySendCap: 2,
+    });
+
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+
+    // Picked up freshId (96) + oldAtsId (92, active-openings ATS exempt from postedWithin cutoff),
+    // excluded oldBoardId (99, generic board 60d > 30d), and left overflowId (85) in `found` under cap=2.
+    expect(appliedOrder).toEqual([freshId, oldAtsId]);
+    expect(store.getJob(oldBoardId)?.stage).toBe("found");
+    expect(store.getJob(overflowId)?.stage).toBe("found");
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      shortlistedCount: 2,
+      appliedCount: 2,
+      sentCount: 2,
+      skippedCapCount: 1,
+    });
+
+    // Verify Fill-only (confirm_before_submit) mode with dailySendCap bounds single wave cleanly without spinning.
+    createPreferencesStore(store).settings.patch({
+      fields: { applicationAutomationMode: "confirm_before_submit" },
+    });
+    const { added: extraIds } = store.saveFoundJobs({
+      searchId: "prior_fill",
+      jobs: [
+        {
+          ...makeFoundJob(205, "FillCo1"),
+          postedAt: new Date(fixedNow - dayMs).toISOString(),
+        },
+        {
+          ...makeFoundJob(206, "FillCo2"),
+          postedAt: new Date(fixedNow - dayMs).toISOString(),
+        },
+      ],
+    });
+    store.setFit(
+      extraIds.map((id, idx) => ({
+        id,
+        score: 90 - idx,
+        summary: "Fit",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+    const fillSearch = createFakeSearch(store, (searchId, _settings, emit) => {
+      store.searches.count(searchId, { found: 0, added: 0, scored: 0 });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+    const fillScheduler = createDailyRunScheduler({
+      store,
+      applications,
+      now: () => fixedNow + 2 * dayMs, // next day: sentToday=0
+      search: fillSearch.port,
+      applyJobs: (input, mode, options) => {
+        const result = applications.applyJobs(input, mode, undefined, options);
+        queueMicrotask(() => {
+          for (const id of result.queuedJobIds ?? []) {
+            store
+              .sql("UPDATE applications SET state = 'ready' WHERE job_id = ?")
+              .run(id);
+          }
+          store.notify({
+            cause: "application",
+            stages: ["resume"],
+            ids: result.queuedJobIds ?? null,
+            searchId: null,
+          });
+        });
+        return result;
+      },
+    });
+    schedulers.push(fillScheduler);
+    fillScheduler.start();
+    fillScheduler.update({ dailySendCap: 2, postedWithin: "month" });
+
+    await fillScheduler.action({ action: "run_now" });
+    await fillScheduler.whenIdle();
+
+    // 3 eligible backlog jobs (extraIds[0], extraIds[1], overflowId): cap=2 prepares 2 and defers 1 cleanly.
+    expect(fillScheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      shortlistedCount: 2,
+      appliedCount: 2,
+      sentCount: 0,
+      skippedCapCount: 1,
+    });
+    expect(store.getJob(overflowId)?.stage).toBe("found");
+  });
+
+  it("rechecks dailySendCap headroom after writing_resumes so a concurrent manual send cannot cause Daily run to exceed the cap", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: true,
+      },
+    });
+    const applications = createApplicationStore(store);
+
+    // Pre-existing separate manual job that will be submitted WHILE Daily run waits on resumes.
+    const [manualJobId] = store.saveFoundJobs({
+      searchId: "manual_earlier",
+      jobs: [makeFoundJob(700, "ManualSendCo")],
+    }).added as [number];
+    store.setFit([
+      { id: manualJobId, score: 90, summary: "Fit", reasons: [], gaps: [] },
+    ]);
+    store.setStage([manualJobId], "shortlisted");
+    approveOriginalResumesForTests(store, [manualJobId]);
+    applications.applyJobs({ selection: { ids: [manualJobId] } });
+
+    let cycleJobId = 0;
+    const search = createFakeSearch(store, (searchId, _settings, emit) => {
+      const { added } = store.saveFoundJobs({
+        searchId,
+        jobs: [makeFoundJob(701, "DailyCandidateCo")],
+      });
+      cycleJobId = added[0]!;
+      store.setFit([
+        { id: cycleJobId, score: 92, summary: "Fit", reasons: [], gaps: [] },
+      ]);
+      store.searches.count(searchId, { found: 1, added: 1, scored: 1 });
+      const done = store.searches.finish(searchId, "done", null);
+      emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+    });
+
+    // When Daily run shortlists cycleJobId and enters writing_resumes, simulate a manual send
+    // consuming the sole dailySendCap=1 slot right before the resume finishes.
+    store.onChange((change) => {
+      if (
+        change.cause === "move" &&
+        change.stages.includes("shortlisted") &&
+        change.ids?.includes(cycleJobId)
+      ) {
+        queueMicrotask(() => {
+          store
+            .sql(
+              "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+            )
+            .run(Date.now(), manualJobId);
+          approveOriginalResumesForTests(store, [cycleJobId]);
+          store.notify({
+            cause: "resume",
+            stages: ["shortlisted", "resume"],
+            ids: [cycleJobId],
+            searchId: null,
+          });
+        });
+      }
+    });
+
+    const applySpy = vi.fn<NonNullable<DailyRunSchedulerDeps["applyJobs"]>>(
+      (input, mode, options) =>
+        applications.applyJobs(input, mode, undefined, options),
+    );
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: search.port,
+      applyJobs: applySpy,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    scheduler.update({ enabled: true, dailySendCap: 1 });
+
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+
+    // Daily run detected the consumed slot before queueing, never exceeded dailySendCap,
+    // and returned cycleJobId to `found` so it stays eligible for the next cycle.
+    expect(applySpy).not.toHaveBeenCalled();
+    expect(applications.forJobs([cycleJobId])).toHaveLength(0);
+    expect(store.getJob(cycleJobId)?.stage).toBe("found");
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      shortlistedCount: 0,
+      appliedCount: 0,
+      sentCount: 0,
+      skippedCapCount: 1,
+    });
   });
 });

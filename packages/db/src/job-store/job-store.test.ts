@@ -96,7 +96,7 @@ describe("job store", () => {
       applyUrl: corrected.applyUrl,
       salaryText: null,
       seniority: null,
-      fitStale: true,
+      fitStale: false,
     });
     expect(store.findKnownUrls([wrongApply])).toEqual([]);
     store.saveFoundJobs({

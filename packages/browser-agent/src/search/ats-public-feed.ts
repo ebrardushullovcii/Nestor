@@ -550,6 +550,12 @@ export function isActiveOpeningsAtsFeedUrl(url: string): boolean {
   );
 }
 
+/** True when `url` is a board or posting URL on a recognized active-openings ATS adapter. */
+export function isActiveOpeningsAtsPostingUrl(url: string): boolean {
+  const board = boardOf(url);
+  return Boolean(board?.adapter.listsOnlyActiveOpenings);
+}
+
 /**
  * Fetches one structured ATS posting over HTTP for Workday/Workable.
  * Returns null cleanly on unsupported URLs, HTTP 404/errors, non-JSON HTML,

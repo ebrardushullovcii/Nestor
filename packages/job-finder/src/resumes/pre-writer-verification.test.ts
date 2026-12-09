@@ -2485,15 +2485,15 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       new AbortController().signal,
     );
     expect(reopenedRow.stage).toBe("shortlisted");
-    // Reopening with updated live description clears hide_owner before saveListing,
-    // so fit_stale becomes view-deferred (4) and promotes cleanly on viewport request.
+    // Reopening a shortlisted job clears hide_owner and refreshes the live
+    // description while keeping its fit score locked at fit_stale = 0.
     expect(
       env.store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(reconcileId),
-    ).toEqual({ fit_stale: 4 });
-    expect(env.store.requestDeferredFits([reconcileId])).toEqual([reconcileId]);
+    ).toEqual({ fit_stale: 0 });
+    expect(env.store.requestDeferredFits([reconcileId])).toEqual([]);
     expect(
       env.store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(reconcileId),
-    ).toEqual({ fit_stale: 1 });
+    ).toEqual({ fit_stale: 0 });
     // Reopening records verified_open_at strictly past the old closed resume timestamp
     // so startup RECONCILE_CLOSED_JOBS_SQL keeps it shortlisted while preserving history.
     const rowTimestamps = env.store

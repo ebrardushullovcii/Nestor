@@ -195,10 +195,10 @@ test("background fit_batch yields during an active Apply wave, keeps unviewed fo
     const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
     store.syncFitContext(fingerprint, scoringFingerprint);
 
-    // Seed 2 jobs in the Apply wave + 1 shortlisted employer sibling + 40 unviewed found employer siblings.
+    // Seed 2 jobs in the Apply wave + 1 locked shortlisted sibling + 1 ready found sibling + 40 unviewed found employer siblings.
     const saved = store.saveFoundJobs({
       searchId: null,
-      jobs: Array.from({ length: 43 }, (_, index) =>
+      jobs: Array.from({ length: 44 }, (_, index) =>
         makeFoundJob(index + 1, {
           company: index % 2 === 0 ? "CloudScale Corp" : "CloudScale, Inc.",
         }),
@@ -213,10 +213,19 @@ test("background fit_batch yields during an active Apply wave, keeps unviewed fo
         gaps: [],
       })),
     );
-    const [waveJob1, waveJob2, shortlistedSibling, ...foundSiblings] =
-      saved as [number, number, number, ...number[]];
+    const [
+      waveJob1,
+      waveJob2,
+      shortlistedSibling,
+      readyFoundSibling,
+      ...foundSiblings
+    ] = saved as [number, number, number, number, ...number[]];
     store.setStage([waveJob1, waveJob2, shortlistedSibling], "shortlisted");
     approveOriginalResumesForTests(store, [waveJob1, waveJob2]);
+    // Mark readyFoundSibling fit_stale=1 (e.g. edited listing) so Fit wants to run once Apply drains.
+    store
+      .sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?")
+      .run(readyFoundSibling);
 
     const applications = createApplicationStore(store);
     applications.applyJobs({ selection: { ids: [waveJob1, waveJob2] } });
@@ -247,11 +256,20 @@ test("background fit_batch yields during an active Apply wave, keeps unviewed fo
     expect(fitJobs).not.toHaveBeenCalled();
     expect(runner.status().fitError).toBeNull();
 
-    // Submitted app1 stays fit_stale=0; 40 unviewed found siblings are view-deferred (fit_stale=4);
-    // only shortlistedSibling and still-running waveJob2 are fit_stale=1.
+    // Submitted app1, still-running waveJob2, and shortlistedSibling all stay locked at fit_stale=0;
+    // 40 unviewed found siblings are view-deferred (fit_stale=4); only readyFoundSibling is fit_stale=1.
     expect(
       store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(waveJob1),
     ).toEqual({ fit_stale: 0 });
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(waveJob2),
+    ).toEqual({ fit_stale: 0 });
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(shortlistedSibling),
+    ).toEqual({ fit_stale: 0 });
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(readyFoundSibling),
+    ).toEqual({ fit_stale: 1 });
     for (const id of foundSiblings) {
       expect(
         store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(id),
@@ -268,12 +286,13 @@ test("background fit_batch yields during an active Apply wave, keeps unviewed fo
       ),
     ).toBe(true);
 
-    // Background fit automatically resumes and scores ONLY shortlistedSibling (0 unviewed found rows!).
+    // Background fit automatically resumes and scores ONLY readyFoundSibling (0 locked or unviewed rows!).
     await vi.advanceTimersByTimeAsync(500);
     expect(fitJobs).toHaveBeenCalledTimes(1);
     expect(fitJobs.mock.calls[0]![0].jobs.map((job) => job.id)).toEqual([
-      shortlistedSibling,
+      readyFoundSibling,
     ]);
+    expect(store.getJob(readyFoundSibling)?.fitStale).toBe(false);
     expect(store.getJob(shortlistedSibling)?.fitStale).toBe(false);
     expect(store.unscoredJobIds(100)).toEqual([]);
     for (const id of foundSiblings) {
@@ -418,7 +437,7 @@ test("real ApplicationService wave keeps background fit paused across worker han
   const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
   store.syncFitContext(fingerprint, scoringFingerprint);
 
-  const [job1, job2, siblingShortlisted] = store.saveFoundJobs({
+  const [job1, job2, siblingFound] = store.saveFoundJobs({
     searchId: null,
     jobs: [
       makeFoundJob(1, { company: "WaveCo" }),
@@ -430,23 +449,23 @@ test("real ApplicationService wave keeps background fit paused across worker han
     { id: job1, score: 85, summary: "Cached", reasons: [], gaps: [] },
     { id: job2, score: 85, summary: "Cached", reasons: [], gaps: [] },
     {
-      id: siblingShortlisted,
+      id: siblingFound,
       score: 85,
       summary: "Cached",
       reasons: [],
       gaps: [],
     },
   ]);
-  store.setStage([job1, job2, siblingShortlisted], "shortlisted");
+  store.setStage([job1, job2], "shortlisted");
   for (const id of [job1, job2]) {
     resumes.startWriting(id, "original");
     resumes.finishWriting(id, null);
     resumes.approve(id, null);
   }
-  // Pre-mark siblingShortlisted stale so Fit wants to run immediately.
+  // Pre-mark siblingFound stale so Fit wants to run immediately once Apply drains.
   store
     .sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?")
-    .run(siblingShortlisted);
+    .run(siblingFound);
 
   const releases: ((result: ApplyExecutionResult) => void)[] = [];
   const executeApplicationFlow = vi.fn<
@@ -553,7 +572,7 @@ test("real ApplicationService wave keeps background fit paused across worker han
   expect(applicationService.isActive()).toBe(true);
   expect(fitJobs).not.toHaveBeenCalled();
 
-  // Settle job2 -> Apply wave is completely drained -> Fit auto-resumes and scores siblingShortlisted!
+  // Settle job2 -> Apply wave is completely drained -> Fit auto-resumes and scores siblingFound!
   releases.shift()!(
     ApplyExecutionResultSchema.parse({
       state: "ready",
@@ -567,9 +586,9 @@ test("real ApplicationService wave keeps background fit paused across worker han
   await vi.waitFor(() => expect(applicationService.isActive()).toBe(false));
   await vi.waitFor(() => expect(fitJobs).toHaveBeenCalledTimes(1));
   expect(fitJobs.mock.calls[0]![0].jobs.map((job) => job.id)).toEqual([
-    siblingShortlisted,
+    siblingFound,
   ]);
-  expect(store.getJob(siblingShortlisted)?.fitStale).toBe(false);
+  expect(store.getJob(siblingFound)?.fitStale).toBe(false);
   expect(onError).not.toHaveBeenCalled();
 });
 
@@ -597,8 +616,7 @@ test("fit_batch recovers cleanly from provider HTTP 429 on priority fit_stale=1 
       { id: jobA, score: 70, summary: "Old A", reasons: [], gaps: [] },
       { id: jobB, score: 70, summary: "Old B", reasons: [], gaps: [] },
     ]);
-    store.setStage([jobA, jobB], "shortlisted");
-    // Priority fit_stale=1 rows (backgroundIds is empty!).
+    // Priority fit_stale=1 found rows (backgroundIds is empty!).
     store
       .sql("UPDATE jobs SET fit_stale = 1 WHERE id IN (?, ?)")
       .run(jobA, jobB);
@@ -978,14 +996,21 @@ test("Apply worker triggered synchronously during a background Fit store write n
   const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
   store.syncFitContext(fingerprint, scoringFingerprint);
 
-  const [applyJobId] = store.saveFoundJobs({
+  const [applyJobId, fitJobId] = store.saveFoundJobs({
     searchId: null,
-    jobs: [makeFoundJob(1, { company: "Isolation Co" })],
-  }).added as [number];
+    jobs: [
+      makeFoundJob(1, { company: "Isolation Co" }),
+      makeFoundJob(2, { company: "Fit Only Co" }),
+    ],
+  }).added as [number, number];
+  store.setFit([
+    { id: applyJobId, score: 85, summary: "Ready", reasons: [], gaps: [] },
+  ]);
   store.setStage([applyJobId], "shortlisted");
   resumes.startWriting(applyJobId, "original");
   resumes.finishWriting(applyJobId, null);
   resumes.approve(applyJobId, null);
+  expect(store.unscoredJobIds(10)).toEqual([fitJobId]);
 
   const sharedFetch = vi.fn(() =>
     Promise.resolve(
@@ -1078,8 +1103,14 @@ test("Apply worker triggered synchronously during a background Fit store write n
     services.push(applicationService);
     await applicationService.start();
 
-    // Queue applyJobId while paused so Apply waits until onBatch unpauses and writes fit -> store.notify -> ApplicationService.jobs.onChange -> wake()!
+    // Queue applyJobId while paused so Apply waits until onBatch unpauses and
+    // triggers a synchronous store.onChange -> applicationService.wake() during Fit's store.setFit!
     applications.applyJobs({ selection: { ids: [applyJobId] } });
+    const unsubWake = store.onChange((change) => {
+      if (change.cause === "fit" && allowApply) {
+        applicationService.wake();
+      }
+    });
 
     const { engine, fitJobs } = createMockEngine();
     fitJobs.mockImplementation(async ({ jobs, onBatch }) => {
@@ -1114,6 +1145,7 @@ test("Apply worker triggered synchronously during a background Fit store write n
     await vi.waitFor(() => expect(applyReplies).toEqual(["apply-ok"]));
     expect(onError).not.toHaveBeenCalled();
     expect(sharedFetch).toHaveBeenCalledTimes(1);
+    unsubWake();
   } finally {
     vi.unstubAllGlobals();
   }

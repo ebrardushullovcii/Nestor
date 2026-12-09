@@ -15,7 +15,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { Statements } from "./statements";
-import { READY_FOR_FIT } from "./fit";
+import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
 
 const WORK_MODE_BITS: Record<WorkMode, number> = {
   remote: 1,
@@ -183,9 +183,12 @@ function toRow(record: RowRecord, listView = false): JobRow {
     fitSummary: record.fit_summary,
     fitShort: record.fit_short,
     // View-deferred rows (fit_stale = 4), retired legacy fit_stale = 3 rows,
-    // and already-applied rows never background-refresh; keep showing their
-    // real fit label in lists (and on applied jobs) instead of "Earlier score".
+    // and rows past `found` (`shortlisted`, `resume`, `applied`) never
+    // background-refresh; keep showing their locked fit label instead of
+    // "Earlier score".
     fitStale:
+      record.stage === "shortlisted" ||
+      record.stage === "resume" ||
       record.stage === "applied"
         ? false
         : listView
@@ -397,7 +400,7 @@ export function getJob(
        d.seniority, d.employment_type, d.salary_min, d.salary_max,
        d.salary_currency, d.facts_json, d.fit_json
      FROM jobs j JOIN job_details d ON d.job_id = j.id WHERE j.id = ?
-     ${forFit ? `AND j.stage <> 'applied' AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}` : ""}`,
+     ${forFit ? `AND NOT ${FIT_LOCKED_JOB} AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}` : ""}`,
   ).get(id) as DetailRecord | undefined;
   if (!record) return null;
   const sightings = sql(
