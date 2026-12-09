@@ -378,6 +378,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
       reasoningEffort?: ModelReasoningEffort | undefined;
       jsonSchema?: { name: string; schema: Record<string, unknown> };
       promptCache?: { stableSystem?: string; stableLead?: string };
+      preserveFullPayload?: boolean;
     },
   ): Promise<unknown> {
     if (!validatedOptions) {
@@ -394,10 +395,11 @@ export function createOpenAiCompatibleJobFinderAiClient(
         DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS,
       systemPrompt,
       userPayload,
-      // Column names and row positions must survive together. The batch
-      // builder already bounds evidence; generic array trimming would
-      // silently change its meaning when a small context window is used.
-      preserveFullPayload: operation === "judgeJobFits",
+      // Column names and row positions must survive together, and search
+      // results chunks must never be silently truncated to 600 chars on small
+      // context routes (they fail closed so the caller splits them intact).
+      preserveFullPayload:
+        options?.preserveFullPayload ?? operation === "judgeJobFits",
     });
 
     if (options?.signal?.aborted) {
@@ -968,6 +970,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
             stableSystem: systemPrompt,
             ...(stableLead ? { stableLead } : {}),
           },
+          ...(input.pageType === "search_results"
+            ? { preserveFullPayload: true }
+            : {}),
           ...(input.onStreamEvent
             ? { onStreamEvent: input.onStreamEvent }
             : {}),

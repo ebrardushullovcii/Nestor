@@ -49,7 +49,10 @@ import {
 import { withReasoningTask, type LLMClient } from "../agent/contracts";
 import { createVisualPageTools } from "../visual-page-tools";
 import { createKeyboardTools } from "../keyboard-tools";
-import { createViewLedger } from "../superseded-views";
+import {
+  APPLY_SUPERSEDED_CONTENT_BATCH_CHARS,
+  createApplyViewCompactionTracker,
+} from "./apply-view-compaction";
 import { createApplyTiming } from "./apply-timing";
 import {
   createVerificationLookupTrace,
@@ -1992,9 +1995,10 @@ async function runApplyAgentPrivate(
     seenScreenControlKeys.set(screen, seenKeys);
     return provenance;
   };
-  // Every page view written into the conversation, so the loop can fold the
-  // ones the model has acted past on routes that support folding.
-  const views = createViewLedger();
+  // Every page view written into the conversation, tracked by self-contained
+  // full-view epochs so superseded DOM snapshots fold at cache-preserving
+  // checkpoints without breaking delta references or losing action ledgers.
+  const views = createApplyViewCompactionTracker();
   let appendOnlyHistory = false;
   let lastView: ApplyObservationView | undefined;
   const describeView = (page: ApplyFormObservation, full = false): string => {
@@ -2019,14 +2023,18 @@ async function runApplyAgentPrivate(
     });
     const previous = lastView;
     const needsFullRefresh =
-      full || !previous || view.pageKey !== previous.pageKey;
+      full ||
+      !previous ||
+      view.pageKey !== previous.pageKey ||
+      (appendOnlyHistory && views.shouldRefreshDeltaChain());
     lastView = view;
-    if (!appendOnlyHistory) {
-      return views.write(formatApplyObservationView(view), page);
+    if (!appendOnlyHistory || needsFullRefresh) {
+      return views.recordFullView(formatApplyObservationView(view), page, view);
     }
-    return formatApplyObservationView(
+    return views.recordDeltaView(
+      formatApplyObservationView(view, previous),
+      page,
       view,
-      needsFullRefresh ? undefined : previous,
     );
   };
   let lastSavedProgress = "";
@@ -5323,6 +5331,8 @@ async function runApplyAgentPrivate(
       },
       retainCompactedHistory: true,
       supersededContent: (messages) => views.supersededContent(messages),
+      supersededContentAppendOnlyBatchChars:
+        APPLY_SUPERSEDED_CONTENT_BATCH_CHARS,
       onHistoryCompacted: () => {
         if (!appendOnlyHistory) return null;
         // A recovery note and a full view can replace the archived messages
@@ -5330,10 +5340,17 @@ async function runApplyAgentPrivate(
         answerUpdates.length = 0;
         sentAnswers = new Map(initialAnswers);
         // The earlier delta bases may now live in read_context_history.
+        const restoredView = lastView
+          ? views.recordFullView(
+              formatApplyObservationView(lastView),
+              page,
+              lastView,
+            )
+          : null;
         return (
           [
-            lastView &&
-              `Current page after history recovery:\n\n${formatApplyObservationView(lastView)}`,
+            restoredView &&
+              `Current page after history recovery:\n\n${restoredView}`,
             lastSendFact,
             lastLineageFact,
           ]

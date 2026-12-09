@@ -1,8 +1,10 @@
 import { expect, test } from "vitest";
 import { buildApplyFormObservation } from "../apply/page-hands";
 import {
+  compactSearchObservation,
   describeSearchObservation,
   createSearchViewDescriber,
+  formatCompactedSearchObservation,
   UNCHANGED_VIEW_NOTE,
   searchObservationDelta,
   applySearchObservationDelta,
@@ -361,9 +363,14 @@ test("earlier views fold to receipts; the newest and its full base stay whole", 
   // The landed page is the base of the newest delta; only the first delta
   // and the screenshot before the newest view fold.
   expect(rewrites.map((rewrite) => rewrite.index).sort()).toEqual([2, 3]);
-  expect(rewrites.find((r) => r.index === 2)!.content).toBe(
-    'Scrolled. The page now:\n\n[Page view search_view_2: https://example.test/jobs ("Jobs"), since replaced by search_view_3.]',
+  const foldedScroll = rewrites.find((r) => r.index === 2)!.content;
+  expect(foldedScroll).toContain(
+    'Scrolled. The page now:\n\n[Page view search_view_2: https://example.test/jobs ("Jobs"), since replaced by search_view_3.',
   );
+  expect(foldedScroll).toContain('"cards":42');
+  expect(foldedScroll).toContain('"links":42');
+  expect(foldedScroll).toContain('"hiddenControls":80');
+  expect(foldedScroll).not.toContain("Software Engineer 0");
   expect(rewrites.find((r) => r.index === 3)).toMatchObject({
     dropImages: true,
   });
@@ -399,4 +406,107 @@ test("searchViewOf preserves off-viewport or visible:false links, actions, and c
   expect(view.links.map((entry) => entry.ref)).toEqual(["l0", "l1", "l99"]);
   expect(view.actions.map((entry) => entry.ref)).toEqual(["a0", "a1"]);
   expect(view.clickables.map((entry) => entry.ref)).toEqual(["k0"]);
+});
+
+test("compactSearchObservation strips bulky raw DOM while preserving URL, title, pagination, dates, counts, action, notes, and errors", () => {
+  const page = resultsPage(60);
+  page.url = "https://jobs.example.test/search?page=2&cursor=cur_99&sort=newest";
+  page.title = "Engineering Jobs — Page 2";
+  page.headings = [
+    { level: 1, text: "Open Engineering Roles" },
+    { level: 2, text: "Remote Europe" },
+  ];
+  page.actions = [
+    {
+      ref: "a0",
+      label: "Next page",
+      kind: "advance",
+      visible: true,
+      disabled: false,
+      inForm: false,
+    },
+    {
+      ref: "a1",
+      label: "Load more",
+      kind: "other",
+      visible: true,
+      disabled: false,
+      inForm: false,
+    },
+  ] as unknown as typeof page.actions;
+  page.validationErrors = ["Filter rate limit warning"];
+  page.bodyTextExcerpt = Array.from(
+    { length: 60 },
+    (_, i) =>
+      `[Page item ${i}]\nSoftware Engineer ${i} → https://jobs.example.test/job/${i}\nEmployer ${i} — Posted ${i === 0 ? "1 day ago" : i === 59 ? "14 days ago" : "3 days ago"}\n${"Detailed card description text. ".repeat(12)}\n[End page item ${i}]`,
+  ).join("\n");
+
+  const rawSize = JSON.stringify(page).length;
+  const compacted = compactSearchObservation(page, {
+    observationId: "search_view_2",
+    supersededBy: "search_view_3",
+    actionTaken: 'Clicked "Next page"',
+    modelNotes: ["Page 2 still inside 14-day window"],
+    errors: ["Transient slow card load"],
+  });
+  const receipt = formatCompactedSearchObservation(compacted);
+
+  expect(compacted.url).toBe(page.url);
+  expect(compacted.title).toBe("Engineering Jobs — Page 2");
+  expect(compacted.counts.cards).toBe(60);
+  expect(compacted.counts.links).toBe(60);
+  expect(compacted.counts.hiddenControls).toBe(80);
+  expect(compacted.pagination.queryParams).toEqual({
+    page: "2",
+    cursor: "cur_99",
+    sort: "newest",
+  });
+  expect(compacted.pagination.controls).toEqual(["Next page", "Load more"]);
+  expect(compacted.observedDateRange).toMatchObject({
+    count: 60,
+    earliest: "14 days ago",
+    latest: "1 day ago",
+  });
+  expect(compacted.headings).toEqual(["Open Engineering Roles", "Remote Europe"]);
+  expect(compacted.actionTaken).toBe('Clicked "Next page"');
+  expect(compacted.modelNotes).toEqual(["Page 2 still inside 14-day window"]);
+  expect(compacted.errors).toEqual([
+    "Filter rate limit warning",
+    "Transient slow card load",
+  ]);
+  // Massive size reduction: raw 40K+ char observation shrinks to < 600 chars.
+  console.info("compactSearchObservation single-page footprint:", {
+    rawChars: rawSize,
+    compactedReceiptChars: receipt.length,
+    reductionRatio: Number((rawSize / receipt.length).toFixed(1)),
+  });
+  expect(rawSize).toBeGreaterThan(30_000);
+  expect(receipt.length).toBeLessThan(700);
+  expect(receipt).toContain("https://jobs.example.test/search?page=2&cursor=cur_99&sort=newest");
+  expect(receipt).toContain("Engineering Jobs — Page 2");
+  expect(receipt).toContain('"earliest":"14 days ago"');
+  expect(receipt).toContain('"latest":"1 day ago"');
+  expect(receipt).not.toContain("Detailed card description text.");
+
+  // Latest/current observation is NEVER compacted by createSearchViewDescriber.
+  const describer = createSearchViewDescriber();
+  const liveView = describer.pinView(page);
+  expect(liveView).toContain("Detailed card description text.");
+  expect(liveView).toContain("Software Engineer 59");
+});
+
+test("compactSearchObservation compares mixed calendar and relative dates against observedAt on a common timeline", () => {
+  const page = resultsPage(2);
+  page.observedAt = "2026-12-09T10:00:00.000Z";
+  page.bodyTextExcerpt = [
+    "Principal Engineer — Northwind — Posted December 1, 2026",
+    "Staff Engineer — Contoso — Posted yesterday",
+  ].join("\n");
+
+  const compacted = compactSearchObservation(page);
+  expect(compacted.observedDateRange).toMatchObject({
+    count: 2,
+    earliest: "December 1, 2026",
+    latest: "yesterday",
+  });
 });

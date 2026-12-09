@@ -1,8 +1,11 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  PART_TEXT_CHARS,
+  isExtractionInputLimitError,
   linksInText,
   mapWithLimit,
+  maxPartTextCharsForContextWindow,
   pagePartsForReading,
   partSizeFor,
   splitPageText,
@@ -187,11 +190,11 @@ describe("reading a long results page in parts", () => {
     );
     const size = partSizeFor(pageText, links, pageUrl);
     expect(size).toBeGreaterThan(3_000);
-    expect(size).toBeLessThanOrEqual(8_000);
+    expect(size).toBeLessThanOrEqual(PART_TEXT_CHARS);
 
     const parts = pagePartsForReading({ pageText, links, pageUrl });
-    // Full tag-dense board splits into coherent parts instead of 20+ slivers.
-    expect(parts.length).toBeLessThanOrEqual(6);
+    // Full 80-row tag-dense board splits into at most 2 coherent parts instead of 6–20 slivers.
+    expect(parts.length).toBeLessThanOrEqual(2);
     for (let index = 0; index < rowCount; index += 1) {
       const hasRowAndLink = parts.some(
         (part) =>
@@ -224,6 +227,51 @@ describe("reading a long results page in parts", () => {
     expect(partSizeFor(pageText, links, pageUrl)).toBe(3_000);
   });
 
+  test("slices a realistic 48,000-char results page into 1-2 chunks instead of 6+ without dropping any job cards", () => {
+    const cards = Array.from({ length: 48 }, (_, index) =>
+      [
+        `Staff Backend Engineer ${index}`,
+        `Northwind Systems ${index} — Remote (EU/UK)`,
+        `Posted ${(index % 7) + 1} days ago`,
+        `Build reliable distributed services, APIs, observability, and data pipelines. `.repeat(
+          11,
+        ),
+      ].join("\n"),
+    );
+    const links = cards.map((_, index) => ({
+      label: `Staff Backend Engineer ${index}`,
+      href: `https://jobs.example.test/roles/staff-backend-${index}`,
+    }));
+    const pageText = cards.join("\n");
+    expect(pageText.length).toBeGreaterThan(42_000);
+
+    const parts = pagePartsForReading({ pageText, links, pageUrl });
+    const legacy8kParts = pagePartsForReading({
+      pageText,
+      links,
+      pageUrl,
+      size: 8_000,
+    });
+    console.info("page-read-parts 48K-char chunking:", {
+      pageChars: pageText.length,
+      legacy8kChunks: legacy8kParts.length,
+      new36kChunks: parts.length,
+    });
+    // At the old 8,000-char limit this page required 6+ separate extractJobsFromPage calls.
+    expect(parts.length).toBeLessThanOrEqual(2);
+    for (let index = 0; index < cards.length; index += 1) {
+      expect(
+        parts.some(
+          (part) =>
+            part.window.includes(`Staff Backend Engineer ${index}`) &&
+            part.text.includes(
+              `- Staff Backend Engineer ${index} → https://jobs.example.test/roles/staff-backend-${index}`,
+            ),
+        ),
+      ).toBe(true);
+    }
+  });
+
   test("runs a bounded number of reads at once and keeps their order", async () => {
     let running = 0;
     let peak = 0;
@@ -243,5 +291,39 @@ describe("reading a long results page in parts", () => {
       "fulfilled",
       "fulfilled",
     ]);
+  });
+
+  test("caps results-page chunk size against small model context windows while keeping 36K on modern routes", () => {
+    const small16k = maxPartTextCharsForContextWindow(16_000, 2_000);
+    expect(small16k).toBeGreaterThanOrEqual(3_000);
+    expect(small16k).toBeLessThanOrEqual(11_000);
+    expect(maxPartTextCharsForContextWindow(64_000, 2_000)).toBe(
+      PART_TEXT_CHARS,
+    );
+    expect(maxPartTextCharsForContextWindow(196_000, 2_000)).toBe(
+      PART_TEXT_CHARS,
+    );
+    expect(maxPartTextCharsForContextWindow(undefined, 2_000)).toBe(
+      PART_TEXT_CHARS,
+    );
+
+    const { text: pageText, links } = board(80);
+    const parts16k = pagePartsForReading({
+      pageText,
+      links,
+      pageUrl,
+      maxSize: small16k,
+    });
+    expect(parts16k.length).toBeGreaterThan(1);
+    expect(parts16k.every((part) => part.window.length <= small16k + 200)).toBe(
+      true,
+    );
+    expect(
+      isExtractionInputLimitError(
+        new Error(
+          "The complete context for extractJobsFromPage exceeds the model's input limit; no candidate facts or listing details were omitted.",
+        ),
+      ),
+    ).toBe(true);
   });
 });

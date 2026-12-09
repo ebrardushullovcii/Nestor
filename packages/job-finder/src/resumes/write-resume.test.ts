@@ -290,9 +290,9 @@ it.each([
       expect(opening.startsWith(prefix)).toBe(true);
       prefixes.push(prefix);
       expect(options?.stableSystem).toContain(
-        "85–90% of the combined printable height",
+        "78–82% of the combined printable height",
       );
-      expect(options?.stableSystem).toContain("roughly 30–40 words");
+      expect(options?.stableSystem).toContain("28–42 words");
       expect(options?.stableSystem).toContain(
         "you may omit languagePresentation",
       );
@@ -317,8 +317,8 @@ it.each([
       expect(prompt).toMatchObject({
         targetPageCount: 2,
         lengthBudget: {
-          approximateWords: 350,
-          firstDraftTargetLines: 77,
+          approximateWords: 320,
+          firstDraftTargetLines: 68,
         },
         targetJob: { title: jobs[index]!.title },
         templateLayout: {
@@ -331,7 +331,7 @@ it.each([
         },
       });
       expect(prompt.lengthBudget.approximateBulletsPerRole).toContain(
-        "2-3 for the most relevant recent roles, 1-2 for earlier roles",
+        "2-3 for the 2 most relevant recent roles, 1-2 for earlier roles",
       );
       expect(prompt.templateLayout.printableInches.height).toBeCloseTo(
         11 - 2 * verticalMargin,

@@ -181,6 +181,36 @@ function countRetainedSource(source: ResumeRenderDocument) {
   };
 }
 
+function estimateFixedChromeLines(
+  layout: TemplatePrintLayout,
+  retained: ReturnType<typeof countRetainedSource>,
+): number {
+  const headerLines =
+    4.5 +
+    (layout.header.contacts === "one row per contact"
+      ? Math.max(0, retained.contactItems - 1) * 0.65
+      : 0);
+  const totalSections =
+    retained.sections.length + (retained.skillGroups > 0 ? 1 : 0);
+  const sectionChrome = totalSections * 2;
+  const entryHeadings = retained.sections.reduce(
+    (sum, section) => sum + section.entryHeadingLines,
+    0,
+  );
+  const entryChrome = entryHeadings * 1.5;
+  const matrixPadding = layout.skills.flow === "matrix" ? 1.5 : 0;
+  const extraBlockChrome = layout.extraBlock ? 1.5 : 0;
+  const pageBreakReserve = 4;
+  return Math.ceil(
+    headerLines +
+      sectionChrome +
+      entryChrome +
+      matrixPadding +
+      extraBlockChrome +
+      pageBreakReserve,
+  );
+}
+
 export function buildResumeTemplateLayoutFacts(
   templateId: string,
   source: ResumeRenderDocument | undefined,
@@ -190,13 +220,40 @@ export function buildResumeTemplateLayoutFacts(
   const layout = printLayouts[parsed.data];
   const { vertical, horizontal } = layout.marginInches;
   const longform = parsed.data === "timeline_longform";
+  const printableWidth = Number(
+    (letterPaperInches.width - 2 * horizontal).toFixed(2),
+  );
+  const printableHeight = Number(
+    (letterPaperInches.height - 2 * vertical).toFixed(2),
+  );
+  // Calibrated to IBM Plex Sans / Space Grotesk at the template's body scale
+  // inside the bullet text column (printable width minus bullet gutter).
+  const bodyFontScale = layout.bodyLineHeightRem / 1.225;
+  const approximateCharsPerBodyLine = Math.round(
+    (printableWidth * 96 - 20) / (7.35 * bodyFontScale),
+  );
+  const approximateWordsPerBodyLine = Math.max(
+    10,
+    Math.round(approximateCharsPerBodyLine / 6.4),
+  );
+  const retainedSourceLines = source ? countRetainedSource(source) : undefined;
   return {
     templateId: parsed.data,
     paperInches: letterPaperInches,
     printableInches: {
-      height: Number((letterPaperInches.height - 2 * vertical).toFixed(2)),
-      width: Number((letterPaperInches.width - 2 * horizontal).toFixed(2)),
+      height: printableHeight,
+      width: printableWidth,
     },
+    approximateCharsPerBodyLine,
+    approximateWordsPerBodyLine,
+    ...(retainedSourceLines
+      ? {
+          estimatedFixedChromeLines: estimateFixedChromeLines(
+            layout,
+            retainedSourceLines,
+          ),
+        }
+      : {}),
     ...layout,
     header: {
       ...layout.header,
@@ -216,6 +273,6 @@ export function buildResumeTemplateLayoutFacts(
       "A section heading stays with the start of its next block. An entry heading stays with its lead summary and first bullet when present. Charge their combined height at a page break.",
       "Each individual bullet, entry summary, and skills matrix group stays whole. Roles and projects can break between bullets.",
     ],
-    ...(source ? { retainedSourceLines: countRetainedSource(source) } : {}),
+    ...(retainedSourceLines ? { retainedSourceLines } : {}),
   };
 }

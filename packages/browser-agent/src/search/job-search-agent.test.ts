@@ -3392,10 +3392,10 @@ describe("reading pages for less", () => {
     expect(cutoffs).toBeGreaterThan(3);
   });
 
-  test("a long results page is read in parts, so listings past the first dozen are read", async () => {
+  test("a long results page is read in parts, so listings past the first batch are read", async () => {
     const reader = linkReader();
     const result = await runJobSearchAgent({
-      hands: hands({ current: longBoard(45) }),
+      hands: hands({ current: longBoard(80) }),
       config: config({ retainAllFound: true }),
       llmClient: scripted([
         { name: "extract_jobs", args: { pageType: "search_results" } },
@@ -3403,10 +3403,10 @@ describe("reading pages for less", () => {
       ]),
       jobExtractor: { extractJobsFromPage: reader },
     });
-    expect(result.jobs).toHaveLength(45);
+    expect(result.jobs).toHaveLength(80);
     expect(reader.mock.calls.length).toBeGreaterThan(1);
     for (const [call] of reader.mock.calls) {
-      expect(call.pageText.length).toBeLessThan(32_000);
+      expect(call.pageText.length).toBeLessThan(48_000);
       expect(call.maxJobs).toBe(60);
     }
   });
@@ -4534,7 +4534,7 @@ test("extractJobsFromPage sends small results-page parts concurrently and keeps 
   };
 
   // The first six parts can all reach the provider while the lead is pending.
-  const manyLinks = Array.from({ length: 140 }, (_, index) => ({
+  const manyLinks = Array.from({ length: 340 }, (_, index) => ({
     index,
     label: `Senior Fullstack Engineer ${index}`,
     href: `https://jobs.example.test/jobs/${index}`,
@@ -4582,7 +4582,7 @@ test("extractJobsFromPage sends small results-page parts concurrently and keeps 
 });
 
 test("readResultsPage streams completed parts immediately via serialized checkpoints without double-counting overlapping cards", async () => {
-  const manyLinks = Array.from({ length: 90 }, (_, index) => ({
+  const manyLinks = Array.from({ length: 160 }, (_, index) => ({
     index,
     label: `Senior Fullstack Engineer ${index}`,
     href: `https://jobs.example.test/jobs/${index}`,
@@ -5295,7 +5295,7 @@ test.each([
   async ({ scenario, phase }) => {
     const idle = scenario === "reconnect";
     const threshold = scenario === "threshold crossed";
-    const repeats = phase ? 2_500 : 4_000;
+    const repeats = threshold || phase ? 2_500 : 800;
     const beforeText = `Old page ${"Alpha listings. ".repeat(repeats)}`;
     const afterText = `Current page ${"Beta listings. ".repeat(repeats)}`;
     const nextUrl = "https://jobs.example.test/results/page/2";
@@ -5308,7 +5308,7 @@ test.each([
     browser.navigate = navigate;
     const olderImage = {
       label: "Previous page",
-      dataUrl: `data:image/png;base64,${"A".repeat(phase ? 195_000 : threshold ? 150_000 : 100_000)}`,
+      dataUrl: `data:image/png;base64,${"A".repeat(phase ? 60_000 : threshold ? 50_000 : 12_000)}`,
     };
     const currentImage = {
       label: "Current page",
@@ -5692,9 +5692,9 @@ test.each(["reconnect", "ordinary Search"] as const)(
     });
 
     expect(partReads).toBeGreaterThanOrEqual(5);
-    expect(firstFoldAfterParts).toBe(mode === "reconnect" ? 3 : 4);
+    expect(firstFoldAfterParts).toBe(2);
     expect(sawCompactionSummary).toBe(false);
-    expect(maxRequestChars).toBeLessThan(380_000);
+    expect(maxRequestChars).toBeLessThan(260_000);
     expect(readBack).toBe(largeFeed);
   },
 );
@@ -6976,4 +6976,466 @@ test("extract_jobs surfaces factual undated pagination progress and zero-net-new
       ),
     ),
   ).toBe(true);
+});
+
+test("continuously folds superseded browser search pages at 48K checkpoints while keeping current page, pagination facts, dates, and action history intact", async () => {
+  const totalPages = 8;
+  const makeSearchPage = (pageNum: number) => {
+    const cards = Array.from({ length: 24 }, (_, idx) => {
+      const id = (pageNum - 1) * 24 + idx;
+      return `[Page item ${idx}]\nPlatform Engineer ${id} → https://jobs.example.test/jobs/${id}\nEmployer ${id} — Remote EU\nPosted ${(idx % 5) + 1} days ago\n${`Page ${pageNum} card ${idx} distributed services and APIs. `.repeat(12)}\n[End page item ${idx}]`;
+    });
+    return rawPage({
+      url: `https://jobs.example.test/search?page=${pageNum}&sort=newest`,
+      title: `Engineering Jobs — Page ${pageNum}`,
+      bodyText: cards.join("\n"),
+      links: Array.from({ length: 24 }, (_, idx) => {
+        const id = (pageNum - 1) * 24 + idx;
+        return {
+          ref: `l${idx}`,
+          index: idx,
+          label: `Platform Engineer ${id}`,
+          href: `https://jobs.example.test/jobs/${id}`,
+          target: "",
+          visible: true,
+          topOffset: idx * 40,
+        };
+      }),
+      actions: [
+        {
+          index: 0,
+          label: "Next page",
+          visible: true,
+          disabled: pageNum === totalPages,
+        },
+      ],
+    });
+  };
+
+  let pageNum = 1;
+  const pageState = { current: makeSearchPage(1) };
+  const browser = hands(pageState);
+  browser.navigate = (url) => {
+    const match = /page=(\d+)/u.exec(url);
+    pageNum = match ? Number(match[1]) : pageNum + 1;
+    pageState.current = makeSearchPage(pageNum);
+    return Promise.resolve({ ok: true, url });
+  };
+
+  const requests: Parameters<LLMClient["chatWithTools"]>[0][] = [];
+  const result = await runJobSearchAgent({
+    hands: browser,
+    config: config({ inventoryOnly: true }),
+    modelContextWindowTokens: 196_000,
+    jobExtractor: extractor,
+    llmClient: {
+      chatWithTools: (messages) => {
+        requests.push(structuredClone(messages));
+        const turn = requests.length;
+        if (turn < totalPages) {
+          return Promise.resolve({
+            appendOnlyHistory: true,
+            toolCalls: [
+              {
+                id: `nav_${turn}`,
+                type: "function",
+                function: {
+                  name: "navigate",
+                  arguments: JSON.stringify({
+                    url: `https://jobs.example.test/search?page=${turn + 1}&sort=newest`,
+                  }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          appendOnlyHistory: true,
+          toolCalls: [
+            {
+              id: "finish_search",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Walked all 8 pages.",
+                  coverageComplete: true,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(result.incomplete).toBe(false);
+  expect(requests).toHaveLength(totalPages);
+
+  const turnChars = requests.map((msgs) =>
+    msgs.reduce((sum, m) => sum + m.content.length, 0),
+  );
+  const peakCompactedChars = Math.max(...turnChars);
+  const singlePageViewChars = requests[0]
+    .filter((m) => m.role === "user")
+    .reduce((sum, m) => sum + m.content.length, 0);
+  const avgCompactedChars =
+    turnChars.reduce((a, b) => a + b, 0) / turnChars.length;
+  // Without 48K continuous folding, 8 full pages would exceed ~300K+ chars.
+  const estimatedUncompactedPeak = singlePageViewChars * totalPages;
+  const estimatedUncompactedAvg =
+    (singlePageViewChars * (totalPages + 1)) / 2;
+  console.info("Browser search 8-page compaction footprint:", {
+    avgUncompactedChars: Math.round(estimatedUncompactedAvg),
+    avgCompactedChars: Math.round(avgCompactedChars),
+    avgReductionRatio: Number(
+      (estimatedUncompactedAvg / avgCompactedChars).toFixed(2),
+    ),
+    peakUncompactedChars: Math.round(estimatedUncompactedPeak),
+    peakCompactedChars: Math.round(peakCompactedChars),
+    peakReductionRatio: Number(
+      (estimatedUncompactedPeak / peakCompactedChars).toFixed(2),
+    ),
+  });
+  expect(estimatedUncompactedPeak / peakCompactedChars).toBeGreaterThan(2.5);
+
+  const finalTranscript = requests
+    .at(-1)!
+    .map((m) => m.content)
+    .join("\n");
+  // Latest/current page (page 8) is 100% full and never compacted.
+  expect(finalTranscript).toContain("Engineering Jobs — Page 8");
+  expect(finalTranscript).toContain("Platform Engineer 191");
+  expect(finalTranscript).toContain(
+    "Page 8 card 23 distributed services and APIs.",
+  );
+  // Earlier superseded pages are folded to lossless-fact receipts with URL, title,
+  // pagination params, card counts, and observed date ranges intact.
+  expect(finalTranscript).toContain("since replaced by");
+  expect(finalTranscript).toContain("Engineering Jobs — Page 1");
+  expect(finalTranscript).toContain('"page":"1"');
+  expect(finalTranscript).toContain('"cards":24');
+  expect(finalTranscript).toContain('"earliest":"5 days ago"');
+  expect(finalTranscript).toContain('"latest":"1 days ago"');
+  expect(finalTranscript).not.toContain("Page 1 card 0 distributed services");
+});
+
+test("skips re-extracting unchanged job_detail pages and identical search_results content hashes across URLs", async () => {
+  const detailPage = rawPage({
+    url: "https://jobs.example.test/roles/backend-1",
+    title: "Backend Engineer — Northwind",
+    bodyText: "Backend Engineer at Northwind. Build TypeScript services in EU.",
+    links: [
+      {
+        index: 0,
+        label: "Apply now",
+        href: "https://apply.example.test/roles/backend-1",
+        target: "",
+        visible: true,
+        topOffset: 100,
+      },
+    ],
+  });
+  const resultsPage1 = rawPage({
+    url: "https://jobs.example.test/list?page=1",
+    title: "Roles — Page 1",
+    bodyText: "Platform Engineer 1\nNorthwind\nRemote EU",
+    links: [
+      {
+        index: 0,
+        label: "Platform Engineer 1",
+        href: "https://jobs.example.test/jobs/platform-1",
+        target: "",
+        visible: true,
+        topOffset: 40,
+      },
+    ],
+  });
+  // Dead pagination URL (?page=2) returning the exact same content & links as ?page=1.
+  const resultsPage2SameContent = {
+    ...resultsPage1,
+    url: "https://jobs.example.test/list?page=2",
+  };
+
+  const pageState = { current: resultsPage1 };
+  const browser = hands(pageState);
+  browser.navigate = (url) => {
+    if (url.includes("page=2")) pageState.current = resultsPage2SameContent;
+    else if (url.includes("backend-1")) pageState.current = detailPage;
+    return Promise.resolve({ ok: true, url });
+  };
+
+  const extractCalls: Array<{ pageUrl: string; pageType: string }> = [];
+  const toolOutputs: string[] = [];
+  const turns = [
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    {
+      name: "navigate",
+      args: { url: "https://jobs.example.test/list?page=2" },
+    },
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    {
+      name: "navigate",
+      args: { url: "https://jobs.example.test/roles/backend-1" },
+    },
+    { name: "extract_jobs", args: { pageType: "job_detail" } },
+    { name: "extract_jobs", args: { pageType: "job_detail" } },
+    { name: "finish", args: { reason: "Done.", coverageComplete: true } },
+  ];
+  let turn = 0;
+
+  await runJobSearchAgent({
+    hands: browser,
+    config: config(),
+    jobExtractor: {
+      extractJobsFromPage: (req) => {
+        extractCalls.push({ pageUrl: req.pageUrl, pageType: req.pageType });
+        if (req.pageType === "job_detail") {
+          return Promise.resolve([
+            posting("Backend Engineer", "Northwind", "backend-1"),
+          ]);
+        }
+        return Promise.resolve([
+          posting("Platform Engineer 1", "Northwind", "platform-1"),
+        ]);
+      },
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        const last = messages.at(-1);
+        if (last?.role === "tool") toolOutputs.push(last.content);
+        const next = turns[Math.min(turn, turns.length - 1)];
+        turn += 1;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `c_${turn}`,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  // Only 1 search_results extraction (page=2 had identical content hash) and
+  // only 1 job_detail extraction (2nd call on unchanged detail page skipped!).
+  expect(extractCalls).toEqual([
+    {
+      pageUrl: "https://jobs.example.test/list?page=1",
+      pageType: "search_results",
+    },
+    {
+      pageUrl: "https://jobs.example.test/roles/backend-1",
+      pageType: "job_detail",
+    },
+  ]);
+  expect(
+    toolOutputs.filter((out) => out.includes("have not changed")),
+  ).toHaveLength(2);
+});
+
+test("cross-URL content-hash hits still advance pagination progress for distinct page URLs, and changed rejections bypass part caches", async () => {
+  const linkedCardText = [
+    "[Page item 1]",
+    "[data-job-url: https://jobs.example.test/roles/role-a]",
+    "Platform Engineer A — Northwind — Remote",
+  ].join("\n");
+  const makePage = (url: string) =>
+    rawPage({
+      url,
+      title: "Undated Board",
+      bodyText: linkedCardText,
+      links: [],
+    });
+  const pageState = {
+    current: makePage("https://jobs.example.test/board?page=1"),
+  };
+  const browser = hands(pageState);
+  browser.readLinkedText = () => Promise.resolve(linkedCardText);
+  browser.navigate = (url) => {
+    pageState.current = makePage(url);
+    return Promise.resolve({ ok: true, url });
+  };
+
+  const extractionCalls: Array<{
+    pageUrl: string;
+    selectionContext: string | undefined;
+  }> = [];
+  const toolOutputs: string[] = [];
+  const turns = [
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    {
+      name: "navigate",
+      args: { url: "https://jobs.example.test/board?page=2" },
+    },
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    {
+      name: "navigate",
+      args: { url: "https://jobs.example.test/board?page=3" },
+    },
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    // Same page with a NEW rejection must miss both whole-page and part caches.
+    {
+      name: "extract_jobs",
+      args: {
+        pageType: "search_results",
+        rejected: [
+          {
+            url: "https://jobs.example.test/roles/role-a",
+            category: "place",
+            reason: "Not eligible from candidate location.",
+          },
+        ],
+      },
+    },
+    { name: "finish", args: { reason: "Done.", coverageComplete: true } },
+  ];
+  let turn = 0;
+
+  await runJobSearchAgent({
+    hands: browser,
+    config: config(),
+    jobExtractor: {
+      extractJobsFromPage: (req) => {
+        extractionCalls.push({
+          pageUrl: req.pageUrl,
+          selectionContext: req.selectionContext,
+        });
+        return Promise.resolve([
+          {
+            ...posting("Platform Engineer A", "Northwind", "role-a"),
+            canonicalUrl: "https://jobs.example.test/roles/role-a",
+            postedAt: null,
+          },
+        ]);
+      },
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        const last = messages.at(-1);
+        if (last?.role === "tool") toolOutputs.push(last.content);
+        const next = turns[Math.min(turn, turns.length - 1)];
+        turn += 1;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `p_${turn}`,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  // Pages 2 & 3 skipped redundant AI extraction (only 1 initial call + 1 after new rejection).
+  expect(extractionCalls).toHaveLength(2);
+  expect(extractionCalls[0]?.pageUrl).toBe(
+    "https://jobs.example.test/board?page=1",
+  );
+  expect(extractionCalls[1]?.selectionContext).toContain(
+    "Not eligible from candidate location.",
+  );
+  // Distinct page URLs advanced undated pagination progress across all 3 pages!
+  const paginationNotes = toolOutputs.filter((out) =>
+    out.includes("Undated pagination progress:"),
+  );
+  expect(paginationNotes).toHaveLength(3);
+  expect(paginationNotes[2]).toContain("3 undated pages");
+  expect(paginationNotes[2]).toContain(
+    "2 consecutive pages with 0 new unique URLs",
+  );
+});
+
+test("readResultsPage automatically halves oversized chunks when the extraction route reports an input-limit error", async () => {
+  const cards = Array.from({ length: 30 }, (_, index) =>
+    [
+      `Backend Engineer ${index}`,
+      `Northwind ${index} — Remote`,
+      `Posted 2 days ago`,
+      "Build reliable services and data pipelines. ".repeat(24),
+    ].join("\n"),
+  );
+  const fullText = cards.join("\n");
+  expect(fullText.length).toBeGreaterThan(30_000);
+  const links = cards.map((_, index) => ({
+    index,
+    label: `Backend Engineer ${index}`,
+    href: `https://jobs.example.test/roles/be-${index}`,
+    target: "",
+    visible: true,
+    topOffset: index * 40,
+  }));
+  const resultsObs = rawPage({
+    url: "https://jobs.example.test/big-board",
+    title: "Big Board",
+    bodyText: fullText,
+    links,
+  });
+
+  const attemptedLengths: number[] = [];
+  let turn = 0;
+  const result = await runJobSearchAgent({
+    hands: hands({ current: resultsObs }),
+    config: config(),
+    // Large search-agent window so initial part is 36K, simulating a smaller separate extraction route.
+    modelContextWindowTokens: 196_000,
+    jobExtractor: {
+      extractJobsFromPage: (req) => {
+        attemptedLengths.push(req.pageText.length);
+        if (req.pageText.length > 20_000) {
+          return Promise.reject(
+            new Error(
+              "The complete context for extractJobsFromPage exceeds the model's input limit; no candidate facts or listing details were omitted.",
+            ),
+          );
+        }
+        const matched = links
+          .filter((l) => req.pageText.includes(l.label))
+          .map((l) => ({
+            ...posting(l.label, "Northwind", l.href.split("/").pop() ?? "x"),
+            canonicalUrl: l.href,
+          }));
+        return Promise.resolve(matched);
+      },
+    },
+    llmClient: {
+      chatWithTools: () => {
+        turn += 1;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `split_${turn}`,
+              type: "function",
+              function:
+                turn === 1
+                  ? {
+                      name: "extract_jobs",
+                      arguments: JSON.stringify({ pageType: "search_results" }),
+                    }
+                  : {
+                      name: "finish",
+                      arguments: JSON.stringify({
+                        reason: "Done.",
+                        coverageComplete: true,
+                      }),
+                    },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(attemptedLengths.some((len) => len > 20_000)).toBe(true);
+  expect(result.jobs).toHaveLength(30);
 });

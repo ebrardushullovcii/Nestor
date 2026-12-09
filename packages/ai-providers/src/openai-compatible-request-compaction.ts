@@ -145,7 +145,8 @@ function stringLimitForPath(path: readonly string[], level: number): number {
     key === "resumeText" ||
     key === "baseResumeText" ||
     key === "textContent" ||
-    key === "fullText"
+    key === "fullText" ||
+    key === "pageText"
   ) {
     return pickLevelValue(level, [28_000, 16_000, 9_000]);
   }

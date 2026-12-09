@@ -98,6 +98,44 @@ export function createResumeListingReader(deps: {
   readPosting?: PostingReader;
 }) {
   const resumes = deps.resumes;
+  function readStoredClosureRow(jobId: number) {
+    return deps.store
+      ? (deps.store
+          .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
+          .get(jobId) as
+          | {
+              stage: JobDetail["stage"];
+              hide_owner: string | null;
+              stage_note: string | null;
+            }
+          | undefined)
+      : undefined;
+  }
+
+  function readKnownClosure(
+    job: JobDetail,
+    storedClosureRow = readStoredClosureRow(job.id),
+  ): { closed: boolean; note: string | null } {
+    // Use the current DB row as closure authority whenever it exists so a
+    // stale in-flight JobDetail snapshot cannot re-close a reopened posting.
+    const effectiveNote = storedClosureRow
+      ? storedClosureRow.stage_note
+      : job.stageNote;
+    if (effectiveNote?.startsWith("Duplicate ")) {
+      return { closed: false, note: null };
+    }
+    const closed = storedClosureRow
+      ? Boolean(
+          storedClosureRow.stage_note?.startsWith("Closed:") ||
+            storedClosureRow.hide_owner === "closed_listing",
+        )
+      : Boolean(job.stageNote?.startsWith("Closed:"));
+    return {
+      closed,
+      note: closed ? effectiveNote?.trim() || null : null,
+    };
+  }
+
   return async function withListing(
     job: JobDetail,
     signal: AbortSignal,
@@ -106,13 +144,19 @@ export function createResumeListingReader(deps: {
        * When true (Apply path), fall back to saved posting text on recoverable
        * read errors (`unreadable` / transient browser errors) so Apply can open
        * the live employer page and judge or hand off interactively. Never
-       * bypasses real model verdicts or AI provider failures.
+       * bypasses real model verdicts, known-closed postings, or AI provider failures.
        */
       fallbackToSavedOnReadError?: boolean;
     } = {},
   ) {
     const saved = hasPostingText(job, job.description);
     if (!deps.readPosting) {
+      const closure = readKnownClosure(job);
+      if (closure.closed) {
+        throw new PostingClosedError(
+          closure.note ?? "The posting is closed; no resume was written.",
+        );
+      }
       if (saved) return job;
       throw new Error("Browser reading is unavailable.");
     }
@@ -125,6 +169,13 @@ export function createResumeListingReader(deps: {
         saved &&
         isRecoverablePostingReadError(error)
       ) {
+        const closure = readKnownClosure(job);
+        if (closure.closed) {
+          throw new PostingClosedError(
+            closure.note ??
+              "The posting is closed and could not be verified as reopened; no resume was written.",
+          );
+        }
         return job;
       }
       throw error;
@@ -238,27 +289,8 @@ export function createResumeListingReader(deps: {
       );
     const samePostingEstablished =
       posting.requestedListingMatch?.same === true || postingUrlMatches;
-    const storedClosureRow = deps.store
-      ? (deps.store
-          .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
-          .get(job.id) as
-          | {
-              stage: JobDetail["stage"];
-              hide_owner: string | null;
-              stage_note: string | null;
-            }
-          | undefined)
-      : undefined;
-    const isDuplicateRetired = Boolean(
-      (storedClosureRow?.stage_note ?? job.stageNote)?.startsWith("Duplicate "),
-    );
-    const isCurrentlyClosed =
-      !isDuplicateRetired &&
-      Boolean(
-        job.stageNote?.startsWith("Closed:") ||
-        storedClosureRow?.stage_note?.startsWith("Closed:") ||
-        storedClosureRow?.hide_owner === "closed_listing",
-      );
+    const storedClosureRow = readStoredClosureRow(job.id);
+    const isCurrentlyClosed = readKnownClosure(job, storedClosureRow).closed;
     if (isCurrentlyClosed && !samePostingEstablished) {
       throw new PostingMismatchError(
         "The listing opened a different URL without confirming it is the same posting. Check the job link before writing its resume.",

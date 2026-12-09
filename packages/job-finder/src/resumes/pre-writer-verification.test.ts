@@ -38,7 +38,10 @@ import { createApplicationService } from "../applications/application-service";
 import type { AiAccessWatch } from "../internal/ai-access-watch";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import { createSeed } from "../test-fixtures";
-import { createResumeListingReader } from "./read-resume-listing";
+import {
+  createResumeListingReader,
+  PostingClosedError,
+} from "./read-resume-listing";
 import { createResumeService } from "./resume-service";
 import { RESUME_WRITER_VERSION } from "./write-resume";
 
@@ -3741,5 +3744,73 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       "https://jobs.ashbyhq.com/acme/needs-browser-1",
       "https://jobs.lever.co/acme/html-role",
     ]);
+  });
+
+  it("never falls back to saved text to write a resume for a known-closed posting", async () => {
+    const env = await setupApplyEnv({ writeResumesOnShortlist: false });
+    const [closedId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(501, {
+          url: "https://jobs.example.test/roles/closed-role-501",
+          description:
+            "Detailed role description with responsibilities and qualifications.",
+        }),
+      ],
+    }).added as [number];
+    env.store
+      .sql(
+        `UPDATE jobs
+         SET closed_from_stage = 'shortlisted',
+             stage = 'hidden',
+             hide_owner = 'closed_listing',
+             stage_note = 'Closed: vacancy is no longer accepting applications.'
+         WHERE id = ?`,
+      )
+      .run(closedId);
+
+    const closedJob = env.store.getJob(closedId)!;
+    // 1. Without a live browser reader, a known-closed posting throws PostingClosedError.
+    const noBrowserReader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+    });
+    await expect(
+      noBrowserReader(closedJob, new AbortController().signal),
+    ).rejects.toThrow(PostingClosedError);
+
+    // 2. On the Apply path (fallbackToSavedOnReadError: true), a transient/unreadable
+    // error must NEVER fall back to saved text and trigger resume_writer on a known-closed job.
+    const failingLiveReader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: () => Promise.reject(new Error("Transient HTTP 503")),
+    });
+    await expect(
+      failingLiveReader(closedJob, new AbortController().signal, {
+        fallbackToSavedOnReadError: true,
+      }),
+    ).rejects.toThrow(PostingClosedError);
+
+    // 3. When the DB row has been reopened while an in-flight JobDetail snapshot
+    // still carries stale "Closed:" stageNote, a transient 503 uses the current DB row
+    // as closure authority and must NOT throw PostingClosedError / re-close the posting.
+    env.store
+      .sql(
+        `UPDATE jobs
+         SET closed_from_stage = NULL,
+             stage = 'shortlisted',
+             hide_owner = NULL,
+             stage_note = NULL
+         WHERE id = ?`,
+      )
+      .run(closedId);
+
+    const reopenedFallback = await failingLiveReader(
+      closedJob,
+      new AbortController().signal,
+      { fallbackToSavedOnReadError: true },
+    );
+    expect(reopenedFallback.id).toBe(closedId);
   });
 });
