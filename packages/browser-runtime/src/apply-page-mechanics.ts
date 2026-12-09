@@ -659,13 +659,15 @@ export function readApplySummaryRows(
   const doc = elements[0]?.ownerDocument;
   const activeModalDialogs = doc
     ? Array.from(
-        doc.querySelectorAll("dialog[open], [role='dialog'][aria-modal='true']"),
+        doc.querySelectorAll(
+          "dialog[open], [role='dialog'][aria-modal='true']",
+        ),
       ).filter(
         (dialog) =>
           shown(dialog) &&
           Boolean(
             dialog.querySelector("input, select, textarea") &&
-              dialog.querySelector("button, [role='button']"),
+            dialog.querySelector("button, [role='button']"),
           ),
       )
     : [];
@@ -2174,7 +2176,7 @@ export function collectApplyDocumentSnapshot(
       let box: Element | null = null;
       for (
         let node = parentOf(input), depth = 0;
-        node && depth < 6;
+        node && depth < 8;
         node = parentOf(node), depth += 1
       ) {
         if (node.matches("form, body, main")) break;

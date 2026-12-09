@@ -347,7 +347,7 @@ async function waitForFileChooserOnTrigger(
                 if (target instanceof Element) {
                   for (
                     let box = parentOf(target), depth = 0;
-                    box && depth < 6;
+                    box && depth < 8;
                     box = parentOf(box), depth += 1
                   ) {
                     if (box.matches("form, body, main")) break;
@@ -471,7 +471,7 @@ export async function readUploadTargetSnapshot(
       let box: Element = element;
       for (
         let node = parentOf(element), depth = 0;
-        node && depth < 6;
+        node && depth < 8;
         node = parentOf(node), depth += 1
       ) {
         if (node.matches("form, body, main")) break;

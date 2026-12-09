@@ -1,5 +1,7 @@
 import {
+  aiAccessNextRetryAt,
   aiAccessStatus,
+  checkAiAccessAgain,
   letAiCallsThroughNow,
   onAiAccessChange,
   onAiAccessRecheck,
@@ -22,6 +24,10 @@ export interface AiAccessWatch {
   onRecheck(recheck: () => boolean): () => void;
   /** The person started work again: its calls reach the service now. */
   letCallsThrough(): void;
+  /** Optional explicit recheck trigger for paused callers resuming manually. */
+  checkAgain?(): boolean;
+  /** Earliest wall-clock timestamp (ms) when a blocked account is due for a recovery probe. */
+  nextRetryAtMs?(): number | null;
 }
 
 /** The app's own: every model call reports to it. */
@@ -31,4 +37,6 @@ export const APP_AI_ACCESS: AiAccessWatch = {
   onRefused: onAiAccessRefused,
   onRecheck: onAiAccessRecheck,
   letCallsThrough: letAiCallsThroughNow,
+  checkAgain: checkAiAccessAgain,
+  nextRetryAtMs: aiAccessNextRetryAt,
 };

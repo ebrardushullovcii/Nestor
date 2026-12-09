@@ -3,15 +3,17 @@ import { createHash } from "node:crypto";
 /**
  * Whether the AI account behind Nestor's model calls lets them through.
  *
- * A 402 (out of credit), 401 (key not accepted) or 403 (no access to the
- * model) refuses calls until the account holder acts. When the key is the
- * person's own (from their settings or local environment), that is a step
- * only they can take: it reaches them once, in Needs you, with the
- * provider's own words and link. When the key is Nestor's bundled one, the
- * person has nothing to do: the app says Nestor's AI service is paused.
+ * A 402 (out of credit), 401 (key not accepted), 403 (no access to the
+ * model), or a 429 carrying an account/plan usage-limit refusal or a
+ * long reset window refuses calls until the account holder acts. When the
+ * key is the person's own (from their settings or local environment), that
+ * is a step only they can take: it reaches them once, in Needs you, with
+ * the provider's own words and link. When the key is Nestor's bundled one,
+ * the person has nothing to do: the app says Nestor's AI service is paused.
  * Either way the work that failed for it waits here, its queue kept, and is
- * picked up again when a later call succeeds. An outage (429, 5xx, a
- * timeout) is not an access failure and stays an ordinary retry.
+ * picked up again when a later call succeeds. A short transient outage
+ * (short 429, 5xx, a timeout) is not an access failure and stays an
+ * ordinary retry.
  */
 export type AiAccessReason = "funding" | "authentication" | "permission";
 
@@ -124,24 +126,133 @@ export function isAiProviderAccessMessage(
 }
 
 /**
- * The service's words for an account with no credit or allowance left.
- * These are account refusals, not a busy provider: the transport does not
- * retry them, and they are the funding step whatever status carried them
- * (some services send 401 or 429 for an empty balance).
+ * A 429 `Retry-After` of 30 minutes or more represents a plan/account quota
+ * window (for example a multi-hour or weekly reset), not a short transient
+ * burst. Fail fast as an `ai_account` funding pause instead of silently
+ * parking work for hours or days.
+ */
+export const LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS = 30 * 60_000;
+
+/** Formats a positive wait duration concisely for humans (e.g. `4d 21h`, `2h 30m`, `45m`). */
+export function formatRetryAfterDuration(ms: number): string {
+  const safeMs = Math.max(0, Math.round(ms));
+  const totalSeconds = Math.max(1, Math.round(safeMs / 1_000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours < 24) {
+    const minutes = totalMinutes % 60;
+    return minutes > 0 ? `${totalHours}h ${minutes}m` : `${totalHours}h`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+}
+
+/** Some gateways give their delay only in the error body. */
+export function parseAdvisedRetryAfterMs(message: string): number | null {
+  const match =
+    /(?:retry(?: shortly)?\s*\(?\s*(?:after|in)|try again in)\s*(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?|minutes?|m|hours?|h|days?|d)\b/i.exec(
+      message,
+    );
+  if (!match) return null;
+  const unit = match[2]!.toLowerCase();
+  const multiplier =
+    unit.startsWith("ms") || unit.startsWith("millisecond")
+      ? 1
+      : unit.startsWith("m")
+        ? 60_000
+        : unit.startsWith("h")
+          ? 3_600_000
+          : unit.startsWith("d")
+            ? 86_400_000
+            : 1_000;
+  return Number(match[1]) * multiplier;
+}
+
+/** True when a 429 carries a multi-hour/long-window `Retry-After` that should pause the AI account. */
+export function isLongRetryAfterAccountPause(
+  status: number,
+  retryAfterMs: number | null | undefined,
+): boolean {
+  return (
+    status === 429 &&
+    typeof retryAfterMs === "number" &&
+    Number.isFinite(retryAfterMs) &&
+    retryAfterMs >= LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS
+  );
+}
+
+/** Structured provider error codes/types/names that identify an account/plan quota refusal. */
+export const ACCOUNT_REFUSAL_CODE_PATTERN =
+  /^(?:insufficient[_ -]?quota|go_?usage_?limit_?error|usage[_ -]?limit(?:[_ -]?(?:reached|exceeded|exhausted|error))?|quota[_ -]?exceeded|billing[_ -]?hard[_ -]?limit[_ -]?reached|plan[_ -]?limit[_ -]?(?:reached|exceeded|exhausted)|credit[_ -]?balance[_ -]?too[_ -]?low)$/iu;
+
+/** Explicit short-window rate/burst/concurrency limits that remain transient retries. */
+const SHORT_WINDOW_RATE_LIMIT_PATTERN =
+  /\b(?:per[- ]?(?:second|sec|minute|min)|requests?\/(?:s|sec|m|min)|tokens?\/(?:s|sec|m|min)|(?:rpm|tpm|rps|tps)\b|rate[- ]?limit(?:ed|s|ing)?|concurrency\s+limit|too\s+many\s+requests)\b/iu;
+
+/** Unambiguous account/plan/billing quota exhaustion phrases that override generic rate-limit wording. */
+const HARD_ACCOUNT_REFUSAL_PATTERN =
+  /insufficient[_ ](?:quota|balance|credits?|funds)|GoUsageLimitError|(?:weekly|monthly|daily|plan|account|billing|spend|credit)\s+(?:usage\s+)?(?:limit|quota|allowance|cap).{0,60}(?:reached|exceeded|exhausted|used up|hit|insufficient)|(?:reached|exceeded|exhausted|used up|hit).{0,40}(?:weekly|monthly|daily|plan|account|billing|spend|credit)\s+(?:usage\s+)?(?:limit|quota|allowance|cap)|(?:plan|monthly quota|account quota|allowance|credits|balance).{0,80}(?:exhausted|used up|insufficient)|(?:exhausted|used up).{0,80}(?:plan|allowance|credits)|quota.{0,80}next month|credit balance is too low|billing[_ -]?hard[_ -]?limit[_ -]?reached|turn on extra usage|upgrade to go plus/i;
+
+/** Broader usage-limit wording that counts as account refusal unless paired with short-window rate-limit text. */
+const GENERIC_USAGE_LIMIT_PATTERN =
+  /\busage[_ -]?limit[_ -]?(?:reached|exceeded|exhausted|error)\b|\busage\s+limit\s+(?:has\s+been\s+)?(?:reached|exceeded|exhausted|hit)\b/iu;
+
+/**
+ * The service's words for an account with no credit, plan quota, or usage
+ * allowance left. These are account refusals, not a busy provider: the
+ * transport does not retry them, and they are the funding step whatever status
+ * carried them (some services send 401 or 429 for an empty balance or weekly
+ * usage limit).
  */
 export const ACCOUNT_REFUSAL_PATTERN =
-  /insufficient[_ ](?:quota|balance|credits?|funds)|(?:plan|monthly quota|account quota|allowance|credits|balance).{0,80}(?:exhausted|used up|insufficient)|(?:exhausted|used up).{0,80}(?:plan|allowance|credits)|quota.{0,80}next month|credit balance is too low/i;
+  /insufficient[_ ](?:quota|balance|credits?|funds)|GoUsageLimitError|usage[_ -]?limit[_ -]?(?:reached|exceeded|exhausted|error)|usage\s+limit\s+(?:has\s+been\s+)?(?:reached|exceeded|exhausted|hit)|(?:weekly|monthly|daily|plan|account|billing|spend|credit)\s+(?:usage\s+)?(?:limit|quota|allowance|cap).{0,60}(?:reached|exceeded|exhausted|used up|hit|insufficient)|(?:reached|exceeded|exhausted|used up|hit).{0,40}(?:weekly|monthly|daily|plan|account|billing|spend|credit)\s+(?:usage\s+)?(?:limit|quota|allowance|cap)|(?:plan|monthly quota|account quota|allowance|credits|balance).{0,80}(?:exhausted|used up|insufficient)|(?:exhausted|used up).{0,80}(?:plan|allowance|credits)|quota.{0,80}next month|credit balance is too low|billing[_ -]?hard[_ -]?limit[_ -]?reached|turn on extra usage|upgrade to go plus/i;
 
-/** How a status and the service's words read as an account failure, or null. */
+/**
+ * True when an error message and/or structured provider error code indicates
+ * account/plan quota exhaustion rather than a short per-minute/per-second burst.
+ */
+export function isAccountQuotaRefusal(
+  message: string,
+  errorCode: string | null | undefined = null,
+): boolean {
+  if (
+    typeof errorCode === "string" &&
+    ACCOUNT_REFUSAL_CODE_PATTERN.test(errorCode.trim())
+  ) {
+    return true;
+  }
+  if (HARD_ACCOUNT_REFUSAL_PATTERN.test(message)) {
+    return true;
+  }
+  if (GENERIC_USAGE_LIMIT_PATTERN.test(message)) {
+    return !SHORT_WINDOW_RATE_LIMIT_PATTERN.test(message);
+  }
+  return false;
+}
+
+/** How a status, the service's words, Retry-After, and error code read as an account failure, or null. */
 export function describeAiAccessFailure(
   status: number,
   providerMessage: string,
   owner: AiKeyOwner = "person",
+  retryAfterMs: number | null = null,
+  errorCode: string | null = null,
 ): Omit<AiAccessBlock, "id" | "provider" | "since"> | null {
-  const outOfCredit = ACCOUNT_REFUSAL_PATTERN.test(providerMessage);
+  const outOfCredit = isAccountQuotaRefusal(providerMessage, errorCode);
+  const effectiveRetryAfterMs =
+    retryAfterMs ??
+    (status === 429 ? parseAdvisedRetryAfterMs(providerMessage) : null);
+  const longRetryAfter = isLongRetryAfterAccountPause(
+    status,
+    effectiveRetryAfterMs,
+  );
   const reason: AiAccessReason | null =
     status === 402 ||
-    ((status === 401 || status === 403 || status === 429) && outOfCredit)
+    ((status === 401 || status === 403 || status === 429) &&
+      (outOfCredit || longRetryAfter))
       ? "funding"
       : status === 401
         ? "authentication"
@@ -151,7 +262,14 @@ export function describeAiAccessFailure(
   if (!reason) return null;
   // Nestor's own account is not the person's to fix: its words and links
   // (an account id, a billing page) are not shown to them.
-  const words = owner === "person" ? providerWords(providerMessage) : null;
+  const words =
+    owner === "person"
+      ? formatProviderWords(
+          providerMessage,
+          longRetryAfter ? effectiveRetryAfterMs : null,
+          reason === "funding" && outOfCredit,
+        )
+      : null;
   return {
     reason,
     owner,
@@ -161,12 +279,52 @@ export function describeAiAccessFailure(
   };
 }
 
+function stripRefusalCodePrefix(message: string): string {
+  const match = /^\[([^\]]+)\]\s*/u.exec(message);
+  if (match && ACCOUNT_REFUSAL_CODE_PATTERN.test(match[1]!.trim())) {
+    return message.slice(match[0].length);
+  }
+  return message;
+}
+
 function providerWords(message: string): string | null {
-  const text = message.replace(/^\[insufficient_quota\]\s*/u, "").trim();
+  const text = stripRefusalCodePrefix(message).trim();
   // The transport's own sentence when the service sent no words.
   if (!text || /^Model request failed with status \d+$/u.test(text))
     return null;
   return text.length > 2_000 ? `${text.slice(0, 1_999)}…` : text;
+}
+
+function formatProviderWords(
+  message: string,
+  longRetryAfterMs: number | null,
+  isQuotaRefusal = false,
+): string | null {
+  const words = providerWords(message);
+  if (
+    longRetryAfterMs === null ||
+    !Number.isFinite(longRetryAfterMs) ||
+    longRetryAfterMs < LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS
+  ) {
+    if (!words && isQuotaRefusal) {
+      return "AI provider usage limit reached. Update your AI plan or switch models in Settings > AI.";
+    }
+    return words;
+  }
+  const window = formatRetryAfterDuration(longRetryAfterMs);
+  if (!words) {
+    return `AI provider usage limit reached — resets in ${window}. Update your AI plan or switch models in Settings > AI.`;
+  }
+  const alreadyStatesReset =
+    /\b(?:resets?\s+in|try\s+again\s+in|retry\s+(?:in|after))\b/iu.test(
+      words,
+    ) || words.toLowerCase().includes(window.toLowerCase());
+  const withWindow = alreadyStatesReset
+    ? words
+    : `${words.replace(/\.+$/u, "")} — resets in ${window}.`;
+  return withWindow.length > 2_000
+    ? `${withWindow.slice(0, 1_999)}…`
+    : withWindow;
 }
 
 function firstWebLink(text: string): string | null {
@@ -199,12 +357,15 @@ export function nextAiProviderRequestSeq(): number {
 interface CredentialRejection {
   status: number;
   providerMessage: string;
+  errorCode: string | null;
+  retryAfterMs: number | null;
   retryAt: number;
 }
 const blocks = new Map<
   string,
   AiAccessBlock & {
     retryAt: number;
+    quotaResetAt: number | null;
     blockedAtSeq: number;
     rejections: WeakMap<typeof fetch, CredentialRejection>;
   }
@@ -308,17 +469,26 @@ export function noteAiProviderAccessFailure(input: {
   provider: string;
   status: number;
   providerMessage: string;
+  errorCode?: string | null;
+  retryAfterMs?: number | null;
   retryAt: number;
   fetchImpl: typeof fetch;
   owner?: AiKeyOwner;
 }): void {
+  const retryAfterMs = input.retryAfterMs ?? null;
+  const errorCode = input.errorCode ?? null;
   const failure = describeAiAccessFailure(
     input.status,
     input.providerMessage,
     input.owner,
+    retryAfterMs,
+    errorCode,
   );
   if (!failure) return;
   const existing = blocks.get(input.credentials);
+  const quotaResetAt = isLongRetryAfterAccountPause(input.status, retryAfterMs)
+    ? Math.max(Date.now() + retryAfterMs!, existing?.quotaResetAt ?? 0)
+    : (existing?.quotaResetAt ?? null);
   const next = {
     id: blockId(input.credentials),
     provider: input.provider,
@@ -332,13 +502,20 @@ export function noteAiProviderAccessFailure(input: {
     since: existing?.since ?? new Date().toISOString(),
     blockedAtSeq: nextAiProviderRequestSeq(),
     retryAt: Math.max(input.retryAt, existing?.retryAt ?? 0),
+    quotaResetAt,
     rejections:
       existing?.rejections ?? new WeakMap<typeof fetch, CredentialRejection>(),
   };
-  if (input.status === 401 || input.status === 402) {
+  if (
+    input.status === 401 ||
+    input.status === 402 ||
+    failure.reason === "funding"
+  ) {
     next.rejections.set(input.fetchImpl, {
       status: input.status,
       providerMessage: input.providerMessage,
+      errorCode,
+      retryAfterMs,
       retryAt: input.retryAt,
     });
   }
@@ -389,6 +566,20 @@ export function noteAiProviderRequestSucceeded(
 
 export function aiAccessStatus(): AiAccessStatus {
   return status;
+}
+
+/**
+ * Earliest wall-clock timestamp (ms) when an active AI account block is due
+ * for a scheduled recovery probe (the quota reset time when known, otherwise
+ * the transport's retry pause), or null when not blocked.
+ */
+export function aiAccessNextRetryAt(): number | null {
+  if (status !== "blocked" || blocks.size === 0) return null;
+  return Math.min(
+    ...[...blocks.values()].map((block) =>
+      Math.max(block.retryAt, block.quotaResetAt ?? 0),
+    ),
+  );
 }
 
 /** The accounts refusing calls now, oldest first. */

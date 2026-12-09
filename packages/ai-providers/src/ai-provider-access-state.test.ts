@@ -4,9 +4,12 @@ import {
   aiAccessBlocks,
   aiAccessStatus,
   checkAiAccessAgain,
+  formatRetryAfterDuration,
   getAiProviderAccessFailure,
   isAiProviderAccessMessage,
+  isAiProviderRateLimited,
   isAiServiceBusy,
+  LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS,
   onAiAccessChange,
   onAiAccessRecheck,
   onAiAccessRefused,
@@ -252,6 +255,47 @@ describe("an AI account that refuses calls", () => {
     expect(isAiServiceBusy(quota)).toBe(false);
   });
 
+  test("usage limit refusals and >=30m Retry-After 429s classify as funding with formatted reset duration", () => {
+    expect(formatRetryAfterDuration(423_090_000)).toBe("4d 21h");
+    expect(formatRetryAfterDuration(7_200_000)).toBe("2h");
+    expect(formatRetryAfterDuration(5_400_000)).toBe("1h 30m");
+    expect(formatRetryAfterDuration(LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS)).toBe(
+      "30m",
+    );
+
+    const goUsage = new ModelRequestHttpError(
+      "[GoUsageLimitError] Plan usage limit reached (weekly, resets in 4d 21h).",
+      429,
+      423_090_000,
+    );
+    expect(getAiProviderAccessFailure(goUsage)).toMatchObject({
+      reason: "funding",
+      providerMessage: "Plan usage limit reached (weekly, resets in 4d 21h).",
+    });
+    expect(isAiServiceBusy(goUsage)).toBe(false);
+    expect(isAiProviderRateLimited(goUsage)).toBe(false);
+
+    const emptyLong429 = new ModelRequestHttpError(
+      "Model request failed with status 429",
+      429,
+      423_090_000,
+    );
+    expect(getAiProviderAccessFailure(emptyLong429)).toMatchObject({
+      reason: "funding",
+      providerMessage:
+        "AI provider usage limit reached — resets in 4d 21h. Update your AI plan or switch models in Settings > AI.",
+    });
+
+    const short429 = new ModelRequestHttpError(
+      "Too many requests",
+      429,
+      60_000,
+    );
+    expect(getAiProviderAccessFailure(short429)).toBeNull();
+    expect(isAiServiceBusy(short429)).toBe(true);
+    expect(isAiProviderRateLimited(short429)).toBe(true);
+  });
+
   test("Nestor's own bundled key out of credit asks nothing of the person: it says the AI is paused and shows none of the account's words or links", async () => {
     markAiKeyAsNestors("nestor-bundled-key");
     const fetchImpl = vi.fn<typeof fetch>(() =>
@@ -332,7 +376,9 @@ describe("an AI account that refuses calls", () => {
     for (const message of Object.values(AI_ACCESS_MESSAGES)) {
       expect(isAiProviderAccessMessage(message)).toBe(true);
       expect(
-        isAiProviderAccessMessage(`The resume could not be written: ${message}`),
+        isAiProviderAccessMessage(
+          `The resume could not be written: ${message}`,
+        ),
       ).toBe(true);
     }
     expect(

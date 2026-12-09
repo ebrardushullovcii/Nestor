@@ -342,4 +342,41 @@ describe("DailyRunControl", () => {
     await screen.findAllByText(/Searching \(14 found\)/);
     expect(capInput.value).toBe("40");
   });
+
+  it("shows Needs you and Settings > AI quick links when Daily run is paused for an AI usage limit", async () => {
+    setupBridge(
+      makeState({
+        paused: true,
+        pauseReason:
+          "Weekly usage limit reached — resets in 4d 21h. Open Needs you or Settings > AI.",
+        activeCycle: {
+          id: "cycle_quota",
+          trigger: "manual",
+          status: "paused",
+          phase: "paused",
+          startedAt: new Date().toISOString(),
+          finishedAt: null,
+          searchId: "search_quota",
+          foundCount: 10,
+          shortlistedCount: 0,
+          appliedCount: 0,
+          sentCount: 0,
+          needsYouCount: 0,
+          skippedBlockedEmployersCount: 0,
+          skippedCapCount: 0,
+          error: null,
+        },
+      }),
+    );
+
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /Daily run/i }));
+    expect(await screen.findByText(/resets in 4d 21h/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Settings > AI/i }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/job-finder/settings#settings-ai-behavior",
+      ),
+    );
+  });
 });

@@ -1,11 +1,23 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  aiAccessBlocks,
+  aiAccessStatus,
+  getAiProviderAccessFailure,
+  isAiProviderRateLimited,
+  isAiServiceBusy,
+  resetAiAccessForTests,
+} from "./ai-provider-access-failure";
 import { performModelRequest } from "./model-request-transport";
 import { withModelProviderProgress } from "./model-request-events";
 import { runAgentLoop, runModelTurn } from "@nestor/agent-runtime";
 import { createOpenAiCompatibleJobFinderAiClient } from "./openai-compatible";
 
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+  resetAiAccessForTests();
+  vi.useFakeTimers();
+});
 afterEach(() => {
+  resetAiAccessForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -250,7 +262,7 @@ test("Stop cancels a provider wait immediately and clears its progress", async (
   const controller = new AbortController();
   const fetchImpl = vi.fn(() =>
     Promise.resolve(
-      json({ error: "slow down" }, 429, { "Retry-After": "3600" }),
+      json({ error: "slow down" }, 429, { "Retry-After": "300" }),
     ),
   );
   const progress = vi.fn();
@@ -479,4 +491,181 @@ test("an apply model turn stays running through ten 429s and finishes once, with
   await vi.advanceTimersByTimeAsync(1);
   expect((await pending).ending).toBe("finished");
   expect(execute).toHaveBeenCalledOnce();
+});
+
+test("429 GoUsageLimitError / multi-day Retry-After fails fast as ai_account funding refusal with sanitized diagnostics", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const upgradeUrl = "https://model.example.test/console/wrk_synthetic/go";
+  const bodyMessage = `Plan usage limit reached (weekly, resets in 4d 21h). To keep going now, turn on Extra Usage or upgrade to Go Plus at ${upgradeUrl}?token=secret123.`;
+  const fetchImpl = vi.fn(() =>
+    Promise.resolve(
+      json(
+        {
+          error: {
+            type: "GoUsageLimitError",
+            limitName: "weekly",
+            message: bodyMessage,
+          },
+        },
+        429,
+        { "Retry-After": "423090" },
+      ),
+    ),
+  );
+  const failure = await performModelRequest({
+    ...input,
+    headers: { Authorization: "Bearer sk-synthetic-secret-key-99999" },
+    purpose: "search",
+    fetchImpl,
+  }).catch((error: unknown) => error);
+
+  expect(failure).toBeInstanceOf(Error);
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+  const accessFailure = getAiProviderAccessFailure(failure);
+  expect(accessFailure).toMatchObject({
+    reason: "funding",
+    owner: "person",
+    actionUrl: `${upgradeUrl}?token=secret123`,
+  });
+  expect(accessFailure?.providerMessage).toContain("4d 21h");
+  expect(aiAccessStatus()).toBe("blocked");
+
+  const diagCall = warn.mock.calls.find(([tag]) => tag === "[AI http 429]");
+  expect(diagCall).toBeTruthy();
+  const diagJson = String(diagCall?.[1] ?? "");
+  expect(diagJson).not.toContain("sk-synthetic-secret-key-99999");
+  expect(diagJson).not.toContain("token=secret123");
+  expect(JSON.parse(diagJson)).toMatchObject({
+    httpStatus: 429,
+    errorCode: "GoUsageLimitError",
+    retryAfterMs: 423_090_000,
+    retryAfterFormatted: "4d 21h",
+    disposition: "ai_account_refusal",
+  });
+  warn.mockRestore();
+});
+
+test("generic 429 with long Retry-After (>= 30m) fails fast as ai_account pause while short 429 (5s, 60s) retries cleanly", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  // Short 429 retries cleanly
+  const shortFetch = vi
+    .fn()
+    .mockImplementationOnce(() =>
+      json({ error: { message: "Too many requests" } }, 429, {
+        "Retry-After": "5",
+      }),
+    )
+    .mockImplementationOnce(() =>
+      json({ error: { message: "Too many requests" } }, 429, {
+        "Retry-After": "60",
+      }),
+    )
+    .mockImplementation(complete);
+  const shortPending = performModelRequest({ ...input, fetchImpl: shortFetch });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect((await shortPending).choices?.[0]?.message?.content).toBe("Complete");
+  expect(shortFetch).toHaveBeenCalledTimes(3);
+  expect(aiAccessBlocks()).toEqual([]);
+
+  // Long Retry-After (423090s = 4d 21h) fails fast with formatted reset window
+  const longFetch = vi.fn(() =>
+    Promise.resolve(
+      json({ error: { message: "Weekly usage limit reached" } }, 429, {
+        "Retry-After": "423090",
+      }),
+    ),
+  );
+  const longErr = await performModelRequest({
+    ...input,
+    headers: { Authorization: "Bearer key-long-window" },
+    fetchImpl: longFetch,
+  }).catch((error: unknown) => error);
+  expect(longFetch).toHaveBeenCalledOnce();
+  expect(getAiProviderAccessFailure(longErr)).toMatchObject({
+    reason: "funding",
+    providerMessage: "Weekly usage limit reached — resets in 4d 21h.",
+  });
+  expect(isAiServiceBusy(longErr)).toBe(false);
+  expect(isAiProviderRateLimited(longErr)).toBe(false);
+
+  // Subsequent call on the same refused credentials hits cached rejection without calling provider again
+  const cachedErr = await performModelRequest({
+    ...input,
+    headers: { Authorization: "Bearer key-long-window" },
+    fetchImpl: longFetch,
+  }).catch((error: unknown) => error);
+  expect(longFetch).toHaveBeenCalledOnce();
+  expect(getAiProviderAccessFailure(cachedErr)).toMatchObject({
+    reason: "funding",
+    providerMessage: "Weekly usage limit reached — resets in 4d 21h.",
+  });
+  warn.mockRestore();
+});
+
+test("code-only GoUsageLimitError fails fast, short per-minute usage limit retries cleanly, and 429 diagnostics redact opaque headers/cookies", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+  // 1. Code-only GoUsageLimitError (no error.message) fails fast as ai_account funding refusal.
+  const codeOnlyFetch = vi.fn(() =>
+    Promise.resolve(
+      json({ error: { code: "GoUsageLimitError" } }, 429, {
+        "Retry-After": "120",
+      }),
+    ),
+  );
+  const codeOnlyErr = await performModelRequest({
+    ...input,
+    headers: { Authorization: "Bearer key-code-only" },
+    fetchImpl: codeOnlyFetch,
+  }).catch((error: unknown) => error);
+  expect(codeOnlyFetch).toHaveBeenCalledOnce();
+  expect(getAiProviderAccessFailure(codeOnlyErr)).toMatchObject({
+    reason: "funding",
+    owner: "person",
+  });
+  resetAiAccessForTests();
+
+  // 2. Short-window per-minute token usage limit with Retry-After: 10 stays transient and retries cleanly.
+  const rpmFetch = vi
+    .fn()
+    .mockImplementationOnce(() =>
+      json(
+        {
+          error: {
+            message:
+              "Per-minute token usage limit exceeded (x-api-key: opaque_secret_123, Cookie: sid=abc; csrf=xyz).",
+            code: "sk-leaked-secret-code-12345",
+          },
+        },
+        429,
+        { "Retry-After": "10" },
+      ),
+    )
+    .mockImplementation(complete);
+  const rpmPending = performModelRequest({
+    ...input,
+    headers: { Authorization: "Bearer key-rpm-test" },
+    fetchImpl: rpmFetch,
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect((await rpmPending).choices?.[0]?.message?.content).toBe("Complete");
+  expect(rpmFetch).toHaveBeenCalledTimes(2);
+  expect(aiAccessBlocks()).toEqual([]);
+
+  // 3. Diagnostic log scrubbed opaque x-api-key, Cookie values, and secret-like errorCode.
+  const rpmDiagCall = warn.mock.calls.find(
+    ([tag, payload]) =>
+      tag === "[AI http 429]" &&
+      String(payload ?? "").includes("retry_scheduled"),
+  );
+  expect(rpmDiagCall).toBeTruthy();
+  const rpmDiagJson = String(rpmDiagCall?.[1] ?? "");
+  expect(rpmDiagJson).not.toContain("opaque_secret_123");
+  expect(rpmDiagJson).not.toContain("sid=abc");
+  expect(rpmDiagJson).not.toContain("csrf=xyz");
+  expect(rpmDiagJson).not.toContain("sk-leaked-secret-code-12345");
+  expect(JSON.parse(rpmDiagJson)).not.toHaveProperty("errorCode");
+  warn.mockRestore();
 });

@@ -869,6 +869,7 @@ async function runApplyAgentPrivate(
         )),
     );
   const uploadAttempts = new Map<string, UploadAttemptRecord[]>();
+  let lastUploadFactsSignature: string | null = null;
   // Each press of a send control, by call ID: when, and the page it was on.
   const pressedSends = new Map<string, RecordedSendPress>();
   const sendToolCalls = new Map<string, string>();
@@ -4120,8 +4121,21 @@ async function runApplyAgentPrivate(
     const uploadFacts = outcome.observation.controls
       .filter((c) => c.upload)
       .map((c) => ({ field: questionPrompt(c), ...c.upload }));
-    if (!auxiliaryTab(outcome.observation) && uploadFacts.length)
-      note(`Upload facts: ${JSON.stringify(uploadFacts)}`);
+    if (!auxiliaryTab(outcome.observation)) {
+      if (uploadFacts.length) {
+        const serialized = JSON.stringify(uploadFacts);
+        const signature = `${screenKey(outcome.observation)}|${serialized}`;
+        if (
+          proposal.tool === "upload" ||
+          signature !== lastUploadFactsSignature
+        ) {
+          lastUploadFactsSignature = signature;
+          note(`Upload facts: ${serialized}`);
+        }
+      } else {
+        lastUploadFactsSignature = null;
+      }
+    }
     if (
       proposal.tool === "click" &&
       (outcome.kind === "moved" || outcome.kind === "refused") &&

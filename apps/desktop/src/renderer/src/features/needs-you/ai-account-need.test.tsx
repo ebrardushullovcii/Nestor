@@ -129,6 +129,16 @@ test("a key or access refusal says its own step and offers no link it was not gi
   expect(screen.queryByRole("button", { name: /^Open/u })).toBeNull();
 });
 
+test("offers Settings > AI navigation when onOpenSettings is provided", () => {
+  bridge([]);
+  const onOpenSettings = vi.fn();
+  render(
+    <AiAccountNeedItem need={outOfCredit} onOpenSettings={onOpenSettings} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Settings > AI" }));
+  expect(onOpenSettings).toHaveBeenCalledOnce();
+});
+
 test("the Needs you badge counts the AI account step once, and drops it when it resolves", async () => {
   const needs = [outOfCredit];
   const { aiAccount, change } = bridge(needs);

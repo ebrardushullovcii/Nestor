@@ -1112,3 +1112,185 @@ test("isSameFormSiteOrigin matches sibling subdomains on registrable hosts while
     ),
   ).toBe(false);
 });
+
+test("Workday-style custom dropzone with deeply nested trigger and async id+fileName receipt settles as accepted on the first read", async () => {
+  const backend = await startServer();
+  backend.answers.set("/attachments", {
+    status: 200,
+    body: JSON.stringify({
+      id: "att-wd-001",
+      fileName: "Alex-Resume.pdf",
+      fileSize: 64,
+      contentType: "application/pdf",
+    }),
+  });
+  const html = `<!doctype html><form>
+    <div data-automation-id="resumeSection">
+      <label for="resume-input">Resume/CV</label>
+      <div class="dropzone-outer">
+        <div class="dropzone-mid">
+          <input id="resume-input" name="resume" type="file" style="display:none" />
+          <div class="w1"><div class="w2"><div class="w3"><div class="w4"><div class="w5">
+            <button id="select-files" type="button">Select files</button>
+          </div></div></div></div></div>
+        </div>
+        <div id="status">Upload a file (5MB max) Drop files here or Select files Required</div>
+      </div>
+    </div>
+  </form><script>
+    const input = document.getElementById("resume-input");
+    const status = document.getElementById("status");
+    document.getElementById("select-files").addEventListener("click", () => input.click());
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const body = new FormData();
+      body.append("file", file);
+      input.value = "";
+      status.textContent = file.name + " Uploading...";
+      await new Promise((r) => setTimeout(r, 120));
+      const res = await fetch(${JSON.stringify(`${backend.url}/attachments`)}, { method: "POST", body });
+      if (res.ok) {
+        status.textContent = file.name + "\\n64 B\\nSuccessfully Uploaded!";
+      }
+    });
+  </script>`;
+  const site = await startServer(html);
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await session.installPrepareOnlyGuard({
+    intermediateMutationsAuthorized: false,
+    attachmentUploadsAuthorized: true,
+    allowedOrigins: [],
+  });
+  await page.goto(`${site.url}/form`);
+  const before = await session.readPage();
+  const selectButton = before.actions.find(
+    (entry) => entry.label === "Select files",
+  );
+  expect(selectButton).toBeTruthy();
+
+  const uploadResult = await session.uploadFile(
+    selectButton!.ref ?? `a${selectButton!.index}`,
+    resumeFile("Alex-Resume.pdf"),
+  );
+  expect(uploadResult.ok).toBe(true);
+  // First read immediately after uploadFile already observes settled network:"accepted" and UI confirmation.
+  const after = await session.readPage();
+  const fileControl = after.controls.find((c) => c.id === "resume-input");
+  expect(fileControl?.upload?.network).toBe("accepted");
+  expect(fileControl?.upload?.nearby).toContain("Successfully Uploaded!");
+});
+
+test("presign -> delayed PUT carrier handoff settles as accepted on the first read without exiting mid-handoff", async () => {
+  const backend = await startServer();
+  backend.answers.set("/presign", {
+    status: 200,
+    body: JSON.stringify({
+      uploadUrl: `${backend.url}/storage/presigned-doc-42`,
+    }),
+  });
+  backend.answers.set("/storage/presigned-doc-42", {
+    status: 204,
+    body: "",
+  });
+  const html = `<!doctype html><form><div class="resume-field">
+    <label for="resume">Resume</label>
+    <input id="resume" name="resume" type="file" />
+    <div id="chip"></div>
+  </div></form><script>
+    const input = document.getElementById("resume");
+    const chip = document.getElementById("chip");
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const presign = await fetch(${JSON.stringify(`${backend.url}/presign`)}, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ fileName: file.name }),
+      }).then((r) => r.json());
+      await new Promise((r) => setTimeout(r, 120));
+      const put = await fetch(presign.uploadUrl, {
+        method: "PUT",
+        headers: { "content-type": "application/pdf" },
+        body: file,
+      });
+      if (put.ok) chip.textContent = file.name + " uploaded";
+    });
+  </script>`;
+  const site = await startServer(html);
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await session.installPrepareOnlyGuard({
+    intermediateMutationsAuthorized: false,
+    attachmentUploadsAuthorized: true,
+    allowedOrigins: [],
+  });
+  await page.goto(`${site.url}/form`);
+  const before = await session.readPage();
+  const resumeControl = before.controls.find((c) => c.id === "resume");
+  expect(resumeControl).toBeTruthy();
+
+  const uploadResult = await session.uploadFile(
+    resumeControl!.ref ?? `c${resumeControl!.index}`,
+    resumeFile("Jordan-Resume.pdf"),
+  );
+  expect(uploadResult.ok).toBe(true);
+  const after = await session.readPage();
+  const fileControl = after.controls.find((c) => c.id === "resume");
+  expect(fileControl?.upload?.network).toBe("accepted");
+  expect(fileControl?.upload?.nearby).toContain("Jordan-Resume.pdf uploaded");
+});
+
+test("lazy resume chooser does not hijack a sibling cover-letter file input in a shared wrapper", async () => {
+  const html = `<!doctype html><form>
+    <div class="attachments-section">
+      <div class="resume-row">
+        <div class="w1"><div class="w2"><div class="w3"><div class="w4">
+          <button id="resume-btn" type="button">Upload Resume</button>
+        </div></div></div></div>
+        <div id="resume-status"></div>
+      </div>
+      <div class="cover-letter-row">
+        <label for="cover-input">Cover Letter</label>
+        <input id="cover-input" name="coverLetter" type="file" />
+      </div>
+    </div>
+  </form><script>
+    document.getElementById("resume-btn").addEventListener("click", () => {
+      const dynamic = document.createElement("input");
+      dynamic.type = "file";
+      dynamic.addEventListener("change", () => {
+        document.getElementById("resume-status").textContent =
+          "Resume attached: " + (dynamic.files[0]?.name ?? "");
+      });
+      dynamic.click();
+    });
+  </script>`;
+  const site = await startServer(html);
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const before = await session.readPage();
+  const resumeBtn = before.actions.find((a) => a.label === "Upload Resume");
+  expect(resumeBtn).toBeTruthy();
+
+  const uploadResult = await session.uploadFile(
+    resumeBtn!.ref ?? `a${resumeBtn!.index}`,
+    resumeFile("Resume-Only.pdf"),
+  );
+  expect(uploadResult.ok).toBe(true);
+  const coverFiles = await page.evaluate(
+    () =>
+      (document.getElementById("cover-input") as HTMLInputElement).files
+        ?.length ?? 0,
+  );
+  const resumeStatus = await page.evaluate(
+    () => document.getElementById("resume-status")?.textContent ?? "",
+  );
+  expect(coverFiles).toBe(0);
+  expect(resumeStatus).toContain("Resume attached: Resume-Only.pdf");
+});

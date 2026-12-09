@@ -611,9 +611,41 @@ export function DailyRunControl() {
                 {formatDailyRunInlinePhase(activeCycle, isPaused)}
               </p>
               {state?.pauseReason ? (
-                <p className="mt-0.5 text-foreground-soft">
+                <p className="mt-0.5 text-foreground-soft break-words">
                   {state.pauseReason}
                 </p>
+              ) : null}
+              {isPaused &&
+              state?.pauseReason &&
+              /\b(?:Needs you|Settings\s*>\s*AI|AI account|usage limit)\b/iu.test(
+                state.pauseReason,
+              ) ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <button
+                    className="inline-flex items-center gap-1 rounded-(--radius-small) px-1 py-0.5 text-(length:--text-small) font-medium text-(--link) hover:text-(--link-hover) focus-ring"
+                    onClick={() => {
+                      setPlacement(null);
+                      void navigate("/job-finder/needs-you");
+                    }}
+                    type="button"
+                  >
+                    Needs you
+                    <ArrowUpRight aria-hidden="true" className="size-3" />
+                  </button>
+                  <button
+                    className="inline-flex items-center gap-1 rounded-(--radius-small) px-1 py-0.5 text-(length:--text-small) font-medium text-(--link) hover:text-(--link-hover) focus-ring"
+                    onClick={() => {
+                      setPlacement(null);
+                      void navigate(
+                        "/job-finder/settings#settings-ai-behavior",
+                      );
+                    }}
+                    type="button"
+                  >
+                    Settings &gt; AI
+                    <ArrowUpRight aria-hidden="true" className="size-3" />
+                  </button>
+                </div>
               ) : null}
               <p className="mt-1 tabular-nums text-foreground-soft">
                 {[

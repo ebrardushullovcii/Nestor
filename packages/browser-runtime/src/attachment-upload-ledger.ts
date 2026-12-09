@@ -80,7 +80,14 @@ interface FileIdentity {
 }
 
 const ledgers = new WeakMap<Page, UploadRecord[]>();
+const settleWaiters = new WeakMap<Page, Set<() => void>>();
 const applicationSubmitRequests = new WeakSet<Request>();
+
+function notifyUploadActivity(page: Page): void {
+  const waiters = settleWaiters.get(page);
+  if (!waiters?.size) return;
+  for (const wake of [...waiters]) wake();
+}
 
 /** A model-designated Send carries the whole form, not an upload verdict. */
 export function rememberApplicationSubmitRequest(request: Request): void {
@@ -459,7 +466,10 @@ export function watchAttachmentUploads(page: Page): void {
           }
         }
         tracked.set(request, record);
-        void observeRequestFiles(record, request);
+        notifyUploadActivity(page);
+        void observeRequestFiles(record, request).finally(() => {
+          notifyUploadActivity(page);
+        });
       }
     } catch {
       // An unreadable body is not an upload this ledger can judge.
@@ -469,9 +479,13 @@ export function watchAttachmentUploads(page: Page): void {
     const record = tracked.get(response.request());
     const status = response.status();
     if (!record || (status >= 300 && status < 400)) return;
-    void settle(page, record, response).catch(() => {
-      record.status = "unconfirmed";
-    });
+    void settle(page, record, response)
+      .catch(() => {
+        record.status = "unconfirmed";
+      })
+      .finally(() => {
+        notifyUploadActivity(page);
+      });
   });
   page.on("requestfailed", (request) => {
     const record = tracked.get(request);
@@ -486,6 +500,7 @@ export function watchAttachmentUploads(page: Page): void {
     record.aborted = /ERR_ABORTED/iu.test(errorText);
     record.status = "rejected";
     record.completedAt = ++answered;
+    notifyUploadActivity(page);
   });
 }
 
@@ -686,6 +701,95 @@ export function attachmentUploadOutcome(
   file: Partial<FileIdentity>,
 ): RawApplyUpload["network"] {
   return attachmentUploadEvidence(page, file)?.network;
+}
+
+/**
+ * Waits briefly for an async upload request started by `refs` to settle so the
+ * post-upload page read sees the completed server verdict and rendered chip
+ * on the first turn instead of returning `"pending"`. Returns immediately when
+ * no upload starts, and never throws on slow/held servers.
+ */
+export async function waitForPendingUploadSettle(
+  page: Page,
+  refs: readonly string[],
+  options?: number | { maxWaitMs?: number; startWaitMs?: number },
+): Promise<boolean> {
+  if (!ledgers.has(page) || page.isClosed()) return false;
+  const maxWaitMs =
+    typeof options === "number" ? options : (options?.maxWaitMs ?? 1_500);
+  const initialStartWaitMs =
+    typeof options === "number" ? 50 : (options?.startWaitMs ?? 50);
+  const entries = refs
+    .map((ref) => given.get(page)?.get(ref))
+    .filter((entry): entry is FileIdentity => Boolean(entry));
+  if (!entries.length) return false;
+
+  const outcomes = () =>
+    entries.map((entry) => attachmentUploadOutcome(page, entry));
+  const isPending = () => outcomes().some((o) => o === "pending");
+  const hasAnyOutcome = () => outcomes().some((o) => o !== undefined);
+  const hasCorrelated = () =>
+    refs.some((ref) => hasCorrelatedUploadActivity(page, ref));
+
+  let waiters = settleWaiters.get(page);
+  if (!waiters) settleWaiters.set(page, (waiters = new Set()));
+  const pageWaiters = waiters;
+  const waitForActivity = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        pageWaiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.max(1, ms));
+      pageWaiters.add(finish);
+    });
+
+  // Phase 1: wait briefly for async/delayed dropzone handlers (or presign -> PUT
+  // handoffs) to start their correlated upload request.
+  const startClock = Date.now();
+  let startDeadline = startClock + initialStartWaitMs;
+  while (!page.isClosed() && !hasAnyOutcome()) {
+    if (hasCorrelated()) {
+      startDeadline = Math.max(startDeadline, startClock + 400);
+    }
+    const remaining = startDeadline - Date.now();
+    if (remaining <= 0) break;
+    await waitForActivity(Math.min(remaining, 100));
+  }
+  if (page.isClosed() || !hasAnyOutcome()) return false;
+
+  // Phase 2: wait for pending upload request(s) to settle, including a brief
+  // presign -> carrier PUT handoff gap when a non-carrier mention resolves
+  // before the follow-up storage PUT starts.
+  const settleDeadline = Date.now() + maxWaitMs;
+  let handoffDeadline: number | null = null;
+  while (!page.isClosed()) {
+    const remaining = settleDeadline - Date.now();
+    if (remaining <= 0) break;
+    if (isPending()) {
+      handoffDeadline = null;
+      await waitForActivity(Math.min(remaining, 150));
+      continue;
+    }
+    if (!hasAnyOutcome() && hasCorrelated()) {
+      handoffDeadline ??= Math.min(settleDeadline, Date.now() + 350);
+      const handoffRemaining = handoffDeadline - Date.now();
+      if (handoffRemaining <= 0) break;
+      await waitForActivity(Math.min(handoffRemaining, 100));
+      continue;
+    }
+    break;
+  }
+  if (!page.isClosed() && !isPending() && hasAnyOutcome()) {
+    // Allow React/ATS dropzone state to commit the completed chip/status text.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return true;
+  }
+  return false;
 }
 
 /** Adds the server's word to every file control a page read found. */

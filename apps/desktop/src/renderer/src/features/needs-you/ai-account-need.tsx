@@ -27,7 +27,13 @@ function hostOf(url: string): string {
  * can take. It closes by itself once a call goes through again, and the
  * work that waited on it carries on without another press.
  */
-export function AiAccountNeedItem({ need }: { need: AiAccountNeed }) {
+export function AiAccountNeedItem({
+  need,
+  onOpenSettings,
+}: {
+  need: AiAccountNeed;
+  onOpenSettings?: () => void;
+}) {
   const [message, setMessage] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   return (
@@ -39,9 +45,9 @@ export function AiAccountNeedItem({ need }: { need: AiAccountNeed }) {
       <h2 className="font-medium">{TITLE[need.reason]}</h2>
       <p className="text-sm text-foreground-soft">
         The AI service at {hostOf(need.provider)} is refusing Nestor&apos;s
-        requests, and only you can fix that. Resumes, fit scores and
-        applications that need the AI wait, then carry on by themselves once it
-        answers again.
+        requests, and only you can fix that (or switch AI settings in Settings
+        &gt; AI). Resumes, fit scores, searches and applications that need the
+        AI wait, then carry on by themselves once it answers again.
       </p>
       {need.providerMessage ? (
         <blockquote
@@ -68,6 +74,11 @@ export function AiAccountNeedItem({ need }: { need: AiAccountNeed }) {
             }}
           >
             {OPEN_LABEL[need.reason]}
+          </Button>
+        ) : null}
+        {onOpenSettings ? (
+          <Button size="sm" variant="outline" onClick={onOpenSettings}>
+            Settings &gt; AI
           </Button>
         ) : null}
         <Button
