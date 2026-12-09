@@ -879,4 +879,112 @@ describe("verified-upload-receipts", () => {
     expect(filtered?.attachments).toEqual([]);
     expect(filtered?.attachmentReceipt?.mode).toBe("upload_unconfirmed");
   });
+
+  it("scopes cross-attempt receipts and invalidations across multi-step ApplicationMethods <-> Register routes while isolating distinct postings", () => {
+    const step1Url =
+      "https://apply.employer-portal.test/en_US/careers/ApplicationMethods";
+    const step2Url =
+      "https://apply.employer-portal.test/en_US/careers/Register";
+    const art1 = makeArtifact("art-ms-1", "candidate-resume.pdf", SHA_A);
+
+    const step1Receipt = {
+      field: "Upload CV",
+      label: "Your CV",
+      fileName: "candidate-resume.pdf",
+      documentId: `document_resume_${art1.id}`,
+      savedSha256: SHA_A,
+      origin: "https://apply.employer-portal.test",
+      pageUrl: step1Url,
+    };
+
+    // Invalidation recorded on Step 2 (/Register) invalidates Step 1 (/ApplicationMethods) receipt.
+    const invalidated = filterInvalidatedUploadReceipts([step1Receipt], [
+      {
+        origin: "https://apply.employer-portal.test",
+        pageUrl: step2Url,
+        fileName: "candidate-resume.pdf",
+        reason: "removed",
+      },
+    ]);
+    expect(invalidated).toEqual([]);
+
+    // Re-uploading a newer resume on Step 2 supersedes Step 1's earlier-attempt receipt.
+    const art2 = makeArtifact("art-ms-2", "candidate-resume-v2.pdf", SHA_B);
+    const collected = collectVerifiedUploadReceipts({
+      currentAttempt: 3,
+      earlierAttemptProgress: [
+        {
+          attempt: 1,
+          pageUrl: step1Url,
+          step: { label: null, index: null, total: null },
+          filledFields: [],
+          uploadedFiles: [
+            {
+              field: "Upload CV",
+              fileName: "candidate-resume.pdf",
+              documentId: `document_resume_${art1.id}`,
+            },
+          ],
+          uploadReceipts: [step1Receipt],
+        },
+        {
+          attempt: 2,
+          pageUrl: step2Url,
+          step: { label: null, index: null, total: null },
+          filledFields: [],
+          uploadedFiles: [
+            {
+              field: "Upload CV",
+              fileName: "candidate-resume-v2.pdf",
+              documentId: `document_resume_${art2.id}`,
+            },
+          ],
+          uploadReceipts: [
+            {
+              field: "Upload CV",
+              label: "Your CV",
+              fileName: "candidate-resume-v2.pdf",
+              documentId: `document_resume_${art2.id}`,
+              savedSha256: SHA_B,
+              origin: "https://apply.employer-portal.test",
+              pageUrl: step2Url,
+            },
+          ],
+        },
+      ],
+      previousReview: null,
+      previousAttempt: undefined,
+      currentArtifact: art2,
+      attachmentArtifacts: [],
+      findResumeArtifact: (id) =>
+        id === art1.id ? art1 : id === art2.id ? art2 : null,
+    });
+    expect(collected).toEqual([
+      expect.objectContaining({
+        fileName: "candidate-resume-v2.pdf",
+        savedSha256: SHA_B,
+        pageUrl: step2Url,
+      }),
+    ]);
+
+    // Distinct posting slugs on the same origin remain strictly isolated.
+    const postingAReceipt = {
+      field: "Resume",
+      label: "Your CV",
+      fileName: "candidate-resume.pdf",
+      documentId: `document_resume_${art1.id}`,
+      savedSha256: SHA_A,
+      origin: "https://apply.employer-portal.test",
+      pageUrl: "https://apply.employer-portal.test/jobs/role-a/ApplicationMethods",
+    };
+    const stillKept = filterInvalidatedUploadReceipts([postingAReceipt], [
+      {
+        origin: "https://apply.employer-portal.test",
+        pageUrl: "https://apply.employer-portal.test/jobs/role-b/Register",
+        fileName: "candidate-resume.pdf",
+        reason: "removed",
+      },
+    ]);
+    expect(stillKept).toEqual([postingAReceipt]);
+  });
 });

@@ -1531,6 +1531,12 @@ async function runApplyAgentPrivate(
       }
     }
     if (outcome === "failed") {
+      interactionLoops.recordFailedSendOutcome({
+        sendCallId: id,
+        formUrl: pressedSends.get(id)?.url ?? primaryObservation?.url,
+        currentUrl: primaryObservation?.url,
+        evidence: evidence ?? failedSends.get(id)?.evidence,
+      });
       sendAttachmentSnapshots.delete(id);
       employerAuxiliarySendSnapshots.delete(id);
       const failedAuxTabId =
@@ -4163,10 +4169,15 @@ async function runApplyAgentPrivate(
           ref: proposal.ref,
           label: clicked?.label,
           frameOrigin: clicked?.frame?.origin,
+          disabled:
+            clicked && "disabled" in clicked ? clicked.disabled : undefined,
         },
         outcome.clickFacts,
         isTrackedFormPage(outcome.observation) ? outcome.observation : null,
-        { refused: outcome.kind === "refused" },
+        {
+          refused: outcome.kind === "refused",
+          reason: outcome.kind === "refused" ? outcome.reason : undefined,
+        },
       );
       interactionLoops.recordClick({
         beforeScreen: tabScreenKey(before),

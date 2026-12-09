@@ -93,7 +93,27 @@ describe("pointerPage smooth movement", () => {
     });
 
     expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.error).toBe(
+      "The browser pointer action failed; look at the page again.",
+    );
     expect(down).toHaveBeenCalledOnce();
     expect(up).toHaveBeenCalledOnce();
+  });
+
+  it("reports a truthful timeout message when pointer input hits connection-idle or timeout on an unresponsive frame", async () => {
+    const { page, click } = mockPage();
+    click.mockRejectedValueOnce(
+      new Error("Page connection idle for 15000ms during pointer click"),
+    );
+    const result = await pointerPage(page, {
+      action: "click",
+      x: 220,
+      y: 180,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.error).toBe(
+      "The browser pointer action timed out waiting for the page or embedded frame to respond; look at the page again.",
+    );
   });
 });

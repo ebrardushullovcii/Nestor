@@ -34,8 +34,11 @@ export interface AuxiliaryTrackedAttachment {
 const POSTING_ID_QUERY_KEY_RE =
   /^(?:id|gh_jid|jid|job[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
 
+const EXPLICIT_POSTING_ID_QUERY_KEY_RE =
+  /^(?:gh_jid|jid|job[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
+
 const WIZARD_STEP_SEGMENT_RE =
-  /^(?:apply|application|cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm(?:ation|ed)?|verify|submit(?:ted)?|complete(?:d)?|success|thank[-_]?you|thanks|step[-_]?\d*|new|form|start|details|additional|eeo|consent|attachments?)$/iu;
+  /^(?:apply(?:[-_]?(?:methods?|manually))?|application(?:[-_]?methods?)?|methods?|register|registration|sign[-_]?(?:up|in)|log[-_]?in|account|cv|resume|upload|parse|import|autofill|documents?|questions?|questionnaire|profile|candidate[-_]?profile|submit[-_]?profile|personal|experience|work[-_]?history|background|education|review|summary|confirm(?:ation|ed)?|verify|submit(?:ted)?|complete(?:d)?|success|finish(?:ed)?|done|thank[-_]?you|thanks|step[-_]?\d*|new|form|start|details|additional|eeo|voluntary|consent|disclosures?|acknowledg(?:e)?ments?|attachments?)$/iu;
 
 /**
  * Determine whether two URLs on an auxiliary tab belong to the same
@@ -61,9 +64,17 @@ export function isSameAuxiliaryApplicationRoute(
   };
   const paramsA = postingParams(a);
   const paramsB = postingParams(b);
+  let sharedExplicitPostingId = false;
   for (const [key, valA] of paramsA) {
     const valB = paramsB.get(key);
     if (valB !== undefined && valB !== valA) return false;
+    if (
+      valB === valA &&
+      EXPLICIT_POSTING_ID_QUERY_KEY_RE.test(key) &&
+      /\d/u.test(valA)
+    ) {
+      sharedExplicitPostingId = true;
+    }
   }
   const pathA = a.pathname.replace(/\/+$/u, "") || "/";
   const pathB = b.pathname.replace(/\/+$/u, "") || "/";
@@ -86,6 +97,13 @@ export function isSameAuxiliaryApplicationRoute(
     !idsA.some((id) => idsB.includes(id))
   ) {
     return false;
+  }
+  if (sharedExplicitPostingId) {
+    const parentOf = (pathname: string) =>
+      pathname.toLowerCase().split("/").filter(Boolean).slice(0, -1).join("/");
+    if (parentOf(pathA) === parentOf(pathB)) {
+      return true;
+    }
   }
   const postingBase = (pathname: string) => {
     const segments = pathname.split("/").filter(Boolean);

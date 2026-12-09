@@ -161,6 +161,13 @@ export function buildProfileScreenViewModel(
           "Extra files Job Finder may attach when an application asks for them.",
         progress: sectionProgress.files,
       },
+      {
+        id: "answers",
+        label: "Answers",
+        description:
+          "Facts and saved answers Job Finder reuses on every application form.",
+        progress: sectionProgress.answers,
+      },
     ],
   };
 }
@@ -298,6 +305,16 @@ function buildProfileSectionProgress(
 
   // Files are never required and never counted: a portfolio is not progress.
   const files = { filled: 0, percent: 0, total: 0 };
+  // Saved answers grow from applications; none are required up front.
+  const answers = { filled: 0, percent: 0, total: 0 };
 
-  return { basics, experience, background, preferences, sources, files };
+  return {
+    basics,
+    experience,
+    background,
+    preferences,
+    sources,
+    files,
+    answers,
+  };
 }

@@ -17,6 +17,7 @@ export const RESUMES_EXPORT_PDF_CHANNEL = "resumes:export-pdf";
 
 export const NEEDS_YOU_RUN_CHANNEL = "needs-you:run";
 export const NEEDS_YOU_AI_ACCOUNT_CHANNEL = "needs-you:ai-account";
+export const NEEDS_YOU_TRIAGE_CHANNEL = "needs-you:triage";
 
 export const TRACKER_RUN_CHANNEL = "tracker:run";
 export const TRACKER_EXPORT_CHANNEL = "tracker:export";

@@ -7,6 +7,8 @@ const noError =
 function refuses(text: string): boolean {
   const wording = text
     .normalize("NFKC")
+    .replace(/<!--[\s\S]*?-->/gu, " ")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/giu, " ")
     .replace(/<[^>]*>/gu, " ")
     .replace(/&(?:nbsp|#160);/giu, " ")
     .replace(/[_-]+/gu, " ")

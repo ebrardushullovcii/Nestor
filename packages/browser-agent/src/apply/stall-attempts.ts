@@ -70,18 +70,47 @@ interface ApplicationRestrictionState {
   observationsSeen: number;
 }
 
+interface SameScreenStreakState {
+  url: string | null;
+  visitEpoch: number;
+  lastFormFingerprint: string | null;
+  recentSignatures: string[];
+  streakActions: number;
+  waits: number;
+  observes: number;
+  screenshots: number;
+  otherNoProgressActions: number;
+  signatureOscillations: number;
+  recentEvents: RecentEvent[];
+}
+
 interface ScreenInteractionState {
   frame: EmbeddedFrameStallState;
   submit: SubmitStallState;
   controls: UnresponsiveControlState;
   restriction: ApplicationRestrictionState;
+  streak: SameScreenStreakState;
+}
+
+interface FailedSendEntry {
+  sendCallId: string;
+  formUrl: string | null;
+  currentUrl: string | null;
+  evidence: string;
+}
+
+interface FailedSendRunState {
+  entries: FailedSendEntry[];
+  seenIds: Set<string>;
 }
 
 interface NavigationRunState {
   lastUrl: string | null;
+  visitEpoch: number;
   visitCounts: Map<string, number>;
   recentUrls: string[];
   bouncePairs: Map<string, number>;
+  revisitCycles: Map<string, number>;
   detourUrls: Set<string>;
 }
 
@@ -101,7 +130,9 @@ const DETOUR_PATH_PATTERN =
   /\/(?:onboarding|builder|profile|settings|account|wizard|preferences)(?:\/|$)/iu;
 
 const MAX_RESTRICTION_NOTICES = 3;
-const MAX_RECENT_URLS = 10;
+const MAX_RECENT_URLS = 12;
+const MAX_RECENT_SIGNATURES = 6;
+const MAX_FAILED_SEND_HISTORY = 6;
 
 function pushEvent(events: RecentEvent[], text: string): void {
   const last = events.at(-1);
@@ -388,6 +419,65 @@ function sameObservationState(
   );
 }
 
+function formProgressFingerprint(
+  observation: ApplyFormObservation | null,
+): string | null {
+  if (!observation) return null;
+  const controlState = observation.controls
+    .filter((control) => !control.pageChrome)
+    .map((control) => [
+      control.kind,
+      control.label.trim().toLowerCase(),
+      control.visible ? 1 : 0,
+      control.answered ? 1 : 0,
+      control.answerUnverified ? 1 : 0,
+      control.value,
+      control.selectedOptionLabel,
+      control.checked ? 1 : 0,
+      control.invalid ? 1 : 0,
+      control.disabled ? 1 : 0,
+      control.upload?.fileName ?? "",
+      control.upload?.selectedFileName ?? "",
+      control.upload?.network ?? "",
+      control.upload?.error ?? "",
+    ]);
+  const uploadState = (observation.uploads ?? []).map((u) => [
+    u.fileName,
+    u.network,
+  ]);
+  const actionState = observation.actions
+    .filter((action) => action.visible)
+    .map((action) => [
+      action.label.trim().toLowerCase(),
+      action.kind,
+      action.disabled ? 1 : 0,
+    ]);
+  const headings = observation.headings.map((h) =>
+    h.text.replace(/\s+/gu, " ").trim().toLowerCase(),
+  );
+  return JSON.stringify({
+    url: normalizeTrackableUrl(observation.url),
+    step: observation.step,
+    validationErrors: observation.validationErrors,
+    blocker: observation.blocker,
+    loading: observation.loading,
+    headings,
+    controls: controlState,
+    uploads: uploadState,
+    actions: actionState,
+  });
+}
+
+function canonicalCycleKey(urls: readonly string[]): string {
+  if (urls.length === 0) return "";
+  let minIdx = 0;
+  for (let i = 1; i < urls.length; i += 1) {
+    if ((urls[i] ?? "") < (urls[minIdx] ?? "")) minIdx = i;
+  }
+  const rotated = [...urls.slice(minIdx), ...urls.slice(0, minIdx)];
+  return `${rotated.join(" -> ")} -> ${rotated[0]}`;
+}
+
 /**
  * Tracks factual interaction loop history per screen and across the run without
  * ever capping, blocking, or vetoing model tool calls (ADR 0079):
@@ -406,11 +496,31 @@ export function createInteractionLoopLedger() {
   const byScreen = new Map<string, ScreenInteractionState>();
   const navigation: NavigationRunState = {
     lastUrl: null,
+    visitEpoch: 0,
     visitCounts: new Map(),
     recentUrls: [],
     bouncePairs: new Map(),
+    revisitCycles: new Map(),
     detourUrls: new Set(),
   };
+  const failedSends: FailedSendRunState = {
+    entries: [],
+    seenIds: new Set(),
+  };
+
+  const createEmptyStreak = (url: string | null): SameScreenStreakState => ({
+    url,
+    visitEpoch: navigation.visitEpoch,
+    lastFormFingerprint: null,
+    recentSignatures: [],
+    streakActions: 0,
+    waits: 0,
+    observes: 0,
+    screenshots: 0,
+    otherNoProgressActions: 0,
+    signatureOscillations: 0,
+    recentEvents: [],
+  });
 
   const createEmptyState = (url: string | null): ScreenInteractionState => ({
     frame: {
@@ -456,6 +566,7 @@ export function createInteractionLoopLedger() {
       disabledApplyControls: [],
       observationsSeen: 0,
     },
+    streak: createEmptyStreak(url),
   });
 
   const ensure = (
@@ -472,8 +583,71 @@ export function createInteractionLoopLedger() {
       state.submit.url = safeUrl;
       state.controls.url = safeUrl;
       state.restriction.url = safeUrl;
+      state.streak.url = safeUrl;
     }
     return state;
+  };
+
+  const resetStreak = (
+    state: ScreenInteractionState,
+    observation: ApplyFormObservation | null,
+  ): void => {
+    const url = sanitizeRecordedUrl(observation?.url) ?? state.streak.url;
+    state.streak = createEmptyStreak(url);
+    state.streak.lastFormFingerprint = formProgressFingerprint(observation);
+    if (observation?.signature) {
+      state.streak.recentSignatures.push(observation.signature);
+    }
+  };
+
+  const rememberSignature = (
+    streak: SameScreenStreakState,
+    signature: string | undefined,
+  ): void => {
+    if (!signature) return;
+    if (streak.recentSignatures.at(-1) === signature) return;
+    streak.recentSignatures.push(signature);
+    if (streak.recentSignatures.length > MAX_RECENT_SIGNATURES) {
+      streak.recentSignatures.splice(
+        0,
+        streak.recentSignatures.length - MAX_RECENT_SIGNATURES,
+      );
+    }
+  };
+
+  /**
+   * Detect exact same-DOM no-progress OR DOM-jitter/toggle oscillation where
+   * form controls, uploads, step, headings, actions, and validation errors did
+   * not advance and the observation signature returned to a recently seen value.
+   */
+  const classifyNoProgress = (
+    streak: SameScreenStreakState,
+    before: ApplyFormObservation | null,
+    after: ApplyFormObservation | null,
+  ): { unchanged: boolean; oscillated: boolean } => {
+    if (!before || !after) return { unchanged: false, oscillated: false };
+    if (sameObservationState(before, after)) {
+      rememberSignature(streak, before.signature);
+      return { unchanged: true, oscillated: false };
+    }
+    if (!sameStep(before, after) || validationErrorsChanged(before, after)) {
+      return { unchanged: false, oscillated: false };
+    }
+    const beforeFp = formProgressFingerprint(before);
+    const afterFp = formProgressFingerprint(after);
+    if (beforeFp !== null && beforeFp === afterFp) {
+      rememberSignature(streak, before.signature);
+      const oscillated = Boolean(
+        after.signature &&
+        after.signature !== before.signature &&
+        streak.recentSignatures.includes(after.signature),
+      );
+      rememberSignature(streak, after.signature);
+      if (oscillated) {
+        return { unchanged: true, oscillated: true };
+      }
+    }
+    return { unchanged: false, oscillated: false };
   };
 
   const recordNavigationVisit = (url: string | null | undefined): void => {
@@ -482,7 +656,22 @@ export function createInteractionLoopLedger() {
     if (navigation.lastUrl === normalized) return;
     const prev = navigation.lastUrl;
     const prevPrev = navigation.recentUrls.at(-2) ?? null;
+    const lastSeenIdx = navigation.recentUrls.lastIndexOf(normalized);
+    if (lastSeenIdx !== -1) {
+      const cycleLen = navigation.recentUrls.length - lastSeenIdx;
+      if (cycleLen >= 3 && cycleLen <= 4) {
+        const segment = navigation.recentUrls.slice(lastSeenIdx);
+        if (new Set(segment).size === cycleLen) {
+          const cycleKey = canonicalCycleKey(segment);
+          navigation.revisitCycles.set(
+            cycleKey,
+            (navigation.revisitCycles.get(cycleKey) ?? 0) + 1,
+          );
+        }
+      }
+    }
     navigation.lastUrl = normalized;
+    navigation.visitEpoch += 1;
     navigation.visitCounts.set(
       normalized,
       (navigation.visitCounts.get(normalized) ?? 0) + 1,
@@ -554,8 +743,36 @@ export function createInteractionLoopLedger() {
       );
       const restriction = extractRestrictionNotices(observation);
       const hasRestriction = restriction.notices.length > 0;
+      if (existing) {
+        const nextFp = formProgressFingerprint(observation);
+        if (
+          existing.streak.visitEpoch !== navigation.visitEpoch ||
+          (existing.streak.lastFormFingerprint !== null &&
+            nextFp !== null &&
+            existing.streak.lastFormFingerprint !== nextFp)
+        ) {
+          resetStreak(existing, observation);
+        } else if (existing.streak.lastFormFingerprint === null) {
+          existing.streak.lastFormFingerprint = nextFp;
+          if (
+            existing.streak.recentSignatures.length === 0 &&
+            observation.signature
+          ) {
+            existing.streak.recentSignatures.push(observation.signature);
+          }
+        }
+      }
       if (!existing && !hasEmbedded && !hasRestriction) return;
       const state = ensure(screen, observation);
+      if (state.streak.lastFormFingerprint === null) {
+        state.streak.lastFormFingerprint = formProgressFingerprint(observation);
+        if (
+          state.streak.recentSignatures.length === 0 &&
+          observation.signature
+        ) {
+          state.streak.recentSignatures.push(observation.signature);
+        }
+      }
       refreshInaccessibleFrames(state.frame, observation);
       if (state.submit.totalAttempts > 0) {
         state.submit.sendControlStillVisible = hasSendControlVisible(
@@ -586,13 +803,24 @@ export function createInteractionLoopLedger() {
       state.frame.knownScreenshotFrames = [...image.frames];
       state.frame.screenshotFramesVerified = true;
       const frames = refreshInaccessibleFrames(state.frame, observation);
-      if (!hasFrameAttempt(state.frame) || frames.length === 0) return;
-      state.frame.screenshotsAfterAttempt += 1;
-      const target = frameArg ? ` (${frameArg})` : "";
-      pushEvent(
-        state.frame.recentEvents,
-        `screenshot${target} -> ${frames[0]} still has 0 readable controls`,
-      );
+      if (hasFrameAttempt(state.frame) && frames.length > 0) {
+        state.frame.screenshotsAfterAttempt += 1;
+        const target = frameArg ? ` (${frameArg})` : "";
+        pushEvent(
+          state.frame.recentEvents,
+          `screenshot${target} -> ${frames[0]} still has 0 readable controls`,
+        );
+        return;
+      }
+      if (state.streak.streakActions > 0) {
+        state.streak.screenshots += 1;
+        state.streak.streakActions += 1;
+        const target = frameArg ? ` (${frameArg})` : "";
+        pushEvent(
+          state.streak.recentEvents,
+          `screenshot${target} -> no form progress`,
+        );
+      }
     },
 
     recordPointer(
@@ -638,23 +866,33 @@ export function createInteractionLoopLedger() {
       // pointer actions on the page (skipping challenge frames tracked by
       // challenge-attempts).
       if (!relevant && !hitChallengeFrame && !urlChanged) {
-        const unchanged = sameObservationState(before, sameScreenAfter);
+        const { unchanged, oscillated } = classifyNoProgress(
+          state.streak,
+          before,
+          sameScreenAfter,
+        );
         if (!result.ok || unchanged) {
           const coords = `${Math.round(input.x)},${Math.round(input.y)}`;
+          state.streak.lastFormFingerprint ??= formProgressFingerprint(
+            sameScreenAfter ?? before,
+          );
+          state.streak.otherNoProgressActions += 1;
+          state.streak.streakActions += 1;
+          if (oscillated) state.streak.signatureOscillations += 1;
           if (!result.ok) {
             state.controls.failedPointerActions += 1;
             bumpTarget(state.controls, `pointer:${input.action}`);
-            pushEvent(
-              state.controls.recentEvents,
-              `pointer ${input.action} (${coords}) -> failed: ${compactText(result.error)}`,
-            );
+            const evt = `pointer ${input.action} (${coords}) -> failed: ${compactText(result.error)}`;
+            pushEvent(state.controls.recentEvents, evt);
+            pushEvent(state.streak.recentEvents, evt);
           } else {
             state.controls.noProgressPointerActions += 1;
             bumpTarget(state.controls, `pointer:${input.action}:${coords}`);
-            pushEvent(
-              state.controls.recentEvents,
-              `pointer ${input.action} (${coords}) -> no URL/step/DOM change`,
-            );
+            const evt = oscillated
+              ? `pointer ${input.action} (${coords}) -> DOM oscillated with no form progress`
+              : `pointer ${input.action} (${coords}) -> no URL/step/DOM change`;
+            pushEvent(state.controls.recentEvents, evt);
+            pushEvent(state.streak.recentEvents, evt);
           }
         }
         return;
@@ -716,18 +954,30 @@ export function createInteractionLoopLedger() {
         ) || existing?.frame.inaccessibleFrames.length,
       );
       if (!hasEmbedded) {
-        if (!urlChanged && (!ok || sameObservationState(before, after))) {
+        if (!urlChanged) {
           const state = ensure(beforeScreen, after ?? before);
-          if (!ok) {
-            state.controls.failedControlActions += 1;
-          } else {
-            state.controls.noProgressControlActions += 1;
-          }
-          bumpTarget(state.controls, tool);
-          pushEvent(
-            state.controls.recentEvents,
-            `${tool} -> ${ok ? "no URL/step/DOM change" : "failed with no DOM change"}`,
+          const { unchanged, oscillated } = classifyNoProgress(
+            state.streak,
+            before,
+            after,
           );
+          if (!ok || unchanged) {
+            state.streak.lastFormFingerprint ??= formProgressFingerprint(
+              after ?? before,
+            );
+            state.streak.otherNoProgressActions += 1;
+            state.streak.streakActions += 1;
+            if (oscillated) state.streak.signatureOscillations += 1;
+            if (!ok) {
+              state.controls.failedControlActions += 1;
+            } else {
+              state.controls.noProgressControlActions += 1;
+            }
+            bumpTarget(state.controls, tool);
+            const evt = `${tool} -> ${ok ? (oscillated ? "DOM oscillated with no form progress" : "no URL/step/DOM change") : "failed with no DOM change"}`;
+            pushEvent(state.controls.recentEvents, evt);
+            pushEvent(state.streak.recentEvents, evt);
+          }
         }
         return;
       }
@@ -759,26 +1009,46 @@ export function createInteractionLoopLedger() {
       before: ApplyFormObservation | null,
       after: ApplyFormObservation | null,
     ): void {
-      const existing = byScreen.get(beforeScreen);
-      if (!existing || !hasFrameAttempt(existing.frame)) return;
       const urlChanged = beforeScreen !== afterScreen || after === null;
-      if (urlChanged) {
-        existing.frame.screenshotFramesVerified = false;
-        existing.frame.frameStillInaccessible = false;
-        return;
+      const existing = byScreen.get(beforeScreen);
+      if (existing && hasFrameAttempt(existing.frame)) {
+        if (urlChanged) {
+          existing.frame.screenshotFramesVerified = false;
+          existing.frame.frameStillInaccessible = false;
+          return;
+        }
+        const framesAfter = refreshInaccessibleFrames(existing.frame, after);
+        if (framesAfter.length > 0) {
+          const domChanged =
+            before !== null &&
+            after !== null &&
+            (before.signature !== after.signature || !sameStep(before, after));
+          if (!domChanged) {
+            existing.frame.waitsOrObservesAfterAttempt += 1;
+            pushEvent(
+              existing.frame.recentEvents,
+              `${kind} -> ${framesAfter[0]} still has 0 readable controls`,
+            );
+          }
+          return;
+        }
       }
-      const framesAfter = refreshInaccessibleFrames(existing.frame, after);
-      if (framesAfter.length === 0) return;
-      const domChanged =
-        before !== null &&
-        after !== null &&
-        (before.signature !== after.signature || !sameStep(before, after));
-      if (domChanged) return;
-      existing.frame.waitsOrObservesAfterAttempt += 1;
-      pushEvent(
-        existing.frame.recentEvents,
-        `${kind} -> ${framesAfter[0]} still has 0 readable controls`,
+      if (urlChanged) return;
+      const noProgress =
+        before === null ||
+        after === null ||
+        (sameStep(before, after) &&
+          !validationErrorsChanged(before, after) &&
+          formProgressFingerprint(before) === formProgressFingerprint(after));
+      if (!noProgress) return;
+      const state = ensure(beforeScreen, after ?? before);
+      state.streak.lastFormFingerprint ??= formProgressFingerprint(
+        after ?? before,
       );
+      if (kind === "wait") state.streak.waits += 1;
+      else state.streak.observes += 1;
+      state.streak.streakActions += 1;
+      pushEvent(state.streak.recentEvents, `${kind} -> no URL/step/form change`);
     },
 
     invalidateViewport(screen: string): void {
@@ -961,19 +1231,30 @@ export function createInteractionLoopLedger() {
         normalizeTrackableUrl(input.before.url) !==
           normalizeTrackableUrl(input.after.url);
       if (urlChanged) return;
-      const unchanged = sameObservationState(input.before, input.after);
-      if (!input.refused && !unchanged) return;
       const state = ensure(input.beforeScreen, input.after ?? input.before);
+      const { unchanged, oscillated } = classifyNoProgress(
+        state.streak,
+        input.before,
+        input.after,
+      );
+      if (!input.refused && !unchanged) return;
       const label = input.label?.trim() || input.ref;
       state.controls.unresponsiveClicks += 1;
       bumpTarget(state.controls, `click:${label.toLowerCase()}`);
+      state.streak.lastFormFingerprint ??= formProgressFingerprint(
+        input.after ?? input.before,
+      );
+      state.streak.otherNoProgressActions += 1;
+      state.streak.streakActions += 1;
+      if (oscillated) state.streak.signatureOscillations += 1;
       const outcome = input.refused
         ? `failed: ${compactText(input.reason || "click refused")}`
-        : `no URL/step/DOM change${input.clickFacts?.requestsAfterClick?.length ? ` (${input.clickFacts.requestsAfterClick.length} requests)` : " (0 requests)"}`;
-      pushEvent(
-        state.controls.recentEvents,
-        `click ${input.ref} ("${label}") -> ${outcome}`,
-      );
+        : oscillated
+          ? `DOM oscillated with no form progress${input.clickFacts?.requestsAfterClick?.length ? ` (${input.clickFacts.requestsAfterClick.length} requests)` : " (0 requests)"}`
+          : `no URL/step/DOM change${input.clickFacts?.requestsAfterClick?.length ? ` (${input.clickFacts.requestsAfterClick.length} requests)` : " (0 requests)"}`;
+      const evt = `click ${input.ref} ("${label}") -> ${outcome}`;
+      pushEvent(state.controls.recentEvents, evt);
+      pushEvent(state.streak.recentEvents, evt);
     },
 
     recordControlAttempt(input: {
@@ -990,9 +1271,13 @@ export function createInteractionLoopLedger() {
       const urlChanged =
         input.beforeScreen !== input.afterScreen || input.after === null;
       if (urlChanged) return;
-      const unchanged = sameObservationState(input.before, input.after);
-      if (!input.refused && !unchanged) return;
       const state = ensure(input.beforeScreen, input.after ?? input.before);
+      const { unchanged, oscillated } = classifyNoProgress(
+        state.streak,
+        input.before,
+        input.after,
+      );
+      if (!input.refused && !unchanged) return;
       const label = input.label?.trim() || input.ref;
       if (input.refused) {
         state.controls.failedControlActions += 1;
@@ -1000,10 +1285,38 @@ export function createInteractionLoopLedger() {
         state.controls.noProgressControlActions += 1;
       }
       bumpTarget(state.controls, `${input.tool}:${label.toLowerCase()}`);
-      pushEvent(
-        state.controls.recentEvents,
-        `${input.tool} ${input.ref} ("${label}") -> ${input.refused ? compactText(input.reason || "refused") : "value/DOM unchanged"}`,
+      state.streak.lastFormFingerprint ??= formProgressFingerprint(
+        input.after ?? input.before,
       );
+      state.streak.otherNoProgressActions += 1;
+      state.streak.streakActions += 1;
+      if (oscillated) state.streak.signatureOscillations += 1;
+      const evt = `${input.tool} ${input.ref} ("${label}") -> ${input.refused ? compactText(input.reason || "refused") : oscillated ? "DOM oscillated with no form progress" : "value/DOM unchanged"}`;
+      pushEvent(state.controls.recentEvents, evt);
+      pushEvent(state.streak.recentEvents, evt);
+    },
+
+    recordFailedSendOutcome(input: {
+      sendCallId: string;
+      formUrl?: string | null | undefined;
+      currentUrl?: string | null | undefined;
+      evidence?: string | undefined;
+    }): void {
+      const id = input.sendCallId.trim();
+      if (!id || failedSends.seenIds.has(id)) return;
+      failedSends.seenIds.add(id);
+      failedSends.entries.push({
+        sendCallId: id,
+        formUrl: normalizeTrackableUrl(input.formUrl),
+        currentUrl: normalizeTrackableUrl(input.currentUrl),
+        evidence: compactText(input.evidence ?? "", 180),
+      });
+      if (failedSends.entries.length > MAX_FAILED_SEND_HISTORY) {
+        failedSends.entries.splice(
+          0,
+          failedSends.entries.length - MAX_FAILED_SEND_HISTORY,
+        );
+      }
     },
 
     clear(screen?: string): void {
@@ -1012,10 +1325,14 @@ export function createInteractionLoopLedger() {
       } else {
         byScreen.clear();
         navigation.lastUrl = null;
+        navigation.visitEpoch = 0;
         navigation.visitCounts.clear();
         navigation.recentUrls = [];
         navigation.bouncePairs.clear();
+        navigation.revisitCycles.clear();
         navigation.detourUrls.clear();
+        failedSends.entries = [];
+        failedSends.seenIds.clear();
       }
     },
 
@@ -1151,6 +1468,35 @@ export function createInteractionLoopLedger() {
             `Observed application restriction on this screen (data): ${JSON.stringify(data)}`,
           );
         }
+
+        const streak = state.streak;
+        if (
+          streak.streakActions >= 4 ||
+          streak.waits + streak.observes >= 3 ||
+          (streak.signatureOscillations >= 2 && streak.streakActions >= 3)
+        ) {
+          const data = {
+            ...(streak.url ? { url: streak.url } : {}),
+            consecutiveNoProgressActions: streak.streakActions,
+            ...(streak.waits > 0 ? { waits: streak.waits } : {}),
+            ...(streak.observes > 0 ? { observes: streak.observes } : {}),
+            ...(streak.screenshots > 0
+              ? { screenshots: streak.screenshots }
+              : {}),
+            ...(streak.otherNoProgressActions > 0
+              ? { otherNoProgressActions: streak.otherNoProgressActions }
+              : {}),
+            ...(streak.signatureOscillations > 0
+              ? { signatureOscillations: streak.signatureOscillations }
+              : {}),
+            recentEvents: streak.recentEvents.map((event) =>
+              event.count > 1 ? `${event.text} (x${event.count})` : event.text,
+            ),
+          };
+          lines.push(
+            `Same-screen no-progress streak on this screen (data): ${JSON.stringify(data)}`,
+          );
+        }
       }
 
       const currentUrl =
@@ -1162,11 +1508,50 @@ export function createInteractionLoopLedger() {
       const repeatedBounces = [...navigation.bouncePairs.entries()]
         .filter(([, count]) => count >= 2)
         .map(([pair, count]) => `${pair} (x${count})`);
+      const allMultiHopCycles = [...navigation.revisitCycles.entries()].map(
+        ([cycle, count]) => (count > 1 ? `${cycle} (x${count})` : cycle),
+      );
+      const repeatedMultiHopCycles = [...navigation.revisitCycles.entries()]
+        .filter(([, count]) => count >= 2)
+        .map(([cycle, count]) => `${cycle} (x${count})`);
       const detourCount = navigation.detourUrls.size;
+      const failedFormUrls = [
+        ...new Set(
+          failedSends.entries
+            .map((entry) => entry.formUrl)
+            .filter((url): url is string => Boolean(url)),
+        ),
+      ];
+      const revisitingFailedFormUrl = Boolean(
+        currentUrl && failedFormUrls.includes(currentUrl),
+      );
+      const hasCycle =
+        repeatedBounces.length > 0 || allMultiHopCycles.length > 0;
+      if (
+        failedSends.entries.length >= 2 ||
+        (failedSends.entries.length >= 1 &&
+          (revisitingFailedFormUrl || hasCycle))
+      ) {
+        const data = {
+          failedSendAttempts: failedSends.entries.length,
+          ...(revisitingFailedFormUrl ? { revisitingFailedFormUrl: true } : {}),
+          ...(failedFormUrls.length > 0 ? { failedFormUrls } : {}),
+          recentFailures: failedSends.entries.slice(-4).map((entry) => ({
+            sendCallId: entry.sendCallId,
+            ...(entry.formUrl ? { formUrl: entry.formUrl } : {}),
+            ...(entry.evidence ? { evidence: entry.evidence } : {}),
+          })),
+        };
+        lines.push(
+          `Failed submit history in this run (data): ${JSON.stringify(data)}`,
+        );
+      }
       if (
         currentVisits >= 3 ||
         repeatedBounces.length > 0 ||
-        detourCount >= 3
+        repeatedMultiHopCycles.length > 0 ||
+        detourCount >= 3 ||
+        (failedSends.entries.length > 0 && allMultiHopCycles.length > 0)
       ) {
         const data = {
           ...(currentUrl
@@ -1174,6 +1559,9 @@ export function createInteractionLoopLedger() {
             : {}),
           ...(repeatedBounces.length > 0
             ? { bounceCycles: repeatedBounces }
+            : {}),
+          ...(allMultiHopCycles.length > 0
+            ? { revisitCycles: allMultiHopCycles }
             : {}),
           ...(detourCount >= 3
             ? {

@@ -99,10 +99,18 @@ import {
   inspectBotCheckInterstitial,
 } from "./bot-check";
 import {
-  omitKnownListingItems,
+  annotateKnownPostingsOnObservation,
+  emptyKnownViewCounts,
+  formatKnownStatusLabel,
   onlyNewJobs,
   postingUrlKey,
+  type AnnotatedKnownView,
 } from "./known-listings";
+import {
+  buildKnownExtractionNotes,
+  filterStructuredKnownItemsForExtraction,
+  reconcileExtractedKnownPostings,
+} from "./known-listing-coverage";
 import { withWarmSearchCache } from "./warm-search-cache";
 import { withoutRepeatedBlocks } from "./prompt-material";
 
@@ -1179,9 +1187,16 @@ async function runJobSearchAgentPrivate(
   const contextParts = createContextParts();
   const storePageRead = (text: string) =>
     contextParts.store(text, SEARCH_CONTEXT_PART_CHARS);
+  const sourceIdForKnownLookup =
+    config.promptContext.searchRequest?.sourceIds?.[0];
+  const knownViewAnnotations = new WeakMap<
+    ApplyFormObservation,
+    AnnotatedKnownView
+  >();
   const views = createSearchViewDescriber({
     storeHiddenControls: storePageRead,
     ...(isSourceCheck ? { storeOversizedView: storePageRead } : {}),
+    knownCoverageOf: (page) => knownViewAnnotations.get(page),
   });
   const sampleCount = () =>
     `Recorded verification samples so far: ${collected.length}.`;
@@ -1233,6 +1248,23 @@ async function runJobSearchAgentPrivate(
         if (!seenPageContent.has(content)) {
           seenPageContent.add(content);
           pageContentRevision += 1;
+        }
+        if (
+          !isSourceCheck &&
+          !config.requestedListing &&
+          (config.lookupKnownUrls || known.size > 0)
+        ) {
+          try {
+            const annotated = await annotateKnownPostingsOnObservation(
+              observation,
+              config.lookupKnownUrls,
+              known,
+              sourceIdForKnownLookup,
+            );
+            knownViewAnnotations.set(observation, annotated);
+          } catch {
+            // Keep raw observation usable if known-posting lookup fails transiently.
+          }
         }
         return observation;
       },
@@ -1526,25 +1558,25 @@ async function runJobSearchAgentPrivate(
           : await hands.readText();
       recordListingRead(observation.url, observation.bodyTextExcerpt);
       let savedListingsSkipped = 0;
+      let allStructuredItemsKnown = false;
+      let omittedKnownCounts = emptyKnownViewCounts();
       if (!isSourceCheck && pageType === "search_results") {
-        // Cards this run already saved are skipped too: an infinite-scroll
-        // page holds every card loaded so far, and re-reading all of them
-        // after each scroll took minutes per call (R8 Wellfound, Working
-        // Nomads). A card the model is deciding on again is read again.
-        const lookupKnownUrls = config.lookupKnownUrls;
-        const unseen = await omitKnownListingItems(pageText, async (urls) =>
-          [
-            ...(lookupKnownUrls ? await lookupKnownUrls(urls) : []),
-            ...urls.filter((url) => {
-              const key = `url:${postingUrlKey(url)}`;
-              return known.has(key) && !pendingMechanical.has(key);
-            }),
-          ].filter((url) => !rejections.has(postingUrlKey(url))),
-        );
-        pageText = unseen.text;
-        savedListingsSkipped = unseen.skippedUrls.length;
-        for (const url of unseen.skippedUrls) {
-          const key = `url:${postingUrlKey(url)}`;
+        // Skip already-complete / locked DB cards and cards saved earlier in
+        // this run before LLM extraction to avoid wasted tokens and summary drift.
+        const filtered = await filterStructuredKnownItemsForExtraction({
+          pageText,
+          lookupKnownUrls: config.lookupKnownUrls,
+          sourceId: sourceIdForKnownLookup,
+          knownKeys: known,
+          pendingMechanical,
+          rejectedUrlKeys: new Set(rejections.keys()),
+        });
+        pageText = filtered.pageText;
+        savedListingsSkipped = filtered.savedListingsSkipped;
+        omittedKnownCounts = filtered.counts;
+        allStructuredItemsKnown = filtered.allStructuredItemsKnown;
+        for (const norm of filtered.omittedNormalizedUrls) {
+          const key = `url:${norm}`;
           if (duplicateKeys.has(key)) continue;
           duplicateKeys.add(key);
           duplicateListings += 1;
@@ -1852,6 +1884,14 @@ async function runJobSearchAgentPrivate(
           ? cachedWholePageEntry.found
           : undefined;
       const pageRead = await (async () => {
+        if (allStructuredItemsKnown) {
+          return {
+            found: [] as ExtractedJobs,
+            unreadParts: 0,
+            readFailures: [] as string[],
+            rereadOnly: false,
+          };
+        }
         if (cachedWholePage) {
           if (pageType === "search_results") {
             ingestExtracted(cachedWholePage);
@@ -1893,13 +1933,18 @@ async function runJobSearchAgentPrivate(
                   }
                 },
               );
-        if (freshRead.unreadParts === 0 && freshRead.readFailures.length === 0) {
+        if (
+          freshRead.unreadParts === 0 &&
+          freshRead.readFailures.length === 0
+        ) {
           const allLinkedOnPage =
             pageType === "search_results" &&
             freshRead.found.length > 0 &&
             freshRead.found.every(
               (job) =>
-                visiblePageLinks.some((link) => link.href === job.canonicalUrl) ||
+                visiblePageLinks.some(
+                  (link) => link.href === job.canonicalUrl,
+                ) ||
                 (Boolean(hands.readLinkedText) &&
                   pageText.includes(job.canonicalUrl)),
             );
@@ -1973,6 +2018,35 @@ async function runJobSearchAgentPrivate(
       const unreadChanged =
         pendingPageReads.get(observation.url) !== unreadBefore;
       const found = pageRead.found;
+      let extractedKnownExactCount = 0;
+      let extractedKnownExactPostingKeys = new Set<string>();
+      let extractedKnownAnnotations: string[] = [];
+      if (
+        !isSourceCheck &&
+        !config.requestedListing &&
+        pageType === "search_results" &&
+        added.length > 0 &&
+        config.lookupKnownUrls
+      ) {
+        const reconciled = await reconcileExtractedKnownPostings({
+          added,
+          collected,
+          foundCount: found.length,
+          counts: omittedKnownCounts,
+          lookupKnownUrls: config.lookupKnownUrls,
+          sourceId: sourceIdForKnownLookup,
+          jobKeyOf: jobKey,
+        });
+        extractedKnownExactCount = reconciled.extractedKnownExactCount;
+        extractedKnownExactPostingKeys = reconciled.extractedKnownExactKeys;
+        extractedKnownAnnotations = reconciled.annotations;
+        for (const key of reconciled.lockedSuppressedKeys) {
+          if (duplicateKeys.has(key)) continue;
+          duplicateKeys.add(key);
+          duplicateListings += 1;
+          duplicateListingPageUrls.push(observation.url);
+        }
+      }
       const updatedWork =
         config.inventoryOnly && Array.isArray(args.remainingWork);
       if (updatedWork) remainingWork = asStringList(args.remainingWork);
@@ -1994,6 +2068,13 @@ async function runJobSearchAgentPrivate(
               now(),
             )
           : null;
+      const totalAlreadyKnownOnPage =
+        savedListingsSkipped + extractedKnownExactCount;
+      const netNewAddedOnPage = added.filter(
+        (job) =>
+          !job.searchRejection &&
+          !extractedKnownExactPostingKeys.has(jobKey(job)),
+      ).length;
       const paginationProgressNote =
         !isSourceCheck &&
         !config.requestedListing &&
@@ -2002,20 +2083,29 @@ async function runJobSearchAgentPrivate(
           ? paginationProgress.recordPage({
               pageKey: observation.url,
               observedListings: found,
-              addedCount: added.filter((job) => !job.searchRejection).length,
-              skippedAlreadySavedCount: savedListingsSkipped,
+              addedCount: netNewAddedOnPage,
+              skippedAlreadySavedCount: totalAlreadyKnownOnPage,
               referenceDate: now(),
             })
           : null;
+      const {
+        knownBreakdownDetail,
+        coverageSummary,
+        annotationsNote,
+        skippedNote,
+      } = buildKnownExtractionNotes({
+        counts: omittedKnownCounts,
+        annotations: extractedKnownAnnotations,
+        savedListingsSkipped,
+        foundCount: found.length,
+        isQuickSearch: config.promptContext.searchRequest?.depth === "quick",
+      });
       const notes = [
         observedDateSummary,
         paginationProgressNote,
-        savedListingsSkipped > 0
-          ? config.promptContext.searchRequest?.depth === "quick" &&
-            found.length === 0
-            ? `${savedListingsSkipped} already-saved listing${savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader; all observed listings on this page were already saved. On a newest-first board in Quick search, you can stop with coverageComplete: true if remaining pages only hold older already-seen listings.`
-            : `${savedListingsSkipped} already-saved listing${savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader; only new listings need reading. Continue through the remaining pages for new jobs.`
-          : null,
+        coverageSummary,
+        annotationsNote,
+        skippedNote,
         pageRead.unreadParts > 0
           ? `${pageRead.unreadParts} part${pageRead.unreadParts === 1 ? "" : "s"} of this page could not be read: ${pageRead.readFailures.join("; ")}. Reading the page again tries ${pageRead.unreadParts === 1 ? "it" : "them"} again.`
           : null,
@@ -2034,7 +2124,7 @@ async function runJobSearchAgentPrivate(
                 unread > 0
                   ? "This page read is incomplete; it does not establish that there are no jobs. Call extract_jobs again to retry unread parts."
                   : savedListingsSkipped > 0
-                    ? "No new postings were read from this page. Already-saved cards were omitted before reading."
+                    ? `No new postings were read from this page. Already-saved cards${knownBreakdownDetail} were omitted before reading.`
                     : "No job postings could be read from this page. If jobs are visible, they may load on scroll or sit behind a control; if not, this is not a listings page.",
                 ...notes,
               ]
@@ -2852,6 +2942,7 @@ async function runJobSearchAgentPrivate(
         const key = JSON.stringify(links);
         const progress = links.length > 0 && !seenLinkReads.has(key);
         seenLinkReads.add(key);
+        const annotated = knownViewAnnotations.get(view);
         return {
           kind: "ok" as const,
           progress,
@@ -2862,7 +2953,21 @@ async function runJobSearchAgentPrivate(
               offset + links.length < view.links.length
                 ? offset + links.length
                 : null,
-            links: links.map(({ ref, label, href }) => ({ ref, label, href })),
+            ...(annotated?.summaryLine
+              ? { knownCoverage: annotated.summaryLine }
+              : {}),
+            links: links.map(({ ref, label, href }) => {
+              const status =
+                href && annotated?.linkStatuses.get(postingUrlKey(href));
+              return {
+                ref,
+                label,
+                href,
+                ...(status
+                  ? { knownStatus: formatKnownStatusLabel(status) }
+                  : {}),
+              };
+            }),
           }),
         };
       },

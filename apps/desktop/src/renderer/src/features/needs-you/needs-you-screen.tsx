@@ -53,6 +53,11 @@ import { SavedAnswerPane } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
+import {
+  NeedsYouWorkbenchScreen,
+  SavedAnswersLink,
+  type NeedsYouView,
+} from "./needs-you-workbench-screen";
 import { countOpenNeedsYouTasks } from "./use-needs-you-count";
 import { useNeedsSelection } from "./use-needs-selection";
 import {
@@ -704,10 +709,48 @@ function GroupHeader(props: {
   );
 }
 
+/**
+ * Needs you opens on the workbench. A link to one kind or employer, an
+ * Assistant view, or `?view=list` opens the full list of items.
+ */
 export function NeedsYouScreen() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const view = searchParams.get("view");
+  const list =
+    view === "list" ||
+    (view !== "workbench" &&
+      ["kind", "employer", "needs"].some((key) => searchParams.has(key)));
+  const onView = useCallback(
+    (next: NeedsYouView) =>
+      setSearchParams(
+        next === "list" ? new URLSearchParams({ view: "list" }) : {},
+      ),
+    [setSearchParams],
+  );
+  return list ? (
+    <NeedsYouList onView={onView} />
+  ) : (
+    <NeedsYouWorkbenchScreen onView={onView} />
+  );
+}
+
+function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
   const { showToast } = useToast();
   const [tab, setTab] = useState<"tasks" | "saved">("tasks");
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setRouteParams] = useSearchParams();
+  // Clearing a filter keeps the list open (it no longer opens on the workbench).
+  const setSearchParams = useCallback(
+    (
+      update: (previous: URLSearchParams) => URLSearchParams,
+      options?: { replace?: boolean },
+    ) =>
+      setRouteParams((previous) => {
+        const next = update(previous);
+        next.set("view", "list");
+        return next;
+      }, options),
+    [setRouteParams],
+  );
   const requestedKind = searchParams.get("kind");
   const kind =
     requestedKind && requestedKind in KIND_FILTER_LABEL
@@ -1283,7 +1326,11 @@ export function NeedsYouScreen() {
         >
           <PageHeader
             actions={
-              tab === "saved" ? (
+              tab === "tasks" ? (
+                <SavedAnswersLink
+                  count={countsKnown ? counts.saved : undefined}
+                />
+              ) : tab === "saved" ? (
                 <Button
                   size="sm"
                   onClick={() => {
@@ -1305,13 +1352,16 @@ export function NeedsYouScreen() {
             label="Needs you view"
             variant="tabs"
             value={tab}
-            onValueChange={setTab}
+            onValueChange={(value) =>
+              value === "workbench" ? props.onView("workbench") : setTab(value)
+            }
             options={[
+              { value: "workbench" as const, label: "Workbench" },
               {
                 value: "tasks",
                 label: (
                   <span className="flex items-center gap-1.5">
-                    Needs you
+                    All items
                     <CountFigure
                       count={totalTasks + accountNeeds.length}
                       known={countsKnown}
@@ -1319,22 +1369,28 @@ export function NeedsYouScreen() {
                     />
                   </span>
                 ),
-                ariaLabel: `Needs you ${countText(totalTasks + accountNeeds.length, countsKnown)}`,
+                ariaLabel: `All items ${countText(totalTasks + accountNeeds.length, countsKnown)}`,
               },
-              {
-                value: "saved",
-                label: (
-                  <span className="flex items-center gap-1.5">
-                    Saved answers
-                    <CountFigure
-                      count={counts.saved}
-                      known={countsKnown}
-                      slot="needs-you:saved"
-                    />
-                  </span>
-                ),
-                ariaLabel: `Saved answers ${countText(counts.saved, countsKnown)}`,
-              },
+              // Saved answers live in Profile › Answers; an Assistant link
+              // to the full manager still opens it here.
+              ...(tab === "saved"
+                ? [
+                    {
+                      value: "saved" as const,
+                      label: (
+                        <span className="flex items-center gap-1.5">
+                          Saved answers
+                          <CountFigure
+                            count={counts.saved}
+                            known={countsKnown}
+                            slot="needs-you:saved"
+                          />
+                        </span>
+                      ),
+                      ariaLabel: `Saved answers ${countText(counts.saved, countsKnown)}`,
+                    },
+                  ]
+                : []),
             ]}
           />
           {tab === "tasks"

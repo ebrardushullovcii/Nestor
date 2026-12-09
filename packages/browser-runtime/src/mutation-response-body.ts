@@ -206,7 +206,22 @@ export async function readPageMutationResponseText(
   const request = response.request();
   const fallback = async (): Promise<string> => {
     const bodyKeys = await requestBodyKeys(request);
-    if (!bodyKeys.length) throw Error("Opaque request body");
+    const headers = request.headers();
+    const contentType = (headers["content-type"] ?? "").toLowerCase();
+    const contentLength = Number(headers["content-length"] ?? "0");
+    const hasUploadBodyHeader =
+      contentType.includes("multipart/form-data") ||
+      (contentType.length > 0 &&
+        !contentType.includes("json") &&
+        !contentType.includes("x-www-form-urlencoded") &&
+        !contentType.startsWith("text/")) ||
+      (Number.isFinite(contentLength) && contentLength > 0);
+    const opaqueUpload =
+      !bodyKeys.length &&
+      /^(?:POST|PUT|PATCH)$/u.test(request.method()) &&
+      request.postDataBuffer() === null &&
+      hasUploadBodyHeader;
+    if (!bodyKeys.length && !opaqueUpload) throw Error("Opaque request body");
     const frame = request.frame();
     if (frame.page() !== page) throw Error("Wrong page");
     for (let attempt = 0; attempt < 15; attempt += 1) {
@@ -222,7 +237,11 @@ export async function readPageMutationResponseText(
                 (!entry.claimedBy || entry.claimedBy === input.token) &&
                 entry.method === input.method &&
                 entry.url === input.url &&
-                input.bodyKeys.includes(entry.bodyKey) &&
+                (input.bodyKeys.length > 0
+                  ? input.bodyKeys.includes(entry.bodyKey)
+                  : (entry.bodyKey.startsWith('["files",') ||
+                      entry.bodyKey.startsWith("bytes:")) &&
+                    (entry.status === null || entry.status === input.status)) &&
                 Date.now() - entry.startedAt < 15_000,
             ) ?? [];
           if (matches.length !== 1) return null;

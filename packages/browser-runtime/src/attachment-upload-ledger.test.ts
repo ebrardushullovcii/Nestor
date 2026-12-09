@@ -1294,3 +1294,155 @@ test("lazy resume chooser does not hijack a sibling cover-letter file input in a
   expect(coverFiles).toBe(0);
   expect(resumeStatus).toContain("Resume attached: Resume-Only.pdf");
 });
+
+test("classic multi-step multipart form PRG (POST -> 302 -> GET 200 HTML with legal footer copy) does not falsely mark upload rejected, while HTTP 422 still rejects", async () => {
+  let rejectPost = false;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const parsed = new URL(req.url ?? "/", "http://x");
+      if (parsed.pathname === "/en_US/careers/ApplicationMethods") {
+        if (req.method === "POST") {
+          if (rejectPost) {
+            res
+              .writeHead(422, { "content-type": "text/html; charset=utf-8" })
+              .end("<!doctype html><html><body>Upload failed</body></html>");
+            return;
+          }
+          res
+            .writeHead(302, {
+              Location: "/en_US/careers/Register?jobId=20932",
+            })
+            .end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end(`<!doctype html>
+            <form method="post" action="/en_US/careers/ApplicationMethods?jobId=20932" enctype="multipart/form-data">
+              <label for="cv">Upload CV</label>
+              <input id="cv" name="cv" type="file" />
+              <button type="submit">Continue</button>
+            </form>`);
+        return;
+      }
+      if (parsed.pathname === "/en_US/careers/Register") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end(`<!doctype html>
+            <html>
+              <head><script>if (failed) console.error("invalid");</script></head>
+              <body>
+                <h1>Complete your registration</h1>
+                <label for="extra">Additional document</label>
+                <input id="extra" name="extra" type="file" />
+                <footer>Member firms cannot obligate or bind each other.</footer>
+              </body>
+            </html>`);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  servers.push({
+    url: baseUrl,
+    answers: new Map(),
+    release: () => {},
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  });
+
+  // Case 1: Successful PRG navigation to Step 2 HTML containing legal "cannot" copy.
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${baseUrl}/en_US/careers/ApplicationMethods?jobId=20932`);
+  const step1 = await session.readPage();
+  const cvControl = step1.controls.find((c) => c.id === "cv")!;
+  await session.uploadFile(
+    cvControl.ref ?? `c${cvControl.index}`,
+    resumeFile("Candidate-Resume.pdf"),
+  );
+  await Promise.all([
+    page.waitForURL("**/en_US/careers/Register?jobId=20932"),
+    page.getByRole("button", { name: "Continue" }).click(),
+  ]);
+  const step2 = await session.readPage();
+  const step2Upload = step2.uploads?.find(
+    (u) => u.fileName.toLowerCase() === "candidate-resume.pdf",
+  );
+  expect(step2Upload?.network).not.toBe("rejected");
+  expect(step2Upload?.network).toBe("unconfirmed");
+
+  // Case 2: Genuine HTTP 422 on multipart form POST still settles as rejected.
+  rejectPost = true;
+  const page2 = await browser.newPage();
+  pages.push(page2);
+  const session2 = createPlaywrightApplyPageSession({ page: page2 });
+  await page2.goto(`${baseUrl}/en_US/careers/ApplicationMethods?jobId=20932`);
+  const step1Err = await session2.readPage();
+  const cvControl2 = step1Err.controls.find((c) => c.id === "cv")!;
+  await session2.uploadFile(
+    cvControl2.ref ?? `c${cvControl2.index}`,
+    resumeFile("Candidate-Resume.pdf"),
+  );
+  await Promise.all([
+    page2.waitForResponse((res) => res.status() === 422),
+    page2.getByRole("button", { name: "Continue" }).click(),
+  ]);
+  await expect
+    .poll(async () => {
+      const read = await session2.readPage();
+      return read.uploads?.find(
+        (u) => u.fileName.toLowerCase() === "candidate-resume.pdf",
+      )?.network;
+    })
+    .toBe("rejected");
+
+  // Case 3: An already-accepted async upload is never downgraded to unconfirmed
+  // by a subsequent native multipart form POST on the same page.
+  rejectPost = false;
+  const page3 = await browser.newPage();
+  pages.push(page3);
+  const session3 = createPlaywrightApplyPageSession({ page: page3 });
+  const asyncBackend = await startServer();
+  asyncBackend.answers.set("/async-upload", {
+    status: 201,
+    body: JSON.stringify({ uploadId: "async-ok-1" }),
+  });
+  await page3.goto(`${baseUrl}/en_US/careers/ApplicationMethods?jobId=20932`);
+  await page3.evaluate((uploadUrl) => {
+    const input = document.getElementById("cv") as HTMLInputElement;
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const body = new FormData();
+      body.append("file", file);
+      void fetch(uploadUrl, { method: "POST", body });
+    });
+  }, `${asyncBackend.url}/async-upload`);
+  const step1Async = await session3.readPage();
+  const cvControl3 = step1Async.controls.find((c) => c.id === "cv")!;
+  await session3.uploadFile(
+    cvControl3.ref ?? `c${cvControl3.index}`,
+    resumeFile("Candidate-Resume.pdf"),
+  );
+  await expect
+    .poll(async () => {
+      const read = await session3.readPage();
+      return read.uploads?.find(
+        (u) => u.fileName.toLowerCase() === "candidate-resume.pdf",
+      )?.network;
+    })
+    .toBe("accepted");
+  await Promise.all([
+    page3.waitForURL("**/en_US/careers/Register?jobId=20932"),
+    page3.getByRole("button", { name: "Continue" }).click(),
+  ]);
+  const afterNext = await session3.readPage();
+  expect(
+    afterNext.uploads?.find(
+      (u) => u.fileName.toLowerCase() === "candidate-resume.pdf",
+    )?.network,
+  ).toBe("accepted");
+});
