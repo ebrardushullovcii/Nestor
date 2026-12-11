@@ -388,4 +388,91 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
       store.close();
     }
   });
+
+  it("aligns an untouched pre-#700 default row with the current defaults and never touches configured rows", () => {
+    const legacy = (configured: 0 | 1, updatedAt: string | null) => {
+      const store = openJobStore(":memory:");
+      store.db
+        .prepare(
+          `UPDATE ai_provider_settings
+           SET configured_in_app = ?, provider_id = 'opencode_go',
+               api_mode = 'chat_completions', model = 'deepseek-v4.1-flash',
+               reasoning_effort = 'high', updated_at = ?
+           WHERE id = 1`,
+        )
+        .run(configured, updatedAt);
+      return store;
+    };
+
+    const untouched = legacy(0, null);
+    try {
+      const settings = createAiProviderSettingsStore(untouched);
+      expect(settings.read()).toMatchObject({
+        configuredInApp: false,
+        providerId: "opencode_go",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+        updatedAt: null,
+      });
+      // A partial save that turns in-app settings on keeps Ember.
+      expect(settings.update({ configuredInApp: true })).toMatchObject({
+        configuredInApp: true,
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+      });
+    } finally {
+      untouched.close();
+    }
+
+    // An unconfigured row saved earlier still cannot resurrect DeepSeek
+    // through a partial save that omits the model and API mode.
+    const savedUnconfigured = legacy(0, "2026-12-01T00:00:00.000Z");
+    try {
+      const settings = createAiProviderSettingsStore(savedUnconfigured);
+      expect(settings.update({ configuredInApp: true })).toMatchObject({
+        model: "muse-ember-1.1-free",
+        apiMode: "responses",
+      });
+    } finally {
+      savedUnconfigured.close();
+    }
+
+    // DeepSeek chosen in the app stays DeepSeek.
+    const configured = legacy(1, "2026-12-01T00:00:00.000Z");
+    try {
+      const settings = createAiProviderSettingsStore(configured);
+      expect(settings.read()).toMatchObject({
+        configuredInApp: true,
+        apiMode: "chat_completions",
+        model: "deepseek-v4.1-flash",
+      });
+      expect(settings.update({ reasoningEffort: "medium" })).toMatchObject({
+        model: "deepseek-v4.1-flash",
+        apiMode: "chat_completions",
+        reasoningEffort: "medium",
+      });
+    } finally {
+      configured.close();
+    }
+
+    // Explicitly choosing DeepSeek while turning settings on is honored.
+    const explicit = legacy(0, null);
+    try {
+      const settings = createAiProviderSettingsStore(explicit);
+      expect(
+        settings.update({
+          configuredInApp: true,
+          model: "deepseek-v4.1-flash",
+          apiMode: "chat_completions",
+        }),
+      ).toMatchObject({
+        model: "deepseek-v4.1-flash",
+        apiMode: "chat_completions",
+      });
+    } finally {
+      explicit.close();
+    }
+  });
 });

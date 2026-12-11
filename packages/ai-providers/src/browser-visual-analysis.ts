@@ -28,6 +28,7 @@ import {
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
   performModelRequest,
+  resolveModelProgressIdleTimeoutMs,
 } from "./model-request-transport";
 import {
   buildModelRequestHeaders,
@@ -607,7 +608,10 @@ export function createOpenAiCompatibleBrowserVisualAnalysisProvider(
         apiMode,
         totalTimeoutMs: timeoutMs,
         idleTimeoutMs: validatedOptions.idleTimeoutMs,
-
+        modelProgressIdleTimeoutMs: resolveModelProgressIdleTimeoutMs({
+          reasoningSummary: validatedOptions.streaming !== false,
+          idleTimeoutMs: validatedOptions.idleTimeoutMs,
+        }),
         streaming: validatedOptions.streaming,
         retryBaseDelayMs: validatedOptions.retryBaseDelayMs,
       });

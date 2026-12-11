@@ -14,8 +14,17 @@ import { createHash } from "node:crypto";
  * picked up again when a later call succeeds. A short transient outage
  * (short 429, 5xx, a timeout) is not an access failure and stays an
  * ordinary retry.
+ *
+ * A 404 from the model endpoint (`route`: the selected model was retired or
+ * the endpoint does not exist) parks work the same way, queues kept, but it
+ * is a route setting to fix in Settings > AI, never a Needs you step
+ * (ADR 0079: provider and route errors are ours to report).
  */
-export type AiAccessReason = "funding" | "authentication" | "permission";
+export type AiAccessReason =
+  | "funding"
+  | "authentication"
+  | "permission"
+  | "route";
 
 /** Whose key a call used: the person's own, or the one Nestor ships with. */
 export type AiKeyOwner = "person" | "nestor";
@@ -47,6 +56,8 @@ export const AI_ACCESS_STEPS: Readonly<Record<AiAccessReason, string>> = {
     "The AI service did not accept Nestor's API key, so the AI could not do this and nothing was changed. Fix the key from Needs you.",
   permission:
     "The AI service refused this API key access to the model, so the AI could not do this and nothing was changed. Give the key access from Needs you.",
+  route:
+    "The AI service no longer serves the selected model or route (HTTP 404), so the AI could not do this and nothing was changed. Choose an available model in Settings > AI, such as muse-ember-1.1 or deepseek-v4.1-flash.",
 };
 
 /** The sentence failed work records for each reason. */
@@ -54,6 +65,7 @@ export const AI_ACCESS_MESSAGES: Readonly<Record<AiAccessReason, string>> = {
   funding: `${AI_ACCESS_STEPS.funding} Nestor picks this up again by itself once the AI answers.`,
   authentication: `${AI_ACCESS_STEPS.authentication} Nestor picks this up again by itself once the AI answers.`,
   permission: `${AI_ACCESS_STEPS.permission} Nestor picks this up again by itself once the AI answers.`,
+  route: `${AI_ACCESS_STEPS.route} Nestor picks this up again by itself once the AI answers.`,
 };
 
 /**
@@ -258,7 +270,9 @@ export function describeAiAccessFailure(
         ? "authentication"
         : status === 403
           ? "permission"
-          : null;
+          : status === 404
+            ? "route"
+            : null;
   if (!reason) return null;
   // Nestor's own account is not the person's to fix: its words and links
   // (an account id, a billing page) are not shown to them.
@@ -509,7 +523,8 @@ export function noteAiProviderAccessFailure(input: {
   if (
     input.status === 401 ||
     input.status === 402 ||
-    failure.reason === "funding"
+    failure.reason === "funding" ||
+    failure.reason === "route"
   ) {
     next.rejections.set(input.fetchImpl, {
       status: input.status,
@@ -587,6 +602,15 @@ export function aiAccessBlocks(): AiAccessBlock[] {
   return [...blocks.values()]
     .sort((a, b) => a.since.localeCompare(b.since))
     .map(publicBlock);
+}
+
+/**
+ * The refusals the person fixes in Needs you. A retired model or missing
+ * route is a Settings > AI fix reported on the paused work, never a Needs
+ * you step (ADR 0079).
+ */
+export function aiAccessNeedsYouBlocks(): AiAccessBlock[] {
+  return aiAccessBlocks().filter((block) => block.reason !== "route");
 }
 
 /** Hears every change of status, and changes to the refusals while blocked. */

@@ -101,6 +101,19 @@ decision steps (`apply`, `resume_writer`, `listing_read` including pre-resume
 vetting and individual `assessJobFit`, `site_check`, `search`, `claim_check`,
 and `resume_import`) remain at `high`.
 
+### Muse Ember 1.1 effort on every task (2026-12-11)
+
+The owner made Muse Ember 1.1 (`muse-ember-1.1-free`, Responses API, `high`) the
+default for every stage and approved `high` on every task for it, including
+`page_read`, `listing_screen` and `fit_batch`. In the 2026-12-11 benchmarks,
+Ember at `low` misread 5 of 7 sources (8 false non-vacancies), and every passing
+Ember run used `high`. The 2026-12-02 and 2026-12-09 task defaults (`page_read`
+and `listing_screen` at `low`, `fit_batch` at `medium`) were benchmarked on
+DeepSeek V4.1 Flash and now apply only while a DeepSeek model is active. Any
+other model uses the main effort for every task. Explicit
+`NESTOR_AI_*_REASONING_EFFORT` variables and Settings > AI stage overrides
+still win.
+
 ### Superseded decisions
 
 This ADR supersedes every provision of ADRs 0012, 0013, 0020, 0024, 0027, 0039, 0041 and 0051 that withholds a tool by mode, vetoes, rewrites, caps, classifies or times out the model, restricts ordinary site writes through request windows, forces low effort, or hands the person a step the model can attempt. Those ADRs keep only what matches the six mechanics and Aggressive's protected behavior. Superseded, at least:

@@ -220,7 +220,7 @@ function captureEfforts(): Array<{ model: string; effort: string | null }> {
 
 // The owner's dogfood settings: everything at high before per-task effort.
 const ownerEnvironment = {
-  NESTOR_AI_MODEL: "primary-model",
+  NESTOR_AI_MODEL: "deepseek-v4.1-flash",
   NESTOR_AI_REASONING_EFFORT: "high",
   NESTOR_AI_AGENT_REASONING_EFFORT: "high",
   NESTOR_AI_AGGRESSIVE_MODEL: "aggressive-model",
@@ -506,25 +506,73 @@ test("extractJobsFromPage uses page_read low effort by default (with or without 
   ]);
 });
 
-test("resolveTaskReasoningEffortsFromEnvironment defaults mechanical bulk triage to low/medium while keeping high-stakes tasks on main effort and honoring explicit env overrides", () => {
-  expect(resolveTaskReasoningEffortsFromEnvironment({})).toEqual({
+test("resolveTaskReasoningEffortsFromEnvironment scopes the benchmarked low/medium bulk defaults to DeepSeek, keeps Muse Ember 1.1 on its main effort for every task, and honors explicit env overrides on both", () => {
+  // The default route is Muse Ember 1.1: no task default lowers its effort.
+  expect(resolveTaskReasoningEffortsFromEnvironment({})).toEqual({});
+  for (const model of ["muse-ember-1.1-free", "muse-ember-1.1"])
+    expect(resolveTaskReasoningEffortsFromEnvironment({}, model)).toEqual({});
+  expect(
+    resolveTaskReasoningEffortsFromEnvironment({
+      NESTOR_AI_MODEL: "deepseek-v4.1-flash",
+    }),
+  ).toEqual({
     page_read: "low",
     fit_batch: "medium",
     listing_screen: "low",
   });
-  expect(
-    resolveTaskReasoningEffortsFromEnvironment({
-      NESTOR_AI_PAGE_READ_REASONING_EFFORT: "high",
-      NESTOR_AI_RESUME_IMPORT_REASONING_EFFORT: "medium",
-      NESTOR_AI_FIT_REASONING_EFFORT: "low",
-      NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT: "none",
-    }),
-  ).toEqual({
-    page_read: "high",
-    resume_import: "medium",
-    fit_batch: "low",
-    listing_screen: "none",
-  });
+  const overrides = {
+    NESTOR_AI_PAGE_READ_REASONING_EFFORT: "high",
+    NESTOR_AI_RESUME_IMPORT_REASONING_EFFORT: "medium",
+    NESTOR_AI_FIT_REASONING_EFFORT: "low",
+    NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT: "none",
+  };
+  for (const model of ["deepseek-v4.1-flash", "muse-ember-1.1-free"])
+    expect(
+      resolveTaskReasoningEffortsFromEnvironment(overrides, model),
+    ).toEqual({
+      page_read: "high",
+      resume_import: "medium",
+      fit_batch: "low",
+      listing_screen: "none",
+    });
+});
+
+test("Muse Ember 1.1 resolves page_read, listing_screen and fit_batch to high while DeepSeek resolves them to low/low/medium", async () => {
+  const requests = captureEfforts();
+  for (const model of ["muse-ember-1.1-free", "deepseek-v4.1-flash"]) {
+    const client = createJobFinderAiClientFromEnvironment(
+      createEnvironment({ ...ownerEnvironment, NESTOR_AI_MODEL: model }),
+    );
+    for (const reasoningTask of [
+      "page_read",
+      "listing_screen",
+      "fit_batch",
+      "apply",
+    ] as const)
+      await client.chatWithTools!(
+        [{ role: "user", content: "Synthetic turn" }],
+        [],
+        { reasoningTask },
+      );
+    await client.extractJobsFromPage({
+      pageText: "Analyst at Northwind",
+      pageUrl: "https://jobs.example.test/search",
+      pageType: "search_results",
+      maxJobs: 5,
+    });
+  }
+  expect(requests.map((request) => request.effort)).toEqual([
+    "high",
+    "high",
+    "high",
+    "high",
+    "high",
+    "low",
+    "low",
+    "medium",
+    "high",
+    "low",
+  ]);
 });
 
 test("right-sizing bulk triage effort never injects task-level max_output_tokens or max_tokens caps (ADR 0079)", async () => {
@@ -549,11 +597,16 @@ test("right-sizing bulk triage effort never injects task-level max_output_tokens
     }),
   );
 
-  // Use a model without a published route ceiling so neither max_tokens nor max_output_tokens is sent.
+  // Use a model without a published route ceiling so neither max_tokens nor
+  // max_output_tokens is sent; the explicit task variables stand in for the
+  // DeepSeek defaults, which apply only to DeepSeek models.
   const client = createJobFinderAiClientFromEnvironment(
     createEnvironment({
       ...ownerEnvironment,
       NESTOR_AI_MODEL: "custom-model-no-fixed-limit",
+      NESTOR_AI_PAGE_READ_REASONING_EFFORT: "low",
+      NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT: "low",
+      NESTOR_AI_FIT_REASONING_EFFORT: "medium",
     }),
   );
   for (const reasoningTask of [

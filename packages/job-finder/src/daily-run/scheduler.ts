@@ -195,7 +195,10 @@ interface ActiveRun {
 }
 
 function formatAiAccountPauseReason(block: AiAccessBlock): string {
-  if (block.owner === "nestor") return block.message;
+  // A retired model or missing route is fixed in Settings > AI; its message
+  // says so, and it never points at Needs you.
+  if (block.owner === "nestor" || block.reason === "route")
+    return block.message;
   const providerWords = block.providerMessage?.replace(/\s+/gu, " ").trim();
   if (!providerWords) return block.message;
   const trimmed =

@@ -1,4 +1,12 @@
-import type { AiAccessBlock, AiAccessStatus } from "@nestor/ai-providers";
+import {
+  aiAccessNeedsYouBlocks,
+  aiAccessStatus,
+  createJobFinderAiClientFromEnvironment,
+  getAiProviderAccessFailure,
+  resetAiAccessForTests,
+  type AiAccessBlock,
+  type AiAccessStatus,
+} from "@nestor/ai-providers";
 import {
   DEFAULT_DAILY_RUN_TIME_LOCAL,
   JobSearchSettingsSchema,
@@ -2090,5 +2098,80 @@ describe("Daily run scheduler", () => {
       sentCount: 0,
       skippedCapCount: 1,
     });
+  });
+});
+
+describe("retired AI model", () => {
+  afterEach(() => {
+    resetAiAccessForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it("a provider 404 for a retired model pauses Daily run with a Settings > AI message, keeps the parked search, never loops and adds no Needs you step", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    const blocker = createFakePowerSaveBlocker();
+    const timers = createFakeTimerHarness();
+    let activeSearchId = "";
+    const search = createFakeSearch(store, (searchId) => {
+      activeSearchId = searchId;
+    });
+    // The app-wide AI access watch every model call reports to.
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications: createApplicationStore(store),
+      powerSaveBlocker: blocker.port,
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      search: search.port,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() => expect(activeSearchId).not.toBe(""));
+
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: { message: "Model muse-ember-1.1-free not found" },
+          }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createJobFinderAiClientFromEnvironment({
+      NESTOR_AI_API_KEY: "synthetic-key",
+      NESTOR_AI_BASE_URL: "https://model.example.test/v1",
+      NESTOR_AI_STREAMING: "false",
+    });
+    const fitTurn = () =>
+      client.chatWithTools!([{ role: "user", content: "Synthetic" }], [], {
+        reasoningTask: "fit_batch",
+      });
+    const error: unknown = await fitTurn().catch((caught: unknown) => caught);
+    expect(getAiProviderAccessFailure(error)?.reason).toBe("route");
+
+    await vi.waitFor(() => {
+      const state = scheduler.getState();
+      expect(state.paused).toBe(true);
+      expect(state.activeCycle?.status).toBe("paused");
+    });
+    const reason = scheduler.getState().pauseReason ?? "";
+    expect(reason).toContain("Settings > AI");
+    expect(reason).not.toContain("Needs you");
+    expect(aiAccessStatus()).toBe("blocked");
+    expect(aiAccessNeedsYouBlocks()).toEqual([]);
+    // The parked search keeps its queue; nothing stopped or restarted it.
+    expect(search.stopCalls).toBe(0);
+    expect(search.startedCalls).toHaveLength(1);
+    expect(blocker.activeCount()).toBe(0);
+
+    // Later queued calls wait on the refusal instead of hitting the provider.
+    await fitTurn().catch(() => undefined);
+    await fitTurn().catch(() => undefined);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

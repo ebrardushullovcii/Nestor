@@ -23,6 +23,7 @@ export {
   markAiKeyAsNestors,
   AI_ACCESS_RECHECK_MS,
   aiAccessBlocks,
+  aiAccessNeedsYouBlocks,
   aiAccessNextRetryAt,
   aiAccessStatus,
   isAccountQuotaRefusal,

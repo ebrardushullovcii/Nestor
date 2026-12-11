@@ -23,6 +23,30 @@ CREATE TABLE IF NOT EXISTS ai_provider_settings (
 INSERT OR IGNORE INTO ai_provider_settings (id) VALUES (1);
 `;
 
+// Before #700 the untouched row defaulted to DeepSeek V4.1 Flash on Chat
+// Completions. CREATE TABLE IF NOT EXISTS keeps that row on upgraded
+// databases, so an unconfigured row still holding exactly those defaults is
+// aligned with the current code defaults. Rows the person configured in the
+// app are never touched.
+const LEGACY_DEFAULT_ROUTE = {
+  providerId: "opencode_go",
+  model: "deepseek-v4.1-flash",
+  apiMode: "chat_completions",
+} as const;
+const CURRENT_DEFAULTS = AiProviderSettingsSchema.parse({});
+
+function holdsLegacyDefaultRoute(settings: {
+  providerId: string;
+  model: string;
+  apiMode: string;
+}): boolean {
+  return (
+    settings.providerId === LEGACY_DEFAULT_ROUTE.providerId &&
+    settings.model === LEGACY_DEFAULT_ROUTE.model &&
+    settings.apiMode === LEGACY_DEFAULT_ROUTE.apiMode
+  );
+}
+
 type AiProviderSettingsRow = {
   configured_in_app: number;
   provider_id: string;
@@ -64,6 +88,23 @@ export function createAiProviderSettingsStore(store: JobStore) {
 
   const ensureRow = () => {
     sql("INSERT OR IGNORE INTO ai_provider_settings (id) VALUES (1)").run();
+    sql(
+      `UPDATE ai_provider_settings
+       SET api_mode = ?, model = ?, reasoning_effort = ?
+       WHERE id = 1
+         AND configured_in_app = 0
+         AND updated_at IS NULL
+         AND provider_id = ?
+         AND model = ?
+         AND api_mode = ?`,
+    ).run(
+      CURRENT_DEFAULTS.apiMode,
+      CURRENT_DEFAULTS.model,
+      CURRENT_DEFAULTS.reasoningEffort,
+      LEGACY_DEFAULT_ROUTE.providerId,
+      LEGACY_DEFAULT_ROUTE.model,
+      LEGACY_DEFAULT_ROUTE.apiMode,
+    );
   };
 
   const read = (): AiProviderSettings => {
@@ -81,7 +122,22 @@ export function createAiProviderSettingsStore(store: JobStore) {
     update(input: UpdateAiProviderSettingsInput): AiProviderSettings {
       const patch = UpdateAiProviderSettingsInputSchema.parse(input);
       return store.transaction(() => {
-        const current = read();
+        const stored = read();
+        // A partial save that turns in-app settings on without naming a model
+        // or API mode must not activate a leftover pre-#700 default route.
+        const current =
+          !stored.configuredInApp &&
+          patch.configuredInApp === true &&
+          patch.model === undefined &&
+          patch.apiMode === undefined &&
+          holdsLegacyDefaultRoute(stored)
+            ? {
+                ...stored,
+                apiMode: CURRENT_DEFAULTS.apiMode,
+                model: CURRENT_DEFAULTS.model,
+                reasoningEffort: CURRENT_DEFAULTS.reasoningEffort,
+              }
+            : stored;
         const next = AiProviderSettingsSchema.parse({
           configuredInApp: patch.configuredInApp ?? current.configuredInApp,
           providerId: patch.providerId ?? current.providerId,

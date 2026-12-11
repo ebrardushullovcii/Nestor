@@ -39,7 +39,7 @@ function promptConfig(
 }
 
 describe("createApplySystemPrompt", () => {
-  it("stays at or under 10 KB (10,240 UTF-8 bytes) across realistic configs", () => {
+  it("stays at or under 12 KiB (12,288 UTF-8 bytes) across realistic configs", () => {
     const allDeclarations: ApplyAgentConfig["authority"]["preApprovedAttestationKinds"] =
       [
         "truthfulness_certification",
@@ -105,7 +105,10 @@ describe("createApplySystemPrompt", () => {
 
     for (const config of configs) {
       const bytes = Buffer.byteLength(createApplySystemPrompt(config), "utf8");
-      expect(bytes).toBeLessThanOrEqual(10_240);
+      // 12 KiB: the prompt sits in a cached prefix on 1M-context routes, so
+      // proven safety and writing rules stay whole instead of being
+      // compressed into shorthand to save a few hundred bytes.
+      expect(bytes).toBeLessThanOrEqual(12_288);
     }
   });
 
@@ -118,6 +121,27 @@ describe("createApplySystemPrompt", () => {
       /\s+/gu,
       " ",
     );
+
+    it("keeps the proven safety, grounding and email-writing rules whole", () => {
+      for (const phrase of [
+        "no-progress submit/CTA/pointer/checkbox loops",
+        "check final CTA enabled",
+        "own_browser if blocked/refused",
+        "(prior interviews/apps, product use, qualifications); prior employment uses work history",
+        "never fabricate samples/transcripts/certs",
+        "Never guess Yes/No for required unrecorded personal checks",
+        "willingness to relocate",
+        "minimum-age / over-18 confirmations",
+        "leave optional unknowns blank",
+        "if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.",
+      ])
+        expect(prompt).toContain(phrase);
+      expect(prompt).toMatch(/- Cover letters: /u);
+      expect(prompt).not.toContain("Letters: ");
+      expect(prompt).toContain(
+        "For email applications and cover letters (documents, inline form textareas and mailto bodies alike): always include a natural greeting, separate paragraphs (never collapse into a single run-on block), a direct answer to every prompt in the posting using verified profile work, a CV mention when attaching, and a clean sign-off with the person's name (plus saved email, phone, and website on email applications).",
+      );
+    });
 
     it("batches visible fields, preserves edit semantics and verifies parsed dates", () => {
       expect(prompt).toContain(

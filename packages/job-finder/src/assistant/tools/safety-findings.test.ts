@@ -931,3 +931,29 @@ it("refuses unmentioned jobs in second person without echoing internal ids", asy
     ),
   ).rejects.toThrow("None of those jobs were in your message");
 });
+
+it("scopes the sidebar's external-send limits to its tools and keeps one uncertain-send rule (ADR 0079 mechanic 4)", () => {
+  const prompt = ASSISTANT_SYSTEM_PROMPT;
+  expect(prompt).toContain(
+    "Before saying an external action is unavailable, check load_tools.",
+  );
+  expect(prompt).toContain(
+    "Apply sends authorized applications, including mailto: postings, through the send ledger (apply_to_jobs, send_application).",
+  );
+  expect(prompt).toContain("offer copy-ready wording");
+  expect(prompt).toContain(
+    "Never bypass the send ledger or a missing sending tool by working through browser tabs.",
+  );
+  expect(prompt).not.toContain(
+    "Nestor cannot send email from a personal inbox",
+  );
+  expect(prompt).toContain(
+    "An uncertain send is a ledger fact. Never retry it automatically or repair it by changing authority.",
+  );
+  expect(prompt).toContain("point the person to Check with AI");
+  expect(prompt).toContain(
+    "any later send needs a fresh decision under the current authority",
+  );
+  expect(prompt).not.toContain("the person checks and records the outcome");
+  expect(prompt.match(/uncertain send/gu)).toHaveLength(1);
+});

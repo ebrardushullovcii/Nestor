@@ -299,7 +299,8 @@ test("a client-rendered detail page needs one low-effort page_read and no intera
         aiClient: createJobFinderAiClientFromEnvironment({
           NESTOR_AI_API_KEY: "synthetic-key",
           NESTOR_AI_BASE_URL: "https://model.example.test/v1",
-          NESTOR_AI_MODEL: "synthetic-model",
+          // The low page_read default belongs to DeepSeek routes.
+          NESTOR_AI_MODEL: "deepseek-v4.1-flash",
           NESTOR_AI_API_MODE: "chat_completions",
           NESTOR_AI_REASONING_EFFORT: "high",
         }),

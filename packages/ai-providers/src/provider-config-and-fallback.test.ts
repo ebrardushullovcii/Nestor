@@ -1172,7 +1172,8 @@ test("keeps an explicit primary model for titles instead of implicitly switching
     );
     expect(JSON.parse(capture.getCapturedBody())).toMatchObject({
       model: "muse-spark-1.3-contributor",
-      reasoning: { effort: "low" },
+      // Only DeepSeek routes lower bulk triage effort by default.
+      reasoning: { effort: "high" },
       text: { format: { type: "json_schema" } },
     });
     await client.chatWithTools!(
@@ -1182,7 +1183,7 @@ test("keeps an explicit primary model for titles instead of implicitly switching
     );
     expect(JSON.parse(capture.getCapturedBody())).toMatchObject({
       model: "muse-spark-1.3-contributor",
-      reasoning: { effort: "medium" },
+      reasoning: { effort: "high" },
     });
   } finally {
     capture.restore();
