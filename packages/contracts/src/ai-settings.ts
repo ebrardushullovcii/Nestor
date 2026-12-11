@@ -63,9 +63,14 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     id: "opencode_go",
     label: "OpenCode Go",
     defaultBaseUrl: "https://opencode.ai/zen/go/v1",
-    defaultApiMode: "chat_completions",
-    defaultModel: "deepseek-v4.1-flash",
+    defaultApiMode: "responses",
+    defaultModel: "muse-ember-1.1-free",
     suggestedModels: [
+      {
+        id: "muse-ember-1.1-free",
+        label: "Muse Ember 1.1 Free",
+        apiMode: "responses",
+      },
       {
         id: "deepseek-v4.1-flash",
         label: "DeepSeek V4.1 Flash",
@@ -218,8 +223,8 @@ export const AiProviderSettingsSchema = z
     configuredInApp: z.boolean().default(false),
     providerId: AiProviderPresetIdSchema.default("opencode_go"),
     baseUrl: SafeBaseUrlSchema.nullable().default(null),
-    apiMode: AiApiModeSchema.default("chat_completions"),
-    model: z.string().trim().max(200).default("deepseek-v4.1-flash"),
+    apiMode: AiApiModeSchema.default("responses"),
+    model: z.string().trim().max(200).default("muse-ember-1.1-free"),
     reasoningEffort: AiReasoningEffortSchema.default("high"),
     stageOverrides: AiStageOverridesSchema.default({}),
     updatedAt: z.string().nullable().default(null),

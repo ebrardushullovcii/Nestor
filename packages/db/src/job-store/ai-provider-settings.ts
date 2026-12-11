@@ -14,8 +14,8 @@ CREATE TABLE IF NOT EXISTS ai_provider_settings (
   configured_in_app INTEGER NOT NULL DEFAULT 0 CHECK (configured_in_app IN (0, 1)),
   provider_id TEXT NOT NULL DEFAULT 'opencode_go',
   base_url TEXT,
-  api_mode TEXT NOT NULL DEFAULT 'chat_completions',
-  model TEXT NOT NULL DEFAULT 'deepseek-v4.1-flash',
+  api_mode TEXT NOT NULL DEFAULT 'responses',
+  model TEXT NOT NULL DEFAULT 'muse-ember-1.1-free',
   reasoning_effort TEXT NOT NULL DEFAULT 'high',
   stage_overrides_json TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT

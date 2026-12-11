@@ -254,19 +254,42 @@ function describeRescorePricing(route?: RescorePreviewRouteInfo): {
   modelLabel: string;
   pricingAssumption: string;
   usesBaselinePricing: boolean;
+  rateInputUncachedPer1M: number;
+  rateInputCachedPer1M: number;
+  rateOutputPer1M: number;
+  allowanceMultiplier: number;
 } {
   const configuredModel = route?.model?.trim() || "";
   const configuredProvider = route?.provider?.trim() || "";
+  const isOpenCodeGo = isOpenCodeGoProvider(configuredProvider);
+  const isEmberFree =
+    Boolean(configuredModel) &&
+    /muse[-_.\s]?ember[-_.\s]?1\.1[-_.\s]?free/iu.test(configuredModel);
+  if (isEmberFree && isOpenCodeGo) {
+    return {
+      modelLabel: configuredModel,
+      pricingAssumption:
+        "Estimated at $0 during the OpenCode Go Muse Ember 1.1 Free window; published paid rates ($0.07/1M uncached in, $0.002/1M cached in, $0.35/1M out) apply once billed.",
+      usesBaselinePricing: false,
+      rateInputUncachedPer1M: 0,
+      rateInputCachedPer1M: 0,
+      rateOutputPer1M: 0,
+      allowanceMultiplier: 0,
+    };
+  }
   const isFlash =
     Boolean(configuredModel) &&
     /deepseek[-_.\s]?v4\.1[-_.\s]?flash/iu.test(configuredModel);
-  const isOpenCodeGo = isOpenCodeGoProvider(configuredProvider);
   if (isFlash && isOpenCodeGo) {
     return {
       modelLabel: configuredModel,
       pricingAssumption:
         "Estimated from off-peak OpenCode Go Flash rates ($0.15/1M uncached in, $0.003/1M cached in, $0.60/1M out, 0.6× allowance); peak or plan multipliers may differ.",
       usesBaselinePricing: false,
+      rateInputUncachedPer1M: RESCORE_RATE_INPUT_UNCACHED_PER_1M,
+      rateInputCachedPer1M: RESCORE_RATE_INPUT_CACHED_PER_1M,
+      rateOutputPer1M: RESCORE_RATE_OUTPUT_PER_1M,
+      allowanceMultiplier: RESCORE_OPENCODE_GO_ALLOWANCE_MULTIPLIER,
     };
   }
   const activeLabel = configuredModel || RESCORE_MODEL_LABEL;
@@ -276,6 +299,10 @@ function describeRescorePricing(route?: RescorePreviewRouteInfo): {
       ? `Estimated using OpenCode Go Flash baseline rates; your configured scorer (${activeLabel}) may bill at different rates.`
       : "Estimated using OpenCode Go Flash baseline rates ($0.15/1M uncached in, $0.003/1M cached in, $0.60/1M out, 0.6× allowance); active scorer pricing could not be verified and may differ.",
     usesBaselinePricing: true,
+    rateInputUncachedPer1M: RESCORE_RATE_INPUT_UNCACHED_PER_1M,
+    rateInputCachedPer1M: RESCORE_RATE_INPUT_CACHED_PER_1M,
+    rateOutputPer1M: RESCORE_RATE_OUTPUT_PER_1M,
+    allowanceMultiplier: RESCORE_OPENCODE_GO_ALLOWANCE_MULTIPLIER,
   };
 }
 
@@ -285,7 +312,13 @@ export function previewSavedJobsRescore(
   route?: RescorePreviewRouteInfo,
 ): RescoreSavedJobsPreview {
   const where = savedRescoreWhere(scope);
-  const pricing = describeRescorePricing(route);
+  const {
+    rateInputUncachedPer1M,
+    rateInputCachedPer1M,
+    rateOutputPer1M,
+    allowanceMultiplier,
+    ...pricingMeta
+  } = describeRescorePricing(route);
   const stats = sql(
     `SELECT
        count(*) AS rowCount,
@@ -324,7 +357,7 @@ export function previewSavedJobsRescore(
       estimatedOutputTokens: 0,
       estimatedListCostUsd: 0,
       estimatedAllowanceUsd: 0,
-      ...pricing,
+      ...pricingMeta,
     };
   }
   const prefixTokens = estimateFitPrefixTokens(sql);
@@ -352,10 +385,9 @@ export function previewSavedJobsRescore(
   const estimatedInputTokens = uncachedInputTokens + estimatedCachedInputTokens;
   const estimatedOutputTokens = rowCount * RESCORE_OUTPUT_TOKENS_PER_JOB;
   const rawListCostUsd =
-    (uncachedInputTokens / 1_000_000) * RESCORE_RATE_INPUT_UNCACHED_PER_1M +
-    (estimatedCachedInputTokens / 1_000_000) *
-      RESCORE_RATE_INPUT_CACHED_PER_1M +
-    (estimatedOutputTokens / 1_000_000) * RESCORE_RATE_OUTPUT_PER_1M;
+    (uncachedInputTokens / 1_000_000) * rateInputUncachedPer1M +
+    (estimatedCachedInputTokens / 1_000_000) * rateInputCachedPer1M +
+    (estimatedOutputTokens / 1_000_000) * rateOutputPer1M;
   return {
     scope,
     rowCount,
@@ -369,10 +401,8 @@ export function previewSavedJobsRescore(
     estimatedCachedInputTokens,
     estimatedOutputTokens,
     estimatedListCostUsd: roundUsd(rawListCostUsd),
-    estimatedAllowanceUsd: roundUsd(
-      rawListCostUsd * RESCORE_OPENCODE_GO_ALLOWANCE_MULTIPLIER,
-    ),
-    ...pricing,
+    estimatedAllowanceUsd: roundUsd(rawListCostUsd * allowanceMultiplier),
+    ...pricingMeta,
   };
 }
 

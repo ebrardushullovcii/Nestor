@@ -5,6 +5,8 @@
  * Unknown routes omit the field and let the provider choose its allowance.
  */
 const MODEL_OUTPUT_LIMITS: Readonly<Record<string, number>> = {
+  "muse-ember-1.1-free": 270_000,
+  "muse-ember-1.1": 270_000,
   "deepseek-v4.1-flash": 384_000,
   "deepseek-v4-flash": 384_000,
   "deepseek-v4-pro": 384_000,

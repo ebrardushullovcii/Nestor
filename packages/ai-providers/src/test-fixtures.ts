@@ -15,6 +15,7 @@ export function createEnvironment(
     NESTOR_AI_BASE_URL: 'https://example.com/v1',
     NESTOR_AI_MODEL: 'test-model',
     NESTOR_AI_API_MODE: 'chat_completions',
+    NESTOR_AI_AGGRESSIVE_API_MODE: 'chat_completions',
     NESTOR_AI_TIMEOUT_MS: undefined,
     NESTOR_AI_RESUME_TIMEOUT_MS: undefined,
     ...overrides

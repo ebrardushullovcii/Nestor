@@ -46,8 +46,8 @@ import {
 import { getJobStore } from "./job-store";
 
 const DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1";
-const DEFAULT_MODEL = "deepseek-v4.1-flash";
-const DEFAULT_API_MODE: AiApiMode = "chat_completions";
+const DEFAULT_MODEL = "muse-ember-1.1-free";
+const DEFAULT_API_MODE: AiApiMode = "responses";
 const DEFAULT_EFFORT: AiReasoningEffort = "high";
 
 let cachedVault: AiCredentialsVault | null = null;

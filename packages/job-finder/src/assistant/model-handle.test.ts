@@ -16,6 +16,6 @@ test("assistant replies and compaction summaries leave the output allowance to t
   expect(chat).toHaveBeenCalledTimes(2);
   for (const [, , options] of chat.mock.calls)
     expect(options).not.toHaveProperty("maxOutputTokens");
-  expect(handle.capabilities.reservedOutputTokens).toBe(8000);
+  expect(handle.capabilities.reservedOutputTokens).toBe(12_000);
   expect(resolved.route.capabilities).not.toHaveProperty("maxOutputTokens");
 });

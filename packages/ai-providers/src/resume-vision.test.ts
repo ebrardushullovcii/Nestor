@@ -375,7 +375,7 @@ describe("resume vision provider", () => {
       role: "vision",
       ready: true,
       label: "Resume visual scan",
-      model: "deepseek-v4.1-flash",
+      model: "muse-ember-1.1-free",
       baseUrl: "https://shared.example.com/v1",
       modelContextWindowTokens: 128_000,
       reservedHeadroomTokens: 30_000,

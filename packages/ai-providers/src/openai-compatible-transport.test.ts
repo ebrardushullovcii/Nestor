@@ -364,8 +364,8 @@ describe("Responses API transport", () => {
       apiMode: DEFAULT_TEXT_MODEL_API_MODE,
       reasoningEffort: DEFAULT_TEXT_MODEL_REASONING_EFFORT,
     }).toEqual({
-      model: "deepseek-v4.1-flash",
-      apiMode: "chat_completions",
+      model: "muse-ember-1.1-free",
+      apiMode: "responses",
       reasoningEffort: "high",
     });
     expect({
@@ -373,8 +373,8 @@ describe("Responses API transport", () => {
       apiMode: DEFAULT_VISION_MODEL_API_MODE,
       reasoningEffort: DEFAULT_VISION_MODEL_REASONING_EFFORT,
     }).toEqual({
-      model: "deepseek-v4.1-flash",
-      apiMode: "chat_completions",
+      model: "muse-ember-1.1-free",
+      apiMode: "responses",
       reasoningEffort: "high",
     });
   });

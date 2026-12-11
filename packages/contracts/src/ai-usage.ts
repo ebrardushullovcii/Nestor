@@ -235,6 +235,9 @@ function resolveModelRates(input: {
   if (model.endsWith("-free") || model.endsWith(":free")) {
     return { uncachedInput: 0, cachedInput: 0, output: 0 };
   }
+  if (model.startsWith("muse-ember")) {
+    return { uncachedInput: 0.07, cachedInput: 0.002, output: 0.35 };
+  }
   if (model.startsWith("deepseek-v4") || model.includes("deepseek-v4")) {
     return { uncachedInput: 0.15, cachedInput: 0.003, output: 0.6 };
   }
