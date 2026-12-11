@@ -156,9 +156,15 @@ describe("ai provider config and fallback behavior", () => {
     });
   });
 
-  test("routes aggressive resume tailoring to DeepSeek V4.1 Flash with the configured reasoning effort", async () => {
+  test("routes aggressive resume tailoring to Muse Ember 1.1 Free with the configured reasoning effort", async () => {
     const balancedCapture = mockCapturingJsonFetch({
-      choices: [{ message: { content: JSON.stringify({}) } }],
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: JSON.stringify({}) }],
+        },
+      ],
     });
 
     try {
@@ -187,7 +193,13 @@ describe("ai provider config and fallback behavior", () => {
     }
 
     const aggressiveCapture = mockCapturingJsonFetch({
-      choices: [{ message: { content: JSON.stringify({}) } }],
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: JSON.stringify({}) }],
+        },
+      ],
     });
 
     try {
@@ -214,15 +226,13 @@ describe("ai provider config and fallback behavior", () => {
         aggressiveCapture.getCapturedBody(),
       ) as {
         model?: string;
-        reasoning_effort?: string;
-        messages?: { role?: string; content?: string }[];
+        reasoning?: { effort?: string };
+        input?: { role?: string; content?: unknown }[];
       };
-      expect(aggressiveBody.model).toBe("deepseek-v4.1-flash");
+      expect(aggressiveBody.model).toBe("muse-ember-1.1-free");
       // The reasoning effort comes from its own env var and is applied.
-      expect(aggressiveBody.reasoning_effort).toBe("high");
-      const prompt = (aggressiveBody.messages ?? [])
-        .map((message) => message.content ?? "")
-        .join("\n");
+      expect(aggressiveBody.reasoning?.effort).toBe("high");
+      const prompt = JSON.stringify(aggressiveBody.input ?? []);
       expect(prompt).toContain("Do not compose {}");
       expect(prompt).toContain("listingRequestedSkills");
       expect(prompt).not.toContain(
@@ -235,7 +245,13 @@ describe("ai provider config and fallback behavior", () => {
 
   test("applies the configured aggressive reasoning effort even for an overridden model", async () => {
     const capture = mockCapturingJsonFetch({
-      choices: [{ message: { content: JSON.stringify({}) } }],
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: JSON.stringify({}) }],
+        },
+      ],
     });
 
     try {
@@ -259,10 +275,10 @@ describe("ai provider config and fallback behavior", () => {
 
       const body = JSON.parse(capture.getCapturedBody()) as {
         model?: string;
-        reasoning_effort?: string;
+        reasoning?: { effort?: string };
       };
       expect(body.model).toBe("custom-aggressive-model");
-      expect(body.reasoning_effort).toBe("high");
+      expect(body.reasoning?.effort).toBe("high");
     } finally {
       capture.restore();
     }
@@ -270,17 +286,13 @@ describe("ai provider config and fallback behavior", () => {
 
   test("routes model-backed review of an aggressive draft to the aggressive model", async () => {
     const ordinaryCapture = mockCapturingJsonFetch({
-      choices: [
+      status: "completed",
+      output: [
         {
-          message: {
-            tool_calls: [
-              {
-                id: "finish",
-                type: "function",
-                function: { name: "finish_task", arguments: "{}" },
-              },
-            ],
-          },
+          type: "function_call",
+          call_id: "finish",
+          name: "finish_task",
+          arguments: "{}",
         },
       ],
     });
@@ -321,17 +333,13 @@ describe("ai provider config and fallback behavior", () => {
     }
 
     const aggressiveCapture = mockCapturingJsonFetch({
-      choices: [
+      status: "completed",
+      output: [
         {
-          message: {
-            tool_calls: [
-              {
-                id: "finish",
-                type: "function",
-                function: { name: "finish_task", arguments: "{}" },
-              },
-            ],
-          },
+          type: "function_call",
+          call_id: "finish",
+          name: "finish_task",
+          arguments: "{}",
         },
       ],
     });
@@ -368,23 +376,23 @@ describe("ai provider config and fallback behavior", () => {
         aggressiveCapture.getCapturedBody(),
       ) as {
         model?: string;
-        reasoning_effort?: string;
+        reasoning?: { effort?: string };
       };
-      expect(aggressiveBody.model).toBe("deepseek-v4.1-flash");
-      expect(aggressiveBody.reasoning_effort).toBe("high");
+      expect(aggressiveBody.model).toBe("muse-ember-1.1-free");
+      expect(aggressiveBody.reasoning?.effort).toBe("high");
     } finally {
       aggressiveCapture.restore();
     }
   });
 
-  test("defaults ordinary text work to DeepSeek V4.1 Flash on OpenCode Go", () => {
+  test("defaults ordinary text work to Muse Ember 1.1 Free on OpenCode Go", () => {
     const client = createJobFinderAiClientFromEnvironment({
       NESTOR_AI_API_KEY: "go-test-key",
     });
 
     expect(client.getStatus()).toMatchObject({
       kind: "openai_compatible",
-      model: "deepseek-v4.1-flash",
+      model: "muse-ember-1.1-free",
       label: "AI resume agent",
     });
   });

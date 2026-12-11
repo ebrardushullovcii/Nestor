@@ -562,6 +562,14 @@ test("previewSavedJobsRescore and queueSavedJobsRescore respect scope, preserve 
     });
     expect(goPreview.usesBaselinePricing).toBe(false);
     expect(goPreview.pricingAssumption).toContain("OpenCode Go");
+    const emberFreePreview = store.previewSavedJobsRescore("found", {
+      model: "muse-ember-1.1-free",
+      provider: "https://opencode.ai/zen/go/v1",
+    });
+    expect(emberFreePreview.usesBaselinePricing).toBe(false);
+    expect(emberFreePreview.estimatedListCostUsd).toBe(0);
+    expect(emberFreePreview.estimatedAllowanceUsd).toBe(0);
+    expect(emberFreePreview.pricingAssumption).toContain("Muse Ember 1.1 Free");
     // Unknown / omitted / blank scorer route must disclose baseline pricing.
     expect(foundPreview.usesBaselinePricing).toBe(true);
     expect(

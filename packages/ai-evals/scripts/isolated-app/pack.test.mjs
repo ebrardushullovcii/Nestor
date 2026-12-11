@@ -137,7 +137,7 @@ test("packs preserve recorded facts, application linkage and unknowns; omit vaul
         id: "call",
         endpoint: "https://example.test/v1/chat/completions",
         request: {
-          model: "deepseek-v4.1-flash",
+          model: "muse-ember-1.1-free",
           messages: [{ role: "system", content: "exact prompt" }],
           tools: [],
         },
@@ -188,7 +188,7 @@ test("packs preserve recorded facts, application linkage and unknowns; omit vaul
         purpose: "extractJobsFromPage",
         endpoint: "https://example.test/v1/chat/completions",
         request: {
-          model: "deepseek-v4.1-flash",
+          model: "muse-ember-1.1-free",
           messages: [{ role: "user", content: "late prompt" }],
         },
       },
@@ -390,7 +390,7 @@ test("packs preserve recorded facts, application linkage and unknowns; omit vaul
     assert.deepEqual(
       searchPack.header.requested.map((r) => [r.model, r.count]),
       [
-        ["deepseek-v4.1-flash", 2],
+        ["muse-ember-1.1-free", 2],
         ["omitted in trace", 1],
       ],
     );

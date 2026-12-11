@@ -178,7 +178,13 @@ test.each([
       ],
     };
     const mock = mockCapturingJsonFetch({
-      choices: [{ message: { content: JSON.stringify(verdict) } }],
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: JSON.stringify(verdict) }],
+        },
+      ],
     });
     try {
       const client = createJobFinderAiClientFromEnvironment({
@@ -197,13 +203,13 @@ test.each([
         jobs: [{ jobId: "one", posting: createJobPosting() }],
       });
       expect(JSON.parse(mock.getCapturedBody())).toMatchObject({
-        model: "deepseek-v4.1-flash",
-        reasoning_effort: expected,
+        model: "muse-ember-1.1-free",
+        reasoning: { effort: expected },
       });
       await client.assessJobFit({ ...input, job: createJobPosting() });
       expect(JSON.parse(mock.getCapturedBody())).toMatchObject({
-        model: "deepseek-v4.1-flash",
-        reasoning_effort: "high",
+        model: "muse-ember-1.1-free",
+        reasoning: { effort: "high" },
       });
     } finally {
       mock.restore();

@@ -353,7 +353,8 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
       expect(settingsStore.read()).toMatchObject({
         configuredInApp: false,
         providerId: "opencode_go",
-        model: "deepseek-v4.1-flash",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
         stageOverrides: {},
       });
 

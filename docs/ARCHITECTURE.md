@@ -66,7 +66,7 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
 - source-debug: `job-finder` orchestrates phases and artifacts, `browser-agent` returns structured attempts, and `db` saves site instructions; runs, attempts and evidence refs remain in memory for the app session
 - browser visual evidence: `browser-runtime` owns screenshot capture and cleanup; `browser-agent` owns generic trigger policy and interpretation; `job-finder` handles typed evidence refs and schema-validated summaries
 - interview live session: visible chat/audio UI -> typed preload -> Electron main-hosted `live-assistant` service -> typed AI/audio/screenshot adapters -> visible responses, source-labeled transcript, and post-session review
-- generative AI: domain services -> a small product-specific agent harness -> `packages/ai-providers` -> OpenCode Go. DeepSeek V4.1 Flash is the default for text, tools and image inputs through Chat Completions; all decision tasks inherit the configured high reasoning effort default unless explicitly overridden via per-task environment variables, while mechanical page extraction (`page_read` and `extractJobsFromPage`) defaults to `low` per the 2026-12-02 benchmarked amendment to ADR 0079, and aggressive resume tailoring keeps its high-effort route (ADR 0019). Image-input support is not feature-quality acceptance. The harness gives the model narrow typed read/write/validate tools over a temporary task transaction, records every call, and separates direct work, correction, validation, fallback, and final product output. Domain code still owns canonical state and user-review rules. Local Codex bridges remain replaceable loopback development transports. Audio transcription stays a separate local Whisper or explicit audio-model role.
+- generative AI: domain services -> a small product-specific agent harness -> `packages/ai-providers` -> OpenCode Go. Muse Ember 1.1 Free (`muse-ember-1.1-free`) is the default for text, tools, assistant, resume/browser vision, aggressive resume tailoring, and Live Assistant through the Responses API at `high` reasoning effort (1,048,576 context window, 270,000 OpenCode published output ceiling; explicit role or per-task env vars and Settings > AI routes still override code defaults, and mechanical page extraction `page_read`/`extractJobsFromPage` defaults to `low` per the 2026-12-02 amendment to ADR 0079). Image-input support is not feature-quality acceptance. The harness gives the model narrow typed read/write/validate tools over a temporary task transaction, records every call, and separates direct work, correction, validation, fallback, and final product output. Domain code still owns canonical state and user-review rules. Local Codex bridges remain replaceable loopback development transports. Audio transcription stays a separate local Whisper or explicit audio-model role.
 
 ### Persistence safety
 
@@ -178,6 +178,44 @@ via `NESTOR_AI_PAGE_READ_REASONING_EFFORT`). `listing_screen` (where `low` was
 0.68× slower) and all decision steps (`apply`, `resume_writer`, `fit_batch`,
 `site_check`, `search`) stay on `high`. See ADR 0079's 2026-12-02 amendment
 before changing effort defaults.
+
+### Muse Ember 1.1 (`high`) default and prompt-tuning tradeoffs
+
+Live multi-level in-app benchmarks (2026-12-11) compared `muse-ember-1.1-free`
+(`low` / `medium` / `high` / `xhigh` / `max` on OpenCode Go Responses API)
+against `deepseek-v4.1-flash` (`none`–`max` on Chat Completions) across imports
+(TXT/PDF/DOCX), public-board `search:eval`, email and rich-text cover-letter
+applies, personal-claims honesty traps, multi-step ATS replicas, cross-domain
+resumes (including German), sidebar Assistant, and 3-turn Live Assistant:
+
+- **Stay on `high` for Muse Ember 1.1 — never raise defaults to `xhigh`/`max`.**
+  On `high`, Ember was 2.2×–3.2× faster across every surface, passed 3/3
+  multi-format imports (`10–13s`), 4/4 cross-domain resumes (including German
+  where DeepSeek `high` failed after 24 search calls), and 3/3 Live Assistant
+  turns (`46s`, vs DeepSeek `high` hitting the 60s timeout fallback), at `$0`
+  live (and ~2×–4× cheaper at estimated post-free rates). Raising Ember to
+  `xhigh` or `max` caused reproducible regressions: dropped contact fields on
+  resume imports (`2/3` on `xhigh`, `1/3` on `max`), collapsed cover-letter /
+  apply-email formatting, worse `close` top-10 search ranking (`6/8` on `max`),
+  and date/action hallucinations.
+- **Keep `max_output_tokens` at OpenCode's published `270_000` ceiling**
+  (`packages/ai-providers/src/model-output-limit.ts`). Muse Ember 1.1 has a
+  `1,048,576` input context window and a rare (~0.4% of calls) stochastic output
+  degeneration loop that hits `max_output_tokens` after <500 reasoning tokens
+  while normal form turns use ~600–2,100 output tokens; raising the output cap
+  extends a runaway loop rather than unblocking legitimate work.
+- **Source-generic prompt refinements closed the remaining Ember `high` gaps**
+  in multi-trial live A/B testing: distinguishing focused specialty requests and
+  hands-on Senior/Staff IC roles from generic generalist roles in `FIT_INSTRUCTION`
+  (`packages/browser-agent/src/search/listing-engine.ts`) raised `search:eval`
+  pass rate from `1/3` to `2/2` (hitting `8/8` Precision@8 on trial 2); explicit
+  external-channel boundaries, complete-turn closure, and copy-ready drafting
+  rules in `ASSISTANT_SYSTEM_PROMPT` (`packages/job-finder/src/assistant/prompt.ts`)
+  raised out-of-scope refusals from `0/2` to `2/2` (and `2/2` on LinkedIn DM
+  generalization) while cutting Assistant API calls ~35%; and explicit unrecorded
+  relocation/age/declaration checks plus email/cover-letter formatting rules in
+  `createApplySystemPrompt` (`packages/browser-agent/src/apply/apply-prompts.ts`)
+  kept iframe/claims honesty and multi-paragraph apply writing at `2/2`.
 
 ## Known Debt
 

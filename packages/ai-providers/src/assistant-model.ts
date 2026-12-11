@@ -21,11 +21,11 @@ import type { AgentCapableJobFinderAiClient, StringMap } from "./shared";
  * from this table; prompts, tools and the UI never depend on a wire format.
  */
 
-export const DEFAULT_ASSISTANT_MODEL = "deepseek-v4.1-flash";
-export const DEFAULT_ASSISTANT_API_MODE: ModelApiMode = "chat_completions";
+export const DEFAULT_ASSISTANT_MODEL = "muse-ember-1.1-free";
+export const DEFAULT_ASSISTANT_API_MODE: ModelApiMode = "responses";
 export const DEFAULT_ASSISTANT_REASONING_EFFORT =
   DEFAULT_TEXT_MODEL_REASONING_EFFORT;
-export const ALTERNATIVE_ASSISTANT_MODEL = "muse-spark-1.3-contributor";
+export const ALTERNATIVE_ASSISTANT_MODEL = "deepseek-v4.1-flash";
 
 export interface AssistantModelCapabilities {
   model: string;
@@ -47,6 +47,24 @@ const CAPABILITY_TABLE: Record<
   string,
   Omit<AssistantModelCapabilities, "model" | "known">
 > = {
+  "muse-ember-1.1-free": {
+    apiMode: "responses",
+    tools: true,
+    streaming: true,
+    contextWindowTokens: 1_048_576,
+    reservedOutputTokens: 12_000,
+    images: true,
+    continuation: "none",
+  },
+  "muse-ember-1.1": {
+    apiMode: "responses",
+    tools: true,
+    streaming: true,
+    contextWindowTokens: 1_048_576,
+    reservedOutputTokens: 12_000,
+    images: true,
+    continuation: "none",
+  },
   "deepseek-v4.1-flash": {
     apiMode: "chat_completions",
     tools: true,
@@ -175,8 +193,8 @@ function buildRoute(input: {
 /**
  * Reads `NESTOR_AI_ASSISTANT_MODEL`, `..._API_MODE`,
  * `..._REASONING_EFFORT` and `..._CONTEXT_WINDOW_TOKENS`, falling back to the
- * shared key and base URL. The default route is DeepSeek V4.1 Flash on Chat
- * Completions; Muse Spark Contributor on Responses is the alternative. A
+ * shared key and base URL. The default route is Muse Ember 1.1 Free on
+ * Responses; DeepSeek V4.1 Flash on Chat Completions is the alternative. A
  * fallback route is used only when `NESTOR_AI_ASSISTANT_FALLBACK_MODEL`
  * names one.
  */

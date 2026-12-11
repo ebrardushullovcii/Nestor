@@ -211,30 +211,32 @@ describe("normalized stream events", () => {
 });
 
 describe("assistant route", () => {
-  test("defaults to DeepSeek Flash on Chat Completions at low effort", () => {
+  test("defaults to Muse Ember 1.1 Free on Responses at high effort", () => {
     const resolution = resolveAssistantModelRouteFromEnvironment({
       NESTOR_AI_API_KEY: "test-key",
     });
     expect(resolution.available).toBe(true);
     if (!resolution.available) return;
     expect(resolution.route.model).toBe(DEFAULT_ASSISTANT_MODEL);
-    expect(resolution.route.apiMode).toBe("chat_completions");
+    expect(resolution.route.apiMode).toBe("responses");
     expect(resolution.route.reasoningEffort).toBe("high");
-    expect(resolution.route.capabilities.continuation).toBe(
-      "reasoning_content",
-    );
+    expect(resolution.route.capabilities.continuation).toBe("none");
+    expect(resolution.route.capabilities.images).toBe(true);
     expect(resolution.fallback).toBeNull();
   });
 
-  test("the alternative route uses Responses and has vision", () => {
+  test("the alternative route uses Chat Completions and has vision", () => {
     const resolution = resolveAssistantModelRouteFromEnvironment({
       NESTOR_AI_API_KEY: "test-key",
       NESTOR_AI_ASSISTANT_MODEL: ALTERNATIVE_ASSISTANT_MODEL,
     });
     expect(resolution.available).toBe(true);
     if (!resolution.available) return;
-    expect(resolution.route.apiMode).toBe("responses");
+    expect(resolution.route.apiMode).toBe("chat_completions");
     expect(resolution.route.capabilities.images).toBe(true);
+    expect(resolution.route.capabilities.continuation).toBe(
+      "reasoning_content",
+    );
   });
 
   test("an unknown model gets the conservative row and a missing key reads as an outage", () => {

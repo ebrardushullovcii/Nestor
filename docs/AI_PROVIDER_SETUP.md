@@ -1,11 +1,11 @@
 # AI provider setup
 
-The owner-selected default for all product inference is `deepseek-v4.1-flash`
-on OpenCode Go through Chat Completions. Text, tools, assistant, resume vision,
-browser vision and Live Assistant text/screenshots use this route unless an
-explicit existing role override is configured. There is no implicit MiMo or
-Contributor fallback. Audio transcription remains local Whisper or an explicit
-audio model.
+The owner-selected default for all product inference is `muse-ember-1.1-free`
+on OpenCode Go through the Responses API (`high` reasoning effort). Text, tools,
+assistant, resume vision, browser vision and Live Assistant text/screenshots use
+this route unless an explicit existing role override or Settings > AI stage
+route is configured. There is no implicit MiMo or Contributor fallback. Audio
+transcription remains local Whisper or an explicit audio model.
 
 ## Production defaults and overrides
 
@@ -17,33 +17,32 @@ route. Keep credentials in ignored local configuration, never in evidence.
 ```dotenv
 NESTOR_AI_API_KEY=your-opencode-go-key
 NESTOR_AI_BASE_URL=https://opencode.ai/zen/go/v1
-NESTOR_AI_MODEL=deepseek-v4.1-flash
-NESTOR_AI_API_MODE=chat_completions
+NESTOR_AI_MODEL=muse-ember-1.1-free
+NESTOR_AI_API_MODE=responses
 NESTOR_AI_REASONING_EFFORT=high
-# All Job Finder tasks (search, page read, fit, title screening, apply, resume
-# import) inherit NESTOR_AI_REASONING_EFFORT (high by default per ADR 0079)
-# unless explicitly overridden:
+# Main Job Finder tasks inherit NESTOR_AI_REASONING_EFFORT (high by default per
+# ADR 0079) unless explicitly overridden:
 # NESTOR_AI_FIT_REASONING_EFFORT=
 # NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT=
 # NESTOR_AI_SEARCH_REASONING_EFFORT=
 # NESTOR_AI_PAGE_READ_REASONING_EFFORT=
-NESTOR_AI_AGGRESSIVE_MODEL=deepseek-v4.1-flash
-NESTOR_AI_AGGRESSIVE_API_MODE=chat_completions
+NESTOR_AI_AGGRESSIVE_MODEL=muse-ember-1.1-free
+NESTOR_AI_AGGRESSIVE_API_MODE=responses
 NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=high
-NESTOR_AI_VISION_MODEL=deepseek-v4.1-flash
-NESTOR_AI_VISION_API_MODE=chat_completions
+NESTOR_AI_VISION_MODEL=muse-ember-1.1-free
+NESTOR_AI_VISION_API_MODE=responses
 NESTOR_AI_VISION_REASONING_EFFORT=high
 # Narrow overrides, if set, must also name the intended route:
-# NESTOR_RESUME_VISION_MODEL=deepseek-v4.1-flash
-# NESTOR_RESUME_VISION_API_MODE=chat_completions
-# NESTOR_BROWSER_VISION_MODEL=deepseek-v4.1-flash
-# NESTOR_BROWSER_VISION_API_MODE=chat_completions
-# NESTOR_AI_ASSISTANT_MODEL=deepseek-v4.1-flash
-# NESTOR_AI_ASSISTANT_API_MODE=chat_completions
-# NESTOR_INTERVIEW_AI_MODEL=deepseek-v4.1-flash
-# NESTOR_INTERVIEW_AI_API_MODE=chat_completions
-# NESTOR_INTERVIEW_VISION_MODEL=deepseek-v4.1-flash
-# NESTOR_INTERVIEW_VISION_API_MODE=chat_completions
+# NESTOR_RESUME_VISION_MODEL=muse-ember-1.1-free
+# NESTOR_RESUME_VISION_API_MODE=responses
+# NESTOR_BROWSER_VISION_MODEL=muse-ember-1.1-free
+# NESTOR_BROWSER_VISION_API_MODE=responses
+# NESTOR_AI_ASSISTANT_MODEL=muse-ember-1.1-free
+# NESTOR_AI_ASSISTANT_API_MODE=responses
+# NESTOR_INTERVIEW_AI_MODEL=muse-ember-1.1-free
+# NESTOR_INTERVIEW_AI_API_MODE=responses
+# NESTOR_INTERVIEW_VISION_MODEL=muse-ember-1.1-free
+# NESTOR_INTERVIEW_VISION_API_MODE=responses
 ```
 
 Fit batches and title screens inherit `NESTOR_AI_REASONING_EFFORT` (`high` by default per ADR 0079)
@@ -57,13 +56,17 @@ cancels it. A later Search also picks up unfinished fits while reusing unchanged
 listings, and never asks again about a listing whose request is still out or
 whose stored answer is for the same inputs.
 
-The gateway accepted simple synthetic image input on this DeepSeek route. The
-assistant capability declares that transport support; it does not establish
-resume OCR, browser grounding or Live Assistant quality. Each feature still
-needs its own acceptance. Explicit Contributor alternatives below are legacy
-operator choices, not automatic fallback or the production default. Muse's
-verified strict-schema Responses adapter remains available only when explicitly
-selected. It must not be inferred from the new default model name.
+`muse-ember-1.1-free` on OpenCode Go advertises a `1,048,576`-token input
+context window and a `270,000`-token output ceiling (`packages/ai-providers/src/model-output-limit.ts`),
+with native text, tool-calling, structured output, and image input over the
+Responses API. Keep Muse Ember 1.1 on **`high`** reasoning effort rather than
+`xhigh` or `max`: live multi-level benchmarks showed `xhigh`/`max` regress on
+multi-format resume import basics, email/cover-letter formatting, and focused
+search ranking while adding latency. Image-input transport support does not by
+itself establish feature-quality acceptance for resume OCR, browser grounding,
+or Live Assistant screenshots; each feature still needs its own verification.
+Explicit DeepSeek V4.1 Flash and Contributor alternatives below remain operator
+choices, not automatic fallback.
 
 Live Job Finder search during a desktop test-API session also requires
 `NESTOR_TEST_API_USE_LIVE_AI=1` for model/tool escalation.
@@ -238,16 +241,35 @@ narrow role overrides (`NESTOR_RESUME_VISION_*`, `NESTOR_BROWSER_VISION_*`,
 `NESTOR_AI_ASSISTANT_BASE_URL`) apply to whichever block is active. If you set
 one, make it name the same provider, or leave it unset to inherit.
 
-### 1. OpenCode Go: DeepSeek V4.1 Flash (default)
+### 1. OpenCode Go: Muse Ember 1.1 Free (default)
 
 The block under "Production defaults and overrides" above, with the code's
-default `high` reasoning effort across all Job Finder tasks (ADR 0079). The
-roles that block leaves unset (the assistant and the narrow overrides) already
-default to this route. To run a task or role at another effort, explicitly set
-its `_REASONING_EFFORT` line.
+default `high` reasoning effort across all Job Finder tasks (ADR 0079; keep
+Ember on `high` rather than `xhigh`/`max`). The roles that block leaves unset
+(the assistant and the narrow overrides) already default to this route. To run a
+task or role at another effort, explicitly set its `_REASONING_EFFORT` line.
 
 OpenCode Go caches prompt prefixes on its side; Job Finder sends its
 `x-opencode-session` header so a conversation stays on one upstream.
+
+### 1b. OpenCode Go alternative: DeepSeek V4.1 Flash via Chat Completions
+
+```dotenv
+NESTOR_AI_API_KEY=your-opencode-go-key
+NESTOR_AI_BASE_URL=https://opencode.ai/zen/go/v1
+NESTOR_AI_MODEL=deepseek-v4.1-flash
+NESTOR_AI_API_MODE=chat_completions
+NESTOR_AI_REASONING_EFFORT=high
+NESTOR_AI_AGENT_REASONING_EFFORT=high
+NESTOR_AI_AGGRESSIVE_MODEL=deepseek-v4.1-flash
+NESTOR_AI_AGGRESSIVE_API_MODE=chat_completions
+NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=high
+NESTOR_AI_VISION_MODEL=deepseek-v4.1-flash
+NESTOR_AI_VISION_API_MODE=chat_completions
+NESTOR_AI_VISION_REASONING_EFFORT=high
+NESTOR_AI_ASSISTANT_MODEL=deepseek-v4.1-flash
+NESTOR_AI_ASSISTANT_API_MODE=chat_completions
+```
 
 ### 2. OpenAI: GPT-6.2 Sol through the Responses API
 
@@ -353,8 +375,9 @@ A legacy provider can still be used explicitly:
 NESTOR_AI_API_MODE=chat_completions
 ```
 
-That mode is the dedicated aggressive DeepSeek route. Keep explicitly selected Muse image work
-on the separate Responses route.
+That mode is used for Chat Completions providers such as DeepSeek V4.1 Flash
+(`deepseek-v4.1-flash`). Keep explicitly selected Responses-only models (such as
+Muse Ember 1.1 or Muse Contributor) on `responses`.
 
 ## Reliability on slow or dropping connections
 
@@ -398,7 +421,7 @@ With a configured OpenCode Go key:
 
 1. confirm `GET https://opencode.ai/zen/go/v1/models` is reachable;
 2. run `pnpm validate:package ai-providers`;
-3. check the resolved route against the selected `deepseek-v4.1-flash` default
-   (or an explicit environment override); Settings has no model picker;
+3. check the resolved route against the selected `muse-ember-1.1-free` default
+   (or an explicit environment/Settings override);
 4. use synthetic candidate data for the first resume, vision, and tool-loop
    smoke checks.

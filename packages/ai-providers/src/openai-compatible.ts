@@ -269,10 +269,13 @@ export function createOpenAiCompatibleJobFinderAiClient(
     baseUrl: validatedOptions?.baseUrl ?? null,
     modelContextWindowTokens: configuredOptions.success
       ? (validatedOptions?.contextWindowTokens ??
-        (validatedOptions?.model === "deepseek-v4.1-flash" ||
-        validatedOptions?.model === "claude-opus-5-5"
-          ? 1_000_000
-          : DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS))
+        (validatedOptions?.model === "muse-ember-1.1-free" ||
+        validatedOptions?.model === "muse-ember-1.1"
+          ? 1_048_576
+          : validatedOptions?.model === "deepseek-v4.1-flash" ||
+              validatedOptions?.model === "claude-opus-5-5"
+            ? 1_000_000
+            : DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS))
       : null,
     reservedHeadroomTokens: null,
     requestTimeoutMs: configuredOptions.success

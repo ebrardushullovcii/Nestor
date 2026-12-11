@@ -1054,7 +1054,7 @@ async function writePack(options) {
     const requestedModels = [
       ...new Set(requests.filter((r) => !r.omitted).map((r) => r.model)),
     ];
-    const expected = options["expected-model"] ?? "deepseek-v4.1-flash";
+    const expected = options["expected-model"] ?? "muse-ember-1.1-free";
     if (!requestedModels.length || requestedModels.some((m) => m !== expected))
       warnings.push(
         `MODEL: expected ${expected}; requested ${requestedModels.join(", ") || "unknown"}`,
