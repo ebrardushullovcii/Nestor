@@ -77,6 +77,35 @@ import {
 } from "./model-usage-scope";
 
 export { DEFAULT_MODEL_IDLE_TIMEOUT_MS };
+
+/**
+ * Model-progress idle for a streamed request that asks for reasoning
+ * summaries (ADR 0079 mechanic 5). Summaries and answer deltas keep arriving
+ * while the model works, so a stream with no model progress for 90s has
+ * stalled even if SSE heartbeats keep the socket busy; the transport
+ * reconnects it. The socket clock keeps its own interval, and a stream that
+ * keeps progressing has no total time limit.
+ */
+export const REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS = 90_000;
+
+/**
+ * The model-progress idle interval for one request: an explicit progress
+ * override first, then (for reasoning-summary streams) an explicit
+ * connection-idle override, else 90s. Routes without reasoning summaries
+ * keep the socket clock alone.
+ */
+export function resolveModelProgressIdleTimeoutMs(input: {
+  reasoningSummary: boolean;
+  idleTimeoutMs?: number | undefined;
+  modelProgressIdleTimeoutMs?: number | undefined;
+}): number | undefined {
+  if (input.modelProgressIdleTimeoutMs !== undefined)
+    return input.modelProgressIdleTimeoutMs;
+  if (!input.reasoningSummary) return undefined;
+  return (
+    input.idleTimeoutMs ?? REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS
+  );
+}
 export const DEFAULT_MODEL_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_MODEL_RETRY_MAX_DELAY_MS = 20_000;
 
@@ -1236,10 +1265,13 @@ export async function performModelRequest(
         error.errorCode,
       );
       let retryAt = Date.now();
+      // Queued calls wait on the refusal instead of each asking again; a
+      // retired model or missing route answers 404 until Settings change.
       if (
         error.status === 401 ||
         error.status === 402 ||
-        accessFailure?.reason === "funding"
+        accessFailure?.reason === "funding" ||
+        accessFailure?.reason === "route"
       )
         retryAt += MODEL_AUTH_FAILURE_PAUSE_MS;
       noteAiProviderAccessFailure({

@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { AgentTaskNonRetryableProviderError } from "@nestor/agent-runtime";
 import {
   AI_ACCESS_MESSAGES,
+  aiAccessBlocks,
+  aiAccessNeedsYouBlocks,
+  aiAccessStatus,
   getAiProviderAccessFailure,
+  onAiAccessRefused,
   getRejectedModelRequest,
   isAiProviderRateLimited,
   resetAiAccessForTests,
@@ -132,7 +136,7 @@ describe("AI provider access failures", () => {
     }
   });
 
-  test.each([400, 404, 408, 409, 425, 429, 500, 503])(
+  test.each([400, 408, 409, 425, 429, 500, 503])(
     "does not turn provider HTTP%i into an access failure",
     (status) => {
       expect(
@@ -304,4 +308,58 @@ test("a request the service never finished answering counts as busy, not failed"
   expect(isAiServiceBusy(new Error("Model returned a non-JSON response"))).toBe(
     false,
   );
+});
+
+test("a retired-model 404 parks work once with a Settings > AI message, never loops and never becomes a Needs you step", async () => {
+  const fetchMock = vi.fn(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          error: {
+            type: "not_found_error",
+            message: "Model muse-ember-1.1-free not found",
+          },
+        }),
+        { status: 404, headers: { "content-type": "application/json" } },
+      ),
+    ),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const refused: string[] = [];
+  const unsubscribe = onAiAccessRefused((block) => refused.push(block.reason));
+  try {
+    const client = createJobFinderAiClientFromEnvironment(
+      createEnvironment({
+        NESTOR_AI_MODEL: "muse-ember-1.1-free",
+        NESTOR_AI_API_MODE: "responses",
+        NESTOR_AI_STREAMING: "false",
+      }),
+    );
+    const turn = () =>
+      client.chatWithTools!([{ role: "user", content: "Synthetic" }], [], {
+        reasoningTask: "apply",
+      });
+    const error: unknown = await turn().catch((caught: unknown) => caught);
+    // One request: a 404 is not retried.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const failure = getAiProviderAccessFailure(error);
+    expect(failure).toMatchObject({ reason: "route", owner: "person" });
+    expect(failure?.message).toBe(AI_ACCESS_MESSAGES.route);
+    expect(failure?.message).toContain("Settings > AI");
+    expect(failure?.message).not.toContain("Needs you");
+    expect(failure?.providerMessage).toContain("not found");
+    // Queued work waits on the refusal: Daily run pauses, applications park.
+    expect(aiAccessStatus()).toBe("blocked");
+    expect(refused).toEqual(["route"]);
+    expect(aiAccessBlocks()).toHaveLength(1);
+    expect(aiAccessNeedsYouBlocks()).toEqual([]);
+
+    // The next queued call answers from the pause instead of asking again.
+    const again: unknown = await turn().catch((caught: unknown) => caught);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getAiProviderAccessFailure(again)?.reason).toBe("route");
+  } finally {
+    unsubscribe();
+    vi.unstubAllGlobals();
+  }
 });

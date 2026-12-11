@@ -56,6 +56,7 @@ import {
   extractModelJsonFromPayload,
   parseModelApiMode,
   parseModelReasoningEffort,
+  resolveModelContextWindowTokens,
   resolveTaskReasoningEffortsFromEnvironment,
   type ModelApiMode,
   type ModelReasoningEffort,
@@ -67,6 +68,7 @@ import {
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
   performModelRequest,
+  resolveModelProgressIdleTimeoutMs,
 } from "./model-request-transport";
 import {
   compactOpenAiCompatibleUserPayload,
@@ -113,7 +115,6 @@ import {
 } from "./model-request-identity";
 
 const SEARCH_RESULTS_MAX_MODEL_JOBS = 60;
-const DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS = 196_000;
 
 function openAiPromptCacheKey(
   url: string,
@@ -200,7 +201,6 @@ function parseConfiguredTimeoutMs(
 }
 
 const SEARCH_SOCKET_IDLE_TIMEOUT_MS = 120_000;
-const SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS = 180_000;
 
 function normalizeTimeoutLikeError(
   error: unknown,
@@ -251,6 +251,11 @@ export function createOpenAiCompatibleJobFinderAiClient(
   const validatedOptions = configuredOptions.success
     ? configuredOptions.data
     : null;
+  // One window for status, request compaction, and page extraction.
+  const modelContextWindowTokens = resolveModelContextWindowTokens(
+    validatedOptions?.model,
+    validatedOptions?.contextWindowTokens,
+  );
   const agentReasoningEffort =
     validatedOptions?.agentReasoningEffort ?? validatedOptions?.reasoningEffort;
   function reasoningEffortFor(
@@ -268,14 +273,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
     model: validatedOptions?.model ?? null,
     baseUrl: validatedOptions?.baseUrl ?? null,
     modelContextWindowTokens: configuredOptions.success
-      ? (validatedOptions?.contextWindowTokens ??
-        (validatedOptions?.model === "muse-ember-1.1-free" ||
-        validatedOptions?.model === "muse-ember-1.1"
-          ? 1_048_576
-          : validatedOptions?.model === "deepseek-v4.1-flash" ||
-              validatedOptions?.model === "claude-opus-5-5"
-            ? 1_000_000
-            : DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS))
+      ? modelContextWindowTokens
       : null,
     reservedHeadroomTokens: null,
     requestTimeoutMs: configuredOptions.success
@@ -393,9 +391,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
     const timeoutMs = options?.timeoutMs ?? validatedOptions.requestTimeoutMs;
     const compactedUserPayload = compactOpenAiCompatibleUserPayload({
       operation,
-      modelContextWindowTokens:
-        validatedOptions.contextWindowTokens ??
-        DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS,
+      modelContextWindowTokens,
       systemPrompt,
       userPayload,
       // Column names and row positions must survive together, and search
@@ -465,6 +461,10 @@ export function createOpenAiCompatibleJobFinderAiClient(
         }),
         apiMode,
         ...resilience,
+        modelProgressIdleTimeoutMs: resolveModelProgressIdleTimeoutMs({
+          reasoningSummary: resilience.streaming !== false,
+          idleTimeoutMs: resilience.idleTimeoutMs,
+        }),
         signal: options?.signal,
         onStreamEvent: options?.onStreamEvent,
       });
@@ -934,9 +934,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
         numberedEvidence &&
         fitsOpenAiCompatibleUserPayload({
           operation: "extractJobsFromPage",
-          modelContextWindowTokens:
-            validatedOptions?.contextWindowTokens ??
-            DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS,
+          modelContextWindowTokens,
           systemPrompt,
           userPayload: numberedEvidence,
         });
@@ -1141,13 +1139,20 @@ export function createOpenAiCompatibleJobFinderAiClient(
           }),
           apiMode,
           ...resilience,
+          modelProgressIdleTimeoutMs: resolveModelProgressIdleTimeoutMs({
+            reasoningSummary: streamingEnabled,
+            idleTimeoutMs: resilience.idleTimeoutMs,
+          }),
           ...(options?.reasoningTask === "search"
             ? {
                 idleTimeoutMs:
                   resilience.idleTimeoutMs ?? SEARCH_SOCKET_IDLE_TIMEOUT_MS,
-                modelProgressIdleTimeoutMs:
-                  validatedOptions.searchModelProgressIdleTimeoutMs ??
-                  SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS,
+                modelProgressIdleTimeoutMs: resolveModelProgressIdleTimeoutMs({
+                  reasoningSummary: streamingEnabled,
+                  idleTimeoutMs: resilience.idleTimeoutMs,
+                  modelProgressIdleTimeoutMs:
+                    validatedOptions.searchModelProgressIdleTimeoutMs,
+                }),
               }
             : {}),
           signal: options?.signal,
@@ -1412,7 +1417,10 @@ export function createJobFinderAiClientFromEnvironment(
     apiMode:
       parseModelApiMode(env.NESTOR_AI_API_MODE) ?? DEFAULT_TEXT_MODEL_API_MODE,
   };
-  const taskReasoningEfforts = resolveTaskReasoningEffortsFromEnvironment(env);
+  const taskReasoningEfforts = resolveTaskReasoningEffortsFromEnvironment(
+    env,
+    primaryRoute.model,
+  );
   const primaryClient = createOpenAiCompatibleJobFinderAiClient({
     apiKey,
     ...primaryRoute,
@@ -1433,11 +1441,12 @@ export function createJobFinderAiClientFromEnvironment(
   // primary provider. DeepSeek V4.1 Flash uses Chat
   // Completions; reasoning effort is read from its own env var so it is
   // always applied (defaults to `high` when not configured). See ADR 0019.
+  const aggressiveModel =
+    env.NESTOR_AI_AGGRESSIVE_MODEL?.trim() || DEFAULT_AGGRESSIVE_RESUME_MODEL;
   const aggressiveClient = createOpenAiCompatibleJobFinderAiClient({
     apiKey,
     baseUrl: env.NESTOR_AI_BASE_URL ?? DEFAULT_OPENCODE_GO_BASE_URL,
-    model:
-      env.NESTOR_AI_AGGRESSIVE_MODEL?.trim() || DEFAULT_AGGRESSIVE_RESUME_MODEL,
+    model: aggressiveModel,
     apiMode:
       parseModelApiMode(env.NESTOR_AI_AGGRESSIVE_API_MODE) ??
       DEFAULT_AGGRESSIVE_RESUME_MODEL_API_MODE,
@@ -1447,7 +1456,10 @@ export function createJobFinderAiClientFromEnvironment(
     // The writer and resume edits keep the aggressive effort; its fact checks
     // use the same check effort as every other level. At the writer's effort
     // one check took about two minutes on a real resume.
-    taskReasoningEfforts: resolveTaskReasoningEffortsFromEnvironment(env),
+    taskReasoningEfforts: resolveTaskReasoningEffortsFromEnvironment(
+      env,
+      aggressiveModel,
+    ),
     label: "Aggressive AI resume agent",
     requestTimeoutMs: parsedRequestTimeoutMs,
     resumeExtractionTimeoutMs: parsedResumeExtractionTimeoutMs,

@@ -372,7 +372,8 @@ function safeConnectionFailureMessage(
     retryAfterMs,
     code,
   );
-  if (accessFailure) {
+  // A 404 is reported below as a rejected model or endpoint.
+  if (accessFailure && accessFailure.reason !== "route") {
     const safeMsg =
       accessFailure.reason === "authentication" ||
       accessFailure.reason === "permission"

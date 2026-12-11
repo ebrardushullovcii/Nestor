@@ -7,7 +7,7 @@ import { resolveAssistantModelCapabilities } from "./assistant-model";
 
 afterEach(() => vi.unstubAllGlobals());
 
-test("key-only product routes select Muse Ember 1.1 Free with high effort and fast title screening", async () => {
+test("key-only product routes select Muse Ember 1.1 Free with high effort on every task", async () => {
   const requests: { url: string; model: string; effort: string | undefined }[] =
     [];
   vi.stubGlobal(
@@ -84,19 +84,53 @@ test("key-only product routes select Muse Ember 1.1 Free with high effort and fa
     Array(7).fill("muse-ember-1.1-free"),
   );
   expect(requests.every((r) => r.url.endsWith("/responses"))).toBe(true);
-  expect(requests.map((r) => r.effort)).toEqual([
-    "medium",
-    "low",
-    "high",
-    "high",
-    "high",
-    "high",
-    "low",
-  ]);
+  // Owner decision 2026-12-11 (ADR 0079 amendment): Ember keeps high on
+  // fit_batch, listing_screen and page_read too; the low/medium task defaults
+  // belong to DeepSeek only.
+  expect(requests.map((r) => r.effort)).toEqual(Array(7).fill("high"));
   const override = createJobFinderAiClientFromEnvironment({
     ...env,
     NESTOR_AI_FIT_REASONING_EFFORT: "low",
   });
   await override.chatWithTools!([], [], { reasoningTask: "fit_batch" });
   expect(requests.at(-1)?.effort).toBe("low");
+});
+
+test("DeepSeek V4.1 Flash stays selectable with its benchmarked bulk task defaults", async () => {
+  const efforts: (string | undefined)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url: string, init?: RequestInit) => {
+      const body = JSON.parse(
+        typeof init?.body === "string" ? init.body : "{}",
+      ) as { reasoning_effort?: string };
+      efforts.push(body.reasoning_effort);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "{}" }, finish_reason: "stop" }],
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }),
+  );
+  const client = createJobFinderAiClientFromEnvironment({
+    NESTOR_AI_API_KEY: "synthetic-key",
+    NESTOR_AI_STREAMING: "false",
+    NESTOR_AI_MODEL: "deepseek-v4.1-flash",
+    NESTOR_AI_API_MODE: "chat_completions",
+  });
+  expect(client.getStatus()).toMatchObject({
+    model: "deepseek-v4.1-flash",
+    modelContextWindowTokens: 1_000_000,
+  });
+  for (const reasoningTask of [
+    "page_read",
+    "listing_screen",
+    "fit_batch",
+    "apply",
+  ] as const)
+    await client.chatWithTools!([], [], { reasoningTask, jsonOutput: true });
+  expect(efforts).toEqual(["low", "low", "medium", "high"]);
 });

@@ -72,6 +72,11 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
         apiMode: "responses",
       },
       {
+        id: "muse-ember-1.1",
+        label: "Muse Ember 1.1",
+        apiMode: "responses",
+      },
+      {
         id: "deepseek-v4.1-flash",
         label: "DeepSeek V4.1 Flash",
         apiMode: "chat_completions",

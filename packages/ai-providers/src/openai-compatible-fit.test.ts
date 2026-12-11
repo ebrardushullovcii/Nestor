@@ -162,10 +162,12 @@ test.each([
   },
 );
 
+// Muse Ember 1.1 (the default route) keeps high on bundled fit; the medium
+// fit_batch default applies only to DeepSeek routes.
 test.each([
-  [undefined, "medium"],
+  [undefined, "high"],
   ["low", "low"],
-  ["high", "high"],
+  ["medium", "medium"],
 ] as const)(
   "bundled fit effort honors %s while a full read keeps its own effort",
   async (override, expected) => {

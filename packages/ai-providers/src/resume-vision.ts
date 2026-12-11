@@ -40,6 +40,7 @@ import {
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
   performModelRequest,
+  resolveModelProgressIdleTimeoutMs,
 } from "./model-request-transport";
 
 const DEFAULT_RESUME_VISION_MODEL = DEFAULT_VISION_MODEL;
@@ -664,7 +665,10 @@ export function createOpenAiCompatibleResumeVisionProvider(
         apiMode,
         totalTimeoutMs: timeoutMs,
         idleTimeoutMs: validatedOptions.idleTimeoutMs,
-
+        modelProgressIdleTimeoutMs: resolveModelProgressIdleTimeoutMs({
+          reasoningSummary: validatedOptions.streaming !== false,
+          idleTimeoutMs: validatedOptions.idleTimeoutMs,
+        }),
         streaming: validatedOptions.streaming,
         retryBaseDelayMs: validatedOptions.retryBaseDelayMs,
       });

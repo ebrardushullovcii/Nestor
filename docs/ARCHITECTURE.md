@@ -66,7 +66,7 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
 - source-debug: `job-finder` orchestrates phases and artifacts, `browser-agent` returns structured attempts, and `db` saves site instructions; runs, attempts and evidence refs remain in memory for the app session
 - browser visual evidence: `browser-runtime` owns screenshot capture and cleanup; `browser-agent` owns generic trigger policy and interpretation; `job-finder` handles typed evidence refs and schema-validated summaries
 - interview live session: visible chat/audio UI -> typed preload -> Electron main-hosted `live-assistant` service -> typed AI/audio/screenshot adapters -> visible responses, source-labeled transcript, and post-session review
-- generative AI: domain services -> a small product-specific agent harness -> `packages/ai-providers` -> OpenCode Go. Muse Ember 1.1 Free (`muse-ember-1.1-free`) is the default for text, tools, assistant, resume/browser vision, aggressive resume tailoring, and Live Assistant through the Responses API at `high` reasoning effort (1,048,576 context window, 270,000 OpenCode published output ceiling; explicit role or per-task env vars and Settings > AI routes still override code defaults, and mechanical page extraction `page_read`/`extractJobsFromPage` defaults to `low` per the 2026-12-02 amendment to ADR 0079). Image-input support is not feature-quality acceptance. The harness gives the model narrow typed read/write/validate tools over a temporary task transaction, records every call, and separates direct work, correction, validation, fallback, and final product output. Domain code still owns canonical state and user-review rules. Local Codex bridges remain replaceable loopback development transports. Audio transcription stays a separate local Whisper or explicit audio-model role.
+- generative AI: domain services -> a small product-specific agent harness -> `packages/ai-providers` -> OpenCode Go. Muse Ember 1.1 Free (`muse-ember-1.1-free`) is the default for text, tools, assistant, resume/browser vision, aggressive resume tailoring, and Live Assistant through the Responses API at `high` reasoning effort (1,048,576 context window, 270,000 OpenCode published output ceiling; explicit role or per-task env vars and Settings > AI routes still override code defaults, Ember runs every task at `high`; the `low`/`medium` bulk task defaults apply only to DeepSeek models per ADR 0079's 2026-12-11 note). Image-input support is not feature-quality acceptance. The harness gives the model narrow typed read/write/validate tools over a temporary task transaction, records every call, and separates direct work, correction, validation, fallback, and final product output. Domain code still owns canonical state and user-review rules. Local Codex bridges remain replaceable loopback development transports. Audio transcription stays a separate local Whisper or explicit audio-model role.
 
 ### Persistence safety
 
@@ -168,16 +168,28 @@ and uncached tokens and latency per call rose.
 Keep `staleToolResultChars: null` for Apply. Reduce input and turns with a concise
 prompt, `parallelToolCalls: true`, and one `fill_fields` batch per visible step.
 
-### Benchmarked low effort on mechanical page extraction
+### Per-model task effort defaults
 
-#611 ran a matched live benchmark on DeepSeek V4.1 Flash (`high` vs `low`) across
-mechanical discovery steps. `page_read` (2.11× avg / 2.42× p95 faster, 47/47
-field completeness) and `extractJobsFromPage` (1.48× avg / 2.65× p95 faster,
-39/39 recall, 0 distractors, 6/6 rejections) default to `low` (env-overridable
-via `NESTOR_AI_PAGE_READ_REASONING_EFFORT`). `listing_screen` (where `low` was
-0.68× slower) and all decision steps (`apply`, `resume_writer`, `fit_batch`,
-`site_check`, `search`) stay on `high`. See ADR 0079's 2026-12-02 amendment
-before changing effort defaults.
+Task effort defaults depend on the route's model
+(`resolveTaskReasoningEffortsFromEnvironment` in
+`packages/ai-providers/src/openai-compatible-transport.ts`). An explicit
+`NESTOR_AI_*_REASONING_EFFORT` variable or a Settings > AI stage override always
+wins.
+
+- **Muse Ember 1.1** (the default for every stage) runs every task at the main
+  effort, `high`: `page_read`, `listing_screen`, `fit_batch`, `apply`, writing,
+  imports and the assistants. In the 2026-12-11 benchmarks, Ember at `low`
+  misread 5 of 7 sources (8 false non-vacancies), and every passing Ember run
+  used `high`. The owner approved `high` on every task for Ember on 2026-12-11
+  (ADR 0079 amendment).
+- **DeepSeek V4.1 Flash** keeps its benchmarked bulk defaults while it is the
+  active model: `page_read` `low` (#611, 2026-12-02: 2.11× avg / 2.42× p95
+  faster, 47/47 field completeness; `extractJobsFromPage` 1.48× avg / 2.65× p95
+  faster, 39/39 recall), `listing_screen` `low` and `fit_batch` `medium`
+  (2026-12-09 cost audit). Decision steps stay on the main effort.
+
+Any other model uses the main effort for every task. See ADR 0079's 2026-12-02,
+2026-12-09 and 2026-12-11 notes before changing effort defaults.
 
 ### Muse Ember 1.1 (`high`) default and prompt-tuning tradeoffs
 
@@ -189,7 +201,8 @@ applies, personal-claims honesty traps, multi-step ATS replicas, cross-domain
 resumes (including German), sidebar Assistant, and 3-turn Live Assistant:
 
 - **Stay on `high` for Muse Ember 1.1 — never raise defaults to `xhigh`/`max`.**
-  On `high`, Ember was 2.2×–3.2× faster across every surface, passed 3/3
+  On `high`, Ember was 2.2×–3.2× faster on imports, resume writing, the sidebar
+  Assistant and Live Assistant (Apply timing is tracked separately), passed 3/3
   multi-format imports (`10–13s`), 4/4 cross-domain resumes (including German
   where DeepSeek `high` failed after 24 search calls), and 3/3 Live Assistant
   turns (`46s`, vs DeepSeek `high` hitting the 60s timeout fallback), at `$0`
@@ -204,6 +217,16 @@ resumes (including German), sidebar Assistant, and 3-turn Live Assistant:
   degeneration loop that hits `max_output_tokens` after <500 reasoning tokens
   while normal form turns use ~600–2,100 output tokens; raising the output cap
   extends a runaway loop rather than unblocking legitimate work.
+- **Streams that send reasoning summaries reconnect after 90s without model
+  progress.** `REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS`
+  (`packages/ai-providers/src/model-request-transport.ts`) applies to every
+  streamed request with `reasoningSummary` (fit, resume, Apply, assistant,
+  search). SSE heartbeats keep the socket clock alive but do not count as
+  progress, so a stalled stream reconnects at about 90s instead of sitting
+  silent for 5 minutes. A stream that keeps sending deltas has no total time
+  limit. Non-streaming routes keep the 300s socket clock.
+  `NESTOR_AI_IDLE_TIMEOUT_MS` and
+  `NESTOR_AI_SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS` override it.
 - **Source-generic prompt refinements closed the remaining Ember `high` gaps**
   in multi-trial live A/B testing: distinguishing focused specialty requests and
   hands-on Senior/Staff IC roles from generic generalist roles in `FIT_INSTRUCTION`

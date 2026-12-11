@@ -1,6 +1,7 @@
 import { createNeedsYouCommandRunner } from "@nestor/job-finder/needs-you";
 import {
   aiAccessBlocks,
+  aiAccessNeedsYouBlocks,
   checkAiAccessAgain,
   onAiAccessChange,
 } from "@nestor/ai-providers";
@@ -109,9 +110,13 @@ export async function runNeedsYouCommand<K extends NeedsYouCommandName>(
     await applicationService();
   return result;
 }
-/** The AI accounts refusing Nestor's calls now, as Needs you shows them. */
+/**
+ * The AI accounts refusing Nestor's calls now, as Needs you shows them. A
+ * retired model or missing route is a Settings > AI fix reported on the
+ * paused work itself, never a Needs you step (ADR 0079).
+ */
 export function aiAccountNeeds(): AiAccountNeed[] {
-  return aiAccessBlocks().map((block) =>
+  return aiAccessNeedsYouBlocks().map((block) =>
     AiAccountNeedSchema.parse({
       id: block.id,
       provider: block.provider,

@@ -20,8 +20,8 @@ NESTOR_AI_BASE_URL=https://opencode.ai/zen/go/v1
 NESTOR_AI_MODEL=muse-ember-1.1-free
 NESTOR_AI_API_MODE=responses
 NESTOR_AI_REASONING_EFFORT=high
-# Main Job Finder tasks inherit NESTOR_AI_REASONING_EFFORT (high by default per
-# ADR 0079) unless explicitly overridden:
+# On Muse Ember 1.1 every Job Finder task inherits NESTOR_AI_REASONING_EFFORT
+# (high by default per ADR 0079) unless explicitly overridden:
 # NESTOR_AI_FIT_REASONING_EFFORT=
 # NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT=
 # NESTOR_AI_SEARCH_REASONING_EFFORT=
@@ -45,8 +45,9 @@ NESTOR_AI_VISION_REASONING_EFFORT=high
 # NESTOR_INTERVIEW_VISION_API_MODE=responses
 ```
 
-Fit batches and title screens inherit `NESTOR_AI_REASONING_EFFORT` (`high` by default per ADR 0079)
-unless explicitly overridden. A provider's HTTP 200 with incomplete
+On Muse Ember 1.1, fit batches and title screens inherit
+`NESTOR_AI_REASONING_EFFORT` (`high` by default per ADR 0079) unless explicitly
+overridden; DeepSeek models keep their benchmarked task defaults (see 1b below). A provider's HTTP 200 with incomplete
 output is unfinished technical work, not a score or evidence of exhaustion.
 Valid fit rows are retained; incomplete rows stay unscored. **Retry fit** in Find
 jobs scores saved full listings without rereading sites; **Stop fit** sends no
@@ -209,12 +210,25 @@ Before using it with candidate data:
 
   npx --yes openai-oauth@2.0.0 stop
 
-## Choosing the provider: one env block
+## Choosing the provider: Settings > AI or one env block
 
-The provider is chosen only in the env file (`.env.local`, gitignored). There
-is no in-app switcher, setting or runtime toggle. Keep exactly one of the
-blocks below uncommented, put that provider's key in its
-`NESTOR_AI_API_KEY`, and restart Nestor. Never put keys in docs or evidence.
+Settings > AI chooses the provider, model, API mode and effort in the app, with
+optional per-stage routes (discovery, fit, writing, Apply, assistant); the key
+stays in the app's vault. Saved settings apply right away without a restart.
+Until settings are saved in the app, the env file (`.env.local`, gitignored)
+and the code defaults apply. For env-file setup, keep exactly one of the blocks
+below uncommented, put that provider's key in its `NESTOR_AI_API_KEY`, and
+restart Nestor. Never put keys in docs or evidence.
+
+### If `muse-ember-1.1-free` is retired
+
+A free model can be withdrawn. When the provider answers HTTP 404 for the
+model, Nestor pauses AI work with a message pointing at Settings > AI and keeps
+every queue; it does not retry in a loop or add a Needs you item. Choose the
+paid `muse-ember-1.1` (same route, Responses API) or `deepseek-v4.1-flash`
+(Chat Completions) in Settings > AI, or set `NESTOR_AI_MODEL` and
+`NESTOR_AI_API_MODE` accordingly, and the paused work continues once a call
+goes through.
 
 What each line means:
 
@@ -230,10 +244,13 @@ What each line means:
 | `NESTOR_AI_VISION_*`                     | Resume and browser vision, and Live Assistant screenshots.                                                        |
 | `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                                 |
 
-Text and vision default to `high` per ADR 0079. All Job Finder tasks — search,
-page extraction, title screening, batch fit scoring, Apply, resume import and
-the Job Finder assistant — inherit `NESTOR_AI_REASONING_EFFORT` (`high` by
-default) unless a corresponding task or role override is explicitly set.
+Text and vision default to `high` per ADR 0079. On Muse Ember 1.1 (and any
+model other than DeepSeek) all Job Finder tasks — search, page extraction,
+title screening, batch fit scoring, Apply, resume import and the Job Finder
+assistant — inherit `NESTOR_AI_REASONING_EFFORT` (`high` by default) unless a
+corresponding task or role override is explicitly set. A DeepSeek model keeps
+its benchmarked defaults instead: `page_read` and `listing_screen` at `low`,
+`fit_batch` at `medium`.
 
 Task efforts (`NESTOR_AI_FIT_REASONING_EFFORT` and the others above) and the
 narrow role overrides (`NESTOR_RESUME_VISION_*`, `NESTOR_BROWSER_VISION_*`,
@@ -253,6 +270,10 @@ OpenCode Go caches prompt prefixes on its side; Job Finder sends its
 `x-opencode-session` header so a conversation stays on one upstream.
 
 ### 1b. OpenCode Go alternative: DeepSeek V4.1 Flash via Chat Completions
+
+While DeepSeek is the active model, page reads and title screens default to
+`low` and batch fit to `medium` (benchmarked 2026-12-02 and 2026-12-09); set the
+task `_REASONING_EFFORT` lines to change that.
 
 ```dotenv
 NESTOR_AI_API_KEY=your-opencode-go-key
