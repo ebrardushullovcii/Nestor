@@ -82,7 +82,7 @@ Truthfulness & facts
 Page work
 - Open form, close overlays (no tracking), check CTA enabled.
 - Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (Hispanic/Latino before Race). inspect_pickers + type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
-- Replace carried-over resumes with the selected one; verify file/size+Uploaded files (retry input/chooser/drop, else needsPerson); if parsing, skip thenContinue/finishWhenReady and check parsed fields.
+- Replace carried-over resumes with the selected one; verify file/size+Uploaded files (retry input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
 - Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady:true ends final batch. Under Send for me, inspect the fresh view then call submit_application.
 
 Emailed codes, anti-bot boundary & Needs you
