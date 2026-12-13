@@ -52,3 +52,16 @@ test("a score with no stated limitation does not get an invented explanation", (
     detail: "1 saved job scores below 85.",
   });
 });
+
+test("surfaces unscored saved jobs when the filtered list is empty", () => {
+  expect(emptyFitReason({ total: 0, checking: 4, limits: [] }, 65)).toEqual({
+    eligibility: false,
+    unconfirmed: false,
+    detail: "4 saved jobs haven’t been scored yet.",
+  });
+  expect(emptyFitReason({ total: 2, checking: 3, limits: [] }, 65)).toEqual({
+    eligibility: false,
+    unconfirmed: false,
+    detail: "2 saved jobs score below 65. · 3 still unscored",
+  });
+});

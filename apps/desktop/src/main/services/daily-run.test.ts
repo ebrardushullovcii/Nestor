@@ -1,4 +1,10 @@
-import { createJobSitesStore, openJobStore, type JobStore } from "@nestor/db/job-store";
+import {
+  createActivityControlStore,
+  createJobSitesStore,
+  openJobStore,
+  readPersistedJobSearchStatus,
+  type JobStore,
+} from "@nestor/db/job-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const powerListeners = new Map<string, Set<() => void>>();
@@ -6,6 +12,9 @@ const activeBlockers = new Set<number>();
 let nextBlockerId = 100;
 let activeStore: JobStore | null = null;
 let stopSearchCalls = 0;
+let startSearchCalls = 0;
+let coldSearchStatus = false;
+const wakeApplicationsMock = vi.fn();
 
 vi.mock("electron", () => ({
   app: {
@@ -61,7 +70,7 @@ vi.mock("./job-finder/runtime", () => ({
 vi.mock("./applications", () => ({
   getApplicationService: vi.fn(() =>
     Promise.resolve({
-      wake: vi.fn(),
+      wake: wakeApplicationsMock,
       stopApplication: vi.fn(() => Promise.resolve(true)),
     }),
   ),
@@ -72,13 +81,21 @@ vi.mock("./browser/load-embedded-browser", () => ({
 }));
 
 vi.mock("./job-commands", () => ({
+  refreshDailyFits: vi.fn(() => Promise.resolve()),
   runJobCommand: vi.fn((name: string, input: unknown) => {
     if (name === "start_search" && activeStore) {
-      const record = activeStore.searches.start(
-        input as Parameters<JobStore["searches"]["start"]>[0],
-        1,
-      );
+      startSearchCalls += 1;
+      const latest = activeStore.searches.latest();
+      const record =
+        coldSearchStatus && latest?.state === "running"
+          ? latest
+          : activeStore.searches.start(
+              input as Parameters<JobStore["searches"]["start"]>[0],
+              1,
+            );
+      coldSearchStatus = false;
       return Promise.resolve({
+        fitRunning: true,
         search: record,
         sources: [],
         progress: null,
@@ -96,12 +113,15 @@ vi.mock("./job-commands", () => ({
     }
     return Promise.resolve(null);
   }),
-  getCurrentJobSearchStatus: () => ({
-    search: activeStore?.searches.latest() ?? null,
-    sources: [],
-    progress: null,
-    sourceRevision: 1,
-  }),
+  getCurrentJobSearchStatus: () =>
+    coldSearchStatus && activeStore
+      ? readPersistedJobSearchStatus(activeStore)
+      : {
+          search: activeStore?.searches.latest() ?? null,
+          sources: [],
+          progress: null,
+          sourceRevision: 1,
+        },
   onJobSearchStatus: () => () => {},
 }));
 
@@ -117,6 +137,9 @@ describe("Electron Daily run service lifecycle & clean quit", () => {
     powerListeners.clear();
     activeBlockers.clear();
     stopSearchCalls = 0;
+    startSearchCalls = 0;
+    coldSearchStatus = false;
+    wakeApplicationsMock.mockReset();
   });
 
   it("holds powerSaveBlocker only during an active cycle and releases blocker, listeners, and startup timers synchronously on quit", async () => {
@@ -158,5 +181,81 @@ describe("Electron Daily run service lifecycle & clean quit", () => {
     expect(powerListeners.get("resume")?.size ?? 0).toBe(0);
     expect(powerListeners.get("unlock-screen")?.size ?? 0).toBe(0);
     expect(stopSearchCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("clears stale sleep pause and wakes applications on startup while preserving intentional user pauses", async () => {
+    const {
+      rearmDailyRunForStartup,
+      startDailyRunScheduler,
+      stopDailyRunScheduler,
+    } = await import("./daily-run");
+
+    rearmDailyRunForStartup();
+    activeStore = openJobStore(":memory:");
+    const controlStore = createActivityControlStore(activeStore);
+    controlStore.save({
+      paused: true,
+      pausedAt: new Date().toISOString(),
+      reason: "Paused while computer slept.",
+      pauseBehavior: "finish_current",
+    });
+
+    startDailyRunScheduler();
+    expect(controlStore.read()).toMatchObject({ paused: false, reason: null });
+    await vi.waitFor(() => expect(wakeApplicationsMock).toHaveBeenCalledTimes(1));
+
+    stopDailyRunScheduler();
+    rearmDailyRunForStartup();
+    wakeApplicationsMock.mockReset();
+
+    controlStore.save({
+      paused: true,
+      pausedAt: new Date().toISOString(),
+      reason: "Paused from Home",
+    });
+    startDailyRunScheduler();
+    expect(controlStore.read()).toMatchObject({
+      paused: true,
+      reason: "Paused from Home",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(wakeApplicationsMock).not.toHaveBeenCalled();
+  });
+
+  it("boots search instead of stalling when SQLite has a cold persisted running search", async () => {
+    const {
+      rearmDailyRunForStartup,
+      runDailyRunAction,
+      startDailyRunScheduler,
+    } = await import("./daily-run");
+
+    rearmDailyRunForStartup();
+    activeStore = openJobStore(":memory:");
+    createJobSitesStore(activeStore).add({
+      text: "https://jobs.example.test",
+    });
+    const crashed = activeStore.searches.start(
+      {
+        depth: "quick",
+        postedWithin: "month",
+        sites: { all: true, except: [] },
+        picky: "balanced",
+        note: "",
+      },
+      1,
+    );
+    coldSearchStatus = true;
+
+    startDailyRunScheduler();
+    await runDailyRunAction({ action: "run_now" });
+    await vi.waitFor(() => expect(startSearchCalls).toBe(1));
+    expect(
+      (
+        activeStore.sql("SELECT COUNT(*) AS n FROM searches").get() as {
+          n: number;
+        }
+      ).n,
+    ).toBe(1);
+    expect(activeStore.searches.latest()?.id).toBe(crashed.id);
   });
 });

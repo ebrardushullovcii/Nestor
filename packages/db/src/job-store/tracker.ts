@@ -29,6 +29,10 @@ import { invalidateEmployerFits } from "./applications";
 import type { JobStore } from "./job-store";
 import { toIso, toTextMatch } from "./job-list";
 import { createRowUndo } from "./row-undo";
+import {
+  APPLICATION_AWAITS_AI,
+  APPLICATION_AWAITS_APPROVAL,
+} from "./shortlist-status";
 
 const DAY_MS = 86_400_000;
 
@@ -46,6 +50,7 @@ type RowRecord = {
   archived_at: number | null;
   work: TrackerRow["work"];
   work_error: string | null;
+  resume_approval_required: number;
 };
 
 type EventRecord = {
@@ -59,10 +64,13 @@ type EventRecord = {
   place: string | null;
 };
 
-const ROW_COLUMNS = `a.id AS application_id, t.job_id, j.title, j.company, j.location, t.status, t.status_at,
+const ROW_COLUMNS = `a.id AS application_id, t.job_id, j.title, j.company, j.location,
+  CASE WHEN t.status = 'not_sent' AND ${APPLICATION_AWAITS_AI} THEN 'applying' ELSE t.status END AS status,
+  t.status_at,
   t.applied_at, t.next_at, t.next_title, t.archived_at,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
-  CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error`;
+  CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error,
+  ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
 /**
  * Each order is an indexed column or expression, then `job_id`, so a page
@@ -103,6 +111,7 @@ const parseTime = (value: string | null | undefined) =>
 /** The same read-only bucket drives every page, selection and counter. */
 const APPLY_BUCKET = `CASE
   WHEN a.id IN (SELECT value FROM json_each(?)) THEN 'needs_you'
+  WHEN ${APPLICATION_AWAITS_AI} THEN 'applying'
   WHEN t.status = 'not_sent' OR a.state IN ('stopped', 'uncertain')
     OR (a.state = 'failed' AND a.disposition IS NULL)
     OR a.posting_closed = 1 OR a.disposition = 'skipped' THEN 'not_sent'
@@ -149,7 +158,11 @@ function toFilterSql(filter: TrackerFilter, now: number, sql: JobStore["sql"]) {
     params.push(now);
   }
   if (filter.quietForDays !== null) {
-    clauses.push("t.status = 'applied' AND t.status_at <= ?");
+    // An open interview or reminder means the person already planned the
+    // next step; it shows under Follow-ups due once it comes due instead.
+    clauses.push(
+      "t.status = 'applied' AND t.status_at <= ? AND t.next_at IS NULL",
+    );
     params.push(now - filter.quietForDays * DAY_MS);
   }
   return {
@@ -251,6 +264,9 @@ export function createTrackerStore(store: JobStore) {
         statusAt: toIso(row.status_at),
         work: uncertain ? "uncertain" : settled ? "stopped" : row.work,
         workError: settled ? null : row.work_error,
+        ...(!uncertain && !settled && row.resume_approval_required
+          ? { resumeApprovalRequired: true }
+          : {}),
         appliedAt: row.applied_at === null ? null : toIso(row.applied_at),
         nextAt: row.next_at === null ? null : toIso(row.next_at),
         nextTitle: row.next_title,
@@ -381,13 +397,14 @@ export function createTrackerStore(store: JobStore) {
       } while (cursor);
     },
 
-    agenda(days: number, limit: number) {
+    agenda(days: number, limit: number, now = Date.now()) {
       return (
         sql(`SELECT e.*, j.title AS job_title, j.company FROM tracker_events e
-        JOIN jobs j ON j.id = e.job_id JOIN tracker t ON t.job_id = e.job_id
+        JOIN jobs j ON j.id = e.job_id
+        JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL
         WHERE e.due_at IS NOT NULL AND e.done_at IS NULL AND e.kind IN ('interview', 'reminder')
           AND e.due_at <= ? ORDER BY e.due_at, e.id LIMIT ?`).all(
-          Date.now() + days * DAY_MS,
+          now + days * DAY_MS,
           limit,
         ) as (EventRecord & {
           job_id: number;
@@ -463,7 +480,9 @@ export function createTrackerStore(store: JobStore) {
               `SELECT job_id FROM tracker
                WHERE job_id IN (SELECT value FROM json_each(?))
                  AND archived_at IS NULL
-                 AND status IN ('not_sent', 'rejected', 'withdrawn', 'no_reply')`,
+                 AND status IN ('not_sent', 'rejected', 'withdrawn', 'no_reply')
+                 AND NOT EXISTS (SELECT 1 FROM applications a
+                   WHERE a.job_id = tracker.job_id AND ${APPLICATION_AWAITS_AI})`,
             ).all(JSON.stringify(ids)) as { job_id: number }[])
           : (sql(
               `SELECT job_id FROM tracker

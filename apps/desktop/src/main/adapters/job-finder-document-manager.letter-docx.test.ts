@@ -197,3 +197,79 @@ test("Word resume emits structured entry header once without duplicating heading
   expect(xml.match(/Northwind Tools/gu)).toHaveLength(1);
   expect(xml).toContain("Independent Consultant · Berlin · 2019–2021");
 });
+
+test("Word resume uses renderDocument identity name and explicit PDF stem fileName instead of renamed profile", async () => {
+  const outputDirectory = await mkdtemp(
+    path.join(tmpdir(), "nestor-resume-docx-identity-"),
+  );
+  const manager = createLocalJobFinderDocumentManager({ outputDirectory });
+  const fromIdentity = await manager.renderResumeDocxArtifact!({
+    profile: { fullName: "Jamie Newname" } as never,
+    renderDocument: {
+      fullName: "Jamie Oldname",
+      headline: "Staff Engineer",
+      location: "Berlin",
+      contactItems: [{ field: "email", text: "old@example.test" }],
+      sections: [],
+    },
+  });
+  expect(fromIdentity).toMatchObject({
+    ok: true,
+    fileName: "jamie-oldname-resume.docx",
+  });
+
+  const fromExplicitFileName = await manager.renderResumeDocxArtifact!({
+    profile: { fullName: "Jamie Newname" } as never,
+    fileName: "../nested/original-source-16.docx",
+    renderDocument: {
+      fullName: "",
+      headline: null,
+      location: null,
+      contactItems: [],
+      sections: [
+        {
+          id: "original",
+          kind: "summary",
+          label: "",
+          text: "ORIGINAL_V1_BODY",
+          bullets: [],
+          entries: [],
+        },
+      ],
+    },
+  });
+  expect(fromExplicitFileName).toMatchObject({
+    ok: true,
+    fileName: "original-source-16.docx",
+  });
+});
+
+test("retainResumeDocxArtifact writes byte-identical immutable Word copies in unique folders", async () => {
+  const outputDirectory = await mkdtemp(
+    path.join(tmpdir(), "nestor-retain-docx-"),
+  );
+  const manager = createLocalJobFinderDocumentManager({ outputDirectory });
+  const zip = new JSZip();
+  zip.file(
+    "word/document.xml",
+    "<w:document><w:body><w:p><w:r><w:t>ORIGINAL_DOCX_RAW_BYTES_MARKER</w:t></w:r></w:p></w:body></w:document>",
+  );
+  const rawBytes = await zip.generateAsync({ type: "nodebuffer" });
+
+  const first = await manager.retainResumeDocxArtifact!({
+    fileName: "original-source-17.docx",
+    bytes: rawBytes,
+  });
+  const second = await manager.retainResumeDocxArtifact!({
+    fileName: "original-source-17.docx",
+    bytes: rawBytes,
+  });
+
+  expect(first.ok && second.ok).toBe(true);
+  if (!first.ok || !second.ok) return;
+  expect(first.fileName).toBe("original-source-17.docx");
+  expect(first.storagePath).not.toBe(second.storagePath);
+  expect(first.sha256).toBe(second.sha256);
+  expect(await readFile(first.storagePath)).toEqual(rawBytes);
+  expect(await readFile(second.storagePath)).toEqual(rawBytes);
+});

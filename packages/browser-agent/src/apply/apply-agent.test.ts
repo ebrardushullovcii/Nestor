@@ -2661,6 +2661,39 @@ test("upload history follows a rejected request past a removed input and records
   expect(result.reviewAttachments).toMatchObject([{ fileName }]);
 });
 
+test.each(["c0", "e0"])("keeps the hash of the Word bytes uploaded through %s in the form review", async ref => {
+  const fileName = "candidate.docx";
+  const bytes = new Uint8Array([80, 75, 3, 4, 5, 6]);
+  const documentId = "document_asset_resume_1_approved_docx";
+  const source = page({
+    controls: [{ ...nameControl(), inputType: "file", value: "", label: "Resume" }],
+    clickables: [{
+      index: 0,
+      label: "Attach Word resume",
+      role: "button",
+      tagName: "div",
+      topOffset: 0,
+      visible: true,
+      disabled: false,
+    }],
+  });
+  const input = config(source);
+  input.sources.documents = [{
+    id: documentId, kind: "resume", label: "Word resume", fileName,
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    loadBytes: () => Promise.resolve(bytes),
+  }];
+  input.hands.uploadFile = () => {
+    source.controls[0].upload = { described: fileName, nearby: fileName, shown: true,
+      selectedFileName: fileName, fileName, network: "accepted", inputFiles: [{ name: fileName, size: bytes.length }] };
+    return Promise.resolve({ ok: true, observedValue: fileName, attachedControlRef: "c0" });
+  };
+  const result = await runApplyAgent(input, model([{ name: "upload", args: { ref, documentId } }, done]));
+  expect(result.reviewAttachments).toMatchObject([{
+    fileName, documentId, savedSha256: createHash("sha256").update(bytes).digest("hex"),
+  }]);
+});
+
 test("upload repeats are model decisions and the selected id determines the exact bytes and MIME", async () => {
   const source = page({
     controls: [
@@ -10385,6 +10418,73 @@ test("retains a confirmed multi-step Workday upload across transient Save and Co
     },
   ]);
 });
+
+test.each(["pending", "accepted"] as const)(
+  "retains the earlier PDF until the next step's Word replacement is confirmed (%s)",
+  async (network) => {
+    const pdf = "document_resume_resume_322";
+    const word = "document_asset_resume_322_docx";
+    const files = [
+      { id: pdf, fileName: "candidate.pdf", mimeType: "application/pdf" },
+      {
+        id: word,
+        fileName: "candidate.docx",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      },
+    ];
+    const bytes = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6])];
+    const control = (id: string, label: string): RawApplyControl => ({
+      ...nameControl(), id, name: id, label, inputType: "file", value: "",
+    });
+    const first = control("resume", "Resume PDF");
+    const second = control("word", "Replace CV with Word document");
+    const source = page({
+      controls: [first],
+      stepLabel: "Profile",
+      actions: [{ index: 0, label: "Continue", visible: true, disabled: false }],
+    });
+    const input = config(source);
+    input.sources.documents = files.map((file, index) => ({
+      ...file,
+      label: "Candidate resume",
+      kind: "resume",
+      loadBytes: () => Promise.resolve(bytes[index]!),
+    }));
+    input.hands.clickElement = () => {
+      source.controls = [second];
+      source.stepLabel = "Documents";
+      source.url = "https://apply.example.test/documents";
+      return Promise.resolve({ ok: true, observedValue: "Continue" });
+    };
+    input.hands.uploadFile = (_ref, file) => {
+      const target = source.controls[0]!;
+      const pending = target === second && network === "pending";
+      target.upload = {
+        fileName: file.name,
+        selectedFileName: file.name,
+        nearby: pending ? `Uploading ${file.name}` : `${file.name} uploaded`,
+        network: pending ? "pending" : "accepted",
+        inputFiles: [{ name: file.name, size: 3 }],
+        described: "",
+        shown: true,
+      };
+      return Promise.resolve({ ok: true, observedValue: file.name });
+    };
+    const result = await runApplyAgent(input, model([
+      { name: "upload", args: { ref: "c0", documentId: pdf } },
+      { name: "click", args: { ref: "a0" } },
+      { name: "upload", args: { ref: "c0", documentId: word } },
+      done,
+    ]));
+    const index = network === "accepted" ? 1 : 0;
+    expect(second.upload?.network).toBe(network);
+    expect(result.reviewAttachments).toMatchObject([{
+      documentId: files[index]!.id,
+      fileName: files[index]!.fileName,
+      savedSha256: createHash("sha256").update(bytes[index]!).digest("hex"),
+    }]);
+  },
+);
 
 test("drops a confirmed upload on explicit rejection, replacement, or confirmed removal while preserving it during pending", async () => {
   const originalName = "original-resume.pdf";

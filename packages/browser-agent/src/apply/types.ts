@@ -1,10 +1,12 @@
 import type {
   ApplyPersonRequest,
   ApplyAlreadyApplied,
+  ApplyEligibilityConflictConfirmation,
   ApplySiteQuotaReached,
   ApplySendOutcomeDecision,
   ApplyFinishSendOutcome,
   ApplicationAfterPressObservation,
+  EligibilityConflictBehavior,
   EmployerPageLocationEvidence,
   SiteQuotaCooldown,
   SubmissionActionRequest,
@@ -335,6 +337,8 @@ export interface ApplyFormObservation {
 /** A file Job Finder already holds for this application. */
 export interface ApplyDocument {
   id: string;
+  /** Byte identity of a versioned résumé in the application catalog. */
+  sha256?: string;
   fileName: string;
   mimeType: string;
   /** What the file is, in the person's words ("Your CV", "Cover letter"). */
@@ -483,6 +487,18 @@ export interface ApplyAuthority {
   mode: ApplicationAutomationMode;
   /** Only ever true when the saved document covers this exact application. */
   submitAuthorized: boolean;
+  /**
+   * Explicit "Let Nestor represent me" preference covering drafting in the
+   * person's voice, form filling, and accepting enabled declarations.
+   */
+  representMe?: boolean;
+  /**
+   * Effective eligibility-conflict policy for this application. Daily run
+   * always uses "skip".
+   */
+  eligibilityConflictPolicy?: EligibilityConflictBehavior;
+  /** True when the person already confirmed applying to this specific job despite a hard eligibility conflict. */
+  eligibilityConflictConfirmed?: boolean;
   preApprovedAttestationKinds: readonly ApplicationAttestationKind[];
   salaryDisclosure: ApplicationSalaryDisclosureRule;
   /** Exact origins where the final application may be sent. */
@@ -636,6 +652,8 @@ export type ApplyAgentOutcome =
 
 export interface ApplyAgentResult {
   employerPageLocation?: EmployerPageLocationEvidence;
+  /** One-time confirmation requested on an explicitly selected job with a hard eligibility conflict where the form accepts honest answers. */
+  eligibilityConflictConfirmation?: ApplyEligibilityConflictConfirmation;
   /** Account-wide or site-wide application quota refusal observed on the site. */
   siteQuotaReached?: ApplySiteQuotaReached;
   /** The original send is consumed; its open email-verification step is unfinished. */
@@ -745,6 +763,7 @@ export type ApplyProposal =
       outcome?: "declined";
       sendOutcome?: ApplyFinishSendOutcome;
       employerPageLocation?: EmployerPageLocationEvidence;
+      eligibilityConflictConfirmation?: ApplyEligibilityConflictConfirmation;
       siteQuotaReached?: ApplySiteQuotaReached;
       reason: string;
       stuck?: boolean;

@@ -150,7 +150,11 @@ export async function controlResultState(
                   : (element as HTMLElement).isContentEditable
                     ? editorText(element)
                     : ariaValueText ||
-                      (element as HTMLElement).innerText.trim(),
+                      (
+                        (element as HTMLElement).innerText ??
+                        element.textContent ??
+                        ""
+                      ).trim(),
             }
           : {}),
         ...(checked === undefined ? {} : { checked }),

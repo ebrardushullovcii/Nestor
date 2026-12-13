@@ -10,7 +10,7 @@ import {
   type ResumeDocumentBundle,
   type ResumeImportFieldCandidate,
 } from "@nestor/contracts";
-import { buildExtractionId } from "./profile-merge";
+import { createHash } from "node:crypto";
 import {
   shouldIncludeCandidateInSetupReview,
   summarizeValue,
@@ -85,6 +85,19 @@ function getCurrentTargetValue(
         target.key as keyof CandidateProfile["professionalSummary"]
       ];
     case "search_preferences":
+      if (target.key === "salaryCurrency") {
+        if (
+          searchPreferences.compensation.currencyStatus ===
+            "needs_clarification" &&
+          !searchPreferences.compensation.currency
+        ) {
+          return null;
+        }
+        return (
+          searchPreferences.compensation.currency ??
+          searchPreferences.salaryCurrency
+        );
+      }
       return searchPreferences[target.key as keyof JobSearchPreferences];
     case "narrative":
       return profile.narrative[
@@ -721,6 +734,29 @@ function buildMissingFieldDrafts(
     });
   }
 
+  if (
+    (searchPreferences.compensation.minimum !== null ||
+      searchPreferences.compensation.maximum !== null) &&
+    !searchPreferences.compensation.currency &&
+    searchPreferences.compensation.currencyStatus === "needs_clarification" &&
+    !hasDraftForTarget(candidateDrafts, "search_preferences", "salaryCurrency")
+  ) {
+    drafts.push({
+      step: "targeting",
+      target: {
+        domain: "search_preferences",
+        key: "salaryCurrency",
+        recordId: null,
+      },
+      label: "Salary currency",
+      reason:
+        "Your desired pay does not have a confirmed currency yet (for example, an ambiguous symbol such as $ or an older salary entry). Confirm the three-letter currency code (for example USD, CAD, or AUD) so compensation matching uses the right currency.",
+      severity: "recommended",
+      proposedValue: null,
+      sourceSnippet: null,
+    });
+  }
+
   return drafts;
 }
 
@@ -814,13 +850,11 @@ function buildPendingItem(
   draft: DerivedReviewDraft,
   now: string,
 ): ProfileReviewItem {
-  const id = buildExtractionId("profile_setup_review", 0, [
-    draft.step,
-    draft.target.domain,
-    draft.target.key,
-    draft.target.recordId,
-    draft.label,
-  ]);
+  // The database stores one row per ID. Truncating the target to a slug
+  // merged two roles at the same company and rewrote setup on every read.
+  const id = `profile_setup_review_${createHash("sha256")
+    .update(reviewIdentityKey(draft))
+    .digest("hex")}`;
 
   return ProfileReviewItemSchema.parse({
     id,

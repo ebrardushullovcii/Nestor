@@ -26,7 +26,23 @@ import { registerServiceStopper } from "./service-stoppers";
 let scheduler: DailyRunScheduler | null = null;
 let closing = false;
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
+let runtimeModulePromise: Promise<
+  typeof import("./job-finder/runtime")
+> | null = null;
 const stateListeners = new Set<(state: DailyRunState) => void>();
+
+function loadJobFinderRuntimeModule(): Promise<
+  typeof import("./job-finder/runtime")
+> {
+  if (!runtimeModulePromise) {
+    const pending = import("./job-finder/runtime");
+    runtimeModulePromise = pending;
+    void pending.catch(() => {
+      if (runtimeModulePromise === pending) runtimeModulePromise = null;
+    });
+  }
+  return runtimeModulePromise;
+}
 
 function clearStartupTimer(): void {
   if (startupTimer !== null) {
@@ -88,7 +104,7 @@ function ensureScheduler(): DailyRunScheduler {
     powerSaveBlocker: createElectronPowerSaveBlocker(),
     ensureRuntime: async () => {
       if (closing) throw new Error("Daily run is shutting down.");
-      const { startJobFinderRuntime } = await import("./job-finder/runtime");
+      const { startJobFinderRuntime } = await loadJobFinderRuntimeModule();
       await startJobFinderRuntime();
     },
     search: {
@@ -102,7 +118,7 @@ function ensureScheduler(): DailyRunScheduler {
     },
     setActivityControl: async (input) => {
       try {
-        const { startJobFinderRuntime } = await import("./job-finder/runtime");
+        const { startJobFinderRuntime } = await loadJobFinderRuntimeModule();
         const runtime = await startJobFinderRuntime();
         await runtime.profileService.setActivityControl({
           paused: input.paused,
@@ -131,13 +147,13 @@ function ensureScheduler(): DailyRunScheduler {
       const service = await getApplicationService();
       service.wake();
     },
-    stopApplication: async (id) => {
+    stopApplication: async (id, cause) => {
       const { getApplicationService } = await import("./applications");
       const service = await getApplicationService();
-      return service.stopApplication(id);
+      return service.stopApplication(id, cause);
     },
     onExplicitStart: () => {
-      void import("./job-finder/runtime")
+      void loadJobFinderRuntimeModule()
         .then(({ noteExplicitUserStart }) => noteExplicitUserStart())
         .catch(() => undefined);
     },

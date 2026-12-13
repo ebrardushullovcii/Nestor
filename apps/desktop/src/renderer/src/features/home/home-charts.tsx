@@ -283,7 +283,7 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
       </figcaption>
       {total === 0 ? (
         <p className="text-sm text-foreground-soft">
-          Nothing sent in the last 30 days yet.
+          No applications recorded as sent in the last 30 days.
         </p>
       ) : (
         <>

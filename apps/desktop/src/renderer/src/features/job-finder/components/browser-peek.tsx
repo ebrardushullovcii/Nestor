@@ -30,7 +30,6 @@ import {
   Plus,
   RotateCw,
   Search,
-  ShieldCheck,
   Square,
   X,
 } from "lucide-react";
@@ -39,12 +38,15 @@ import {
   type AddBrowserJobResult,
   type DesktopBrowserCommand,
   type DesktopBrowserImportCounts,
+  type DesktopBrowserImportResult,
   type DesktopBrowserImportSource,
   type DesktopBrowserState,
 } from "@nestor/contracts";
 import {
   JOB_FINDER_BROWSER_LABEL,
+  JOB_FINDER_BROWSER_NAME,
   OPEN_JOB_FINDER_BROWSER_ACTION,
+  REOPEN_JOB_FINDER_BROWSER_ACTION,
 } from "../lib/job-finder-browser-handoff-copy";
 import {
   subscribeToJobFinderOverlays,
@@ -124,6 +126,65 @@ export function importLeftOutLines(
 
 function tabLabel(tab: DesktopBrowserState["tabs"][number]): string {
   return tab.checkingSite ? `Checking ${tab.checkingSite}` : tab.title;
+}
+
+/**
+ * True when an unavailable profile's note points to browser/OS cookie locking
+ * rather than an empty profile or a temporary read failure.
+ */
+function isLockedImportNote(note: string | null): boolean {
+  return (
+    note !== null &&
+    /lock|app-bound|protects its cookies|encrypt/i.test(note)
+  );
+}
+
+/** Shows selectable profiles before disabled ones while keeping relative order. */
+function orderImportSources(
+  sources: readonly DesktopBrowserImportSource[],
+): DesktopBrowserImportSource[] {
+  return [
+    ...sources.filter((source) => source.supported),
+    ...sources.filter((source) => !source.supported),
+  ];
+}
+
+function importOutcomeHeading(
+  status: DesktopBrowserImportResult["status"],
+  cookieCount = 0,
+  existingSessions = 0,
+): string {
+  if (status === "imported") {
+    return cookieCount > 0 || existingSessions === 0
+      ? "Import succeeded"
+      : "Existing sign-ins kept";
+  }
+  if (status === "cancelled") return "Import cancelled";
+  if (status === "unsupported") return "No cookies imported";
+  return "Import didn’t finish";
+}
+
+function importOutcomeSummary(
+  status: DesktopBrowserImportResult["status"],
+  cookieCount = 0,
+  siteCount = 0,
+  existingSessions = 0,
+): string | null {
+  if (status !== "imported") return null;
+  const parts: string[] = [];
+  if (cookieCount > 0) {
+    parts.push(
+      `Copied ${cookieCount.toLocaleString()} ${cookieCount === 1 ? "cookie" : "cookies"} across ${siteCount.toLocaleString()} ${siteCount === 1 ? "site" : "sites"}`,
+    );
+  } else if (existingSessions > 0) {
+    parts.push("0 new cookies needed");
+  }
+  if (existingSessions > 0) {
+    parts.push(
+      `${existingSessions.toLocaleString()} existing Nestor ${existingSessions === 1 ? "cookie" : "cookies"} kept`,
+    );
+  }
+  return parts.length ? parts.join(" · ") : null;
 }
 
 const initialState: DesktopBrowserState = {
@@ -356,16 +417,22 @@ export function BrowserPeek(props: {
     | {
         step: "done";
         ok: boolean;
+        status: DesktopBrowserImportResult["status"];
         message: string;
         googleSignInNotice?: string | undefined;
+        source?: DesktopBrowserImportSource;
         browserLabel?: string;
+        profileLabel?: string;
         cookieCount?: number;
+        siteCount?: number;
         counts?: DesktopBrowserImportCounts | undefined;
+        retryMode?: "source" | "list";
       }
   >(null);
   const [importSources, setImportSources] = useState<
     DesktopBrowserImportSource[] | null
   >(null);
+  const [importSourcesError, setImportSourcesError] = useState(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -493,12 +560,30 @@ export function BrowserPeek(props: {
   }, [active?.url, active?.id]);
   // The welcome screen names the browsers it can import cookies from.
   useEffect(() => {
-    if (!bridge || !shown || !blank || importSources !== null) return;
+    if (
+      !bridge ||
+      !shown ||
+      !blank ||
+      importSources !== null ||
+      importSourcesError
+    )
+      return;
+    let live = true;
     void bridge
       .listImportSources()
-      .then((listed) => setImportSources(listed.sources))
-      .catch(() => setImportSources([]));
-  }, [bridge, shown, blank, importSources]);
+      .then((listed) => {
+        if (live) {
+          setImportSources(listed.sources);
+          setImportSourcesError(false);
+        }
+      })
+      .catch(() => {
+        if (live) setImportSourcesError(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [bridge, shown, blank, importSources, importSourcesError]);
   useLayoutEffect(() => {
     if (!bridge || !shown) return;
     const dialog = dialogRef.current;
@@ -646,8 +731,29 @@ export function BrowserPeek(props: {
       setMenuOpen(false);
       setPasswordPanel(false);
       setImportPanel(null);
+      setImportSourcesError(false);
     }
   }, [shown]);
+
+  async function closeBrowser() {
+    setMenuOpen(false);
+    const hadOpenPages = state.tabs.some((tab) => tab.url !== "about:blank");
+    const closed = await command({ type: "close" });
+    if (!closed) return;
+    showToast({
+      id: "browser-closed",
+      title: `${JOB_FINDER_BROWSER_LABEL} closed`,
+      description: hadOpenPages
+        ? "Tabs closed. Your sign-ins and saved passwords stay on this device. Use Hide next time to keep a form open."
+        : "Your sign-ins and saved passwords stay on this device. Select Browser to return.",
+      scope: "app",
+      duration: 9_000,
+      action: {
+        label: REOPEN_JOB_FINDER_BROWSER_ACTION,
+        onClick: () => void command({ type: "open" }),
+      },
+    });
+  }
 
   async function openImportPicker() {
     if (!bridge) return;
@@ -657,6 +763,7 @@ export function BrowserPeek(props: {
     try {
       const listed = await bridge.listImportSources();
       setImportSources(listed.sources);
+      setImportSourcesError(false);
       setImportPanel({
         step: "pick",
         sources: listed.sources,
@@ -666,7 +773,9 @@ export function BrowserPeek(props: {
       setImportPanel({
         step: "done",
         ok: false,
+        status: "failed",
         message: "Installed browsers couldn’t be checked right now.",
+        retryMode: "list",
       });
     }
   }
@@ -678,18 +787,30 @@ export function BrowserPeek(props: {
       setImportPanel({
         step: "done",
         ok: result.status === "imported",
+        status: result.status,
         message: result.message,
         googleSignInNotice: result.googleSignInNotice,
+        source,
         browserLabel: source.browserLabel,
+        profileLabel: source.profileLabel,
         cookieCount: result.cookieCount,
+        siteCount: result.siteCount,
         counts: result.counts,
+        ...(result.status === "cancelled" || result.status === "failed"
+          ? { retryMode: "source" as const }
+          : {}),
       });
     } catch {
       setImportPanel({
         step: "done",
         ok: false,
+        status: "failed",
+        source,
+        browserLabel: source.browserLabel,
+        profileLabel: source.profileLabel,
         message:
           "The import couldn’t finish. Your existing sign-ins are still available.",
+        retryMode: "source",
       });
     }
   }
@@ -848,6 +969,14 @@ export function BrowserPeek(props: {
   const importableBrowsers = [
     ...new Set(importable.map((source) => source.browserLabel)),
   ];
+  const allWelcomeSourcesLocked =
+    !!importSources?.length &&
+    !importable.length &&
+    importSources.every((source) => isLockedImportNote(source.note));
+  const orderedPickSources =
+    importPanel?.step === "pick"
+      ? orderImportSources(importPanel.sources)
+      : [];
   const pickSupportedSources =
     importPanel?.step === "pick"
       ? importPanel.sources.filter((source) => source.supported)
@@ -861,11 +990,32 @@ export function BrowserPeek(props: {
     importPanel.sources.length > 0 &&
     pickSupportedSources.length === 0;
   const pickSomeUnsupported = pickUnsupportedSources.length > 0;
+  const pickAllUnsupportedLocked =
+    pickUnsupportedSources.length > 0 &&
+    pickUnsupportedSources.every((source) => isLockedImportNote(source.note));
   const pickHasDirectPasswordImport =
     importPanel?.step === "pick" &&
     importPanel.sources.some((source) => source.passwordImport?.supported);
   const pickSupportedNote =
     pickSupportedSources.find((source) => source.note)?.note ?? null;
+  const outcomeSummary =
+    importPanel?.step === "done"
+      ? importOutcomeSummary(
+          importPanel.status,
+          importPanel.cookieCount,
+          importPanel.siteCount,
+          importPanel.counts?.existingSessions,
+        )
+      : null;
+  const openPageCount = state.tabs.filter(
+    (tab) => tab.url !== "about:blank",
+  ).length;
+  const hiddenPagesNote =
+    !shown && openPageCount > 0
+      ? openPageCount === 1
+        ? "1 open tab kept — click to return without losing your form"
+        : `${openPageCount} open tabs kept — click to return without losing your forms`
+      : null;
   // During a walk through sign-ins its own bar says what to do next.
   const canCheckNeedsYou =
     !blank &&
@@ -901,8 +1051,8 @@ export function BrowserPeek(props: {
         data-status-slot={quietTrigger ? "empty" : "filled"}
         type="button"
         disabled={!bridge}
-        aria-label={`${OPEN_JOB_FINDER_BROWSER_ACTION} · ${status}`}
-        title={`${JOB_FINDER_BROWSER_LABEL} · ${status}`}
+        aria-label={`${OPEN_JOB_FINDER_BROWSER_ACTION} · ${status}${hiddenPagesNote ? ` · ${hiddenPagesNote}` : ""}`}
+        title={`${JOB_FINDER_BROWSER_LABEL} · ${status}${hiddenPagesNote ? ` · ${hiddenPagesNote}` : ""}`}
         onClick={() => void command({ type: "open" })}
       >
         <span className="browser-trigger-icon">
@@ -1169,16 +1319,14 @@ export function BrowserPeek(props: {
                           type="button"
                           role="menuitem"
                           className="is-danger"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            void command({ type: "close" });
-                          }}
+                          onClick={() => void closeBrowser()}
                         >
                           <X size={14} /> Close browser
                         </button>
                         <span className="browser-menu-hint">
-                          Closing stops the agent’s activity and frees the
-                          pages. Sign-ins are kept.
+                          Closes tabs and unsaved forms and stops the agent.
+                          Sign-ins and saved passwords stay on this device.
+                          Use Hide to keep a form open.
                         </span>
                       </div>
                     )}
@@ -1210,11 +1358,13 @@ export function BrowserPeek(props: {
                   </button>
                   <button
                     type="button"
-                    title="Hide · the agent keeps working"
+                    className="browser-hide"
+                    title="Hide browser — keeps open tabs, forms, and agent activity. Return anytime from the Browser button at the top."
                     aria-label="Hide browser"
                     onClick={minimize}
                   >
-                    <ChevronDown size={18} />
+                    <ChevronDown size={15} aria-hidden="true" />
+                    <span>Hide</span>
                   </button>
                 </div>
               </div>
@@ -1502,25 +1652,76 @@ export function BrowserPeek(props: {
                       >
                         Sign in to Google here
                       </button>
+                      {importSources &&
+                        importSources.length > 0 &&
+                        !importable.length && (
+                          <>
+                            <button
+                              type="button"
+                              className="browser-welcome-secondary"
+                              onClick={() => void openImportPicker()}
+                            >
+                              View browser profiles
+                            </button>
+                            <button
+                              type="button"
+                              className="browser-welcome-secondary"
+                              onClick={() => setPasswordPanel(true)}
+                            >
+                              <KeyRound size={14} />
+                              Saved passwords
+                            </button>
+                          </>
+                        )}
                     </div>
                     {importSources?.length && !importable.length ? (
                       <p data-browser-welcome-import-note>
-                        Your other browser profiles lock their cookies on this
-                        device, so sessions can’t be imported automatically.
-                        Open a job site or sign in to Google here once — Nestor
-                        keeps your session — or open Saved passwords to import a
-                        password CSV.
+                        {allWelcomeSourcesLocked
+                          ? "Your other browser profiles lock their cookies on this device, so sessions can’t be imported automatically. Open a job site or sign in to Google here once — Nestor keeps your session — or open Saved passwords to import a password CSV."
+                          : "None of your other browser profiles have cookies ready to import right now. Open a job site or sign in to Google here once — Nestor keeps your session — or open Saved passwords to import a password CSV."}
+                      </p>
+                    ) : importSources !== null && importSources.length === 0 ? (
+                      <p data-browser-welcome-import-note>
+                        No other browser profiles with cookies were found on
+                        this device. Open a job site or sign in to Google here
+                        once — Nestor keeps your session on this device.
+                      </p>
+                    ) : importSourcesError ? (
+                      <p data-browser-welcome-import-note>
+                        Installed browser profiles couldn’t be checked right
+                        now. You can still sign in directly here or check
+                        profiles from the browser menu.
                       </p>
                     ) : (
                       <p>Cookie import skips Google sign-ins.</p>
                     )}
-                    <div className="browser-welcome-notes">
-                      <span>
-                        <ShieldCheck size={14} /> Sign-ins stay on this device
-                      </span>
-                      <span>
-                        <Check size={14} /> Hide it and the agent keeps going
-                      </span>
+                    <div
+                      className="browser-welcome-summary"
+                      data-browser-setup-summary
+                    >
+                      <div>
+                        <strong>Kept on this device</strong>
+                        <span>
+                          Nestor keeps cookies and saved passwords on this
+                          device when you close the browser or restart the app.
+                        </span>
+                      </div>
+                      <div>
+                        <strong>May need a fresh sign-in</strong>
+                        <span>
+                          Sign in to Google here. Other sites may ask you to
+                          sign in again if cookies expire or they need to
+                          verify your identity.
+                        </span>
+                      </div>
+                      <div>
+                        <strong>Hide without losing a form</strong>
+                        <span>
+                          Choose Hide or press Esc to keep your tabs open.
+                          Select Browser to return. Close browser discards
+                          unsaved forms.
+                        </span>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1533,11 +1734,15 @@ export function BrowserPeek(props: {
                           {importPanel.step !== "done" && (
                             <p>
                               {pickAllUnsupported
-                                ? "These browsers lock their cookies on this device, so Nestor can’t import their active sign-in sessions."
+                                ? pickAllUnsupportedLocked
+                                  ? "These browsers lock their cookies on this device, so Nestor can’t import their active sign-in sessions."
+                                  : "None of these browser profiles have cookies Nestor can import right now. Check each profile’s note below, or sign in directly here."
                                 : pickSomeUnsupported &&
                                     pickSupportedSources.length > 0
-                                  ? "Choose an available browser profile to copy its cookies into Nestor. Profiles locked by their browser can’t be imported here."
-                                  : "Choose a browser profile to copy its cookies into Nestor. Some sites may keep you signed in."}
+                                  ? pickAllUnsupportedLocked
+                                    ? "Choose an available browser profile to copy its cookies into Nestor. Profiles locked by their browser can’t be imported here."
+                                    : "Choose an available browser profile to copy its cookies into Nestor. Unavailable profiles list why they can’t be selected."
+                                  : "Choose a profile to copy its cookies. Nestor keeps your existing sign-ins. Google and some sites may ask you to sign in again."}
                             </p>
                           )}
                         </div>
@@ -1563,10 +1768,11 @@ export function BrowserPeek(props: {
                           </div>
                         ) : (
                           <ul className="browser-import-list">
-                            {importPanel.sources.map((source) => (
-                              // Each row is named by its browser and profile
-                              // ("Google Chrome Ebrar"); the Keychain note is
-                              // the footer's, not every row's name.
+                            {orderedPickSources.map((source) => (
+                              // Each supported row is named by its browser and
+                              // profile ("Google Chrome Jamie"). The shared
+                              // Keychain note belongs in the footer, while
+                              // unavailable rows explain why they are disabled.
                               <li key={source.id}>
                                 <button
                                   type="button"
@@ -1582,8 +1788,15 @@ export function BrowserPeek(props: {
                                       {!source.supported &&
                                         " · cookies unavailable for import"}
                                     </small>
+                                    {!source.supported && source.note && (
+                                      <small className="browser-import-source-note">
+                                        {source.note}
+                                      </small>
+                                    )}
                                   </span>
-                                  <ArrowUpRight size={15} />
+                                  {source.supported ? (
+                                    <ArrowUpRight size={15} />
+                                  ) : null}
                                 </button>
                               </li>
                             ))}
@@ -1611,13 +1824,13 @@ export function BrowserPeek(props: {
                             <p>
                               {pickSomeUnsupported &&
                               pickSupportedSources.length > 0
-                                ? "You can still import cookies from the enabled profiles above. For disabled profiles, sign in directly on the site or in Google inside Nestor’s browser once — Nestor keeps that session."
-                                : "Open a job site or sign in to Google directly in Nestor’s browser once — Nestor keeps your session for future searches and applications."}
+                                ? "You can still import cookies from the enabled profiles above. For other sites, sign in here."
+                                : "Open a job site or sign in to Google directly in Nestor’s browser once. Nestor keeps your session for future visits."}
                             </p>
                             <p>
                               {pickHasDirectPasswordImport
-                                ? "Saved passwords are still available: open Saved passwords to import logins from a supported browser or a password CSV."
-                                : "To bring over saved logins for autofill, export a password CSV from your browser and import it in Saved passwords."}
+                                ? "Saved passwords are still available separately, from a browser or a password CSV."
+                                : "You can import a password CSV in Saved passwords."}
                             </p>
                             <div className="browser-import-unavailable-actions">
                               <button
@@ -1673,6 +1886,7 @@ export function BrowserPeek(props: {
                           )}
                           <div
                             role="status"
+                            data-browser-import-outcome={importPanel.status}
                             className={`browser-import-result ${importPanel.ok ? "is-ok" : ""}`}
                           >
                             {importPanel.ok ? (
@@ -1681,7 +1895,35 @@ export function BrowserPeek(props: {
                               <KeyRound size={16} />
                             )}
                             <div className="browser-import-result-body">
-                              <p>{importPanel.message}</p>
+                              <p className="browser-import-outcome-title">
+                                <strong>
+                                  {importOutcomeHeading(
+                                    importPanel.status,
+                                    importPanel.cookieCount,
+                                    importPanel.counts?.existingSessions,
+                                  )}
+                                </strong>
+                                {importPanel.browserLabel
+                                  ? ` · ${importPanel.browserLabel}${importPanel.profileLabel ? ` (${importPanel.profileLabel})` : ""}`
+                                  : null}
+                              </p>
+                              {outcomeSummary ? (
+                                <p
+                                  className="browser-import-summary"
+                                  data-browser-import-summary
+                                >
+                                  {outcomeSummary}
+                                </p>
+                              ) : (
+                                <p>{importPanel.message}</p>
+                              )}
+                              {importPanel.status === "imported" && (
+                                <p className="browser-import-verify-note">
+                                  Open a job site (or reload its sign-in page)
+                                  to confirm you’re signed in. Some sites ask
+                                  you to sign in again.
+                                </p>
+                              )}
                               {importPanel.counts &&
                                 importPanel.counts.found >
                                   (importPanel.cookieCount ?? 0) && (
@@ -1721,32 +1963,98 @@ export function BrowserPeek(props: {
                       ) && (
                         <div className="browser-import-foot">
                           {importPanel.step === "done" && !importPanel.ok ? (
-                            <>
-                              <span>
-                                When a browser can’t share cookies, sign in to
-                                the site here. Nestor keeps that session for
-                                your next visit.
-                              </span>
-                              <button
-                                className="browser-import-google"
-                                data-browser-import-open-site
-                                type="button"
-                                onClick={() => void openSiteForSignIn()}
-                              >
-                                Open a site to sign in
-                              </button>
-                            </>
+                            <span>
+                              {importPanel.status === "cancelled"
+                                ? "Nothing was imported and your existing sign-ins weren’t changed. Try again to allow access, or sign in directly here."
+                                : importPanel.status === "failed"
+                                  ? "Your existing sign-ins in Nestor are still kept. Try again (closing the other browser first if it’s open), or sign in directly here."
+                                  : "When a browser can’t share cookies, sign in to the site here. Nestor keeps that session for your next visit."}
+                            </span>
                           ) : importPanel.step === "pick" &&
                             pickSupportedNote ? (
-                            <span>{pickSupportedNote}</span>
+                            <div className="browser-import-foot-copy">
+                              <span>{pickSupportedNote}</span>
+                              <span>
+                                This copies cookies only — skips Google
+                                sign-ins and keeps existing Nestor sessions.
+                                Import logins in Saved passwords.
+                              </span>
+                            </div>
                           ) : (
                             <span>
                               This copies cookies only. To import passwords,
                               open Saved passwords.
                             </span>
                           )}
+                          {importPanel.step === "pick" &&
+                            !pickSomeUnsupported && (
+                              <div className="browser-import-actions">
+                                <button
+                                  type="button"
+                                  className="browser-import-google"
+                                  data-browser-import-open-passwords
+                                  onClick={openSavedPasswordsFromImport}
+                                >
+                                  Saved passwords
+                                </button>
+                              </div>
+                            )}
                           {importPanel.step === "done" && (
                             <div className="browser-import-actions">
+                              {!importPanel.ok &&
+                                importPanel.retryMode === "source" &&
+                                importPanel.source && (
+                                  <button
+                                    className="browser-import-google is-lead"
+                                    type="button"
+                                    onClick={() =>
+                                      void importFrom(importPanel.source!)
+                                    }
+                                  >
+                                    Try again
+                                  </button>
+                                )}
+                              {!importPanel.ok &&
+                                importPanel.retryMode === "list" && (
+                                  <button
+                                    className="browser-import-google is-lead"
+                                    type="button"
+                                    onClick={() => void openImportPicker()}
+                                  >
+                                    Try again
+                                  </button>
+                                )}
+                              {!importPanel.ok &&
+                                importPanel.retryMode !== "list" && (
+                                  <button
+                                    className="browser-import-google"
+                                    type="button"
+                                    onClick={() => void openImportPicker()}
+                                  >
+                                    Choose another profile
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                className="browser-import-google"
+                                data-browser-import-open-site
+                                onClick={() => void openSiteForSignIn()}
+                              >
+                                {importPanel.ok
+                                  ? "Open a site"
+                                  : "Open a site to sign in"}
+                              </button>
+                              {(importPanel.ok ||
+                                importPanel.status === "unsupported") && (
+                                <button
+                                  type="button"
+                                  className="browser-import-google"
+                                  data-browser-import-open-passwords
+                                  onClick={openSavedPasswordsFromImport}
+                                >
+                                  Saved passwords
+                                </button>
+                              )}
                               {!importPanel.googleSignInNotice && (
                                 <button
                                   type="button"
@@ -1758,7 +2066,7 @@ export function BrowserPeek(props: {
                               )}
                               <button
                                 type="button"
-                                className={`browser-import-done ${importPanel.step === "done" && importPanel.googleSignInNotice ? "is-quiet" : ""}`}
+                                className={`browser-import-done ${importPanel.googleSignInNotice || importPanel.retryMode ? "is-quiet" : ""}`}
                                 onClick={() => setImportPanel(null)}
                               >
                                 Done

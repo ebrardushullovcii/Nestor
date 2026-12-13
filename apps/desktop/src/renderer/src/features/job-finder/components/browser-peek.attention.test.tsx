@@ -716,7 +716,8 @@ it("names each import row by its browser and profile, and offers Google sign-in 
     const signIn = screen.getByRole("button", {
       name: "Sign in to Google here",
     });
-    const copied = screen.getByText(/Copied 3 cookies for 2 sites/);
+    const copied = screen.getByText(/Copied 3 cookies across 2 sites/);
+    expect(screen.queryByText(/Copied 3 cookies for 2 sites/)).toBeNull();
     expect(notice.compareDocumentPosition(signIn)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );

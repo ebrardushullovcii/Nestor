@@ -22,7 +22,7 @@ interface BuildProfileScreenViewModelInput {
   companyBlacklist: SearchPreferencesEditorValues["companyBlacklist"];
   companyWhitelist: SearchPreferencesEditorValues["companyWhitelist"];
   educationValues: ProfileEditorValues["records"]["education"] | undefined;
-  siteCounts: Pick<JobSiteCounts, "all" | "enabled">;
+  siteCounts: Pick<JobSiteCounts, "all" | "enabled"> | null;
   eligibilityValues: ProfileEditorValues["eligibility"] | undefined;
   employmentTypes: SearchPreferencesEditorValues["employmentTypes"];
   excludedLocations: SearchPreferencesEditorValues["excludedLocations"];
@@ -50,8 +50,10 @@ interface BuildProfileScreenViewModelInput {
 }
 
 export function buildJobSourceProgress(
-  counts: Pick<JobSiteCounts, "all" | "enabled">,
+  counts: Pick<JobSiteCounts, "all" | "enabled"> | null,
 ): SectionProgress {
+  // An unread site list says nothing about whether a site is missing.
+  if (!counts) return { filled: 0, total: 0, percent: 0 };
   const total = counts.all,
     filled = counts.enabled;
 

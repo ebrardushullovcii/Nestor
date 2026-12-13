@@ -213,7 +213,7 @@ describe("JobFinderShell stacked overlay ownership", () => {
     expect(shell?.dataset.sidebarCollapsed).toBe("false");
   });
 
-  it("dismisses the search result popup before closing the dialog on repeated Escape", async () => {
+  it("closes search and its results with a single Escape after typing", async () => {
     renderShell();
 
     await openSearchDialog();
@@ -224,12 +224,8 @@ describe("JobFinderShell stacked overlay ownership", () => {
     await screen.findByText(/1 result/);
 
     fireEvent.keyDown(input, { key: "Escape" });
-    // Popup dismissed, dialog still open.
-    expect(screen.queryByText(/1 result/)).toBeNull();
-    expect(searchDialogQuery()).not.toBeNull();
-
-    fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() => expect(searchDialogQuery()).toBeNull());
+    expect(screen.queryByText(/1 result/)).toBeNull();
   });
 
   it("blocks slash and Cmd+B for any registry-registered surface while keeping the Cmd+K summon", async () => {

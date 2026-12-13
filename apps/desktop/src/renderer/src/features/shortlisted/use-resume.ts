@@ -6,6 +6,7 @@ import type {
   StoredResume,
 } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { setPendingCloseSave } from "@renderer/pages/job-finder-window-close-guard";
 
 /** How long after the last edit the draft saves itself. */
@@ -233,23 +234,39 @@ export function useResume(jobId: number | null) {
     if (jobId !== null) void load(jobId);
   }, [jobId, load, saveInBackground, syncCloseProtection]);
 
+  const dirtyWhileHidden = useRef(false);
+  const onShownChange = useRef<(() => void) | null>(null);
+
   /** Something else changed this job: show it, unless the person is typing. */
   const refresh = useCallback(() => {
+    dirtyWhileHidden.current = false;
     return latest.current.jobId !== null
       ? load(latest.current.jobId)
       : Promise.resolve();
   }, [load]);
 
   // Writing finishing, an approval elsewhere or the Assistant's edit.
+  // While Shortlisted is kept hidden behind another screen, changes only
+  // mark it dirty so zero IPC or preview renders run off-screen.
   useEffect(
     () =>
       window.nestor.jobs.onChange((change) => {
         const id = latest.current.jobId;
-        if (id !== null && (change.ids === null || change.ids.includes(id)))
-          void refresh();
+        if (id !== null && (change.ids === null || change.ids.includes(id))) {
+          if (onShownChange.current) onShownChange.current();
+          else dirtyWhileHidden.current = true;
+        }
       }),
-    [refresh],
+    [],
   );
+
+  useEffectWhileKeptRouteShown(() => {
+    onShownChange.current = () => void refresh();
+    if (dirtyWhileHidden.current) void refresh();
+    return () => {
+      onShownChange.current = null;
+    };
+  }, [refresh]);
 
   const save = useCallback(async () => {
     if (conflicted.current) return false;
@@ -435,6 +452,12 @@ export function useResume(jobId: number | null) {
     void refresh();
   }, [refresh, syncCloseProtection]);
 
+  const latestUpdatedAt = useCallback(
+    (id: number): string | undefined =>
+      latest.current.jobId === id ? latest.current.resume?.updatedAt : undefined,
+    [],
+  );
+
   return {
     job,
     resume,
@@ -456,6 +479,7 @@ export function useResume(jobId: number | null) {
     loadError,
     edit,
     flush,
+    latestUpdatedAt,
     saveMyEdits,
     loadSaved,
     refresh,

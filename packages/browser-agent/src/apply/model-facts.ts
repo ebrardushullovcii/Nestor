@@ -1,4 +1,4 @@
-import { EMPLOYER_SUFFIXES } from "@nestor/contracts";
+import { EMPLOYER_SUFFIXES, resumeDocumentReference } from "@nestor/contracts";
 import {
   sanitizeRecordedUrl,
   stripUrlCredentials,
@@ -52,12 +52,13 @@ export function applicationResumeFactsMessage(
     | "replay"
     | "earlierActivity"
     | "earlierAttachments"
+    | "priorUploadReceipts"
     | "initialPickerAttempts"
     | "earlierAttemptProgress"
     | "uncertainSendObservations"
     | "pendingQuestions"
     | "earlierQuestionAnswers"
-  >,
+  > & { sources?: Pick<ApplyAnswerSources, "documents"> },
   opening: string,
   priorSiteSends?: {
     origin: string;
@@ -74,10 +75,49 @@ export function applicationResumeFactsMessage(
   const compactedUncertainSends = input.uncertainSendObservations?.map(
     compactSendObservation,
   );
+  // A site can retain a file after an edit, even under the same filename.
+  // Compare the recorded byte identities of both formats. This is history,
+  // not an assertion that the attachment remains on the open form.
+  const selected = input.sources?.documents.filter(
+    (doc) => doc.kind === "resume" && resumeDocumentReference(doc.id),
+  );
+  const previousResumes = new Map<string, object>();
+  for (const file of [
+    ...(input.earlierAttachments ?? []),
+    ...(input.priorUploadReceipts ?? []),
+  ]) {
+    const ref = resumeDocumentReference(file.documentId);
+    if (!ref || !selected?.length) continue;
+    const current = selected.find(
+      (doc) => resumeDocumentReference(doc.id)?.format === ref.format,
+    );
+    const version =
+      file.savedSha256 && current?.sha256
+        ? file.savedSha256.toLowerCase() === current.sha256.toLowerCase()
+          ? "current"
+          : "different"
+        : current && current.id !== file.documentId
+          ? "different"
+          : "unverified";
+    previousResumes.set(
+      JSON.stringify([file.origin, file.fieldKey, file.documentId, file.savedSha256]),
+      {
+        fileName: file.fileName,
+        documentId: file.documentId,
+        field: file.field,
+        origin: file.origin,
+        version,
+        selectedDocumentId: current?.id,
+      },
+    );
+  }
   const history = serializeApplicationData({
     replay: input.replay,
     earlierActivity: modelApplicationActivity(input.earlierActivity),
     earlierAttachments: input.earlierAttachments,
+    previousResumeUploads: previousResumes.size
+      ? [...previousResumes.values()]
+      : undefined,
     pickerAttempts: input.initialPickerAttempts,
     earlierAttemptProgress: compactedAttemptProgress,
     earlierQuestionAnswers: input.earlierQuestionAnswers,
@@ -110,6 +150,11 @@ export function applicationResumeFactsMessage(
   return [
     "Earlier application state and actions (history only; choose any restoration yourself). Compare the earlier send and upload results with the current form to see what changed or whether the same refusal repeated. An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
     history,
+    ...(previousResumes.size
+      ? [
+          "previousResumeUploads compares earlier uploads with the person's selected resume. A different version is obsolete, even if the filename is unchanged. Inspect the live form. Replace an obsolete resume with the selected version in the format the site accepts before sending. Check the result on the form. A matching filename alone cannot verify an unknown upload. Preserve the other answers and files. If you cannot replace an obsolete resume, report what happened and leave the form unsent.",
+        ]
+      : []),
     ...(compactedUncertainSends?.length
       ? [
           "Recorded uncertain sends, with observations before each send and after its observed presses (data). Compare the URL, headings and form state with what you see now. A heading already present before the press does not establish an outcome. afterPress lists form-origin requests actually observed, including failures, and whether the send control remained present. Review earlierAttemptProgress.investigations for posting receipt checks. Before a new send, account for each open sendCallId using the employer site or mailbox.",
@@ -796,7 +841,7 @@ export function applicationModelFactsMessages(
   };
   return {
     owner:
-      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection, and whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
+      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer). Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection, and whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
       serializeApplicationData(ownerFacts),
     completeHistory: history.completeBlocks,
     partialHistory: history.partialBlock,

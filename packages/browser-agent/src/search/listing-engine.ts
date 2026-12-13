@@ -13,9 +13,12 @@ import {
   professionEvidence,
   professionInstructions,
   screeningInstructions,
-  stripRelativeCardAgeLines,
   encodeScreeningEvidence,
 } from "./listing-screening";
+import {
+  directEmployerPostingFromCard,
+  listingCardFacts,
+} from "./listing-card-facts";
 import {
   createPaginationWindowTracker,
   type PaginationProgressFact,
@@ -62,6 +65,7 @@ import {
 } from "./listing-detail-extraction";
 import { blockedByCheck } from "./bot-check";
 import {
+  atsProviderForUrl,
   collectPublicFeed,
   listsOnlyActiveOpeningsForUrl,
 } from "./public-board-feed";
@@ -1419,8 +1423,12 @@ export async function screenCards(
   };
   const stage2Keys = new Set<string>();
   const cachedStage2Unrelated: ListingCard[] = [];
-  const readDuties = async (stage1Key: string): Promise<void> => {
+  const readDuties = async (
+    stage1Key: string,
+  ): Promise<{ stage2Keys: string[]; cachedUnrelated: ListingCard[] }> => {
     const group = groups.get(stage1Key)!;
+    const discoveredStage2Keys: string[] = [];
+    const cachedUnrelated: ListingCard[] = [];
     for (const card of group) {
       const result = await readCardDutyEvidence(card, stage1Key);
       if (!result) continue;
@@ -1439,11 +1447,12 @@ export async function screenCards(
         positive.add(stage2Key);
       } else if (decisions.get(stage2Key) === false) {
         unrelated.add(stage2Key);
-        cachedStage2Unrelated.push(card);
+        cachedUnrelated.push(card);
       } else {
-        stage2Keys.add(stage2Key);
+        discoveredStage2Keys.push(stage2Key);
       }
     }
+    return { stage2Keys: discoveredStage2Keys, cachedUnrelated };
   };
   const allGone = (key: string) =>
     groups.get(key)!.every((card) => gone.has(card.url));
@@ -1468,8 +1477,14 @@ export async function screenCards(
     screenBatchConcurrency,
     (batch) => judge(batch, "card"),
   );
-  const checks = [...readRequests].filter((key) => !failedTitles.has(key));
-  await mapConcurrent(checks, 6, readDuties);
+  const checks = allTitles.filter(
+    (key) => readRequests.has(key) && !failedTitles.has(key),
+  );
+  const dutyResults = await mapConcurrent(checks, 6, readDuties);
+  for (const result of dutyResults) {
+    for (const key of result.stage2Keys) stage2Keys.add(key);
+    cachedStage2Unrelated.push(...result.cachedUnrelated);
+  }
   if (cachedStage2Unrelated.length) {
     await input.onSeen?.(
       cachedStage2Unrelated.map((card) => seenCard(card, "unrelated")),
@@ -1606,90 +1621,7 @@ function publicationFor(
   });
 }
 
-/** Preserve card and provider quotations independently of the detail summary.
- * A complete read also reports an empty snapshot when the last quote goes away. */
-export function listingCardFacts(
-  card: Pick<
-    ListingCard,
-    | "text"
-    | "locationHint"
-    | "providerFacts"
-    | "postedAtText"
-    | "postedAtObservedAt"
-  >,
-  description: string,
-  fullListingRead: boolean,
-  {
-    published,
-    detailDate,
-    cardPostedAtText,
-    hiringPlaceEvidence,
-    travelEvidence,
-    timeZoneEvidence,
-  }: {
-    published?: Record<string, unknown> | undefined;
-    detailDate?: { text: string; observedAt: string } | undefined;
-    cardPostedAtText?: string | null | undefined;
-    hiringPlaceEvidence?: string | null | undefined;
-    travelEvidence?: string | null | undefined;
-    timeZoneEvidence?: string | null | undefined;
-  } = {},
-) {
-  // Keep provenance even when the reader summarizes a different location.
-  // A provider may already carry original card evidence of its own.
-  const provider = card.providerFacts;
-  const providerLocation = provider?.facts?.listingLocation;
-  const providerCard = provider?.facts?.listingCardText;
-  const listingLocation =
-    card.locationHint || providerLocation || provider?.location;
-  const cardText = stripRelativeCardAgeLines(card.text);
-
-  // Keep each quotation under a stable label, including its continuation
-  // lines. Repeat reads can then update it independently of the body.
-  const labeled = (label: string, quote?: string | null) =>
-    quote?.trim()
-      ? `${label}: ${quote.trim().replace(/\s+/gu, " ")}`
-      : undefined;
-  const evidence = new Set([
-    cardText && cardText !== providerCard && !description.includes(cardText)
-      ? cardText
-      : undefined,
-    labeled("Listing card location", listingLocation),
-    labeled("Provider card", providerCard),
-    providerLocation && providerLocation !== listingLocation
-      ? `Provider card location: ${providerLocation}`
-      : undefined,
-    provider?.location && provider.location !== listingLocation
-      ? `Provider location: ${provider.location}`
-      : undefined,
-    published && Object.keys(published).length
-      ? `Detail JobPosting: ${JSON.stringify(published)}`
-      : undefined,
-    labeled("Listing hiring place", hiringPlaceEvidence),
-    labeled("Listing travel", travelEvidence),
-    labeled("Listing time zone", timeZoneEvidence),
-  ]);
-  const listingCardText = [...evidence].filter(Boolean).join("\n\n");
-  const dates = provider?.facts?.postingDateEvidence;
-  const age = card.postedAtText ?? cardPostedAtText;
-  const cardDate =
-    age && card.postedAtObservedAt
-      ? { text: age, observedAt: card.postedAtObservedAt }
-      : dates?.card;
-  const detail = detailDate ?? dates?.detail;
-  return {
-    ...(cardDate || detail
-      ? {
-          postingDateEvidence: {
-            ...(cardDate ? { card: cardDate } : {}),
-            ...(detail ? { detail } : {}),
-          },
-        }
-      : {}),
-    ...(listingLocation ? { listingLocation } : {}),
-    ...(listingCardText || fullListingRead ? { listingCardText } : {}),
-  };
-}
+export { listingCardFacts };
 
 export async function readListings(
   input: ListingEngineModel &
@@ -1712,7 +1644,7 @@ export async function readListings(
   const indexes: NonNullable<ReadListingResult["indexes"]> = [];
   const closed: string[] = [];
   // Every URL owns its read, even when another source printed the same card.
-  const reads = await mapConcurrent(input.cards, 6, (original) =>
+  const readOutcomes = await mapConcurrent(input.cards, 6, (original) =>
     withTraceScope(
       {
         sourceId: original.sourceId,
@@ -1788,24 +1720,29 @@ export async function readListings(
             !page.visibleText?.trim() &&
             !readCleanPageText(page.html).trim()
           ) {
-            failures.push({
-              url: card.url,
-              reason:
-                "The browser loaded a script shell without visible listing content.",
-              requiresBrowser: true,
-            });
-            return null;
+            return {
+              kind: "failure" as const,
+              failure: {
+                url: card.url,
+                reason:
+                  "The browser loaded a script shell without visible listing content.",
+                requiresBrowser: true,
+              },
+            };
           }
           if (!body.text && !descriptions.length && !input.continueInBrowser)
             throw new Error("The page did not contain readable listing text.");
           return {
-            card,
-            page,
-            body,
-            structured,
-            links,
-            descriptions,
-            observedAt: new Date().toISOString(),
+            kind: "read" as const,
+            read: {
+              card,
+              page,
+              body,
+              structured,
+              links,
+              descriptions,
+              observedAt: new Date().toISOString(),
+            },
           };
         } catch (error) {
           input.signal?.throwIfAborted();
@@ -1815,34 +1752,42 @@ export async function readListings(
             error instanceof DiscoveryPageReadError &&
             (error.status === 404 || error.status === 410)
           ) {
-            closed.push(original.url);
-            return null;
+            return { kind: "closed" as const, url: original.url };
           }
           const isRateLimited =
             error instanceof DiscoveryPageReadError &&
             (error.rateLimited || error.status === 429);
-          failures.push({
-            url: original.url,
-            reason: error instanceof Error ? error.message : String(error),
-            ...(isRateLimited
-              ? {
-                  rateLimited: true,
-                  ...(error.retryAfterMs !== undefined
-                    ? { retryAfterMs: error.retryAfterMs }
-                    : {}),
-                  ...(error.pacingHost ? { pacingHost: error.pacingHost } : {}),
-                }
-              : input.lane !== "browser" || input.continueInBrowser
-                ? { requiresBrowser: true }
-                : {}),
-          });
-          return null;
+          return {
+            kind: "failure" as const,
+            failure: {
+              url: original.url,
+              reason: error instanceof Error ? error.message : String(error),
+              ...(isRateLimited
+                ? {
+                    rateLimited: true,
+                    ...(error.retryAfterMs !== undefined
+                      ? { retryAfterMs: error.retryAfterMs }
+                      : {}),
+                    ...(error.pacingHost
+                      ? { pacingHost: error.pacingHost }
+                      : {}),
+                  }
+                : input.lane !== "browser" || input.continueInBrowser
+                  ? { requiresBrowser: true }
+                  : {}),
+            },
+          };
         }
       },
     ),
   );
-  const good = reads.filter((read) => read !== null),
-    jobs: FoundJob[] = [];
+  const good: Array<Extract<(typeof readOutcomes)[number], { kind: "read" }>["read"]> = [];
+  for (const outcome of readOutcomes) {
+    if (outcome.kind === "read") good.push(outcome.read);
+    else if (outcome.kind === "failure") failures.push(outcome.failure);
+    else closed.push(outcome.url);
+  }
+  const jobs: FoundJob[] = [];
   type Read = (typeof good)[number];
   type PreparedRead = {
     read: Read;
@@ -2014,6 +1959,16 @@ export async function readListings(
         candidate !== url &&
         list.indexOf(candidate) === index,
     );
+    const detectedAtsProvider =
+      read.card.providerFacts?.facts?.atsProvider ??
+      atsProviderForUrl(url) ??
+      atsProviderForUrl(read.card.url);
+    const directEmployerPosting = directEmployerPostingFromCard(
+      read.card,
+      url,
+      detectedAtsProvider,
+      fields.sourceJobId,
+    );
     into.push({
       ...facts,
       ...(read.card.evidenceFingerprint
@@ -2052,7 +2007,12 @@ export async function readListings(
           hiringPlaceEvidence,
           travelEvidence,
           timeZoneEvidence,
+          atsProvider: detectedAtsProvider,
         }),
+        ...(detectedAtsProvider ? { atsProvider: detectedAtsProvider } : {}),
+        ...(directEmployerPosting
+          ? { employerPosting: directEmployerPosting }
+          : {}),
         fullListingRead,
       },
       summary: null,
@@ -2251,7 +2211,7 @@ export async function readListings(
       ...batches(group, 32, (item) => item.read.body.text.length, 40000),
     );
   }
-  await mapConcurrent(groupedBatches, 3, async (batch) => {
+  const batchParts = await mapConcurrent(groupedBatches, 3, async (batch) => {
     const part = {
       jobs: [] as FoundJob[],
       failures: [] as ReadListingResult["failures"],
@@ -2279,9 +2239,6 @@ export async function readListings(
             ...(input.lane !== "browser" ? { requiresBrowser: true } : {}),
           });
     }
-    jobs.push(...part.jobs);
-    failures.push(...part.failures);
-    indexes.push(...part.indexes);
     await input.onRead?.(
       batch.map(({ read }) => read.card),
       {
@@ -2290,7 +2247,13 @@ export async function readListings(
         ...(part.indexes.length ? { indexes: part.indexes } : {}),
       },
     );
+    return part;
   });
+  for (const part of batchParts) {
+    jobs.push(...part.jobs);
+    failures.push(...part.failures);
+    indexes.push(...part.indexes);
+  }
   return {
     jobs,
     failures,
@@ -2315,11 +2278,11 @@ const FIT_WORK_ELIGIBILITY = buildFitEligibilityInstructions(
 
 const FIT_INSTRUCTION = `${FIT_WORK_ELIGIBILITY}
 
-Judge each listing independently using its full description and confirmed candidate facts. Reconstruct array descriptions from zero-based descriptionBlocks references and append matching descriptionEndings. Compare concrete duties and essential requirements with saved roles, projects, certifications and resume facts. Structured profile edits take precedence. Infer seniority from scope and support specialty experience with role or project evidence, not total yearsExperience. Distinguish learnable skills and preferred or bonus qualifications from requirements. Keep mandatory qualifications separate from alternatives. When the employer accepts alternatives, one supported option suffices. Never report a missing preference or an unused option as a required gap. Weigh concrete transferable evidence when the employer explicitly accepts comparable education or experience, or willingness to learn or switch. Never assume willingness or current proficiency. In why, attribute material alternatives to the employer and say when the person's willingness is unknown. Missing evidence is uncertainty. Explicit contradictory facts are conflicts. Never invent exclusions, requirements, skills or experience. A card, title-only result or stub without duties can't establish Good or Strong even if marked complete. Explain missing evidence.
+Judge each listing independently using its full description and confirmed candidate facts. Reconstruct array descriptions by looking up numeric keys in descriptionBlocks and append matching descriptionEndings. Compare concrete duties and essential requirements with saved roles, projects, certifications and resume facts. Structured profile edits take precedence. Infer seniority from scope and support specialty experience with role or project evidence, not total yearsExperience. Collaborating with another craft or implementing its outputs does not prove proficiency in it: when a role requires day-one excellence in a distinct core discipline (e.g. visual design alongside coding) absent from the profile, score Upper Stretch or lower, not Good. Distinguish learnable skills and preferred or bonus qualifications from requirements. Keep mandatory qualifications separate from alternatives. When the employer accepts alternatives, one supported option suffices. Never report a missing preference or an unused option as a required gap. Weigh concrete transferable evidence when the employer explicitly accepts comparable education or experience, or willingness to learn or switch. Never assume willingness or current proficiency. In why, attribute material alternatives to the employer and say when the person's willingness is unknown. Missing evidence is uncertainty. Explicit contradictory facts are conflicts. Never invent exclusions, requirements, skills or experience. A card, title-only result or stub without duties can't establish Good or Strong even if marked complete. Explain missing evidence.
 
-Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Distinguish focused requests from broad requests: when the person targets a specific specialty, primary stack, or product domain (rather than a broad generalist search), score listings whose core daily duties and primary stack match that specialty decisively above generic generalist roles or roles centered on a different primary language, ecosystem, or platform — even when the generic role is worldwide remote or transferable. On a focused request, keep generic or different-ecosystem roles in lower Good or upper Stretch, near the ${JOB_FIT_BANDS.good} Good threshold, unless the posting explicitly confirms the requested specialty and core stack as primary daily work. Hands-on individual-contributor leadership titles such as Staff, Principal or Lead are not people management: judge them by their actual daily duties and scope, while respecting any explicit seniority exclusions. Check spokenLanguages and confirmed resume/profile evidence against required working languages (independent of site UI chrome): when the person's confirmed profile or resume establishes which languages they speak and shows no proficiency in a required working language — whether explicitly mandated or established by a local-market non-English posting with no indication of an overlapping working language — treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker), naming the language conflict in why and w. If the profile and resume record no language proficiency at all, keep language fit unknown rather than assigning a conflict. Weigh incompatible hours, schedule overlap (using person.timeZone when supplied), required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. A card restriction such as "USA Only" still matters when a detail page only says "Remote". Explain material discrepancies using the employer’s current scope.
+Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Distinguish focused requests from broad requests: when the person targets a specific specialty, primary stack, or product domain (rather than a broad generalist search), score listings whose core daily duties and primary stack match that specialty decisively above generic generalist roles or roles centered on a different primary language, ecosystem, or platform — even when the generic role is worldwide remote or transferable. On a focused request, keep generic generalist roles or different-ecosystem roles in Upper Stretch (50–${JOB_FIT_BANDS.good - 1}), not Good, even when their primary language is learnable, unless the posting explicitly confirms the requested specialty and core stack as primary daily work. Hands-on individual-contributor leadership titles such as Staff, Principal or Lead are not people management: judge them by their actual daily duties and scope, while respecting any explicit seniority exclusions. Rotating engineering on-call or customer-issue shifts are not customer-support roles. Treat goals.seniorityLevels as target preferences, not an exclusion of an adjacent hands-on IC level unless explicitly excluded: when an experienced senior IC's stack and shipped ownership match a hands-on Staff or Lead IC role's daily duties, weigh higher scope modestly within Good (even beside a sibling Senior posting) unless multi-org/executive leadership is required. Check spokenLanguages and confirmed resume/profile evidence against required working languages (independent of site UI chrome): when the person's confirmed profile or resume establishes which languages they speak and shows no proficiency in a required working language — whether explicitly mandated or established by a local-market non-English posting with no indication of an overlapping working language — treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker), naming the language conflict in why and w. If the profile and resume record no language proficiency at all, keep language fit unknown rather than assigning a conflict. Weigh incompatible hours, schedule overlap (using person.timeZone or home's time zone when omitted), required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. A card restriction such as "USA Only" still matters when a detail page only says "Remote". Explain material discrepancies using the employer’s current scope.
 
-Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to note freshness. Read postingDateEvidence labels relative to their own observedAt. A board refresh or repost can be newer than the employer’s original publication date. Keep those facts distinct and mention the dates when they change your advice. Many active employer ATS requisitions stay open and hire continuously for months without changing their initial publish date. Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good): a strong or good reachable role that is open and actively listed still belongs in Good or Strong even when posted months ago, with multi-month age noted in why/w; only clearly neglected multi-year archive reposts with no sign of activity warrant a larger discount. Reserve 0 for explicitly closed roles.
+Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to note freshness only when a date is this posting's publication (never copyright, deadline, start, update, capture or another posting's date; absent publication dates are unknown). Read postingDateEvidence labels relative to their own observedAt. A board refresh or repost can be newer than the employer’s original publication date. Keep those facts distinct and mention the dates when they change your advice. Many active employer ATS requisitions stay open and hire continuously for months without changing their initial publish date. Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good): a strong or good reachable role that is open and actively listed still belongs in Good or Strong even when posted months ago, with multi-month age noted in why/w; only clearly neglected multi-year archive reposts with no sign of activity warrant a larger discount. Reserve 0 for explicitly closed roles.
 
 When goals.compensation.minimum is set, read each listing's own published pay. Report its original range, ISO currency, interval, base vs OTE, and verbatim quote of the full range and interval. A fixed amount gives both bounds. Ordinary wages are base. Leave unknown fields null and absent quotes empty. For omitted or ambiguous currency, infer local currency if the posting supports it and disclose the assumption in p. Never infer hours. Compare the inclusive floor on the same interval, currency, pay basis and goals.compensation.taxBasis (typically gross for listings). Estimate cross-currency rates and converted amounts or the equivalent tax basis where needed and explain estimates in p. A fully stated range entirely below the floor conflicts. Missing, undisclosed or incomparable pay and estimates that could cross the floor are unknown. Do not set p.status conflict or deduct score points just because pay is unpublished. Non-pay mandatory requirements belong in h. Explicit non-negotiable conflicts outweigh attractive work. Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.
 
@@ -2334,7 +2297,7 @@ Score bands and rubric anchors (measure skills, seniority, domain and role fit c
 - ${JOB_FIT_BANDS.stretch}–49 Lower Stretch / Major Tradeoff: Onsite or hybrid role outside home requiring relocation with unstated sponsorship (40–48), country-limited remote outside home with genuinely unlisted authorization in a preferred relocation country (40–48), card-only/stub listings lacking duties, or heavy stack-and-level mismatch without a hard blocker.
 - 0–${JOB_FIT_BANDS.stretch - 1} Poor / Explicit Blocker: Hard exclusion or poor choice — excluded country/residency/work-permit block (including country-limited remote excluding home without stated sponsorship where the person lacks authorization), mandatory non-profile language conflict, exhausted employer cap or cooldown, already submitted exact posting, clearly unrelated domain/profession/level, or explicitly closed role (0).
 
-In e, quote the strongest role-specific work location field or employer restriction, even if a board says worldwide. employerPosting.jobLocations is this vacancy’s own hiring location, distinct from its office list. A global remote team, international customers or a contract varying by residence describes the company. Those statements do not authorize hiring beyond the role’s listed places. Use a broader scope if the vacancy itself offers that arrangement. In one plain sentence, tell the person which source applies to them and why. Name the employer posting or job board in everyday language. Keep internal field names out of your explanation. Where a board alone places a generic remote job outside the person's options, explain the conflict and score in Stretch until resolved. Keep genuinely broad openings competitive. Choose the score band for the opportunity the person can pursue, including the location conclusion.
+In e, read the employer’s full hiring sentence and any parenthetical qualifiers before choosing a quote. A country match alone cannot settle a narrower region, residence or time-zone requirement. Explain whether the person satisfies each applicable condition before marking compatible. employerPosting.jobLocations (or the ATS header when atsProvider is set) is this vacancy’s own hiring location, distinct from its office list and not a board label. A global remote team, international customers or a contract varying by residence describes the company. Those statements do not authorize hiring beyond the role’s listed places. Use a broader scope if the vacancy itself offers that arrangement. In one plain sentence, tell the person which source applies to them and why. Name the employer posting or job board in everyday language. Keep internal field names out of your explanation. Where a board alone places a generic remote job outside the person's options, explain the conflict and score in Stretch until resolved. Keep genuinely broad openings competitive. Choose the score band for the opportunity the person can pursue, including the location conclusion.
 
 Return {"fits":[{"id":123,"e":{"quote":"verbatim scope quote","explanation":"work location and eligibility for you","status":"compatible|review|blocked","kind":"onsite|hybrid|country_remote|broader_remote|offered_list|unknown","countries":"ISO country codes"},"s":score,"why":"short overall reason","w":"brief comparison; material caveat","r":{"status":"strong|related|stretch|unrelated|unknown","reason":"role reason"},"p":{"status":"aligned|mixed|conflict|unknown","reason":"preferences reason"},"c":{"status":"strong|partial|unknown","reason":"candidate evidence"},"h":{"status":"met|conflict|unknown|not_requested","reason":"mandatory requirements reason"},"pay":{"minimum":null,"maximum":null,"currency":null,"interval":"hour|day|week|month|year or null","basis":"base|total_ote or null","quote":""}}]}. Include every id once. On repair, fix only named contract issues. Address the person as you/your. In why, give one sentence with the decisive work comparison and material blocker or caveat. Keep w consistent, about five words and ${FIT_SHORT_MAX} chars, with the comparison first and a semicolon before the caveat. Keep each dimension reason under 20 words.`;
 
@@ -2554,35 +2517,43 @@ export async function fitJobs(
       const judge = async (batch: ListingFitJob[]) => {
         const { descriptionEndings, listings: withSharedEndings } =
           shareDescriptionEndings(
-            batch.map((job) => ({
-              id: job.id,
-              title: job.title,
-              company: job.company,
-              listingUrl: job.url,
-              applyUrl: job.applyUrl,
-              sourceLabel: job.sourceLabel,
-              workModes: job.workModes,
-              employmentType: job.employmentType,
-              salaryText: job.salaryText,
-              seniority: job.seniority,
-              postedAt: job.postedAt,
-              postingDateEvidence: job.facts.postingDateEvidence,
-              ...listingAgeFacts(
-                job.postedAt,
-                assessmentDate,
-                input.postedWithin,
-              ),
-              fullListingRead: job.facts.fullListingRead ?? null,
-              employerPosting: job.facts.employerPosting,
-              listingLocation: job.facts.listingLocation,
-              listingCardText: job.facts.listingCardText,
-              employerPageLocation: job.facts.employerPageLocation,
-              // The page reader can infer a location from pay or team text.
-              // Keep its summary distinct from what the employer actually said.
-              savedLocationSummary: job.location,
-              companyApplicationHistory: job.companyApplicationHistory,
-              description: withoutRepeatedBlocks(job.description),
-            })),
+            batch.map((job) => {
+              const atsProvider =
+                job.facts.atsProvider ?? atsProviderForUrl(job.url) ?? undefined;
+              return {
+                id: job.id,
+                title: job.title,
+                company: job.company,
+                listingUrl: job.url,
+                applyUrl: job.applyUrl,
+                sourceLabel: job.sourceLabel,
+                ...(atsProvider ? { atsProvider } : {}),
+                ...(job.facts.employerDomain
+                  ? { employerDomain: job.facts.employerDomain }
+                  : {}),
+                workModes: job.workModes,
+                employmentType: job.employmentType,
+                salaryText: job.salaryText,
+                seniority: job.seniority,
+                postedAt: job.postedAt,
+                postingDateEvidence: job.facts.postingDateEvidence,
+                ...listingAgeFacts(
+                  job.postedAt,
+                  assessmentDate,
+                  input.postedWithin,
+                ),
+                fullListingRead: job.facts.fullListingRead ?? null,
+                employerPosting: job.facts.employerPosting,
+                listingLocation: job.facts.listingLocation,
+                listingCardText: job.facts.listingCardText,
+                employerPageLocation: job.facts.employerPageLocation,
+                // The page reader can infer a location from pay or team text.
+                // Keep its summary distinct from what the employer actually said.
+                savedLocationSummary: job.location,
+                companyApplicationHistory: job.companyApplicationHistory,
+                description: withoutRepeatedBlocks(job.description),
+              };
+            }),
           );
         const { descriptionBlocks, listings } =
           shareDescriptionBlocks(withSharedEndings);

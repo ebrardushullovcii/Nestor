@@ -13,6 +13,7 @@ import type {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
+import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { openUrlInJobFinderBrowser } from "../open-outside-links";
 import { StatusBadge } from "../status-badge";
 import { ProfileSiteYieldCard } from "./profile-site-yield-card";
@@ -91,6 +92,7 @@ export function ProfileDiscoveryTargetRow(
 ) {
   const site = props.target,
     targetId = String(site.id);
+  const detailId = useListDetailRegionId();
   const { showToast } = useToast();
   const [draft, setDraft] = useState<
     Partial<Pick<JobSite, "label" | "url" | "customInstructions">>
@@ -229,6 +231,7 @@ export function ProfileDiscoveryTargetRow(
     <section
       aria-label="Site details"
       className="surface-panel-shell flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
+      id={detailId}
     >
       <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-b border-(--surface-panel-border) px-5 py-4">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">

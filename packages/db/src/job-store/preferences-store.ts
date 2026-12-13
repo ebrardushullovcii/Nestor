@@ -11,9 +11,13 @@ import {
   JobSearchPreferencesSchema,
   JobFinderSettingsSchema,
   AiBehaviorPreferenceSchema,
+  ApplicationAttestationKindSchema,
   CoverLetterPreferenceSchema,
   ApplicationCrmSettingsSchema,
   ApplicationCrmStageDefinitionSchema,
+  defaultPreApprovedDeclarations,
+  type ApplicationAttestationKind,
+  type ApplicationSalaryDisclosureRule,
   type JobSearchPreferences,
   type JobFinderSettings,
   type PatchGoalsInput,
@@ -71,6 +75,7 @@ const SETTINGS_TABLE: ScalarTable = {
     "humanReviewRequired",
     "allowAutoSubmitOverride",
     "aiBehavior.jobSearch.remoteCountsAsAnyLocation",
+    "aiBehavior.applying.representMe",
     "aiBehavior.browserPermissions.solveCaptchas",
     "aiBehavior.browserPermissions.signIn",
     "aiBehavior.browserPermissions.googleSignIn",
@@ -141,6 +146,58 @@ const newProfileSettings = () =>
       browserPermissions: NEW_PROFILE_BROWSER_PERMISSIONS,
     }),
   });
+export type ApplyingPermissionsFact = {
+  representMe: boolean;
+  preApprovedDeclarations: ApplicationAttestationKind[];
+  salaryDisclosure: ApplicationSalaryDisclosureRule;
+};
+
+/**
+ * Pure read of applying permissions that affect which open form questions
+ * Apply can answer on its own, without mutating `profile_settings`.
+ */
+export function readApplyingPermissions(
+  store: JobStore,
+): ApplyingPermissionsFact {
+  const row = store
+    .sql(
+      `SELECT ai_behavior_applying_represent_me AS representMe,
+              salary_disclosure AS salaryDisclosure
+       FROM profile_settings WHERE id=1`,
+    )
+    .get() as
+    | { representMe: number | null; salaryDisclosure: string | null }
+    | undefined;
+  if (!row) {
+    return {
+      representMe: false,
+      preApprovedDeclarations: [...defaultPreApprovedDeclarations].sort(),
+      salaryDisclosure: "answer_from_profile",
+    };
+  }
+  const items = (
+    store
+      .sql(
+        `SELECT value FROM profile_items
+         WHERE scope='settings' AND owner='1'
+           AND field='aiBehavior.applying.preApprovedDeclarations'
+         ORDER BY position, id`,
+      )
+      .all() as { value: string }[]
+  )
+    .map((entry) => ApplicationAttestationKindSchema.safeParse(entry.value))
+    .filter((parsed) => parsed.success)
+    .map((parsed) => parsed.data);
+  return {
+    representMe: Boolean(row.representMe),
+    preApprovedDeclarations: [...new Set(items)].sort(),
+    salaryDisclosure:
+      row.salaryDisclosure === "answer_from_profile"
+        ? "answer_from_profile"
+        : "pause_for_user",
+  };
+}
+
 export function createPreferencesStore(store: JobStore) {
   const items = createProfileItems(store),
     goals = createScalarValues(
@@ -314,6 +371,7 @@ export function createPreferencesStore(store: JobStore) {
             "resumeFormat",
             "fontPreset",
           ]);
+          const beforePermissions = readApplyingPermissions(store);
           let changed = settings.patch(
             Object.fromEntries(
               Object.entries(flatten(next, settingFields)).map(
@@ -343,13 +401,22 @@ export function createPreferencesStore(store: JobStore) {
                 "fontPreset",
               ]),
             );
+          const permissionsChanged =
+            changed &&
+            JSON.stringify(beforePermissions) !==
+              JSON.stringify(readApplyingPermissions(store));
           if (changed)
-            store.notify({
-              cause: "settings",
-              stages: [],
-              ids: [],
-              searchId: null,
-            });
+            store.notify(
+              {
+                cause: "settings",
+                stages: [],
+                ids: [],
+                searchId: null,
+              },
+              permissionsChanged
+                ? { applyingPermissionsChanged: true }
+                : undefined,
+            );
         });
       },
       patch(input: PatchSettingsInput): SettingsValues {
@@ -360,6 +427,7 @@ export function createPreferencesStore(store: JobStore) {
             "resumeFormat",
             "fontPreset",
           ]);
+          const beforePermissions = readApplyingPermissions(store);
           let changed = settings.patch(patch.fields, patch.expected);
           for (const [field, value] of Object.entries(patch.lists))
             if (value !== undefined)
@@ -384,13 +452,22 @@ export function createPreferencesStore(store: JobStore) {
                 "fontPreset",
               ]),
             );
+          const permissionsChanged =
+            changed &&
+            JSON.stringify(beforePermissions) !==
+              JSON.stringify(readApplyingPermissions(store));
           if (changed)
-            store.notify({
-              cause: "settings",
-              stages: [],
-              ids: [],
-              searchId: null,
-            });
+            store.notify(
+              {
+                cause: "settings",
+                stages: [],
+                ids: [],
+                searchId: null,
+              },
+              permissionsChanged
+                ? { applyingPermissionsChanged: true }
+                : undefined,
+            );
           return settingValues();
         });
       },

@@ -1288,3 +1288,95 @@ it("deduplicates postings whose URLs or apply_urls differ only by path casing, t
     `https://jobs.example.test/elevenlabs/${uuid}`,
   ]);
 });
+
+it("searchPalette matches FTS5 listJobs exactly across selective, broad ASCII, unicode, and sparse-stage queries", () => {
+  const store = open();
+  const stages = ["found", "shortlisted", "resume", "applied", "hidden"] as const;
+  const jobs = Array.from({ length: 340 }, (_, index) => {
+    const n = index + 1;
+    const isCafe = n === 339;
+    const isSparse = n === 340;
+    return found(n, {
+      title: isCafe
+        ? "Café Platform Engineer"
+        : isSparse
+          ? "C++ Systems Architect"
+          : n % 2 === 0
+            ? `Frontend Engineer ${n}`
+            : `Backend Engineer ${n}`,
+      company: isCafe ? "Zürich Labs" : `Acme_${n % 7}`,
+      location:
+        n % 4 === 0
+          ? "Berlin, Germany"
+          : n % 4 === 1
+            ? "Remote"
+            : "Lisbon, Portugal",
+    });
+  });
+  const saved = store.saveFoundJobs({ searchId: null, jobs });
+  store.setFit(
+    saved.ids.map((id, idx) => ({
+      id,
+      score: idx === 339 ? 15 : 20 + ((idx * 17) % 80),
+      summary: "fit",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  store.setStage(saved.ids.slice(200, 230), "shortlisted");
+  store.setStage(saved.ids.slice(230, 260), "resume");
+  store.setStage(saved.ids.slice(260, 290), "applied");
+  store.setStage(saved.ids.slice(290, 338), "hidden");
+
+  // Give one resume-stage job an active application state.
+  const resumeId = saved.ids[235]!;
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at)
+       VALUES (?, 'confirm_before_submit', 'needs_you', 1, 1000, 1000)`,
+    )
+    .run(resumeId);
+
+  const expectedFor = (query: string, perStage = 8) =>
+    stages.flatMap((stage) =>
+      store
+        .listJobs({ stage, text: query, sort: "best_fit", limit: perStage })
+        .rows.map((row) => ({
+          id: row.id,
+          stage: row.stage,
+          title: row.title,
+          company: row.company,
+          location: row.location,
+        })),
+    );
+
+  // Broad ASCII (> 256 FTS hits), multi-word cross-column, underscore separator,
+  // selective (0 hits & 1 hit), diacritic/unicode, and punctuation queries.
+  for (const query of [
+    "Engineer",
+    "En",
+    "Frontend Berlin",
+    "Acme",
+    "Settings",
+    "Cafe",
+    "Zurich",
+    "C++",
+    "Systems",
+  ]) {
+    const actual = store.searchPalette(query, 8);
+    expect(
+      actual.map(({ id, stage, title, company, location }) => ({
+        id,
+        stage,
+        title,
+        company,
+        location,
+      })),
+    ).toEqual(expectedFor(query, 8));
+  }
+
+  const resumeMatch = store
+    .searchPalette("Engineer", 50)
+    .find((row) => row.id === resumeId);
+  expect(resumeMatch?.applicationState).toBe("needs_you");
+});

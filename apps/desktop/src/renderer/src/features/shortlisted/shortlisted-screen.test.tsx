@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  AI_ACCESS_MESSAGES,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   ResumeDraftSchema,
   type FoundJob,
@@ -238,9 +239,11 @@ it("separates posting restrictions from available jobs and applies only to match
     selection:{filter:{stage:"shortlisted",text:"",shortlistStatus:"can_apply"},except:[]},bulk:true,
   }));
   expect(store.sql("SELECT job_id FROM applications ORDER BY job_id").all()).toEqual([{job_id:2},{job_id:3}]);
-  await screen.findByText("No jobs match this status");
-  fireEvent.click(screen.getByRole("button",{name:"Clear filter"}));
+  await waitFor(() => expect((picker as HTMLSelectElement).value).toBe(""));
+  expect(screen.queryByText("No jobs match this status")).toBeNull();
   await within(picker).findByText("Applying (2)");
+  await within(picker).findByText("Location restriction (1)");
+  expect(applyJobs).toHaveBeenCalledTimes(1);
 });
 
 it("opens a linked job beyond the loaded page with its own Apply action, then respects a new filter", async () => {
@@ -787,7 +790,7 @@ it.each(["failed", "stopped"] as const)(
   },
 );
 
-it("says where Apply failed: the toast names the job, and Approved marks it with Try again and Apply by hand", async () => {
+it.each(["page", "account"])("distinguishes a failed page from an automatic account retry (%s)", async (cause) => {
   approveOriginalResumesForTests(store, ids);
   const applications = createApplicationStore(store);
   const applyJobs = vi.fn(
@@ -829,9 +832,28 @@ it("says where Apply failed: the toast names the job, and Approved marks it with
       id: claimed.id,
       attempt: claimed.attempt,
       state: "failed",
-      error: "The application page did not load",
+      error: cause === "account" ? AI_ACCESS_MESSAGES.funding : "The application page did not load",
     });
   });
+
+  if (cause === "account") {
+    expect(await screen.findByText("1 application waiting for AI access")).toBeTruthy();
+    expect(await within(pane).findByText("Waiting for AI access")).toBeTruthy();
+    expect(within(pane).getByText(/will retry automatically/)).toBeTruthy();
+    expect(within(pane).getByRole("button", { name: "Open in Applications" })).toBeTruthy();
+    expect(within(pane).queryByRole("button", { name: /Try again|Apply by hand/ })).toBeNull();
+    // After Stop, "Apply will retry automatically" is no longer true: the
+    // toast leaves rather than showing again from under "Stop requested.".
+    act(() => {
+      const id = applications.forJobs([first])[0]!.id;
+      expect(applications.stopByCause(id, "person")).toBe(true);
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("1 application waiting for AI access")).toBeNull(),
+    );
+    expect(applications.forJobs([first])[0]?.state).toBe("stopped");
+    return;
+  }
 
   // The failure replaces the Applying toast, naming the job.
   expect(
@@ -864,6 +886,69 @@ it("says where Apply failed: the toast names the job, and Approved marks it with
     }),
   ).toBeTruthy();
 });
+
+it.each(["before", "after"])(
+  "says an application queued offline waits for a connection (offline %s Apply)",
+  async (when) => {
+    approveOriginalResumesForTests(store, ids);
+    const applications = createApplicationStore(store);
+    Object.assign(window.nestor, {
+      jobFinder: {
+        applyJobs: (input: Parameters<typeof applications.applyJobs>[0]) =>
+          Promise.resolve(applications.applyJobs(input)),
+        applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+          Promise.resolve(applications.forJobs(jobIds)),
+        onApplicationsChange: (
+          listener: (change: { ids: number[] | null }) => void,
+        ) => store.onChange((change) => listener({ ids: change.ids })),
+      },
+    });
+    const onLine = vi.spyOn(navigator, "onLine", "get");
+    const goOffline = () => {
+      onLine.mockReturnValue(false);
+      act(() => void window.dispatchEvent(new Event("offline")));
+    };
+    try {
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <ShortlistedScreen />
+          </ToastProvider>
+        </MemoryRouter>,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Instructional Designer 1,/ }),
+      );
+      const pane = await screen.findByRole("region", {
+        name: "Resume for Instructional Designer 1",
+      });
+      if (when === "before") goOffline();
+      fireEvent.click(within(pane).getByRole("button", { name: "Apply" }));
+      if (when === "after") {
+        await screen.findByText("Applying to 1 job");
+        goOffline();
+      }
+      expect(
+        await screen.findByText("1 application waiting for a connection"),
+      ).toBeTruthy();
+      expect(screen.getByText("Apply continues when you reconnect.")).toBeTruthy();
+      expect(screen.queryByText("Applying to 1 job")).toBeNull();
+      expect(applications.forJobs([ids[0]!])[0]?.state).toBe("queued");
+
+      // Back online, the wait is over and the notice leaves.
+      onLine.mockReturnValue(true);
+      act(() => void window.dispatchEvent(new Event("online")));
+      await waitFor(() =>
+        expect(
+          screen.queryByText("1 application waiting for a connection"),
+        ).toBeNull(),
+      );
+      expect(applications.forJobs([ids[0]!])[0]?.state).toBe("queued");
+    } finally {
+      onLine.mockRestore();
+    }
+  },
+);
 
 it("applies from To review with a written resume nobody approved: one job, the ticked ones, or all of the tab", async () => {
   const resumes = createResumeStore(store);
@@ -1149,13 +1234,11 @@ it("uses the job’s queued level and follows changes to automatic writing in th
   act(() => {
     preferences.settings.patch({ fields: { writeResumesOnShortlist: false } });
   });
-  await pane.findByText(/write the Aggressive resume when you apply/);
+  await pane.findByText(/Aggressive resumes require your review and approval/);
   expect(pane.queryByRole("button", { name: "PDF" })).toBeNull();
-  expect(row.textContent).toContain("Ready to apply");
-  expect(pane.getByRole("button", { name: "Apply" })).toHaveProperty(
-    "disabled",
-    false,
-  );
+  expect(pane.getByRole("button", { name: "Write resume now" })).toBeTruthy();
+  await waitFor(() => expect(row.textContent).toContain("Needs approval"));
+  expect(pane.queryByRole("button", { name: "Apply" })).toBeNull();
   fireEvent.click(
     screen.getByRole("button", {
       name: /^Instructional Designer 2,.*Ready to apply$/,
@@ -1176,12 +1259,12 @@ it("uses the job’s queued level and follows changes to automatic writing in th
     false,
   );
   fireEvent.click(row);
-  await screen.findByText(/write the Aggressive resume when you apply/);
+  await screen.findByText(/Aggressive resumes require your review and approval/);
   act(() => {
     preferences.settings.patch({ fields: { writeResumesOnShortlist: true } });
   });
   await screen.findByText("Waiting to write the Aggressive resume");
-  expect(row.textContent).toContain("Waiting");
+  await waitFor(() => expect(row.textContent).toContain("Waiting"));
   expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
 });
 
@@ -1304,7 +1387,11 @@ it("keeps legacy posting outcomes separate from writing errors and shows the ful
   ).toBeTruthy();
   expect(requests()).toEqual([]);
   fireEvent.click(screen.getByRole("button", { name: "Recheck posting" }));
-  await waitFor(() => expect(requests()).toEqual([{ jobId: place }]));
+  await waitFor(() =>
+    expect(requests()).toEqual([
+      { jobId: place, expectedFailedAt: createResumeStore(store).get(place)!.updatedAt },
+    ]),
+  );
   expect(store.getJob(place)?.fit?.score).toBe(93);
   expect(store.getJob(place)?.stage).toBe("shortlisted");
 });

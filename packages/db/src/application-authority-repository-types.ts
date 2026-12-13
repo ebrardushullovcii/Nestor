@@ -262,6 +262,29 @@ export interface SubmissionOutcomeQuery {
   applicationRecordId?: string;
 }
 
+export interface KeylessOutcomeRevisionInput {
+  /**
+   * The active outcome being revised for a legacy/manual row-only send that
+   * has no `send_keys` row. When not yet present in `send_outcomes`, it is
+   * persisted first as immutable prior proof before appending `outcome`.
+   */
+  previousOutcome: SubmissionOutcomeRecord;
+  revisedAt?: string;
+  outcome: SubmissionOutcomeRecord;
+}
+
+export type KeylessOutcomeRevisionResult =
+  | {
+      status: "recorded" | "duplicate";
+      previousOutcome: SubmissionOutcomeRecord;
+      outcome: SubmissionOutcomeRecord;
+    }
+  | {
+      status: "missing" | "stale" | "blocked" | "has_ledger_key";
+      previousOutcome: SubmissionOutcomeRecord | null;
+      outcome: SubmissionOutcomeRecord | null;
+    };
+
 export interface ApplicationAuthorityRepository {
   listApplicationAuthorityEnvelopes(options?: {
     id?: string;
@@ -352,6 +375,14 @@ export interface ApplicationAuthorityRepository {
   resolveSubmissionOutcome(
     input: SubmissionOutcomeResolutionInput,
   ): Promise<SubmissionOutcomeResolutionResult>;
+  /**
+   * Appends a revision for a legacy/manual row-only confirmation that has no
+   * `send_keys` row, preserving the prior proof in `send_outcomes` without
+   * creating any new `send_keys`, `send_markers`, or send events.
+   */
+  reviseKeylessSubmissionOutcome?(
+    input: KeylessOutcomeRevisionInput,
+  ): Promise<KeylessOutcomeRevisionResult>;
   recoverArmedSubmissionAttempts(input: {
     now: string;
     idempotencyKey?: string;

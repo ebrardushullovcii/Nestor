@@ -82,6 +82,21 @@ describe("searchSavedJobs", () => {
     expect((await searchSavedJobs("nothing here")).entries).toEqual([]);
   });
 
+  it("says when a stage held back further matches", async () => {
+    store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        job(1, "Data Analyst", "Ledger"),
+        job(2, "Supply Analyst", "Spool"),
+        job(3, "Risk Analyst", "Crate"),
+      ],
+    });
+    const capped = await searchSavedJobs("analyst", 2);
+    expect(capped.entries).toHaveLength(2);
+    expect(capped.limited).toBe(true);
+    expect((await searchSavedJobs("analyst", 8)).limited).toBe(false);
+  });
+
   it("finds nothing for a query without a word", async () => {
     store.saveFoundJobs({ searchId: null, jobs: [job(1, "Analyst", "Spool")] });
     for (const query of ['""', '"', "  "])
@@ -89,6 +104,7 @@ describe("searchSavedJobs", () => {
         entries: [],
         incomplete: false,
         failed: false,
+        limited: false,
       });
   });
 
@@ -120,6 +136,84 @@ describe("searchSavedJobs", () => {
       entries: [],
       incomplete: true,
       failed: true,
+      limited: false,
     });
+  });
+
+  it("uses the single-IPC searchPalette fast path when available and preserves active application labels", async () => {
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        job(1, "Supply Chain Analyst", "Spool"),
+        job(2, "Supply Planner", "Crate"),
+        job(3, "Resume Analyst", "Canvas"),
+        job(4, "Data Analyst", "Ledger"),
+        job(5, "Analyst, Logistics", "Freight"),
+      ],
+    });
+    store.setStage([added[1]!], "shortlisted");
+    store.setStage([added[2]!], "resume");
+    store.setStage([added[3]!], "applied");
+    store.setStage([added[4]!], "hidden");
+
+    let paletteCalls = 0;
+    let listCalls = 0;
+    Object.assign(window.nestor.jobs, {
+      run: () => {
+        listCalls += 1;
+        return Promise.reject(new Error("should not fall back to list_jobs"));
+      },
+      searchPalette: (input: { text: string; perStage?: number }) => {
+        paletteCalls += 1;
+        return Promise.resolve(
+          store
+            .searchPalette(input.text, input.perStage)
+            .map((row) =>
+              row.id === added[2]
+                ? { ...row, applicationState: "needs_you" as const }
+                : row,
+            ),
+        );
+      },
+    });
+
+    const result = await searchSavedJobs("analyst");
+    expect(paletteCalls).toBe(1);
+    expect(listCalls).toBe(0);
+    expect(result.incomplete).toBe(false);
+    expect(result.failed).toBe(false);
+    expect(
+      result.entries.map((entry) => [
+        entry.title,
+        entry.kind,
+        entry.href,
+        entry.subtitle,
+      ]),
+    ).toEqual([
+      [
+        "Supply Chain Analyst",
+        "job",
+        `/job-finder/discovery?job=${added[0]}`,
+        "Spool · Remote · Found",
+      ],
+      [
+        "Resume Analyst",
+        "job",
+        `/job-finder/review-queue?jobId=${added[2]}`,
+        "Canvas · Remote · Needs you",
+      ],
+      [
+        "Data Analyst",
+        "application",
+        `/job-finder/applications?jobId=${added[3]}`,
+        "Ledger · Remote · Applied",
+      ],
+      [
+        "Analyst, Logistics",
+        "job",
+        `/job-finder/discovery?job=${added[4]}`,
+        "Freight · Remote · Hidden",
+      ],
+    ]);
   });
 });

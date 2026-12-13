@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-import type { JobStageCounts } from "./jobs";
+import type { JobStageCounts, ShortlistStatus } from "./jobs";
+import type { ResumePostingExclusionKind } from "./resumes";
 import type { TrackerStatus, TrackerStatusCounts } from "./tracker";
 
 /** How many days Home's activity chart covers, today included. */
@@ -37,21 +38,50 @@ export interface HomeUpcoming {
   place: string | null;
 }
 
+/**
+ * Structured Shortlisted counts read directly from the same
+ * status and retry queries Shortlisted uses. Keeps unknown older rows honest
+ * without text classification.
+ */
+export interface HomeShortlistedSummary {
+  /** Counts by ShortlistStatus on the To review tab (`stage = 'shortlisted'`). */
+  statusCounts: Partial<Record<ShortlistStatus, number>>;
+  /** Separate counts from Approved. Failed and uncertain attempts need their own links. */
+  approvedStatusCounts?: Partial<Record<ShortlistStatus, number>>;
+  /** Retryable failed-resume counts on the To review tab, matching Shortlisted's retry controls. */
+  retryCounts: { failures: number; postings: number };
+  /**
+   * Structured `person_exclusion` subtypes recorded in `posting_result_json`.
+   * Older `person_exclusion` rows without an `exclusionKind` remain counted
+   * under `statusCounts.person_exclusion` without guessing a subtype.
+   */
+  exclusionKinds?: Partial<Record<ResumePostingExclusionKind, number>>;
+}
+
 /** Everything Home shows, read from indexed store columns in one call. */
 export interface HomeSummary {
   jobs: JobStageCounts;
   tracker: TrackerStatusCounts;
-  /** Shortlisted jobs by where their resume is. */
+  /**
+   * Shortlisted ("To review") resume totals: `writing` covers actively writing
+   * and queued rows; `toReview` covers ready unapproved drafts (`resume_ready`
+   * plus `needs_approval`); `failed` covers actual writing and AI-access
+   * failures (`write_failed` plus `ai_access`), never posting exclusions or
+   * unverified reads.
+   */
   resumes: { writing: number; toReview: number; failed: number };
+  /** Structured Shortlisted status and retry counts for both tabs. */
+  shortlisted?: HomeShortlistedSummary;
   /** Approved resumes not yet handed to Apply. */
   readyToApply: number;
   /** Applications Apply has not finished: queued, running, waiting on the person, or sending. */
   applyWorking: number;
   /**
    * Of those, the ones that wait on the person rather than on Apply: a
-   * question only they can answer, and a filled form waiting for their Send.
+   * question only they can answer, an answered form still waiting for
+   * resume approval, or a filled form waiting for their Send.
    */
-  applyWaiting: { needsYou: number; ready: number; parked?: number };
+  applyWaiting: { needsYou: number; ready: number; parked?: number; resumeApproval?: number };
   /**
    * Open Needs you items: questions for applications, site sign-ins, and
    * CAPTCHA or verification codes, and application handoffs. `signInSites` counts the sign-ins as
@@ -66,8 +96,20 @@ export interface HomeSummary {
   };
   /** Open interviews from the start of today through the next 7 days. */
   interviewsThisWeek: number;
-  /** Applications whose next interview or reminder is due. */
+  /**
+   * Applications whose next interview or reminder is due: the same rows as
+   * Applications' "Follow-ups due" filter (archived ones excluded).
+   */
   followUpsDue: number;
+  /**
+   * Applied applications with no news for `TRACKER_QUIET_DAYS` and nothing
+   * scheduled: the same rows as Applications' "Quiet" filter.
+   */
+  quietApplied?: number;
+  /** Every application ever sent, archived ones included. */
+  sentTotal?: number;
+  /** Every open interview and reminder `upcoming` was cut from. */
+  upcomingTotal?: number;
   /** Jobs found since the person's midnight that are still in Find jobs. */
   foundToday: number;
   days: HomeActivityDay[];

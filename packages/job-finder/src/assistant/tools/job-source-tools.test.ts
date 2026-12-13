@@ -183,6 +183,39 @@ describe("job source research in one Assistant turn", () => {
     read.mockClear();
     await readJobLocationsTool.execute({ jobIds: [] }, context);
     expect(read).not.toHaveBeenCalled();
+
+    // Without explicit @mentions, read_job_locations reads ticked rows on screen
+    // first, and falls back to focus when no rows are ticked.
+    context.session.context = {
+      ...defaultContext(),
+      screen: "discovery",
+      route: "/job-finder/discovery",
+      focus: { kind: "job", id: "90", label: "Focused role" },
+      mentions: [],
+      list: {
+        listKind: "jobs",
+        selectedIds: ["11", "12"],
+        displayedIds: ["11", "12", "90"],
+        filteredIds: ["11", "12", "90"],
+        totalFilteredCount: 3,
+        filterSummary: null,
+        campaignId: null,
+      },
+    };
+    read.mockClear();
+    await readJobLocationsTool.execute({}, context);
+    expect(read.mock.calls.map(([, q]) => q.id)).toEqual([11, 12]);
+
+    context.session.context = {
+      ...context.session.context,
+      list: {
+        ...context.session.context.list!,
+        selectedIds: [],
+      },
+    };
+    read.mockClear();
+    await readJobLocationsTool.execute({}, context);
+    expect(read.mock.calls.map(([, q]) => q.id)).toEqual([90]);
   });
 
   it("shows all six boards before the paged previews and reads eleven requested boards with six fetches", async () => {
@@ -2017,5 +2050,96 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
       await host.shutdown();
       store.close();
     }
+  });
+
+  it("supports offline fixture injection through ports.probeJobSources without calling global fetch", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Network must not be contacted"));
+    const { context, sites } = researchContext();
+    sites.push({
+      id: 1,
+      url: "https://synthetic.example.test/jobs",
+      label: "synthetic.example.test/jobs",
+      enabled: true,
+    });
+    const probedUrls: string[] = [];
+    context.ports.probeJobSources = (input) => {
+      probedUrls.push(...input.urls);
+      return probeJobSources({
+        ...input,
+        probeUrl: ({ rawUrl, canonicalUrl }) =>
+          Promise.resolve({
+            url: rawUrl,
+            canonicalUrl,
+            evidence: "page",
+            reachable: true,
+            statusCode: 200,
+            detectedProvider: null,
+            sampleJobCount: 1,
+            sampleJobs: [
+              {
+                title: "Staff Product Designer",
+                company: "Synthetic Co",
+                location: "Remote",
+                url: `${canonicalUrl}/staff-designer`,
+              },
+            ],
+            sampleTitles: ["Staff Product Designer"],
+            sampleLocations: ["Remote"],
+            antiBotDetected: false,
+            antiBotReason: null,
+            error: null,
+          }),
+      });
+    };
+
+    const first = (await probeJobSourcesTool.execute(
+      { urls: ["https://synthetic.example.test/jobs"] },
+      context,
+    )) as {
+      data: {
+        boards: { alreadyAdded: boolean; reusedThisTurn: boolean; sampleJobCount: number | null }[];
+      };
+    };
+    const second = (await probeJobSourcesTool.execute(
+      { urls: ["https://synthetic.example.test/jobs"] },
+      context,
+    )) as {
+      data: {
+        boards: { alreadyAdded: boolean; reusedThisTurn: boolean }[];
+      };
+    };
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(probedUrls).toEqual([
+      "https://synthetic.example.test/jobs",
+      "https://synthetic.example.test/jobs",
+    ]);
+    expect(first.data.boards[0]).toMatchObject({
+      alreadyAdded: true,
+      reusedThisTurn: false,
+      sampleJobCount: 1,
+    });
+    expect(second.data.boards[0]).toMatchObject({
+      alreadyAdded: true,
+      reusedThisTurn: true,
+    });
+  });
+
+  it("includes search continuation, zero-site, and transient-outage facts in the assistant prompt", () => {
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain("keep_reading");
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "never start a fresh start_search instead",
+    );
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "leave healthy and unchecked sites enabled",
+    );
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "follow their choice regardless of health",
+    );
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "do not probe or recommend external public URLs on your own",
+    );
   });
 });

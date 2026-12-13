@@ -3,6 +3,40 @@ import { z } from "zod";
 import { IsoDateTimeSchema, NonEmptyStringSchema } from "./base";
 import { CandidateAssetSchema } from "./candidate-assets";
 
+/** Both catalog entries point to the same job résumé version. A .docx
+ * extension on an arbitrary asset does not make it a résumé. */
+export function resumeDocumentReference(
+  documentId: string | undefined,
+  isKnownArtifact?: (id: string) => boolean,
+): { artifactId: string; format: "pdf" | "docx" } | null {
+  if (!documentId) return null;
+  const pdfPrefix = "document_resume_";
+  const assetPrefix = "document_asset_";
+  const wordSuffix = "_docx";
+  if (documentId.startsWith(pdfPrefix) && documentId.length > pdfPrefix.length)
+    return { artifactId: documentId.slice(pdfPrefix.length), format: "pdf" };
+  if (documentId.startsWith(assetPrefix) && documentId.endsWith(wordSuffix)) {
+    const artifactId = documentId.slice(assetPrefix.length, -wordSuffix.length);
+    if (artifactId.startsWith("resume_") || (artifactId && isKnownArtifact?.(artifactId)))
+      return { artifactId, format: "docx" };
+  }
+  return null;
+}
+
+/** Older cards may contain both sides of a file replacement. Apply and the
+ * receipt must read the same upload first. Array order breaks ties on cards
+ * from before upload timestamps were recorded. */
+export function preferredUploadOrder<T extends {
+  retained?: boolean | undefined;
+  uploadedAt?: string | undefined;
+}>(files: readonly T[]): T[] {
+  return [...files].reverse().sort((a, b) => {
+    if (Boolean(a.retained) !== Boolean(b.retained)) return a.retained ? 1 : -1;
+    if (!a.uploadedAt || !b.uploadedAt) return 0;
+    return Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt);
+  });
+}
+
 export const ApplicationDocumentKindSchema = z.enum([
   "cover_letter",
   "short_response",

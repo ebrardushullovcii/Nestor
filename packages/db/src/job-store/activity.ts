@@ -6,6 +6,7 @@ import type {
   ActivitySearch,
   ApplicationWorkState,
   JobStage,
+  ResumeLevel,
   ResumeState,
   TriageStage,
 } from "@nestor/contracts";
@@ -14,6 +15,8 @@ import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { STILL_FROM_MOVE } from "./job-moves";
+import { resumeStatusDetail } from "./resumes";
+import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
 
 /** Finished work stays in Activity this long. */
 const FINISHED_FOR_MS = 86_400_000;
@@ -58,7 +61,8 @@ export function createActivityStore(store: JobStore) {
       );
       const resumes = (
         sql(
-          `SELECT r.job_id, j.stage, j.title, j.company, r.state, r.updated_at, r.error
+          `SELECT r.job_id, j.stage, j.title, j.company, r.level, r.state, r.approved_at,
+                  r.updated_at, r.error, r.recoverable_read, r.posting_result_json
            FROM resumes r JOIN jobs j ON j.id = r.job_id
            WHERE r.state IN ('queued', 'writing')
               OR (r.state IN ('ready', 'failed') AND r.updated_at >= ?)
@@ -69,26 +73,41 @@ export function createActivityStore(store: JobStore) {
           stage: JobStage;
           title: string;
           company: string;
+          level: ResumeLevel;
           state: ResumeState;
+          approved_at: number | null;
           updated_at: number;
           error: string | null;
+          recoverable_read: number;
+          posting_result_json: string | null;
         }[]
-      ).map(
-        (row): ActivityResume => ({
+      ).map((row): ActivityResume => {
+        const detail = resumeStatusDetail(row);
+        const needsApproval =
+          row.state === "ready" &&
+          row.level === "aggressive" &&
+          row.approved_at === null;
+        return {
           jobId: row.job_id,
           stage: row.stage,
           title: row.title,
           company: row.company,
           state: row.state,
           at: toIso(row.updated_at),
-          error: row.error,
-        }),
-      );
+          error: detail.error,
+          ...(detail.recoverableRead ? { recoverableRead: true } : {}),
+          ...(detail.postingResult
+            ? { postingResult: detail.postingResult }
+            : {}),
+          ...(detail.failure ? { failure: detail.failure } : {}),
+          ...(needsApproval ? { needsApproval: true } : {}),
+        };
+      });
       const applications = (
         sql(
           `SELECT a.id, a.job_id, j.title, j.company, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state, a.updated_at, a.error
            FROM applications a JOIN jobs j ON j.id = a.job_id
-           WHERE a.state IN ('queued', 'running', 'submitting')
+           WHERE (a.state IN ('queued', 'running', 'submitting') AND NOT (${APPLICATION_AWAITS_APPROVAL}))
               OR ((a.state IN ('ready', 'submitted', 'stopped', 'failed', 'uncertain') OR a.disposition='blocked')
                   AND a.updated_at >= ?)
            ORDER BY a.state IN ('queued', 'running', 'submitting') DESC, a.updated_at DESC
@@ -119,7 +138,8 @@ export function createActivityStore(store: JobStore) {
           UNION ALL
           SELECT error FROM resumes WHERE state IN ('queued', 'writing')
           UNION ALL
-          SELECT error FROM applications WHERE state IN ('queued', 'running', 'submitting')
+          SELECT a.error FROM applications a JOIN jobs j ON j.id=a.job_id
+          WHERE a.state IN ('queued', 'running', 'submitting') AND NOT (${APPLICATION_AWAITS_APPROVAL})
         )
         SELECT COUNT(*) - COUNT(CASE WHEN error = ?1 THEN 1 END) AS running,
                COUNT(CASE WHEN error = ?1 THEN 1 END) AS parked

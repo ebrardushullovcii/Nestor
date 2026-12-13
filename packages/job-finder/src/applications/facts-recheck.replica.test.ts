@@ -102,6 +102,8 @@ test("the scripted model resumes a parked replica form after Profile and Saved a
     });
     const onError = vi.fn();
     let calls = 0;
+    // The model's reviews of waiting forms after each change of facts.
+    const reviews: string[] = [];
     let postalId = 0;
     let contactId = 0;
     const page = () => context.pages().find((page) => page.url() === url)!;
@@ -111,7 +113,22 @@ test("the scripted model resumes a parked replica form after Profile and Saved a
       browser: runtime,
       aiClient: {
         ...createDeterministicJobFinderAiClient(),
-        chatWithTools: async (messages) => {
+        chatWithTools: async (messages, _tools, options) => {
+          if (options?.conversationKey?.startsWith("facts-recheck:")) {
+            const review = JSON.parse(String(messages[1]!.content)) as {
+              changes: Record<string, unknown>;
+              waitingApplications: { applicationId: number }[];
+            };
+            reviews.push(JSON.stringify(review.changes));
+            return {
+              content: JSON.stringify({
+                reopen: review.waitingApplications.map(({ applicationId }) => ({
+                  applicationId,
+                  why: "The new fact answers its open question.",
+                })),
+              }),
+            };
+          }
           const turn = ++calls;
           const facts = JSON.stringify(messages);
           const observation = await createApplyPageHands(
@@ -245,6 +262,11 @@ test("the scripted model resumes a parked replica form after Profile and Saved a
       ]),
     );
     expect(calls).toBe(5);
+    // One review per change, each told exactly what changed.
+    expect(reviews).toHaveLength(2);
+    expect(reviews[0]).toContain("01234");
+    expect(reviews[0]).not.toContain("Weekdays after 2 PM");
+    expect(reviews[1]).toContain("Weekdays after 2 PM");
     expect(formLoads).toBe(1);
     expect(sends).toBe(0);
     expect(onError).not.toHaveBeenCalled();

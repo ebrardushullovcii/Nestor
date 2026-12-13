@@ -1979,7 +1979,10 @@ export function renderResumeTemplateHtml(
       .entry-summary { break-after: avoid; page-break-after: avoid; }
       .entry-summary:last-child { break-after: auto; page-break-after: auto; }
       .entry-block > * + * { margin-top: var(--print-entry-gap, 0.18rem); }
-      .resume-bullet-list > li + li { margin-top: 0.12rem; }
+      .resume-bullet-list > li + li { margin-top: 0.1rem; }
+      /* A lone final bullet on the next page loses its role context.
+         Keep the pair together without moving the entire entry. */
+      .entry-block .resume-bullet-list > li:nth-last-child(2) { break-after: avoid; }
       .page-longform .entry-block { --print-entry-gap: 0.11rem; }
       .section-proof-compact .entry-block { --print-entry-gap: 0.12rem; }
       .body-grid > * + * { margin-top: var(--print-body-gap, 0.6rem); }

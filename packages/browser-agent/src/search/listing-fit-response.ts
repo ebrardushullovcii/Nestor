@@ -113,8 +113,14 @@ export function fitResponseSchema() {
         items: object({
           id: { type: "integer", minimum: 1 },
           e: object({
-            quote: string,
-            explanation: string,
+            quote: {
+              ...string,
+              description: "Exact words of the most specific hiring condition, including narrower time-zone or residence limits when present.",
+            },
+            explanation: {
+              ...string,
+              description: "Compare the person's home, time zone and permission with the employer's combined conditions.",
+            },
             status: enumeration(eligibilityStates),
             kind: enumeration(fitLocationKinds),
             countries: string,

@@ -100,7 +100,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     screen: "Profile",
     action: "Accept or undo a work-history date repair",
     channels: ["profile-workflow:run"],
-    coverage: tools("edit_profile"),
+    coverage: tools("action_apply_resume_timeline_repair_action", "edit_profile"),
   },
   {
     id: "profile.setup_state",

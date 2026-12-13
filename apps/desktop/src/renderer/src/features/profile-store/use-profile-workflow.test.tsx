@@ -290,3 +290,83 @@ test("bulk summary counts returned replay failures and excludes cancelled checks
     message: "Replay recorded no posting samples.",
   });
 });
+
+test("defers workflow reads during an in-flight resume import and surfaces refused uploads in importError", async () => {
+  const listeners: ((change: { cause: string }) => void)[] = [];
+  const run = vi.fn(() => Promise.resolve(result("background")));
+  let finishImport!: (value: ProfileWorkflowResult) => void;
+  let rejectImport!: (reason: Error) => void;
+  let attempt = 0;
+  install({
+    run,
+    importResume: () => {
+      attempt++;
+      return new Promise<ProfileWorkflowResult>((resolve, reject) => {
+        finishImport = resolve;
+        rejectImport = reject;
+      });
+    },
+  });
+  Object.assign(window.nestor.jobs, {
+    onChange: (listener: (typeof listeners)[number]) => {
+      listeners.push(listener);
+      return () => undefined;
+    },
+  });
+
+  const { result: hook } = renderHook(() => useProfileWorkflow());
+  await waitFor(() => expect(hook.current.state).not.toBeNull());
+  expect(run).toHaveBeenCalledTimes(1);
+
+  // Attempt 1: valid replacement — mid-import profile_activity notifications
+  // must NOT trigger profileWorkflow.run({ type: "read" }), which would call
+  // refreshProfileSetup() and bump profile_revision mid-import.
+  let importPromise!: Promise<ProfileWorkflowResult | null>;
+  act(() => {
+    importPromise = hook.current.importResume();
+  });
+  act(() => {
+    listeners[0]?.({ cause: "profile_activity" });
+    listeners[0]?.({ cause: "profile" });
+    listeners[0]?.({ cause: "profile_activity" });
+  });
+  expect(run).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    finishImport({ ...result("targeting"), message: "Imported." });
+    await importPromise;
+  });
+  // Exactly one post-import refresh runs once the import finishes.
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(hook.current.importError).toBeNull();
+
+  // Attempt 2: malformed PDF rejected before a run is created — refusal is
+  // preserved in importError even if another workflow command runs, and clears
+  // when a new import starts.
+  let failedImport!: Promise<ProfileWorkflowResult | null>;
+  act(() => {
+    failedImport = hook.current.importResume();
+  });
+  await act(async () => {
+    rejectImport(
+      new Error(
+        "p19-cv-export-error.pdf could not be opened as a PDF; it looks damaged or incomplete. Your current resume is unchanged.",
+      ),
+    );
+    await failedImport;
+  });
+  expect(attempt).toBe(2);
+  expect(hook.current.importError).toMatch(/could not be opened|damaged|incomplete/i);
+
+  // An unrelated saveSetupState clears generic message but must not erase importError.
+  await act(async () => {
+    await hook.current.saveSetupState(result("essentials").state.profileSetupState);
+  });
+  expect(hook.current.importError).toMatch(/could not be opened|damaged|incomplete/i);
+
+  // Starting another import clears the previous refusal immediately.
+  act(() => {
+    void hook.current.importResume();
+  });
+  expect(hook.current.importError).toBeNull();
+});

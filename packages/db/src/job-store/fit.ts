@@ -214,7 +214,11 @@ export function savedRescoreWhere(scope: RescoreSavedScope): string {
     scope === "found_and_hidden"
       ? "(j.stage = 'found' OR (j.stage = 'hidden' AND (j.hide_owner = 'age_retention' OR j.fit_score >= 0)))"
       : "j.stage = 'found'";
-  return `${stageFilter} AND NOT ${ACTIVE_OR_OPEN_APPLICATION} AND j.hide_owner IS NOT 'closed_listing' AND coalesce(j.stage_note, '') NOT LIKE 'Closed:%'`;
+  const staleFilter =
+    scope === "missing_and_stale"
+      ? ` AND (${READY_FOR_FIT} OR (j.fit_score >= 0 AND j.fit_stale = 4))`
+      : "";
+  return `${stageFilter}${staleFilter} AND NOT ${ACTIVE_OR_OPEN_APPLICATION} AND j.hide_owner IS NOT 'closed_listing' AND coalesce(j.stage_note, '') NOT LIKE 'Closed:%'`;
 }
 
 export const RESCORABLE_FIT = `(${READY_FOR_FIT} OR (j.fit_score >= 0 AND j.fit_stale IN (0, 4)))`;
@@ -352,6 +356,7 @@ export function previewSavedJobsRescore(
        coalesce(sum(CASE WHEN j.stage = 'hidden' THEN 1 ELSE 0 END), 0) AS hiddenCount,
        coalesce(sum(CASE WHEN j.fit_score >= 0 AND j.fit_stale = 0 THEN 1 ELSE 0 END), 0) AS cachedCount,
        coalesce(sum(CASE WHEN j.fit_score >= 0 AND j.fit_stale = 4 THEN 1 ELSE 0 END), 0) AS deferredCount,
+       coalesce(sum(CASE WHEN j.fit_score < 0 THEN 1 ELSE 0 END), 0) AS unscoredCount,
        coalesce(sum(CASE WHEN ${READY_FOR_FIT} THEN 1 ELSE 0 END), 0) AS alreadyQueuedCount,
        coalesce(sum(length(d.description) + length(j.title) + length(j.location)), 0) AS totalListingChars
      FROM jobs j
@@ -364,6 +369,7 @@ export function previewSavedJobsRescore(
     hiddenCount: number;
     cachedCount: number;
     deferredCount: number;
+    unscoredCount: number;
     alreadyQueuedCount: number;
     totalListingChars: number;
   };
@@ -377,6 +383,7 @@ export function previewSavedJobsRescore(
       cachedCount: 0,
       deferredCount: 0,
       alreadyQueuedCount: 0,
+      unscoredCount: 0,
       estimatedBatches: 0,
       estimatedInputTokens: 0,
       estimatedCachedInputTokens: 0,
@@ -422,6 +429,7 @@ export function previewSavedJobsRescore(
     cachedCount: stats.cachedCount,
     deferredCount: stats.deferredCount,
     alreadyQueuedCount: stats.alreadyQueuedCount,
+    unscoredCount: stats.unscoredCount,
     estimatedBatches,
     estimatedInputTokens,
     estimatedCachedInputTokens,
@@ -442,6 +450,21 @@ export function queueSavedJobsRescore(
     `SELECT count(*) AS alreadyQueued FROM jobs j
      WHERE ${where} AND ${READY_FOR_FIT}`,
   ).get(...params) as { alreadyQueued: number };
+  if (scope === "missing_and_stale") {
+    // Promote only view-deferred stale Found rows (fit_stale = 4) into the
+    // ready queue (fit_stale = 1). Already-current rows stay untouched and
+    // reverted inputs can still reuse a matching fingerprint.
+    const promoted = sql(
+      `UPDATE jobs AS j SET fit_stale = 1
+       WHERE ${where} AND j.fit_score >= 0 AND j.fit_stale = 4
+       RETURNING stage`,
+    ).all(...params) as { stage: JobStage }[];
+    return {
+      queued: promoted.length,
+      alreadyQueued,
+      stages: [...new Set(promoted.map((row) => row.stage))],
+    };
+  }
   // Mark newly queued (fit_stale IN (0, 4)) AND upgrade already-queued scored
   // rows (fit_stale IN (1, 2)) to fit_stale = 5 so explicit user re-scores
   // always request a fresh judgment instead of reusing the prior fingerprint,
@@ -476,6 +499,22 @@ export function fitCounts(sql: Statements): {
     checking: number;
     rechecking: number;
   };
+}
+
+/** Open Found jobs with an earlier view-deferred score (fit_stale = 4). */
+export function deferredFitCount(sql: Statements): number {
+  return (
+    sql(`SELECT count(*) AS n
+      FROM jobs j
+      WHERE j.stage = 'found'
+        AND j.fit_score >= 0
+        AND j.fit_stale = 4
+        AND NOT ${ACTIVE_OR_OPEN_APPLICATION}
+        AND j.hide_owner IS NOT 'closed_listing'
+        AND coalesce(j.stage_note, '') NOT LIKE 'Closed:%'`).get() as {
+      n: number;
+    }
+  ).n;
 }
 
 export function fitSummary(sql: Statements, floor: number): JobFitSummary {

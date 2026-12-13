@@ -32,6 +32,16 @@ export const resumeStateValues = [
 export const ResumeStateSchema = z.enum(resumeStateValues);
 export type ResumeState = z.infer<typeof ResumeStateSchema>;
 
+/** Structured reason behind a `person_exclusion` posting verdict. */
+export const ResumePostingExclusionKindSchema = z.enum([
+  "duplicate",
+  "cooldown",
+  "language",
+]);
+export type ResumePostingExclusionKind = z.infer<
+  typeof ResumePostingExclusionKindSchema
+>;
+
 /** A live reader verdict, independent of the saved fit and writer state. */
 export const ResumePostingResultSchema = z.object({
   category: z.enum([
@@ -42,8 +52,45 @@ export const ResumePostingResultSchema = z.object({
     "mismatch",
   ]),
   reason: z.string(),
+  exclusionKind: ResumePostingExclusionKindSchema.optional(),
 });
 export type ResumePostingResult = z.infer<typeof ResumePostingResultSchema>;
+
+/** Which pipeline step failed when a resume could not finish. */
+export const ResumeFailureStageSchema = z.enum(["verify", "write"]);
+export type ResumeFailureStage = z.infer<typeof ResumeFailureStageSchema>;
+
+/** Structured failure cause captured at the moment the write or verification stopped. */
+export const ResumeFailureKindSchema = z.enum([
+  "site_protection",
+  "auth_required",
+  "manual_step_required",
+  "unreadable",
+  "discovery",
+  "ai_access",
+  "generation",
+]);
+export type ResumeFailureKind = z.infer<typeof ResumeFailureKindSchema>;
+
+/** Structured AI account/route reason when `kind` is `ai_access`. */
+export const ResumeFailureAccessReasonSchema = z.enum([
+  "funding",
+  "authentication",
+  "permission",
+  "route",
+]);
+export type ResumeFailureAccessReason = z.infer<
+  typeof ResumeFailureAccessReasonSchema
+>;
+
+/** Structured evidence captured at the moment a resume write or posting check failed. */
+export const ResumeFailureSchema = z.object({
+  stage: ResumeFailureStageSchema,
+  kind: ResumeFailureKindSchema,
+  accessReason: ResumeFailureAccessReasonSchema.optional(),
+  verifiedListing: z.boolean().optional(),
+});
+export type ResumeFailure = z.infer<typeof ResumeFailureSchema>;
 
 // These are the field names used in Nestor's old "field: reason" records.
 // Keep the writer and legacy reader on the same wire format.
@@ -97,6 +144,7 @@ export const ResumeStatusSchema = z.object({
   providerWaiting: z.boolean().optional(),
   recoverableRead: z.boolean().optional(),
   postingResult: ResumePostingResultSchema.optional(),
+  failure: ResumeFailureSchema.optional(),
   failedAt: z.string().optional(),
 });
 export type ResumeStatus = z.infer<typeof ResumeStatusSchema>;

@@ -57,7 +57,7 @@ interface SourcePageLink {
   listingText?: string;
 }
 
-interface ProbeEvidence {
+export interface ProbeEvidence {
   reusedThisTurn?: boolean;
   evidence: "feed" | "page" | null;
   feed?: {
@@ -555,7 +555,7 @@ function sourceKeys(url: string) {
 }
 
 type PublicRead = (
-  kind: "feed" | "page",
+  kind: "feed" | "page" | "probe",
   url: string,
   load: () => Promise<ProbeEvidence>,
 ) => Promise<ProbeEvidence>;
@@ -596,18 +596,25 @@ function researchReader(
           result.antiBotDetected ||
           result.feed?.warning ||
           session.signal.aborted ||
-          result.evidence !== kind)
+          (kind !== "probe" && result.evidence !== kind))
       )
         reads.delete(key);
     }
   };
 }
 
+export type ProbeJobSourcesUrlHandler = (input: {
+  rawUrl: string;
+  canonicalUrl: string;
+  signal?: AbortSignal | undefined;
+}) => Promise<ProbeEvidence>;
+
 interface ProbeInput {
   read?: PublicRead | undefined;
   rawUrl: string;
   signal?: AbortSignal | undefined;
   timeoutMs: number;
+  probeUrl?: ProbeJobSourcesUrlHandler | undefined;
   /** Only a deliberate save requests records. Keep them out of probe JSON. */
   selection?: Map<string, JobPosting | null>;
 }
@@ -706,6 +713,19 @@ async function probeOneJobSource(input: ProbeInput): Promise<ProbeEvidence> {
       antiBotReason: null,
       error: "Invalid public http or https URL.",
     };
+  }
+
+  if (input.probeUrl) {
+    const load = () =>
+      input.probeUrl!({
+        rawUrl: input.rawUrl,
+        canonicalUrl: canonical,
+        signal: input.signal,
+      });
+    const result = input.read
+      ? await input.read("probe", canonical, load)
+      : await load();
+    return { ...result, url: input.rawUrl };
   }
 
   const directAts = await probePublicAtsFeed({
@@ -1089,7 +1109,7 @@ export async function readSourceOpenings(input: {
   return { selection, failures };
 }
 
-export async function probeJobSources(input: {
+export interface ProbeJobSourcesInput {
   urls: readonly string[];
   existingSiteUrls: readonly string[];
   signal?: AbortSignal | undefined;
@@ -1097,7 +1117,13 @@ export async function probeJobSources(input: {
   concurrency?: number | undefined;
   turn?: AssistantTurnSession;
   refresh?: boolean | undefined;
-}): Promise<JobSourceProbeResult[]> {
+  /** Optional offline/test fixture hook replacing live feed and HTML fetches. */
+  probeUrl?: ProbeJobSourcesUrlHandler | undefined;
+}
+
+export async function probeJobSources(
+  input: ProbeJobSourcesInput,
+): Promise<JobSourceProbeResult[]> {
   const existing = new Map<string, string[]>();
   for (const url of input.existingSiteUrls) {
     for (const key of sourceKeys(url)) {
@@ -1141,6 +1167,7 @@ export async function probeJobSources(input: {
         rawUrl,
         signal: input.signal,
         timeoutMs,
+        probeUrl: input.probeUrl,
       }).then((result) => {
         const existingUrls = [
           ...new Set(

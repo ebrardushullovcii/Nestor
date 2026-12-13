@@ -93,10 +93,10 @@ describe("Profile resume level", () => {
     expect(checked(/^Aggressive/)).toBe("true");
     expect(formRef?.getValues("tailoringMode")).toBe("aggressive");
     expect(screen.getByRole("status").textContent).toContain(
-      "When Applying is set to Send for me, Nestor attaches the tailored resume automatically and shows whether it was marked approved.",
+      "never saved to your Profile",
     );
-    expect(screen.getByRole("status").textContent).not.toContain(
-      "Aggressive resumes still need your approval",
+    expect(screen.getByRole("status").textContent).toContain(
+      "Nestor will not queue or send an Aggressive resume until you approve that exact draft",
     );
     await waitFor(() =>
       expect(onResumeApproachChange).toHaveBeenCalledTimes(1),

@@ -10,6 +10,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -26,6 +27,7 @@ import type { AssistantJobView, AssistantTrackerView } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { FitText, reasonLines } from "@renderer/components/ui/fit-text";
+import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
 import {
   jobFinderListRegionClassName,
@@ -41,8 +43,12 @@ import {
   LIST_DETAIL_COLUMNS_CLASS,
   TABLE_DETAIL_COLUMNS_CLASS,
 } from "@renderer/features/job-finder/components/list-detail-columns";
-import { useKeptRouteHidden } from "@renderer/features/job-finder/lib/kept-route-visibility";
+import {
+  KeptRouteVisibilityContext,
+  useEffectWhileKeptRouteShown,
+} from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { cn } from "@renderer/lib/cn";
+import { prefersMotion } from "@renderer/lib/motion";
 
 import {
   allLoadedSelected,
@@ -56,6 +62,7 @@ import {
   type ListSelection,
 } from "./list-selection";
 import { ListReadError } from "./list-read-error";
+import { ListScrollbar } from "./list-scrollbar";
 import { DetailSheetForcedContext } from "./sheet-mode";
 import { modShortcut } from "./platform-keys";
 
@@ -88,8 +95,26 @@ function watchSelectAllRoom(box: HTMLElement) {
   return [selectAllRegion(box)];
 }
 
-/** The id the list rows point at, so assistive tech knows where details go. */
+/** The default id list rows point at when rendered outside `ListDetailLayout`. */
 export const LIST_DETAIL_REGION_ID = "list-detail";
+
+const ListDetailRegionIdContext = createContext<string>(LIST_DETAIL_REGION_ID);
+
+/** The id of the nearest `ListDetailLayout`'s details region (unique per mounted layout). */
+export function useListDetailRegionId(): string {
+  return useContext(ListDetailRegionIdContext);
+}
+
+function isInHiddenKeptRoute(node: Element | null): boolean {
+  return node?.closest('[data-kept-route="hidden"]') !== null && node !== null;
+}
+
+function hasVisibleModal(): boolean {
+  for (const modal of document.querySelectorAll('[aria-modal="true"]')) {
+    if (!modal.closest('[data-kept-route="hidden"]')) return true;
+  }
+  return false;
+}
 
 /**
  * Whether lists and their details stack right now: the `stacked` variant in
@@ -149,16 +174,23 @@ export function ListDetailLayout(props: {
    * read in the main column alone (a resume page at 1024).
    */
   sheetOverAssistant?: boolean;
+  /**
+   * Explicit id for this layout's details region. Defaults to a per-instance
+   * unique id so multiple kept routes never share `id="list-detail"`.
+   */
+  detailId?: string;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const keptHidden = useKeptRouteHidden();
+  const generatedDetailId = useId();
+  const detailId =
+    props.detailId ??
+    `${LIST_DETAIL_REGION_ID}-${generatedDetailId.replace(/[^a-zA-Z0-9_-]+/gu, "") || "panel"}`;
   const overAssistant = useSheetOverAssistant({
     enabled:
       (props.sheetOverAssistant ?? false) &&
       (props.sheetAlways ?? false) &&
-      (props.sheet?.open ?? false) &&
-      !keptHidden,
+      (props.sheet?.open ?? false),
     panelRef,
   });
   useSheetFocus({
@@ -168,80 +200,83 @@ export function ListDetailLayout(props: {
     listRef,
     panelRef,
   });
+  const stateJson = useMemo(
+    () => (props.state ? JSON.stringify(props.state) : undefined),
+    [props.state],
+  );
+  const applicationStateJson = useMemo(
+    () =>
+      props.applicationState
+        ? JSON.stringify(props.applicationState)
+        : undefined,
+    [props.applicationState],
+  );
   const columns =
     props.columnsClassName ??
     (props.table ? TABLE_DETAIL_COLUMNS_CLASS : LIST_DETAIL_COLUMNS_CLASS);
   if (props.sheet) {
     const always = props.sheetAlways ?? false;
     return (
-      <DetailSheetForcedContext.Provider value={always}>
-        <div
-          className={cn(
-            "relative grid min-h-72 flex-1 grid-rows-[minmax(0,1fr)] gap-4 split:h-full",
-            always ? "h-full grid-cols-[minmax(0,1fr)]" : columns,
-          )}
-          data-application-list-state={
-            props.applicationState
-              ? JSON.stringify(props.applicationState)
-              : undefined
-          }
-          data-detail-sheet={props.sheet.open ? "open" : "closed"}
-          data-detail-sheet-always={always ? "" : undefined}
-          data-job-list-state={
-            props.state ? JSON.stringify(props.state) : undefined
-          }
-          ref={props.rootRef}
-          style={props.rootStyle}
-        >
-          {/* `contents`: the list stays the grid's own column; the wrapper
-              only carries `inert` while a sheet covers it. */}
-          <div className="contents" data-detail-sheet-list ref={listRef}>
-            {props.list}
-          </div>
+      <ListDetailRegionIdContext.Provider value={detailId}>
+        <DetailSheetForcedContext.Provider value={always}>
           <div
             className={cn(
-              "flex min-h-0 min-w-0 flex-col",
-              always
-                ? props.sheet.open
-                  ? "absolute inset-0 z-20 overflow-hidden rounded-(--radius-panel) bg-(--background) shadow-lg"
-                  : "hidden"
-                : props.sheet.open
-                  ? "stacked:absolute stacked:inset-0 stacked:z-20 stacked:overflow-hidden stacked:rounded-(--radius-panel) stacked:bg-(--background) stacked:shadow-lg"
-                  : "stacked:hidden",
-              // No details to show (nothing to pick yet): no column for them.
-              props.detail === null && "hidden",
+              "relative grid min-h-72 flex-1 grid-rows-[minmax(0,1fr)] gap-4 split:h-full",
+              always ? "h-full grid-cols-[minmax(0,1fr)]" : columns,
             )}
-            data-detail-sheet-panel
-            data-detail-sheet-over-assistant={overAssistant ? "" : undefined}
-            ref={panelRef}
-            style={overAssistant ?? undefined}
+            data-application-list-state={applicationStateJson}
+            data-detail-sheet={props.sheet.open ? "open" : "closed"}
+            data-detail-sheet-always={always ? "" : undefined}
+            data-job-list-state={stateJson}
+            ref={props.rootRef}
+            style={props.rootStyle}
           >
-            {props.detail}
+            {/* `contents`: the list stays the grid's own column; the wrapper
+                only carries `inert` while a sheet covers it. */}
+            <div className="contents" data-detail-sheet-list ref={listRef}>
+              {props.list}
+            </div>
+            <div
+              className={cn(
+                "flex min-h-0 min-w-0 flex-col",
+                always
+                  ? props.sheet.open
+                    ? "absolute inset-0 z-20 overflow-hidden rounded-(--radius-panel) bg-(--background) shadow-lg"
+                    : "hidden"
+                  : props.sheet.open
+                    ? "stacked:absolute stacked:inset-0 stacked:z-20 stacked:overflow-hidden stacked:rounded-(--radius-panel) stacked:bg-(--background) stacked:shadow-lg"
+                    : "stacked:hidden",
+                // No details to show (nothing to pick yet): no column for them.
+                props.detail === null && "hidden",
+              )}
+              data-detail-sheet-panel
+              data-detail-sheet-over-assistant={overAssistant ? "" : undefined}
+              ref={panelRef}
+              style={overAssistant ?? undefined}
+            >
+              {props.detail}
+            </div>
           </div>
-        </div>
-      </DetailSheetForcedContext.Provider>
+        </DetailSheetForcedContext.Provider>
+      </ListDetailRegionIdContext.Provider>
     );
   }
   return (
-    <div
-      data-application-list-state={
-        props.applicationState
-          ? JSON.stringify(props.applicationState)
-          : undefined
-      }
-      data-job-list-state={
-        props.state ? JSON.stringify(props.state) : undefined
-      }
-      className={cn(
-        "grid min-h-0 flex-1 gap-4 split:h-full split:grid-rows-[minmax(0,1fr)]",
-        columns,
-      )}
-      ref={props.rootRef}
-      style={props.rootStyle}
-    >
-      {props.list}
-      {props.detail}
-    </div>
+    <ListDetailRegionIdContext.Provider value={detailId}>
+      <div
+        data-application-list-state={applicationStateJson}
+        data-job-list-state={stateJson}
+        className={cn(
+          "grid min-h-0 flex-1 gap-4 split:h-full split:grid-rows-[minmax(0,1fr)]",
+          columns,
+        )}
+        ref={props.rootRef}
+        style={props.rootStyle}
+      >
+        {props.list}
+        {props.detail}
+      </div>
+    </ListDetailRegionIdContext.Provider>
   );
 }
 
@@ -267,6 +302,7 @@ function useSheetOverAssistant(props: {
   panelRef: { current: HTMLDivElement | null };
 }): CSSProperties | null {
   const { enabled, panelRef } = props;
+  const visibility = useContext(KeptRouteVisibilityContext);
   const [box, setBox] = useState<CSSProperties | null>(null);
   useLayoutEffect(() => {
     const html = document.documentElement;
@@ -275,58 +311,76 @@ function useSheetOverAssistant(props: {
       setBox(null);
       return undefined;
     }
-    const docked = () =>
-      html.getAttribute("data-assistant-sidebar") === "docked";
-    if (!docked()) {
-      setBox(null);
-      return undefined;
-    }
-    const measure = () => {
-      const rect = root.getBoundingClientRect();
-      setBox({
-        position: "fixed",
-        left: rect.left,
-        top: rect.top,
-        height: rect.height,
-        width: Math.max(
-          rect.width,
-          window.innerWidth - rect.left - SHEET_OVER_ASSISTANT_GUTTER,
-        ),
-        zIndex: 30,
+    let cleanupShown: (() => void) | null = null;
+    const stop = () => {
+      cleanupShown?.();
+      cleanupShown = null;
+    };
+    const start = () => {
+      const docked = () =>
+        html.getAttribute("data-assistant-sidebar") === "docked";
+      if (!docked()) {
+        setBox(null);
+        return;
+      }
+      const measure = () => {
+        const rect = root.getBoundingClientRect();
+        setBox({
+          position: "fixed",
+          left: rect.left,
+          top: rect.top,
+          height: rect.height,
+          width: Math.max(
+            rect.width,
+            window.innerWidth - rect.left - SHEET_OVER_ASSISTANT_GUTTER,
+          ),
+          zIndex: 30,
+        });
+      };
+      measure();
+      html.setAttribute("data-reading-over-assistant", "");
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        html.removeAttribute("data-reading-over-assistant");
+        setBox(null);
+      };
+      const changes = new MutationObserver(release);
+      changes.observe(html, {
+        attributeFilter: ["data-assistant-sidebar"],
+        attributes: true,
       });
+      const resize =
+        typeof ResizeObserver === "undefined"
+          ? null
+          : new ResizeObserver(() => {
+              if (!released) measure();
+            });
+      resize?.observe(root);
+      const onResize = () => {
+        if (!released) measure();
+      };
+      window.addEventListener("resize", onResize);
+      cleanupShown = () => {
+        changes.disconnect();
+        resize?.disconnect();
+        window.removeEventListener("resize", onResize);
+        html.removeAttribute("data-reading-over-assistant");
+        setBox(null);
+      };
     };
-    measure();
-    html.setAttribute("data-reading-over-assistant", "");
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      html.removeAttribute("data-reading-over-assistant");
-      setBox(null);
+    const syncVisibility = () => {
+      if (visibility.isHidden() || isInHiddenKeptRoute(root)) stop();
+      else if (!cleanupShown) start();
     };
-    const changes = new MutationObserver(release);
-    changes.observe(html, {
-      attributeFilter: ["data-assistant-sidebar"],
-      attributes: true,
-    });
-    const resize =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(() => {
-            if (!released) measure();
-          });
-    resize?.observe(root);
-    const onResize = () => {
-      if (!released) measure();
-    };
-    window.addEventListener("resize", onResize);
+    syncVisibility();
+    const unsubscribe = visibility.subscribe(syncVisibility);
     return () => {
-      changes.disconnect();
-      resize?.disconnect();
-      window.removeEventListener("resize", onResize);
-      html.removeAttribute("data-reading-over-assistant");
+      unsubscribe();
+      stop();
     };
-  }, [enabled, panelRef]);
+  }, [enabled, panelRef, visibility]);
   return box;
 }
 
@@ -370,6 +424,7 @@ function useSheetFocus(props: {
   panelRef: { current: HTMLDivElement | null };
 }) {
   const { open, always, listRef, panelRef } = props;
+  const visibility = useContext(KeptRouteVisibilityContext);
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
   // Set when the sheet goes away with focus in it (see below).
@@ -378,108 +433,144 @@ function useSheetFocus(props: {
     const list = listRef.current;
     const panel = panelRef.current;
     if (!open || !list || !panel) return undefined;
-    let covering = false;
-    // Whether focus belongs in the sheet: it was put there (or there was
-    // nothing to put it on yet) and the person has not moved it elsewhere.
-    let holding = false;
-    const sheetTarget = () =>
-      panel.querySelector<HTMLElement>("[data-detail-sheet-back] button") ??
-      panel.querySelector<HTMLElement>(
-        "button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex='-1'])",
-      );
-    const sync = () => {
-      const now = sheetCoversList(panel);
-      list.inert = now;
-      if (!now) {
-        // `covering` stays as it was, so the cleanup hands focus on.
-        onClose.current?.();
-        return;
-      }
-      if (!covering && !panel.contains(document.activeElement)) {
-        holding = true;
+    let cleanupActive: ((hiding: boolean) => void) | null = null;
+    const stop = (hiding: boolean) => {
+      cleanupActive?.(hiding);
+      cleanupActive = null;
+    };
+    const start = () => {
+      let covering = false;
+      // Whether focus belongs in the sheet: it was put there (or there was
+      // nothing to put it on yet) and the person has not moved it elsewhere.
+      let holding = false;
+      const sheetTarget = () =>
+        panel.querySelector<HTMLElement>("[data-detail-sheet-back] button") ??
+        panel.querySelector<HTMLElement>(
+          "button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex='-1'])",
+        );
+      const sync = () => {
+        if (visibility.isHidden() || isInHiddenKeptRoute(panel)) return;
+        const now = sheetCoversList(panel);
+        list.inert = now;
+        if (!now) {
+          // `covering` stays as it was, so the cleanup hands focus on.
+          onClose.current?.();
+          return;
+        }
+        if (!covering && !panel.contains(document.activeElement)) {
+          holding = true;
+          sheetTarget()?.focus({ preventScroll: true });
+        }
+        covering = true;
+      };
+      sync();
+      // The sheet's contents can change under focus: a loading pane (no Back
+      // yet, or its own Back) gives way to the details, which brings a new
+      // Back. Focus that fell to the page with it goes to the new Back, so
+      // opening a sheet always ends on "Back to the list", never on body.
+      const onFocusIn = (event: FocusEvent) => {
+        holding = event.target instanceof Node && panel.contains(event.target);
+      };
+      document.addEventListener("focusin", onFocusIn, true);
+      const contents = new MutationObserver(() => {
+        if (
+          !covering ||
+          !holding ||
+          visibility.isHidden() ||
+          isInHiddenKeptRoute(panel)
+        )
+          return;
+        const focused = document.activeElement;
+        // Chromium can leave the clicked row focused until the next frame
+        // after it becomes inert. Fast details can arrive before that blur.
+        if (focused && focused !== document.body && !list.contains(focused))
+          return;
         sheetTarget()?.focus({ preventScroll: true });
-      }
-      covering = true;
+      });
+      contents.observe(panel, { childList: true, subtree: true });
+      // Capture, so the list's own Escape (leave select mode) waits its turn.
+      const onKey = (event: KeyboardEvent) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          !covering ||
+          visibility.isHidden() ||
+          isInHiddenKeptRoute(panel)
+        )
+          return;
+        const target = event.target;
+        const loose =
+          target === null ||
+          target === document.body ||
+          target === document.documentElement;
+        // Only this sheet's own Escape: a kept screen's sheet hidden behind
+        // another screen, or the docked assistant, is left alone.
+        if (
+          loose
+            ? panel.getClientRects().length === 0
+            : !(target instanceof Node && panel.contains(target))
+        )
+          return;
+        if (isTypingTarget(target)) return;
+        if (
+          target instanceof HTMLElement &&
+          (target.closest("[role='menu'], [role='listbox'], [role='menubar']") ||
+            target.getAttribute("aria-expanded") === "true")
+        )
+          return;
+        if (hasVisibleModal()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose.current?.();
+      };
+      window.addEventListener("keydown", onKey, true);
+      window.addEventListener("resize", sync);
+      // Docking the assistant changes the layout without resizing the window.
+      const docking = new MutationObserver(sync);
+      docking.observe(document.documentElement, {
+        attributeFilter: ["data-assistant-sidebar"],
+        attributes: true,
+      });
+      cleanupActive = (hiding: boolean) => {
+        window.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("resize", sync);
+        document.removeEventListener("focusin", onFocusIn, true);
+        contents.disconnect();
+        docking.disconnect();
+        list.inert = false;
+        if (hiding || !covering) return;
+        const focused = document.activeElement;
+        // Focus on a control that went with the sheet (its Back button, or
+        // the whole sheet) returns to the open row; details still shown
+        // beside the list keep it.
+        const lost =
+          focused === null ||
+          focused === document.body ||
+          (panel.contains(focused) && !isDrawn(focused, panel));
+        if (lost || (panel.contains(focused) && sheetCoversList(panel)))
+          returnFocus.current = true;
+      };
     };
-    sync();
-    // The sheet's contents can change under focus: a loading pane (no Back
-    // yet, or its own Back) gives way to the details, which brings a new
-    // Back. Focus that fell to the page with it goes to the new Back, so
-    // opening a sheet always ends on "Back to the list", never on body.
-    const onFocusIn = (event: FocusEvent) => {
-      holding = event.target instanceof Node && panel.contains(event.target);
+    const syncVisibility = () => {
+      if (visibility.isHidden() || isInHiddenKeptRoute(panel)) stop(true);
+      else if (!cleanupActive) start();
     };
-    document.addEventListener("focusin", onFocusIn, true);
-    const contents = new MutationObserver(() => {
-      if (!covering || !holding) return;
-      const focused = document.activeElement;
-      if (focused && focused !== document.body) return;
-      sheetTarget()?.focus({ preventScroll: true });
-    });
-    contents.observe(panel, { childList: true, subtree: true });
-    // Capture, so the list's own Escape (leave select mode) waits its turn.
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || !covering) return;
-      const target = event.target;
-      const loose =
-        target === null ||
-        target === document.body ||
-        target === document.documentElement;
-      // Only this sheet's own Escape: a kept screen's sheet hidden behind
-      // another screen, or the docked assistant, is left alone.
-      if (
-        loose
-          ? panel.getClientRects().length === 0
-          : !(target instanceof Node && panel.contains(target))
-      )
-        return;
-      if (isTypingTarget(target)) return;
-      if (
-        target instanceof HTMLElement &&
-        (target.closest("[role='menu'], [role='listbox'], [role='menubar']") ||
-          target.getAttribute("aria-expanded") === "true")
-      )
-        return;
-      if (document.querySelector('[aria-modal="true"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose.current?.();
-    };
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", sync);
-    // Docking the assistant changes the layout without resizing the window.
-    const docking = new MutationObserver(sync);
-    docking.observe(document.documentElement, {
-      attributeFilter: ["data-assistant-sidebar"],
-      attributes: true,
-    });
+    syncVisibility();
+    const unsubscribe = visibility.subscribe(syncVisibility);
     return () => {
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", sync);
-      document.removeEventListener("focusin", onFocusIn, true);
-      contents.disconnect();
-      docking.disconnect();
-      list.inert = false;
-      if (!covering) return;
-      const focused = document.activeElement;
-      // Focus on a control that went with the sheet (its Back button, or
-      // the whole sheet) returns to the open row; details still shown
-      // beside the list keep it.
-      const lost =
-        focused === null ||
-        focused === document.body ||
-        (panel.contains(focused) && !isDrawn(focused, panel));
-      if (lost || (panel.contains(focused) && sheetCoversList(panel)))
-        returnFocus.current = true;
+      unsubscribe();
+      stop(visibility.isHidden() || isInHiddenKeptRoute(panel));
     };
-  }, [open, always, listRef, panelRef]);
+  }, [open, always, listRef, panelRef, visibility]);
   // After the commit: React puts focus back where it was before a commit's
   // DOM changes, which undid focus moved in the cleanup above.
   useLayoutEffect(() => {
     if (!returnFocus.current) return;
     returnFocus.current = false;
-    listRef.current
-      ?.querySelector<HTMLElement>(
+    const list = listRef.current;
+    if (!list || visibility.isHidden() || isInHiddenKeptRoute(list)) return;
+    list
+      .querySelector<HTMLElement>(
         "[data-list-row-id] [aria-controls][tabindex='0']",
       )
       ?.focus({ preventScroll: true });
@@ -538,7 +629,7 @@ export const LIST_ROW_SELECT_PAD_CLASS =
  * It sits above the row (z-20), which rises to z-10 when focused, so the open
  * row's tint never covers its own box.
  */
-export function ListRowCheck(props: {
+export const ListRowCheck = memo(function ListRowCheck(props: {
   id: number;
   label: string;
   checked: boolean;
@@ -573,7 +664,7 @@ export function ListRowCheck(props: {
       />
     </div>
   );
-}
+});
 
 /**
  * One row: title (with one badge slot), meta and status lines. Selection
@@ -620,19 +711,38 @@ export const ListRowFrame = memo(function ListRowFrame(
     };
   },
 ) {
+  const detailId = useListDetailRegionId();
   const press = useRowPress(props.id, props.onActivate, props.onToggle);
-  const name = rowName({
-    title: props.title,
-    badge: props.nameParts?.badge,
-    meta: props.meta,
-    reason: props.metaReason,
-    status:
-      props.nameParts?.status ??
-      (typeof props.status === "string" ? props.status : null),
-    trailing:
-      props.nameParts?.trailing ??
-      (typeof props.trailing === "string" ? props.trailing : null),
-  });
+  const badgeName = props.nameParts?.badge;
+  const statusName =
+    props.nameParts?.status ??
+    (typeof props.status === "string" ? props.status : null);
+  const trailingName =
+    props.nameParts?.trailing ??
+    (typeof props.trailing === "string" ? props.trailing : null);
+  const name = useMemo(
+    () =>
+      rowName({
+        title: props.title,
+        badge: badgeName,
+        meta: props.meta,
+        reason: props.metaReason,
+        status: statusName,
+        trailing: trailingName,
+      }),
+    [props.title, badgeName, props.meta, props.metaReason, statusName, trailingName],
+  );
+  const metaCandidates = useMemo(
+    () => (props.metaReason ? metaLines(props.meta) : null),
+    [props.meta, props.metaReason],
+  );
+  const reasonCandidates = useMemo(
+    () =>
+      props.metaReason
+        ? reasonLines(props.metaReason, props.metaReasonShort)
+        : null,
+    [props.metaReason, props.metaReasonShort],
+  );
   return (
     <li
       className={cn(
@@ -653,7 +763,7 @@ export const ListRowFrame = memo(function ListRowFrame(
         onToggle={props.onToggle}
       />
       <SelectableRow
-        aria-controls={LIST_DETAIL_REGION_ID}
+        aria-controls={detailId}
         aria-label={name}
         className={cn(jobFinderListRowClassName, LIST_ROW_SELECT_PAD_CLASS)}
         onClick={press.onClick}
@@ -701,7 +811,7 @@ export const ListRowFrame = memo(function ListRowFrame(
                     with "…" (never a clause passed off as the whole). */}
                 <FitText
                   boxClassName="max-w-1/2 shrink-0"
-                  candidates={metaLines(props.meta)}
+                  candidates={metaCandidates!}
                   className={jobFinderListRowMetaClassName}
                   room={halfTheLine}
                   title={null}
@@ -713,10 +823,7 @@ export const ListRowFrame = memo(function ListRowFrame(
                   ·
                 </span>
                 <FitText
-                  candidates={reasonLines(
-                    props.metaReason,
-                    props.metaReasonShort,
-                  )}
+                  candidates={reasonCandidates!}
                   className={jobFinderListRowMetaClassName}
                   title={null}
                 />
@@ -848,6 +955,8 @@ export function ListRowSkeleton(props: { index: number; lines?: 2 | 3 }) {
 export interface ListRowState {
   active: boolean;
   checked: boolean;
+  /** True for the final row in the list, so flush bottom corners drop the duplicate hairline. */
+  last?: boolean | undefined;
   /** In a windowed list: the row's place, its offset and the list's size. */
   index?: number | undefined;
   top?: number | undefined;
@@ -879,16 +988,23 @@ export function listRowPlacement(state: ListRowState): {
   "aria-setsize"?: number | undefined;
   "aria-hidden"?: true;
   "data-exiting"?: "";
+  "data-list-last-row"?: "";
   "data-row-moving"?: "a" | "b";
   "data-row-entering"?: "";
 } {
   const exiting = state.exiting
     ? ({ "aria-hidden": true, "data-exiting": "" } as const)
     : {};
-  if (state.index === undefined || state.top === undefined) return exiting;
+  const last =
+    state.last && !state.exiting
+      ? ({ "data-list-last-row": "" } as const)
+      : {};
+  if (state.index === undefined || state.top === undefined)
+    return { ...exiting, ...last };
   const motion = state.motion;
   return {
     ...exiting,
+    ...last,
     ...(motion?.kind === "move"
       ? // Two names, so a second change restarts the slide.
         { "data-row-moving": motion.generation % 2 === 0 ? "a" : "b" }
@@ -926,20 +1042,17 @@ interface ExitingRow<Row> {
   row: Row;
   /** Its place in the rows before it left. */
   index: number;
-  /** Its offset in a windowed list, when it was drawn. */
-  top: number | undefined;
 }
 
 /**
  * Rows that just left the list (hidden, shortlisted, approved), kept for one
- * short fade while the rows below close the gap. A new list (loading) or a
- * row that was never drawn just goes.
+ * short fade while the rows below close the gap. Windowed lists only
+ * animate the remaining rows. With Reduce Motion neither set needs a timer.
  */
 function useExitingRows<Row extends { id: number }>(
   rows: readonly Row[],
   loading: boolean,
   windowed: boolean,
-  drawnTops: { current: ReadonlyMap<number, number> },
   listKey: string,
 ): ExitingRow<Row>[] {
   const [state, setState] = useState<{
@@ -947,7 +1060,10 @@ function useExitingRows<Row extends { id: number }>(
     exiting: ExitingRow<Row>[];
     listKey: string;
   }>({ rows, exiting: [], listKey });
-  if (state.listKey !== listKey) {
+  if (
+    state.listKey !== listKey ||
+    (state.rows !== rows && (windowed || !prefersMotion()))
+  ) {
     // Another list (a tab, a filter): its rows did not leave this one, and
     // its empty state shows at once (a To review row never fades out over
     // an empty Approved list).
@@ -958,9 +1074,7 @@ function useExitingRows<Row extends { id: number }>(
       ? []
       : state.rows.flatMap((row, index) => {
           if (still.has(row.id)) return [];
-          const top = drawnTops.current.get(row.id);
-          if (windowed && top === undefined) return [];
-          return [{ row, index, top }];
+          return [{ row, index }];
         });
     const kept = state.exiting.filter((entry) => !still.has(entry.row.id));
     setState({
@@ -1015,7 +1129,10 @@ function useRowMotion<Row extends { id: number }>(
     generation: number;
     listKey: string;
   }>({ rows, motion: new Map(), generation: 0, listKey });
-  if (state.listKey !== listKey) {
+  if (
+    state.listKey !== listKey ||
+    (state.rows !== rows && (!windowed || loading || !prefersMotion()))
+  ) {
     // Another list: nothing moves, it is simply shown.
     setState({
       rows,
@@ -1041,8 +1158,6 @@ function useRowMotion<Row extends { id: number }>(
       last = was;
     }
     if (
-      windowed &&
-      !loading &&
       ordered &&
       (left > 0 || returned > 0) &&
       left <= MAX_EXITING &&
@@ -1126,6 +1241,12 @@ export function ListPane<Row extends { id: number }>(props: {
   renderRow: (row: Row, state: ListRowState) => ReactNode;
   /** A loading row shaped like this list's rows; `ListRowSkeleton` by default. */
   renderSkeletonRow?: (index: number) => ReactNode;
+  /**
+   * Paint the loading rows on the first frame instead of after a short
+   * wait. For a screen's first read, where the rows are the whole pane and
+   * a held-back placeholder leaves it empty for as long as the read takes.
+   */
+  immediatePlaceholder?: boolean;
   /** Filter, sort and other tools; shown in every mode. */
   toolbar?: ReactNode;
   /** Optional column header strip rendered cleanly above the scrolling rows. */
@@ -1158,8 +1279,15 @@ export function ListPane<Row extends { id: number }>(props: {
    * themselves with `listRowPlacement`.
    */
   windowed?: boolean;
+  /**
+   * Initial height estimate (px) for windowed rows before the first DOM
+   * measurement, so denser lists avoid an extra mount-time re-layout pass.
+   */
+  estimatedRowHeight?: number;
 }) {
   const noun = props.noun ?? "job";
+  const initialRowHeight = props.estimatedRowHeight ?? ROW_HEIGHT;
+  const visibility = useContext(KeptRouteVisibilityContext);
   const sentinel = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1176,10 +1304,17 @@ export function ListPane<Row extends { id: number }>(props: {
   // first drawn row flipped it between a shorter and a taller row while
   // scrolling; each flip laid the list out again until React stopped the
   // loop (error #185), and rows taller than the measured one overlapped.
-  const [rowHeight, setRowHeight] = useState(ROW_HEIGHT);
+  const [rowHeight, setRowHeight] = useState(initialRowHeight);
   const measured = useRef(0);
-  const [, remeasure] = useState(0);
-  useEffect(() => {
+  const lastEstimatedRowHeight = useRef(initialRowHeight);
+  const lastMeasuredWidth = useRef(0);
+  const [remeasureTick, remeasure] = useState(0);
+  if (lastEstimatedRowHeight.current !== initialRowHeight) {
+    lastEstimatedRowHeight.current = initialRowHeight;
+    measured.current = 0;
+    if (rowHeight !== initialRowHeight) setRowHeight(initialRowHeight);
+  }
+  useEffectWhileKeptRouteShown(() => {
     if (!windowed) return undefined;
     const reset = () => {
       measured.current = 0;
@@ -1187,16 +1322,22 @@ export function ListPane<Row extends { id: number }>(props: {
     };
     window.addEventListener("resize", reset);
     // The list's own width changes without the window's too: the assistant
-    // docks beside it, or a kept list is shown again. Rows measured at
-    // another width would leave gaps (or overlap) at this one.
+    // docks beside it, or a kept list is shown again at a new width. Rows
+    // measured at another width would leave gaps (or overlap) at this one.
     const scroller = scrollRef.current;
-    let width = scroller?.clientWidth ?? 0;
     const observer =
       scroller && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            const next = scroller.clientWidth;
-            if (next === width) return;
-            width = next;
+        ? new ResizeObserver((entries) => {
+            const next = Math.round(
+              entries[0]?.contentRect.width ?? scroller.clientWidth,
+            );
+            if (next === 0) return;
+            if (lastMeasuredWidth.current === 0) {
+              lastMeasuredWidth.current = next;
+              return;
+            }
+            if (next === lastMeasuredWidth.current) return;
+            lastMeasuredWidth.current = next;
             reset();
           })
         : null;
@@ -1206,10 +1347,66 @@ export function ListPane<Row extends { id: number }>(props: {
       observer?.disconnect();
     };
   }, [windowed]);
+  const hasRows = rows.length > 0;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const rowHeightRef = useRef(rowHeight);
+  rowHeightRef.current = rowHeight;
+  const activeIndex =
+    props.activeId === null
+      ? -1
+      : rows.findIndex((row) => row.id === props.activeId);
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const getScrollElement = useMemo(() => () => scrollRef.current, []);
+  const estimateSize = useMemo(() => () => rowHeightRef.current, []);
+  const getItemKey = useMemo(
+    () => (index: number) => rowsRef.current[index]?.id ?? index,
+    [],
+  );
+  const rangeExtractor = useMemo(
+    () => (range: Range) => {
+      const indexes = defaultRangeExtractor(range);
+      const currentActive = activeIndexRef.current;
+      if (currentActive < 0 || indexes.includes(currentActive)) return indexes;
+      return [...indexes, currentActive].sort((a, b) => a - b);
+    },
+    [],
+  );
+  const virtualizer = useVirtualizer({
+    enabled: windowed,
+    count: windowed ? rows.length : 0,
+    getScrollElement,
+    estimateSize,
+    getItemKey,
+    overscan: OVERSCAN,
+    // The open row is always drawn, so it keeps focus and its key handling
+    // when the person scrolls away from it.
+    rangeExtractor,
+  });
+  const lastVirtualRowHeight = useRef(rowHeight);
   useLayoutEffect(() => {
     if (!windowed) return;
+    if (lastVirtualRowHeight.current === rowHeight) return;
+    lastVirtualRowHeight.current = rowHeight;
+    virtualizer.measure();
+  }, [rowHeight, virtualizer, windowed]);
+  // A scroll box with no height has no layout to window by (a test's DOM):
+  // every row is drawn, as an unwindowed list does.
+  const drawWindow = windowed && virtualizer.scrollRect?.height !== 0;
+  const windowItems = virtualizer.getVirtualItems();
+  const hasDrawnRows = drawWindow ? windowItems.length > 0 : hasRows;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (
+      !windowed ||
+      !hasDrawnRows ||
+      measured.current > 0 ||
+      isInHiddenKeptRoute(list)
+    )
+      return;
     let tallest = 0;
-    for (const row of listRef.current?.children ?? [])
+    for (const row of list?.children ?? [])
       if (
         row instanceof HTMLElement &&
         !row.hasAttribute("data-exiting") &&
@@ -1219,34 +1416,7 @@ export function ListPane<Row extends { id: number }>(props: {
     if (tallest <= measured.current) return;
     measured.current = tallest;
     if (tallest !== rowHeight) setRowHeight(tallest);
-  });
-
-  const activeIndex =
-    props.activeId === null
-      ? -1
-      : rows.findIndex((row) => row.id === props.activeId);
-  const virtualizer = useVirtualizer({
-    enabled: windowed,
-    count: windowed ? rows.length : 0,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => rowHeight,
-    getItemKey: (index) => rows[index]?.id ?? index,
-    overscan: OVERSCAN,
-    // The open row is always drawn, so it keeps focus and its key handling
-    // when the person scrolls away from it.
-    rangeExtractor: (range: Range) => {
-      const indexes = defaultRangeExtractor(range);
-      if (activeIndex < 0 || indexes.includes(activeIndex)) return indexes;
-      return [...indexes, activeIndex].sort((a, b) => a - b);
-    },
-  });
-  useEffect(() => {
-    if (windowed) virtualizer.measure();
-  }, [rowHeight, virtualizer, windowed]);
-  // A scroll box with no height has no layout to window by (a test's DOM):
-  // every row is drawn, as an unwindowed list does.
-  const drawWindow = windowed && virtualizer.scrollRect?.height !== 0;
-  const windowItems = virtualizer.getVirtualItems();
+  }, [windowed, hasDrawnRows, remeasureTick, rowHeight]);
   const visibleStart = virtualizer.range?.startIndex ?? 0;
   const visibleEnd = (virtualizer.range?.endIndex ?? -1) + 1;
   useEffect(() => {
@@ -1261,13 +1431,7 @@ export function ListPane<Row extends { id: number }>(props: {
   // list in the flow folds the leaving row away in place.
   // A list with another name (a tab, a filter) is another list.
   const listKey = props.listKey ?? props.label;
-  const exiting = useExitingRows(
-    rows,
-    props.loading,
-    drawWindow,
-    drawnTops,
-    listKey,
-  );
+  const exiting = useExitingRows(rows, props.loading, drawWindow, listKey);
   const motion = useRowMotion(
     rows,
     props.loading,
@@ -1276,18 +1440,20 @@ export function ListPane<Row extends { id: number }>(props: {
     rowHeight,
     listKey,
   );
+  const windowItemsRef = useRef(windowItems);
+  windowItemsRef.current = windowItems;
   useLayoutEffect(() => {
     drawnTops.current = new Map(
       drawWindow
-        ? windowItems.flatMap((item) => {
+        ? windowItemsRef.current.flatMap((item) => {
             const row = rows[item.index];
             return row ? [[row.id, item.start] as const] : [];
           })
         : [],
     );
-  });
+  }, [drawWindow, rows, visibleStart, visibleEnd, rowHeight]);
 
-  useEffect(() => {
+  useEffectWhileKeptRouteShown(() => {
     const node = sentinel.current;
     if (!node || !hasMore) return undefined;
     const observer = new IntersectionObserver(
@@ -1306,11 +1472,10 @@ export function ListPane<Row extends { id: number }>(props: {
   // Only the list scrolls, never the page around it, and a row already in
   // view does not move. A row the person scrolled away from is left alone
   // until it changes again.
-  const activeIndexRef = useRef(activeIndex);
-  activeIndexRef.current = activeIndex;
   const activePresent = activeIndex >= 0;
   useEffect(() => {
-    if (props.activeId === null || !activePresent) return;
+    if (props.activeId === null || !activePresent || visibility.isHidden())
+      return;
     if (drawWindow) {
       if (activeIndexRef.current >= 0)
         virtualizer.scrollToIndex(activeIndexRef.current, { align: "auto" });
@@ -1326,17 +1491,19 @@ export function ListPane<Row extends { id: number }>(props: {
     if (at.top < box.top) scroller.scrollTop -= box.top - at.top;
     else if (at.bottom > box.bottom)
       scroller.scrollTop += Math.min(at.bottom - box.bottom, at.top - box.top);
-  }, [props.activeId, activePresent, virtualizer, drawWindow]);
+  }, [props.activeId, activePresent, virtualizer, drawWindow, visibility]);
 
   // Keyboard focus follows the open row while it is in the list: J/K (or
   // the next row opening after the open one left) move focus with it, so X
   // ticks the row the person sees open and Tab goes on from there, not from
   // the row first clicked. Focus elsewhere (the details, a field, the
-  // toolbar) is left alone.
+  // toolbar) is left alone. Running in a passive effect avoids forcing a
+  // synchronous full-document style/layout flush inside the keydown handler
+  // when a cached detail pane commits in the same frame.
   const rowFocused = useRef(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const list = listRef.current;
-    if (!list || props.activeId === null) return;
+    if (!list || props.activeId === null || isInHiddenKeptRoute(list)) return;
     const focused = document.activeElement;
     const inList = focused instanceof HTMLElement && list.contains(focused);
     // A focused row that left the list drops focus to the page.
@@ -1358,9 +1525,10 @@ export function ListPane<Row extends { id: number }>(props: {
     const was = barFocus.current;
     if (!was || (was.isConnected && !was.matches(":disabled"))) return;
     barFocus.current = null;
+    const section = sectionRef.current;
+    if (isInHiddenKeptRoute(section)) return;
     const focused = document.activeElement;
     if (focused && focused !== document.body && focused !== was) return;
-    const section = sectionRef.current;
     (
       section?.querySelector<HTMLElement>(
         "[data-list-row-id] [aria-controls][tabindex='0']",
@@ -1377,13 +1545,31 @@ export function ListPane<Row extends { id: number }>(props: {
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const id = props.activeId;
-    const row =
-      id === null
-        ? null
-        : listRef.current?.querySelector<HTMLElement>(
-            `[data-list-row-id="${id}"]:not([data-exiting])`,
-          );
-    if (!scroller || !row || id === null) {
+    if (!scroller || id === null) {
+      anchor.current = null;
+      return;
+    }
+    if (isInHiddenKeptRoute(scroller)) return;
+    // Windowed lists know every row's exact offset from its index and shared
+    // rowHeight — no synchronous getBoundingClientRect() layout thrash needed.
+    if (drawWindow) {
+      if (activeIndex < 0) {
+        anchor.current = null;
+        return;
+      }
+      const offset = activeIndex * rowHeight;
+      const before = anchor.current;
+      anchor.current = { id, offset };
+      if (!before || before.id !== id || before.offset === offset) return;
+      const shownAt = before.offset - scroller.scrollTop;
+      if (shownAt + rowHeight <= 0 || shownAt >= scroller.clientHeight) return;
+      scroller.scrollTop += offset - before.offset;
+      return;
+    }
+    const row = listRef.current?.querySelector<HTMLElement>(
+      `[data-list-row-id="${id}"]:not([data-exiting])`,
+    );
+    if (!row) {
       anchor.current = null;
       return;
     }
@@ -1397,7 +1583,7 @@ export function ListPane<Row extends { id: number }>(props: {
     if (shownAt + row.offsetHeight <= 0 || shownAt >= scroller.clientHeight)
       return;
     scroller.scrollTop += offset - before.offset;
-  }, [rows, props.activeId, rowHeight]);
+  }, [rows, props.activeId, rowHeight, drawWindow, activeIndex]);
 
   // A windowed list never draws its leaving rows, so they hold nothing up.
   const leaving = drawWindow ? 0 : exiting.length;
@@ -1405,6 +1591,20 @@ export function ListPane<Row extends { id: number }>(props: {
     rows.length === 0 && leaving === 0 && (props.loading || props.pending);
   const showEmpty =
     rows.length === 0 && leaving === 0 && !props.loading && !props.pending;
+  const showEndNote = Boolean(
+    props.endNote &&
+      !props.footer &&
+      !hasMore &&
+      !showSkeleton &&
+      !showEmpty &&
+      !props.error &&
+      rows.length > 0,
+  );
+  const hasTrailingContent = Boolean(
+    (!hasMore && !showSkeleton && props.footer) || showEndNote || hasMore,
+  );
+  const showColumnHeaders = Boolean(props.columnHeaders && !showEmpty);
+  const totalWindowSize = drawWindow && !showSkeleton ? virtualizer.getTotalSize() : 0;
   const fitContent = rows.length > 0 && !hasMore && !showSkeleton && !showEmpty;
   const complete = !hasMore && !props.totalCapped && rows.length >= props.total;
   const loadedAll = allLoadedSelected(props.selection, rows);
@@ -1437,9 +1637,13 @@ export function ListPane<Row extends { id: number }>(props: {
     props.loading || (props.pending && rows.length === 0) ? (
       <span
         aria-label={`Loading ${noun}s`}
-        className="skeleton inline-block h-3 w-20 align-middle"
+        className="inline-block h-3 w-20 align-middle"
         role="status"
-      />
+      >
+        <LoadingPlaceholder immediate={props.immediatePlaceholder ?? false}>
+          <span className="skeleton block size-full" />
+        </LoadingPlaceholder>
+      </span>
     ) : props.error && rows.length === 0 ? null : ( // unknown, and the state below says so. // Nor "0 jobs" over a list that could not be read: the count is
       (props.summary ?? (
         <span className="tabular-nums">
@@ -1639,137 +1843,155 @@ export function ListPane<Row extends { id: number }>(props: {
             </>
           )}
         </header>
+        {/* The first row starts at scroll offset zero. Keep fixed content
+            outside the viewport measured by the virtualizer and scrollbar. */}
+        {props.error && props.onRetry && !showEmpty && !showSkeleton ? (
+          <ListReadError
+            error={props.error}
+            inline
+            onRetry={props.onRetry}
+            what={props.label}
+          />
+        ) : null}
+        {showColumnHeaders ? (
+          <div
+            className="shrink-0 border-b border-(--surface-panel-border) bg-(--surface-muted)"
+            data-list-column-headers
+          >
+            {props.columnHeaders}
+          </div>
+        ) : null}
         <div
-          className="min-h-0 flex-1 overflow-y-auto"
-          data-locked-pane-scroll-region
-          ref={scrollRef}
+          className="relative flex min-h-0 flex-1 flex-col"
+          data-list-scroll-frame
         >
-          {props.columnHeaders && !showEmpty ? (
-            <div
-              className="sticky top-0 z-10 border-b border-(--surface-panel-border) bg-(--surface-muted)"
-              data-list-column-headers
-            >
-              {props.columnHeaders}
-            </div>
-          ) : null}
-          {props.error && props.onRetry && !showEmpty && !showSkeleton ? (
-            <ListReadError
-              error={props.error}
-              inline
-              onRetry={props.onRetry}
-              what={props.label}
-            />
-          ) : null}
-          {showEmpty ? (
-            <div className="p-6">
-              {props.error && props.onRetry ? (
-                <ListReadError
-                  error={props.error}
-                  onRetry={props.onRetry}
-                  what={props.label}
-                />
-              ) : (
-                props.empty
-              )}
-            </div>
-          ) : (
-            // One list element from loading to loaded, so the rows that
-            // arrive replace the skeleton rows in place.
-            <ul
-              aria-busy={showSkeleton || undefined}
-              aria-label={props.label}
-              className={jobFinderListRegionClassName}
-              data-list-collapsing={
-                exiting.length > 0 || motion.size > 0 ? "" : undefined
-              }
-              onBlur={() => {
-                rowFocused.current = false;
-              }}
-              onFocus={(event) => {
-                rowFocused.current =
-                  event.target.closest("[data-list-row-id]") !== null;
-              }}
-              ref={listRef}
-              style={
-                drawWindow && !showSkeleton
-                  ? { position: "relative", height: virtualizer.getTotalSize() }
-                  : undefined
-              }
-            >
-              {showSkeleton ? (
-                Array.from({ length: SKELETON_ROWS }, (_, index) => (
-                  <Fragment key={`skeleton-${index}`}>
-                    {props.renderSkeletonRow ? (
-                      props.renderSkeletonRow(index)
-                    ) : (
-                      <ListRowSkeleton index={index} />
-                    )}
-                  </Fragment>
-                ))
-              ) : drawWindow ? (
-                <>
-                  {windowItems.map((item) => {
-                    const row = rows[item.index];
-                    if (!row) return null;
-                    return (
-                      <Fragment key={row.id}>
-                        {props.renderRow(row, {
-                          active: row.id === props.activeId,
-                          checked: isSelected(props.selection, row.id),
-                          index: item.index,
-                          top: item.start,
-                          setSize: props.totalCapped ? -1 : props.total,
-                          motion: motion.get(row.id),
+          <div
+            className="min-h-0 flex-1 overflow-y-auto"
+            data-list-scroll-region
+            data-locked-pane-scroll-region
+            data-scroll-gutter="none"
+            ref={scrollRef}
+          >
+            {showEmpty ? (
+              <div className="p-6">
+                {props.error && props.onRetry ? (
+                  <ListReadError
+                    error={props.error}
+                    onRetry={props.onRetry}
+                    what={props.label}
+                  />
+                ) : (
+                  props.empty
+                )}
+              </div>
+            ) : (
+              // One list element from loading to loaded, so the rows that
+              // arrive replace the skeleton rows in place.
+              <ul
+                aria-busy={showSkeleton || undefined}
+                aria-label={props.label}
+                className={jobFinderListRegionClassName}
+                data-list-collapsing={
+                  exiting.length > 0 || motion.size > 0 ? "" : undefined
+                }
+                data-list-flush-end={
+                  !hasTrailingContent && !showSkeleton ? "" : undefined
+                }
+                onBlur={() => {
+                  rowFocused.current = false;
+                }}
+                onFocus={(event) => {
+                  rowFocused.current =
+                    event.target.closest("[data-list-row-id]") !== null;
+                }}
+                ref={listRef}
+                style={
+                  drawWindow && !showSkeleton
+                    ? { position: "relative", height: totalWindowSize }
+                    : undefined
+                }
+              >
+                {showSkeleton ? (
+                  <LoadingPlaceholder
+                    immediate={props.immediatePlaceholder ?? false}
+                  >
+                    {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+                      <Fragment key={`skeleton-${index}`}>
+                        {props.renderSkeletonRow ? (
+                          props.renderSkeletonRow(index)
+                        ) : (
+                          <ListRowSkeleton index={index} />
+                        )}
+                      </Fragment>
+                    ))}
+                  </LoadingPlaceholder>
+                ) : drawWindow ? (
+                  <>
+                    {windowItems.map((item) => {
+                      const row = rows[item.index];
+                      if (!row) return null;
+                      return (
+                        <Fragment key={row.id}>
+                          {props.renderRow(row, {
+                            active: row.id === props.activeId,
+                            checked: isSelected(props.selection, row.id),
+                            last: item.index === rows.length - 1,
+                            index: item.index,
+                            top: item.start,
+                            setSize: props.totalCapped ? -1 : props.total,
+                            motion: motion.get(row.id),
+                          })}
+                        </Fragment>
+                      );
+                    })}
+                  </>
+                ) : (
+                  withExiting(rows, exiting).map((entry) =>
+                    "exiting" in entry ? (
+                      <Fragment key={`exiting-${entry.row.id}`}>
+                        {props.renderRow(entry.row, {
+                          active: false,
+                          checked: false,
+                          exiting: true,
                         })}
                       </Fragment>
-                    );
-                  })}
-                </>
-              ) : (
-                withExiting(rows, exiting).map((entry) =>
-                  "exiting" in entry ? (
-                    <Fragment key={`exiting-${entry.row.id}`}>
-                      {props.renderRow(entry.row, {
-                        active: false,
-                        checked: false,
-                        exiting: true,
-                      })}
-                    </Fragment>
-                  ) : (
-                    <Fragment key={entry.id}>
-                      {props.renderRow(entry, {
-                        active: entry.id === props.activeId,
-                        checked: isSelected(props.selection, entry.id),
-                      })}
-                    </Fragment>
-                  ),
-                )
-              )}
-            </ul>
-          )}
-          {hasMore || showSkeleton ? null : props.footer}
-          {props.endNote &&
-          !props.footer &&
-          !hasMore &&
-          !showSkeleton &&
-          !showEmpty &&
-          !props.error &&
-          rows.length > 0 ? (
-            <p
-              className="px-4 py-3 text-(length:--text-small) text-foreground-soft"
-              data-list-end
-            >
-              {props.endNote}
-            </p>
-          ) : null}
-          {hasMore ? (
-            <div
-              className="py-4 text-center text-(length:--text-small) text-foreground-muted"
-              ref={sentinel}
-            >
-              Loading more…
-            </div>
-          ) : null}
+                    ) : (
+                      <Fragment key={entry.id}>
+                        {props.renderRow(entry, {
+                          active: entry.id === props.activeId,
+                          checked: isSelected(props.selection, entry.id),
+                          last: entry === rows[rows.length - 1],
+                        })}
+                      </Fragment>
+                    ),
+                  )
+                )}
+              </ul>
+            )}
+            {hasMore || showSkeleton ? null : props.footer}
+            {showEndNote ? (
+              <p
+                className="px-4 py-3 text-(length:--text-small) text-foreground-soft"
+                data-list-end
+              >
+                {props.endNote}
+              </p>
+            ) : null}
+            {hasMore ? (
+              <div
+                className="py-4 text-center text-(length:--text-small) text-foreground-muted"
+                ref={sentinel}
+              >
+                Loading more…
+              </div>
+            ) : null}
+          </div>
+          <ListScrollbar
+            contentRef={listRef}
+            observeKey={showEmpty ? "empty" : "list"}
+            scrollRef={scrollRef}
+            syncKey={`${rows.length}:${totalWindowSize}:${showEmpty ? 1 : 0}:${showSkeleton ? 1 : 0}:${hasTrailingContent ? 1 : 0}:${showColumnHeaders ? 1 : 0}`}
+          />
         </div>
       </section>
     </ListModeContext.Provider>

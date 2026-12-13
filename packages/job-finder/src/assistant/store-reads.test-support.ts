@@ -9,6 +9,7 @@ import { createJobCommandRunner, savePageJobs } from "../job-commands";
 import { createNeedsYouCommandRunner } from "../applications/needs-you-commands";
 import { harnessInputs } from "../profile-service.test-support";
 import type { AssistantHostPorts } from "./ports";
+import { readCurrentResumeImportRun } from "../internal/profile-workspace-state";
 
 const fixtures = new Map<object, ReturnType<typeof makeReads>>();
 afterEach(() => {
@@ -19,7 +20,9 @@ afterEach(() => {
 function makeReads(service: object) {
   const inputs = harnessInputs.get(service);
   if (!inputs)
-    throw new Error("Use a profile service harness or supply explicit read ports.");
+    throw new Error(
+      "Use a profile service harness or supply explicit read ports.",
+    );
   const { repository, documentManager, jobSites } = inputs;
   const store = openJobStore(":memory:");
   const jobs = createJobCommandRunner({ store });
@@ -39,6 +42,13 @@ function makeReads(service: object) {
       return tracker.list(input as never) as never;
     if (name === "get_application")
       return tracker.getRow((input as { jobId: number }).jobId) as never;
+    if (name === "list_tracker_agenda") {
+      const { days = 14, limit = 40 } = input as {
+        days?: number;
+        limit?: number;
+      };
+      return tracker.agenda(days, limit) as never;
+    }
     if (name === "list_shortlisted") {
       const page = store.listJobs(input as never);
       return {
@@ -103,7 +113,9 @@ function makeReads(service: object) {
         repository.getSettings(),
         repository.getProfileSetupState(),
         repository.getActivityControl(),
-        repository.getLatestResumeImportRun(),
+        repository
+          .getProfile()
+          .then((profile) => readCurrentResumeImportRun(repository, profile)),
       ]);
       const [latestResumeImportReviewCandidates, bundles] =
         latestResumeImportRun

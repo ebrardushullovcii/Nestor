@@ -1,7 +1,7 @@
 import { dateRangePattern, experienceSectionAliases } from "./constants";
 import {
   cleanLine,
-  findSectionBodyLinesByAliases,
+  findAllSectionBodiesByAliases,
   isBulletLine,
   normalizeLocationLabel,
   splitInlineBulletLine,
@@ -124,8 +124,12 @@ function parseCompanyAndLocation(segment: string): {
   };
 }
 
+function stripMarkdownEmphasis(value: string): string {
+  return value.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1");
+}
+
 function cleanCompanyName(value: string | null | undefined): string {
-  return cleanLine(value ?? "")
+  return cleanLine(stripMarkdownEmphasis(value ?? ""))
     .replace(
       /\s+[–—-]\s*(?:\d{1,2}\/\d{4}|\d{4}(?:-\d{2}(?:-\d{2})?)?)\s*$/i,
       "",
@@ -326,7 +330,9 @@ function parseDateRange(line: string) {
 
   const startDate = match[1] ?? null;
   const rawEndDate = match[2] ?? null;
-  const isCurrent = rawEndDate ? /current|present/i.test(rawEndDate) : false;
+  const isCurrent = rawEndDate
+    ? /current|present|ongoing|now/i.test(rawEndDate)
+    : false;
 
   return { startDate, endDate: isCurrent ? null : rawEndDate, isCurrent };
 }
@@ -413,28 +419,99 @@ function hasPollutedTitleSignals(value: string): boolean {
   );
 }
 
+function stripTrailingCompanyTenureDates(line: string): string {
+  return cleanLine(
+    stripMarkdownEmphasis(line)
+      .replace(new RegExp(`\\s*\\(\\s*${dateRangePattern.source}\\s*\\)\\s*$`, "i"), "")
+      .replace(new RegExp(`\\s*[|·•–—-]\\s*${dateRangePattern.source}\\s*$`, "i"), ""),
+  );
+}
+
 function isCompanyMarkerLine(line: string): boolean {
-  const cleaned = cleanLine(line.replace(/^[^A-Za-z0-9]+/, ""));
-  if (looksLikeRoleTitle(cleaned.split(/\s+[–—-]\s+/)[0] ?? "")) return false;
-  return /^[A-Za-z0-9&.'()/-]+(?:\s+[A-Za-z0-9&.'()/-]+)*\s*[–—-]\s*[A-Z][A-Za-z\s.'-]+,\s*[A-Z][A-Za-z\s.'-]+$/.test(
-    cleaned,
+  if (isBulletLine(line)) return false;
+  const cleaned = cleanLine(
+    stripTrailingCompanyTenureDates(line).replace(/^[^A-Za-z0-9]+/, ""),
+  );
+  if (!cleaned || /[.!?]$/.test(cleaned)) {
+    return false;
+  }
+  if (looksLikeRoleTitle(cleaned.split(/\s+[–—-]\s+|,/)[0] ?? "")) return false;
+  if (
+    /^[A-Za-z0-9&.'()/-]+(?:\s+[A-Za-z0-9&.'()/-]+)*\s*[–—|-]\s*[A-Z][A-Za-z\s.'-]+,\s*[A-Z][A-Za-z\s.'-]+$/.test(
+      cleaned,
+    )
+  ) {
+    return true;
+  }
+  if (isLocationOnlyLine(cleaned)) {
+    return false;
+  }
+  const commaParts = cleaned
+    .split(",")
+    .map((part) => cleanLine(part))
+    .filter(Boolean);
+  if (commaParts.length === 3) {
+    const companyCandidate = commaParts[0] ?? "";
+    const locationCandidate = commaParts.slice(1).join(", ");
+    return (
+      companyCandidate.length > 0 &&
+      companyCandidate.split(/\s+/).length <= 6 &&
+      !looksLikeRoleTitle(companyCandidate) &&
+      !isLocationOnlyLine(companyCandidate) &&
+      isLocationOnlyLine(locationCandidate)
+    );
+  }
+  return false;
+}
+
+function isCompanyTenureHeaderLine(
+  line: string,
+  nextLine: string | undefined,
+): boolean {
+  if (!nextLine || !dateRangePattern.test(line)) {
+    return false;
+  }
+  const withoutDates = stripTrailingCompanyTenureDates(line);
+  if (!withoutDates || withoutDates === cleanLine(stripMarkdownEmphasis(line))) {
+    return false;
+  }
+  return (
+    isCompanyMarkerLine(withoutDates) &&
+    dateRangePattern.test(nextLine) &&
+    looksLikeRoleTitle(nextLine.replace(dateRangePattern, ""))
   );
 }
 
 function parseCompanyMarker(line: string) {
-  const cleaned = cleanLine(line.replace(/^[^A-Za-z0-9]+/, ""));
+  const cleaned = cleanLine(
+    stripTrailingCompanyTenureDates(line).replace(/^[^A-Za-z0-9]+/, ""),
+  );
   const match = cleaned.match(
-    /^([A-Za-z0-9&.'()/-]+(?:\s+[A-Za-z0-9&.'()/-]+)*)\s*[–—-]\s*([A-Z][A-Za-z\s.'-]+,\s*[A-Z][A-Za-z\s.'-]+)$/,
+    /^([A-Za-z0-9&.'()/-]+(?:\s+[A-Za-z0-9&.'()/-]+)*)\s*[–—|-]\s*([A-Z][A-Za-z\s.'-]+,\s*[A-Z][A-Za-z\s.'-]+)$/,
   );
 
-  if (!match) {
-    return { companyName: null, location: null };
+  if (match) {
+    return {
+      companyName: cleanCompanyName(match[1] ?? "") || null,
+      location: normalizeLocationLabel(match[2] ?? null),
+    };
   }
 
-  return {
-    companyName: cleanCompanyName(match[1] ?? "") || null,
-    location: normalizeLocationLabel(match[2] ?? null),
-  };
+  const commaParts = cleaned
+    .split(",")
+    .map((part) => cleanLine(part))
+    .filter(Boolean);
+  if (commaParts.length >= 3) {
+    const locationCandidate = commaParts.slice(1).join(", ");
+    if (isLocationOnlyLine(locationCandidate)) {
+      return {
+        companyName: cleanCompanyName(commaParts[0] ?? "") || null,
+        location: normalizeLocationLabel(locationCandidate),
+      };
+    }
+  }
+
+  return { companyName: null, location: null };
 }
 
 function parseExperienceHeader(
@@ -715,7 +792,10 @@ function findExperienceHeaderStart(
 
 function splitExperienceBlocks(lines: readonly string[]): string[][] {
   const dateLineIndexes = lines.flatMap((line, index) =>
-    dateRangePattern.test(line) ? [index] : [],
+    dateRangePattern.test(line) &&
+    !isCompanyTenureHeaderLine(line, lines[index + 1])
+      ? [index]
+      : [],
   );
   const headerStarts = dateLineIndexes.map((dateLineIndex) =>
     Math.max(0, findExperienceHeaderStart(lines, dateLineIndex)),
@@ -797,12 +877,16 @@ function parseStackedExperienceHeader(
 const LOCATION_ONLY_LINE_PATTERN =
   /^(?:(?:remote|hybrid|on-?site)|[\p{L}][\p{L}\s.'’-]{1,30}(?:,\s*[\p{L}][\p{L}\s.'’-]{1,30}){1,2}(?:\s*(?:[·|/•-]|\(|,)\s*(?:remote|hybrid|on-?site)\)?)?)$/iu;
 
+const COMPANY_ENTITY_HINT_PATTERN =
+  /\b(?:inc|llc|l\.l\.c|ltd|gmbh|ag|se|sa|bv|nv|plc|corp|corporation|company|group|labs|systems|studio|studios|technologies|solutions|consulting|services|holdings|partners|interactive|analytics|ventures)\b\.?/i;
+
 export function isLocationOnlyLine(line: string): boolean {
   const trimmed = stripBulletPrefix(cleanLine(line));
   return (
     trimmed.length > 0 &&
     trimmed.length <= 80 &&
     !roleTitlePattern.test(trimmed) &&
+    !COMPANY_ENTITY_HINT_PATTERN.test(trimmed.split(",")[0] ?? "") &&
     trimmed.split(/\s+/u).length <= 6 &&
     LOCATION_ONLY_LINE_PATTERN.test(trimmed)
   );
@@ -909,125 +993,164 @@ function inferUndatedExperienceEntries(
   return entries;
 }
 
-export function inferExperienceEntries(resumeText: string) {
-  const sectionLines = normalizeExperienceSectionLines(
-    findSectionBodyLinesByAliases(
-      splitLines(resumeText),
-      experienceSectionAliases,
-    ),
-  );
-  let previousCompanyContext: {
-    companyName: string | null;
-    location: string | null;
-  } | null = null;
-  const datedEntries = splitExperienceBlocks(sectionLines)
-    .map((block) => {
-      const companyContext = isCompanyMarkerLine(block[0] ?? "")
-        ? parseCompanyMarker(block[0] ?? "")
-        : null;
-      const normalizedBlock = block
-        .map((line) => cleanLine(line))
-        .filter(Boolean);
-      const dateLineIndex = normalizedBlock.findIndex((line) =>
-        dateRangePattern.test(line),
-      );
-      const dateLine =
-        dateLineIndex === -1
-          ? companyContext
-            ? (normalizedBlock[1] ?? "")
-            : (normalizedBlock[0] ?? "")
-          : (normalizedBlock[dateLineIndex] ?? "");
-      const headerContextLines = normalizedBlock.slice(
-        0,
-        dateLineIndex === -1 ? 1 : dateLineIndex,
-      );
-      const nonMarkerHeaderLine =
-        [...headerContextLines]
-          .reverse()
-          .find((line) => !isCompanyMarkerLine(line)) ?? null;
-      const headerLine = companyContext
-        ? (nonMarkerHeaderLine ?? dateLine)
-        : cleanLine(headerContextLines.join(" - ")) ||
-          (normalizedBlock[0] ?? "");
-      const parsedHeader =
-        parseStackedExperienceHeader(headerContextLines, dateLine) ??
-        parseExperienceHeader(headerLine, dateLine, companyContext);
-      const header = {
-        ...parsedHeader,
-        companyName:
-          parsedHeader.companyName ??
-          previousCompanyContext?.companyName ??
-          null,
-        location:
-          parsedHeader.location ??
-          (!parsedHeader.companyName
-            ? previousCompanyContext?.location
-            : null) ??
-          null,
-      };
-      if (header.companyName) {
-        previousCompanyContext = {
-          companyName: header.companyName,
-          location: header.location,
-        };
-      }
-      const rawDetailLines = block
-        .slice(
-          Math.max(
-            companyContext ? 2 : 1,
-            dateLineIndex === -1 ? (companyContext ? 2 : 1) : dateLineIndex + 1,
-          ),
-        )
-        .filter((line) => line.length > 0 && !isCompanyMarkerLine(line));
-      const detailLines = mergeWrappedDetailLines(rawDetailLines);
-      const firstDetailIsBullet = isBulletLine(rawDetailLines[0] ?? "");
-      const firstDetail = detailLines[0] ?? null;
-      const firstDetailIsLocation =
-        firstDetail !== null &&
-        !firstDetailIsBullet &&
-        isLocationOnlyLine(firstDetail);
-      const summaryLine =
-        !firstDetailIsBullet && !firstDetailIsLocation ? firstDetail : null;
-      const achievementLines =
-        summaryLine || firstDetailIsLocation
-          ? detailLines.slice(1)
-          : detailLines;
+function inferExperienceEmploymentType(
+  sectionHeading: string,
+  title: string | null,
+): string | null {
+  if (
+    /\bintern(?:ship)?s?\b/i.test(sectionHeading) ||
+    (title && /\b(?:intern|internship|co-op)\b/i.test(title))
+  ) {
+    return "Internship";
+  }
 
-      return {
-        companyName: cleanCompanyName(header.companyName) || null,
-        companyUrl: null,
-        title: header.title,
-        employmentType: null,
-        location:
-          header.location ??
-          (firstDetailIsLocation ? normalizeLocationLabel(firstDetail) : null),
-        workMode: header.workMode,
-        startDate: header.dateRange.startDate,
-        endDate: header.dateRange.endDate,
-        isCurrent: header.dateRange.isCurrent,
-        summary: summaryLine,
-        achievements: uniqueStrings(
-          achievementLines
-            .filter((line) => line.length >= 24)
-            .slice(0, MAX_EXPERIENCE_ACHIEVEMENTS),
-        ),
-        skills: inferExperienceSkills(block.join("\n"), resumeText),
-        domainTags: [],
-        peopleManagementScope: null,
-        ownershipScope: null,
-      };
-    })
-    .filter(
-      (entry) =>
-        (entry.title || entry.companyName || entry.summary) &&
-        !isLocationOnlyLine(entry.title ?? ""),
-    );
+  return null;
+}
+
+export function inferExperienceEntries(resumeText: string) {
+  const experienceSections = findAllSectionBodiesByAliases(
+    splitLines(resumeText),
+    experienceSectionAliases,
+  );
+  const datedEntries = experienceSections.flatMap((section) => {
+    const sectionLines = normalizeExperienceSectionLines(section.lines);
+    let previousCompanyContext: {
+      companyName: string | null;
+      location: string | null;
+    } | null = null;
+
+    return splitExperienceBlocks(sectionLines)
+      .map((block) => {
+        const companyContext = isCompanyMarkerLine(block[0] ?? "")
+          ? parseCompanyMarker(block[0] ?? "")
+          : null;
+        const normalizedBlock = block
+          .map((line) => cleanLine(line))
+          .filter(Boolean);
+        const dateSearchStart = companyContext ? 1 : 0;
+        const relativeDateIndex = normalizedBlock
+          .slice(dateSearchStart)
+          .findIndex((line) => dateRangePattern.test(line));
+        const dateLineIndex =
+          relativeDateIndex === -1 ? -1 : dateSearchStart + relativeDateIndex;
+        const dateLine =
+          dateLineIndex === -1
+            ? companyContext
+              ? (normalizedBlock[1] ?? "")
+              : (normalizedBlock[0] ?? "")
+            : (normalizedBlock[dateLineIndex] ?? "");
+        const headerContextLines = normalizedBlock.slice(
+          0,
+          dateLineIndex === -1 ? 1 : dateLineIndex,
+        );
+        const nonMarkerHeaderLine =
+          [...headerContextLines]
+            .reverse()
+            .find((line) => !isCompanyMarkerLine(line)) ?? null;
+        const headerLine = companyContext
+          ? (nonMarkerHeaderLine ?? dateLine)
+          : cleanLine(headerContextLines.join(" - ")) ||
+            (normalizedBlock[0] ?? "");
+        const parsedHeader =
+          parseStackedExperienceHeader(headerContextLines, dateLine) ??
+          parseExperienceHeader(headerLine, dateLine, companyContext);
+        const header = {
+          ...parsedHeader,
+          companyName:
+            parsedHeader.companyName ??
+            previousCompanyContext?.companyName ??
+            null,
+          location:
+            parsedHeader.location ??
+            (!parsedHeader.companyName
+              ? previousCompanyContext?.location
+              : null) ??
+            null,
+        };
+        if (header.companyName) {
+          previousCompanyContext = {
+            companyName: header.companyName,
+            location: header.location,
+          };
+        }
+        const rawDetailLines = block
+          .slice(
+            Math.max(
+              companyContext ? 2 : 1,
+              dateLineIndex === -1
+                ? companyContext
+                  ? 2
+                  : 1
+                : dateLineIndex + 1,
+            ),
+          )
+          .filter((line) => line.length > 0 && !isCompanyMarkerLine(line));
+        const detailLines = mergeWrappedDetailLines(rawDetailLines);
+        const firstDetailIsBullet = isBulletLine(rawDetailLines[0] ?? "");
+        const firstDetail = detailLines[0] ?? null;
+        const firstDetailIsLocation =
+          firstDetail !== null &&
+          !firstDetailIsBullet &&
+          isLocationOnlyLine(firstDetail);
+        const summaryLine =
+          !firstDetailIsBullet && !firstDetailIsLocation ? firstDetail : null;
+        const achievementLines =
+          summaryLine || firstDetailIsLocation
+            ? detailLines.slice(1)
+            : detailLines;
+
+        return {
+          companyName: cleanCompanyName(header.companyName) || null,
+          companyUrl: null,
+          title: header.title,
+          employmentType: inferExperienceEmploymentType(
+            section.heading,
+            header.title,
+          ),
+          location:
+            header.location ??
+            (firstDetailIsLocation
+              ? normalizeLocationLabel(firstDetail)
+              : null),
+          workMode: header.workMode,
+          startDate: header.dateRange.startDate,
+          endDate: header.dateRange.endDate,
+          isCurrent: header.dateRange.isCurrent,
+          summary: summaryLine,
+          achievements: uniqueStrings(
+            achievementLines
+              .filter((line) => line.length >= 24)
+              .slice(0, MAX_EXPERIENCE_ACHIEVEMENTS),
+          ),
+          skills: inferExperienceSkills(block.join("\n"), resumeText),
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        };
+      })
+      .filter(
+        (entry) =>
+          (entry.title || entry.companyName || entry.summary) &&
+          !isLocationOnlyLine(entry.title ?? ""),
+      );
+  });
 
   if (datedEntries.length > 0) {
     return datedEntries;
   }
 
-  return inferUndatedExperienceEntries(sectionLines, resumeText).filter(
-    (entry) => entry.title || entry.companyName || entry.summary,
-  );
+  return experienceSections
+    .flatMap((section) =>
+      inferUndatedExperienceEntries(
+        normalizeExperienceSectionLines(section.lines),
+        resumeText,
+      ).map((entry) => ({
+        ...entry,
+        employmentType: inferExperienceEmploymentType(
+          section.heading,
+          entry.title,
+        ),
+      })),
+    )
+    .filter((entry) => entry.title || entry.companyName || entry.summary);
 }

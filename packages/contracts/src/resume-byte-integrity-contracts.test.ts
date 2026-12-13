@@ -28,11 +28,18 @@ describe("resume byte integrity contracts", () => {
     ).toBe(false);
   });
 
-  it("requires provenance and ties PDF availability to it", () => {
+  it("requires provenance and ties PDF and Word availability to it", () => {
     const metadata = { fileName: "resume.pdf", level: null, textContent: null };
-    const verified = {
+    const verifiedPdf = {
       ...metadata,
       provenance: "verified_sent_pdf",
+      available: true,
+    };
+    const verifiedDocx = {
+      fileName: "resume.docx",
+      level: "aggressive" as const,
+      textContent: "Approved resume words",
+      provenance: "verified_sent_docx",
       available: true,
     };
     const archived = {
@@ -41,10 +48,26 @@ describe("resume byte integrity contracts", () => {
       available: true,
       matchesPreflightHash: false,
     };
-    expect(SentResumeSchema.parse(verified)).toEqual(verified);
+    expect(SentResumeSchema.parse(verifiedPdf)).toEqual(verifiedPdf);
+    expect(SentResumeSchema.parse(verifiedDocx)).toEqual(verifiedDocx);
     expect(SentResumeSchema.parse(archived)).toEqual(archived);
     expect(
-      SentResumeSchema.safeParse({ ...verified, available: false }).success,
+      SentResumeSchema.safeParse({ ...verifiedPdf, available: false }).success,
+    ).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({ ...verifiedDocx, available: false }).success,
+    ).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({
+        ...verifiedDocx,
+        filePath: "/other.docx",
+      }).success,
+    ).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({
+        ...verifiedDocx,
+        matchesPreflightHash: true,
+      }).success,
     ).toBe(false);
     expect(
       SentResumeSchema.safeParse({ ...metadata, available: true }).success,
@@ -53,6 +76,12 @@ describe("resume byte integrity contracts", () => {
       SentResumeSchema.safeParse({
         ...archived,
         provenance: "verified_sent_pdf",
+      }).success,
+    ).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({
+        ...archived,
+        provenance: "verified_sent_docx",
       }).success,
     ).toBe(false);
     expect(
@@ -167,5 +196,54 @@ describe("resume byte integrity contracts", () => {
         sha256: "bad",
       }).success,
     ).toBe(false);
+    expect(
+      ApplicationResumeArtifactSchema.safeParse({
+        id: "application_resume_1",
+        jobId: "job_1",
+        source: "tailored_export",
+        fileName: "resume.pdf",
+        filePath: "/tmp/resume.pdf",
+        approvedAt: "2026-07-30T12:00:00.000Z",
+        sha256,
+        docx: {
+          fileName: "resume.docx",
+          filePath: "/tmp/resume.docx",
+          sha256: "bad",
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts an optional companion docx artifact with 64-hex SHA-256", () => {
+    const docxSha = "b".repeat(64);
+    const parsed = ApplicationResumeArtifactSchema.parse({
+      id: "application_resume_1",
+      jobId: "job_1",
+      source: "tailored_export",
+      fileName: "resume.pdf",
+      filePath: "/tmp/resume.pdf",
+      approvedAt: "2026-07-30T12:00:00.000Z",
+      sha256,
+      docx: {
+        fileName: "resume.docx",
+        filePath: "/tmp/resume.docx",
+        sha256: docxSha,
+      },
+    });
+    expect(parsed.docx).toEqual({
+      fileName: "resume.docx",
+      filePath: "/tmp/resume.docx",
+      sha256: docxSha,
+    });
+    const legacy = ApplicationResumeArtifactSchema.parse({
+      id: "application_resume_2",
+      jobId: "job_1",
+      source: "original_upload",
+      fileName: "resume.pdf",
+      filePath: "/tmp/resume.pdf",
+      approvedAt: null,
+      sha256,
+    });
+    expect(legacy.docx).toBeUndefined();
   });
 });

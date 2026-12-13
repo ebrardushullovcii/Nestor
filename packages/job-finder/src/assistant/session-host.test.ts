@@ -1,4 +1,8 @@
-import { AI_ACCESS_STEPS, ModelRequestHttpError } from "@nestor/ai-providers";
+import {
+  AI_ACCESS_STEPS,
+  AiProviderNotConfiguredError,
+  ModelRequestHttpError,
+} from "@nestor/ai-providers";
 import { assistantTestReads } from "./store-reads.test-support";
 import {
   ApplicationDetailsSchema,
@@ -30,6 +34,10 @@ import {
 } from "@nestor/agent-runtime";
 
 import { assembleModelInput } from "./context-assembly";
+import {
+  needsYouCommandTools,
+  type RunNeedsYouCommand,
+} from "./needs-you-commands";
 import { ASSISTANT_SYSTEM_PROMPT, buildProfileDigest } from "./prompt";
 import { buildAssistantToolCatalog } from "./tools";
 import {
@@ -1301,7 +1309,9 @@ describe("assistant session host", () => {
       Promise.resolve(
         name === "application_needs"
           ? [{ id: needId, prompt: "Sign in to continue" }]
-          : value,
+          : name === "get_need"
+            ? null
+            : value,
       ),
     ) as unknown as AssistantHostPorts["readCommand"];
     const conversation = await host.createConversation();
@@ -1346,13 +1356,25 @@ describe("assistant session host", () => {
     const value = storedApplication();
     ports.readCommand = vi.fn((name: string) =>
       Promise.resolve(
-        name === "application_needs" ? [{ id: 11, prompt: "Sign in" }] : value,
+        name === "application_needs"
+          ? [{ id: 11, prompt: "Sign in" }]
+          : name === "get_need"
+            ? null
+            : value,
       ),
     ) as unknown as AssistantHostPorts["readCommand"];
     const first = await host.createConversation();
     const second = await host.createConversation();
     await installApplicationWatch(host, first.id);
     await installApplicationWatch(host, second.id);
+    // Each chat hears the sign-in once before the app closes.
+    await host.checkWatches();
+    for (const conversation of [first, second])
+      await waitFor(
+        () => host.readConversation({ conversationId: conversation.id }),
+        (view) => view.activeTurn === null,
+      );
+    expect(chat).toHaveBeenCalledTimes(2);
     await host.shutdown();
     const options = (
       host as unknown as {
@@ -1363,7 +1385,7 @@ describe("assistant session host", () => {
     hosts.push(recovered);
     await recovered.recover();
     await recovered.checkWatches();
-    expect(chat).not.toHaveBeenCalled();
+    expect(chat).toHaveBeenCalledTimes(2);
     value.application.state = "running";
     await recovered.checkWatches();
     value.application.state = "uncertain";
@@ -1373,7 +1395,7 @@ describe("assistant session host", () => {
         () => recovered.readConversation({ conversationId: conversation.id }),
         (view) => view.activeTurn === null,
       );
-    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat).toHaveBeenCalledTimes(4);
     for (const conversation of [first, second]) {
       const notes = JSON.stringify(
         (await repository.listMessages(conversation.id, { limit: 100 }))
@@ -1381,6 +1403,275 @@ describe("assistant session host", () => {
       );
       expect(notes).toContain("do not send again");
     }
+  });
+
+  /**
+   * Application 7 waits on a sign-in (step 11) the person started elsewhere;
+   * `pending` is whether Apply has yet to claim its page check.
+   */
+  function signInWorld(ports: ReturnType<typeof setup>["ports"]) {
+    const value = storedApplication();
+    const world = { value, pending: true };
+    ports.readCommand = vi.fn((name: string) =>
+      Promise.resolve(
+        name === "application_needs"
+          ? value.application.state === "needs_you"
+            ? [{ id: 11, kind: "sign_in", prompt: "Sign in" }]
+            : []
+          : name === "get_need"
+            ? {
+                applications: [
+                  {
+                    id: 7,
+                    state: value.application.state,
+                    ...(world.pending ? { checkPending: true } : {}),
+                  },
+                ],
+              }
+            : value,
+      ),
+    ) as unknown as AssistantHostPorts["readCommand"];
+    const executeAction = vi.fn(() => Promise.resolve(undefined));
+    ports.executeAction = executeAction;
+    return { world, executeAction };
+  }
+
+  function stopApplicationCalls(executeAction: ReturnType<typeof vi.fn>) {
+    return executeAction.mock.calls.filter(
+      ([action]) => action === "stop-application",
+    );
+  }
+
+  async function followApplication(
+    host: AssistantSessionHost,
+    conversationId: string,
+  ) {
+    const input = {
+      conversationId,
+      run: { kind: "apply_run" as const, id: "7", jobIds: ["3"] },
+      note: "Apply's page check for Needs you step 11",
+      sourceMessageId: null,
+      turnId: "turn_check",
+      follow: true,
+    };
+    await (
+      host as unknown as { watch: (value: typeof input) => Promise<void> }
+    ).watch(input);
+  }
+
+  it("follows a check_need recheck without owning the application: Stop and delete leave it running", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const calls = [
+      { name: "load_tools", arguments: JSON.stringify({ names: ["check_need"] }) },
+      { name: "check_need", arguments: JSON.stringify({ id: 11 }) },
+    ];
+    // The turn stays live after check_need until the test lets it answer.
+    let answer: (() => void) | null = null;
+    const chat = vi.fn(() => {
+      const action = calls.shift();
+      if (!action)
+        return new Promise<{ content: string }>((resolve) => {
+          answer = () => resolve({ content: "Apply is checking that page." });
+        });
+      return Promise.resolve({
+        toolCalls: [
+          { id: action.name, type: "function" as const, function: action },
+        ],
+      });
+    });
+    const { host, ports, repository } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({ chatWithTools: chat }),
+      },
+    });
+    const { world, executeAction } = signInWorld(ports);
+    const run = vi.fn((name: string) =>
+      Promise.resolve(
+        name === "check_need"
+          ? false
+          : {
+              checkPending: true,
+              applications: [
+                {
+                  id: 7,
+                  jobId: 3,
+                  title: "Designer",
+                  company: "Synthetic",
+                  state: "needs_you",
+                  checkPending: true,
+                },
+              ],
+            },
+      ),
+    );
+    ports.commands = needsYouCommandTools(
+      run as unknown as RunNeedsYouCommand,
+    );
+    const { conversationId } = await host.sendMessage({
+      conversationId: null,
+      clientMessageId: "c_check_need",
+      text: "Is my sign-in clear?",
+      context: context(),
+    });
+    await waitFor(
+      () => answer,
+      (value) => value !== null,
+    );
+    expect(run).toHaveBeenCalledWith("get_need", { id: 11 });
+    const [operation] = await repository.listOperations(conversationId, {
+      runOnly: true,
+    });
+    expect(operation).toMatchObject({
+      status: "started",
+      run: { kind: "apply_run", id: "7", followOnly: true },
+    });
+    const turns = chat.mock.calls.length;
+    // Still waiting for Apply to claim the page: not a result.
+    await host.checkWatches();
+    expect(chat).toHaveBeenCalledTimes(turns);
+    // Stop, while the turn that followed it is still live, ends the
+    // follow-up; the person's application is not stopped.
+    await host.stop(conversationId);
+    answer!();
+    await waitFor(
+      () => host.readConversation({ conversationId }),
+      (view) => view.activeTurn === null,
+    );
+    expect(stopApplicationCalls(executeAction)).toEqual([]);
+    const ended = await repository.getOperation(operation!.id);
+    expect(ended?.status).toBe("cancelled");
+    expect(ended?.resultSummary).toContain("was not stopped");
+    world.pending = false;
+    await host.checkWatches();
+    expect(chat).toHaveBeenCalledTimes(turns);
+    // Nothing comes back after a restart either.
+    await host.recover();
+    expect(
+      (host as unknown as { watches: Map<string, unknown> }).watches.size,
+    ).toBe(0);
+    // Following again, then deleting the chat, still leaves Apply alone.
+    await followApplication(host, conversationId);
+    await host.deleteConversation(conversationId);
+    expect(stopApplicationCalls(executeAction)).toEqual([]);
+  });
+
+  it("reports a followed check on the first poll after it settles, once", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const chat = vi.fn(() => Promise.resolve({ content: "Still a sign-in." }));
+    const { host, ports } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({ chatWithTools: chat }),
+      },
+    });
+    const { world } = signInWorld(ports);
+    const conversation = await host.createConversation();
+    await followApplication(host, conversation.id);
+    const check = async () => {
+      await host.checkWatches();
+      await waitFor(
+        () => host.readConversation({ conversationId: conversation.id }),
+        (view) => view.activeTurn === null,
+      );
+    };
+    await check();
+    expect(chat).not.toHaveBeenCalled();
+    // Apply claimed and read the page between two polls; the site still asks
+    // to sign in. That is the result, with no grace period.
+    world.pending = false;
+    world.value.application.attempt = 3;
+    await check();
+    expect(chat).toHaveBeenCalledTimes(1);
+    await check();
+    // A second check_need on the same step joins the same watch and reports
+    // the next result once.
+    await followApplication(host, conversation.id);
+    world.value.application.state = "submitted";
+    await check();
+    await check();
+    expect(chat).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels only a run the chat owns, per conversation, including after a restart", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { host, ports, repository } = setup();
+    const { executeAction } = signInWorld(ports);
+    const following = await host.createConversation();
+    const owning = await host.createConversation();
+    await followApplication(host, following.id);
+    await installApplicationWatch(host, owning.id);
+    await host.shutdown();
+    const options = (
+      host as unknown as {
+        options: ConstructorParameters<typeof AssistantSessionHost>[0];
+      }
+    ).options;
+    const recovered = new AssistantSessionHost(options);
+    hosts.push(recovered);
+    await recovered.recover();
+    await recovered.stop(following.id);
+    expect(stopApplicationCalls(executeAction)).toEqual([]);
+    await recovered.stop(owning.id);
+    expect(stopApplicationCalls(executeAction)).toEqual([
+      ["stop-application", { id: 7 }],
+    ]);
+    // Owning wins when one chat both follows and starts work on a run.
+    const both = await recovered.createConversation();
+    await followApplication(recovered, both.id);
+    await installApplicationWatch(recovered, both.id);
+    const [operation] = await repository.listOperations(both.id, {
+      runOnly: true,
+    });
+    expect(operation?.run).not.toHaveProperty("followOnly");
+    await recovered.deleteConversation(both.id);
+    expect(stopApplicationCalls(executeAction)).toHaveLength(2);
+  });
+
+  it("after a restart, reports a followed step that settled unreported and never repeats a reported one", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const chat = vi.fn(() => Promise.resolve({ content: "Still a sign-in." }));
+    const { host, ports } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({ chatWithTools: chat }),
+      },
+    });
+    const { world } = signInWorld(ports);
+    const unreported = await host.createConversation();
+    const reported = await host.createConversation();
+    await followApplication(host, unreported.id);
+    await followApplication(host, reported.id);
+    // Only the second chat heard the result before the app closed.
+    (
+      host as unknown as { watches: Map<string, unknown> }
+    ).watches.delete(`${unreported.id}:application:7`);
+    world.pending = false;
+    world.value.application.attempt = 3;
+    await host.checkWatches();
+    await waitFor(
+      () => host.readConversation({ conversationId: reported.id }),
+      (view) => view.activeTurn === null,
+    );
+    expect(chat).toHaveBeenCalledTimes(1);
+    await host.shutdown();
+    const options = (
+      host as unknown as {
+        options: ConstructorParameters<typeof AssistantSessionHost>[0];
+      }
+    ).options;
+    const recovered = new AssistantSessionHost(options);
+    hosts.push(recovered);
+    await recovered.recover();
+    await recovered.checkWatches();
+    for (const conversation of [unreported, reported])
+      await waitFor(
+        () => recovered.readConversation({ conversationId: conversation.id }),
+        (view) => view.activeTurn === null,
+      );
+    expect(chat).toHaveBeenCalledTimes(2);
+    await recovered.checkWatches();
+    expect(chat).toHaveBeenCalledTimes(2);
   });
 
   it("never lets a note from Job Finder authorize applications", async () => {
@@ -1605,6 +1896,25 @@ describe("assistant session host", () => {
       kind: "outage",
       text: `${AI_ACCESS_STEPS.funding} Your message is kept; send it again once that is done.`,
     });
+  });
+
+  it("distinguishes a missing AI configuration from an HTTP 404", async () => {
+    const { host } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: () => Promise.reject(new AiProviderNotConfiguredError()),
+        }),
+      },
+    });
+    const { conversationId } = await sendAndWait(host, "Hello");
+    const { messages } = await host.readConversation({ conversationId });
+    const notice = reply(messages).parts[0];
+    expect(notice).toMatchObject({
+      type: "notice",
+      text: expect.stringContaining("Settings > AI"),
+    });
+    expect(JSON.stringify(notice)).not.toContain("404");
   });
 
   it("reports an unavailable model as an outage, never as setup", async () => {
@@ -1835,5 +2145,91 @@ describe("assistant session host", () => {
       new Error("That application was not found."),
     );
     await expect(noteChange!("7", "Phone")).resolves.toBeUndefined();
+  });
+
+  it("preserves focused role, mentions and reversible receipts across navigation and restart without duplicate entries", async () => {
+    const { repository, harness, ports } = setup();
+    const host = new AssistantSessionHost({
+      repository,
+      service: harness.service,
+      ports,
+      resolveModel: () => ({
+        kind: "ready",
+        handle: createScriptedAssistantModelHandle(),
+      }),
+      publish: () => undefined,
+      log: () => undefined,
+    });
+    hosts.push(host);
+
+    const focusedContext = context({
+      screen: "discovery",
+      route: "/job-finder/discovery?job=15",
+      focus: { kind: "job", id: "15", label: "Staff Designer" },
+      list: {
+        listKind: "jobs",
+        selectedIds: [],
+        displayedIds: ["15"],
+        filteredIds: ["15"],
+        totalFilteredCount: 1,
+        filterSummary: null,
+        campaignId: null,
+      },
+      mentions: [{ kind: "job", id: "22", label: "Lead Designer" }],
+    });
+    const first = await host.sendMessage({
+      conversationId: null,
+      clientMessageId: "nav_focus_1",
+      text: "What is my headline?",
+      context: focusedContext,
+    });
+    await waitFor(
+      () => host.readConversation({ conversationId: first.conversationId }),
+      (view) => view.activeTurn === null,
+    );
+    // Repeat on the same screen, then make an editable change so a receipt exists.
+    await host.sendMessage({
+      conversationId: first.conversationId,
+      clientMessageId: "nav_focus_2",
+      text: "Change my headline to Principal Designer",
+      context: focusedContext,
+    });
+    await waitFor(
+      () => host.readConversation({ conversationId: first.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.filter((m) => m.role === "assistant").length >= 2,
+    );
+    await host.shutdown();
+
+    // Restart on the same repository and check pinned lists & reversible receipts.
+    const restarted = new AssistantSessionHost({
+      repository,
+      service: harness.service,
+      ports,
+      resolveModel: () => ({
+        kind: "ready",
+        handle: createScriptedAssistantModelHandle(),
+      }),
+      publish: () => undefined,
+      log: () => undefined,
+    });
+    hosts.push(restarted);
+    await restarted.recover();
+
+    const pinned = await (
+      restarted as unknown as {
+        describeOrderedLists: (id: string) => Promise<string | null>;
+      }
+    ).describeOrderedLists(first.conversationId);
+    expect(pinned).toContain("Focused on screen");
+    expect(pinned).toContain("[15]");
+    expect(pinned).toContain("Mentioned in message");
+    expect(pinned).toContain("[22]");
+    // Repeated sends on the same focused/mentioned screen should deduplicate.
+    expect(pinned?.match(/Focused on screen/gu)).toHaveLength(1);
+    expect(pinned?.match(/Mentioned in message/gu)).toHaveLength(1);
+    expect(pinned).toContain("Recent reversible changes");
+    expect(pinned).toContain("Change the headline");
   });
 });

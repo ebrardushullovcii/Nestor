@@ -14,6 +14,7 @@ import {
   createDailyRunStore,
   openJobStore,
   createSearchSourcesStore,
+  readPersistedJobSearchStatus,
 } from "@nestor/db/job-store";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -767,7 +768,7 @@ test.each([
   ],
   ["fitJobs auth error (HTTP 401)", "fitJobs", 401, "Invalid API key"],
 ] as const)(
-  "search aborted by AI provider %s finishes as failed instead of done",
+  "provider %s records the interrupted work and preserves completed site reads",
   async (_label, stage, status, providerText) => {
     const store = openJobStore(":memory:");
     stores.push(store);
@@ -869,12 +870,26 @@ test.each([
         { timeout: 5_000 },
       );
       const finalRecord = store.searches.get(started.id);
-      expect(finalRecord?.state).toBe("failed");
+      expect(finalRecord?.state).toBe(stage === "readListings" ? "failed" : "done");
       expect(finalRecord?.error).toBe(
         status === 402
           ? AI_ACCESS_MESSAGES.funding
           : AI_ACCESS_MESSAGES.authentication,
       );
+      if (stage === "fitJobs") {
+        const expected = {
+          search: { id: started.id, state: "done", sourcesDone: 1, found: 1 },
+          fitChecking: 1,
+          fitError: AI_ACCESS_MESSAGES.authentication,
+        };
+        expect(runner.status()).toMatchObject(expected);
+        expect(store.unscoredJobIds(2)).toHaveLength(1);
+        expect(createSearchSourcesStore(store).unfinishedIds(started.id)).toEqual([]);
+        runner.suspend();
+        expect(readPersistedJobSearchStatus(store)).toMatchObject(expected);
+      } else {
+        expect(store.countJobs({ stage: "found" })).toBe(0);
+      }
     } finally {
       runner.stop();
     }

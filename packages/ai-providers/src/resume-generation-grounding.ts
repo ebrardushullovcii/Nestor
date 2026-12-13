@@ -33,6 +33,7 @@ export interface ParsedEvidenceLinkedText {
   text: string;
   evidenceRefs: string[];
   inferred: boolean;
+  assumption: string | null;
   jobRef: string | null;
   sourceAchievementIds: string[];
 }
@@ -346,12 +347,21 @@ export function parseEvidenceLinkedText(
   const sourceIds = z
     .array(EvidenceReferenceSchema)
     .safeParse(structured?.sourceAchievementIds ?? []);
+  const assumption =
+    structured?.inferred === false
+      ? null
+      : normalizeNullableText(structured?.assumption);
+  const inferred =
+    structured?.inferred === false
+      ? false
+      : structured?.inferred === true || Boolean(assumption);
   return {
     text,
     evidenceRefs: parsedRefs.success
       ? Array.from(new Set(parsedRefs.data))
       : [],
-    inferred: structured?.inferred === true,
+    inferred,
+    assumption,
     jobRef: normalizeNullableText(structured?.jobRef),
     sourceAchievementIds: sourceIds.success
       ? Array.from(new Set(sourceIds.data))
@@ -864,11 +874,11 @@ export function describeAggressiveResumeEditPolicy(
     return null;
   }
   return [
-    "This draft uses aggressive tailoring to help the resume clear screening for a first interview.",
-    "Keep bounded stretches of saved evidence: you may state evidenced years of experience one year higher when the listing itself asks for that figure, and you may name an adjacent technology, library, framework, or tool the listing asks for — required or preferred, including technologies named only in qualifications — in both the prose and the skills section, whenever the saved evidence shows professional experience in the same field and the candidate's stack makes it credible.",
-    "Never move the person into a different profession, claim licensed, clinical, or safety-critical duties, give a student or junior a director-level title, or invent employers, dates, past-role titles, degrees, credentials, certifications, licenses, team size, leadership, or a technology absent from both the saved evidence and the job listing.",
-    "Keep every real role with at least one real bullet, keep the person's real skills and languages alongside the job's, and use a posting phrase once rather than in every bullet.",
-    "The candidate reviews and takes responsibility for every stretch before export; state what you changed plainly, do not remove a stretch the person chose, and do not lecture.",
+    "This draft uses opt-in Aggressive tailoring to help land the first interview, and the candidate reviews and explicitly approves this exact draft before Apply can use it.",
+    "Preserve and propose bold, job-specific claims that go meaningfully further than Tailored wherever the candidate's real background provides a credible bridge: adjacent skills, frameworks, libraries, and tools the listing asks for (required or preferred, in responsibilities or qualifications), realistic adjacent responsibilities and implementation details anchored to their real roles, and inferred durations grounded in their real employment timeline.",
+    "Mark every line that goes beyond literal saved Profile facts with inferred:true and a concise plain-language assumption note so the candidate can review, edit, or remove assumptions in one pass before approving; never present an inferred claim as verified or write it into their permanent Profile.",
+    "Never move the person into an unrelated profession, claim licensed, clinical, or safety-critical duties, give a student or junior a director-level title, copy the hiring company's product or customers into past work, or invent employers, employment dates, past-role titles, degrees, certifications, licenses, team size, leadership, unrelated metrics, or a technology absent from both the saved evidence and the job listing.",
+    "Keep every real role with at least one strong bullet, keep the person's real skills and languages alongside the job's, and do not remove a stretch the person chose or lecture them.",
   ].join(" ");
 }
 

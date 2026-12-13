@@ -1,4 +1,5 @@
 import type { ApplicationReviewAnswer } from "./apply";
+import { resumeDocumentReference } from "./application-documents";
 
 /**
  * Purely standalone site/job-board search-box labels (never applicant form
@@ -309,7 +310,7 @@ export interface ReviewGroundingSanitizeOptions {
 }
 
 function fallbackDocumentName(documentId: string): string {
-  if (documentId.startsWith("document_resume_")) return "your resume file";
+  if (resumeDocumentReference(documentId)) return "your resume file";
   if (documentId.startsWith("document_asset_")) return "your attached file";
   if (/letter/iu.test(documentId)) return "the cover letter";
   return "the prepared file";

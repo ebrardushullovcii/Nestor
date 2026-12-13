@@ -104,7 +104,7 @@ export function assistantApplicationCommands() {
             }
           }
           return {
-            summary: `Queued ${result.queued} applications; ${result.unchanged} already queued, prepared or sent; ${result.notReady} have no ready resume yet (still writing or failed).${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""} Apply runs in the background.`,
+            summary: `Queued ${result.queued} applications; ${result.unchanged} already queued, prepared or sent; ${result.notReady} not ready to apply yet (still writing, failed, or Aggressive drafts awaiting your approval).${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""} Apply runs in the background.`,
             data: { ...result, refused: refused.length },
           };
         },

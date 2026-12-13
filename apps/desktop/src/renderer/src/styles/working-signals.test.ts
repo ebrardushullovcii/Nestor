@@ -52,6 +52,17 @@ describe("working signals rest", () => {
     expect(reduced).toMatch(/\.progress-indeterminate \{\s*animation: none;/);
   });
 
+  it("stops continuous indicators while their screen is hidden", () => {
+    for (const selector of [
+      ".progress-indeterminate",
+      ".skeleton::after",
+      ".button-pending-rail",
+    ]) {
+      const rule = globalsCss.split(`[data-kept-route="hidden"] ${selector}`)[1];
+      expect(rule?.split("}")[0]).toContain("animation: none;");
+    }
+  });
+
   it.each(longLivedSignals)("%s uses a brief animation", (path, marker) => {
     const source = read(path);
     const at = source.indexOf(marker);

@@ -1,4 +1,12 @@
-import type { FoundJob } from "@nestor/contracts";
+import {
+  JobFilterSchema,
+  ResumeDraftSchema,
+  TRACKER_QUIET_DAYS,
+  type FoundJob,
+} from "@nestor/contracts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
@@ -8,9 +16,11 @@ import {
   openJobStore,
   type JobStore,
 } from "./job-store";
+import { createResumeStore } from "./resumes";
 import { createTrackerStore } from "./tracker";
 
 const DAY = 86_400_000;
+const iso = (ms: number) => new Date(ms).toISOString();
 const stores: JobStore[] = [];
 afterEach(() => {
   for (const store of stores.splice(0)) store.close();
@@ -65,6 +75,81 @@ function workspace(now: number) {
 }
 
 describe("Home summary", () => {
+  it("links new approved jobs separately from failed and uncertain attempts", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2, 3, 4].map(job),
+    });
+    approveOriginalResumesForTests(store, added);
+    createApplicationStore(store).applyJobs({
+      selection: { ids: added.slice(0, 2) },
+    });
+    store.sql("UPDATE applications SET state='failed' WHERE job_id=?").run(added[0]!);
+    store.sql("UPDATE applications SET state='uncertain' WHERE job_id=?").run(added[1]!);
+    const summary = createHomeStore(store).summary({ utcOffsetMinutes: 0 });
+    expect(summary.readyToApply).toBe(2);
+    expect(summary.shortlisted?.statusCounts).toEqual({});
+    const counts = summary.shortlisted?.approvedStatusCounts;
+    expect(counts).toMatchObject({
+      approved_ready: 2,
+      apply_failed: 1,
+      uncertain: 1,
+      can_apply: 3,
+    });
+    for (const [shortlistStatus, count] of Object.entries(counts!)) {
+      const filter = JobFilterSchema.parse({ stage: "resume", shortlistStatus });
+      expect(store.countJobs(filter)).toBe(count);
+      expect(store.listJobs(filter).total).toBe(count);
+    }
+    const page = store.listJobs({ stage: "resume", shortlistStatus: "approved_ready" });
+    expect(new Set(page.rows.map((row) => row.id))).toEqual(new Set(added.slice(2)));
+  });
+
+  it("distinguishes a queued application waiting for approval from an unanswered question", () => {
+    const now = Date.now();
+    const { store, ids } = workspace(now);
+    const id = ids[3]!;
+    store.sql("UPDATE jobs SET stage='shortlisted' WHERE id=?").run(id);
+    store.sql("UPDATE resumes SET level='aggressive', approved_at=NULL WHERE job_id=?").run(id);
+    const home = () => createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+    expect(home()).toMatchObject({
+      applyWaiting: { resumeApproval: 1, needsYou: 0 },
+      shortlisted: { statusCounts: { needs_approval: 1 } },
+    });
+    store.sql("UPDATE applications SET state='needs_you', attempt=1 WHERE job_id=?").run(id);
+    expect(home().applyWaiting).toEqual({ needsYou: 1, ready: 0 });
+  });
+
+  it("repairs next dates retained from dated notes on older builds", () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "nestor-note-date-"));
+    const file = path.join(folder, "jobs.sqlite");
+    const now = Date.now();
+    let store = openJobStore(file);
+    try {
+      const ids = store.saveFoundJobs({ searchId: null, jobs: [job(1), job(2)] }).added;
+      approveOriginalResumesForTests(store, ids);
+      createApplicationStore(store).applyJobs({ selection: { ids } });
+      const tracker = createTrackerStore(store);
+      for (const id of ids) {
+        tracker.addEvent({ jobId: id, kind: "note", title: "Receipt", dueAt: iso(now - DAY) });
+      }
+      tracker.addEvent({jobId: ids[0]!, kind: "reminder", title: "Contact the recruiter", dueAt: iso(now + DAY)});
+      store.sql("UPDATE tracker SET next_at=?, next_title='Receipt'").run(now - DAY);
+      store.close();
+      store = openJobStore(file);
+      const after = createTrackerStore(store);
+      expect(after.getRow(ids[0]!)?.nextAt).toBe(iso(now + DAY));
+      expect(after.getRow(ids[1]!)?.nextAt).toBeNull();
+      expect(after.list({ due: true }).total).toBe(0);
+      expect(createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now).followUpsDue).toBe(0);
+    } finally {
+      store.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it("counts sends and replies per local day, and what is left to do", () => {
     const now = Date.UTC(2026, 9, 25, 12);
     const { store, ids, tracker } = workspace(now);
@@ -277,5 +362,665 @@ describe("Home summary", () => {
     const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
 
     expect(home.needsYou).toMatchObject({ signIns: 4, signInSites: 2 });
+  });
+});
+
+describe("Home's follow-ups match Applications", () => {
+
+  it("counts only the rows the due and quiet filters list, never archived ones, and keeps every send", () => {
+    const now = Date.now();
+    const { store, ids, tracker } = workspace(now);
+    const home = () =>
+      createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+    const quiet = () =>
+      tracker.list({ quietForDays: TRACKER_QUIET_DAYS }).total;
+    const due = () => tracker.list({ due: true }).total;
+
+    // Sent 40 days ago with nothing logged: quiet, and nothing is due yet.
+    expect(home()).toMatchObject({
+      quietApplied: 1,
+      followUpsDue: 0,
+      sentTotal: 3,
+    });
+    expect(quiet()).toBe(1);
+
+    // A reminder the person set takes it out of Quiet; once due, it is a
+    // follow-up instead, so the row is never counted twice.
+    const reminder = tracker.addEvent({
+      jobId: ids[2]!,
+      kind: "reminder",
+      title: "Chase the recruiter",
+      dueAt: iso(now - 60_000),
+    });
+    expect(home()).toMatchObject({ quietApplied: 0, followUpsDue: 1 });
+    expect([quiet(), due()]).toEqual([0, 1]);
+
+    // Closed and archived with the reminder still open: Applications hides
+    // it, so Home no longer counts or lists it. The send is still counted.
+    tracker.setStatus([ids[2]!], "no_reply");
+    tracker.setArchived([ids[2]!], true);
+    expect(due()).toBe(0);
+    expect(home()).toMatchObject({
+      followUpsDue: 0,
+      upcoming: [],
+      upcomingTotal: 0,
+      sentTotal: 3,
+    });
+
+    // Restoring brings the same reminder back to both.
+    tracker.setArchived([ids[2]!], false);
+    expect(due()).toBe(1);
+    expect(home().upcoming.map((item) => item.what)).toEqual([reminder.title]);
+  });
+
+  it("keeps today's interview in Coming up over stale reminders and past interviews, and counts the rest", () => {
+    const now = Date.now();
+    const { store, ids, tracker } = workspace(now);
+    for (let n = 0; n < 6; n += 1)
+      tracker.addEvent({
+        jobId: ids[2]!,
+        kind: "reminder",
+        title: `Old reminder ${n}`,
+        dueAt: iso(now - (10 + n) * DAY),
+      });
+    tracker.addEvent({
+      jobId: ids[1]!,
+      kind: "interview",
+      title: "Last week's screen, never ticked done",
+      dueAt: iso(now - 7 * DAY),
+    });
+    tracker.addEvent({
+      jobId: ids[0]!,
+      kind: "interview",
+      title: "Panel interview",
+      dueAt: iso(now + 60 * 60_000),
+    });
+
+    const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+    expect(home.upcoming).toHaveLength(6);
+    expect(home.upcoming[0]?.what).toBe("Panel interview");
+    expect(home.upcomingTotal).toBe(8);
+    expect(home.interviewsThisWeek).toBe(1);
+  });
+
+  it("counts this week's interviews from the person's midnight, not UTC's", () => {
+    // 00:30 on Dec 14 for someone at UTC+2 (22:30 UTC on Dec 13).
+    const now = Date.UTC(2026, 11, 13, 22, 30);
+    const { store, ids, tracker } = workspace(now);
+    tracker.addEvent({
+      jobId: ids[0]!,
+      kind: "interview",
+      title: "Just after their midnight",
+      dueAt: iso(Date.UTC(2026, 11, 13, 22, 10)),
+    });
+    tracker.addEvent({
+      jobId: ids[1]!,
+      kind: "interview",
+      title: "Their yesterday evening",
+      dueAt: iso(Date.UTC(2026, 11, 13, 21, 50)),
+    });
+    const home = (utcOffsetMinutes: number) =>
+      createHomeStore(store).summary({ utcOffsetMinutes }, now);
+    expect(home(120).interviewsThisWeek).toBe(1);
+    // In UTC both are on Dec 13, today.
+    expect(home(0).interviewsThisWeek).toBe(2);
+  });
+
+  it("keeps an acknowledgement note apart from a real reply, and Undo takes the reply back", () => {
+    const now = Date.now();
+    const { store, ids, tracker } = workspace(now);
+    const home = () =>
+      createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+    const replies = () =>
+      home().days.reduce((sum, day) => sum + day.replies, 0);
+
+    tracker.addEvent({
+      jobId: ids[0]!,
+      kind: "note",
+      title: "Automatic email: we received your application",
+    });
+    expect(tracker.getRow(ids[0]!)?.status).toBe("applied");
+    expect(replies()).toBe(0);
+    expect(home().recent).toMatchObject({ applied: 2, replied: 0 });
+
+    const reply = tracker.addEvent({
+      jobId: ids[0]!,
+      kind: "reply",
+      title: "Recruiter asked for a call",
+    });
+    expect(tracker.getRow(ids[0]!)?.status).toBe("replied");
+    expect(replies()).toBe(1);
+    expect(home().recent).toMatchObject({ applied: 1, replied: 1 });
+
+    tracker.undoChange(reply.undoId!);
+    expect(tracker.getRow(ids[0]!)?.status).toBe("applied");
+    expect(replies()).toBe(0);
+  });
+
+  it("keeps a corrected follow-up date, its Undo and Home's counts across a restart", () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "nestor-tracker-restart-"));
+    try {
+      const file = path.join(folder, "job-finder.sqlite");
+      const now = Date.now();
+      let store = openJobStore(file);
+      const { added } = store.saveFoundJobs({ searchId: null, jobs: [job(1)] });
+      approveOriginalResumesForTests(store, added);
+      createApplicationStore(store).applyJobs({ selection: { ids: added } });
+      store
+        .sql(
+          `UPDATE applications SET state = 'submitted', submitted_at = ?, updated_at = ?`,
+        )
+        .run(now - 20 * DAY, now - 20 * DAY);
+      const id = added[0]!;
+      const reminder = createTrackerStore(store).addEvent({
+        jobId: id,
+        kind: "reminder",
+        title: "Follow up",
+        dueAt: iso(now + 3 * DAY),
+      });
+      // Corrected to yesterday: due now.
+      const corrected = createTrackerStore(store).updateEvent({
+        id: reminder.id,
+        dueAt: iso(now - DAY),
+      });
+      store.close();
+
+      store = openJobStore(file);
+      let tracker = createTrackerStore(store);
+      expect(tracker.getRow(id)?.nextAt).toBe(iso(now - DAY));
+      expect(tracker.list({ due: true }).total).toBe(1);
+      expect(
+        createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now),
+      ).toMatchObject({ followUpsDue: 1, quietApplied: 0, sentTotal: 1 });
+
+      // Undo after the restart puts the original date back.
+      expect(tracker.undoChange(corrected.undoId!).changed).toBe(1);
+      store.close();
+
+      store = openJobStore(file);
+      tracker = createTrackerStore(store);
+      expect(tracker.getRow(id)?.nextAt).toBe(iso(now + 3 * DAY));
+      expect(tracker.list({ due: true }).total).toBe(0);
+      expect(
+        createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now),
+      ).toMatchObject({ followUpsDue: 0, upcomingTotal: 1, quietApplied: 0 });
+      store.close();
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("aligns tracker.agenda with Home and Applications across archive, multi-reminder date correction, and Undo", () => {
+    const now = Date.now();
+    const { store, ids, tracker } = workspace(now);
+    const home = () =>
+      createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+
+    // Two open reminders on the same active application + one on a soon-to-be-archived one.
+    const r1 = tracker.addEvent({
+      jobId: ids[0]!,
+      kind: "reminder",
+      title: "First follow-up",
+      dueAt: iso(now - DAY),
+    });
+    const r2 = tracker.addEvent({
+      jobId: ids[0]!,
+      kind: "reminder",
+      title: "Second follow-up",
+      dueAt: iso(now + 2 * DAY),
+    });
+    const archivedReminder = tracker.addEvent({
+      jobId: ids[2]!,
+      kind: "reminder",
+      title: "Archived follow-up",
+      dueAt: iso(now - 2 * DAY),
+    });
+    tracker.setStatus([ids[2]!], "no_reply");
+    const archived = tracker.setArchived([ids[2]!], true);
+
+    // Archived reminder is hidden from Home, Applications due list, and Assistant agenda.
+    expect(tracker.list({ due: true }).total).toBe(1);
+    expect(home()).toMatchObject({ followUpsDue: 1, upcomingTotal: 2 });
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      r1.id,
+      r2.id,
+    ]);
+
+    // Correcting r1 to next month shifts next_at to r2 (not due yet, still in 14d agenda).
+    const moved = tracker.updateEvent({
+      id: r1.id,
+      dueAt: iso(now + 30 * DAY),
+    });
+    expect(tracker.getRow(ids[0]!)?.nextAt).toBe(iso(now + 2 * DAY));
+    expect(tracker.list({ due: true }).total).toBe(0);
+    expect(home()).toMatchObject({ followUpsDue: 0, upcomingTotal: 1 });
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      r2.id,
+    ]);
+
+    // Undo restores r1 to yesterday; all three views agree again.
+    expect(tracker.undoChange(moved.undoId!).changed).toBe(1);
+    expect(tracker.getRow(ids[0]!)?.nextAt).toBe(iso(now - DAY));
+    expect(tracker.list({ due: true }).total).toBe(1);
+    expect(home()).toMatchObject({ followUpsDue: 1, upcomingTotal: 2 });
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      r1.id,
+      r2.id,
+    ]);
+
+    // Undoing archive brings the archived reminder back to all three views.
+    expect(tracker.undoChange(archived.undoId!).changed).toBe(1);
+    expect(tracker.list({ due: true }).total).toBe(2);
+    expect(home()).toMatchObject({ followUpsDue: 2, upcomingTotal: 3 });
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      archivedReminder.id,
+      r1.id,
+      r2.id,
+    ]);
+  });
+});
+
+describe("Home's structured Shortlisted summary and scale", () => {
+  function draft(jobId: number) {
+    return ResumeDraftSchema.parse({
+      id: `draft-${jobId}`,
+      jobId: String(jobId),
+      status: "draft",
+      templateId: "classic_ats",
+      createdAt: "2026-12-13T10:00:00.000Z",
+      updatedAt: "2026-12-13T10:00:00.000Z",
+    });
+  }
+
+  it("matches Shortlisted statusCounts and retryCounts, keeps unknown older rows honest, and separates exclusions from write failures", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 18 }, (_, i) => job(i + 1)),
+    });
+    store.setStage(added, "shortlisted");
+    const resumes = createResumeStore(store);
+
+    const [
+      needsApprovalId,
+      resumeReadyId,
+      writingId,
+      waitingId,
+      pausedId,
+      aiAccessId,
+      writeFailedId,
+      legacyUnknownFailId,
+      legacyClosedId,
+      unverifiedId,
+      closedId,
+      placeId,
+      dupId,
+      cooldownId,
+      languageId,
+      legacyExclusionId,
+      notListingId,
+      mismatchId,
+    ] = added as number[];
+
+    const lAgg = resumes.startWritingLease(needsApprovalId!, "aggressive")!;
+    resumes.finishWriting(needsApprovalId!, draft(needsApprovalId!), lAgg);
+
+    const lReady = resumes.startWritingLease(resumeReadyId!, "tailored")!;
+    resumes.finishWriting(resumeReadyId!, draft(resumeReadyId!), lReady);
+
+    resumes.startWritingLease(writingId!, "tailored");
+    // waitingId has no resume row yet (waiting to write).
+    const lPaused = resumes.startWritingLease(pausedId!, "tailored")!;
+    resumes.parkWriting(pausedId!, "Paused on earlier request", lPaused);
+
+    const lAi = resumes.startWritingLease(aiAccessId!, "tailored")!;
+    resumes.failWriting(aiAccessId!, "Retired model.", lAi, {
+      failure: {
+        stage: "write",
+        kind: "ai_access",
+        accessReason: "route",
+        verifiedListing: true,
+      },
+    });
+
+    const lGen = resumes.startWritingLease(writeFailedId!, "tailored")!;
+    resumes.failWriting(writeFailedId!, "Malformed JSON.", lGen, {
+      failure: { stage: "write", kind: "generation", verifiedListing: true },
+    });
+
+    // Older pre-migration failed row without structured metadata stays honestly write_failed.
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, 'tailored', 'failed', ?, 'Legacy writer timeout', 0, NULL)`,
+      )
+      .run(legacyUnknownFailId!, Date.now());
+
+    // Older pre-migration closed verdict without posting_result_json decodes via legacy reader.
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, 'tailored', 'failed', ?, 'The posting is closed: Filled.', 0, NULL)`,
+      )
+      .run(legacyClosedId!, Date.now());
+
+    const lUnverified = resumes.startWritingLease(unverifiedId!, "tailored")!;
+    resumes.failWriting(unverifiedId!, "Cloudflare check blocked read.", lUnverified, {
+      recoverableRead: true,
+      failure: { stage: "verify", kind: "site_protection" },
+    });
+
+    const lClosed = resumes.startWritingLease(closedId!, "tailored")!;
+    resumes.failWriting(closedId!, "The posting is closed: Filled.", lClosed, {
+      postingResult: { category: "closed", reason: "Filled." },
+    });
+
+    const lPlace = resumes.startWritingLease(placeId!, "tailored")!;
+    resumes.failWriting(placeId!, "The posting is region-ineligible: US only.", lPlace, {
+      postingResult: { category: "place", reason: "US only." },
+    });
+
+    const lDup = resumes.startWritingLease(dupId!, "tailored")!;
+    resumes.failWriting(dupId!, "Excluded: Already applied.", lDup, {
+      postingResult: {
+        category: "person_exclusion",
+        reason: "Already applied on employer portal.",
+        exclusionKind: "duplicate",
+      },
+    });
+
+    const lCool = resumes.startWritingLease(cooldownId!, "tailored")!;
+    resumes.failWriting(cooldownId!, "Excluded: Cooldown.", lCool, {
+      postingResult: {
+        category: "person_exclusion",
+        reason: "90-day employer cooldown.",
+        exclusionKind: "cooldown",
+      },
+    });
+
+    const lLang = resumes.startWritingLease(languageId!, "tailored")!;
+    resumes.failWriting(languageId!, "Excluded: German C1.", lLang, {
+      postingResult: {
+        category: "person_exclusion",
+        reason: "Fluent German required.",
+        exclusionKind: "language",
+      },
+    });
+
+    // Older person_exclusion row without exclusionKind must NOT be guessed.
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, 'tailored', 'failed', ?, 'The posting is excluded by employer history or cooldown: 6-month rule.', 0, NULL)`,
+      )
+      .run(legacyExclusionId!, Date.now());
+
+    const lNotListing = resumes.startWritingLease(notListingId!, "tailored")!;
+    resumes.failWriting(notListingId!, "Not accepting applications.", lNotListing, {
+      postingResult: { category: "not_a_listing", reason: "Talent pool only." },
+    });
+
+    const lMismatch = resumes.startWritingLease(mismatchId!, "tailored")!;
+    resumes.failWriting(mismatchId!, "Different role.", lMismatch, {
+      postingResult: { category: "mismatch", reason: "Opened Sales role." },
+    });
+
+    const filter = JobFilterSchema.parse({ stage: "shortlisted" });
+    const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 });
+
+    expect(home.shortlisted?.statusCounts).toEqual(resumes.statusCounts(filter));
+    expect(home.shortlisted?.retryCounts).toEqual(resumes.retryCounts(filter));
+    expect(home.shortlisted?.statusCounts).toMatchObject({
+      needs_approval: 1,
+      resume_ready: 1,
+      writing: 1,
+      waiting: 1,
+      paused: 1,
+      ai_access: 1,
+      write_failed: 2,
+      unverified: 1,
+      closed: 2,
+      place: 1,
+      person_exclusion: 4,
+      not_a_listing: 1,
+      mismatch: 1,
+    });
+    expect(home.shortlisted?.exclusionKinds).toEqual({
+      duplicate: 1,
+      cooldown: 1,
+      language: 1,
+    });
+    // Honest resume totals: exclusions and unverified reads are NOT counted as failed writes.
+    expect(home.resumes).toEqual({
+      writing: 2,
+      toReview: 2,
+      failed: 3,
+    });
+  });
+
+  it("counts write-on-demand shortlisted jobs as on_demand rather than writing", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    store
+      .sql("INSERT OR REPLACE INTO profile_settings (id, write_resumes_on_shortlist) VALUES (1, 0)")
+      .run();
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [job(1), job(2), job(3)],
+    });
+    store.setStage(added, "shortlisted");
+
+    const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 });
+    expect(home.resumes).toEqual({ writing: 0, toReview: 0, failed: 0 });
+    expect(home.shortlisted?.statusCounts).toMatchObject({
+      on_demand: 3,
+      can_apply: 3,
+    });
+  });
+
+  it("summarizes 10,505 saved jobs with mixed history and shortlisted states accurately and fast", () => {
+    const now = Date.UTC(2026, 11, 13, 18, 0);
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const totalJobs = 10_505;
+    const foundCount = 8_000;
+    const hiddenCount = 2_000;
+    const appliedCount = 350;
+    const approvedCount = 25;
+    const shortlistedCount = totalJobs - foundCount - hiddenCount - appliedCount - approvedCount; // 130
+
+    store.transaction(() => {
+      const insertJob = store.sql(
+        `INSERT INTO jobs (
+          stage, stage_at, title, company, location, work_modes,
+          found_at, seen_at, source_label, url
+        ) VALUES (?, ?, ?, ?, 'Remote', 1, ?, ?, 'Board', ?)`,
+      );
+      for (let i = 1; i <= totalJobs; i += 1) {
+        const stage =
+          i <= foundCount
+            ? "found"
+            : i <= foundCount + hiddenCount
+              ? "hidden"
+              : i <= foundCount + hiddenCount + appliedCount
+                ? "applied"
+                : i <= foundCount + hiddenCount + appliedCount + approvedCount
+                  ? "resume"
+                  : "shortlisted";
+        const foundAt = i <= 15 ? now - 3_600_000 : now - 5 * DAY;
+        insertJob.run(
+          stage,
+          now - DAY,
+          `Engineer ${i}`,
+          `ScaleCo ${i}`,
+          foundAt,
+          foundAt,
+          `https://board.example.test/scale/${i}`,
+        );
+      }
+
+      // 350 applied rows: 200 quiet (>20d ago), 50 recent, 50 archived closed (including 5 with open overdue reminders), 50 active with 10 due reminders + 5 interviews this week.
+      const appliedStart = foundCount + hiddenCount + 1;
+      const insertTracker = store.sql(
+        `INSERT INTO tracker (job_id, status, status_at, applied_at, archived_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+      const insertEvent = store.sql(
+        `INSERT INTO tracker_events (job_id, kind, at, title, due_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+      for (let k = 0; k < appliedCount; k += 1) {
+        const jobId = appliedStart + k;
+        if (k < 200) {
+          insertTracker.run(jobId, "applied", now - 25 * DAY, now - 25 * DAY, null);
+        } else if (k < 250) {
+          insertTracker.run(jobId, "applied", now - 2 * DAY, now - 2 * DAY, null);
+        } else if (k < 300) {
+          insertTracker.run(jobId, "no_reply", now - 30 * DAY, now - 40 * DAY, now - DAY);
+          if (k < 255) {
+            insertEvent.run(jobId, "reminder", now - 5 * DAY, `Archived reminder ${k}`, now - DAY);
+          }
+        } else {
+          insertTracker.run(jobId, "interview", now - 3 * DAY, now - 10 * DAY, null);
+          if (k < 310) {
+            insertEvent.run(jobId, "reminder", now - 2 * DAY, `Active due ${k}`, now - 3_600_000);
+          } else if (k < 315) {
+            insertEvent.run(jobId, "interview", now - DAY, `Panel ${k}`, now + 2 * DAY);
+          }
+        }
+      }
+
+      // 25 approved resumes ready to apply
+      const approvedStart = appliedStart + appliedCount;
+      const insertResume = store.sql(
+        `INSERT INTO resumes (job_id, level, state, approved_at, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (let k = 0; k < approvedCount; k += 1) {
+        insertResume.run(approvedStart + k, "tailored", "ready", now - DAY, now - DAY, null, 0, null);
+      }
+
+      // 130 shortlisted rows: 10 needs_approval, 20 resume_ready, 15 write_failed, 5 ai_access,
+      // 20 unverified, 25 closed, 15 place, 10 person_exclusion (6 cooldown, 4 duplicate), 10 waiting.
+      const shortStart = approvedStart + approvedCount;
+      for (let k = 0; k < shortlistedCount; k += 1) {
+        const jobId = shortStart + k;
+        if (k < 10) {
+          insertResume.run(jobId, "aggressive", "ready", null, now, null, 0, null);
+        } else if (k < 30) {
+          insertResume.run(jobId, "tailored", "ready", null, now, null, 0, null);
+        } else if (k < 45) {
+          insertResume.run(
+            jobId,
+            "tailored",
+            "failed",
+            null,
+            now,
+            "Generation failed",
+            0,
+            JSON.stringify({ failure: { stage: "write", kind: "generation", verifiedListing: true } }),
+          );
+        } else if (k < 50) {
+          insertResume.run(
+            jobId,
+            "tailored",
+            "failed",
+            null,
+            now,
+            "API key refused",
+            0,
+            JSON.stringify({ failure: { stage: "write", kind: "ai_access", accessReason: "authentication" } }),
+          );
+        } else if (k < 70) {
+          insertResume.run(
+            jobId,
+            "tailored",
+            "failed",
+            null,
+            now,
+            "Site security check",
+            1,
+            JSON.stringify({ failure: { stage: "verify", kind: "site_protection" } }),
+          );
+        } else if (k < 95) {
+          insertResume.run(
+            jobId,
+            "tailored",
+            "failed",
+            null,
+            now,
+            "The posting is closed: Filled.",
+            0,
+            JSON.stringify({ category: "closed", reason: "Filled." }),
+          );
+        } else if (k < 110) {
+          insertResume.run(
+            jobId,
+            "tailored",
+            "failed",
+            null,
+            now,
+            "The posting is region-ineligible: US only.",
+            0,
+            JSON.stringify({ category: "place", reason: "US only." }),
+          );
+        } else if (k < 120) {
+          const kind = k < 116 ? "cooldown" : "duplicate";
+          insertResume.run(
+            jobId,
+            "tailored",
+            "failed",
+            null,
+            now,
+            `Excluded (${kind})`,
+            0,
+            JSON.stringify({ category: "person_exclusion", reason: kind, exclusionKind: kind }),
+          );
+        }
+        // Remaining 10 have no resume row (waiting).
+      }
+    });
+
+    const t0 = performance.now();
+    const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now);
+    const elapsedMs = performance.now() - t0;
+    const agenda = createTrackerStore(store).agenda(14, 40, now);
+
+    expect(
+      home.jobs.found +
+        home.jobs.hidden +
+        home.jobs.shortlisted +
+        home.jobs.resume +
+        home.jobs.applied,
+    ).toBe(10_505);
+    expect(home.sentTotal).toBe(350);
+    expect(home.quietApplied).toBe(200);
+    expect(home.followUpsDue).toBe(10);
+    expect(home.interviewsThisWeek).toBe(5);
+    expect(home.upcomingTotal).toBe(15);
+    expect(agenda).toHaveLength(15);
+    expect(home.readyToApply).toBe(25);
+    expect(home.resumes).toEqual({ writing: 10, toReview: 30, failed: 20 });
+    expect(home.shortlisted?.statusCounts).toMatchObject({
+      needs_approval: 10,
+      resume_ready: 20,
+      write_failed: 15,
+      ai_access: 5,
+      unverified: 20,
+      closed: 25,
+      place: 15,
+      person_exclusion: 10,
+      waiting: 10,
+    });
+    expect(home.shortlisted?.retryCounts).toEqual({
+      failures: 20,
+      postings: 70,
+    });
+    expect(home.shortlisted?.exclusionKinds).toEqual({
+      cooldown: 6,
+      duplicate: 4,
+    });
+    expect(elapsedMs).toBeLessThan(500);
   });
 });

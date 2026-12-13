@@ -178,7 +178,7 @@ describe("shell destination counts", () => {
     expect(row("Shortlisted").getAttribute("aria-description")).toBe(
       "2 to review",
     );
-    expect(row("Applications").getAttribute("aria-description")).toBe("1 sent");
+    expect(row("Applications").getAttribute("aria-description")).toBe("1 applied");
   });
 
   it("never cuts a destination's name for a multi-digit count beside it", () => {
@@ -195,7 +195,7 @@ describe("shell destination counts", () => {
     for (const [name, countText] of [
       ["Find jobs", "8,181"],
       ["Shortlisted", "120 to review"],
-      ["Applications", "142 sent"],
+      ["Applications", "142 applied"],
     ] as const) {
       const destination = row(name);
       const label = destination.querySelector<HTMLElement>(

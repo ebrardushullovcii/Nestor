@@ -376,20 +376,66 @@ describe("done so far and sent", () => {
     );
   });
 
-  it("claims a send only from a confirmed receipt", () => {
-    expect(
+  it("claims a send only from a recorded receipt, naming who recorded it from its structure", () => {
+    const page = {
+      id: "page",
+      kind: "employer_site_state" as const,
+      observedAt: AT,
+      destination: { origin: "https://jobs.example.test", safePath: "/thanks" },
+      artifactRefId: null,
+      summary:
+        "Your application is scheduled and will be sent in a few minutes.",
+    };
+    const sent = (
+      receipt: Partial<NonNullable<ApplicationDetails["receipt"]>>,
+    ) =>
       sentStatus(
         record({
           state: "submitted",
           submittedAt: AT,
-          receipt: {
-            outcome: "submitted",
-            verifiedAt: AT,
-            evidence: [],
-          },
+          receipt: { outcome: "submitted", verifiedAt: AT, ...receipt },
         }),
-      ),
-    ).toMatch(/^yes, site confirmed /u);
+      );
+    expect(sent({ evidence: [] })).toMatch(/^yes, recorded /u);
+    // An older page note with no recorded checker is recorded, not confirmed.
+    expect(sent({ evidence: [page] })).toMatch(/^yes, recorded /u);
+    expect(
+      sent({
+        evidence: [page],
+        browserAction: { reason: "model_observed_outcome" },
+      }),
+    ).toMatch(/^yes, the AI checked the page /u);
+    expect(
+      sent({ evidence: [{ ...page, kind: "operator_confirmation" }] }),
+    ).toMatch(/^yes, you confirmed /u);
+    // A reopened record names the earlier record, which may never have
+    // been a confirmation.
+    const reopened = sentStatus(
+      record({
+        state: "uncertain",
+        submittedAt: null,
+        receipt: {
+          outcome: "outcome_uncertain",
+          verifiedAt: null,
+          evidence: [{ ...page, kind: "operator_confirmation" }],
+          browserAction: { reason: "reopened_for_check" },
+        },
+      }),
+    );
+    expect(reopened).toBe(
+      "unconfirmed (reopened — the earlier record is in Send history).",
+    );
+    expect(reopened).not.toMatch(/confirmation/u);
+    for (const status of [
+      sent({ evidence: [page] }),
+      sent({
+        evidence: [page],
+        browserAction: { reason: "model_observed_outcome" },
+      }),
+    ])
+      expect(status).not.toMatch(
+        /site confirmed|employer confirmed|verified/iu,
+      );
   });
 
   it("keeps an uncertain send unknown, never sent or not sent", () => {

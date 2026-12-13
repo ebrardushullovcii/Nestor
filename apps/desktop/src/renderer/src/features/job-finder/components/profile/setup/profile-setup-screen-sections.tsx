@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState, type DragEvent } from "react";
 import type {
+  CandidateProfile,
   ProfileSetupReviewActionOptions,
   ProfileSetupState,
   ProfileSetupStep,
@@ -26,6 +27,7 @@ import {
 import { ScrollArea } from "@renderer/components/ui/scroll-area";
 import { cn } from "@renderer/lib/cn";
 import { profileSetupStepDefinitions } from "./profile-setup-steps";
+import { ProfileSetupImportErrorAlert } from "./profile-setup-import-error-alert";
 import { ResumeImportProgress } from "../resume-import-progress";
 import {
   badgeVariantForSeverity,
@@ -38,6 +40,7 @@ import {
   getReviewItemEditActionLabel,
   getReviewItemEditHint,
   getProfileSetupReviewItemCopy,
+  hasProfileSetupStepReadinessBlocker,
   isFinishBlockingReviewItem,
   isProfileSetupMissingFieldReviewItem,
   isProfileSetupPathStepComplete,
@@ -80,6 +83,8 @@ function getCandidateConflictLabel(
  */
 export function ProfileSetupSummaryCards(props: {
   actionMessage: string | null;
+  importError?: string | null;
+  onDismissImportError?: () => void;
   importDisabledReason?: string | null;
   /** Set when the last import was cut off by the app closing. */
   interruptedImportMessage?: string | null;
@@ -129,6 +134,17 @@ export function ProfileSetupSummaryCards(props: {
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 pt-4">
+          {props.importError &&
+          !props.isImportResumePending &&
+          !(
+            props.interruptedImportMessage &&
+            props.importError.includes(props.interruptedImportMessage)
+          ) ? (
+            <ProfileSetupImportErrorAlert
+              message={props.importError}
+              onDismiss={props.onDismissImportError}
+            />
+          ) : null}
           {props.interruptedImportMessage ? (
             <div
               className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) p-3 text-sm leading-6 text-(--warning-text)"
@@ -299,7 +315,7 @@ export function ProfileSetupSummaryCards(props: {
               later.
             </p>
           </div>
-          {props.actionMessage ? (
+          {props.actionMessage && props.actionMessage !== props.importError ? (
             <div
               className="rounded-(--radius-field) border border-border/25 bg-background/70 p-4 text-sm text-foreground-soft"
               role="status"
@@ -401,7 +417,8 @@ export function ProfileSetupPathCard(props: {
             !awaitingImportedReview &&
             !hasUnsavedChanges &&
             ((props.profileSetupState.reviewedSteps?.includes(step.id) &&
-              requiredSetupItemCount === 0) ||
+              requiredSetupItemCount === 0 &&
+              !hasProfileSetupStepReadinessBlocker(props.readiness, step.id)) ||
               isProfileSetupPathStepComplete({
                 currentStep: props.currentStep,
                 hasImportedResume: props.hasImportedResume ?? false,
@@ -555,6 +572,11 @@ export function ProfileSetupReviewQueueCard(props: {
     options?: ProfileSetupReviewActionOptions,
   ) => void;
   onEditReviewItem: (item: ProfileSetupReviewItemDisplay) => void;
+  /**
+   * The saved profile. A record suggestion whose target is not in it is a
+   * new record to add, never a saved one to edit or clear.
+   */
+  profile?: CandidateProfile | null;
 }) {
   const [pendingReviewAction, setPendingReviewAction] = useState<{
     action: "confirm" | "dismiss" | "clear_value";
@@ -572,7 +594,7 @@ export function ProfileSetupReviewQueueCard(props: {
   const queueEditHints = Array.from(
     new Set(
       props.items
-        .map((item) => getReviewItemEditHint(item))
+        .map((item) => getReviewItemEditHint(item, props.profile))
         .filter((hint): hint is string => Boolean(hint)),
     ),
   );
@@ -667,7 +689,10 @@ export function ProfileSetupReviewQueueCard(props: {
                   );
                   const itemCopy = getProfileSetupReviewItemCopy(item);
                   const savedValue = props.getSavedValue?.(item);
-                  const editActionLabel = getReviewItemEditActionLabel(item);
+                  const editActionLabel = getReviewItemEditActionLabel(
+                    item,
+                    props.profile,
+                  );
                   const linkedCandidate = item.sourceCandidateId
                     ? (resumeImportCandidateById.get(item.sourceCandidateId) ??
                       null)
@@ -879,7 +904,7 @@ export function ProfileSetupReviewQueueCard(props: {
                           {/* A field that was never set has nothing to clear;
                             offering "Clear current value" there reads as a
                             third mystery button. */}
-                          {canClearReviewItem(item) &&
+                          {savedValue && canClearReviewItem(item, props.profile) &&
                           !isProfileSetupMissingFieldReviewItem(item) ? (
                             <Button
                               disabled={

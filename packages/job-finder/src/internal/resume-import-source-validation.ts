@@ -19,7 +19,13 @@ import {
 } from "./resume-role-title";
 
 const headingPattern =
-  /^(?:(?:work|professional|relevant|employment|career|selected|additional)(?: work)? (?:experience|history|background)|experience|employment|work history|employment history|career history|professional background|education(?:\s*(?:,|&|and)?\s*(?:training|certifications?|certificates?))?|academic background|training(?: (?:and|&) education)?|(?:technical|core|key|additional) skills|skills|projects?|project experience|certifications?|certificates?|languages?|language skills|(?:career )?objective|target roles|(?:work|employment) preferences|(?:extracurricular )?activities|extracurricular|volunteer(?:ing| experience)?|summary|profile|about me|references|disclaimer)\s*[:–—-]?$/i;
+  /^(?:(?:work|professional|relevant|employment|career|selected|additional)(?: work)? (?:experience|history|background)|(?:internships?|intern) experience|internships?|experience|employment|work history|employment history|career history|professional background|education(?:\s*(?:,|&|and)?\s*(?:training|certifications?|certificates?))?|academic background|training(?: (?:and|&) education)?|(?:technical|core|key|additional) skills|skills|projects?|project experience|certifications?|certificates?|languages?|language skills|(?:career )?objective|target roles|(?:work|employment) preferences|(?:extracurricular )?activities|extracurricular|volunteer(?:ing| experience)?|summary|profile|about me|references|disclaimer)\s*[:–—-]?$/i;
+const experienceSectionNamePattern =
+  /(?:experience|employment|history|background|internships?)$/;
+const skillSubheadingPattern =
+  /^(?:core(?:\s+skills)?|technical\s+skills|programming\s+languages|languages(?:\s*(?:&|and)\s*frameworks)?|frameworks(?:\s*(?:&|and)\s*libraries)?|databases|tools(?:\s*(?:&|and)\s*(?:cloud|platforms?|devops|infrastructure))?|cloud(?:\s*(?:&|and)\s*(?:devops|infrastructure|tools))?|security(?:\s*(?:&|and)\s*authentication)?|soft\s+skills|highlighted\s+skills)$/i;
+const inlineSkillCategoryPrefixPattern =
+  /^(?:core(?:\s+skills)?|technical\s+skills|programming\s+languages|languages(?:\s*(?:&|and)\s*frameworks)?|frameworks(?:\s*(?:&|and)\s*libraries)?|databases|tools(?:\s*(?:&|and)\s*(?:cloud|platforms?|devops|infrastructure))?|cloud(?:\s*(?:&|and)\s*(?:devops|infrastructure|tools))?|security(?:\s*(?:&|and)\s*authentication)?|soft\s+skills|highlighted\s+skills)\s*:\s*/i;
 const activityPattern =
   /^(?:(?:extracurricular )?activities|extracurricular|volunteer(?:ing| experience)?)\s*[:–—-]?$/i;
 const proficiencyPattern =
@@ -104,30 +110,50 @@ function sourceLines(bundle?: ResumeDocumentBundle): SourceLine[] {
       blocks[index + 1] = { ...next, text: "" };
     }
   }
+  const rawLines = blocks.flatMap((block) =>
+    block.text
+      .replace(/(\p{L})-\s*\r?\n\s*(?=\p{Ll})/gu, "$1")
+      .split(/\r?\n/)
+      .map((raw) => ({
+        text: stripImportFormatting(raw),
+        blockId: block.id,
+      }))
+      .filter((entry) => entry.text),
+  );
   let section = "header";
-  return blocks
-    .flatMap((block) =>
-      block.text
-        .replace(/(\p{L})-\s*\r?\n\s*(?=\p{Ll})/gu, "$1")
-        .split(/\r?\n/)
-        .map((raw) => {
-          const text = stripImportFormatting(raw);
-          if (headingPattern.test(text))
-            section = text
-              .toLowerCase()
-              .replace(/[:–—-]+$/, "")
-              .trim();
-          const key = normalizeText(text.replace(/\b\d+\b/g, "#"));
-          const chrome =
-            !headingPattern.test(text) &&
-            ((pageEdges.get(key)?.size ?? 0) > 1 ||
-              /^(?:page\s+\d+(?:\s+of\s+\d+)?|disclaimer\s*:|©|copyright\b)/i.test(
-                text,
-              ));
-          return { text, section, blockId: block.id, chrome };
-        }),
-    )
-    .filter((line) => line.text);
+  return rawLines.map((entry, index) => {
+    const { text, blockId } = entry;
+    const isLanguagesSubheadingInsideSkills =
+      /skills$/.test(section) &&
+      /^languages?\s*[:–—-]?$/i.test(text) &&
+      (() => {
+        const nextLine = rawLines[index + 1]?.text ?? "";
+        const looksSpoken =
+          /\((?:native|mother tongue|fluent|bilingual|conversational|[ABC][12])\)|\b(?:native|mother tongue|fluent|bilingual|conversational|cefr|[ABC][12])\b/i.test(
+            nextLine,
+          );
+        if (looksSpoken) return false;
+        for (let cursor = index + 1; cursor < rawLines.length; cursor += 1) {
+          const upcoming = rawLines[cursor]?.text ?? "";
+          if (skillSubheadingPattern.test(upcoming)) return true;
+          if (headingPattern.test(upcoming)) break;
+        }
+        return !looksSpoken && /,/.test(nextLine);
+      })();
+    if (headingPattern.test(text) && !isLanguagesSubheadingInsideSkills)
+      section = text
+        .toLowerCase()
+        .replace(/[:–—-]+$/, "")
+        .trim();
+    const key = normalizeText(text.replace(/\b\d+\b/g, "#"));
+    const chrome =
+      !headingPattern.test(text) &&
+      ((pageEdges.get(key)?.size ?? 0) > 1 ||
+        /^(?:page\s+\d+(?:\s+of\s+\d+)?|disclaimer\s*:|©|copyright\b)/i.test(
+          text,
+        ));
+    return { text, section, blockId, chrome };
+  });
 }
 
 function containsValue(line: string, value: string): boolean {
@@ -229,7 +255,7 @@ function mostRecentSourceRole(
       const date = current ? start || end : end || start;
       const line = lines.find(
         (line) =>
-          /(?:experience|employment|history|background)$/.test(line.section) &&
+          experienceSectionNamePattern.test(line.section) &&
           !headingPattern.test(line.text) &&
           containsValue(line.text, role),
       );
@@ -308,11 +334,28 @@ function onlyInSection(
   );
 }
 
-const dateToken = String.raw`(?:\d{4}-\d{2}(?:-\d{2})?|\d{1,2}/(?:\d{1,2}/)?\d{4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4}|(?:19|20)\d{2})`;
+const dateToken = String.raw`(?:\d{4}[-/]\d{2}(?:-\d{2})?|\d{1,2}[/.](?:\d{1,2}[/.])?\d{4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|(?:19|20)\d{2})`;
 const sourceDateRange = new RegExp(
-  `(${dateToken})\\s*[-–—]\\s*(${dateToken}|present|current|ongoing)`,
+  `(${dateToken})(?:\\s*[-–—]\\s*|\\s+to\\s+)(${dateToken}|present|current|ongoing|now)`,
   "i",
 );
+
+function lineHasExactRoleTitle(lineText: string, title: string): boolean {
+  const normalizedTitle = normalizeText(title);
+  if (!normalizedTitle) return false;
+  const cleanedLine = lineText
+    .replace(sourceDateRange, "")
+    .replace(/\(\s*\)/g, "")
+    .trim();
+  const segments = cleanedLine
+    .split(/\s*[|·•–—-]\s*/)
+    .map((part) => normalizeText(part))
+    .filter(Boolean);
+  return (
+    normalizeText(cleanedLine) === normalizedTitle ||
+    segments.includes(normalizedTitle)
+  );
+}
 
 /** Match the source entry before repairing its dates or location. */
 function groundSourceRecord(
@@ -327,9 +370,7 @@ function groundSourceRecord(
   const title =
     typeof value[titleKey] === "string" ? String(value[titleKey]) : "";
   const sectionPattern =
-    section === "experience"
-      ? /(?:experience|employment|history|background)$/
-      : /education/;
+    section === "experience" ? experienceSectionNamePattern : /education/;
   const matches = lines
     .flatMap((line, index) => {
       if (
@@ -342,6 +383,10 @@ function groundSourceRecord(
         identity &&
         containsValue(line.text, identity.split(",")[0] ?? identity);
       const titleMatch = title && containsValue(line.text, title);
+      const exactTitleMatch =
+        section === "experience" &&
+        Boolean(title) &&
+        lineHasExactRoleTitle(line.text, title);
       const nearbyRange = lines
         .slice(index, index + 3)
         .map((entry) => entry.text.match(sourceDateRange))
@@ -365,6 +410,7 @@ function groundSourceRecord(
             Number(Boolean(matchingStart)) * 4 +
             Number(Boolean(identityMatch)) * 2 +
             Number(Boolean(titleMatch)) * 3 +
+            Number(Boolean(exactTitleMatch)) * 4 +
             Number(
               Boolean(
                 titleMatch &&
@@ -410,7 +456,7 @@ function groundSourceRecord(
   const result = { ...value };
   if (range) {
     result.startDate = canonicalizeRecordDateText(range[1]);
-    result.isCurrent = /^(present|current|ongoing)$/i.test(range[2] ?? "");
+    result.isCurrent = /^(present|current|ongoing|now)$/i.test(range[2] ?? "");
     result.endDate = result.isCurrent
       ? null
       : canonicalizeRecordDateText(range[2]);
@@ -419,7 +465,7 @@ function groundSourceRecord(
     const graduation = ownLines
       .find((line) => /(?:19|20)\d{2}/.test(line.text))
       ?.text.match(
-        /\b((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?(?:19|20)\d{2})\b/i,
+        /\b((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})\b/i,
       );
     if (graduation) {
       result.startDate = null;
@@ -427,7 +473,12 @@ function groundSourceRecord(
     }
   }
   if (section === "experience" && identity) {
-    const employerLine = ownLines.find(
+    const precedingEmployerLine =
+      match.index > 0 ? lines[match.index - 1] : undefined;
+    const employerSearchLines = precedingEmployerLine
+      ? [precedingEmployerLine, ...ownLines]
+      : ownLines;
+    const employerLine = employerSearchLines.find(
       (line) =>
         containsValue(line.text, identity) ||
         (identity.includes(",") &&
@@ -446,6 +497,11 @@ function groundSourceRecord(
       if (employerStart > 0) employerText = employerText.slice(employerStart);
       const parts = employerText.split(",").map((part) => part.trim());
       const location = parts.slice(1).join(", ");
+      const valueLocationStatedOnOwnLines =
+        typeof value.location === "string" &&
+        employerSearchLines.some((line) =>
+          containsValue(line.text, String(value.location)),
+        );
       if (parts.length >= 3 && isImportedLocationLine(location)) {
         result.companyName = parts[0] ?? null;
         result.location = location;
@@ -458,6 +514,7 @@ function groundSourceRecord(
         if (roleLocation) result.location = roleLocation.text;
         else if (
           typeof value.location === "string" &&
+          !valueLocationStatedOnOwnLines &&
           lines.some(
             (line) =>
               line.section === "header" &&
@@ -476,10 +533,20 @@ function groundSourceRecord(
       /^([^,]+),\s*([^,]+)(?:,\s*([^,]+))?,\s*((?:19|20)\d{2})$/,
     );
     if (inline) {
-      const qualification = (inline[1] ?? "").match(/^(.+?)\s+in\s+(.+)$/i);
-      const schoolAndField = (inline[2] ?? "").split(/\s+[–—]\s+/);
+      const first = (inline[1] ?? "").trim();
+      const second = (inline[2] ?? "").trim();
+      const degreeHint =
+        /\b(?:degree|associate|bachelor|master|ph\.?d|b\.?sc|m\.?sc|b\.?a|m\.?a|b\.?s|m\.?s|bfa|mba|btech|mtech|diploma)\b/i;
+      const schoolHint =
+        /(college|university|school|institute|kolegji|polytechnic|academy|\beth\b|\bepfl\b|\bmit\b)/i;
+      const firstIsSchool = schoolHint.test(first) && !degreeHint.test(first);
+      const secondIsDegree = degreeHint.test(second);
+      const degreeSource = firstIsSchool && secondIsDegree ? second : first;
+      const schoolSource = firstIsSchool && secondIsDegree ? first : second;
+      const qualification = degreeSource.match(/^(.+?)\s+in\s+(.+)$/i);
+      const schoolAndField = schoolSource.split(/\s+[–—]\s+/);
       result.schoolName = schoolAndField.at(-1) ?? null;
-      result.degree = qualification?.[1] ?? inline[1] ?? null;
+      result.degree = qualification?.[1] ?? (degreeSource || null);
       result.fieldOfStudy =
         schoolAndField.length > 1
           ? schoolAndField.slice(0, -1).join(" — ")
@@ -504,11 +571,14 @@ export function validateResumeImportSourceCandidate(
   const key = candidate.target.key;
   const sourceSkills = lines
     .filter(
-      (line) => /skills$/.test(line.section) && !headingPattern.test(line.text),
+      (line) =>
+        /skills$/.test(line.section) &&
+        !headingPattern.test(line.text) &&
+        !skillSubheadingPattern.test(line.text),
     )
     .flatMap((line) =>
       splitImportedSkills(
-        line.text.replace(/^(?:tools|core|technical skills)\s*:\s*/i, ""),
+        line.text.replace(inlineSkillCategoryPrefixPattern, ""),
       ),
     )
     .map((entry) => entry.trim().replace(/^[-*]\s*/, ""))
@@ -617,7 +687,7 @@ export function validateResumeImportSourceCandidate(
     const title = value;
     const derivedFromRole = lines.some(
       (line) =>
-        /(?:experience|employment|history|background)$/.test(line.section) &&
+        experienceSectionNamePattern.test(line.section) &&
         containsValue(line.text, title),
     );
     const statedHeadline = lines.some(
@@ -679,7 +749,13 @@ export function validateResumeImportSourceCandidate(
     const current = value;
     const complete = lines
       .filter((line) => line.section === "header")
-      .flatMap((line) => line.text.split(/[|·]/).map((entry) => entry.trim()))
+      .flatMap((line) =>
+        line.text
+          .split(/[|·•●;]/)
+          .map((entry) =>
+            entry.trim().replace(/^(?:Address|Location)\s*:\s*/i, ""),
+          ),
+      )
       .find(
         (line) =>
           line.split(",").length === 3 &&

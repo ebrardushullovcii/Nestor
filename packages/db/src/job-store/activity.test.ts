@@ -61,6 +61,18 @@ beforeEach(() => {
 afterEach(() => store.close());
 
 describe("activity feed", () => {
+  it("does not show an answered application awaiting resume approval as running", () => {
+    const jobId = ids[0]!;
+    store.sql("UPDATE jobs SET stage='shortlisted' WHERE id=?").run(jobId);
+    resume(jobId, "ready", NOW);
+    store.sql("UPDATE resumes SET level='aggressive' WHERE job_id=?").run(jobId);
+    application(jobId, "queued", NOW);
+    const feed = createActivityStore(store).feed(NOW);
+    expect(feed.applications).toEqual([]);
+    expect(feed.running).toBe(0);
+    expect(feed.resumes).toMatchObject([{ jobId, needsApproval: true }]);
+  });
+
   it("lists running work and what finished in the last day, leaving waiting-on-you to Needs you", () => {
     resume(ids[0]!, "writing", NOW - HOUR);
     resume(ids[1]!, "ready", NOW - 2 * HOUR);
@@ -145,5 +157,70 @@ describe("activity feed", () => {
     expect(activity.feed(finishedAt + HOUR).searches[0]?.state).toBe("done");
     expect(activity.feed(finishedAt + 25 * HOUR).searches).toEqual([]);
     expect(activity.feed(finishedAt + HOUR).running).toBe(0);
+  });
+
+  it("includes structured posting verdicts, failure metadata, and Aggressive approval state on resume activity rows", () => {
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, approved_at, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, 'aggressive', 'ready', NULL, ?, NULL, 0, NULL)`,
+      )
+      .run(ids[0]!, NOW - 10_000);
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, 'tailored', 'failed', ?, 'The posting is excluded: Cooldown.', 0, ?)`,
+      )
+      .run(
+        ids[1]!,
+        NOW - 20_000,
+        JSON.stringify({
+          category: "person_exclusion",
+          reason: "90-day cooldown active.",
+          exclusionKind: "cooldown",
+        }),
+      );
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, 'tailored', 'failed', ?, 'Security check blocked access.', 1, ?)`,
+      )
+      .run(
+        ids[2]!,
+        NOW - 30_000,
+        JSON.stringify({
+          failure: { stage: "verify", kind: "site_protection" },
+        }),
+      );
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, error, recoverable_read, posting_result_json)
+         VALUES (?, 'tailored', 'failed', ?, 'Legacy timeout', 0, NULL)`,
+      )
+      .run(ids[3]!, NOW - 40_000);
+
+    const resumes = createActivityStore(store).feed(NOW).resumes;
+    expect(resumes.find((r) => r.jobId === ids[0])).toMatchObject({
+      state: "ready",
+      needsApproval: true,
+    });
+    expect(resumes.find((r) => r.jobId === ids[1])).toMatchObject({
+      state: "failed",
+      postingResult: {
+        category: "person_exclusion",
+        reason: "90-day cooldown active.",
+        exclusionKind: "cooldown",
+      },
+    });
+    expect(resumes.find((r) => r.jobId === ids[2])).toMatchObject({
+      state: "failed",
+      recoverableRead: true,
+      failure: { stage: "verify", kind: "site_protection" },
+    });
+    const legacy = resumes.find((r) => r.jobId === ids[3])!;
+    expect(legacy.state).toBe("failed");
+    expect(legacy.postingResult).toBeUndefined();
+    expect(legacy.recoverableRead).toBeUndefined();
+    expect(legacy.failure).toBeUndefined();
   });
 });

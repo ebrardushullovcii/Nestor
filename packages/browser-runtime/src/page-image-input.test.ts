@@ -94,10 +94,27 @@ describe("pointerPage smooth movement", () => {
 
     expect(result.ok).toBe(false);
     expect(result.ok ? "" : result.error).toBe(
-      "The browser pointer action failed; look at the page again.",
+      "The browser pointer action failed: The browser tab Job Finder was working in was closed. Look at the page again.",
     );
     expect(down).toHaveBeenCalledOnce();
     expect(up).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a browser refusal's reason and leaves page addresses out", async () => {
+    const { page, click } = mockPage();
+    click.mockRejectedValueOnce(
+      new Error(
+        "Protocol error (Input.dispatchMouseEvent): Frame https://ats.example.test/apply?email=riley%40example.test was not found",
+      ),
+    );
+    const result = await pointerPage(page, { action: "click", x: 10, y: 20 });
+
+    expect(result.ok).toBe(false);
+    const error = result.ok ? "" : result.error;
+    expect(error).toBe(
+      "The browser pointer action failed: The browser refused the input (Protocol error (Input.dispatchMouseEvent): Frame [address] was not found). Look at the page again.",
+    );
+    expect(error).not.toContain("riley");
   });
 
   it("reports a truthful timeout message when pointer input hits connection-idle or timeout on an unresponsive frame", async () => {

@@ -1045,16 +1045,23 @@ it("keeps a mixed-format scoped fact for the selected role and rechecks just tha
     resolved: 1,
     leftOpen: [other.id],
     rechecking: 1,
-    savedToProfile: false,
+    // No model labeled it: the person's answer stays a Profile fact that
+    // names where it was given, for later forms' models to judge.
+    savedToProfile: true,
   });
+  expect(
+    createProfileStore(jobs).read().applicationFacts?.standingFacts,
+  ).toEqual([
+    'Asked by Acme for Engineer 0; Engineer 1: "Which office?" (choices: Berlin | Paris) — answered: Berlin',
+  ]);
   expect(applications.needsYou.openFactQuestions(globex!.id)[0]?.task.id).toBe(
     other.id,
   );
   expect(applications.needsYou.answeredFields(globex!.id)).toMatchObject([
     { answer: "Berlin", scoped: true },
   ]);
-  // An employer-only answer is never saved for other forms to read, not even on
-  // its own site (a shared job board's host serves every employer).
+  // An employer-only answer is never a saved answer code could reuse, not even
+  // on its own site (a shared job board's host serves every employer).
   expect(jobs.sql("SELECT site_origin FROM form_answers").all()).toEqual([]);
   expect(
     jobs.sql("SELECT answer FROM needs_you WHERE id = ?").get(choice.id),
@@ -1072,11 +1079,14 @@ it("keeps a mixed-format scoped fact for the selected role and rechecks just tha
   ).toBe(0);
   expect(applications.needsYou.answeredFields(globex!.id)).toEqual([]);
   expect(
+    createProfileStore(jobs).read().applicationFacts?.standingFacts ?? [],
+  ).toEqual([]);
+  expect(
     applications.claimNext(new Set(), { settledBy: Date.now(), activeIds: [] }),
   ).toBeNull();
 });
 
-it("rechecks only mixed-format model links on saved-only writes, and leaves profile edits effective", () => {
+it("reopens a saved-only answer's linked form at once, leaves the rest to the model's review, and Undo withdraws both", () => {
   const store = open();
   const { jobs, applications } = store;
   const [first, second, third] = running(store, ["Acme", "Globex", "Initech"]);
@@ -1087,6 +1097,7 @@ it("rechecks only mixed-format model links on saved-only writes, and leaves prof
     options: ["14 days"],
     factKey: "notice_period",
   });
+  // Asked in other words with no fact link: only its form's model can tell.
   ask(applications, third!, { key: "address", prompt: "Address?" });
   const input = {
     taskIds: [lead.id],
@@ -1100,18 +1111,67 @@ it("rechecks only mixed-format model links on saved-only writes, and leaves prof
     leftOpen: [choice.id],
     queued: 1,
     rechecking: 1,
+    savedToProfile: false,
   });
+  const marked = () => {
+    const triage = memory.triage();
+    return [
+      ...triage.answerOnce
+        .filter((group) => group.rechecking)
+        .flatMap((group) => group.taskIds),
+      ...triage.writeUpload
+        .filter((item) => item.rechecking)
+        .map((item) => item.task.id),
+    ];
+  };
+  // The model linked the choice to the same fact: its form reads it again.
+  expect(marked()).toEqual([choice.id]);
+  // The unlinked form is the model's to judge once the edit settles; here
+  // it names it, and the card says so.
+  const review = applications.factsRecheck.review(Date.now() + 60_000)!;
+  expect(review.applications.map((form) => form.applicationId)).toEqual([
+    third!.id,
+  ]);
+  expect(review.changes[review.applications[0]!.changesSince]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        fact: "savedAnswers",
+        added: [
+          expect.objectContaining({
+            answer: "Two weeks",
+            usedOn: "every site",
+          }),
+        ],
+      }),
+    ]),
+  );
+  applications.factsRecheck.record(review.revision, review.considered, [
+    third!.id,
+  ]);
+  expect(marked().sort()).toEqual(
+    [choice.id, review.applications[0]!.openQuestions[0]!.questionId].sort(),
+  );
   expect(memory.undoBulk({ undoId: saved.undoId! }).skipped).toBe(0);
   const next = () =>
     applications.claimNext(new Set(), { settledBy: Date.now(), activeIds: [] });
   expect(next()).toBeNull();
+  // Nothing it read changed: its review needs no model.
+  const after = applications.factsRecheck.review(Date.now() + 60_000)!;
+  expect(after.applications).toEqual([]);
+  applications.factsRecheck.record(after.revision, after.considered, []);
+  const undone = memory.triage();
+  expect(
+    [...undone.answerOnce, ...undone.writeUpload].some(
+      (entry) => entry.rechecking,
+    ),
+  ).toBe(false);
   memory.answerGroup(input);
   expect([next()?.id, next()?.id].sort()).toEqual(
     [first!.id, second!.id].sort(),
   );
   expect(next()).toBeNull();
   createProfileStore(jobs).patch({ fields: { postalCode: "12345" } });
-  expect(next()?.id).toBe(third!.id);
+  expect(next()).toBeNull();
 });
 
 it("targets only linked open questions on promotion and later edits across different formats", () => {

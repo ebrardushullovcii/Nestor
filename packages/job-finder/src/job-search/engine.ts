@@ -169,7 +169,7 @@ export function createListingSearchEngine(deps: {
   };
   const modelContext = () => {
     const contextWindowTokens =
-      deps.aiClient.getStatus().modelContextWindowTokens;
+      deps.aiClient.getStatus("discovery").modelContextWindowTokens;
     return contextWindowTokens ? { contextWindowTokens } : {};
   };
   const onUsage = (usage: ModelTokenUsage, stage: string) =>

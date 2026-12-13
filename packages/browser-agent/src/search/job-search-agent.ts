@@ -1559,6 +1559,10 @@ async function runJobSearchAgentPrivate(
                     enum: rejectionCategoryOptions,
                   },
                   reason: { type: "string" },
+                  exclusionKind: {
+                    type: "string",
+                    enum: ["duplicate", "cooldown", "language"],
+                  },
                 },
                 required: ["url", "category", "reason"],
               },
@@ -1590,6 +1594,7 @@ async function runJobSearchAgentPrivate(
         {
           category: ReturnType<typeof ListingRejectionCategorySchema.parse>;
           reason: string;
+          exclusionKind?: "duplicate" | "cooldown" | "language";
         }
       >();
       if (args.rejected !== undefined && !Array.isArray(args.rejected))
@@ -1628,9 +1633,16 @@ async function runJobSearchAgentPrivate(
         }
         const key = postingUrlKey(url.href);
         if (rejections.has(key)) continue;
+        const exclusionKind =
+          row.exclusionKind === "duplicate" ||
+          row.exclusionKind === "cooldown" ||
+          row.exclusionKind === "language"
+            ? row.exclusionKind
+            : undefined;
         rejections.set(key, {
           category: category.data,
           reason: row.reason.trim(),
+          ...(exclusionKind ? { exclusionKind } : {}),
         });
       }
       const maxJobs =
@@ -2465,6 +2477,9 @@ async function runJobSearchAgentPrivate(
         .object({
           category: rejectionCategorySchema,
           reason: z.string().trim().min(1),
+          exclusionKind: z
+            .enum(["duplicate", "cooldown", "language"])
+            .optional(),
         })
         .optional(),
       employerPageLocation: EmployerPageLocationQuoteSchema.extend({
@@ -2586,6 +2601,10 @@ async function runJobSearchAgentPrivate(
                         type: "string",
                         minLength: 1,
                         pattern: "\\S",
+                      },
+                      exclusionKind: {
+                        type: "string",
+                        enum: ["duplicate", "cooldown", "language"],
                       },
                     },
                     required: ["category", "reason"],

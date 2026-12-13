@@ -28,6 +28,7 @@ import {
 } from "./profile-setup-step-sections";
 import { ProfileSetupExtrasStep } from "./profile-setup-step-sections-extra";
 import {
+  getReviewItemFormRecordId,
   isBlockingPendingReviewItem,
   PROFILE_SETUP_VALIDATION_ALERT_ID,
   type ProfileSetupReviewItemDisplay,
@@ -47,6 +48,8 @@ export function ProfileSetupStepEditor(props: {
   focusedReviewRequestKey?: number;
   hasUnsavedChanges: boolean;
   importDisabledReason?: string | null;
+  importError?: string | null;
+  onDismissImportError?: () => void;
   /** Set when the last import was cut off by the app closing. */
   interruptedImportMessage?: string | null;
   interruptedImportFileName?: string | null;
@@ -76,14 +79,22 @@ export function ProfileSetupStepEditor(props: {
   const focusedReviewItem = props.profileSetupReviewItems.find(
     (item) => item.id === props.focusedReviewItemId,
   );
+  // An unsaved suggestion is drafted under its own row id; focusing it is
+  // what shows that row for editing before it is added.
+  const focusFormRecordId = focusedReviewItem
+    ? getReviewItemFormRecordId(focusedReviewItem)
+    : null;
   const focusExperienceRecordId =
-    focusedReviewItem?.target.domain === "experience"
-      ? (focusedReviewItem.target.recordId ?? null)
+    focusedReviewItem?.target.domain === "experience" ? focusFormRecordId : null;
+  const focusEducationRecordId =
+    focusedReviewItem?.target.domain === "education" ? focusFormRecordId : null;
+  const focusRecordOpenSignal = (recordId: string | null) =>
+    recordId && props.focusedReviewRequestKey
+      ? `${recordId}:${props.focusedReviewRequestKey}`
       : null;
-  const focusExperienceOpenSignal =
-    focusExperienceRecordId && props.focusedReviewRequestKey
-      ? `${focusExperienceRecordId}:${props.focusedReviewRequestKey}`
-      : null;
+  const focusExperienceOpenSignal = focusRecordOpenSignal(
+    focusExperienceRecordId,
+  );
   // Legacy workspaces can still carry a retired step id; the visible step is
   // always one of the five guided-setup steps.
   const currentStep = normalizeProfileSetupStep(props.currentStep);
@@ -159,6 +170,10 @@ export function ProfileSetupStepEditor(props: {
       return (
         <ProfileSetupImportStep
           importDisabledReason={props.importDisabledReason ?? null}
+          importError={props.importError ?? null}
+          {...(props.onDismissImportError
+            ? { onDismissImportError: props.onDismissImportError }
+            : {})}
           interruptedImportMessage={props.interruptedImportMessage ?? null}
           interruptedImportFileName={props.interruptedImportFileName ?? null}
           {...(props.onRetryInterruptedImport
@@ -205,6 +220,10 @@ export function ProfileSetupStepEditor(props: {
           />
           <ProfileBackgroundTab
             backgroundArrays={props.backgroundArrays}
+            focusEducationRecordId={focusEducationRecordId}
+            focusEducationOpenSignal={focusRecordOpenSignal(
+              focusEducationRecordId,
+            )}
             isProfileSetupPending={props.isProfileSetupPending}
             profileForm={props.profileForm}
           />

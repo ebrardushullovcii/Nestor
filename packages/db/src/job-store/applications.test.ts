@@ -2,6 +2,7 @@ import reviewFixture from "./stored-json/application-review-card.full.json";
 import {
   ApplicationListPageSchema,
   ApplyExecutionResultSchema,
+  eligibilityConflictConfirmKey,
   JobFilterSchema,
   SubmissionOutcomeRecordSchema,
 } from "@nestor/contracts";
@@ -1365,6 +1366,47 @@ function question(
   };
 }
 
+/**
+ * The in-app model's review after the person's facts change, here naming
+ * every waiting form it is shown (what a model with no better facts does).
+ */
+function reviewAll(
+  applications: ReturnType<typeof open>["applications"],
+  settledBy: number,
+) {
+  const review = applications.factsRecheck.review(settledBy);
+  if (review)
+    applications.factsRecheck.record(
+      review.revision,
+      review.considered,
+      review.applications.map((form) => form.applicationId),
+    );
+  return review;
+}
+
+it("reserves the literal eligibility confirmation prefix and reviews similarly named ordinary questions", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 2) } });
+  const confirm = applications.claimNext()!;
+  const ordinary = applications.claimNext()!;
+  applications.needsYou.request(
+    question(confirm.id, confirm.attempt, {
+      key: eligibilityConflictConfirmKey(confirm.id),
+    }),
+  );
+  applications.needsYou.request(
+    question(ordinary.id, ordinary.attempt, {
+      key: `eligibility-conflict-confirm:${ordinary.id}`,
+    }),
+  );
+  createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
+  const settledBy = Date.now() + 60_000;
+  const review = reviewAll(applications, settledBy);
+  expect(review?.considered).toEqual([ordinary.id]);
+  expect(applications.claimNext(new Set(), { settledBy, activeIds: [] })?.id).toBe(ordinary.id);
+  expect(applications.getApplication(confirm.id)?.state).toBe("needs_you");
+});
+
 it("publishes guided setup changes without rechecking parked questions or delaying real edits", async () => {
   const { jobs, applications } = open();
   const repository = createJobFinderRepository(jobs);
@@ -1388,6 +1430,7 @@ it("publishes guided setup changes without rechecking parked questions or delayi
       before.revision + 1,
     );
     const settled = { settledBy: now, activeIds: [] };
+    expect(applications.factsRecheck.review(now)).toBeNull();
     expect(applications.hasClaimableWork(new Set(), settled)).toBe(false);
     expect(applications.claimNext(new Set(), settled)).toBeNull();
 
@@ -1397,6 +1440,7 @@ it("publishes guided setup changes without rechecking parked questions or delayi
       ...(await repository.getProfileSetupState()),
       currentStep: "background",
     });
+    expect(reviewAll(applications, now)?.considered).toEqual([row.id]);
     expect(applications.claimNext(new Set(), settled)).toMatchObject({
       id: row.id,
       attempt: 2,
@@ -1439,6 +1483,10 @@ it.each(["parked", "draft"] as const)(
     createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
     const settled = { settledBy: Date.now() + 10_000, activeIds: [] };
     const claim = () => applications.claimNext(new Set(), settled);
+    // The held form is not reviewed while the person holds its work.
+    expect(reviewAll(applications, settled.settledBy)?.considered).toEqual([
+      other.id,
+    ]);
     expect(claim()?.id).toBe(other.id);
     expect(applications.hasClaimableWork(new Set(), settled)).toBe(false);
     expect(claim()).toBeNull();
@@ -1447,6 +1495,9 @@ it.each(["parked", "draft"] as const)(
       expect(memory.details(id)?.draft?.answer).toBe("No");
       memory.saveDraft({ ...draft, answer: "", revision: 1 });
     }
+    expect(reviewAll(applications, settled.settledBy)?.considered).toEqual([
+      held.id,
+    ]);
     expect(claim()).toMatchObject({ id: held.id, attempt: 2 });
     expect(claim()).toBeNull();
   },
@@ -1488,8 +1539,12 @@ it("holds grouped questions across restart until their shared draft is cleared",
   const restarted = open(file).applications;
   const settled = { settledBy: Date.now() + 10_000, activeIds: [] };
   const claim = () => restarted.claimNext(new Set(), settled);
+  expect(restarted.factsRecheck.review(settled.settledBy)).toBeNull();
   expect(claim()).toBeNull();
   restarted.needsYou.saveDraft({ ...draft, answer: "", revision: 1 });
+  expect(reviewAll(restarted, settled.settledBy)?.considered).toEqual(
+    rows.map((row) => row.id),
+  );
   expect([claim()?.id, claim()?.id]).toEqual(rows.map((row) => row.id));
   expect(claim()).toBeNull();
 });
@@ -1533,9 +1588,12 @@ it("claims a waiting fact question once per settled edit, across a restart, with
   }
   const { applications } = open(file);
   const eligible = { settledBy: now + 500, activeIds: [] };
-  expect(
-    applications.claimNext(new Set(), { ...eligible, settledBy: now }),
-  ).toBeNull();
+  // Reviewed once the edits settle, and only the form waiting on a fact.
+  expect(applications.factsRecheck.review(now)).toBeNull();
+  expect(reviewAll(applications, eligible.settledBy)?.considered).toEqual([
+    fact.id,
+  ]);
+  expect(applications.factsRecheck.review(eligible.settledBy)).toBeNull();
   expect(applications.hasClaimableWork(new Set(), eligible)).toBe(true);
   expect(
     applications.claimNext(new Set(), { ...eligible, activeIds: [fact.id] }),
@@ -1625,6 +1683,7 @@ it("keeps a shared card open when one application stops while the other is reche
     memory.request(question(row.id, row.attempt));
   createProfileStore(jobs).patch({ fields: { postalCode: "01234" } });
   const eligible = { settledBy: Date.now(), activeIds: [] };
+  reviewAll(applications, eligible.settledBy);
   const rechecking = applications.claimNext(new Set(), eligible)!;
   expect(rechecking.id).toBe(first.id);
   expect(applications.stop(second.id)).toBe(true);
@@ -2888,6 +2947,78 @@ it("updates a posting's own handoff without changing another handoff on the same
   expect(memory.details(secondTask.id)?.applications).toMatchObject([
     { id: second.id },
   ]);
+});
+
+it("marks each application's own page check pending until Apply claims it", () => {
+  const { jobs, applications } = open();
+  const ids = add(jobs, 2);
+  applications.applyJobs({ selection: { ids } });
+  const memory = applications.needsYou;
+  const rows = ids.map((jobId) => {
+    const row = applications.claimNext()!;
+    applications.saveWork(row.id, {
+      attempt: row.attempt,
+      resumeArtifact: {
+        id: `resume_${row.jobId}`,
+        jobId: String(row.jobId),
+        source: "original_upload",
+        fileName: "resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve(`resume-${jobId}.pdf`),
+        approvedAt: new Date(0).toISOString(),
+      },
+      execution: ApplyExecutionResultSchema.parse({
+        state: "paused",
+        summary: "Paused on sign-in.",
+        detail: "Synthetic.",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: null,
+      }),
+      reviewCard: null,
+      authorityEnvelopeId: null,
+      profileDigest: "digest",
+    });
+    const requested = memory.request({
+      applicationId: row.id,
+      attempt: row.attempt,
+      fieldKey: "site_access",
+      key: "site_access",
+      kind: "sign_in",
+      scope: { siteOrigin: "https://jobs.example.test" },
+      prompt: "Sign in",
+      input: "text",
+      options: [],
+    });
+    if (requested.status !== "needs_you") throw new Error("No sign-in task");
+    return { ...row, taskId: requested.task.id };
+  });
+  const [first, second] = rows as [(typeof rows)[0], (typeof rows)[0]];
+  const pending = (taskId: number) =>
+    memory
+      .details(taskId)!
+      .applications.filter((application) => application.checkPending)
+      .map((application) => application.id);
+  expect(pending(first.taskId)).toEqual([]);
+  expect(memory.details(first.taskId)?.checkPending).toBeUndefined();
+  expect(applications.retryAccessForPerson(first.id, first.attempt)).toBe(
+    true,
+  );
+  // Only the application handed back waits on Apply's read.
+  expect(pending(first.taskId)).toEqual([first.id]);
+  expect(memory.details(first.taskId)?.checkPending).toBe(true);
+  expect(pending(second.taskId)).toEqual([]);
+  expect(memory.details(second.taskId)?.checkPending).toBeUndefined();
+  // Claimed: the page is Apply's to read now, no longer a pending hand-back.
+  const claimed = applications.claimNext()!;
+  expect(claimed).toMatchObject({ id: first.id, state: "running" });
+  expect(memory.details(first.taskId)?.applications).toEqual([
+    expect.objectContaining({ id: first.id, state: "running" }),
+  ]);
+  expect(pending(first.taskId)).toEqual([]);
+  expect(memory.details(first.taskId)?.checkPending).toBeUndefined();
+  expect(applications.claimNext()).toBeNull();
 });
 
 it("recovers each posting's instructions from a saved run linked to an old site card", () => {
@@ -10026,4 +10157,149 @@ it("marks only untouched quota-paused rows recoverable for bulk re-queue after c
     state: "stopped",
     attempt: 2,
   });
+});
+
+it("persists companion docx artifacts across archive and restart, protects docx paths in pdfPathsInUse, and resolves child docx digests in findResumeArtifact and resumePathsByHash", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-docx-lookup-"));
+  folders.push(folder);
+  const dbPath = path.join(folder, "job-finder.sqlite");
+  const { jobs, applications } = open(dbPath);
+  applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+  const first = applications.claimNext()!;
+
+  const v1PdfSha = "1".repeat(64);
+  const v1DocxSha = "2".repeat(64);
+  const v2PdfSha = "3".repeat(64);
+  const v2DocxSha = "4".repeat(64);
+
+  const v1Artifact: ApplicationResumeArtifact = {
+    id: `resume_${first.jobId}_${v1PdfSha}`,
+    jobId: String(first.jobId),
+    source: "tailored_export",
+    sourceDocumentId: null,
+    exportArtifactId: `job_resume:${first.jobId}:2026-12-13T10:00:00.000Z:${v1PdfSha}`,
+    fileName: "jamie-v1.pdf",
+    filePath: path.join(folder, "v1", "jamie-v1.pdf"),
+    sha256: v1PdfSha,
+    docx: {
+      fileName: "jamie-v1.docx",
+      filePath: path.join(folder, "v1", "jamie-v1.docx"),
+      sha256: v1DocxSha,
+    },
+    approvedAt: "2026-12-13T10:00:00.000Z",
+    level: "aggressive",
+    textContent: "V1 approved words",
+  };
+
+  expect(
+    applications.setResumeArtifact(
+      first.id,
+      first.attempt,
+      v1Artifact,
+      "profile-v1",
+    ),
+  ).toBe(true);
+  applications.recoverPreparation();
+  const second = applications.claimNext()!;
+
+  const v2Artifact: ApplicationResumeArtifact = {
+    ...v1Artifact,
+    id: `resume_${first.jobId}_${v2PdfSha}`,
+    exportArtifactId: `job_resume:${first.jobId}:2026-12-13T11:00:00.000Z:${v2PdfSha}`,
+    fileName: "jamie-v2.pdf",
+    filePath: path.join(folder, "v2", "jamie-v2.pdf"),
+    sha256: v2PdfSha,
+    docx: {
+      fileName: "jamie-v2.docx",
+      filePath: path.join(folder, "v2", "jamie-v2.docx"),
+      sha256: v2DocxSha,
+    },
+    approvedAt: "2026-12-13T11:00:00.000Z",
+    textContent: "V2 approved words",
+  };
+  expect(
+    applications.setResumeArtifact(
+      second.id,
+      second.attempt,
+      v2Artifact,
+      "profile-v2",
+    ),
+  ).toBe(true);
+
+  jobs.close();
+  stores.splice(stores.indexOf(jobs), 1);
+
+  const { jobs: reopenedJobs, applications: reopenedApps } = open(dbPath);
+  const reopenedResumes = createResumeStore(reopenedJobs);
+
+  // Active and archived artifacts preserve their docx metadata across restart.
+  expect(reopenedApps.getResumeArtifact(first.id, first.attempt)).toEqual(
+    v1Artifact,
+  );
+  expect(reopenedApps.getResumeArtifact(first.id, second.attempt)).toEqual(
+    v2Artifact,
+  );
+
+  // Cleanup protection includes both active and archived docx paths.
+  const inUse = reopenedResumes.pdfPathsInUse();
+  expect(inUse).toContain(v1Artifact.docx!.filePath);
+  expect(inUse).toContain(v2Artifact.docx!.filePath);
+
+  // resumePathsByHash resolves both PDF and child DOCX digests across active and archived rows.
+  expect(reopenedApps.resumePathsByHash(first.jobId, v1DocxSha)).toEqual([
+    v1Artifact.docx!.filePath,
+  ]);
+  expect(reopenedApps.resumePathsByHash(first.jobId, v2DocxSha)).toEqual([
+    v2Artifact.docx!.filePath,
+  ]);
+
+  // findResumeArtifact supports parent ID + PDF digest, parent ID + child DOCX digest,
+  // and `${parentId}_docx` + child DOCX digest, while rejecting mismatched digests.
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      v1Artifact.id,
+      second.attempt,
+      v1PdfSha,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      v1Artifact.id,
+      second.attempt,
+      v1DocxSha,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      `${v1Artifact.id}_docx`,
+      second.attempt,
+      v1DocxSha,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      `${v1Artifact.id}_docx`,
+      second.attempt,
+    ),
+  ).toEqual(v1Artifact);
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      `${v1Artifact.id}_docx`,
+      second.attempt,
+      v1PdfSha,
+    ),
+  ).toBeNull();
+  expect(
+    reopenedApps.findResumeArtifact(
+      first.id,
+      v1Artifact.id,
+      second.attempt,
+      v2DocxSha,
+    ),
+  ).toBeNull();
 });

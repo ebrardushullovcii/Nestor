@@ -97,6 +97,7 @@ export const FindJobsRow = memo(function FindJobsRow(
     <ListRowFrame
       active={props.active}
       checked={props.checked}
+      last={props.last}
       exiting={props.exiting}
       motion={props.motion}
       index={props.index}
@@ -161,7 +162,7 @@ export const FindJobsRow = memo(function FindJobsRow(
  * one fit control on Find jobs: it decides which found jobs the list shows,
  * and the next search records it as how picky it was.
  */
-export function FindJobsToolbar(props: {
+export const FindJobsToolbar = memo(function FindJobsToolbar(props: {
   review?: SavedJobReview | undefined;
   sourceScope?: { labels: string[]; clear: () => void } | undefined;
   postingDate?: {
@@ -328,4 +329,4 @@ export function FindJobsToolbar(props: {
       </div>
     </div>
   );
-}
+});

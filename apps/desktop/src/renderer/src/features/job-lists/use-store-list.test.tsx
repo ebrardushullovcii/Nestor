@@ -374,3 +374,17 @@ it("skips redundant review scans on trailing/repeated spaces and resets debounce
   });
   expect(source.texts).toEqual(["", "React", "React TypeScript", ""]);
 });
+
+it("reads a smaller page size for the first page and each page after it", async () => {
+  const source = install(203);
+  const { result } = renderHook(() =>
+    useStoreList({ key: "column", load: source.load, pageSize: 30 }),
+  );
+  await tick();
+  // One read of 30: the first page is not topped up to the default 50.
+  expect(source.pages).toEqual([{ cursor: null, limit: 30 }]);
+  expect(result.current.rows).toHaveLength(30);
+  await act(() => result.current.loadMore());
+  expect(source.pages.at(-1)).toEqual({ cursor: "30", limit: 30 });
+  expect(result.current.rows).toHaveLength(60);
+});

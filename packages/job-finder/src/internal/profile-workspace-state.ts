@@ -3,6 +3,7 @@ import {
   deriveProfileSetupState,
   evaluateProfileSetupReadiness,
   getProfileSetupLandingStep,
+  isRejectedReplacementResumeImport,
   type CandidateProfile,
   type JobSearchPreferences,
   type ProfileSetupState,
@@ -54,6 +55,25 @@ function mergeReviewItems(
 
   merged.push(...incomingById.values());
   return merged;
+}
+
+/**
+ * The import guided setup and the profile build on: the newest one, unless
+ * that was a file the model said is not a resume, tried while another resume
+ * stays the working one. That file never replaced it, so the working
+ * resume's own import, and the suggestions it still holds open, stay
+ * current. A rejected first file is still the newest import.
+ */
+export async function readCurrentResumeImportRun(
+  repository: Pick<ProfileContext["repository"], "getLatestResumeImportRun">,
+  profile: Pick<CandidateProfile, "baseResume">,
+): Promise<
+  Awaited<ReturnType<ProfileContext["repository"]["getLatestResumeImportRun"]>>
+> {
+  const newest = await repository.getLatestResumeImportRun();
+  return isRejectedReplacementResumeImport(newest, profile.baseResume)
+    ? repository.getLatestResumeImportRun(profile.baseResume.id)
+    : newest;
 }
 
 export function summarizeReviewCandidates(
@@ -172,13 +192,12 @@ export async function landProfileSetupAfterImport(
   ctx: ProfileContext,
   input: { importStartedAt: string },
 ): Promise<void> {
-  const [profile, rawSearchPreferences, storedState, latestRun] =
-    await Promise.all([
-      ctx.repository.getProfile(),
-      ctx.repository.getSearchPreferences(),
-      ctx.repository.getProfileSetupState(),
-      ctx.repository.getLatestResumeImportRun(),
-    ]);
+  const [profile, rawSearchPreferences, storedState] = await Promise.all([
+    ctx.repository.getProfile(),
+    ctx.repository.getSearchPreferences(),
+    ctx.repository.getProfileSetupState(),
+  ]);
+  const latestRun = await readCurrentResumeImportRun(ctx.repository, profile);
   if (storedState.status === "completed") {
     return;
   }

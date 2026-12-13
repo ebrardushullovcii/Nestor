@@ -40,6 +40,27 @@ export type ApplicationAfterPressObservation = z.infer<
   typeof ApplicationAfterPressObservationSchema
 >;
 
+/**
+ * What became of one send call. A call refused before any press (a stale
+ * control, a page Nestor could not read) never reached the employer and has
+ * no ledger record; a pressed call has the ledger outcome it was given.
+ */
+export const ApplicationSendPressSchema = z
+  .object({
+    /** True only when the browser issued the press on the page. */
+    issued: z.boolean(),
+    /** The send ledger's outcome for this call; absent when none was written. */
+    outcome: z
+      .enum(["submitted", "not_submitted", "outcome_uncertain"])
+      .optional(),
+    /** The browser or orchestrator reason code, kept for the audit. */
+    reason: z.string().min(1).max(80).optional(),
+    /** The same fact in a plain sentence, saying whose failure it was. */
+    explanation: z.string().min(1).optional(),
+  })
+  .strict();
+export type ApplicationSendPress = z.infer<typeof ApplicationSendPressSchema>;
+
 /** A receipt check's result, without private URLs, queries or message text. */
 export const ApplicationSendInvestigationSchema = z
   .object({
@@ -107,6 +128,7 @@ export const ApplicationAttemptProgressSchema = z.object({
         observation: ApplicationPrePressObservationSchema,
         review: ApplicationReviewCardSchema,
         afterPress: z.array(ApplicationAfterPressObservationSchema).optional(),
+        press: ApplicationSendPressSchema.optional(),
       }),
     )
     .optional(),

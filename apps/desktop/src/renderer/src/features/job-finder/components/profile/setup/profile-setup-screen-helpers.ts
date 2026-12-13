@@ -288,6 +288,81 @@ function getPreferredApplicationLinkUrls(profile: CandidateProfile): string[] {
   );
 }
 
+type ReviewRecordTargetFields = Pick<
+  ProfileSetupReviewItem,
+  "sourceCandidateId" | "target"
+>;
+
+function getSavedRecordCollection(
+  profile: CandidateProfile,
+  domain: ProfileSetupReviewItem["target"]["domain"],
+): readonly { id: string }[] | null {
+  switch (domain) {
+    case "experience":
+      return profile.experiences;
+    case "education":
+      return profile.education;
+    case "certification":
+      return profile.certifications;
+    case "project":
+      return profile.projects;
+    case "link":
+      return profile.links;
+    case "language":
+      return profile.spokenLanguages;
+    case "proof_point":
+      return profile.proofBank;
+    default:
+      return null;
+  }
+}
+
+/** Domains whose imported record suggestions get a drafted editor row. */
+export function hasDraftedSuggestionRow(
+  domain: ProfileSetupReviewItem["target"]["domain"],
+): boolean {
+  return domain === "experience" || domain === "education";
+}
+
+/**
+ * The form row an imported record suggestion is drafted in. The editor drafts
+ * an unsaved suggestion under its target record id, or under the suggestion's
+ * own id when it names no record (`applyReviewCandidates`).
+ */
+export function getReviewItemFormRecordId(
+  item: ReviewRecordTargetFields,
+): string | null {
+  if (item.target.key !== "record" || !item.sourceCandidateId) {
+    return item.target.recordId;
+  }
+  return item.target.recordId ?? item.sourceCandidateId;
+}
+
+/**
+ * An imported record that is not in the saved profile: a new role, school or
+ * other record waiting for Confirm, not an edit to one the person has. A
+ * target record id is not proof the record exists — a replacement import can
+ * name a record the person has since removed. Without a profile, only a
+ * suggestion that names no record is known to be new.
+ */
+export function isUnsavedRecordSuggestion(
+  item: ReviewRecordTargetFields,
+  profile?: CandidateProfile | null,
+): boolean {
+  if (item.target.key !== "record" || !item.sourceCandidateId) {
+    return false;
+  }
+  if (!item.target.recordId) {
+    return true;
+  }
+  const records = profile
+    ? getSavedRecordCollection(profile, item.target.domain)
+    : null;
+  return records
+    ? !records.some((record) => record.id === item.target.recordId)
+    : false;
+}
+
 function getCurrentTargetValue(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
@@ -493,7 +568,12 @@ function summarizeValue(value: unknown): string | null {
 
   if (isObjectRecord(value)) {
     const parts = Object.entries(value).flatMap(([key, entry]) => {
-      if (key === "id" || key === "recordId" || key.endsWith("Id")) {
+      if (
+        key === "id" ||
+        key === "isDraft" ||
+        key.endsWith("Id") ||
+        key.endsWith("Ids")
+      ) {
         return [];
       }
 
@@ -542,6 +622,32 @@ export function buildDraftAwareSetupReviewItems(input: {
   reviewItems: readonly ProfileSetupReviewItem[];
 }): ProfileSetupReviewItemDisplay[] {
   return input.reviewItems.map((item) => {
+    // A new record suggestion is adopted only through its own drafted row.
+    // Comparing the whole collection marked it "edited" (and resolved it on
+    // save) whenever the person changed any other role or school.
+    if (
+      item.status === "pending" &&
+      isUnsavedRecordSuggestion(item, input.currentProfile)
+    ) {
+      const formRecordId = getReviewItemFormRecordId(item);
+      const hasRecord = (profile: CandidateProfile) =>
+        formRecordId !== null &&
+        (getSavedRecordCollection(profile, item.target.domain)?.some(
+          (record) => record.id === formRecordId,
+        ) ??
+          false);
+      const adoptedInDraft =
+        hasRecord(input.draftProfile) && !hasRecord(input.currentProfile);
+      return adoptedInDraft
+        ? {
+            ...item,
+            savedStatus: item.status,
+            status: "edited",
+            statusSource: "draft",
+          }
+        : { ...item, savedStatus: item.status, statusSource: "saved" };
+    }
+
     if (
       item.status !== "pending" ||
       (item.target.domain === "experience" &&
@@ -640,21 +746,37 @@ export function canConfirmReviewItem(item: ProfileSetupReviewItem): boolean {
   return item.sourceCandidateId !== null && item.status === "pending";
 }
 
-export function canClearReviewItem(item: ProfileSetupReviewItem): boolean {
-  return !(
-    item.target.domain === "identity" && item.target.key === "yearsExperience"
-  );
+/**
+ * `profile` is the saved profile: with it, a suggestion naming a record the
+ * person has since removed is treated as the new record it is.
+ */
+export function canClearReviewItem(
+  item: ProfileSetupReviewItem,
+  profile?: CandidateProfile | null,
+): boolean {
+  const { domain, key, recordId } = item.target;
+  if (key === "record" && !recordId) return false;
+  if (isUnsavedRecordSuggestion(item, profile)) return false;
+  return !(domain === "identity" && key === "yearsExperience");
 }
 
 export function getReviewItemEditHint(
   item: ProfileSetupReviewItem,
+  profile?: CandidateProfile | null,
 ): string | null {
   if (item.target.domain === "experience") {
-    if (item.target.key === "record" && !item.target.recordId) {
-      return "Add a role in Work history on the left. Work mode and location can be added after you create the role.";
+    if (
+      item.target.key === "record" &&
+      (!item.target.recordId || isUnsavedRecordSuggestion(item, profile))
+    ) {
+      return item.sourceCandidateId
+        ? "Compare this suggestion with Work history. If the role is already there, edit the saved role or dismiss this suggestion."
+        : "Add a role in Work history. You can fill in the dates and location there.";
     }
 
-    return "Edit this in Work history on the left. Use the role's Work mode field to mark it Remote, Hybrid, or Onsite. Keep Location for the city or region you want shown, and use Job targets later if you also want future job searches to prefer remote roles.";
+    return item.target.key === "workMode"
+      ? "Use the role's Work mode field in Work history to choose Remote, Hybrid, or Onsite."
+      : "Edit the saved role in Work history.";
   }
 
   if (
@@ -675,8 +797,22 @@ export function getReviewItemEditHint(
 }
 
 export function getReviewItemEditActionLabel(
-  item: Pick<ProfileSetupReviewItem, "target">,
+  item: Pick<ProfileSetupReviewItem, "target"> &
+    Partial<Pick<ProfileSetupReviewItem, "sourceCandidateId">>,
+  profile?: CandidateProfile | null,
 ): string {
+  const suggestion = {
+    target: item.target,
+    sourceCandidateId: item.sourceCandidateId ?? null,
+  };
+  // A suggested record is not saved yet: editing it is how the person
+  // corrects it before it is added, not an edit to a role they have.
+  if (
+    hasDraftedSuggestionRow(item.target.domain) &&
+    isUnsavedRecordSuggestion(suggestion, profile)
+  ) {
+    return "Edit before adding";
+  }
   return item.target.domain === "experience" &&
     item.target.key === "record" &&
     !item.target.recordId
@@ -879,11 +1015,30 @@ export function isProfileSetupPathStepComplete(input: {
   );
 }
 
+/**
+ * True while the footer still names something this step must hold before
+ * setup can finish (a job site, where you can work). Saving the step once
+ * does not settle it: the stepper used to tick Job targets the moment it
+ * was saved while the footer still listed both as needed there.
+ */
+export function hasProfileSetupStepReadinessBlocker(
+  readiness: ProfileSetupPathStepReadiness | null | undefined,
+  stepId: ProfileSetupStep,
+): boolean {
+  if (!readiness) return false;
+  const step = normalizeProfileSetupStep(stepId);
+  return getProfileSetupReadinessBlockers(readiness).some(
+    (blocker) => blocker.step === step,
+  );
+}
+
 export function summarizeSavedSetupReviewValue(
   profile: CandidateProfile,
   preferences: JobSearchPreferences,
   item: ProfileSetupReviewItem,
 ): string | null {
+  // An unlinked suggestion is not a replacement for the entire collection.
+  if (item.target.key === "record" && !item.target.recordId) return null;
   return summarizeValue(
     getCurrentTargetValue(profile, preferences, item.target),
   );

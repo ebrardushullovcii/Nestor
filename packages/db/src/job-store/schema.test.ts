@@ -29,6 +29,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   application_details:
     "application_id attempt resume_artifact_json execution_json review_json authority_envelope_id profile_digest access_recheck",
   application_facts_revision: "id revision changed_at",
+  application_facts_snapshot: "revision profile_json answers_json",
   application_instructions: "application_id conversation_id mode",
   application_needs_you: "application_id attempt field_key task_id",
   answer_approvals: "id profile_id revision value",
@@ -2642,6 +2643,231 @@ describe("legacy state startup reconciliation", () => {
         }
       } finally {
         upgraded.close();
+      }
+    });
+  });
+
+  it("never restores hidden jobs from timing or cleared URLs alone, even across employers", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const batchTs = Date.parse("2026-12-02T06:34:59.537Z");
+      const now = Date.parse("2026-12-13T12:00:00.000Z");
+      const sharedUuid = "71b3c435-3520-4eae-b95a-aca9be76739f";
+      const insertRawJob = (input: {
+        company: string;
+        title: string;
+        url: string;
+        applyUrl?: string | null;
+        stage?: string;
+        hideOwner?: string | null;
+        stageNote?: string | null;
+        stageAt?: number;
+        foundAt?: number;
+      }) => {
+        const id = (
+          store
+            .sql(
+              `INSERT INTO jobs (stage, stage_at, hide_owner, stage_note, title, company, location, found_at, seen_at, source_label, url, apply_url)
+               VALUES (?, ?, ?, ?, ?, ?, 'Remote', ?, ?, 'Board', ?, ?) RETURNING id`,
+            )
+            .get(
+              input.stage ?? "found",
+              input.stageAt ?? now,
+              input.hideOwner ?? null,
+              input.stageNote ?? null,
+              input.title,
+              input.company,
+              input.foundAt ?? now - 10_000,
+              now,
+              input.url,
+              input.applyUrl ?? null,
+            ) as { id: number }
+        ).id;
+        store
+          .sql("INSERT INTO job_details (job_id, description) VALUES (?, 'Desc')")
+          .run(id);
+        return id;
+      };
+
+      // Existing submitted application (agency name + unique UUID) and an active application.
+      const appliedAgencyId = insertRawJob({
+        company: "TalentAgency Inc.",
+        title: "Senior FullStack Developer",
+        url: "https://board-a.example.test/jobs/agency-1",
+        applyUrl: `https://jobs.ashbyhq.test/talentagency/${sharedUuid}/application`,
+        stage: "applied",
+      });
+      const activeAppJobId = insertRawJob({
+        company: "OverlapCo",
+        title: "Staff Backend Engineer",
+        url: "https://board-a.example.test/jobs/overlap-1",
+        applyUrl: "https://job-boards.greenhouse.test/overlapco/jobs/5004969",
+        stage: "shortlisted",
+      });
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+           VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?),
+                  (?, 'autonomous_submit', 'needs_you', 1, ?, ?, NULL)`,
+        )
+        .run(appliedAgencyId, now, now, now, activeAppJobId, now, now);
+
+      // 1. Multi-employer Dec-2 broken duplicate reconcile batch (junk apply_url already cleared).
+      const batchWrongA = insertRawJob({
+        company: "Alpha Systems",
+        title: "Platform Engineer",
+        url: "https://builtin.example.test/job/platform-engineer/101",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      const batchWrongB = insertRawJob({
+        company: "Beta Labs",
+        title: "Frontend Engineer",
+        url: "https://builtin.example.test/job/frontend-engineer/102",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      // Role-overlap in the batch, but provably distinct Greenhouse requisition ID -> preserve stage.
+      const batchDistinctReq = insertRawJob({
+        company: "OverlapCo",
+        title: "Staff Backend Engineer",
+        url: "https://builtin.example.test/job/staff-backend/103",
+        applyUrl: "https://job-boards.greenhouse.test/overlapco/jobs/4896274",
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      // Role-overlap in the batch WITHOUT any distinguishing requisition ID -> AMBIGUOUS, must stay hidden.
+      const batchAmbiguousRole = insertRawJob({
+        company: "OverlapCo",
+        title: "Staff Backend Engineer",
+        url: "https://builtin.example.test/job/staff-backend/104",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      // In the same batch timestamp, but user had a move recorded -> MUST preserve user move history.
+      const batchUserMoved = insertRawJob({
+        company: "Gamma Corp",
+        title: "Infra Engineer",
+        url: "https://builtin.example.test/job/infra/105",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs,
+      });
+      const moveId = (
+        store
+          .sql(
+            "INSERT INTO job_moves (at, to_stage) VALUES (?, 'shortlisted') RETURNING id",
+          )
+          .get(batchTs - 1000) as { id: number }
+      ).id;
+      store
+        .sql(
+          `INSERT INTO job_move_items (move_id, job_id, from_stage, from_stage_at, from_stage_note, from_hide_owner)
+           VALUES (?, ?, 'found', ?, NULL, NULL)`,
+        )
+        .run(moveId, batchUserMoved, batchTs - 2000);
+
+      // 2. Single row whose junk apply_url is cleared during this open -> the original reason cannot be established.
+      const junkJustCleared = insertRawJob({
+        company: "Delta Co",
+        title: "Systems Engineer",
+        url: "https://board-b.example.test/job/systems/201",
+        applyUrl: "https://board-b.example.test/job-seekers/onboarding/step_3",
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs + 50_000,
+      });
+
+      // 3. True duplicate via alias client name + identical UUID -> MUST stay hidden.
+      const trueAliasDup = insertRawJob({
+        company: "ClientBrand",
+        title: "Senior Full Stack Developer",
+        url: "https://board-b.example.test/job/senior-full-stack-developer-agency",
+        applyUrl: `https://jobs.ashbyhq.test/talentagency/${sharedUuid}/application?utm_source=board-b`,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing applied posting.",
+        stageAt: batchTs + 60_000,
+      });
+
+      // 4. Isolated single-employer row with NULL apply_url (ambiguous history) -> MUST NOT auto-restore.
+      const ambiguousSingle = insertRawJob({
+        company: "MysteryCo",
+        title: "Data Engineer",
+        url: "https://board-c.example.test/job/data/301",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "closed_listing",
+        stageNote: "Duplicate of an existing application posting.",
+        stageAt: batchTs + 70_000,
+      });
+
+      // 5. Person-hidden row -> MUST stay hidden.
+      const personHidden = insertRawJob({
+        company: "Epsilon Co",
+        title: "ML Engineer",
+        url: "https://board-c.example.test/job/ml/401",
+        applyUrl: null,
+        stage: "hidden",
+        hideOwner: "person",
+        stageNote: "Not interested",
+        stageAt: batchTs,
+      });
+      store.close();
+
+      // Open twice to verify recovery + restart idempotence + storage integrity.
+      for (const pass of [1, 2]) {
+        const reopened = openJobStore(file);
+        try {
+          const read = (id: number) =>
+            reopened
+              .sql("SELECT stage, hide_owner, stage_note, apply_url FROM jobs WHERE id = ?")
+              .get(id);
+
+          expect(read(junkJustCleared)).toMatchObject({ apply_url: null });
+
+          for (const preservedHiddenId of [
+            batchWrongA,
+            batchWrongB,
+            batchDistinctReq,
+            junkJustCleared,
+            batchAmbiguousRole,
+            batchUserMoved,
+            trueAliasDup,
+            ambiguousSingle,
+            personHidden,
+          ]) {
+            expect(
+              read(preservedHiddenId),
+              `pass ${pass} preserved id ${preservedHiddenId}`,
+            ).toMatchObject({ stage: "hidden" });
+          }
+
+          const actualCounts = reopened
+            .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+            .all();
+          const storedCounts = reopened
+            .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+            .all();
+          expect(storedCounts).toEqual(actualCounts);
+          expect(reopened.sql("PRAGMA foreign_key_check").all()).toEqual([]);
+        } finally {
+          reopened.close();
+        }
       }
     });
   });

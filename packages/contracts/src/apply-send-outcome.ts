@@ -1,34 +1,137 @@
 import { z } from "zod";
+import { normalizeEmployerKey } from "./job-finder-intelligence";
 import { ProfileAnswerTargetSchema } from "./profile";
 
+export const MAX_SITE_QUOTA_COOLDOWN_HOURS = 87_600;
+
+export const SiteQuotaScopeSchema = z.enum(["platform", "employer", "unknown"]);
+export type SiteQuotaScope = z.infer<typeof SiteQuotaScopeSchema>;
+
+const SiteQuotaScopeInputSchema = z
+  .enum(["platform", "employer", "unknown", "account", "site"])
+  .transform((value): SiteQuotaScope =>
+    value === "account" || value === "site" ? "platform" : value,
+  );
+
+export const SiteQuotaResetKindSchema = z.enum([
+  "observed_reset",
+  "rolling_window",
+  "unknown",
+]);
+export type SiteQuotaResetKind = z.infer<typeof SiteQuotaResetKindSchema>;
+
 /**
- * An explicit account-wide or site-wide application quota refusal observed on
- * an employer/platform site (e.g. a weekly application cap across roles).
+ * An explicit platform-wide or employer-scoped application quota refusal
+ * observed on a site (e.g. a weekly platform cap or an employer's 90-day cap).
  */
 export const ApplySiteQuotaReachedSchema = z
   .object({
     origin: z.string().trim().min(1),
     quote: z.string().trim().min(1),
-    scope: z.enum(["account", "site"]).default("account"),
+    scope: SiteQuotaScopeInputSchema.default("unknown"),
+    employer: z.string().trim().min(1).nullable().optional(),
+    resetKind: SiteQuotaResetKindSchema.optional(),
+    resetAt: z.string().datetime({ offset: true }).nullable().optional(),
     resetHint: z.string().trim().min(1).nullable().optional(),
-    cooldownHours: z.number().int().min(1).max(336).nullable().optional(),
+    cooldownHours: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_SITE_QUOTA_COOLDOWN_HOURS)
+      .nullable()
+      .optional(),
   })
   .strict();
 export type ApplySiteQuotaReached = z.infer<typeof ApplySiteQuotaReachedSchema>;
 
-/** Persisted site-level application quota cooldown for an origin. */
+/** Persisted site- or employer-scoped application quota cooldown. */
 export const SiteQuotaCooldownSchema = z
   .object({
     origin: z.string().trim().min(1),
     quote: z.string().trim().min(1),
-    scope: z.enum(["account", "site"]),
+    scope: SiteQuotaScopeInputSchema,
+    employer: z.string().trim().min(1).nullable().default(null),
+    employerKey: z.string().trim().default(""),
+    resetKind: SiteQuotaResetKindSchema.default("unknown"),
+    resetAt: z.string().datetime().nullable().default(null),
     resetHint: z.string().trim().min(1).nullable().default(null),
+    windowHours: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_SITE_QUOTA_COOLDOWN_HOURS)
+      .nullable()
+      .default(null),
     recordedAt: z.string().datetime(),
     expiresAt: z.string().datetime(),
     sourceApplicationId: z.number().int().positive().nullable().default(null),
   })
   .strict();
 export type SiteQuotaCooldown = z.infer<typeof SiteQuotaCooldownSchema>;
+
+/**
+ * Returns whether an active quota cooldown applies to a target `(origin, company)`.
+ * Platform-wide cooldowns match every employer on the origin. Employer-scoped
+ * and unknown-scope cooldowns match only when both the cooldown and target have
+ * the same non-empty normalized employer key — unknown scope or unknown
+ * employer never freezes unrelated employers.
+ */
+export function doesSiteQuotaCooldownApply(
+  cooldown: Pick<SiteQuotaCooldown, "origin" | "scope" | "employerKey">,
+  target: {
+    origin: string | null | undefined;
+    company?: string | null | undefined;
+  },
+): boolean {
+  if (!target.origin || cooldown.origin !== target.origin) return false;
+  if (cooldown.scope === "platform") return true;
+  if (!cooldown.employerKey) return false;
+  const targetKey = target.company ? normalizeEmployerKey(target.company) : "";
+  return targetKey !== "" && targetKey === cooldown.employerKey;
+}
+
+function formatQuotaWindowHours(hours: number): string {
+  if (hours % 24 === 0) {
+    const days = hours / 24;
+    return `${days} ${days === 1 ? "day" : "days"}`;
+  }
+  return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+}
+
+/** Formats a truthful pause/skip reason without inventing exact reset times for rolling or unknown limits. */
+export function formatSiteQuotaCooldownReason(
+  cooldown: SiteQuotaCooldown,
+): string {
+  const host = URL.parse(cooldown.origin)?.host ?? cooldown.origin;
+  const employerLabel = cooldown.employer ?? (cooldown.employerKey || null);
+  let timing = "";
+  if (cooldown.resetKind === "observed_reset") {
+    if (cooldown.resetHint) timing = ` (${cooldown.resetHint})`;
+    else if (cooldown.resetAt) timing = ` (resets ${cooldown.resetAt})`;
+    else if (cooldown.windowHours !== null) {
+      timing = ` (observed wait: ${formatQuotaWindowHours(cooldown.windowHours)})`;
+    }
+  } else if (cooldown.resetKind === "rolling_window") {
+    if (cooldown.resetHint) {
+      timing = ` (${cooldown.resetHint}; rolling limit, exact reset unknown)`;
+    } else if (cooldown.windowHours !== null) {
+      timing = ` (rolling ${formatQuotaWindowHours(cooldown.windowHours)} window; exact reset unknown)`;
+    } else {
+      timing = " (rolling limit; exact reset unknown)";
+    }
+  } else {
+    timing = cooldown.resetHint
+      ? ` (${cooldown.resetHint}; reset time unknown)`
+      : " (reset time unknown)";
+  }
+  if (cooldown.scope === "platform") {
+    return `Paused by site application quota on ${host}: "${cooldown.quote}"${timing}.`;
+  }
+  if (cooldown.scope === "employer") {
+    return `Paused by site application quota${employerLabel ? ` for ${employerLabel}` : ""} on ${host}: "${cooldown.quote}"${timing}.`;
+  }
+  return `Paused by site application quota${employerLabel ? ` for ${employerLabel}` : ""} on ${host} (scope unclear): "${cooldown.quote}"${timing}.`;
+}
 
 /** A prior application to this posting observed on the employer's site. */
 export const ApplyAlreadyAppliedSchema = z
@@ -38,6 +141,21 @@ export const ApplyAlreadyAppliedSchema = z
   })
   .strict();
 export type ApplyAlreadyApplied = z.infer<typeof ApplyAlreadyAppliedSchema>;
+
+/**
+ * A genuine hard eligibility conflict observed on an explicitly selected job
+ * where the form still accepts the person's honest, accurate answers.
+ */
+export const ApplyEligibilityConflictConfirmationSchema = z
+  .object({
+    kind: z.enum(["work_authorization", "residence", "language", "other"]),
+    requirement: z.string().trim().min(1),
+    applicantFact: z.string().trim().min(1),
+  })
+  .strict();
+export type ApplyEligibilityConflictConfirmation = z.infer<
+  typeof ApplyEligibilityConflictConfirmationSchema
+>;
 
 /** A model decision about an already-issued send; this tool never presses anything. */
 export const ApplySendOutcomeDecisionSchema = z

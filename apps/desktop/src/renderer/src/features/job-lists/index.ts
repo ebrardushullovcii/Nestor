@@ -14,6 +14,7 @@ export {
   ListRowSkeleton,
   isStackedLayout,
   listRowPlacement,
+  useListDetailRegionId,
   useRowPress,
   type ListRowState,
 } from "./list-pane";
@@ -41,7 +42,7 @@ export {
 } from "./use-store-list";
 export { useJobList, type JobListFilter } from "./use-job-list";
 export { useSelectAllCount } from "./use-select-all-count";
-export { useJobDetail } from "./use-job-detail";
+export { prefetchJobDetails, useJobDetail } from "./use-job-detail";
 export { useListKeys, type ListKeys } from "./use-list-keys";
 export {
   STAGE_LABEL,
@@ -56,6 +57,6 @@ export { Fit, FitMeter } from "./fit";
 export { besideList, EmptyPane, type BesideList } from "./empty-pane";
 export { ListReadError, readErrorText } from "./list-read-error";
 export { DetailSheetBack, useDetailSheet } from "./use-detail-sheet";
-export { cleanDescription } from "./description";
+export { cleanDescription, getCleanedDescription } from "./description";
 export { countText, countWords } from "./count-text";
 export { CountFigure } from "./count-figure";

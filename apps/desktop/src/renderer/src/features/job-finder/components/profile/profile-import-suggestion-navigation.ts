@@ -73,7 +73,11 @@ const scalarFieldNameByTarget: Record<string, string> = {
   "contact.phone": "identity.phone",
   "contact.linkedinUrl": "identity.linkedinUrl",
   "contact.portfolioUrl": "identity.portfolioUrl",
-  "location.currentLocation": "identity.currentLocation",
+  "contact.personalWebsiteUrl": "identity.personalWebsiteUrl",
+  "contact.githubUrl": "identity.githubUrl",
+  "location.currentLocation": "identity.currentCity",
+  "search_preferences.compensation": "minimumSalaryUsd",
+  "search_preferences.salaryCurrency": "salaryCurrency",
   "narrative.professionalStory": "narrative.professionalStory",
   "narrative.nextChapterSummary": "narrative.nextChapterSummary",
   "narrative.careerTransitionSummary": "narrative.careerTransitionSummary",
@@ -93,6 +97,23 @@ const fixedElementIdByTarget: Record<string, string> = {
   "search_preferences.locations":
     "profile-setup-field-search-preferences-locations",
 };
+
+/**
+ * The editor row an imported record is drafted in: its target record, or —
+ * for a suggestion that names none — the suggestion's own id
+ * (`applyReviewCandidates`). Only experience and education are drafted.
+ */
+export function getImportSuggestionFormRecordId(
+  candidate: ResumeImportFieldCandidateSummary,
+): string | null {
+  if (candidate.target.key !== "record") {
+    return candidate.target.recordId;
+  }
+  return candidate.target.section === "experience" ||
+    candidate.target.section === "education"
+    ? (candidate.target.recordId ?? candidate.id)
+    : candidate.target.recordId;
+}
 
 export function getProfileImportSuggestionDestination(
   candidate: ResumeImportFieldCandidateSummary,
@@ -139,9 +160,10 @@ function getExactTarget(
   }
 
   const recordPrefix = recordPrefixBySection[candidate.target.section];
-  if (recordPrefix && candidate.target.recordId) {
+  const formRecordId = getImportSuggestionFormRecordId(candidate);
+  if (recordPrefix && formRecordId) {
     const record = documentRef.getElementById(
-      `${recordPrefix}-${candidate.target.recordId}`,
+      `${recordPrefix}-${formRecordId}`,
     );
 
     if (record instanceof HTMLDetailsElement) {

@@ -358,7 +358,8 @@ describe("Changed from your base diff review & Regenerate with note", () => {
     expect(screen.getByText("Last revision · 1 field changed")).toBeTruthy();
     expect(screen.getByText("Before · My earlier revision.")).toBeTruthy();
     expect(screen.getByText(`After · ${original}`)).toBeTruthy();
-    fireEvent.click(screen.getByText("Writer sources · AI inference"));
+    expect(screen.getByText("Proposed assumption")).toBeTruthy();
+    fireEvent.click(screen.getByText("Writer sources · Proposed assumption"));
     expect(screen.getByText("Manage the control plane.")).toBeTruthy();
     expect(screen.getByText("Reduced latency with retries.")).toBeTruthy();
     expect(screen.getByText("Source unavailable")).toBeTruthy();
@@ -390,7 +391,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       />,
     );
     expect(
-      screen.getByText("Original writer sources · AI inference"),
+      screen.getByText("Original writer sources · Proposed assumption"),
     ).toBeTruthy();
     expect(screen.getByText("Earlier wording")).toBeTruthy();
     expect(screen.getByText(original)).toBeTruthy();
@@ -551,6 +552,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       loadError: null,
       edit: vi.fn(),
       flush,
+      latestUpdatedAt: () => storedResume.updatedAt,
       saveMyEdits: vi.fn(() => Promise.resolve()),
       loadSaved: vi.fn(),
       refresh,
@@ -572,6 +574,10 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       </MemoryRouter>,
     );
 
+    const changes = screen.getByRole("button", { name: /^Changes/ });
+    expect(changes.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(changes);
+    expect(changes.getAttribute("aria-pressed")).toBe("true");
     const diffAside = screen.getByRole("complementary", {
       name: "Changed from your base",
     });

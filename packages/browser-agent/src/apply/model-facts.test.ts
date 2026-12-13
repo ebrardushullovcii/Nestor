@@ -272,6 +272,34 @@ describe("model-facts URL sanitization", () => {
     expect(otherEntry!.applyUrl).toBeNull();
   });
 
+  it("identifies prior uploads by version and format when the employer keeps the same filename", () => {
+    const old = {
+      field: "CV",
+      fileName: "resume.docx",
+      documentId: "document_asset_resume_7_old_docx",
+      savedSha256: "a".repeat(64),
+      label: "Your CV",
+    };
+    const doc = {
+      id: "document_asset_resume_7_new_docx",
+      sha256: "b".repeat(64),
+      label: "Approved Word version",
+      kind: "resume" as const,
+      fileName: old.fileName,
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      loadBytes: async () => new Uint8Array(),
+    };
+    const message = applicationResumeFactsMessage({
+      sources: { documents: [doc] },
+      priorUploadReceipts: [old],
+      earlierAttachments: [{...old, documentId: doc.id, savedSha256: doc.sha256}],
+    }, "The site shows resume.docx");
+    expect(message).toContain('"version":"different"');
+    expect(message).toContain('"version":"current"');
+    expect(message).toContain('"selectedDocumentId":"document_asset_resume_7_new_docx"');
+    expect(message).toContain("Replace an obsolete resume");
+  });
+
   it("separates a former question's assumptions from current form requirements and recorded facts", () => {
     const text = applicationResumeFactsMessage(
       {

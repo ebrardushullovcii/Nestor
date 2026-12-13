@@ -1,7 +1,8 @@
-import type {
-  BrowserPageImage,
-  BrowserPointerInput,
-  ApplyWriteResult,
+import {
+  describeBrowserError,
+  type BrowserPageImage,
+  type BrowserPointerInput,
+  type ApplyWriteResult,
 } from "@nestor/contracts";
 import type { ElementHandle, Frame, Page } from "playwright";
 import { captureModelPageImage } from "./trace-page";
@@ -196,16 +197,25 @@ export async function pointerPage(
       clickFacts: await press.finish(),
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const timedOut = /\b(?:idle|timed?\s*out|timeout|abort(?:ed)?)\b/iu.test(
-      message,
-    );
+    const clickFacts = await press.finish().catch(() => undefined);
     return {
       ok: false,
-      error: timedOut
-        ? "The browser pointer action timed out waiting for the page or embedded frame to respond; look at the page again."
-        : "The browser pointer action failed; look at the page again.",
-      clickFacts: await press.finish(),
+      error: describePointerFailure(error),
+      ...(clickFacts ? { clickFacts } : {}),
     };
   }
+}
+
+/**
+ * Why a pointer action failed, in words the model can act on. Page and frame
+ * addresses are left out: they can carry form answers in a query string.
+ */
+export function describePointerFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/\b(?:idle|timed?\s*out|timeout|abort(?:ed)?)\b/iu.test(message))
+    return "The browser pointer action timed out waiting for the page or embedded frame to respond; look at the page again.";
+  const reason = describeBrowserError(error, "The browser refused the input")
+    .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s)'"]+/giu, "[address]")
+    .replace(/[.\s]+$/u, "");
+  return `The browser pointer action failed: ${reason}. Look at the page again.`;
 }

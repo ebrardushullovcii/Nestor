@@ -62,7 +62,7 @@ export function parseMonthText(text: string): string | null {
   const value = text.trim();
   if (!value) return "";
   // An end date of "Present" is a value of its own, kept as written.
-  if (/^(present|current|now|today)$/iu.test(value)) return value;
+  if (/^(present|current|ongoing|now|today)$/iu.test(value)) return value;
   const pad = (month: number) => String(month).padStart(2, "0");
   const valid = (year: number, month: number) =>
     year >= 1900 && year <= 2100 && month >= 1 && month <= 12;
@@ -117,9 +117,11 @@ export function ProfileMonthInput(
   const [text, setText] = useState<string | null>(null);
   const local = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
-    // Values arrive from the form after mount; read what the field shows.
-    if (text === null && local.current) setText(local.current.value);
-  }, [text]);
+    // Keep the readout in step with uncontrolled form resets/imports as well as mount.
+    if (local.current && local.current.value !== (text ?? "")) {
+      setText(local.current.value);
+    }
+  });
   const parsed = text ? parseMonthText(text) : "";
   const hint =
     parsed === null
@@ -137,10 +139,21 @@ export function ProfileMonthInput(
           const next = parseMonthText(event.target.value);
           if (next !== null && next !== event.target.value) {
             event.target.value = next;
-            onChange?.(event as unknown as React.ChangeEvent<HTMLInputElement>);
+            onChange?.({
+              ...event,
+              type: "change",
+              target: event.target,
+              currentTarget: event.currentTarget,
+            } as unknown as React.ChangeEvent<HTMLInputElement>);
           }
           setText(event.target.value);
           onBlur?.(event);
+        }}
+        onFocus={(event) => {
+          if (event.target.value !== (text ?? "")) {
+            setText(event.target.value);
+          }
+          rest.onFocus?.(event);
         }}
         onChange={(event) => {
           setText(event.target.value);

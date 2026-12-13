@@ -2,14 +2,19 @@ import {
   JOB_COMMANDS,
   JOBS_CHANGED_CHANNEL,
   JOBS_RUN_CHANNEL,
+  JOBS_SEARCH_PALETTE_CHANNEL,
   JOBS_SEARCH_STATUS_CHANNEL,
   JOBS_SUBSCRIBE_CHANNEL,
   JobChangeSchema,
   JobSearchStatusSchema,
   type JobCommandName,
+  type JobCommandOutputs,
   type JobSearchStatus,
 } from "@nestor/contracts";
-import { createSearchSourcesStore } from "@nestor/db/job-store";
+import {
+  createSearchSourcesStore,
+  readPersistedJobSearchStatus,
+} from "@nestor/db/job-store";
 import type {
   JobSearchControl,
   RunJobCommand,
@@ -46,15 +51,10 @@ export function onJobSearchStatus(
   };
 }
 
-/** Reads the active runner's status synchronously if loaded, otherwise SQLite's latest. */
+/** Reads the active runner's status synchronously if loaded, otherwise SQLite's persisted state. */
 export function getCurrentJobSearchStatus(): JobSearchStatus {
   if (searchService) return searchService.status();
-  return {
-    search: getJobStore().searches.latest(),
-    sources: [],
-    progress: null,
-    sourceRevision: 0,
-  };
+  return readPersistedJobSearchStatus(getJobStore());
 }
 
 function clearStartupScoreTimer(): void {
@@ -213,7 +213,27 @@ async function getJobCommandRunner(): Promise<RunJobCommand> {
 export async function runJobCommand<K extends JobCommandName>(
   name: K,
   input: unknown,
-) {
+): Promise<JobCommandOutputs[K]> {
+  // Fast-path launch-critical reads so opening Home never waits to load the
+  // full job-commands module graph (source probes, profile commands, etc.).
+  if (!runner) {
+    if (name === "stage_counts") {
+      JOB_COMMANDS.stage_counts.input.parse(input ?? {});
+      return getJobStore().stageCounts() as JobCommandOutputs[K];
+    }
+    if (name === "search_status") {
+      JOB_COMMANDS.search_status.input.parse(input ?? {});
+      return getCurrentJobSearchStatus() as JobCommandOutputs[K];
+    }
+    if (name === "get_job") {
+      const { id } = JOB_COMMANDS.get_job.input.parse(input ?? {});
+      return getJobStore().getJob(id) as JobCommandOutputs[K];
+    }
+    if (name === "list_jobs") {
+      const parsed = JOB_COMMANDS.list_jobs.input.parse(input ?? {});
+      return getJobStore().listJobs(parsed) as JobCommandOutputs[K];
+    }
+  }
   if (
     name === "move_jobs" &&
     JOB_COMMANDS.move_jobs.input.parse(input).to === "shortlisted"
@@ -230,25 +250,12 @@ function fromMainFrame(event: IpcMainInvokeEvent): boolean {
   return event.senderFrame === event.sender.mainFrame;
 }
 
-/** Registered at startup, so the first screen never waits on old services. */
-export function registerJobRoutes(ipcMain: IpcMain): void {
-  ipcMain.handle(JOBS_RUN_CHANNEL, (event, request: unknown) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    const { name, input } = (request ?? {}) as {
-      name?: unknown;
-      input?: unknown;
-    };
-    return runJobCommand(String(name) as JobCommandName, input);
-  });
-  ipcMain.handle(JOBS_SUBSCRIBE_CHANNEL, (event) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    const contents = event.sender;
-    if (!subscribers.has(contents)) {
-      subscribers.add(contents);
-      contents.once("destroyed", () => subscribers.delete(contents));
-    }
-    return { ok: true as const };
-  });
+/**
+ * Opens the job store and subscribes change broadcast + startup scoring timer.
+ * Safe to invoke right after `createMainWindow()` so SQLite open overlaps with
+ * Chromium spawning the renderer process.
+ */
+export function attachJobStoreWatchers(): void {
   closing = false;
   clearStartupScoreTimer();
   unsubscribeStoreChanges?.();
@@ -286,6 +293,34 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
       broadcastToJobSubscribers(JOBS_CHANGED_CHANNEL, checked.data);
     else
       console.warn("[Desktop] Dropped a malformed job change.", checked.error);
+    // Keep search/fit status truthful before the runner has booted.
+    if (
+      !searchService &&
+      (subscribers.size > 0 || searchStatusListeners.size > 0) &&
+      (change.cause === "found" ||
+        change.cause === "fit" ||
+        change.cause === "move" ||
+        change.cause === "undo" ||
+        change.cause === "stage" ||
+        change.cause === "profile" ||
+        change.cause === "settings" ||
+        change.cause === "saved_answers" ||
+        change.cause === "application_fit")
+    ) {
+      const persisted = JobSearchStatusSchema.safeParse(
+        readPersistedJobSearchStatus(store),
+      );
+      if (persisted.success) {
+        broadcastToJobSubscribers(JOBS_SEARCH_STATUS_CHANNEL, persisted.data);
+        for (const listener of [...searchStatusListeners]) {
+          try {
+            listener(persisted.data);
+          } catch {
+            // Isolate main-process listener errors.
+          }
+        }
+      }
+    }
   });
   if (
     store.searches.latest()?.state === "running" ||
@@ -297,6 +332,44 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
       if (!closing) scoreUnscoredJobs();
     }, 5_000);
     startupScoreTimer.unref?.();
+  }
+}
+
+/** Registered at startup, so the first screen never waits on old services. */
+export function registerJobRoutes(
+  ipcMain: IpcMain,
+  options: { deferStoreOpen?: boolean } = {},
+): void {
+  ipcMain.handle(JOBS_RUN_CHANNEL, (event, request: unknown) => {
+    if (!fromMainFrame(event)) throw new Error("Not allowed.");
+    const { name, input } = (request ?? {}) as {
+      name?: unknown;
+      input?: unknown;
+    };
+    return runJobCommand(String(name) as JobCommandName, input);
+  });
+  ipcMain.handle(JOBS_SEARCH_PALETTE_CHANNEL, (event, request: unknown) => {
+    if (!fromMainFrame(event)) throw new Error("Not allowed.");
+    const { text, perStage } = (request ?? {}) as {
+      text?: unknown;
+      perStage?: unknown;
+    };
+    return getJobStore().searchPalette(
+      typeof text === "string" ? text : "",
+      typeof perStage === "number" ? perStage : 8,
+    );
+  });
+  ipcMain.handle(JOBS_SUBSCRIBE_CHANNEL, (event) => {
+    if (!fromMainFrame(event)) throw new Error("Not allowed.");
+    const contents = event.sender;
+    if (!subscribers.has(contents)) {
+      subscribers.add(contents);
+      contents.once("destroyed", () => subscribers.delete(contents));
+    }
+    return { ok: true as const };
+  });
+  if (!options.deferStoreOpen) {
+    attachJobStoreWatchers();
   }
 }
 

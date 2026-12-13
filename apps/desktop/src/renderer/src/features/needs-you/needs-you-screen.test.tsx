@@ -8,9 +8,18 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { Link, MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ApplicationDetails, FoundJob } from "@nestor/contracts";
+import {
+  AiBehaviorPreferenceSchema,
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER,
+  ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
+  eligibilityConflictConfirmKey,
+  type ApplicationDetails,
+  type FoundJob,
+} from "@nestor/contracts";
 import {
   createApplicationStore,
   type ApplicationStore,
@@ -31,6 +40,7 @@ import { workThrough } from "./work-through";
 import { itemDetailsRoute } from "./triage-format";
 import {
   createJobSitesStore,
+  createPreferencesStore,
   createProfileStore,
   createSourceAccessStore,
 } from "@nestor/db/job-store";
@@ -2753,8 +2763,9 @@ it("keeps individual replies separate even for two roles sharing one card", asyn
 
 it("opens on the workbench with Answer once, Browser steps and Write or upload, and links Saved answers to Profile", async () => {
   useWorkbench();
-  ask(0);
-  ask(1);
+  // The asking model labeled notice period as the person's on every site.
+  request(0, { answerScope: "global" });
+  request(1, { answerScope: "global" });
   request(2, {
     kind: "captcha",
     key: "captcha",
@@ -2768,7 +2779,7 @@ it("opens on the workbench with Answer once, Browser steps and Write or upload, 
     name: "What is your notice period?",
   });
   expect(card.textContent).toMatch(
-    /2 applications can continue · Employer [01], Employer [01]/u,
+    /2 applications ready to queue · Employer [01], Employer [01]/u,
   );
   expect(
     within(card)
@@ -3179,7 +3190,7 @@ it("requires a role or employer before a scoped answer and keeps the other compa
     target: { value: "Two weeks" },
   });
   fireEvent.click(within(card).getByRole("button", { name: "Save answer" }));
-  await screen.findByText(/2 applications continue/u);
+  await screen.findByText(/2 applications queued/u);
   expect(start).toHaveBeenCalledOnce();
   expect(
     applications.needsYou.details(task.id)?.applications.map((row) => row.id),
@@ -3216,7 +3227,7 @@ it("saves an inline answer on Enter for every application, then focuses the next
   const input = within(notice).getByRole("textbox");
   fireEvent.change(input, { target: { value: "One month" } });
   fireEvent.keyDown(input, { key: "Enter" });
-  await screen.findByText(/2 applications continue/u);
+  await screen.findByText(/2 applications queued/u);
   expect(applications.needsYou.findAnswer("notice-a")).toBe("One month");
   expect(applications.needsYou.findAnswer("notice-b")).toBe("One month");
   expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
@@ -3229,7 +3240,12 @@ it("saves an inline answer on Enter for every application, then focuses the next
 
 it("saves a Yes/No answer in one click and undoes it from the toast", async () => {
   useWorkbench();
-  const task = ask(0, "travel", "Can you travel?", "boolean");
+  const task = request(0, {
+    key: "travel",
+    prompt: "Can you travel?",
+    input: "boolean",
+    answerScope: "global",
+  });
   show("/job-finder/actions");
   const card = await screen.findByRole("article", { name: "Can you travel?" });
   fireEvent.click(within(card).getByRole("button", { name: "Yes" }));
@@ -3283,6 +3299,60 @@ it("skips and parks selected items in bulk, each with Undo", async () => {
       applications.needsYou.details(essay.id)?.task.parkedAt,
     ).toBeUndefined(),
   );
+});
+
+it("opens the exact waiting resume from an answer that still needs approval", async () => {
+  useWorkbench();
+  const row = claimed[0]!;
+  const prompt = "Can you travel twice a year?";
+  request(0, { key: "travel", prompt, input: "boolean", answerScope: "global" });
+  jobs
+    .sql("UPDATE resumes SET level='aggressive', approved_at=NULL WHERE job_id=?")
+    .run(row.jobId);
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: (input: { state: "ready" | "uncertain" }) =>
+        Promise.resolve(applications.listApplications(input)),
+      applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+        Promise.resolve(applications.forJobs(jobIds)),
+    },
+  });
+  function Review() {
+    const { search } = useLocation();
+    return <div>Review job {new URLSearchParams(search).get("jobId")}</div>;
+  }
+  render(
+    <MemoryRouter initialEntries={["/job-finder/actions"]}>
+      <ToastProvider>
+        <main>
+          <Routes>
+            <Route path="/job-finder/actions" element={<NeedsYouScreen />} />
+            <Route path="/job-finder/review-queue" element={<Review />} />
+          </Routes>
+        </main>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const card = await screen.findByRole("article", { name: prompt });
+  fireEvent.click(within(card).getByRole("button", { name: "Yes" }));
+  const progress = await screen.findByRole("region", {
+    name: "Application progress",
+  });
+  await within(progress).findByText("Answer saved. Approve the resume to continue.");
+  expect(within(progress).queryByText("Queued for Apply")).toBeNull();
+  expect(applications.claimNext()).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "All items 0" }));
+  await screen.findByText("No more questions or site steps");
+  expect(screen.queryByText("You're all caught up")).toBeNull();
+  expect(screen.queryByText("Nothing needs you")).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review in Shortlisted" }),
+  );
+  await screen.findByText(`Review job ${row.jobId}`);
+  expect(applications.getApplication(row.id)).toMatchObject({
+    state: "queued",
+    resumeApprovalRequired: true,
+  });
 });
 
 it("restores progress after leaving Needs you and keeps dismissal separate from Apply", async () => {
@@ -3563,7 +3633,12 @@ it("opens an own-browser posting with the prepared answer sheet and résumé rig
 
 it("keeps the saved answer and Undo when Apply fails after the transaction", async () => {
   const start = useWorkbench();
-  const task = ask(0, "travel", "Can you travel?", "boolean");
+  const task = request(0, {
+    key: "travel",
+    prompt: "Can you travel?",
+    input: "boolean",
+    answerScope: "global",
+  });
   start.mockRejectedValueOnce(new Error("Runner offline"));
   show("/job-finder/actions");
   const card = await screen.findByRole("article", { name: task.prompt });
@@ -3999,4 +4074,200 @@ it("I sent it says so when the application already moved on, instead of claiming
   await within(article).findByText(/already moved on/u);
   expect(screen.queryByText("Moved to Applied.")).toBeNull();
   expect(applications.needsYou.details(step.id)?.task.id).toBe(step.id);
+});
+
+it("marks a question its forms will re-read with a newer answer, after the ones only the person can settle", async () => {
+  useWorkbench();
+  const answered = request(0, {
+    key: "relocate",
+    prompt: "Are you willing to relocate?",
+    input: "boolean",
+    options: ["Yes", "No"],
+    answerScope: "global",
+  });
+  request(1, {
+    key: "move",
+    prompt: "Would you move for this job?",
+    input: "boolean",
+    options: ["Yes", "No"],
+  });
+  applications.needsYou.answerGroup({
+    taskIds: [answered.id],
+    answer: "Yes",
+    answerScope: "global",
+  });
+  // The model's review names the form the new fact may answer.
+  const review = applications.factsRecheck.review(Date.now() + 60_000)!;
+  applications.factsRecheck.record(review.revision, review.considered, [
+    claimed[1]!.id,
+  ]);
+  request(2, {
+    key: "start",
+    prompt: "When can you start?",
+    input: "boolean",
+    options: ["Yes", "No"],
+  });
+  show("/job-finder/actions");
+  const answerOnce = await screen.findByRole("region", { name: "Answer once" });
+  const cards = within(answerOnce).getAllByRole("article");
+  expect(
+    cards.map((card) => within(card).getByRole("heading").textContent),
+  ).toEqual(["When can you start?", "Would you move for this job?"]);
+  expect(
+    within(cards[1]!).getByText(
+      "Rechecking with your saved answers before asking you",
+    ),
+  ).toBeTruthy();
+  expect(
+    within(cards[0]!).queryByText(
+      "Rechecking with your saved answers before asking you",
+    ),
+  ).toBeNull();
+});
+
+it("starts a question no model labeled on the employer that asked it, says where it is kept, and answers only that employer", async () => {
+  const start = useWorkbench();
+  const asked = [0, 1, 2].map((index) =>
+    request(index, {
+      key: `history-${index}`,
+      prompt: "Have you previously worked at this company?",
+      input: "choice",
+      options: ["Yes", "No"],
+    }),
+  );
+  show("/job-finder/actions");
+  const answerOnce = await screen.findByRole("region", { name: "Answer once" });
+  const card = within(
+    within(answerOnce).getByRole("article", {
+      name: "Have you previously worked at this company?",
+    }),
+  );
+  expect(
+    card
+      .getByRole("button", { name: "Company or role only" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    (
+      card.getByRole("combobox", {
+        name: "Company or role",
+      }) as HTMLSelectElement
+    ).selectedOptions[0]?.textContent,
+  ).toMatch(/^Employer 0 · Engineer 0/u);
+  expect(
+    card.getByText(
+      "Also kept in your Profile as asked by Employer 0. Other applications use it only where it is equally true.",
+    ),
+  ).toBeTruthy();
+  fireEvent.click(card.getByRole("button", { name: "Yes" }));
+  const states = () =>
+    claimed.map((a) => applications.getApplication(a.id)?.state);
+  await waitFor(() =>
+    expect(states()).toEqual(["queued", "needs_you", "needs_you"]),
+  );
+  expect(start).toHaveBeenCalledTimes(1);
+  for (const task of asked.slice(1))
+    expect(applications.needsYou.details(task.id)?.task.id).toBe(task.id);
+  expect(
+    createProfileStore(jobs).read().applicationFacts?.standingFacts,
+  ).toEqual([
+    'Asked by Employer 0 for Engineer 0: "Have you previously worked at this company?" (choices: Yes | No) — answered: Yes',
+  ]);
+});
+
+it("renders eligibility-conflict confirmations without a scope picker, honors one-click always/undo/skip, and never silently accepts sibling prompts", async () => {
+  const start = useWorkbench();
+  const preferences = createPreferencesStore(jobs);
+  const prompt0 = "UK work permit required for Employer 0. Apply anyway?";
+  const prompt1 = "German C1 required for Employer 1. Apply anyway?";
+  const task0 = request(0, {
+    key: eligibilityConflictConfirmKey(claimed[0]!.id),
+    fieldKey: eligibilityConflictConfirmKey(claimed[0]!.id),
+    prompt: prompt0,
+    input: "choice",
+    options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+    reusePrompt: false,
+    answerScope: "employer",
+    askReason: {
+      kind: "no_source",
+      check: "eligibility_conflict_confirmation",
+      detail: "UK right to work required.",
+    },
+  });
+  const task1 = request(1, {
+    key: eligibilityConflictConfirmKey(claimed[1]!.id),
+    fieldKey: eligibilityConflictConfirmKey(claimed[1]!.id),
+    prompt: prompt1,
+    input: "choice",
+    options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+    reusePrompt: false,
+    answerScope: "employer",
+    askReason: {
+      kind: "no_source",
+      check: "eligibility_conflict_confirmation",
+      detail: "Fluent German required.",
+    },
+  });
+  show("/job-finder/actions");
+
+  // Confirmation cards appear in Write or upload, never Answer once, with NO scope picker.
+  expect(screen.queryByRole("region", { name: "Answer once" })).toBeNull();
+  const card0 = within(await screen.findByRole("article", { name: prompt0 }));
+  expect(card0.getAllByRole("button", { name: /^Skip/u })).toHaveLength(1);
+  expect(card0.getByText(/Other jobs already waiting for your decision stay here/u)).toBeTruthy();
+  expect(card0.queryByRole("button", { name: "All matching forms" })).toBeNull();
+  expect(
+    card0.queryByRole("button", { name: "Company or role only" }),
+  ).toBeNull();
+  expect(card0.queryByRole("combobox", { name: "Company or role" })).toBeNull();
+  expect(
+    card0.getByRole("button", { name: ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER }),
+  ).toBeTruthy();
+
+  // Clicking "Always apply to jobs I pick" resolves ONLY card 0 in one click,
+  // leaves sibling card 1 open, and offers Undo.
+  fireEvent.click(
+    card0.getByRole("button", {
+      name: ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+    }),
+  );
+  await waitFor(() =>
+    expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued"),
+  );
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(applications.isEligibilityConflictConfirmed(claimed[0]!.id)).toBe(true);
+  expect(applications.isEligibilityConflictConfirmed(claimed[1]!.id)).toBe(
+    false,
+  );
+  expect(applications.getApplication(claimed[1]!.id)?.state).toBe("needs_you");
+  expect(applications.needsYou.details(task1.id)).not.toBeNull();
+  expect(
+    AiBehaviorPreferenceSchema.parse(
+      preferences.settings.read().aiBehavior ?? {},
+    ).applying.eligibilityConflictBehavior,
+  ).toBe("always_apply");
+
+  // Undo reverts durable setting and reopens task 0 cleanly.
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(
+      AiBehaviorPreferenceSchema.parse(
+        preferences.settings.read().aiBehavior ?? {},
+      ).applying.eligibilityConflictBehavior,
+    ).toBe("ask_once"),
+  );
+  expect(applications.isEligibilityConflictConfirmed(claimed[0]!.id)).toBe(
+    false,
+  );
+  expect(applications.needsYou.details(task0.id)).not.toBeNull();
+
+  // Clicking "Skip this job" on card 1 skips ONLY application 1.
+  const card1 = within(await screen.findByRole("article", { name: prompt1 }));
+  fireEvent.click(
+    card1.getByRole("button", { name: ELIGIBILITY_CONFLICT_SKIP_ANSWER }),
+  );
+  await waitFor(() =>
+    expect(applications.getApplication(claimed[1]!.id)?.state).toBe("skipped"),
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
 });

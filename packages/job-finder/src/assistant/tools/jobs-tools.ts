@@ -37,7 +37,7 @@ const LocationsInput = z
       .array(z.number().int().positive())
       .optional()
       .describe(
-        "Saved job IDs. Omit to read the jobs attached to this message in their original order.",
+        "Saved job IDs. Omit to read jobs attached to or selected on this message in order.",
       ),
   })
   .strict();
@@ -46,22 +46,45 @@ export const readJobLocationsTool = defineTool({
   name: "read_job_locations",
   group: "jobs",
   description:
-    "Compare saved openings together. Returns each board location, work modes, employer location quote and source URL, the latest saved fit limit and a readPosting pointer for read_result. Omit jobIds for jobs attached to this message. Saved records can be old. Read the full listing and check current employer evidence before making a claim about hiring eligibility.",
+    "Compare saved openings together. Returns each board location, work modes, employer location quote and source URL, the latest saved fit limit and a readPosting pointer for read_result. Omit jobIds for jobs attached to or selected on this message. Saved records can be old. Read the full listing and check current employer evidence before making a claim about hiring eligibility.",
   parameters: assistantToolParameters(LocationsInput),
   input: LocationsInput,
   label: () => "Reading job locations",
   effect: "read",
   async execute({ jobIds }, { ports, session }) {
     session.assertCurrent();
-    const ids = new Set(
-      jobIds ??
-        session.context?.mentions.flatMap((ref) => {
-          const id = Number(ref.id);
-          return ref.kind === "job" && Number.isSafeInteger(id) && id > 0
-            ? [id]
+    const parsePositiveId = (raw: string): number[] => {
+      const id = Number(raw);
+      return Number.isSafeInteger(id) && id > 0 ? [id] : [];
+    };
+    let resolvedIds = jobIds;
+    if (resolvedIds === undefined) {
+      const mentioned = (session.context?.mentions ?? []).flatMap((ref) =>
+        ref.kind === "job" ? parsePositiveId(ref.id) : [],
+      );
+      if (mentioned.length > 0) {
+        resolvedIds = mentioned;
+      } else {
+        const list = session.context?.list;
+        const selected =
+          list &&
+          (list.listKind === "jobs" ||
+            list.listKind === "shortlist" ||
+            list.listKind === "applications")
+            ? list.selectedIds.flatMap(parsePositiveId)
             : [];
-        }),
-    );
+        if (selected.length > 0) {
+          resolvedIds = selected;
+        } else {
+          const focus = session.context?.focus;
+          resolvedIds =
+            focus && (focus.kind === "job" || focus.kind === "application")
+              ? parsePositiveId(focus.id)
+              : [];
+        }
+      }
+    }
+    const ids = new Set(resolvedIds);
     const records: JobDetail[] = [];
     const missing: number[] = [];
     for (const id of ids) {
@@ -247,7 +270,7 @@ export const probeJobSourcesTool = defineTool({
   name: "probe_job_sources",
   group: "jobs",
   description:
-    "Read public feeds and HTML. The boards index separates saved sites (including disabled) from coverage across saved jobs. For observed records, coverage counts rows by posting URL match (saved, unsaved, withoutUrl). A null count means unknown. Zero means none observed. The sampleJobCount is never a board total. Use read_result with readUnsaved for titles, locations, dates and links without saved matches, readJobs for every row in source order with savedJobId, and readPosting for full evidence. Inspect feed warnings. Feeds may ignore filters. readLinks and readControls expose unverified page links, cards, frames and controls. Check vacancies and hiring scope. Successful public reads are reused this turn unless refresh is true. Saved matches are checked each call.",
+    "Read public feeds and HTML for candidate or explicitly named job-board URLs (not as a fallback when a job search has no enabled sites). A failed, timed-out, 403/429/5xx, or challenged HTTP probe is not proof that an existing saved site is permanently broken. The boards index separates saved sites (including disabled) from coverage across saved jobs. For observed records, coverage counts rows by posting URL match (saved, unsaved, withoutUrl). A null count means unknown. Zero means none observed. The sampleJobCount is never a board total. Use read_result with readUnsaved for titles, locations, dates and links without saved matches, readJobs for every row in source order with savedJobId, and readPosting for full evidence. Inspect feed warnings. Feeds may ignore filters. readLinks and readControls expose unverified page links, cards, frames and controls. Check vacancies and hiring scope. Successful public reads are reused this turn unless refresh is true. Saved matches are checked each call.",
   parameters: assistantToolParameters(ProbeJobSourcesInputSchema),
   input: ProbeJobSourcesInputSchema,
   label: (args) => {
@@ -269,13 +292,16 @@ export const probeJobSourcesTool = defineTool({
         { id, label, url, enabled },
       ]),
     );
-    const results = await probeJobSources({
+    const probeInput = {
       urls: input.urls,
       turn: session,
       refresh: input.refresh,
       existingSiteUrls: existingSites.map((site) => site.url),
       signal: session.signal,
-    });
+    };
+    const results = ports.probeJobSources
+      ? await ports.probeJobSources(probeInput)
+      : await probeJobSources(probeInput);
     session.assertCurrent();
     // Only look up published posting URLs. A board, a link on its page and a
     // missing URL say nothing about whether a particular job was saved.

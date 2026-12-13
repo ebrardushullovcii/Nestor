@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, Check } from "lucide-react";
 import {
+  isEligibilityConflictConfirmKey,
   isStepHandoverPrompt,
   isUploadRepairPrompt,
   PROFILE_ANSWER_TARGETS,
@@ -80,13 +81,17 @@ function useRolePicker(
   singleRole = false,
   restored?: number[],
   onPick?: (ids: number[]) => void,
+  /** Roles to start on when nothing was chosen yet (the asking employer). */
+  suggested?: number[],
 ) {
   const [choice, setChoice] = useState(() =>
     restored?.length
       ? restored.join(",")
       : roles.length === 1
         ? String(roles[0]!.id)
-        : "",
+        : suggested?.length
+          ? suggested.join(",")
+          : "",
   );
   const companies = new Map<string, typeof roles>();
   for (const role of roles) {
@@ -214,7 +219,12 @@ export function AnswerCard(props: {
     false,
     group.draft?.workbench?.applicationIds,
     (ids) => draft.change(value, scope === "global", ids, target),
+    group.suggestedApplicationIds,
   );
+  // No model said this is the person's everywhere: the answer stays with
+  // where it was asked, kept in the Profile for later forms to judge.
+  const keptWithEmployer =
+    !lead.answerScope && !lead.factKey && !lead.profileTarget;
   const disabled = busy || (scope === "employer" && !roles.ids.length);
   const save = (answer: string) => {
     if (disabled || !answer.trim()) return;
@@ -273,14 +283,14 @@ export function AnswerCard(props: {
               data-unlocks
               title={
                 group.unlocks > 0 && group.waiting > group.unlocks
-                  ? `${plural(group.waiting, "application waits", "applications wait")} on it; ${group.unlocks.toLocaleString()} need nothing else.`
+                  ? `${plural(group.waiting, "application waits", "applications wait")} on it; ${group.unlocks.toLocaleString()} can enter the queue.`
                   : undefined
               }
             >
               {scope === "employer"
                 ? `${group.waiting} waiting`
                 : group.unlocks
-                  ? `${plural(group.unlocks, "application", "applications")} can continue`
+                  ? `${plural(group.unlocks, "application", "applications")} ready to queue`
                   : group.waiting
                     ? `${group.waiting} waiting · More steps after this`
                     : "No application waiting now"}
@@ -290,6 +300,11 @@ export function AnswerCard(props: {
               <span>Asked {group.taskIds.length.toLocaleString()} times</span>
             ) : null}
             {group.closed ? <span>Posting closed</span> : null}
+            {group.rechecking ? (
+              <span data-rechecking>
+                Rechecking with your saved answers before asking you
+              </span>
+            ) : null}
           </div>
         </div>
       </div>
@@ -392,6 +407,17 @@ export function AnswerCard(props: {
         </Button>
       </div>
       {scope === "employer" ? roles.picker : null}
+      {scope === "employer" && keptWithEmployer && roles.ids.length ? (
+        <p
+          className="text-(length:--text-small) text-foreground-soft"
+          data-kept-with-employer
+        >
+          Also kept in your Profile as asked by{" "}
+          {group.applications.find((role) => roles.ids.includes(role.id))
+            ?.company || "this employer"}
+          . Other applications use it only where it is equally true.
+        </p>
+      ) : null}
       {draft.status}
     </article>
   );
@@ -411,6 +437,7 @@ export function WriteCard(props: {
   onSkip: () => void;
 }) {
   const { task } = props.item;
+  const confirmation = isEligibilityConflictConfirmKey(task.key);
   const navigate = useNavigate();
   const { showToast } = useToast();
   const draft = useWorkbenchDraft(task.id, props.item.draft);
@@ -518,15 +545,45 @@ export function WriteCard(props: {
           <h3 className="whitespace-pre-wrap break-words font-medium [overflow-wrap:anywhere]">
             {task.prompt}
           </h3>
+          {confirmation ? (
+            <p className="text-(length:--text-small) text-foreground-soft">
+              “Always” covers this job and future jobs you pick. Other jobs
+              already waiting for your decision stay here.
+            </p>
+          ) : null}
           {props.item.applications.length > 1 && props.item.companies.length ? (
             <p className="text-(length:--text-small) text-foreground-soft">
               {companiesLine(props.item.companies)}
               {props.item.closed ? " · Posting closed" : ""}
             </p>
           ) : null}
+          {props.item.rechecking ? (
+            <p
+              className="text-(length:--text-small) text-foreground-soft"
+              data-rechecking
+            >
+              Rechecking with your saved answers before asking you
+            </p>
+          ) : null}
         </div>
       </div>
       {roles.picker}
+      {!onPage &&
+      task.kind === "question" &&
+      !task.answerScope &&
+      !task.factKey &&
+      !task.profileTarget &&
+      roles.ids.length ? (
+        <p
+          className="text-(length:--text-small) text-foreground-soft"
+          data-kept-with-employer
+        >
+          Also kept in your Profile as asked by{" "}
+          {props.item.applications.find((role) => roles.ids.includes(role.id))
+            ?.company || "this employer"}
+          . Other applications use it only where it is equally true.
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -608,14 +665,16 @@ export function WriteCard(props: {
       )}
       {draft.status}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          disabled={props.busy || !!working || draft.saving}
-          onClick={props.onSkip}
-          size="sm"
-          variant="ghost"
-        >
-          {props.item.waiting > 1 ? "Skip all waiting" : "Skip"}
-        </Button>
+        {!confirmation ? (
+          <Button
+            disabled={props.busy || !!working || draft.saving}
+            onClick={props.onSkip}
+            size="sm"
+            variant="ghost"
+          >
+            {props.item.waiting > 1 ? "Skip all waiting" : "Skip"}
+          </Button>
+        ) : null}
         <Button
           onClick={() =>
             void navigate(

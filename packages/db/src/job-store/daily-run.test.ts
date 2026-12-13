@@ -679,6 +679,380 @@ describe("daily run SQLite store", () => {
     expect(daily.countConfirmedSendsSince(day + 1)).toBe(0);
   });
 
+  it("holds a slot for an uncertain send on the day it was made and counts it there once confirmed", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(1), makeJob(2), makeJob(3), makeJob(4)],
+    });
+    const [later, notSent, yesterday, projected] = added as [number, number, number, number];
+    const day = Date.UTC(2026, 11, 14);
+    const hour = 3_600_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const insert = store.sql("INSERT INTO send_outcomes VALUES (?,?,?)");
+    const receipt = (
+      id: string,
+      job: number,
+      outcome: string,
+      attemptedAt: number,
+      verifiedAt: number | null,
+    ) =>
+      insert.run(
+        id,
+        String(job),
+        JSON.stringify({
+          outcome,
+          idempotencyKey: `key-${job}`,
+          attemptedAt: iso(attemptedAt),
+          verifiedAt: verifiedAt === null ? null : iso(verifiedAt),
+        }),
+      );
+    receipt("later-1", later, "outcome_uncertain", day + 8 * hour, null);
+    receipt("not-1", notSent, "outcome_uncertain", day + 8 * hour, null);
+    receipt("old-1", yesterday, "outcome_uncertain", day - hour, null);
+    expect(daily.sendUsageSince(day)).toEqual({ confirmed: 0, inFlight: 2 });
+    expect(daily.sendUsageSince(day - 24 * hour)).toEqual({ confirmed: 0, inFlight: 3 });
+
+    // Confirmed the next morning: it was sent today, so it stays on today's
+    // count and tomorrow's quota is untouched.
+    receipt("later-2", later, "submitted", day + 8 * hour, day + 34 * hour);
+    receipt("not-2", notSent, "not_submitted", day + 8 * hour, day + 34 * hour);
+    expect(daily.sendUsageSince(day)).toEqual({ confirmed: 1, inFlight: 0 });
+    expect(daily.sendUsageSince(day + 24 * hour)).toEqual({ confirmed: 0, inFlight: 0 });
+
+    // An uncertain application without its ledger receipt still holds today's slot.
+    store
+      .sql(
+        `INSERT INTO applications(job_id,mode,state,queued_at,updated_at,submission_outcome_json)
+         VALUES(?, 'confirm_before_submit', 'uncertain', ?, ?, ?)`,
+      )
+      .run(
+        projected,
+        day,
+        day,
+        JSON.stringify({ outcome: "outcome_uncertain", attemptedAt: iso(day + 9 * hour) }),
+      );
+    expect(daily.sendUsageSince(day)).toEqual({ confirmed: 1, inFlight: 1 });
+    expect(daily.sendUsageSince(day + 24 * hour)).toEqual({ confirmed: 0, inFlight: 0 });
+  });
+
+  it("holds today's fill-only Daily forms against the cap across runs and restart, without counting manual or earlier-day forms", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "daily-fill-only-cap-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "jobs.sqlite");
+    const store = openJobStore(file);
+    const day = Date.UTC(2026, 11, 14);
+    const hour = 3_600_000;
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 9 }, (_, i) => makeJob(i + 1)),
+    });
+    const [a1, a2, older, manual, closed, asked, b1, b2, skipped] = added as [
+      number, number, number, number, number, number, number, number, number,
+    ];
+    const daily = createDailyRunStore(store);
+    const apps = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+    const runDaily = (startedAtMs: number, ids: number[]) => {
+      const cycle = daily.startCycle({ trigger: "manual", startedAtMs });
+      daily.shortlistWave(cycle.id, ids);
+      for (const id of ids) {
+        const lease = resumes.startWritingLease(id, "original")!;
+        resumes.finishWriting(id, null, lease);
+      }
+      expect(
+        apps.applyJobs(
+          { selection: { ids }, bulk: true, quietNeedsYou: true },
+          "confirm_before_submit",
+        ).queuedJobIds,
+      ).toEqual(expect.arrayContaining(ids));
+      store
+        .sql(
+          "UPDATE applications SET state = 'ready' WHERE job_id IN (SELECT value FROM json_each(?))",
+        )
+        .run(JSON.stringify(ids));
+      daily.finishCycle(cycle.id, { status: "completed", finishedAtMs: startedAtMs });
+      return cycle.id;
+    };
+    // Yesterday's run left a form waiting; the person filled another by hand.
+    runDaily(day - hour, [older]);
+    approveOriginalResumesForTests(store, [manual]);
+    apps.applyJobs({ selection: { ids: [manual] } }, "confirm_before_submit");
+    store.sql("UPDATE applications SET state = 'ready' WHERE job_id = ?").run(manual);
+    // Today's first run fills two forms (cap 2).
+    runDaily(day + 8 * hour, [a1, a2]);
+    expect(daily.sendUsageSince(day)).toEqual({ confirmed: 0, inFlight: 2 });
+    store.close();
+
+    // Restart the same day: the new run must still see both slots taken.
+    const reopened = openJobStore(file);
+    stores.push(reopened);
+    const again = createDailyRunStore(reopened);
+    expect(again.sendUsageSince(day)).toEqual({ confirmed: 0, inFlight: 2 });
+    // The current run's own ids overlap today's forms: still counted once.
+    expect(again.sendUsageSince(day, [a1, a2])).toEqual({ confirmed: 0, inFlight: 2 });
+    // The earlier-day and manual forms count once the person sends them today.
+    reopened
+      .sql("UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?")
+      .run(day + 9 * hour, manual);
+    expect(again.sendUsageSince(day)).toEqual({ confirmed: 1, inFlight: 2 });
+    // Sending a held form moves it from waiting to sent, once.
+    reopened
+      .sql("UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?")
+      .run(day + 9 * hour, a1);
+    reopened
+      .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+      .run(
+        "a1",
+        String(a1),
+        JSON.stringify({
+          outcome: "submitted",
+          idempotencyKey: "a1",
+          attemptedAt: new Date(day + 9 * hour).toISOString(),
+          verifiedAt: new Date(day + 9 * hour).toISOString(),
+        }),
+      );
+    expect(again.sendUsageSince(day)).toEqual({ confirmed: 2, inFlight: 1 });
+    // The next day's quota starts clean: yesterday's waiting form holds no slot.
+    expect(again.sendUsageSince(day + 24 * hour)).toEqual({ confirmed: 0, inFlight: 0 });
+
+    // Closed, skipped or question-blocked forms are not filled forms, but a
+    // form in mid-send always holds its slot.
+    const appsAgain = createApplicationStore(reopened);
+    const resumesAgain = createResumeStore(reopened);
+    const cycle = again.startCycle({ trigger: "manual", startedAtMs: day + 10 * hour });
+    again.shortlistWave(cycle.id, [closed, asked, b1, b2, skipped]);
+    for (const id of [closed, asked, b1, b2, skipped]) {
+      const lease = resumesAgain.startWritingLease(id, "original")!;
+      resumesAgain.finishWriting(id, null, lease);
+    }
+    appsAgain.applyJobs(
+      { selection: { ids: [closed, asked, b1, b2, skipped] }, bulk: true, quietNeedsYou: true },
+      "confirm_before_submit",
+    );
+    const setState = (state: string, extra: string, id: number) =>
+      reopened.sql(`UPDATE applications SET state = ?${extra} WHERE job_id = ?`).run(state, id);
+    setState("ready", ", posting_closed = 1", closed);
+    setState("needs_you", "", asked);
+    setState("running", "", b1);
+    setState("submitting", ", posting_closed = 1", b2);
+    setState("ready", ", disposition = 'skipped'", skipped);
+    expect(again.sendUsageSince(day)).toEqual({ confirmed: 2, inFlight: 3 });
+    // The breakdown covers the same slots: a2 waits for review, b1 is filling
+    // and b2 is mid-send.
+    expect(again.dailySendUsage(day)).toEqual({
+      sent: 2,
+      held: { uncertain: 0, sending: 1, review: 1, filling: 1 },
+    });
+    // Tomorrow only the form still mid-send holds a slot.
+    expect(again.dailySendUsage(day + 24 * hour)).toEqual({
+      sent: 0,
+      held: { uncertain: 0, sending: 1, review: 0, filling: 0 },
+    });
+  });
+
+  it("breaks held slots down by kind and counts each job once", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 6 }, (_, i) => makeJob(i + 1)),
+    });
+    const [unsure, armed, both, submitting, queued, sent] = added as [
+      number, number, number, number, number, number,
+    ];
+    const day = Date.UTC(2026, 11, 14);
+    const hour = 3_600_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const outcome = store.sql(
+      "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+    );
+    for (const job of [unsure, both])
+      outcome.run(
+        `uncertain-${job}`,
+        String(job),
+        JSON.stringify({
+          outcome: "outcome_uncertain",
+          idempotencyKey: `send-${job}`,
+          attemptedAt: iso(day + 8 * hour),
+          verifiedAt: null,
+        }),
+      );
+    outcome.run(
+      "sent",
+      String(sent),
+      JSON.stringify({
+        outcome: "submitted",
+        idempotencyKey: `send-${sent}`,
+        attemptedAt: iso(day + 8 * hour),
+        verifiedAt: iso(day + 8 * hour),
+      }),
+    );
+    const key = store.sql(
+      "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+    );
+    for (const job of [armed, both])
+      key.run(
+        `armed-${job}`,
+        `armed-${job}`,
+        `pf-${job}`,
+        JSON.stringify({
+          status: "armed",
+          jobId: String(job),
+          armedAt: iso(day + 9 * hour),
+        }),
+      );
+    const app = store.sql(
+      `INSERT INTO applications(job_id, mode, state, queued_at, updated_at)
+       VALUES (?, 'autonomous_submit', ?, ?, ?)`,
+    );
+    app.run(submitting, "submitting", day, day);
+    app.run(queued, "queued", day, day);
+    // An armed key and the projection for a confirmed send never hold a slot.
+    app.run(sent, "submitting", day, day);
+    key.run(
+      "armed-sent",
+      "armed-sent",
+      "pf-sent",
+      JSON.stringify({ status: "armed", jobId: String(sent), armedAt: iso(day + 9 * hour) }),
+    );
+
+    expect(daily.sendUsageSince(day)).toEqual({ confirmed: 1, inFlight: 5 });
+    expect(daily.dailySendUsage(day)).toEqual({
+      sent: 1,
+      held: { uncertain: 2, sending: 2, review: 0, filling: 1 },
+    });
+    // Tomorrow, only work that is still running holds a slot.
+    store
+      .sql("UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?")
+      .run(day + 8 * hour, sent);
+    expect(daily.dailySendUsage(day + 24 * hour)).toEqual({
+      sent: 0,
+      held: { uncertain: 0, sending: 1, review: 0, filling: 1 },
+    });
+  });
+
+  it("separates sends confirmed after a run from sends made after it, on the day they were sent", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "daily-confirmed-after-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "jobs.sqlite");
+    const store = openJobStore(file);
+    const day = Date.UTC(2026, 11, 14);
+    const hour = 3_600_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 4 }, (_, i) => makeJob(i + 1)),
+    });
+    const [during, settledLater, afterRun, notSent] = added as [
+      number, number, number, number,
+    ];
+    const daily = createDailyRunStore(store);
+    const apps = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+    const runStart = day + 8 * hour;
+    const runEnd = day + 8 * hour + 60_000;
+    const cycle = daily.startCycle({ trigger: "manual", startedAtMs: runStart });
+    daily.shortlistWave(cycle.id, added);
+    for (const id of added) {
+      const lease = resumes.startWritingLease(id, "original")!;
+      resumes.finishWriting(id, null, lease);
+    }
+    apps.applyJobs(
+      { selection: { ids: added }, bulk: true, quietNeedsYou: true },
+      "autonomous_submit",
+    );
+    const outcome = store.sql(
+      "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+    );
+    const receipt = (
+      id: string,
+      job: number,
+      result: string,
+      attemptedAt: number,
+      verifiedAt: number | null,
+    ) =>
+      outcome.run(
+        id,
+        String(job),
+        JSON.stringify({
+          outcome: result,
+          idempotencyKey: `send-${job}`,
+          attemptedAt: iso(attemptedAt),
+          verifiedAt: verifiedAt === null ? null : iso(verifiedAt),
+        }),
+      );
+    const project = (job: number, state: string, submittedAt: number | null, json: object) =>
+      store
+        .sql(
+          `UPDATE applications SET state = ?, submitted_at = ?, submission_outcome_json = ?
+           WHERE job_id = ?`,
+        )
+        .run(state, submittedAt, JSON.stringify(json), job);
+
+    // During the run: one confirmed send, two uncertain sends.
+    receipt("during-1", during, "submitted", runStart, runStart);
+    project(during, "submitted", runStart, { outcome: "submitted", verifiedAt: iso(runStart) });
+    for (const job of [settledLater, notSent]) {
+      receipt(`unsure-first-${job}`, job, "outcome_uncertain", runStart, null);
+      project(job, "uncertain", null, { outcome: "outcome_uncertain", attemptedAt: iso(runStart) });
+    }
+    project(afterRun, "needs_you", null, {});
+    daily.updateCycle(cycle.id, { appliedCount: 4, sentCount: 1, needsYouCount: 3 });
+    daily.finishCycle(cycle.id, { status: "completed", finishedAtMs: runEnd });
+    expect(daily.dailySendUsage(day)).toMatchObject({
+      sent: 1,
+      held: { uncertain: 2 },
+    });
+    expect(daily.readReport({ cycleId: cycle.id })).toMatchObject({
+      sentAfterRun: 0,
+      confirmedAfterRun: 0,
+      current: { submitted: 1, uncertain: 2, needs_you: 1 },
+    });
+
+    // The next morning: one uncertain send is confirmed, the other was not
+    // sent, the open question is answered and sent, and the first send is
+    // reopened and confirmed again.
+    const nextMorning = day + 34 * hour;
+    receipt("unsure-settled", settledLater, "submitted", runStart, nextMorning);
+    project(settledLater, "submitted", runStart, {
+      outcome: "submitted",
+      attemptedAt: iso(runStart),
+      verifiedAt: iso(nextMorning),
+    });
+    receipt("unsure-not", notSent, "not_submitted", runStart, nextMorning);
+    project(notSent, "stopped", null, { outcome: "not_submitted" });
+    receipt("after-1", afterRun, "submitted", nextMorning, nextMorning);
+    project(afterRun, "submitted", nextMorning, { outcome: "submitted", verifiedAt: iso(nextMorning) });
+    receipt("during-reopened", during, "outcome_uncertain", runStart, null);
+    receipt("during-2", during, "submitted", runStart, nextMorning);
+    project(during, "submitted", runStart, { outcome: "submitted", verifiedAt: iso(nextMorning) });
+    store.close();
+
+    const reopened = openJobStore(file);
+    stores.push(reopened);
+    const again = createDailyRunStore(reopened);
+    const report = again.readReport({ cycleId: cycle.id })!;
+    expect(report.cycle.sentCount).toBe(1);
+    expect(report.current).toEqual({ submitted: 3, stopped: 1 });
+    expect(report.sentAfterRun).toBe(1);
+    expect(report.confirmedAfterRun).toBe(1);
+    // Every sent application is in exactly one of the three groups.
+    expect(report.cycle.sentCount + report.confirmedAfterRun + report.sentAfterRun).toBe(
+      report.current.submitted,
+    );
+    // The settled send counts on the day it was made, not the day it was
+    // confirmed: the next day's usage holds only the send made that day.
+    expect(again.dailySendUsage(day)).toEqual({
+      sent: 3,
+      held: { uncertain: 0, sending: 0, review: 0, filling: 0 },
+    });
+    expect(again.dailySendUsage(day + 24 * hour).sent).toBe(1);
+  });
+
   it("upgrades an existing daily_run_schedule table lacking posted_within to default 'month'", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-run-upgrade-"));
     tempDirs.push(dir);

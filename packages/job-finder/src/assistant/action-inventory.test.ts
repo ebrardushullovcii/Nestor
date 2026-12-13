@@ -8,9 +8,10 @@ import {
   type ProfileCommandOutputs,
 } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import { needsYouCommandTools } from "./needs-you-commands";
-import { assistantCommandTools } from "./command-tools";
+import { assistantCommandTools, assistantToolParameters } from "./command-tools";
 const needsCommands = needsYouCommandTools(() =>
   Promise.reject(new Error("No command execution in catalog test")),
 );
@@ -18,6 +19,23 @@ import { ACTION_INVENTORY } from "./action-inventory";
 import { buildAssistantToolCatalog, listAllAssistantToolNames } from "./tools";
 
 describe("assistant action inventory", () => {
+  it("keeps the model's strict object and nullable choice contract", () => {
+    const schema = z.object({
+      filter: z.object({ status: z.enum(["open", "closed"]).nullable() }).strict(),
+    }).strict();
+    const parameters = assistantToolParameters(schema);
+    expect(parameters).toMatchObject({
+      type: "object",
+      additionalProperties: false,
+      properties: { filter: { type: "object", additionalProperties: false } },
+    });
+    const value = JSON.stringify(parameters.properties.filter);
+    expect(value).toContain('"null"');
+    expect(value).toContain('"open"');
+    expect(value).toContain('"closed"');
+    expect(schema.safeParse({ filter: { status: null } }).success).toBe(true);
+  });
+
   it("offers Apply work reads and Send on Applications, and loads them by name elsewhere", async () => {
     const commands = assistantCommandTools(
       APPLICATION_COMMANDS,
@@ -78,6 +96,65 @@ describe("assistant action inventory", () => {
       expect.arrayContaining([
         expect.objectContaining({ name: "rewrite_resume" }),
       ]),
+    );
+  });
+
+  it("says which tools a load made callable, which already were, and why a group stayed a menu", async () => {
+    const commands = [
+      ...assistantCommandTools(
+        RESUME_COMMANDS,
+        () => Promise.reject(new Error("Catalog only")),
+        { group: "resume" },
+      ),
+      ...assistantCommandTools(
+        TRACKER_COMMANDS,
+        () => Promise.reject(new Error("Catalog only")),
+        { group: "tracking" },
+      ),
+    ];
+    const catalog = buildAssistantToolCatalog({
+      commands,
+      mode: "grouped",
+      browserAvailable: false,
+      screen: "review_queue",
+    });
+    const load = (input: { groups: string[]; names?: string[] }) =>
+      catalog
+        .find((tool) => tool.name === "load_tools")!
+        .execute(input as never, {} as never);
+    const menu = await load({ groups: ["resume"] });
+    expect(menu.summary).toBe(
+      "Group resume is too large to load whole, so its tools are listed in availableTools; load the ones you need by exact name; entries with callable true can be called now.",
+    );
+    expect(menu.summary).not.toMatch(/no schemas/iu);
+    const entries = (
+      menu.data as { availableTools: Record<string, unknown>[] }
+    ).availableTools;
+    // Offered tools are named without repeating their description.
+    expect(entries).toContainEqual({ name: "get_resume", callable: true });
+    expect(
+      entries.find((entry) => entry.name === "set_resume_level"),
+    ).toHaveProperty("description");
+    const loaded = await load({
+      groups: [],
+      names: ["set_resume_level", "get_resume"],
+    });
+    expect(loaded.summary).toBe(
+      "Now callable: set_resume_level. Already callable: get_resume.",
+    );
+    expect(
+      (await load({ groups: [], names: ["set_resume_level"] })).summary,
+    ).toBe("Already callable: set_resume_level.");
+    const whole = await load({ groups: ["tracking", "browser"] });
+    expect(whole.summary).toBe(
+      "Every tool in tracking is now callable (listed in availableTools). No tools are available here in: browser.",
+    );
+    expect(
+      (whole.data as { availableTools: Record<string, unknown>[] })
+        .availableTools,
+    ).toContainEqual({ name: "set_status", callable: true });
+    expect((await load({ groups: [], names: [] })).summary).toBe(
+      "Nothing was requested; pass exact tool names or groups.",
     );
   });
 
@@ -197,6 +274,7 @@ describe("assistant action inventory", () => {
       expect(initial.map((tool) => tool.name)).not.toEqual(
         expect.arrayContaining(["edit_profile"]),
       );
+      expect(initial.some((tool) => tool.name === "read_profile")).toBe(true);
       expect(initial.some((tool) => tool.name === "finish_profile_setup")).toBe(
         true,
       );
@@ -239,7 +317,10 @@ describe("assistant action inventory", () => {
     expect(discovered.data).toHaveProperty(
       "availableTools",
       expect.arrayContaining([
-        expect.objectContaining({ name: "edit_profile" }),
+        expect.objectContaining({
+          name: "edit_profile",
+          description: expect.stringContaining("background"),
+        }),
       ]),
     );
     expect(catalog("profile").map((tool) => tool.name)).toEqual(

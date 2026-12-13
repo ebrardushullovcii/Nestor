@@ -63,9 +63,21 @@ export function resumeReadResult(
         ...sources.values(),
       ])
     : null;
+  const guidance =
+    resume?.state === "writing" || resume?.state === "queued"
+      ? "The requested draft is in progress. Read get_resume for the result. Another write would restart it."
+      : resume?.state === "ready" && resume.draft
+        ? "Edit with edit_resume using resume.updatedAt."
+        : !resume
+          ? `No resume exists for this job, so there is nothing to open, edit or export as a PDF.${
+              job.stage === "found" || job.stage === "hidden"
+                ? " The job is in Find jobs. Moving it to Shortlisted may create a new draft and requires a separate request."
+                : ""
+            }`
+          : "";
   return {
     summary:
-      `${job.title} at ${job.company}: ${resume?.state ?? "no resume yet"}. Edit with edit_resume using resume.updatedAt.` +
+      `${job.title} at ${job.company}: ${resume?.state ?? "no resume yet"}.${guidance ? ` ${guidance}` : ""}` +
       (evidence
         ? " Read the original sources with read_result using readSources. Each targetIds list identifies the sections, entries or bullets using that source."
         : ""),
@@ -85,6 +97,23 @@ export function resumeReadResult(
           }
         : {}),
     },
+  };
+}
+
+/** What the Save dialog did: a written file, or a cancellation that wrote nothing. */
+export async function resumeExportResult(
+  value: ResumeCommandOutput<"export_resume_pdf">,
+  readJob: () => Promise<{ title: string; company: string }>,
+) {
+  if (!value.outputPath)
+    return {
+      summary: "PDF export cancelled. No file was written.",
+      data: value,
+    };
+  const job = await readJob();
+  return {
+    summary: `Exported the saved resume PDF for ${job.title} at ${job.company} to ${value.outputPath}.`,
+    data: value,
   };
 }
 
@@ -123,6 +152,21 @@ export function resumeCommandReceipts(
         input,
         (await run("get_resume", { jobId: input.jobId })).resume,
       );
+    },
+    async beforeApprove(
+      this: void,
+      input: { jobId: number },
+      context: AssistantToolContext,
+    ) {
+      guardResumeEditor(input.jobId, context);
+      const current = (await run("get_resume", { jobId: input.jobId })).resume;
+      if (current?.level === "aggressive") {
+        throw new AssistantToolError(
+          "refused",
+          "Aggressive resumes contain proposed assumptions and must be reviewed and approved directly by the person in Shortlisted before applying.",
+        );
+      }
+      previous.set(input, current);
     },
     async result(
       value: ResumeChangeResult,

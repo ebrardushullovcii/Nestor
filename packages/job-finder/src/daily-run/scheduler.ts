@@ -17,6 +17,7 @@ import {
   resolveDailyRunMinFit,
   writesResumesOnShortlist,
   type ApplicationApplyMode,
+  type ApplicationStopCause,
   type ApplyJobsInput,
   type ApplyJobsQueueResult,
   type DailyRunActionInput,
@@ -50,6 +51,31 @@ import { resumeWriterWaitingForProfile } from "../resumes/resume-writer-profile-
 
 /** Max timer wait so DST / wall-clock jumps are re-evaluated without spinning. */
 const MAX_TIMER_SLICE_MS = 60 * 60 * 1000;
+const SUSPEND_PAUSE_REASON = "Paused while computer slept.";
+
+function isSchedulerSuspendPause(control: JobFinderActivityControl): boolean {
+  return (
+    control.paused &&
+    control.reason === SUSPEND_PAUSE_REASON &&
+    (control.pauseBehavior === "finish_current" ||
+      control.pauseBehavior === undefined)
+  );
+}
+
+function searchMatchesDailySettings(
+  candidate: JobSearchSettings,
+  desired: JobSearchSettings,
+): boolean {
+  return (
+    candidate.depth === desired.depth &&
+    candidate.postedWithin === desired.postedWithin &&
+    candidate.picky === desired.picky &&
+    candidate.note === desired.note &&
+    "all" in candidate.sites &&
+    candidate.sites.all === true &&
+    candidate.sites.except.length === 0
+  );
+}
 
 export function parseDailyRunTimeLocal(timeLocal: DailyRunTimeLocal): {
   hours: number;
@@ -154,7 +180,10 @@ export interface DailyRunSchedulerDeps {
     options?: { maxApplicationsPerEmployerPerWeek?: number | null },
   ) => ApplyJobsQueueResult | Promise<ApplyJobsQueueResult>;
   wakeApplications?: () => void | Promise<void>;
-  stopApplication?: (applicationId: number) => boolean | Promise<boolean>;
+  stopApplication?: (
+    applicationId: number,
+    cause: ApplicationStopCause,
+  ) => boolean | Promise<boolean>;
   /** Called only on explicit user Run now / Resume (never on unattended ticks). */
   onExplicitStart?: () => void;
   /** True when the person deliberately closed the Job Finder browser; unattended ticks respect it. */
@@ -338,8 +367,13 @@ export function createDailyRunScheduler(
     const schedule = dailyRunStore.readSchedule();
     const activeCycle = dailyRunStore.getActiveCycle();
     const lastCycle = dailyRunStore.getLastCycle();
-    const sentToday = dailyRunStore.countConfirmedSendsSince(
+    const applyMode = readApplyMode();
+    // Report the same usage the cap check uses, including this run's forms.
+    const { sent: sentToday, held: heldToday } = dailyRunStore.dailySendUsage(
       startOfLocalDayMs(now()),
+      activeRun && applyMode !== "autonomous_submit"
+        ? [...activeRun.cycleJobIds]
+        : [],
     );
     const paused = activeRun
       ? activeRun.paused || activeRun.activityPauseReason !== null
@@ -351,7 +385,8 @@ export function createDailyRunScheduler(
       activeCycle,
       lastCycle,
       sentToday,
-      applyMode: readApplyMode(),
+      heldToday,
+      applyMode,
       effectiveMinFit: readEffectiveMinFitSync(schedule.minFit),
       paused,
       pauseReason,
@@ -504,6 +539,38 @@ export function createDailyRunScheduler(
     (status.search?.state === "running" &&
       status.search.error === NESTOR_REQUEST_REJECTED_MESSAGE);
 
+  const isColdPersistedRunningSearch = (status: JobSearchStatus): boolean =>
+    status.search?.state === "running" &&
+    status.fitRunning === false &&
+    !status.parked &&
+    status.sourceRevision === 0 &&
+    !rejectedSearch(status);
+
+  const readActivityControlStoreSafe = (): JobFinderActivityControl | null => {
+    try {
+      return activityControlStore.read();
+    } catch {
+      return null;
+    }
+  };
+
+  const clearStaleSuspendPauseSync = (): boolean => {
+    if (activeRun !== null || disposed) return false;
+    const saved = readActivityControlStoreSafe();
+    if (!saved || !isSchedulerSuspendPause(saved)) return false;
+    try {
+      activityControlStore.save({
+        paused: false,
+        pausedAt: null,
+        reason: null,
+      });
+    } catch {
+      return false;
+    }
+    void Promise.resolve(deps.wakeApplications?.()).catch(() => undefined);
+    return true;
+  };
+
   const countActiveApplications = (
     run: ActiveRun,
     jobIds: readonly number[],
@@ -606,67 +673,137 @@ export function createDailyRunScheduler(
       }
 
       if (searchId === null) {
-        // Never adopt an already-running manual search (different sites/date range);
-        // wait cleanly for it to finish before launching Daily run's own search.
         const prior = deps.search.getStatus();
-        // start() resumes a parked queue. Only retry Daily's own search on a
-        // later slot; a rejected manual search belongs to the person.
-        if (
-          prior.search?.state === "running" &&
-          !(rejectedSearch(prior) && dailyRunStore.ownsSearch(prior.search.id))
-        ) {
-          let pausedWhileWaiting = false;
-          await waitForCondition(
-            run,
-            () => {
-              if (run.paused) {
-                pausedWhileWaiting = true;
-                return true;
-              }
-              const status = deps.search.getStatus();
-              return (
-                rejectedSearch(status) || status.search?.state !== "running"
-              );
-            },
-            (notify) => {
-              const unsubStatus = deps.search.onStatus?.(() => notify());
-              run.pauseStateListeners.add(notify);
-              return () => {
-                run.pauseStateListeners.delete(notify);
-                unsubStatus?.();
-              };
-            },
-          );
-          if (run.stopRequested || disposed) return;
-          if (pausedWhileWaiting || run.paused) continue;
-          if (rejectedSearch(deps.search.getStatus()))
-            throw new Error(NESTOR_REQUEST_REJECTED_MESSAGE);
-        }
+        const priorSearch = prior.search;
+        const priorIsRunning = priorSearch?.state === "running";
+        const priorIsColdPersisted = isColdPersistedRunningSearch(prior);
+        const priorIsRejected = rejectedSearch(prior);
+        const priorOwnedByDaily = Boolean(
+          priorSearch && dailyRunStore.ownsSearch(priorSearch.id),
+        );
 
         if (
-          run.trigger !== "manual" &&
-          deps.isBrowserClosedByPerson &&
-          (await Promise.resolve(deps.isBrowserClosedByPerson()).catch(
-            () => false,
-          ))
+          priorIsRunning &&
+          priorSearch &&
+          !priorIsColdPersisted &&
+          !priorIsRejected &&
+          !prior.parked &&
+          searchMatchesDailySettings(priorSearch.settings, searchSettings)
         ) {
-          run.stopRequested = true;
-          return;
-        }
-
-        setPhase(run, "searching");
-        run.searchStoppedByPause = false;
-        const startedStatus = await deps.search.start(searchSettings);
-        searchId = startedStatus.search?.id ?? null;
-        cycleSearchId = searchId;
-        lastReportedSearchId = searchId;
-        lastReportedFoundCount = startedStatus.search?.found ?? 0;
-        if (searchId) {
+          // A live runner is already running a search with Daily's exact
+          // settings (for example, resuming an interrupted search on startup).
+          // Adopt it and use its results instead of starting a redundant run.
+          searchId = priorSearch.id;
+          cycleSearchId = searchId;
+          lastReportedSearchId = searchId;
+          lastReportedFoundCount = priorSearch.found;
+          run.searchStoppedByPause = false;
+          setPhase(run, "searching");
           dailyRunStore.updateCycle(run.cycleId, {
             searchId,
             foundCount: lastReportedFoundCount,
           });
           emitState();
+        } else {
+          // Never adopt an active manual search with different scope/settings;
+          // wait cleanly for it to finish before launching Daily run's search.
+          // Cold persisted running rows have no booted runner yet, so never
+          // stall on them — let search.start() boot the runner to resume.
+          // start() also resumes a parked Daily-owned queue on a later slot.
+          if (
+            priorIsRunning &&
+            !priorIsColdPersisted &&
+            !(priorIsRejected && priorOwnedByDaily) &&
+            !(
+              prior.parked &&
+              !priorIsRejected &&
+              (priorOwnedByDaily ||
+                (priorSearch !== null &&
+                  searchMatchesDailySettings(
+                    priorSearch.settings,
+                    searchSettings,
+                  )))
+            )
+          ) {
+            let pausedWhileWaiting = false;
+            await waitForCondition(
+              run,
+              () => {
+                if (run.paused) {
+                  pausedWhileWaiting = true;
+                  return true;
+                }
+                const status = deps.search.getStatus();
+                return (
+                  rejectedSearch(status) ||
+                  status.search?.state !== "running" ||
+                  (!isColdPersistedRunningSearch(status) &&
+                    !status.parked &&
+                    status.search !== null &&
+                    searchMatchesDailySettings(
+                      status.search.settings,
+                      searchSettings,
+                    ))
+                );
+              },
+              (notify) => {
+                const unsubStatus = deps.search.onStatus?.(() => notify());
+                run.pauseStateListeners.add(notify);
+                return () => {
+                  run.pauseStateListeners.delete(notify);
+                  unsubStatus?.();
+                };
+              },
+            );
+            if (run.stopRequested || disposed) return;
+            if (pausedWhileWaiting || run.paused) continue;
+            const afterWait = deps.search.getStatus();
+            if (rejectedSearch(afterWait))
+              throw new Error(NESTOR_REQUEST_REJECTED_MESSAGE);
+            if (afterWait.search?.state === "running") continue;
+          }
+
+          if (
+            run.trigger !== "manual" &&
+            deps.isBrowserClosedByPerson &&
+            (await Promise.resolve(deps.isBrowserClosedByPerson()).catch(
+              () => false,
+            ))
+          ) {
+            run.stopRequested = true;
+            return;
+          }
+
+          setPhase(run, "searching");
+          run.searchStoppedByPause = false;
+          const priorColdSearchId =
+            priorIsColdPersisted && priorSearch ? priorSearch.id : null;
+          const startedStatus = await deps.search.start(searchSettings);
+          if (
+            priorColdSearchId !== null &&
+            startedStatus.search?.id === priorColdSearchId &&
+            !searchMatchesDailySettings(
+              startedStatus.search.settings,
+              searchSettings,
+            ) &&
+            !isColdPersistedRunningSearch(startedStatus)
+          ) {
+            // Booting the runner resumed an interrupted non-matching search
+            // (for example, a narrow manual search). Wait for it cleanly, then
+            // launch Daily's own search.
+            continue;
+          }
+          searchId = startedStatus.search?.id ?? null;
+          cycleSearchId = searchId;
+          lastReportedSearchId = searchId;
+          lastReportedFoundCount = startedStatus.search?.found ?? 0;
+          if (searchId) {
+            dailyRunStore.updateCycle(run.cycleId, {
+              searchId,
+              foundCount: lastReportedFoundCount,
+            });
+            emitState();
+          }
         }
       }
 
@@ -1230,10 +1367,64 @@ export function createDailyRunScheduler(
     return cycle;
   };
 
+  const releaseOwnedActivityPause = async (run: ActiveRun): Promise<void> => {
+    run.pausedActivityByScheduler = false;
+    if (disposed) {
+      try {
+        activityControlStore.save({
+          paused: false,
+          pausedAt: null,
+          reason: null,
+        });
+      } catch {
+        // Store may already be closing during forced teardown.
+      }
+      return;
+    }
+    await setActivityControl({ paused: false }).catch(() => undefined);
+    await Promise.resolve(deps.wakeApplications?.()).catch(() => undefined);
+  };
+
+  const relabelSchedulerActivityPause = async (
+    run: ActiveRun,
+    expectedReason: string,
+    nextReason: string,
+  ): Promise<void> => {
+    const current = deps.readActivityControl
+      ? await readActivityControl().catch(() => null)
+      : readActivityControlStoreSafe();
+    if (
+      !current ||
+      !current.paused ||
+      current.reason !== expectedReason ||
+      !run.paused ||
+      disposed ||
+      run.stopRequested
+    ) {
+      return;
+    }
+    await setActivityControl({
+      paused: true,
+      pauseBehavior: "finish_current",
+      reason: nextReason,
+    }).catch(() => undefined);
+    const saved = readActivityControlStoreSafe();
+    if (!saved) return;
+    const ownedByUs =
+      saved.paused &&
+      saved.reason === nextReason &&
+      saved.pauseBehavior === "finish_current";
+    if (disposed || run.stopRequested || !run.paused) {
+      if (ownedByUs) await releaseOwnedActivityPause(run);
+      return;
+    }
+    run.pausedActivityByScheduler = ownedByUs;
+  };
+
   const pauseApplications = async (run: ActiveRun, reason: string) => {
     const current = deps.readActivityControl
       ? await readActivityControl().catch(() => null)
-      : activityControlStore.read();
+      : readActivityControlStoreSafe();
     if (
       !current ||
       current.paused ||
@@ -1247,12 +1438,25 @@ export function createDailyRunScheduler(
       pauseBehavior: "finish_current",
       reason,
     }).catch(() => undefined);
-    if (disposed || run.stopRequested) return;
-    const saved = activityControlStore.read();
-    run.pausedActivityByScheduler =
+    const saved = readActivityControlStoreSafe();
+    if (!saved) return;
+    const ownedByUs =
       saved.paused &&
       saved.reason === reason &&
       saved.pauseBehavior === "finish_current";
+    if (disposed || run.stopRequested || !run.paused) {
+      if (ownedByUs) await releaseOwnedActivityPause(run);
+      return;
+    }
+    run.pausedActivityByScheduler = ownedByUs;
+    if (
+      ownedByUs &&
+      run.pausedByManual &&
+      run.pauseReason &&
+      run.pauseReason !== reason
+    ) {
+      await relabelSchedulerActivityPause(run, reason, run.pauseReason);
+    }
   };
 
   const pauseActiveRun = async (
@@ -1267,6 +1471,11 @@ export function createDailyRunScheduler(
       if (source === "manual") {
         const wasAiAccountOnly =
           run.pausedByAiAccount && !run.pausedByManual && !run.pausedBySuspend;
+        const wasSuspendActivity =
+          run.pausedBySuspend &&
+          !run.pausedByManual &&
+          run.pausedActivityByScheduler &&
+          run.phaseBeforePause === "applying";
         run.pausedByManual = true;
         run.pausedBySuspend = false;
         run.pausedByAiAccount = false;
@@ -1280,6 +1489,8 @@ export function createDailyRunScheduler(
           }
         } else if (wasAiAccountOnly && run.phaseBeforePause === "applying") {
           await pauseApplications(run, reason);
+        } else if (wasSuspendActivity) {
+          await relabelSchedulerActivityPause(run, SUSPEND_PAUSE_REASON, reason);
         }
         emitState();
       } else if (source === "ai_account") {
@@ -1428,11 +1639,11 @@ export function createDailyRunScheduler(
       for (const row of rows) {
         if (row.state === "queued" || row.state === "running") {
           if (deps.stopApplication) {
-            await Promise.resolve(deps.stopApplication(row.id)).catch(
-              () => undefined,
-            );
+            await Promise.resolve(
+              deps.stopApplication(row.id, "daily_run_stop"),
+            ).catch(() => undefined);
           } else {
-            applications.stop(row.id);
+            applications.stopByCause(row.id, "daily_run_stop");
           }
         }
       }
@@ -1501,7 +1712,12 @@ export function createDailyRunScheduler(
         return;
       }
 
-      const control = await readActivityControl().catch(() => null);
+      let control = await readActivityControl().catch(() => null);
+      if (control && isSchedulerSuspendPause(control) && activeRun === null) {
+        await setActivityControl({ paused: false }).catch(() => undefined);
+        await Promise.resolve(deps.wakeApplications?.()).catch(() => undefined);
+        control = await readActivityControl().catch(() => null);
+      }
       const browserClosed = deps.isBrowserClosedByPerson
         ? await Promise.resolve(deps.isBrowserClosedByPerson()).catch(
             () => false,
@@ -1548,7 +1764,7 @@ export function createDailyRunScheduler(
   const handlePowerSuspend = (): void => {
     if (disposed) return;
     if (activeRun && !activeRun.stopRequested) {
-      void pauseActiveRun("Paused while computer slept.", "suspend");
+      void pauseActiveRun(SUSPEND_PAUSE_REASON, "suspend");
     }
   };
 
@@ -1594,6 +1810,10 @@ export function createDailyRunScheduler(
       // Recover any cycle left open when the previous process exited, without
       // ever re-queueing applications or touching uncertain sends.
       dailyRunStore.recoverInterruptedCycles(currentNow);
+      // Clear a stale scheduler-owned sleep pause left behind by a crash or
+      // power loss while asleep, and wake already-queued applications. Never
+      // touch intentional user pauses.
+      clearStaleSuspendPauseSync();
 
       unsubscribePowerMonitor =
         deps.powerMonitor?.subscribe({
@@ -1722,6 +1942,7 @@ export function createDailyRunScheduler(
           return buildState();
         }
         if (!activeRun) {
+          clearStaleSuspendPauseSync();
           const raw = dailyRunStore.readScheduleRaw();
           const currentNow = now();
           const nextRunAtMs =

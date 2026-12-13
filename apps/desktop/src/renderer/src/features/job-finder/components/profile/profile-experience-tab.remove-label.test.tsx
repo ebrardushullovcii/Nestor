@@ -112,3 +112,60 @@ it("R3-222 offers Freelance and Self-employed employment types", () => {
   expect(screen.getByRole("option", { name: "Freelance" })).toBeTruthy();
   expect(screen.getByRole("option", { name: "Self-employed" })).toBeTruthy();
 });
+
+it("marks experience achievements and skills dirty when edited through ProfileListEditor", () => {
+  let latestDirtyFields: Record<string, unknown> = {};
+  function DirtyHarness() {
+    const seededProfile = CandidateProfileSchema.parse({
+      ...profile,
+      experiences: [
+        {
+          id: "exp_dirty_test",
+          companyName: "Nordic Cloud GmbH",
+          title: "Senior Software Engineer",
+          startDate: "2023-03",
+          isCurrent: true,
+          achievements: ["Initial achievement"],
+          skills: ["TypeScript"],
+        },
+      ],
+    });
+    const profileForm = useForm<ProfileEditorValues>({
+      defaultValues: createProfileEditorValues(seededProfile),
+    });
+    const experienceArray = useFieldArray({
+      control: profileForm.control,
+      keyName: "fieldKey",
+      name: "records.experiences",
+    });
+    latestDirtyFields = profileForm.formState.dirtyFields as Record<
+      string,
+      unknown
+    >;
+
+    return (
+      <ProfileExperienceTab
+        experienceArray={experienceArray}
+        profileForm={profileForm}
+      />
+    );
+  }
+
+  render(<DirtyHarness />);
+
+  const achievementInput = screen.getByPlaceholderText("Add one achievement");
+  fireEvent.change(achievementInput, {
+    target: { value: "Cut p95 latency by 42%" },
+  });
+  fireEvent.keyDown(achievementInput, { key: "Enter" });
+
+  const skillInput = screen.getByPlaceholderText("Add one skill");
+  fireEvent.change(skillInput, { target: { value: "PostgreSQL" } });
+  fireEvent.keyDown(skillInput, { key: "Enter" });
+
+  const dirtyRecords = latestDirtyFields.records as
+    | { experiences?: Array<{ achievements?: boolean; skills?: boolean }> }
+    | undefined;
+  expect(dirtyRecords?.experiences?.[0]?.achievements).toBe(true);
+  expect(dirtyRecords?.experiences?.[0]?.skills).toBe(true);
+});

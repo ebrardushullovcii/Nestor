@@ -2,17 +2,22 @@ import {
   HOME_ACTIVITY_DAYS,
   HOME_RECENT_DAYS,
   HomeSummaryInputSchema,
+  JobFilterSchema,
+  TRACKER_QUIET_DAYS,
   trackerStatusValues,
   type HomeActivityDay,
+  type HomeShortlistedSummary,
   type HomeSummary,
   type HomeSummaryInput,
   type HomeUpcoming,
+  type ResumePostingExclusionKind,
   type TrackerStatus,
 } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
-import { HAS_APPROVED_RESUME } from "./applications";
 import { toIso } from "./job-list";
+import { createResumeStore } from "./resumes";
+import { APPLICATION_AWAITS_APPROVAL, SHORTLIST_STATUS } from "./shortlist-status";
 import { createTrackerStore } from "./tracker";
 
 const DAY_MS = 86_400_000;
@@ -37,6 +42,9 @@ function siteHost(url: string): string {
 export function createHomeStore(store: JobStore) {
   const { sql } = store;
   const tracker = createTrackerStore(store);
+  const resumeStore = createResumeStore(store);
+  const shortlistedFilter = JobFilterSchema.parse({ stage: "shortlisted" });
+  const approvedFilter = JobFilterSchema.parse({ stage: "resume" });
 
   // Times can come back as REAL, so each day is cast to a whole number.
   const perDay = (query: string, since: number, offset: number) => {
@@ -89,24 +97,53 @@ export function createHomeStore(store: JobStore) {
       }[])
         recent[row.status] = row.n;
 
-      const resumes = { writing: 0, toReview: 0, failed: 0 };
-      let withResume = 0;
-      for (const row of sql(
-        `SELECT r.state AS state, r.approved_at IS NULL AS open, COUNT(*) AS n
-         FROM jobs j JOIN resumes r ON r.job_id = j.id
-         WHERE j.stage = 'shortlisted' GROUP BY state, open`,
-      ).all() as { state: string; open: number; n: number }[]) {
-        withResume += row.n;
-        if (row.state === "ready" && row.open) resumes.toReview += row.n;
-        else if (row.state === "failed") resumes.failed += row.n;
-        else if (row.state !== "ready") resumes.writing += row.n;
-      }
       const jobs = store.stageCounts();
-      // Shortlisted with no resume row yet are waiting for their listing read.
-      resumes.writing += Math.max(0, jobs.shortlisted - withResume);
+      const statusCounts =
+        jobs.shortlisted > 0 ? resumeStore.statusCounts(shortlistedFilter) : {};
+      const approvedStatusCounts =
+        jobs.resume > 0 ? resumeStore.statusCounts(approvedFilter) : {};
+      const retryCounts =
+        jobs.shortlisted > 0
+          ? resumeStore.retryCounts(shortlistedFilter)
+          : { failures: 0, postings: 0 };
+      const exclusionKinds: Partial<
+        Record<ResumePostingExclusionKind, number>
+      > = {};
+      if ((statusCounts.person_exclusion ?? 0) > 0) {
+        for (const row of sql(
+          `SELECT json_extract(r.posting_result_json, '$.exclusionKind') AS kind, COUNT(*) AS n
+           FROM jobs j
+           JOIN resumes r ON r.job_id = j.id
+           LEFT JOIN applications a ON a.job_id = j.id
+           WHERE j.stage = 'shortlisted'
+             AND (${SHORTLIST_STATUS}) = 'person_exclusion'
+             AND json_extract(r.posting_result_json, '$.exclusionKind') IN ('duplicate', 'cooldown', 'language')
+           GROUP BY kind`,
+        ).all() as { kind: ResumePostingExclusionKind; n: number }[]) {
+          exclusionKinds[row.kind] = row.n;
+        }
+      }
+      const resumes = {
+        writing: (statusCounts.writing ?? 0) + (statusCounts.waiting ?? 0),
+        toReview:
+          (statusCounts.resume_ready ?? 0) +
+          (statusCounts.needs_approval ?? 0),
+        failed:
+          (statusCounts.write_failed ?? 0) + (statusCounts.ai_access ?? 0),
+      };
+      const shortlisted: HomeShortlistedSummary = {
+        statusCounts,
+        ...(jobs.resume > 0 ? { approvedStatusCounts } : {}),
+        retryCounts,
+        ...(Object.keys(exclusionKinds).length > 0 ? { exclusionKinds } : {}),
+      };
 
       const count = (query: string, ...params: number[]) =>
         (sql(query).get(...params) as { n: number }).n;
+      const resumeApproval = count(
+        `SELECT COUNT(*) AS n FROM applications a JOIN jobs j ON j.id=a.job_id
+         WHERE a.state='queued' AND ${APPLICATION_AWAITS_APPROVAL}`,
+      );
       const parked = count(
         `SELECT COUNT(*) AS n FROM (
            SELECT a.id FROM applications a
@@ -144,18 +181,23 @@ export function createHomeStore(store: JobStore) {
 
       // Every open interview and reminder, not just each application's next
       // one: an overdue reminder must not hide an interview on the same job.
-      // Interviews come first so a pile of overdue reminders can't push
-      // today's interview off the list.
+      // Interviews from today on come first so a pile of overdue reminders,
+      // or past interviews never ticked done, can't push today's interview
+      // off the list. Archived applications are out of the active queue
+      // here as in Applications, so Home never counts what the list hides.
+      const startOfToday = today * DAY_MS - offset;
+      const openDue = `FROM tracker_events e JOIN jobs j ON j.id = e.job_id
+           JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL
+           WHERE e.kind IN ('interview', 'reminder') AND e.due_at IS NOT NULL
+             AND e.done_at IS NULL AND e.due_at <= ?`;
       const upcoming = (
         sql(
           `SELECT e.job_id AS jobId, j.company, j.title, e.due_at AS at, e.title AS what,
              e.kind, e.place
-           FROM tracker_events e JOIN jobs j ON j.id = e.job_id
-           WHERE e.kind IN ('interview', 'reminder') AND e.due_at IS NOT NULL
-             AND e.done_at IS NULL AND e.due_at <= ?
-           ORDER BY e.kind = 'interview' DESC, e.due_at, e.id
+           ${openDue}
+           ORDER BY (e.kind = 'interview' AND e.due_at >= ?) DESC, e.due_at, e.id
            LIMIT ${UPCOMING_LIMIT}`,
-        ).all(now + UPCOMING_MS) as {
+        ).all(now + UPCOMING_MS, startOfToday) as {
           jobId: number;
           company: string;
           title: string;
@@ -180,16 +222,14 @@ export function createHomeStore(store: JobStore) {
         jobs,
         tracker: tracker.counts(),
         resumes,
-        readyToApply: count(
-          `SELECT COUNT(*) AS n FROM jobs j WHERE j.stage = 'resume'
-           AND ${HAS_APPROVED_RESUME}
-           AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)`,
-        ),
+        shortlisted,
+        readyToApply: approvedStatusCounts.approved_ready ?? 0,
         applyWorking: count(
           `SELECT COUNT(*) AS n FROM applications
            WHERE state IN ('queued', 'running', 'needs_you', 'ready', 'submitting')`,
         ),
         applyWaiting: {
+          ...(resumeApproval ? { resumeApproval } : {}),
           ...(parked ? { parked } : {}),
           needsYou: count(
             `SELECT COUNT(*) AS n FROM applications WHERE state = 'needs_you'`,
@@ -209,15 +249,31 @@ export function createHomeStore(store: JobStore) {
           ),
         },
         interviewsThisWeek: count(
-          `SELECT COUNT(*) AS n FROM tracker_events
-           WHERE kind = 'interview' AND due_at IS NOT NULL AND done_at IS NULL
-             AND due_at >= ? AND due_at <= ?`,
-          today * DAY_MS - offset,
+          `SELECT COUNT(*) AS n FROM tracker_events e
+           JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL
+           WHERE e.kind = 'interview' AND e.due_at IS NOT NULL AND e.done_at IS NULL
+             AND e.due_at >= ? AND e.due_at <= ?`,
+          startOfToday,
           now + UPCOMING_MS,
         ),
+        // The rows Applications' "Follow-ups due" and "Quiet" filters list.
         followUpsDue: count(
-          `SELECT COUNT(*) AS n FROM tracker WHERE next_at IS NOT NULL AND next_at <= ?`,
+          `SELECT COUNT(*) AS n FROM tracker
+           WHERE next_at IS NOT NULL AND next_at <= ? AND archived_at IS NULL`,
           now,
+        ),
+        quietApplied: count(
+          `SELECT COUNT(*) AS n FROM tracker
+           WHERE status = 'applied' AND status_at <= ? AND next_at IS NULL
+             AND archived_at IS NULL`,
+          now - TRACKER_QUIET_DAYS * DAY_MS,
+        ),
+        sentTotal: count(
+          `SELECT COUNT(*) AS n FROM tracker WHERE applied_at IS NOT NULL`,
+        ),
+        upcomingTotal: count(
+          `SELECT COUNT(*) AS n ${openDue}`,
+          now + UPCOMING_MS,
         ),
         foundToday: count(
           `SELECT COUNT(*) AS n FROM jobs WHERE stage = 'found' AND found_at >= ?`,

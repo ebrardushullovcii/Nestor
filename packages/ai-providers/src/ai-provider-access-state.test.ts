@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { aiRoutingChanged } from "./ai-provider-access-state";
+import type { ResolvedAiRouteConfig } from "./route-env";
 import {
   AI_ACCESS_MESSAGES,
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
+  NO_AI_PROVIDER_REASON,
   aiAccessBlocks,
   aiAccessStatus,
+  aiProviderAccessReasonFromMessage,
   checkAiAccessAgain,
   formatRetryAfterDuration,
   getAiProviderAccessFailure,
@@ -61,6 +66,97 @@ afterEach(() => {
 });
 
 describe("an AI account that refuses calls", () => {
+  const route = (
+    apiKey: string | null,
+    model = "scripted",
+  ): ResolvedAiRouteConfig => ({
+    apiKey,
+    baseUrl: "https://model.example.test/v1",
+    apiMode: "chat_completions",
+    model,
+    reasoningEffort: "high",
+  });
+
+  test("a late reply from the replaced key cannot block a working replacement or claim it succeeded", async () => {
+    let decline!: (response: Response) => void;
+    let accept!: (response: Response) => void;
+    const declined = call(
+      () =>
+        new Promise((resolve) => {
+          decline = resolve;
+        }),
+    );
+    const accepted = call(
+      () =>
+        new Promise((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const old = { primary: route("scripted-key"), stages: {} };
+    const next = { primary: route("replacement"), stages: {} };
+    aiRoutingChanged(old, next);
+    accept(answered());
+    await accepted;
+    expect(aiAccessStatus()).toBe("unknown");
+    await call(async () => answered(), "replacement");
+    decline(reply(402, { error: { message: OUT_OF_CREDIT } }));
+    await expect(declined).rejects.toMatchObject({ status: 402 });
+    expect(aiAccessStatus()).toBe("available");
+    expect(aiAccessBlocks()).toEqual([]);
+    // Reusing the original route in the future still records new refusals.
+    aiRoutingChanged(next, old);
+    await expect(
+      call(async () => reply(402, { error: { message: OUT_OF_CREDIT } })),
+    ).rejects.toThrow();
+    expect(aiAccessStatus()).toBe("blocked");
+  });
+
+  test("preserves an account in use by another stage and only asks waiting work on a changed route", async () => {
+    const provider = vi.fn<typeof fetch>(async () =>
+      reply(402, { error: { message: OUT_OF_CREDIT } }),
+    );
+    await expect(call(provider)).rejects.toThrow();
+    const writing = vi.fn(() => true);
+    const apply = vi.fn(() => true);
+    onAiAccessRecheck(writing, ["writing"]);
+    onAiAccessRecheck(apply, ["apply"]);
+    const original = { primary: route("scripted-key"), stages: {} };
+    const split = { ...original, stages: { apply: route("new-key") } };
+    aiRoutingChanged(original, split);
+    expect(writing).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledOnce();
+    await call(async () => answered(), "new-key");
+    expect(aiAccessStatus()).toBe("blocked");
+    await expect(call(provider)).rejects.toThrow();
+    expect(provider).toHaveBeenCalledOnce();
+    aiRoutingChanged(split, { primary: route(null), stages: split.stages });
+    expect(aiAccessBlocks()).toEqual([]);
+    expect(aiAccessStatus()).toBe("unknown");
+    expect(writing).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
+  test("using a replacement model on the same key lets a real request through and waits for its answer", async () => {
+    const provider = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        reply(404, { error: { message: "Model not found" } }),
+      )
+      .mockResolvedValueOnce(answered());
+    await expect(call(provider)).rejects.toThrow();
+    const writing = vi.fn(() => true);
+    onAiAccessRecheck(writing, ["writing"]);
+    aiRoutingChanged(
+      { primary: route("scripted-key"), stages: {} },
+      { primary: route("scripted-key", "new-model"), stages: {} },
+    );
+    expect(writing).toHaveBeenCalledOnce();
+    expect(aiAccessStatus()).toBe("blocked");
+    await call(provider);
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(aiAccessStatus()).toBe("available");
+  });
+
   test.each([0, -60_000])(
     "only a request started after the refusal recovers the account even if the clock moves by %i ms",
     async (offset) => {
@@ -405,5 +501,39 @@ describe("an AI account that refuses calls", () => {
       ),
     ).toBe(false);
     expect(isAiProviderAccessMessage(null)).toBe(false);
+
+    expect(isAiProviderAccessMessage(AI_MODEL_NOT_CONFIGURED_MESSAGE)).toBe(
+      true,
+    );
+    expect(isAiProviderAccessMessage(NO_AI_PROVIDER_REASON)).toBe(true);
+    expect(
+      isAiProviderAccessMessage(
+        `The resume could not be written: ${NO_AI_PROVIDER_REASON}`,
+      ),
+    ).toBe(true);
+    expect(aiProviderAccessReasonFromMessage(AI_ACCESS_MESSAGES.funding)).toBe(
+      "funding",
+    );
+    expect(
+      aiProviderAccessReasonFromMessage(AI_ACCESS_MESSAGES.authentication),
+    ).toBe("authentication");
+    expect(
+      aiProviderAccessReasonFromMessage(AI_ACCESS_MESSAGES.permission),
+    ).toBe("permission");
+    expect(aiProviderAccessReasonFromMessage(AI_ACCESS_MESSAGES.route)).toBe(
+      "route",
+    );
+    expect(
+      aiProviderAccessReasonFromMessage(AI_MODEL_NOT_CONFIGURED_MESSAGE),
+    ).toBe("route");
+    expect(aiProviderAccessReasonFromMessage(NO_AI_PROVIDER_REASON)).toBe(
+      "route",
+    );
+    expect(
+      aiProviderAccessReasonFromMessage(AI_SERVICE_PAUSED_MESSAGE),
+    ).toBeUndefined();
+    expect(
+      aiProviderAccessReasonFromMessage("The model returned nothing."),
+    ).toBeUndefined();
   });
 });

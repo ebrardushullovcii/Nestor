@@ -435,9 +435,9 @@ export function useProfileScreenForms(input: {
     [],
   );
   const pendingOwnSave = useRef<{
-    profile: CandidateProfile;
-    goals: JobSearchPreferences;
-  } | null>(null);
+    profile: CandidateProfile | null;
+    goals: JobSearchPreferences | null;
+  }>({ profile: null, goals: null });
   const expectOwnSave = (
     profile: CandidateProfile,
     goals: JobSearchPreferences,
@@ -826,6 +826,7 @@ export function useProfileScreenForms(input: {
     pendingCanonicalProfileRef.current = input.profile;
 
     if (isSavedProfileDraftEcho) {
+      pendingOwnSave.current.profile = null;
       latestProfileRef.current = input.profile;
       loadedProfileContentFingerprintRef.current = incomingProfileFingerprint;
       loadedReviewCandidatesContentFingerprintRef.current =
@@ -887,6 +888,7 @@ export function useProfileScreenForms(input: {
     }
 
     if (!profileForm.formState.isDirty) {
+      pendingOwnSave.current.profile = null;
       latestProfileRef.current = input.profile;
       loadedProfileContentFingerprintRef.current = incomingProfileFingerprint;
       loadedReviewCandidatesContentFingerprintRef.current =
@@ -937,7 +939,7 @@ export function useProfileScreenForms(input: {
         ),
         draftValues,
         dirtyProfileFields,
-        pendingOwnSave.current
+        pendingOwnSave.current.profile
           ? createProfileEditorValues(
               pendingOwnSave.current.profile,
               input.latestResumeImportReviewCandidates,
@@ -1026,6 +1028,7 @@ export function useProfileScreenForms(input: {
     pendingCanonicalSearchPreferencesRef.current = input.searchPreferences;
 
     if (isSavedPreferencesDraftEcho) {
+      pendingOwnSave.current.goals = null;
       latestSearchPreferencesRef.current = input.searchPreferences;
       loadedSearchPreferencesContentFingerprintRef.current =
         incomingPreferencesFingerprint;
@@ -1051,6 +1054,7 @@ export function useProfileScreenForms(input: {
     }
 
     if (!preferencesForm.formState.isDirty) {
+      pendingOwnSave.current.goals = null;
       latestSearchPreferencesRef.current = input.searchPreferences;
       loadedSearchPreferencesContentFingerprintRef.current =
         incomingPreferencesFingerprint;
@@ -1083,7 +1087,7 @@ export function useProfileScreenForms(input: {
         createSearchPreferencesEditorValues(input.searchPreferences),
         draftPreferencesValues,
         preferencesForm.formState.dirtyFields,
-        pendingOwnSave.current
+        pendingOwnSave.current.goals
           ? createSearchPreferencesEditorValues(pendingOwnSave.current.goals)
           : undefined,
       )
@@ -1160,21 +1164,22 @@ export function useProfileScreenForms(input: {
     proofBankArray: wrapUserFieldArray(proofBankArray),
     projectArray: wrapUserFieldArray(projectArray),
   };
-  const siteCounts = useSitePage({ limit: 1 }).counts;
+  const sitePage = useSitePage({ limit: 1 });
+  const siteCounts = sitePage.loaded ? sitePage.counts : null;
   const readiness = useMemo(
     () =>
       evaluateProfileSetupReadiness(
         draftProfileResult.payload ?? currentProfileBaseline,
         draftSearchPreferencesResult.payload ??
           currentSearchPreferencesBaseline,
-        siteCounts.enabled,
+        siteCounts?.enabled,
       ),
     [
       currentProfileBaseline,
       currentSearchPreferencesBaseline,
       draftProfileResult.payload,
       draftSearchPreferencesResult.payload,
-      siteCounts.enabled,
+      siteCounts?.enabled,
     ],
   );
   const { sections } = useMemo(
@@ -1252,6 +1257,7 @@ export function useProfileScreenForms(input: {
   // handling. Saving instead remains possible and now means a deliberate
   // overwrite stated in the conflict notice.
   function discardEditsAndReloadCanonical() {
+    pendingOwnSave.current = { profile: null, goals: null };
     runWithoutDraftEditSignal(() =>
       profileForm.reset(
         createProfileEditorValues(

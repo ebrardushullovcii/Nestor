@@ -30,6 +30,7 @@ import { createResumeService, type ResumeServiceDeps } from "./resume-service";
 import { resumeWriterWaitingForProfile } from "./resume-writer-profile-wait";
 import {
   assistantJobListPage,
+  assistantJobListResult,
   assistantJobCounts,
   readAssistantJobs,
   countAssistantJobs,
@@ -559,6 +560,60 @@ describe("resumes on the store", () => {
     });
     expect(store.listJobs({ stage: "shortlisted" }).total).toBe(1);
     expect(readAssistantJobs(store, { stage: "resume" }).total).toBe(2);
+    expect(assistantJobListResult(store, { stage: "shortlisted" }).summary)
+      .toContain("Resumes approved on this page: 2 of 3");
+    const filtered = assistantJobListResult(store, {
+      stage: "shortlisted",
+      text: "Systems 2",
+      limit: 1,
+    });
+    expect(filtered.summary).toContain("Resumes approved on this page: 1 of 1");
+    expect(filtered.data.counts.approvedResumes).toBe(2);
+  });
+  it("names the query an empty, partial or past-the-end jobs page answered", () => {
+    const { store } = setup();
+    store.saveFoundJobs({ searchId: null, jobs: [found(2), found(3)] });
+    const empty = assistantJobListResult(store, { stage: "shortlisted" });
+    expect(empty.summary).toBe(
+      "No jobs in Shortlisted (To review and Approved) (no other filter). Its counts are unfiltered stage totals.",
+    );
+    expect(
+      assistantJobListResult(store, { stage: "found", text: "Nowhere" })
+        .summary,
+    ).toMatch(/^No jobs in Find jobs matching text "Nowhere"\./u);
+    const first = assistantJobListResult(store, { stage: "found", limit: 2 });
+    expect(first.summary).toBe(
+      "3 jobs in Find jobs (no other filter). This page has 2; pass nextCursor for more. Its counts are unfiltered stage totals.",
+    );
+    expect(first.label).toBe(
+      "Jobs in Find jobs (no other filter) (one page: 2 of 3)",
+    );
+    const last = assistantJobListResult(store, {
+      stage: "found",
+      limit: 2,
+      cursor: first.data.nextCursor,
+    });
+    expect(last.summary).toContain("This page has 1, the last page.");
+    // A cursor taken after the only matching job leaves a page past the end.
+    let cursor: string | null = null;
+    let target: { title: string; after: string } | null = null;
+    do {
+      const page: ReturnType<typeof assistantJobListResult>["data"] =
+        assistantJobListResult(store, { stage: "found", limit: 1, cursor })
+          .data;
+      cursor = page.nextCursor;
+      if (!target && cursor && page.rows[0])
+        target = { title: page.rows[0].title, after: cursor };
+    } while (cursor);
+    expect(
+      assistantJobListResult(store, {
+        stage: "found",
+        text: target!.title,
+        cursor: target!.after,
+      }).summary,
+    ).toBe(
+      `No rows on this page: the cursor is past the last of the 1 job in Find jobs matching text "${target!.title}". Its counts are unfiltered stage totals.`,
+    );
   });
   it("reports a ready unapproved draft separately from approved-stage counts", async () => {
     const { store, service, id } = setup();

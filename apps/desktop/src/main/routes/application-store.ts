@@ -18,6 +18,8 @@ import {
   AnswerNeedsYouInputSchema,
   AnswerNeedsYouResultSchema,
   ResolveUncertainSendInputSchema,
+  ReopenConfirmedSendInputSchema,
+  ReopenConfirmedSendResultSchema,
   CheckUncertainSendResultSchema,
   ReportApplicationSendInputSchema,
   OpenApplicationResultSchema,
@@ -122,7 +124,12 @@ export async function executeApplicationStoreCommand(
       return ApplicationCommandResultSchema.parse(
         await (
           await loadApplicationService()
-        ).stopApplication(ApplicationTargetSchema.parse(input).id),
+        ).stopApplication(
+          ApplicationTargetSchema.parse(input).id,
+          // The assistant's tool call carries its instruction; the screen's
+          // Stop is the person's own.
+          instruction ? "assistant" : "person",
+        ),
       );
     }
     case "send-application": {
@@ -159,6 +166,8 @@ export async function executeApplicationStoreCommand(
       const guards = getSendGuards();
       const applicationRecordId = `application_${id}`;
       const {
+        ALREADY_RECORDED_SIBLING_SUMMARY,
+        personReportSiblingSummary,
         readPartitionedApplicationSends,
         settleAllUnsettledApplicationSends,
       } = await import("@nestor/job-finder/applications");
@@ -210,8 +219,7 @@ export async function executeApplicationStoreCommand(
           applicationRecordId,
           resolution: "not_submitted",
           evidenceKind: "operator_confirmation",
-          summary:
-            "Submission was already confirmed under another send call for this posting; this uncertain attempt did not separately submit.",
+          summary: ALREADY_RECORDED_SIBLING_SUMMARY,
           destination: resolveFallbackDestination(),
         });
         if (!siblingResult.allSettled) return false;
@@ -239,7 +247,7 @@ export async function executeApplicationStoreCommand(
             {
               uncertainOutcomeId: receipt.id,
               resolution: sent ? "submitted" : "not_submitted",
-              confirmedOnEmployerSite: true,
+              confirmedByPerson: true,
             },
           );
         if (status !== "missing") {
@@ -255,9 +263,7 @@ export async function executeApplicationStoreCommand(
               applicationRecordId,
               resolution: "not_submitted",
               evidenceKind: "operator_confirmation",
-              summary: sent
-                ? "User verified submission on the employer site; this earlier uncertain attempt did not separately submit."
-                : "User verified on the employer site that this application was not submitted.",
+              summary: personReportSiblingSummary(sent),
               destination: resolveFallbackDestination(),
               excludeOutcomeIds: new Set([receipt.id]),
             });
@@ -284,6 +290,21 @@ export async function executeApplicationStoreCommand(
       await startJobFinderRuntime();
       return ApplicationCommandResultSchema.parse(
         await (await loadApplicationService()).reportSendByPerson(id, sent),
+      );
+    }
+    case "reopen-confirmed-send": {
+      // The person's doubt about a recorded confirmation. It appends an
+      // uncertain revision to the ledger and never sends or replays.
+      const { id, note } = ReopenConfirmedSendInputSchema.parse(input);
+      const { reopenConfirmedSend } =
+        await import("@nestor/job-finder/applications");
+      return ReopenConfirmedSendResultSchema.parse(
+        await reopenConfirmedSend({
+          applications: store,
+          repository: getSendGuards(),
+          id,
+          note: note ?? null,
+        }),
       );
     }
     case "check-uncertain-send": {
@@ -335,6 +356,7 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "open-application",
     "report-application-send",
     "resolve-uncertain-send",
+    "reopen-confirmed-send",
     "check-uncertain-send",
     "list-needs-you",
     "answer-needs-you",

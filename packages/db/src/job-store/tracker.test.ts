@@ -1,4 +1,6 @@
 import {
+  AI_ACCESS_MESSAGES,
+  JobFilterSchema,
   SubmissionOutcomeRecordSchema,
   type FoundJob,
 } from "@nestor/contracts";
@@ -7,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createApplicationStore } from "./applications";
 import {
   approveOriginalResumesForTests,
+  createResumeStore,
   createSendGuards,
   openJobStore,
   seedTrackerDemo,
@@ -328,6 +331,46 @@ describe("applications tracker", () => {
     expect(row.work).toBeNull();
     expect(store.getJob(ids[0]!)?.stage).toBe("applied");
     expect(tracker.counts()).toMatchObject({ applying: 1, applied: 1 });
+  });
+
+  it("keeps a recoverable account pause active in the tracker and Shortlisted until Stop", () => {
+    const { store, tracker, ids } = sent(3);
+    const [waiting, ordinary, active] = ids as [number, number, number];
+    const apps = createApplicationStore(store);
+    const pause = store.sql(
+      "UPDATE applications SET state = 'failed', error = ? WHERE job_id = ?",
+    );
+    const message = `Apply: ${AI_ACCESS_MESSAGES.funding}`;
+    pause.run(message, waiting);
+    pause.run("Site could not open.", ordinary);
+    const shortlist = JobFilterSchema.parse({ stage: "resume" });
+    const resumes = createResumeStore(store);
+    expect(tracker.counts()).toMatchObject({ applying: 2, not_sent: 1 });
+    expect(tracker.list({ statuses: ["not_sent"] }).rows).toMatchObject([
+      { id: ordinary, work: "failed" },
+    ]);
+    expect(tracker.getRow(waiting)).toMatchObject({
+      status: "applying",
+      work: "failed",
+      workError: message,
+    });
+    expect(
+      tracker.selectedIds({ filter: { statuses: ["applying"] }, except: [] }).sort(),
+    ).toEqual([waiting, active]);
+    expect(resumes.statusCounts(shortlist)).toMatchObject({
+      apply_paused: 1,
+      apply_failed: 1,
+      applying: 1,
+      can_apply: 1,
+    });
+    expect(store.listJobs({ ...shortlist, shortlistStatus: "apply_paused" }).rows)
+      .toMatchObject([{ id: waiting }]);
+    expect(tracker.setArchived([waiting], true).changed).toBe(0);
+    const row = apps.forJobs([waiting])[0]!;
+    expect(apps.stopByCause(row.id, "person")).toBe(true);
+    expect(tracker.counts()).toMatchObject({ applying: 1, not_sent: 2 });
+    expect(tracker.setArchived([waiting], true).changed).toBe(1);
+    expect(tracker.getRow(waiting)?.work).toBe("stopped");
   });
 
   it("counts and lists failed, stopped, closed, and skipped applications apart from Applying", () => {
@@ -867,5 +910,64 @@ describe("applications tracker", () => {
     expect(undoneSecond.skipped).toBeGreaterThanOrEqual(1);
     expect(tracker.getRow(ids[1]!)?.archivedAt).not.toBeNull();
     expect(tracker.getRow(ids[1]!)?.status).toBe("no_reply");
+  });
+
+  it("excludes archived interviews and reminders from agenda, restores on unarchive, and ignores non-due event kinds for next_at", () => {
+    const { tracker, ids, send } = sent(2);
+    send(ids);
+    const [activeId, archivedId] = ids as [number, number];
+    const now = Date.now();
+
+    const activeReminder = tracker.addEvent({
+      jobId: activeId,
+      kind: "reminder",
+      title: "Active follow-up",
+      dueAt: new Date(now + 3_600_000).toISOString(),
+    });
+    const archivedInterview = tracker.addEvent({
+      jobId: archivedId,
+      kind: "interview",
+      title: "Archived screen",
+      dueAt: new Date(now - 3_600_000).toISOString(),
+    });
+    // Notes with a dueAt must not pollute next_at or due counts.
+    tracker.addEvent({
+      jobId: activeId,
+      kind: "note",
+      title: "Acknowledgement receipt",
+      dueAt: new Date(now - 2 * 3_600_000).toISOString(),
+    });
+    expect(tracker.getRow(activeId)?.nextTitle).toBe("Active follow-up");
+    expect(tracker.list({ due: true }).rows.map((r) => r.id)).toEqual([
+      archivedId,
+    ]);
+
+    tracker.setStatus([archivedId], "no_reply");
+    const archived = tracker.setArchived([archivedId], true);
+    expect(tracker.list({ due: true }).total).toBe(0);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      activeReminder.id,
+    ]);
+
+    const restored = tracker.setArchived([archivedId], false);
+    expect(tracker.list({ due: true }).total).toBe(1);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      archivedInterview.id,
+      activeReminder.id,
+    ]);
+
+    // Undoing restore re-archives and re-hides from both due list and agenda.
+    expect(tracker.undoChange(restored.undoId!).changed).toBe(1);
+    expect(tracker.list({ due: true }).total).toBe(0);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      activeReminder.id,
+    ]);
+
+    // Undoing original archive is skipped because row was touched by later archive cycle? No, back to archived state -> wait: undo restores original unarchived row!
+    expect(tracker.undoChange(archived.undoId!).changed).toBe(1);
+    expect(tracker.agenda(14, 40, now).map((item) => item.event.id)).toEqual([
+      archivedInterview.id,
+      activeReminder.id,
+    ]);
   });
 });

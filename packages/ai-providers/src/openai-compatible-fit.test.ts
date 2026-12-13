@@ -1344,3 +1344,42 @@ test("buildJobFitJudgingRequest serializes valid Dates, nullifies invalid Dates,
   expect(serialized).toContain('"badDate":null');
   expect(serialized).toContain('"self":"[Circular]"');
 });
+
+test("buildJobFitJudgingRequest and fit instructions preserve known vs unknown atsProvider and posting-date attribution", () => {
+  const atsJob = {
+    ...createJobPosting(),
+    canonicalUrl: "https://jobs.ashbyhq.com/exampleco/eu-req",
+    atsProvider: "ashby",
+    location: "Europe",
+  };
+  const unknownSourceJob = {
+    ...createJobPosting(),
+    canonicalUrl: "https://board.example.test/jobs/99",
+    atsProvider: null,
+    location: "Europe",
+  };
+  const built = buildJobFitJudgingRequest({
+    assessmentDate: "2026-12-13",
+    profile: createProfile(),
+    searchPreferences: createPreferences(),
+    jobs: [
+      { jobId: "ats", posting: atsJob },
+      { jobId: "board", posting: unknownSourceJob },
+    ],
+  });
+  const atsCol = built.jobColumns.indexOf("atsProvider");
+  expect(atsCol).toBeGreaterThanOrEqual(0);
+  expect(built.jobs[0]![atsCol]).toBe("ashby");
+  expect(built.jobs[1]![atsCol]).toBeNull();
+
+  const evidence = buildFitEvidenceInstructions();
+  const scoring = buildFitScoringInstructions();
+  expect(evidence).toContain("atsProvider");
+  expect(evidence).toContain(
+    "Do not dismiss an employer ATS header as a board label or let broader body boilerplate copied across sibling requisitions override a narrower requisition title or ATS location.",
+  );
+  expect(evidence).toContain(
+    "Evaluate time-zone limits independently against home and timeZone even when a location list includes home's country.",
+  );
+  expect(scoring).toContain("only when a date is this posting's publication");
+});

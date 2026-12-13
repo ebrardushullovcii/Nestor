@@ -19,6 +19,7 @@ const reasons = {
   employer_pacing_limit: ["Weekly employer limit", "Weekly employer limits"],
   resume_waiting: ["Resume pending", "Pending resumes"],
   resume_failed: ["Writing failure", "Writing failures"],
+  resume_approval_required: ["Needs approval", "Need approval"],
   not_queued: ["Not queued", "Other jobs"],
 } satisfies Record<DailyPreparationReason, [string, string]>;
 

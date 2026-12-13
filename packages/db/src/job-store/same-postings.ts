@@ -300,7 +300,8 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const row of sql(
     `SELECT job_id, json_extract(facts_json, '$.applyLinkFollowedUrl') AS followed_url
      FROM job_details
-     WHERE json_valid(facts_json)
+     WHERE instr(facts_json, 'applyLinkFollowedUrl') > 0
+       AND json_valid(facts_json)
        AND json_extract(facts_json, '$.applyLinkFollowedUrl') IS NOT NULL
      ORDER BY job_id`,
   ).all() as { job_id: number; followed_url: string }[]) {

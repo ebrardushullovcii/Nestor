@@ -9,6 +9,7 @@ import {
 
 import {
   deriveAndPersistProfileSetupState,
+  readCurrentResumeImportRun,
   summarizeReviewCandidates,
 } from "./profile-workspace-state";
 import { hasBlockingResumeImportCandidates } from "./resume-import-candidate-utils";
@@ -213,21 +214,21 @@ export function createWorkspaceProfileSetupContextHelpers(ctx: ProfileContext) {
     ReturnType<typeof normalizeSearchPreferences>
   >();
   async function getCurrentSetupStateContext(borrowValidated = false) {
-    const [
+    const [persistedProfile, rawSearchPreferences, persistedState] =
+      await Promise.all([
+        borrowValidated && ctx.repository.readProfileProjection
+          ? ctx.repository.readProfileProjection()
+          : ctx.repository.getProfile(),
+        borrowValidated && ctx.repository.readSearchPreferencesProjection
+          ? ctx.repository.readSearchPreferencesProjection()
+          : ctx.repository.getSearchPreferences(),
+        ctx.repository.getProfileSetupState(),
+      ]);
+    // A rejected replacement file leaves the working resume's import current.
+    const persistedLatestResumeImportRun = await readCurrentResumeImportRun(
+      ctx.repository,
       persistedProfile,
-      rawSearchPreferences,
-      persistedState,
-      persistedLatestResumeImportRun,
-    ] = await Promise.all([
-      borrowValidated && ctx.repository.readProfileProjection
-        ? ctx.repository.readProfileProjection()
-        : ctx.repository.getProfile(),
-      borrowValidated && ctx.repository.readSearchPreferencesProjection
-        ? ctx.repository.readSearchPreferencesProjection()
-        : ctx.repository.getSearchPreferences(),
-      ctx.repository.getProfileSetupState(),
-      ctx.repository.getLatestResumeImportRun(),
-    ]);
+    );
     let searchPreferences = Object.isFrozen(rawSearchPreferences)
       ? normalizedPreferences.get(rawSearchPreferences)
       : undefined;

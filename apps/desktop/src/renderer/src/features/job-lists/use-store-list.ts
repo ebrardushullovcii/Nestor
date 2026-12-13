@@ -122,6 +122,8 @@ export function useStoreList<
   emptyCounts?: Counts;
   /** Keep the visible rows still while a person edits a detail form. */
   pauseUpdates?: boolean;
+  /** Rows in the first page and each page after it; 50 by default. */
+  pageSize?: number;
 }) {
   const { key } = options;
   type State = StoreListState<Row, Counts, Extra>;
@@ -149,6 +151,9 @@ export function useStoreList<
     setState(next);
   }, []);
   const revision = useRef(0);
+  const loadedKey = useRef<string | null>(null);
+  const dirtyWhileHidden = useRef<"rows" | "counts" | null>(null);
+  const onShownChange = useRef<((change: JobChange) => void) | null>(null);
   const reader = useRef<{
     refresh: () => Promise<void>;
     loadMore: () => Promise<void>;
@@ -158,6 +163,8 @@ export function useStoreList<
   useLayoutEffect(() => {
     if (latest.current.key !== key) {
       revision.current++;
+      loadedKey.current = null;
+      dirtyWhileHidden.current = null;
       publish({
         ...current.current,
         rows: [],
@@ -174,6 +181,26 @@ export function useStoreList<
     if (!options.pauseUpdates) reader.current?.resume();
   }, [options.pauseUpdates]);
 
+  // One change subscription for the component's lifetime: forwards directly
+  // while shown, and records only a dirty flag (zero IPC, zero re-renders)
+  // while kept hidden so returning with no changes skips redundant reloads.
+  useEffect(() => {
+    return window.nestor.jobs.onChange((change) => {
+      if (onShownChange.current) {
+        onShownChange.current(change);
+        return;
+      }
+      const scope =
+        latest.current.refreshOn?.(change) ?? change.stages.length > 0;
+      if (!scope) return;
+      if (scope === true || scope === "immediate") {
+        dirtyWhileHidden.current = "rows";
+      } else if (dirtyWhileHidden.current === null) {
+        dirtyWhileHidden.current = "counts";
+      }
+    });
+  }, []);
+
   // A kept route owns a reader only while visible. A different query gets a
   // fresh queue and cursor, independent of any obsolete IPC still returning.
   useEffectWhileKeptRouteShown(() => {
@@ -188,6 +215,7 @@ export function useStoreList<
     async function read(kind: Read) {
       const start = revision.current;
       const { load, loadCounts } = latest.current;
+      const pageSize = latest.current.pageSize ?? LIST_PAGE_SIZE;
       const before = current.current;
       const valid = () => {
         if (!live || start !== revision.current) return false;
@@ -210,14 +238,14 @@ export function useStoreList<
         const append = kind === "more";
         const rows = append ? [...before.rows] : [];
         const seen = new Set(rows.map((row) => row.id));
-        const want = Math.max(LIST_PAGE_SIZE, before.rows.length);
+        const want = Math.max(pageSize, before.rows.length);
         let cursor = append ? before.nextCursor : null;
         let page: StoreListPage<Row, Counts> & Extra;
         do {
           page = await load({
             cursor,
             limit: append
-              ? LIST_PAGE_SIZE
+              ? pageSize
               : Math.min(REFRESH_MAX, want - rows.length),
           });
           if (!valid()) return;
@@ -240,6 +268,7 @@ export function useStoreList<
           error: null,
           countsKnown: true,
         };
+        loadedKey.current = key;
         if (
           Object.keys(next).length !== Object.keys(before).length ||
           Object.keys(next).some((name) => {
@@ -296,7 +325,7 @@ export function useStoreList<
       },
       resume: () => void drain(),
     };
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
+    onShownChange.current = (change) => {
       const scope =
         latest.current.refreshOn?.(change) ?? change.stages.length > 0;
       if (!scope) return;
@@ -318,12 +347,26 @@ export function useStoreList<
         },
         Math.max(0, lastChangeRead + REFRESH_GAP_MS - Date.now()),
       );
-    });
-    void refresh();
+    };
+    const dirty = dirtyWhileHidden.current;
+    dirtyWhileHidden.current = null;
+    if (
+      loadedKey.current !== key ||
+      current.current.error !== null ||
+      dirty === "rows"
+    ) {
+      void refresh();
+    } else if (dirty === "counts") {
+      pending = "counts";
+      void drain();
+    }
     return () => {
       live = false;
+      if (running || pending === "rows") dirtyWhileHidden.current = "rows";
+      else if (pending === "counts" && dirtyWhileHidden.current === null)
+        dirtyWhileHidden.current = "counts";
+      onShownChange.current = null;
       reader.current = null;
-      unsubscribe();
       if (timer) clearTimeout(timer);
     };
   }, [key, publish]);

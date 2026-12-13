@@ -25,6 +25,32 @@ it("confirms Settings anchors from the active section, including repeated naviga
   });
 });
 
+it("reports named rows on the destination without mixing in kept or covered lists", async () => {
+  const route = "/job-finder/review-queue";
+  document.body.innerHTML = `
+    <section data-kept-route="hidden"><main><li data-list-row-id="7">
+      <button aria-controls="old" aria-label="Another job"></button>
+    </li></main></section>
+    <main>
+      <h1>Shortlisted</h1>
+      <ul inert><li data-list-row-id="8"><button aria-label="Covered" aria-controls="old"></button></li></ul>
+      <ul>
+        <li data-list-row-id="2">
+          <button aria-label="Select Designer"></button>
+          <button aria-controls="details" aria-label="Designer, Birch Works"></button>
+        </li>
+        <li data-list-row-id="3"><button aria-controls="details" aria-label="Lead, Moss Office"></button></li>
+      </ul>
+    </main>`;
+  const read = () => waitForDisplayedDestination(route, () => route, 0);
+  expect((await read()).rowPreview).toEqual([
+    { jobId: 2, label: "Designer, Birch Works" },
+    { jobId: 3, label: "Lead, Moss Office" },
+  ]);
+  document.body.insertAdjacentHTML("beforeend", '<div role="dialog"></div>');
+  expect((await read()).rowPreview).toBeUndefined();
+});
+
 it("confirms the actual resume read/edit mode for the requested job", async () => {
   const route = "/job-finder/review-queue?jobId=7&resumeMode=edit";
   document.body.innerHTML =

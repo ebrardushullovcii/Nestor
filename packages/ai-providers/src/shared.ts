@@ -8,6 +8,7 @@ import {
   ResumeLanguageTranslationSchema,
   JobRequirementAssessmentSchema,
   type AiProfileAssistantBehavior,
+  type AiRoutingStage,
   type AgentProviderStatus,
   type AgentTaskValidationIssue,
   AgentTaskExecutionReceiptSchema,
@@ -215,6 +216,7 @@ export const ResumeRevisionSchema = z.object({
     evidenceRefs: z.array(NonEmptyStringSchema).optional(),
     jobRef: NonEmptyStringSchema.optional(),
     inferred: z.boolean().optional(),
+    assumption: NonEmptyStringSchema.nullable().optional(),
   }).strict()).min(1),
 }).strict();
 
@@ -223,6 +225,7 @@ const WriterLineSchema = z.object({
   evidenceRefs: z.array(NonEmptyStringSchema),
   jobRef: NonEmptyStringSchema.nullable(),
   inferred: z.boolean(),
+  assumption: NonEmptyStringSchema.nullable().optional(),
 });
 
 export const TailoredResumeDraftSchema = z.object({
@@ -236,6 +239,7 @@ export const TailoredResumeDraftSchema = z.object({
   summary: z.string(),
   experienceHighlights: z.array(NonEmptyStringSchema).default([]),
   coreSkills: z.array(NonEmptyStringSchema).default([]),
+  coreSkillSources: z.array(WriterLineSchema).optional(),
   targetedKeywords: z.array(NonEmptyStringSchema).default([]),
   experienceEntries: z
     .array(
@@ -295,6 +299,7 @@ export const TailoredResumeDraftSchema = z.object({
     .default([]),
   coverageMetadata: z.array(TailoredResumeCoverageMetadataSchema).default([]),
   additionalSkills: z.array(NonEmptyStringSchema).default([]),
+  additionalSkillSources: z.array(WriterLineSchema).optional(),
   languages: z.array(NonEmptyStringSchema).default([]),
   fullText: NonEmptyStringSchema,
   compatibilityScore: z.number().int().min(0).max(100).nullable(),
@@ -649,7 +654,7 @@ export function describeProfileAssistantBehavior(
 
 /** User-facing Settings names that differ from stored preference values. */
 export const PROFILE_RESUME_APPROACH_VOCABULARY = [
-  "resumeApproach is the saved resume level for jobs shortlisted from now on (Settings > AI behavior > Resumes): original_resume is Original and sends the imported resume file exactly as it is, so nothing in it can be edited; conservative is Light, balanced is Tailored and aggressive is Aggressive, and each of those writes an editable resume for each job from the profile.",
+  "resumeApproach is the saved resume level for jobs shortlisted from now on (Settings > AI behavior > Resumes): original_resume is Original and sends the imported resume file exactly as it is, so nothing in it can be edited; conservative is Light, balanced is Tailored and aggressive is Aggressive (opt-in bold job-specific proposals marked as assumptions that require the person's explicit approval of each exact draft before Apply can use it), and each of those writes an editable resume for each job from the profile.",
   "To change the resume level, including onto or off Original, propose set_resume_approach with original_resume, conservative, balanced or aggressive (map the Settings names Light to conservative, Tailored to balanced, Aggressive to aggressive); never tell the person to change it in Settings. A job already on Shortlisted keeps the level it has.",
   "When resumeApproach is original_resume and the person asks to change the resume itself (its wording, length, layout or what it shows), say in one sentence that Original sends their imported file unchanged, and propose set_resume_approach conservative so Job Finder writes a resume they can edit. When the request also implies a profile change, put both in one propose_profile_operations call so a single Apply & save does both.",
 ].join(" ");
@@ -784,7 +789,8 @@ export type AgentMessage =
     };
 
 export interface JobFinderAiClient {
-  getStatus(): AgentProviderStatus;
+  /** A stage override may use a different model from the primary route. */
+  getStatus(stage?: AiRoutingStage): AgentProviderStatus;
   extractProfileFromResume(
     input: ExtractProfileFromResumeInput,
   ): Promise<ResumeProfileExtraction>;

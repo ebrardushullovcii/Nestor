@@ -122,8 +122,9 @@ interface ToastLayout {
 /** Reserve scroll range, never space around the page or its viewport. */
 function useToastLayout(
   viewportRef: React.RefObject<HTMLElement | null>,
-  active: boolean,
+  newest: string | undefined,
 ): ToastLayout {
+  const active = newest !== undefined;
   const [layout, setLayout] = React.useState<ToastLayout>({
     mode: "content",
     top: 0,
@@ -156,12 +157,30 @@ function useToastLayout(
     // scrollbar shifts the whole page sideways; it gets no spacer. Recorded
     // once per toast so a spacer can never feed back into the decision.
     const scrolledBeforeToast = new Map<HTMLElement, boolean>();
+    // A wrapped card can be taller than the header even when the slot is
+    // wide enough. Remember that measurement for this card at this size so
+    // switching to the content layout doesn't cause another header trial.
+    let tooTall: { card: Element; width: number; height: number; rem: number } | null = null;
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
         : new ResizeObserver(() => schedule());
     const measure = () => {
-      const slot = headerSlot();
+      let slot = headerSlot();
+      const card = viewport.firstElementChild;
+      if (slot && card) {
+        if (
+          layoutRef.current.mode === "header" &&
+          layoutRef.current.width === slot.width &&
+          viewport.getBoundingClientRect().height > slot.height
+        ) {
+          tooTall = { card, width: slot.width, height: slot.height, rem: slot.rem };
+        }
+        if (
+          tooTall?.card === card && tooTall.width === slot.width &&
+          tooTall.height === slot.height && tooTall.rem === slot.rem
+        ) slot = null;
+      }
       if (slot) {
         setToastBand(0);
         setLayout((current) =>
@@ -398,12 +417,12 @@ function useToastLayout(
       window.removeEventListener("scroll", schedule, true);
     };
   }, [running, viewportRef]);
-  // A toast arriving or the last one leaving re-measures at once. Measuring
-  // never changes `active`, so this cannot feed back into itself.
+  // Measure the compact version before paint, including when a new toast
+  // replaces a visible one or the previous one becomes visible again.
   React.useLayoutEffect(() => {
     if (!active) setToastBand(0);
     measureRef.current?.();
-  }, [active]);
+  }, [active, newest, layout.mode, layout.width]);
   return layout;
 }
 
@@ -427,7 +446,7 @@ function rootFontPx(): number {
  * The free middle of the app header, between the brand and the header
  * tools: the toasts' own place, clear of every screen's content.
  */
-function headerSlot(): { left: number; top: number; width: number } | null {
+function headerSlot() {
   const header = document.querySelector<HTMLElement>(
     "[data-job-finder-shell-header]",
   );
@@ -449,7 +468,9 @@ function headerSlot(): { left: number; top: number; width: number } | null {
   return {
     // Centred in the free middle.
     left: Math.round(start + (room - width) / 2),
-    top: Math.round(box.top + 6),
+    top: Math.round(box.top + 4),
+    height: box.height - 4,
+    rem,
     width: Math.round(width),
   };
 }
@@ -576,7 +597,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = React.useState<readonly ToastEntry[]>([]);
   // The older toasts, shown under the newest on request.
 
-  const layout = useToastLayout(viewportRef, toasts.length > 0);
+  const layout = useToastLayout(viewportRef, toasts[0]?.key);
   const waiting = useToastsWaiting(viewportRef, toasts.length > 0);
 
   const dismissToast = React.useCallback((id: string) => {

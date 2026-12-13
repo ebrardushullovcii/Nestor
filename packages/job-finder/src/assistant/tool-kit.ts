@@ -175,11 +175,17 @@ export interface AssistantTurnSession {
    * paused and is carrying on again (a Needs you step was answered): its end
    * is taken only after it has been seen working again, or after a grace
    * period, so the paused state it is leaving does not count as the end.
+   *
+   * `follow` is for a run the person started elsewhere that the chat only
+   * follows for them, and that the caller has just read as pending or under
+   * way: its first end is reported without a grace period, and Stop or
+   * deleting the chat ends the follow-up without cancelling the run. Without
+   * it the chat owns the run, and Stop cancels it.
    */
   watchRun(
     run: AssistantRunRef,
     note: string,
-    options?: { resumed?: boolean },
+    options?: { resumed?: boolean; follow?: boolean },
   ): Promise<void>;
   askQuestion(
     prompt: string,
@@ -247,6 +253,7 @@ const receiptReplyTools = new Set([
   "edit_profile",
   "move_jobs",
   "set_appearance",
+  "undo_change",
 ]);
 
 export function assistantModelToolDefinition(

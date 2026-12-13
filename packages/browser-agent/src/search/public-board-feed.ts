@@ -8,6 +8,7 @@ import type {
 import { publicationDate } from "./posting-date";
 import { htmlToPlainText } from "./listing-detail-extraction";
 import {
+  atsProviderForAtsFeedUrl,
   collectAtsFeed,
   hasAtsPostingDetailAdapter,
   isActiveOpeningsAtsFeedUrl,
@@ -267,6 +268,18 @@ function matchPublicPosting(url: string) {
 /** True when `url` matches a known structured public ATS single-posting protocol. */
 export function hasStructuredAtsPostingAdapter(url: string): boolean {
   return Boolean(matchPublicPosting(url)) || hasAtsPostingDetailAdapter(url);
+}
+
+/**
+ * Returns the recognized structured employer ATS provider name for a board or
+ * posting URL, or null when the URL does not belong to a known ATS adapter.
+ */
+export function atsProviderForUrl(url: string): string | null {
+  return (
+    publicBoardFeed(url)?.provider ??
+    matchPublicPosting(url)?.adapter.provider ??
+    atsProviderForAtsFeedUrl(url)
+  );
 }
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -1053,6 +1066,7 @@ function feedCards(
   source: { id: string; label: string },
   { company }: Awaited<ReturnType<typeof readFeedEmployer>>,
   listsOnlyActiveOpenings: boolean,
+  provider: string,
 ): ListingCard[] {
   return rows
     .filter((row) => object(row).isListed !== false)
@@ -1062,7 +1076,12 @@ function feedCards(
       const title = string(job.title) || string(job.text);
       const url =
         string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
-      const { locationHint } = extractPostingLocations(job);
+      const { jobLocations, locationDetails, locationHint, offices } =
+        extractPostingLocations(job);
+      const extraLocationDetails = locationDetails.filter(
+        (label) => !jobLocations.includes(label),
+      );
+      const metadata = extractCustomMetadata(job, offices);
       const salaryText = feedSalary(job);
       const postedAt = extractStablePublishDate(job);
       const workModes = feedWorkModes(job);
@@ -1151,6 +1170,26 @@ function feedCards(
                 salaryText,
                 applyUrl: string(job.applyUrl) || null,
                 postedAt,
+                facts: {
+                  atsProvider: provider,
+                  employerPosting: {
+                    pageUrl: url,
+                    title,
+                    jobLocations,
+                    company,
+                    ...(typeof job.id === "string" || typeof job.id === "number"
+                      ? { sourceJobId: String(job.id) }
+                      : {}),
+                    ...(extraLocationDetails.length
+                      ? { locationDetails: extraLocationDetails }
+                      : {}),
+                    ...(workModes.length ? { workModes } : {}),
+                    ...(employmentType ? { employmentType } : {}),
+                    ...(salaryText ? { salaryText } : {}),
+                    ...(postedAt ? { postedAt } : {}),
+                    ...(Object.keys(metadata).length ? { metadata } : {}),
+                  },
+                },
               },
             }
           : {}),
@@ -1250,7 +1289,13 @@ export async function collectPublicFeed(
         pagesRead++;
       }
       const pageCards = employer
-        ? feedCards(rows, input.source, employer, feed.listsOnlyActiveOpenings)
+        ? feedCards(
+            rows,
+            input.source,
+            employer,
+            feed.listsOnlyActiveOpenings,
+            feed.provider,
+          )
         : [];
       const freshRaw = pageCards.filter((card) => !seenInRun.has(card.url));
       if (pageCards.length && !freshRaw.length) {

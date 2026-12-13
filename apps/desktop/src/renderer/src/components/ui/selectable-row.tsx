@@ -68,7 +68,8 @@ function useStableBoxMetrics(selected: boolean, className: string | undefined) {
     selected: boolean;
     signature: string;
   } | null>(null);
-  const signature = boxMetricSignature(className);
+  const signature =
+    process.env.NODE_ENV === "production" ? "" : boxMetricSignature(className);
 
   React.useEffect(() => {
     if (process.env.NODE_ENV === "production") {
@@ -104,6 +105,19 @@ type SelectableRowProps<Element extends SelectableRowElement> = {
   checked?: boolean;
 } & Omit<React.ComponentPropsWithoutRef<Element>, "aria-current">;
 
+const mergedSelectableRowClassCache = new Map<string, string>();
+function mergeSelectableRowClassName(className: string | undefined): string {
+  if (!className) return selectableRowClassName;
+  let merged = mergedSelectableRowClassCache.get(className);
+  if (merged === undefined) {
+    merged = cn(selectableRowClassName, className);
+    if (mergedSelectableRowClassCache.size < 64) {
+      mergedSelectableRowClassCache.set(className, merged);
+    }
+  }
+  return merged;
+}
+
 function SelectableRow<Element extends SelectableRowElement = "button">({
   as,
   className,
@@ -122,7 +136,7 @@ function SelectableRow<Element extends SelectableRowElement = "button">({
       ? { type: "button" }
       : {}),
     "aria-current": selected ? ("true" as const) : undefined,
-    className: cn(selectableRowClassName, className),
+    className: mergeSelectableRowClassName(className),
     "data-selected": selected ? "true" : "false",
     ...(checked ? { "data-checked": "true" } : {}),
     "data-slot": "selectable-row",

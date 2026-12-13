@@ -28,6 +28,7 @@ type SendSettlementReader = {
 
 type SendSettlementRepository = SendSettlementReader & {
   resolveSubmissionOutcome?: SendGuards["resolveSubmissionOutcome"];
+  reviseKeylessSubmissionOutcome?: SendGuards["reviseKeylessSubmissionOutcome"];
 };
 
 export function isWaitingSendOutcome(
@@ -221,7 +222,8 @@ export async function settleAllUnsettledApplicationSends(
   if (
     typeof input.repository.listSubmissionOutcomeRecords !== "function" ||
     typeof input.repository.getSubmissionIdempotencyRecord !== "function" ||
-    typeof input.repository.resolveSubmissionOutcome !== "function"
+    (typeof input.repository.resolveSubmissionOutcome !== "function" &&
+      typeof input.repository.reviseKeylessSubmissionOutcome !== "function")
   ) {
     return {
       primaryOutcome: null,
@@ -278,7 +280,16 @@ export async function settleAllUnsettledApplicationSends(
     const ledger = await input.repository.getSubmissionIdempotencyRecord(
       entry.idempotencyKey,
     );
-    if (!ledger || ledger.outcomeId !== entry.id) {
+    if (ledger && ledger.outcomeId !== entry.id) {
+      failedCount += 1;
+      continue;
+    }
+    if (
+      (ledger &&
+        typeof input.repository.resolveSubmissionOutcome !== "function") ||
+      (!ledger &&
+        typeof input.repository.reviseKeylessSubmissionOutcome !== "function")
+    ) {
       failedCount += 1;
       continue;
     }
@@ -292,6 +303,18 @@ export async function settleAllUnsettledApplicationSends(
       continue;
     }
 
+    const entryFloorMs = [
+      Date.parse(at),
+      Date.parse(entry.attemptedAt),
+      entry.verifiedAt ? Date.parse(entry.verifiedAt) : Number.NaN,
+      ...entry.evidence.map((item) => Date.parse(item.observedAt)),
+    ].reduce(
+      (max, candidate) =>
+        Number.isFinite(candidate) && candidate > max ? candidate : max,
+      0,
+    );
+    const entryAt = new Date(entryFloorMs).toISOString();
+
     const entryOutcome: "submitted" | "not_submitted" =
       primary && entry.id === primary.id ? "submitted" : "not_submitted";
     const baseOutcomeId = entry.id.replace(/(?:_model_[0-9a-f-]+)+$/iu, "");
@@ -303,12 +326,12 @@ export async function settleAllUnsettledApplicationSends(
       ...entry,
       id: nextId,
       outcome: entryOutcome,
-      verifiedAt: at,
+      verifiedAt: entryAt,
       evidence: [
         {
           id: `${input.evidenceKind === "operator_confirmation" ? "evidence" : "model"}_${randomUUID()}`,
           kind: input.evidenceKind,
-          observedAt: at,
+          observedAt: entryAt,
           destination: entryDestination,
           artifactRefId: null,
           summary:
@@ -333,12 +356,18 @@ export async function settleAllUnsettledApplicationSends(
           }
         : {}),
     });
-    const recorded = await input.repository.resolveSubmissionOutcome({
-      expectedOutcomeId: entry.id,
-      expectedIdempotencyRevision: ledger.revision,
-      revisedAt: at,
-      outcome: receipt,
-    });
+    const recorded = ledger
+      ? await input.repository.resolveSubmissionOutcome!({
+          expectedOutcomeId: entry.id,
+          expectedIdempotencyRevision: ledger.revision,
+          revisedAt: entryAt,
+          outcome: receipt,
+        })
+      : await input.repository.reviseKeylessSubmissionOutcome!({
+          previousOutcome: entry,
+          revisedAt: entryAt,
+          outcome: receipt,
+        });
     if (recorded.status === "recorded" || recorded.status === "duplicate") {
       const committed = recorded.outcome ?? receipt;
       settledOutcomes.push(committed);

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
   JobSearchSettingsSchema,
   MoveJobsInputSchema,
   SelectedFitPreviewSchema,
@@ -24,7 +25,7 @@ import {
   within,
 } from "@testing-library/react";
 import { Profiler } from "react";
-import { Link, MemoryRouter, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { sourceReviewHref } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -185,6 +186,108 @@ it("commits the first populated list with its first row active and details loadi
   );
   await waitFor(() => expect(openTitle()).not.toBeNull());
   expect(frames[0]).toBe(true);
+});
+
+it("reads Found once with the actual search floor, without flashing a provisional list", async () => {
+  let resolveStatus!: (status: JobSearchStatus) => void;
+  const status = new Promise<JobSearchStatus>((resolve) => {
+    resolveStatus = resolve;
+  });
+  const run = window.nestor.jobs.run.bind(window.nestor.jobs);
+  const requests = vi.spyOn(window.nestor.jobs, "run").mockImplementation(
+    (command, input) =>
+      command === "search_status" ? status : run(command, input),
+  );
+  const reads = () =>
+    requests.mock.calls.filter(([command]) => command === "list_jobs");
+  renderScreen();
+  await act(async () => {});
+  expect(reads()).toHaveLength(0);
+  expect(document.querySelector("[data-list-row-skeleton]")).toBeTruthy();
+  await act(async () => resolveStatus(searchStatus));
+  await waitFor(() => expect(openTitle()).not.toBeNull());
+  expect(reads()).toHaveLength(1);
+  expect(reads()[0]?.[1]).toMatchObject({ stage: "found", minFit: null });
+});
+
+it("opens populated on a first visit: placeholder rows, details and action slots before the first read lands", async () => {
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <FindJobsScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  // The first frame, before any read has answered: no empty panes.
+  expect(document.querySelectorAll("[data-list-row-skeleton]")).toHaveLength(8);
+  expect(
+    document.querySelector("[data-job-detail-skeleton] .skeleton"),
+  ).toBeTruthy();
+  expect(
+    document.querySelectorAll("[data-header-action-placeholder]"),
+  ).toHaveLength(2);
+  expect(document.querySelector("[data-site-picker-placeholder]")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Your sites" })).toBeTruthy();
+
+  await waitFor(() => expect(openTitle()).not.toBeNull());
+  expect(document.querySelector("[data-header-action-placeholder]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Re-score saved jobs" })).toBeTruthy();
+  expect(document.querySelector("[data-list-row-skeleton]")).toBeNull();
+
+  // A warm tab switch keeps the short wait: no placeholder flash.
+  fireEvent.click(screen.getByRole("button", { name: /^Shortlisted, / }));
+  expect(
+    screen
+      .getByRole("button", { name: /^Shortlisted, / })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(document.querySelector("[data-list-row-skeleton]")).toBeNull();
+  expect(document.querySelector("[data-header-action-placeholder]")).toBeNull();
+});
+
+it("paints the details placeholder at once for a job opened by link on a first visit", async () => {
+  const id = ids[1]!;
+  render(
+    <MemoryRouter initialEntries={[`/job-finder/discovery?job=${id}`]}>
+      <ToastProvider>
+        <FindJobsScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  expect(
+    document.querySelector("[data-job-detail-skeleton] .skeleton"),
+  ).toBeTruthy();
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 2"));
+  expect(document.querySelector("[data-job-detail-skeleton]")).toBeNull();
+});
+
+it("drops the held action slots when the first read fails", async () => {
+  const jobs = window.nestor.jobs as unknown as {
+    run: (name: string, input: unknown) => Promise<unknown>;
+  };
+  const run = jobs.run.bind(jobs);
+  Object.assign(jobs, {
+    run: (name: string, input: unknown) =>
+      name === "list_jobs"
+        ? Promise.reject(new Error("store busy"))
+        : run(name, input),
+  });
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <FindJobsScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  expect(
+    document.querySelectorAll("[data-header-action-placeholder]"),
+  ).toHaveLength(2);
+  await waitFor(() =>
+    expect(
+      document.querySelector("[data-header-action-placeholder]"),
+    ).toBeNull(),
+  );
+  expect(screen.queryByRole("button", { name: "Re-score saved jobs" })).toBeNull();
 });
 
 it("opens a direct link on the loaded page and releases it when a new text filter is entered", async () => {
@@ -738,6 +841,37 @@ it.each(["partial", "failed"] as const)(
     expect(screen.getByText(/Checking fit · 2 sites read/)).toBeTruthy();
   },
 );
+
+it("keeps AI setup and Retry fit reachable after all site reads finish", async () => {
+  const { SearchStatus } = await import("./search-panel");
+  const run = vi.spyOn(window.nestor.jobs, "run").mockResolvedValue(searchStatus);
+  pastSearch();
+  function Destination() {
+    const { pathname, hash } = useLocation();
+    return <output>{pathname + hash}</output>;
+  }
+  render(
+    <MemoryRouter>
+      <SearchStatus
+        status={{
+          ...searchStatus,
+          fitChecking: 2,
+          fitError: AI_MODEL_NOT_CONFIGURED_MESSAGE,
+        }}
+        error={null}
+        noSites={false}
+      />
+      <Destination />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText(/Search failed/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Set up AI" }));
+  expect(screen.getByText("/job-finder/settings#settings-ai-behavior")).toBeTruthy();
+  expect(run).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Retry fit" }));
+  await waitFor(() => expect(run).toHaveBeenCalledWith("retry_fit", {}));
+  expect(run).toHaveBeenCalledTimes(1);
+});
 
 it("offers Retry fit for retained unfinished jobs and Stop fit only while running", async () => {
   const { SearchStatus } = await import("./search-panel");

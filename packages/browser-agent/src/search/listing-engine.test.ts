@@ -4948,3 +4948,97 @@ test("collectSource preserves listsOnlyActiveOpenings when a recognized ATS boar
     true,
   );
 });
+
+test("readListings returns jobs in deterministic input order across varied concurrent page_read completion orders", async () => {
+  // Each body exceeds 25k chars so 3 cards split into 3 separate page_read batches (40k weight cap).
+  const makeBody = (label: string) =>
+    `${label} engineering role building web products. ` +
+    `${label} details `.repeat(1600);
+  const cards = [
+    card("Role Alpha", "alpha"),
+    card("Role Beta", "beta"),
+    card("Role Gamma", "gamma"),
+  ];
+  const pages = new Map(
+    cards.map((entry) => [
+      entry.url,
+      {
+        finalUrl: entry.url,
+        html: `<main><h1>${entry.title}</h1><p>${makeBody(entry.title)}</p></main>`,
+      },
+    ]),
+  );
+
+  const runWithDelays = async (delaysMs: Record<string, number>) => {
+    const streamedOrder: string[] = [];
+    const client: LLMClient = {
+      chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
+        const payload = JSON.parse(String(messages[1]?.content ?? "{}")) as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        const firstTitle = payload.listings[0]?.title ?? "";
+        const delay = delaysMs[firstTitle] ?? 0;
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        return {
+          content: JSON.stringify({
+            jobs: payload.listings.map((item) => ({
+              id: item.id,
+              title: item.title,
+              company: "Synthetic Co",
+              location: "Remote - US",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: "Full-time",
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: item.url,
+              applyUrl: null,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+            })),
+          }),
+        };
+      }),
+    };
+    const result = await readListings({
+      cards,
+      client,
+      readPage: (url) => Promise.resolve(pages.get(url)!),
+      onRead: (_batchCards, part) => {
+        streamedOrder.push(...part.jobs.map((job) => job.title));
+      },
+    });
+    return {
+      returnedOrder: result.jobs.map((job) => job.title),
+      streamedOrder,
+      calls: (client.chatWithTools as ReturnType<typeof vi.fn>).mock.calls.length,
+    };
+  };
+
+  const forward = await runWithDelays({
+    "Role Alpha": 0,
+    "Role Beta": 15,
+    "Role Gamma": 30,
+  });
+  const reversed = await runWithDelays({
+    "Role Alpha": 40,
+    "Role Beta": 20,
+    "Role Gamma": 0,
+  });
+  const scrambled = await runWithDelays({
+    "Role Alpha": 25,
+    "Role Beta": 0,
+    "Role Gamma": 50,
+  });
+
+  expect(forward.calls).toBe(3);
+  expect(reversed.calls).toBe(3);
+  expect(scrambled.calls).toBe(3);
+  // Streaming onRead still fires incrementally in completion order (e.g. Gamma before Alpha).
+  expect(reversed.streamedOrder).toContain("Role Gamma");
+  expect(forward.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
+  expect(reversed.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
+  expect(scrambled.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
+});

@@ -5,6 +5,8 @@ import {
 import { expect, it, vi } from "vitest";
 import {
   guardResumeEditor,
+  resumeCommandReceipts,
+  resumeExportResult,
   resumeReadResult,
   resumeResultData,
 } from "./resume-command-receipts";
@@ -160,4 +162,103 @@ it("keeps the exact sources for every role and bullet available separately from 
       targetIds: ["before"],
     },
   ]);
+});
+
+it("refuses assistant approval of an Aggressive draft while still allowing Tailored", async () => {
+  const resumesByJob = new Map<number, StoredResume>([
+    [
+      7,
+      {
+        jobId: 7,
+        level: "aggressive",
+        state: "ready",
+        approvedAt: null,
+        error: null,
+        draft: null,
+        updatedAt: "2026-12-13T10:00:00.000Z",
+        previousLevel: null,
+        levelChangeId: null,
+        pdfPath: null,
+        pdfSha256: null,
+      },
+    ],
+    [
+      8,
+      {
+        jobId: 8,
+        level: "tailored",
+        state: "ready",
+        approvedAt: null,
+        error: null,
+        draft: null,
+        updatedAt: "2026-12-13T10:00:00.000Z",
+        previousLevel: null,
+        levelChangeId: null,
+        pdfPath: null,
+        pdfSha256: null,
+      },
+    ],
+  ]);
+  const receipts = resumeCommandReceipts((name, input) => {
+    if (name === "get_resume") {
+      const jobId = (input as { jobId: number }).jobId;
+      return Promise.resolve({
+        job: { id: jobId, title: "Engineer", company: "Synthetic", stage: "shortlisted" },
+        resume: resumesByJob.get(jobId) ?? null,
+        templates: [],
+      } as unknown as ResumeCommandOutput<typeof name>);
+    }
+    return Promise.reject(new Error(`Unexpected command ${name}`));
+  });
+  const session = {
+    context: AssistantContextReferenceSchema.parse({
+      screen: "review_queue",
+      capturedAt: "2026-12-13T10:00:00.000Z",
+      editor: null,
+    }),
+  } as unknown as AssistantTurnSession;
+  const ctx = { session } as AssistantToolContext;
+
+  await expect(receipts.beforeApprove({ jobId: 7 }, ctx)).rejects.toThrow(
+    /Aggressive resumes.*reviewed and approved directly by the person in Shortlisted/,
+  );
+  await expect(receipts.beforeApprove({ jobId: 8 }, ctx)).resolves.toBeUndefined();
+});
+
+it("tells the model a job outside Shortlisted has no resume to open, edit or export", () => {
+  const ctx = {
+    session: { handles: createHandleStore("resume") },
+  } as AssistantToolContext;
+  const read = (stage: string) =>
+    resumeReadResult(
+      {
+        job: { id: 1, title: "Senior Product Designer", company: "Northwind Labs", stage },
+        resume: null,
+        templates: [],
+      } as unknown as ResumeCommandOutput<"get_resume">,
+      { jobId: 1 },
+      ctx,
+    ).summary;
+  expect(read("found")).toBe(
+    "Senior Product Designer at Northwind Labs: no resume yet. No resume exists for this job, so there is nothing to open, edit or export as a PDF. The job is in Find jobs. Moving it to Shortlisted may create a new draft and requires a separate request.",
+  );
+  expect(read("shortlisted")).toContain("nothing to open, edit or export");
+  expect(read("shortlisted")).not.toContain("Find jobs");
+});
+
+it("reports a cancelled Save dialog as nothing written and a saved PDF by its path", async () => {
+  const readJob = vi.fn(() =>
+    Promise.resolve({ title: "Designer", company: "Example" }),
+  );
+  expect(await resumeExportResult({ outputPath: null }, readJob)).toEqual({
+    summary: "PDF export cancelled. No file was written.",
+    data: { outputPath: null },
+  });
+  expect(readJob).not.toHaveBeenCalled();
+  expect(
+    (await resumeExportResult({ outputPath: "/docs/resume.pdf" }, readJob))
+      .summary,
+  ).toBe(
+    "Exported the saved resume PDF for Designer at Example to /docs/resume.pdf.",
+  );
 });

@@ -35,6 +35,13 @@ import {
 } from "@renderer/features/needs-you/handoff-text";
 import { cn } from "@renderer/lib/cn";
 import { formProgress } from "./form-progress";
+import {
+  evidenceSource,
+  hasRecordedChecker,
+  isReopenedForCheck,
+  receiptBasis,
+  receiptCheckedBy,
+} from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
 
 const ArchivedPdfPreview = lazy(() => import("./archived-pdf-preview"));
@@ -92,10 +99,28 @@ const SHOW_FILE_LABEL =
 
 const RESUME_PROVENANCE_LABEL = {
   verified_sent_pdf: "Archived PDF matches the form attachment",
+  verified_sent_docx: "Archived Word file matches the form attachment",
   archived_attachment_unconfirmed: "Archived résumé — attachment unconfirmed",
   archived_no_pdf_upload_recorded: "Archived résumé — no PDF upload recorded",
   unavailable: "Archived PDF unavailable",
 } satisfies Record<SentResume["provenance"], string>;
+
+function isDocxFileName(fileName: string | null | undefined): boolean {
+  return Boolean(fileName && /\.docx$/iu.test(fileName));
+}
+
+function resumeProvenanceLabel(
+  provenance: SentResume["provenance"],
+  isWordFile: boolean,
+): string {
+  if (isWordFile && provenance === "unavailable") {
+    return "Archived Word file unavailable";
+  }
+  if (isWordFile && provenance === "archived_no_pdf_upload_recorded") {
+    return "Archived Word résumé — no upload recorded";
+  }
+  return RESUME_PROVENANCE_LABEL[provenance];
+}
 
 function AttachmentEvidence({ file }: { file: ApplicationReviewAttachment }) {
   const status = file.retained
@@ -168,7 +193,16 @@ function ResumeFile(props: {
   const markUnavailable = useCallback(() => setUnavailable(true), []);
   const { showToast } = useToast();
   const provenance = resume?.provenance ?? "unavailable";
+  const displayProvenance: SentResume["provenance"] = unavailable
+    ? "unavailable"
+    : provenance;
+  const isWordFile =
+    provenance === "verified_sent_docx" || isDocxFileName(resume?.fileName);
   const available = !unavailable && provenance !== "unavailable";
+  const canPreviewPdf = available && !isWordFile;
+  const isVerified =
+    displayProvenance === "verified_sent_pdf" ||
+    displayProvenance === "verified_sent_docx";
   async function act(action: "open" | "reveal") {
     setBusy(action);
     try {
@@ -178,10 +212,17 @@ function ResumeFile(props: {
         : api.revealApplicationResume({ id }));
       if (result === "unavailable") setUnavailable(true);
       else if (result === "failed")
-        showToast({ title: "Couldn’t open the PDF viewer.", tone: "warning" });
+        showToast({
+          title: isWordFile
+            ? "Couldn’t open the Word file."
+            : "Couldn’t open the PDF viewer.",
+          tone: "warning",
+        });
     } catch {
       showToast({
-        title: "Couldn’t access the archived PDF.",
+        title: isWordFile
+          ? "Couldn’t access the archived Word file."
+          : "Couldn’t access the archived PDF.",
         tone: "warning",
       });
     } finally {
@@ -193,7 +234,7 @@ function ResumeFile(props: {
       aria-label="Archived resume"
       className="grid min-w-0 gap-2"
       data-record-section="resume"
-      data-resume-provenance={provenance}
+      data-resume-provenance={displayProvenance}
     >
       <Subheading>Resume</Subheading>
       {/* A quiet well, not a third box: the panel is the only frame. */}
@@ -226,9 +267,9 @@ function ResumeFile(props: {
             ) : null}
             <StatusBadge
               className="justify-self-start text-left"
-              tone={provenance === "verified_sent_pdf" ? "positive" : "neutral"}
+              tone={isVerified ? "positive" : "neutral"}
             >
-              {RESUME_PROVENANCE_LABEL[provenance]}
+              {resumeProvenanceLabel(displayProvenance, isWordFile)}
             </StatusBadge>
             {props.attachment ? (
               <AttachmentEvidence file={props.attachment} />
@@ -238,18 +279,26 @@ function ResumeFile(props: {
             "matchesPreflightHash" in resume &&
             resume.matchesPreflightHash ? (
               <p className="text-xs text-foreground-soft">
-                This PDF matches the resume selected before submission.
+                {isWordFile
+                  ? "This Word file matches the resume selected before submission."
+                  : "This PDF matches the resume selected before submission."}
               </p>
             ) : null}
             {!available ? (
               <p role="status" className="text-xs text-foreground-soft">
-                The archived PDF is unavailable on this computer.
+                {isWordFile
+                  ? "The archived Word file is unavailable on this computer."
+                  : "The archived PDF is unavailable on this computer."}
               </p>
             ) : null}
             {props.earlierPdfUpload ? (
               <p className="break-words text-xs text-foreground-soft">
-                {props.earlierPdfUpload.fileName} was recorded as a PDF upload
-                before this send, on attempt {props.earlierPdfUpload.attempt} ·{" "}
+                {props.earlierPdfUpload.fileName} was recorded as a{" "}
+                {isDocxFileName(props.earlierPdfUpload.fileName)
+                  ? "Word résumé"
+                  : "PDF"}{" "}
+                upload before this send, on attempt{" "}
+                {props.earlierPdfUpload.attempt} ·{" "}
                 {formatWhen(props.earlierPdfUpload.recordedAt)}
               </p>
             ) : null}
@@ -265,7 +314,7 @@ function ResumeFile(props: {
               variant="outline"
             >
               <ExternalLink aria-hidden />
-              Open PDF
+              {isWordFile ? "Open Word file" : "Open PDF"}
             </Button>
             <Button
               onClick={() => void act("reveal")}
@@ -280,7 +329,7 @@ function ResumeFile(props: {
           </div>
         ) : null}
       </div>
-      {available ? (
+      {canPreviewPdf ? (
         <Disclosure
           summary="Preview PDF"
           summaryClassName="-ml-2"
@@ -506,8 +555,10 @@ function RecordedAnswers({
   );
 }
 
+// The ledger's outcome, as recorded. What it rests on is the timing line and
+// each note's source, never a verdict read from the notes' words.
 const OUTCOME_LABEL = {
-  submitted: "Submitted",
+  submitted: "Recorded as sent",
   not_submitted: "Not sent",
   outcome_uncertain: "Not sure it went through",
 } as const;
@@ -562,54 +613,299 @@ export function describeRecord(details: ApplicationDetails): {
   };
 }
 
+/**
+ * Finds the original confirmed-send timestamp for a re-confirmed receipt so
+ * attempt, original sent, and later check dates stay distinct on screen.
+ */
+function originalSentAtForReceipt(
+  details: ApplicationDetails,
+  receipt: NonNullable<ApplicationDetails["receipt"]>,
+): string | null {
+  if (receipt.outcome !== "submitted") return null;
+  const sameCallSubmitted = (details.sendHistory ?? []).filter(
+    (entry) =>
+      entry.idempotencyKey === receipt.idempotencyKey &&
+      entry.outcome === "submitted",
+  );
+  const earliest = sameCallSubmitted[0];
+  if (earliest && earliest.id !== receipt.id) {
+    return earliest.verifiedAt ?? earliest.attemptedAt;
+  }
+  return details.application.submittedAt;
+}
+
+/**
+ * The words the person typed when reopening, from the format the reopen
+ * record writes ("…for checking: <their note>", or an older build's
+ * `Their note: “…”`). The rest of that summary is Nestor's wording, so the
+ * top-level view shows only their note. Raw evidence stays verbatim inside
+ * Send history.
+ */
+function extractReopenUserNote(
+  summary: string,
+): { text: string; typedByPerson: boolean } | null {
+  const trimmed = summary.trim();
+  const modern = /^The person reopened this send for checking:\s*(.+)$/u.exec(
+    trimmed,
+  );
+  if (modern?.[1]?.trim())
+    return { text: modern[1].trim(), typedByPerson: true };
+  const legacy = /Their note:\s*[“"](.+)[”"]\s*$/u.exec(trimmed);
+  if (legacy?.[1]?.trim())
+    return { text: legacy[1].trim(), typedByPerson: true };
+  if (trimmed.startsWith("The person reopened this send for checking")) {
+    return null;
+  }
+  return trimmed ? { text: trimmed, typedByPerson: false } : null;
+}
+
 function SendReceipt({
   receipt,
+  originalSentAt = null,
+  inHistory = false,
+  record,
+  omitTried = false,
+  omitRequestLine = false,
 }: {
   receipt: NonNullable<ApplicationDetails["receipt"]>;
+  originalSentAt?: string | null;
+  inHistory?: boolean;
+  /**
+   * In Send history: whether this record is the one the ledger holds in
+   * effect now, or one a later revision of the same send replaced.
+   */
+  record?: "current" | "replaced";
+  /** The send's group heading already names when it was tried. */
+  omitTried?: boolean;
+  /** An earlier revision of this send already showed the same request line. */
+  omitRequestLine?: boolean;
 }) {
-  const personConfirmed = receipt.evidence.some(
-    (entry) => entry.kind === "operator_confirmation",
-  );
+  const reopened = isReopenedForCheck(receipt);
+  const basis = receiptBasis(receipt);
+  const checkedBy = receiptCheckedBy(receipt);
+  const triedText = formatWhen(receipt.attemptedAt);
+  // When this record was tried, then what it records after that.
+  const after: string[] = [];
+  if (receipt.outcome === "submitted") {
+    const sentText = originalSentAt ? formatWhen(originalSentAt) : null;
+    const verifiedText = receipt.verifiedAt
+      ? formatWhen(receipt.verifiedAt)
+      : null;
+    if (sentText && verifiedText && sentText !== verifiedText)
+      after.push(`first recorded ${sentText}`);
+    if (verifiedText) after.push(`${checkedBy} ${verifiedText}`);
+  } else if (reopened) {
+    const reopenedAt = receipt.evidence[0]?.observedAt
+      ? formatWhen(receipt.evidence[0].observedAt)
+      : null;
+    if (reopenedAt) after.push(`you reopened it ${reopenedAt}`);
+  } else if (receipt.outcome === "not_submitted") {
+    const checkedAt =
+      receipt.verifiedAt ?? receipt.evidence[0]?.observedAt ?? null;
+    if (checkedAt) after.push(`${checkedBy} ${formatWhen(checkedAt)}`);
+  } else {
+    const checkedAt = receipt.evidence[0]?.observedAt ?? null;
+    const checkedText = checkedAt ? formatWhen(checkedAt) : null;
+    if (checkedText && checkedText !== triedText)
+      after.push(`${checkedBy} ${checkedText}`);
+  }
+  const timingLine = (
+    omitTried ? after : [`Tried ${triedText}`, ...after]
+  ).join(" · ");
+
+  const visibleEvidence = (
+    reopened && !inHistory
+      ? receipt.evidence.flatMap((entry) => {
+          const note = extractReopenUserNote(entry.summary);
+          return note
+            ? [{ entry, text: note.text, typedByPerson: note.typedByPerson }]
+            : [];
+        })
+      : receipt.evidence.map((entry) => ({
+          entry,
+          text: entry.summary,
+          typedByPerson: false,
+        }))
+  ).map(({ entry, text, typedByPerson }) => ({
+    id: entry.id,
+    kind: entry.kind,
+    source: typedByPerson ? "Your note" : evidenceSource(entry, receipt),
+    text,
+  }));
+  // A record with no recorded checker is shown as recorded, not as a
+  // confirmation: it carries no positive weight.
+  const tone =
+    receipt.outcome === "submitted" && !hasRecordedChecker(receipt)
+      ? "neutral"
+      : OUTCOME_TONE[receipt.outcome];
 
   return (
     <div
       className="grid min-w-0 gap-1.5"
       data-submission-receipt
       data-outcome={receipt.outcome}
+      data-receipt-basis={basis}
+      data-outcome-tone={tone}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <StatusBadge tone={OUTCOME_TONE[receipt.outcome]}>
-          {OUTCOME_LABEL[receipt.outcome]}
+        {record ? (
+          <span
+            className={
+              record === "current"
+                ? "text-xs font-medium text-foreground"
+                : "text-xs text-foreground-muted"
+            }
+            data-send-history-record={record}
+          >
+            {record === "current" ? "In effect" : "Replaced"}
+          </span>
+        ) : null}
+        <StatusBadge tone={tone}>
+          {reopened ? "Reopened for checking" : OUTCOME_LABEL[receipt.outcome]}
         </StatusBadge>
-        <span className="text-xs text-foreground-soft">
-          {`Tried ${formatWhen(receipt.attemptedAt)}`}
-          {receipt.verifiedAt
-            ? ` · ${personConfirmed ? "you confirmed" : "verified"} ${formatWhen(receipt.verifiedAt)}`
-            : ""}
-        </span>
+        {timingLine ? (
+          <span className="text-xs text-foreground-soft">{timingLine}</span>
+        ) : null}
       </div>
-      {receipt.outcome === "outcome_uncertain" &&
-      receipt.browserAction?.requestsAfterClick?.some(
-        (request) => request.finalSubmit,
-      ) ? (
+      {!omitRequestLine && hasFinalSubmitRequest(receipt) ? (
         <p className="text-xs text-foreground-soft">
           The browser recorded a submission request. Receipt is unconfirmed.
         </p>
       ) : null}
-      {receipt.evidence.length > 0 ? (
+      {visibleEvidence.length > 0 ? (
         <ul className="grid gap-0.5 border-l-2 border-(--surface-panel-border) pl-3">
-          {receipt.evidence.map((entry) => (
+          {visibleEvidence.map((entry) => (
             <li
               className="break-words text-xs text-foreground-soft"
               key={entry.id}
               data-evidence-kind={entry.kind}
             >
-              {entry.summary}
+              <span className="text-foreground-muted">{entry.source}: </span>
+              <span>{entry.text}</span>
             </li>
           ))}
         </ul>
       ) : null}
     </div>
+  );
+}
+
+function hasFinalSubmitRequest(
+  receipt: NonNullable<ApplicationDetails["receipt"]>,
+): boolean {
+  return (
+    receipt.outcome === "outcome_uncertain" &&
+    Boolean(
+      receipt.browserAction?.requestsAfterClick?.some(
+        (request) => request.finalSubmit,
+      ),
+    )
+  );
+}
+
+type SendHistoryRecord = NonNullable<ApplicationDetails["sendHistory"]>[number];
+
+/**
+ * The ledger's records grouped by send call (one idempotency key is one press
+ * of the employer's submit), oldest first. Later records of a call revise
+ * that one send; they are not further sends.
+ */
+export function groupSendHistory(
+  history: readonly SendHistoryRecord[],
+): SendHistoryRecord[][] {
+  const groups = new Map<string, SendHistoryRecord[]>();
+  for (const entry of history) {
+    const group = groups.get(entry.idempotencyKey);
+    if (group) group.push(entry);
+    else groups.set(entry.idempotencyKey, [entry]);
+  }
+  return [...groups.values()];
+}
+
+function countLabel(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/**
+ * Every ledger record of the application's sends, oldest first, grouped by
+ * the send each one belongs to, so the original evidence stays readable after
+ * a send is checked, reopened or settled again, and a revision of one send is
+ * never read as another send.
+ */
+function SendHistory({ details }: { details: ApplicationDetails }) {
+  const history = details.sendHistory ?? [];
+  if (history.length === 0) return null;
+  // The ledger names the record in effect for each send. Older payloads
+  // without that list fall back to the receipts shown above.
+  const current = new Set(
+    details.sendHistoryInEffect ??
+      [details.receipt, ...(details.otherSendReceipts ?? [])].flatMap(
+        (entry) => (entry ? [entry.id] : []),
+      ),
+  );
+  const groups = groupSendHistory(history);
+  return (
+    <Disclosure
+      summary={`Send history (${countLabel(
+        groups.length,
+        "send attempt",
+        "send attempts",
+      )}, ${countLabel(history.length, "record", "records")})`}
+      summaryClassName="-ml-2"
+    >
+      <ol className="grid gap-4" data-send-history>
+        {groups.map((group, index) => {
+          const first = group[0]!;
+          // Only a send whose record in effect is known gets in effect and
+          // replaced labels; the rest are shown as recorded.
+          const known = group.some((entry) => current.has(entry.id));
+          return (
+            <li
+              key={first.idempotencyKey}
+              className="grid min-w-0 gap-2"
+              data-send-history-attempt={index + 1}
+            >
+              <p className="text-xs font-medium text-foreground">
+                {groups.length > 1
+                  ? `Send attempt ${index + 1} of ${groups.length}`
+                  : "Send attempt"}
+                <span className="font-normal text-foreground-soft">
+                  {` · tried ${formatWhen(first.attemptedAt)}`}
+                  {group.length > 1
+                    ? ` · ${group.length} revisions of one record`
+                    : ""}
+                </span>
+              </p>
+              <ol className="grid gap-2.5">
+                {group.map((entry, revision) => {
+                  const previous = group[revision - 1];
+                  return (
+                    <li key={entry.id} data-send-history-entry={entry.outcome}>
+                      <SendReceipt
+                        inHistory
+                        receipt={entry}
+                        omitTried={entry.attemptedAt === first.attemptedAt}
+                        omitRequestLine={
+                          previous !== undefined &&
+                          hasFinalSubmitRequest(previous)
+                        }
+                        {...(known
+                          ? {
+                              record: current.has(entry.id)
+                                ? ("current" as const)
+                                : ("replaced" as const),
+                            }
+                          : {})}
+                      />
+                    </li>
+                  );
+                })}
+              </ol>
+            </li>
+          );
+        })}
+      </ol>
+    </Disclosure>
   );
 }
 
@@ -626,10 +922,12 @@ export function SentReview(props: { details: ApplicationDetails }) {
   const resume = props.details.sentResume;
   // Only the main process verifies the archive. If multiple fields share
   // the filename, the public record doesn't tell us which one matched.
-  const matches =
-    resume?.provenance === "verified_sent_pdf"
-      ? files.filter((file) => file.fileName === resume.fileName)
-      : [];
+  const verifiedSent =
+    resume?.provenance === "verified_sent_pdf" ||
+    resume?.provenance === "verified_sent_docx";
+  const matches = verifiedSent
+    ? files.filter((file) => file.fileName === resume.fileName)
+    : [];
   const resumeAttachment = matches.length === 1 ? matches[0] : undefined;
   const otherFiles = files.filter((file) => file !== resumeAttachment);
   const others = props.details.otherSendReceipts ?? [];
@@ -657,7 +955,10 @@ export function SentReview(props: { details: ApplicationDetails }) {
               Send {index + 1} of {receipts.length}
             </span>
           ) : null}
-          <SendReceipt receipt={entry} />
+          <SendReceipt
+            originalSentAt={originalSentAtForReceipt(props.details, entry)}
+            receipt={entry}
+          />
         </div>
       ))}
     </div>
@@ -743,6 +1044,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
           </p>
         ) : null}
         {receiptBlock}
+        <SendHistory details={props.details} />
         {filledLine}
         {otherFilesList}
         {profileDetails.length && props.details.resumeFileName ? (
@@ -802,6 +1104,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
           Submission record
         </h3>
         {receiptBlock}
+        <SendHistory details={props.details} />
         {!receipt ? (
           <p className="text-xs text-foreground-soft">
             Marked as submitted. No submission receipt was recorded.
@@ -810,7 +1113,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
         {filledLine}
       </div>
       <ResumeFile
-        key={props.details.application.id}
+        key={`${props.details.application.id}:${resume?.provenance ?? "none"}:${resume?.fileName ?? ""}`}
         attachmentReceipt={card?.attachmentReceipt}
         attachment={resumeAttachment}
         id={props.details.application.id}

@@ -4,6 +4,7 @@ import type {
   TestAiConnectionResult,
 } from "@nestor/contracts";
 import {
+  AiProviderNotConfiguredError,
   describeAiAccessFailure,
   isAccountQuotaRefusal,
   parseAdvisedRetryAfterMs,
@@ -146,7 +147,7 @@ export function createDynamicStageRoutedJobFinderAiClient(
   };
 
   return {
-    getStatus: () => clientFor().getStatus(),
+    getStatus: (stage) => clientFor(stage).getStatus(),
     extractProfileFromResume: (input) =>
       clientFor("writing").extractProfileFromResume(input),
     extractResumeImportStage: (input) =>
@@ -188,6 +189,9 @@ export function createDynamicStageRoutedJobFinderAiClient(
       const stage = classifyChatWithToolsStage(options);
       const target = clientFor(stage);
       if (!target.chatWithTools) {
+        if (target.getStatus().kind === "deterministic") {
+          return Promise.reject(new AiProviderNotConfiguredError());
+        }
         return Promise.reject(
           new Error("The active AI provider does not support tool calls."),
         );

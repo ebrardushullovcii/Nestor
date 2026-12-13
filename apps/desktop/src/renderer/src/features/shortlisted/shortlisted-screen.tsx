@@ -1,13 +1,14 @@
 import { cn } from "@renderer/lib/cn";
-import type {
-  ApplyEmployerNeedsYouNotice,
-  ApplyJobSkip,
-  ApplicationWorkState,
-  JobSelectionInput,
-  JobSort,
-  ShortlistedPage,
-  ShortlistedRow,
-  ShortlistStatus,
+import {
+  ShortlistStatusSchema,
+  type ApplyEmployerNeedsYouNotice,
+  type ApplyJobSkip,
+  type ApplicationWorkState,
+  type JobSelectionInput,
+  type JobSort,
+  type ShortlistedPage,
+  type ShortlistedRow,
+  type ShortlistStatus,
 } from "@nestor/contracts";
 import {
   memo,
@@ -53,7 +54,7 @@ import {
 } from "@renderer/features/job-lists";
 
 import {
-  APPLICATION_BADGE,
+  applicationBadge,
   canApplyToJob,
   describeResume,
   LEVEL_HINT,
@@ -68,6 +69,7 @@ import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
 import { useEffectWhileKeptRouteShown } from "../job-finder/lib/kept-route-visibility";
 import { applyFailureLine } from "../applications/apply-failure";
+import { aiAccessWait } from "../applications/ai-access-wait";
 
 type Tab = "shortlisted" | "resume";
 type RetryGroup = "failures" | "postings";
@@ -112,6 +114,11 @@ function skippedApplyReason(job: ApplyJobSkip): string {
       return "This job has left Shortlisted.";
     case "resume_waiting":
       return job.detail || "Its resume is still being written.";
+    case "resume_approval_required":
+      return (
+        job.detail ||
+        "Review the proposed assumptions and approve this Aggressive resume before applying."
+      );
     case "resume_failed":
     case "application_exists":
       if (job.postingResult)
@@ -146,20 +153,33 @@ function skippedApplyReason(job: ApplyJobSkip): string {
   }
 }
 
+function parseShortlistStatusParam(
+  value: string | null,
+): ShortlistStatus | undefined {
+  if (!value) return undefined;
+  const parsed = ShortlistStatusSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /**
  * Shortlisted: Apply can use an existing resume or prepare one on demand.
- * Approval is optional and always refers to a finished resume.
+ * Approval covers a finished resume and is required for Aggressive drafts.
  */
 export function ShortlistedScreen() {
-  const { showToast } = useToast();
+  const { dismissToast, showToast } = useToast();
   const [searchParams] = useSearchParams();
   const navigationKey = useLocation().key;
-  // `?tab=approved` opens the Approved list (Home's "Apply to approved jobs").
+  const requestedTab = searchParams.get("tab");
+  const requestedStatus = parseShortlistStatusParam(searchParams.get("status"));
+  // `?tab=approved` opens the Approved list (Home's "Apply to approved jobs");
+  // `?status=<ShortlistStatus>` targets a specific status filter from Home.
   const [tab, setTab] = useState<Tab>(() =>
-    searchParams.get("tab") === "approved" ? "resume" : "shortlisted",
+    requestedTab === "approved" ? "resume" : "shortlisted",
   );
   const [text, setText] = useState("");
-  const [shortlistStatus, setShortlistStatus] = useState<ShortlistStatus>();
+  const [shortlistStatus, setShortlistStatus] = useState<
+    ShortlistStatus | undefined
+  >(() => requestedStatus);
   const filter = { stage: tab, text, ...(shortlistStatus ? { shortlistStatus } : {}) };
   const filtered = Boolean(text || shortlistStatus);
   const [sort, setSort] = useState<ShortlistedSort>("best_fit");
@@ -199,14 +219,21 @@ export function ShortlistedScreen() {
     ApplyEmployerNeedsYouNotice[]
   >([]);
   const approvalPending = useRef(false);
-  const requestedApproved = searchParams.get("tab") === "approved";
+  const hasTargetedRoute =
+    requestedTab === "approved" ||
+    requestedTab === "shortlisted" ||
+    requestedStatus !== undefined;
+  const handledRouteKey = useRef<string | null>(null);
   useEffectWhileKeptRouteShown(() => {
-    if (!requestedApproved) return;
-    setTab("resume");
-    setShortlistStatus(undefined);
+    if (!hasTargetedRoute) return;
+    if (handledRouteKey.current === navigationKey) return;
+    handledRouteKey.current = navigationKey;
+    setTab(requestedTab === "approved" ? "resume" : "shortlisted");
+    setShortlistStatus(requestedStatus);
     setText("");
     setSelection(NO_SELECTION);
-  }, [requestedApproved, navigationKey]);
+    setSheetOpen(false);
+  }, [hasTargetedRoute, requestedTab, requestedStatus, navigationKey, setSheetOpen]);
   const view = useResume(activeId);
   const list = useStoreList<
     ShortlistedRow,
@@ -214,6 +241,7 @@ export function ShortlistedScreen() {
     Pick<
       ShortlistedPage,
       | "readyResumeCount"
+      | "readyAggressiveResumeCount"
       | "statusCounts"
       | "resumeRetryCounts"
       | "bulkApplyReadyCount"
@@ -253,8 +281,20 @@ export function ShortlistedScreen() {
   const selectedText = `${selectedCount.toLocaleString()}${
     totalCapped && selection.all ? "+" : ""
   }`;
-  const readyRows = list.rows.filter((row) => row.resume?.state === "ready");
-  const readyTotal = list.readyResumeCount ?? 0;
+  const readyRows = list.rows.filter(
+    (row) =>
+      row.resume?.state === "ready" && row.resume.level !== "aggressive",
+  );
+  const readyAggressiveRows = list.rows.filter(
+    (row) =>
+      row.resume?.state === "ready" && row.resume.level === "aggressive",
+  );
+  const readyAggressiveTotal =
+    list.readyAggressiveResumeCount ?? list.statusCounts?.needs_approval ?? 0;
+  const readyTotal = Math.max(
+    0,
+    (list.readyResumeCount ?? 0) - readyAggressiveTotal,
+  );
   const bulkReadyRows = list.rows.filter((row) => row.canApplyInBulk);
   const bulkReadyTotal = list.bulkApplyReadyCount ?? 0;
   const employerBlockers = list.employerNeedsYouBlockers ?? [];
@@ -271,6 +311,13 @@ export function ShortlistedScreen() {
           readyRows.filter((row) => selection.ids.has(row.id)).length,
       )
     : readyRows.filter((row) => selection.ids.has(row.id)).length;
+  const aggressiveSelected = selection.all
+    ? Math.max(
+        0,
+        readyAggressiveTotal -
+          readyAggressiveRows.filter((row) => selection.ids.has(row.id)).length,
+      )
+    : readyAggressiveRows.filter((row) => selection.ids.has(row.id)).length;
   const applySelected = selection.all
     ? Math.max(
         0,
@@ -280,7 +327,10 @@ export function ShortlistedScreen() {
     : selection.loadedAll || selection.ids.size > 1
       ? bulkReadyRows.filter((row) => selection.ids.has(row.id)).length
       : singleApplyReadyRows.filter((row) => selection.ids.has(row.id)).length;
-  const notReadyToApprove = selectedCount - readySelected;
+  const notReadyToApprove = Math.max(
+    0,
+    selectedCount - readySelected - aggressiveSelected,
+  );
   const selecting = isSelecting(selection);
   const retryCounts = { failures: 0, postings: 0 };
   if (!selecting || selection.all)
@@ -297,7 +347,7 @@ export function ShortlistedScreen() {
   // where the jobs are. A link, a tab or an Assistant view chooses for itself.
   const [arriving, setArriving] = useState(false);
   const choosesTab =
-    requestedApproved || searchParams.has("jobId") || searchParams.has("jobs");
+    hasTargetedRoute || searchParams.has("jobId") || searchParams.has("jobs");
   useEffectWhileKeptRouteShown(() => {
     if (!choosesTab) setArriving(true);
   }, [choosesTab, navigationKey]);
@@ -316,11 +366,17 @@ export function ShortlistedScreen() {
   // A job asked for by link (`?jobId=`) stays open in its own tab.
   const linkedJob = Number(searchParams.get("jobId") ?? "");
   const navigate = useNavigate();
+  const handledLinkedJobKey = useRef<string | null>(null);
   useEffectWhileKeptRouteShown(() => {
     if (!Number.isSafeInteger(linkedJob) || linkedJob <= 0) return;
+    const requestKey = `${navigationKey}:${linkedJob}`;
+    if (handledLinkedJobKey.current === requestKey) return;
+    handledLinkedJobKey.current = requestKey;
     let live = true;
+    let settled = false;
     void window.nestor.jobs.run("get_job", { id: linkedJob }).then((job) => {
       if (!live) return;
+      settled = true;
       if (!job) {
         showToast({ title: "That saved job is no longer available.", tone: "warning" });
         return;
@@ -336,9 +392,17 @@ export function ShortlistedScreen() {
       setText("");
       setSheetOpen(true);
     }).catch((error: unknown) => {
-      if (live) showToast({ title: describeError(error), tone: "warning" });
+      if (live) {
+        settled = true;
+        showToast({ title: describeError(error), tone: "warning" });
+      }
     });
-    return () => { live = false; };
+    return () => {
+      live = false;
+      if (!settled && handledLinkedJobKey.current === requestKey) {
+        handledLinkedJobKey.current = null;
+      }
+    };
   }, [linkedJob, navigationKey, navigate, setSheetOpen, showToast]);
 
   // A new list starts with nothing ticked (still in select mode, if it was)
@@ -366,7 +430,8 @@ export function ShortlistedScreen() {
       before.slice(at + 1).find((row) => still.has(row.id)) ??
       list.rows[Math.min(at, list.rows.length - 1)];
     setActiveId(next?.id ?? null);
-  }, [activeId, list.loading, list.rows]);
+    if (!next) setSheetOpen(false);
+  }, [activeId, list.loading, list.rows, setSheetOpen]);
   useAssistantListView(searchParams.get("jobs"), {
     requestId: navigationKey,
     setSelection,
@@ -486,20 +551,6 @@ export function ShortlistedScreen() {
     );
   }, []);
 
-  /**
-   * An action that empties a filtered list takes the filter away too: the
-   * person is never left on "No job matches" while jobs still wait here.
-   */
-  const clearFilterIfEmptied = useCallback((gone: (id: number) => boolean) => {
-    const { list, text } = latest.current;
-    if (
-      text.trim() !== "" &&
-      list.nextCursor === null &&
-      list.rows.every((row) => gone(row.id))
-    )
-      setText("");
-  }, []);
-
   /** Approves the open resume, or the ticked ones, and opens the next. */
   const approve = useCallback(
     async (options: { queueApply?: boolean; selected?: boolean } = {}) => {
@@ -509,8 +560,13 @@ export function ShortlistedScreen() {
       const ticked = !!options.selected;
       if (!ticked && (activeId === null || view.resume?.state !== "ready"))
         return;
+      const existing = !ticked
+        ? latest.current.list.rows.find((row) => row.id === activeId)?.application
+        : null;
+      const continuing = existing?.status === "needs_you" || existing?.status === "applying";
+      const queueApply = options.queueApply && !continuing;
       approvalPending.current = true;
-      setBusy(options.queueApply ? "approve_apply" : "approve");
+      setBusy(queueApply ? "approve_apply" : "approve");
       const approved: number[] = [];
       const failures = new Map<number, string>();
       const titles = new Map(
@@ -518,6 +574,7 @@ export function ShortlistedScreen() {
       );
       let queuedCount = 0;
       let queueError: string | null = null;
+      let skippedAggressive = 0;
       try {
         const ids: number[] = [];
         if (ticked && selection.all) {
@@ -538,8 +595,12 @@ export function ShortlistedScreen() {
                 isSelected(selection, row.id) &&
                 row.resume?.state === "ready"
               ) {
-                ids.push(row.id);
-                titles.set(row.id, row.title);
+                if (row.resume.level === "aggressive") {
+                  skippedAggressive += 1;
+                } else {
+                  ids.push(row.id);
+                  titles.set(row.id, row.title);
+                }
               }
             cursor = page.nextCursor;
           } while (cursor !== null);
@@ -553,8 +614,12 @@ export function ShortlistedScreen() {
                 candidate.job.stage === tab &&
                 candidate.resume?.state === "ready"
               ) {
-                ids.push(id);
-                titles.set(id, candidate.job.title);
+                if (candidate.resume.level === "aggressive") {
+                  skippedAggressive += 1;
+                } else {
+                  ids.push(id);
+                  titles.set(id, candidate.job.title);
+                }
               }
             } catch (error) {
               failures.set(id, describeError(error));
@@ -563,15 +628,26 @@ export function ShortlistedScreen() {
         } else if (activeId !== null) ids.push(activeId);
         if (ids.length === 0 && failures.size === 0)
           showToast({
-            title: "No resumes are ready to approve yet",
-            description: "They stay in To review.",
+            title:
+              skippedAggressive > 0
+                ? "Aggressive resumes need individual review"
+                : "No resumes are ready to approve yet",
+            description:
+              skippedAggressive > 0
+                ? "Open each Aggressive draft to review its proposed assumptions before approving."
+                : "They stay in To review.",
           });
         for (const id of ids) {
           try {
             // Keep a conflict or a failed PDF local to this job. Flush just
             // before approval, including edits made during a long batch.
             await view.flush({ ids: [id] });
-            await window.nestor.resumes.run("approve_resume", { jobId: id });
+            const expectedUpdatedAt =
+              !ticked && id === activeId ? view.latestUpdatedAt(id) : undefined;
+            await window.nestor.resumes.run("approve_resume", {
+              jobId: id,
+              ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+            });
             approved.push(id);
           } catch (error) {
             if (!ticked) throw error;
@@ -580,7 +656,7 @@ export function ShortlistedScreen() {
         }
         const jobFinder = (window.nestor as Partial<typeof window.nestor>)
           .jobFinder;
-        if (options.queueApply && approved.length > 0 && jobFinder?.applyJobs) {
+        if (queueApply && approved.length > 0 && jobFinder?.applyJobs) {
           try {
             const result = await jobFinder.applyJobs({
               selection: { ids: approved },
@@ -607,10 +683,11 @@ export function ShortlistedScreen() {
           if (
             latest.current.activeId !== null &&
             gone.has(latest.current.activeId)
-          )
+          ) {
             setActiveId(next?.id ?? null);
+            if (!next) setSheetOpen(false);
+          }
           if (!failures.size) clearFinished(ticked, activeId, true);
-          clearFilterIfEmptied((id) => gone.has(id));
         }
         setBusy(null);
         approvalPending.current = false;
@@ -640,17 +717,26 @@ export function ShortlistedScreen() {
               description: queueError,
               tone: "warning",
             });
-          } else if (options.queueApply && queuedCount > 0) {
+          } else if (continuing) {
+            showToast({
+              id: "shortlisted-approve",
+              title: `Approved ${view.job?.title ?? "the resume"}`,
+              description: existing.status === "needs_you"
+                ? "Your application is still in Needs you. Finish the remaining steps there."
+                : "Your application can continue with the approved file.",
+              tone: "success",
+            });
+          } else if (queueApply && queuedCount > 0) {
             showToast({
               id: "shortlisted-approve",
               title:
                 approved.length === 1 && !ticked
                   ? `Approved & applying to ${view.job?.title ?? "the job"}`
                   : `Approved & applying to ${plural(queuedCount, "job")}`,
-              description: "Each one moves to Applications once it is sent.",
+              description: "Follow progress in Applications.",
               tone: "success",
             });
-          } else if (options.queueApply) {
+          } else if (queueApply) {
             showToast({
               id: "shortlisted-approve",
               title:
@@ -667,14 +753,17 @@ export function ShortlistedScreen() {
                 approved.length === 1 && !ticked
                   ? `Approved ${view.job?.title ?? "the resume"}`
                   : `Approved ${plural(approved.length, "resume")}`,
-              description: "It waits in Approved. Apply works from either tab.",
+              description:
+                skippedAggressive > 0
+                  ? `${plural(skippedAggressive, "Aggressive resume")} stayed in To review for individual review.`
+                  : "It waits in Approved. Apply works from either tab.",
               tone: "success",
             });
           }
         }
       }
     },
-    [clearFilterIfEmptied, clearFinished, nextAfter, showToast],
+    [clearFinished, nextAfter, setSheetOpen, showToast],
   );
 
   const approveAndApply = useCallback(
@@ -686,6 +775,40 @@ export function ShortlistedScreen() {
   // sent, the "Applying to…" toast is replaced by the failure, naming the
   // job, wherever the person is in the app.
   const applyWatch = useRef(new Set<number>());
+  // What the Apply toast says now. A toast left under a newer one keeps its
+  // time and shows again, so "Applying to…" or "will retry automatically"
+  // must leave once it is no longer true (offline, Stop, picked up again).
+  const applyNotice = useRef<"applying" | "offline" | "ai_access" | null>(
+    null,
+  );
+  // Jobs announced as waiting for AI access, watched until the wait ends.
+  const announcedPause = useRef(new Set<number>());
+  useEffect(() => {
+    const offline = () => {
+      const waiting = [...applyWatch.current].filter(
+        (id) => !announcedPause.current.has(id),
+      ).length;
+      if (applyNotice.current !== "applying" || waiting === 0) return;
+      applyNotice.current = "offline";
+      showToast({
+        id: "shortlisted-apply",
+        title: `${plural(waiting, "application")} waiting for a connection`,
+        description: "Apply continues when you reconnect.",
+        tone: "warning",
+      });
+    };
+    const online = () => {
+      if (applyNotice.current !== "offline") return;
+      applyNotice.current = null;
+      dismissToast("shortlisted-apply");
+    };
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+    };
+  }, [dismissToast, showToast]);
   useEffect(() => {
     // Absent where only resumes are bridged (some screen tests).
     const jobFinder = (window.nestor as Partial<typeof window.nestor>)
@@ -707,12 +830,43 @@ export function ShortlistedScreen() {
       void Promise.all(requests)
         .then((pages) => pages.flat())
         .then((rows) => {
-          const failed = rows.filter((row) => row.state === "failed");
-          for (const row of rows)
-            if (!["queued", "running"].includes(row.state))
+          const announced = announcedPause.current;
+          let waitEnded = false;
+          for (const row of rows) {
+            const waiting = row.state === "failed" && aiAccessWait(row.error);
+            if (waiting && announced.has(row.jobId)) continue;
+            if (announced.delete(row.jobId)) waitEnded = true;
+            if (!waiting && !["queued", "running"].includes(row.state))
               applyWatch.current.delete(row.jobId);
+          }
+          // Stopped, or picked up again: "Apply will retry automatically"
+          // no longer holds, and must not show again from under a newer
+          // toast ("Stop requested.").
+          if (waitEnded && applyNotice.current === "ai_access") {
+            applyNotice.current = null;
+            dismissToast("shortlisted-apply");
+          }
+          const failed = rows.filter(
+            (row) => row.state === "failed" && !announced.has(row.jobId),
+          );
           const first = failed[0];
           if (!first) return;
+          const paused = failed.filter((row) => aiAccessWait(row.error));
+          if (paused.length) {
+            for (const row of paused) announced.add(row.jobId);
+            applyNotice.current = "ai_access";
+            showToast({
+              id: "shortlisted-apply",
+              title: `${plural(paused.length, "application")} waiting for AI access`,
+              description:
+                paused.length === failed.length
+                  ? "Apply will retry automatically. Open Applications to check access or stop Apply."
+                  : `Apply will retry these automatically. Review ${plural(failed.length - paused.length, "other failure")} in Applications.`,
+              tone: "warning",
+            });
+            return;
+          }
+          applyNotice.current = null;
           showToast({
             id: "shortlisted-apply",
             title:
@@ -729,7 +883,7 @@ export function ShortlistedScreen() {
         })
         .catch(() => undefined);
     });
-  }, [showToast]);
+  }, [dismissToast, showToast]);
 
   /**
    * Applies the ticked jobs or open job, or makes a bulk choice across
@@ -738,16 +892,18 @@ export function ShortlistedScreen() {
   const apply = useCallback(
     async (
       scope: "open" | "selected" | "all" | "page" = "open",
-      options: { skipEmployersWithOpenNeedsYou?: boolean } = {},
+      options: {
+        skipEmployersWithOpenNeedsYou?: boolean;
+        namedJobId?: number;
+      } = {},
     ) => {
       const { activeId, view } = latest.current;
       if (latest.current.busy !== null) return;
       const input: JobSelectionInput | null =
         scope === "all"
-          ? {
-              filter: latest.current.filter,
-              except: [],
-            }
+          ? options.namedJobId !== undefined
+            ? { ids: [options.namedJobId] }
+            : { filter: latest.current.filter, except: [] }
           : scope === "page"
             ? {
                 ids: latest.current.list.rows
@@ -757,6 +913,7 @@ export function ShortlistedScreen() {
             : target(scope === "selected");
       if (!input || ("ids" in input && input.ids.length === 0)) return;
       const bulk =
+        scope === "all" ||
         scope === "page" ||
         !("ids" in input) ||
         input.ids.length > 1 ||
@@ -782,21 +939,31 @@ export function ShortlistedScreen() {
           result.employerNeedsYouNotices.length > 0
             ? `${result.employerNeedsYouNotices.map((notice) => `${notice.company} (${notice.openTaskCount} open)`).join(", ")} already have unresolved Needs you items.`
             : null;
+        // Queued while offline, it waits for a connection rather than applying.
+        const offlineNow = result.queued > 0 && navigator.onLine === false;
+        applyNotice.current =
+          result.queued > 0 ? (offlineNow ? "offline" : "applying") : null;
         showToast({
           id: "shortlisted-apply",
           title:
             result.queued > 0
-              ? `Applying to ${plural(result.queued, "job")}`
+              ? offlineNow
+                ? `${plural(result.queued, "application")} waiting for a connection`
+                : `Applying to ${plural(result.queued, "job")}`
               : "No applications queued",
           description:
             employerNoticeText ??
             (result.skipped.length > 0
               ? "See the jobs that weren’t queued in Shortlisted."
               : result.queued > 0
-                ? "Each one moves to Applications once it is sent."
+                ? offlineNow
+                  ? "Apply continues when you reconnect."
+                  : "Follow progress in Applications."
                 : "No jobs match this selection now."),
           tone:
-            result.queued === 0 || employerNoticeText ? "warning" : "neutral",
+            result.queued === 0 || employerNoticeText || offlineNow
+              ? "warning"
+              : "neutral",
         });
         // Keep Apply pending until the application replaces it in the pane.
         if (result.queued > 0) await latest.current.list.refresh();
@@ -827,7 +994,6 @@ export function ShortlistedScreen() {
         if (latest.current.activeId !== null && gone(latest.current.activeId))
           setActiveId(next?.id ?? null);
         clearFinished(selected, activeId, true);
-        clearFilterIfEmptied(gone);
         const result = await window.nestor.jobs.run("move_jobs", {
           selection: input,
           to: "found",
@@ -856,7 +1022,7 @@ export function ShortlistedScreen() {
         setBusy(null);
       }
     },
-    [clearFilterIfEmptied, clearFinished, nextAfter, showToast, target],
+    [clearFinished, nextAfter, showToast, target],
   );
 
   async function retryResumes(group: RetryGroup) {
@@ -983,11 +1149,32 @@ export function ShortlistedScreen() {
     onClick: () => void navigate("/job-finder/discovery"),
   };
 
+  // Approval, restore, retry and Apply can all move the last match. Only
+  // clear a filter that actually contained rows before the change. A new
+  // search or a link with no matches must keep the scope the person chose.
+  const listKey = JSON.stringify(filter);
+  const populatedFilter = useRef<string | null>(null);
+  useEffect(() => {
+    if (!filtered || list.loading) {
+      populatedFilter.current = null;
+      return;
+    }
+    if (list.error) return;
+    if (list.rows.length > 0) {
+      populatedFilter.current = listKey;
+    } else if (list.nextCursor === null && populatedFilter.current === listKey) {
+      populatedFilter.current = null;
+      setShortlistStatus(undefined);
+      setText("");
+      setSelection(NO_SELECTION);
+      setSheetOpen(false);
+    }
+  }, [filtered, listKey, list.loading, list.error, list.rows.length, list.nextCursor, setSheetOpen]);
+
   // The tab says some jobs are here but the list came back empty: the list
   // or the count is a moment behind (an approval just moved a job). Read
   // once more before saying "nothing here", instead of showing "No approved
   // resumes yet" under "Approved 2".
-  const listKey = JSON.stringify(filter);
   const disagree =
     !list.loading &&
     !filtered &&
@@ -1033,6 +1220,16 @@ export function ShortlistedScreen() {
   })();
   const allApplying =
     selectedCount === 0 && bulkReadyTotal === 0 && applyingLabel.length > 0;
+  // Beside an individual approval action, make it clear which other job
+  // Apply would send. A save in flight can't change that destination.
+  const otherReadyJob =
+    bulkReadyTotal === 1 &&
+    bulkReadyRows.length === 1 &&
+    activeRow?.resume?.state === "ready" &&
+    !activeRow.application &&
+    activeRow.id !== bulkReadyRows[0]?.id
+      ? bulkReadyRows[0]
+      : undefined;
   const applyLabel = allApplying
     ? applyingLabel
     : bulkReadyTotal === 0
@@ -1095,23 +1292,36 @@ export function ShortlistedScreen() {
                       allApplying ||
                       bulkReadyTotal === 0
                     }
-                    onClick={() => void apply("all")}
+                    onClick={() =>
+                      void apply(
+                        "all",
+                        otherReadyJob ? { namedJobId: otherReadyJob.id } : {},
+                      )
+                    }
                     pending={busy === "apply"}
                     size="toolbar"
                     title={
                       allApplying
                         ? "Follow these jobs in Applications."
-                        : undefined
+                        : otherReadyJob
+                          ? `Apply to ${otherReadyJob.title} at ${otherReadyJob.company}`
+                          : undefined
                     }
                   >
-                    {applyLabel}
+                    {otherReadyJob ? (
+                      <span className="max-w-56 truncate">
+                        Apply to {otherReadyJob.company || otherReadyJob.title}
+                      </span>
+                    ) : (
+                      applyLabel
+                    )}
                   </Button>
                 </>
               ) : null
             }
             description={
               tab === "shortlisted"
-                ? "Apply directly or review your resume first. Approval is optional."
+                ? "Apply directly or review your resume first. Aggressive resumes require your approval before applying."
                 : "Approved resumes. Apply takes them from here."
             }
             title="Shortlisted"
@@ -1123,6 +1333,7 @@ export function ShortlistedScreen() {
               label="Which shortlisted jobs"
               variant="tabs"
               onValueChange={(tab) => {
+                setSheetOpen(false);
                 setTab(tab);
                 setShortlistStatus(undefined);
               }}
@@ -1300,6 +1511,7 @@ export function ShortlistedScreen() {
     >
       <ListDetailLayout
         columnsClassName={reading.columnsClassName}
+        detailId="shortlisted-list-detail"
         rootRef={reading.ref}
         rootStyle={reading.style}
         sheet={{ open: sheet.open && activeId !== null, onClose: sheet.close }}
@@ -1339,17 +1551,27 @@ export function ShortlistedScreen() {
             activeId={activeId}
             bulkActions={
               <>
-                {tab === "shortlisted" && notReadyToApprove > 0 ? (
+                {tab === "shortlisted" &&
+                (notReadyToApprove > 0 || aggressiveSelected > 0) ? (
                   // Why Approve counts fewer than are ticked, or is off.
                   <span className="hidden truncate text-(length:--text-small) text-foreground-soft @2xl/listbar:inline">
-                    {`${notReadyToApprove.toLocaleString()} resumes not ready`}
+                    {[
+                      notReadyToApprove > 0
+                        ? `${notReadyToApprove.toLocaleString()} resumes not ready`
+                        : null,
+                      aggressiveSelected > 0
+                        ? `${aggressiveSelected.toLocaleString()} Aggressive ${aggressiveSelected === 1 ? "needs" : "need"} individual review`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 ) : null}
                 <Button
                   aria-label={
                     tab !== "shortlisted"
                       ? `Apply to ${applySelected.toLocaleString()} selected`
-                      : notReadyToApprove > 0
+                      : notReadyToApprove > 0 || aggressiveSelected > 0
                         ? `Approve ${readySelected.toLocaleString()} of ${selectedText} selected`
                         : `Approve ${selectedText} selected`
                   }
@@ -1478,6 +1700,7 @@ export function ShortlistedScreen() {
                   setActiveId(id);
                   sheet.openIfStacked();
                 }}
+                onDemand={Boolean(list.statusCounts?.on_demand)}
                 onToggle={toggle}
                 row={row}
               />
@@ -1588,14 +1811,20 @@ const TAB_NAMES: ReadonlySet<string> = new Set(["To review", "Approved"]);
 const ShortlistedListRow = memo(function ShortlistedListRow(
   props: ListRowState & {
     row: ShortlistedRow;
+    onDemand?: boolean;
     onActivate: (id: number) => void;
     onToggle: (id: number, shiftKey: boolean) => void;
   },
 ) {
   const { row } = props;
-  const status = row.application
-    ? APPLICATION_BADGE[row.application.status]
-    : describeResume(row.resume, canApplyToJob(row));
+  const needsApproval =
+    row.resume?.level === "aggressive" &&
+    row.resume.state === "ready" &&
+    !row.resume.approvedAt &&
+    (row.application?.status === "applying" || row.application?.status === "needs_you");
+  const status = row.application && !needsApproval
+    ? applicationBadge(row.application)
+    : describeResume(row.resume, canApplyToJob(row), props.onDemand);
   const showStatus = !TAB_NAMES.has(status.label);
   const employerBlockerLabel = row.employerNeedsYou
     ? `${row.employerNeedsYou.openTaskCount} employer Needs you`
@@ -1613,6 +1842,7 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
   return (
     <ListRowFrame
       active={props.active}
+      last={props.last}
       exiting={props.exiting}
       motion={props.motion}
       index={props.index}

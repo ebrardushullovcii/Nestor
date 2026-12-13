@@ -13,7 +13,7 @@ import {
 } from "../resume-import";
 import { buildCandidateConfidenceBreakdown } from "../resume-import-helpers";
 import { experienceSectionHeadingPattern } from "./constants";
-import { isResumeSectionHeading } from "./utils";
+import { isResumeSectionHeading, stripMarkdownHeadingDecorations } from "./utils";
 import { buildDeterministicResumeProfileExtraction } from "./resume-parser";
 
 function normalizeText(value: string): string {
@@ -46,7 +46,7 @@ function getExperienceSectionText(resumeText: string): string {
   let sectionLines: string[] = [];
 
   for (const line of lines) {
-    const trimmedLine = line.trim();
+    const trimmedLine = stripMarkdownHeadingDecorations(line);
 
     if (experienceSectionHeadingPattern.test(trimmedLine)) {
       collecting = true;
@@ -82,9 +82,9 @@ function buildYearsExperienceEvidenceCandidates(
   evidenceCandidates: string[];
   evidenceBundleScope: "experience" | "full_resume";
 } {
-  const dateTokenPattern = String.raw`(?:current|present|\d{4}-\d{2}(?:-\d{2})?|\d{1,2}\/\d{1,2}\/\d{4}|(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+)?(?:\d{1,2}\/)?\d{4})`;
+  const dateTokenPattern = String.raw`(?:current|present|ongoing|now|\d{4}[-/]\d{2}(?:-\d{2})?|\d{1,2}[/.]\d{1,2}[/.]\d{4}|\d{1,2}[/.]\d{4}|(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+)?\d{4})`;
   const dateRangePattern = new RegExp(
-    String.raw`\b${dateTokenPattern}\s*[–—-]\s*${dateTokenPattern}\b`,
+    String.raw`\b${dateTokenPattern}(?:\s*[–—-]\s*|\s+to\s+)${dateTokenPattern}\b`,
     "i",
   );
   const experienceText = getExperienceSectionText(resumeText);

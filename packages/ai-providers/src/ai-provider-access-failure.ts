@@ -5,6 +5,8 @@ import {
   resetModelCredentialRejections,
 } from "./model-request-transport";
 import {
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
+  AiProviderNotConfiguredError,
   describeAiAccessFailure,
   resetAiAccessState,
   type AiAccessReason,
@@ -14,9 +16,13 @@ import {
 export {
   AI_ACCESS_MESSAGES,
   AI_ACCESS_STEPS,
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
   AI_SERVICE_PAUSED_MESSAGE,
+  AiProviderNotConfiguredError,
   LONG_RETRY_AFTER_ACCOUNT_PAUSE_MS,
+  NO_AI_PROVIDER_REASON,
   aiAccessMessage,
+  aiProviderAccessReasonFromMessage,
   checkAiAccessAgain,
   formatRetryAfterDuration,
   isLongRetryAfterAccountPause,
@@ -79,6 +85,15 @@ export function getAiProviderAccessFailure(
             current.errorCode,
           );
           if (failure) return failure;
+        }
+        if (current instanceof AiProviderNotConfiguredError) {
+          return {
+            reason: "route",
+            owner: "person",
+            message: AI_MODEL_NOT_CONFIGURED_MESSAGE,
+            providerMessage: null,
+            actionUrl: null,
+          };
         }
         if (current instanceof AggregateError)
           for (const child of current.errors as unknown[]) next.push(child);

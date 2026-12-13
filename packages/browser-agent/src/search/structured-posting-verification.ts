@@ -8,6 +8,7 @@ import {
   EmployerPageLocationQuoteSchema,
   JobPostingSchema,
   type CandidateProfile,
+  type EligibilityConflictBehavior,
   type FitCompanyApplicationHistory,
   type JobPosting,
   type ModelTokenUsage,
@@ -37,6 +38,8 @@ export interface StructuredPostingVerificationInput {
   profile: CandidateProfile;
   savedAnswers?: readonly SavedFitAnswer[];
   countryOptionFallbacks?: readonly SavedOptionFallback[];
+  /** Effective eligibility-conflict policy for this pre-Apply/pre-writer read. */
+  eligibilityConflictPolicy?: EligibilityConflictBehavior;
   requestedListing: {
     url: string;
     applyUrl: string | null;
@@ -61,6 +64,7 @@ const structuredVerificationSchema = z.object({
     .object({
       category: VerificationRejectionCategorySchema,
       reason: z.string().trim().min(1),
+      exclusionKind: z.enum(["duplicate", "cooldown", "language"]).optional(),
     })
     .nullable(),
   location: z.string().trim().optional(),
@@ -94,6 +98,10 @@ const STRUCTURED_VERIFICATION_JSON_SCHEMA = {
                 enum: [...VERIFICATION_REJECTION_CATEGORIES],
               },
               reason: { type: "string", minLength: 1 },
+              exclusionKind: {
+                type: "string",
+                enum: ["duplicate", "cooldown", "language"],
+              },
             },
           },
         ],
@@ -190,11 +198,11 @@ const VERIFICATION_SYSTEM_PROMPT = [
   `employerPageLocation: {quote, location?}. ${employerLocationQuoteProperty.description} Use only livePosting.`,
   buildSharedEligibilityGuidance(),
   "Identity check (same / sameReason): set same=true when livePosting is the requested role (even if the title is reworded, translated, or carries a location suffix); set same=false when it is clearly a different vacancy.",
-  "Rejection categories (set rejection=null when open and eligible; NEVER reject for ordinary role fit, skill gaps, salary, or preferences):",
+  "Rejection categories (set rejection=null when open and eligible; NEVER reject for a low fit score, ordinary role fit, skill gaps, salary, preferences, or location ambiguity such as 'Remote' without an explicit exclusion):",
   "- 'closed': ONLY when livePosting.providerClosed is true or the live posting text explicitly states the vacancy is closed, filled, expired, or no longer accepting applications. NEVER use 'closed' for a live/open posting that excludes the candidate by location, residence, or work authorization.",
-  "- 'place': when the live/open posting states an explicit country, region, office/secondary-location list, physical-residence, or work-authorization restriction that excludes this candidate given person, savedAnswers, and countryOptionFallbacks.",
+  "- 'place': when the live/open posting states an explicit country, region, office/secondary-location list, physical-residence, or work-authorization restriction that excludes this candidate given person, savedAnswers, and countryOptionFallbacks — UNLESS requestedListing.eligibilityConflictPolicy is 'always_apply' (when 'always_apply', the person explicitly selected this job and authorized applying with their real, accurate details: retain the posting with rejection=null and still record employerPageLocation if observed).",
   "- 'not_a_listing': when it is a waitlist, closed intake, or general talent pool not accepting active applications.",
-  "- 'person_exclusion': when (1) requestedListing.sameUrlLedgerMatches or companyHistory.priorSends confirms this exact posting or requisition was already submitted (do not reject a distinct open requisition solely because it shares a title), (2) an active employer cooldown, re-application waiting period, or exhausted application cap applies given companyHistory and today's UTC date, or (3) the posting states an explicit required spoken/written language (such as fluent/C1 German) that the candidate lacks per person.spokenLanguages or savedAnswers.",
+  "- 'person_exclusion': when (1) requestedListing.sameUrlLedgerMatches or companyHistory.priorSends confirms this exact posting or requisition was already submitted (set exclusionKind='duplicate'; do not reject a distinct open requisition solely because it shares a title), (2) an active employer cooldown, re-application waiting period, or exhausted application cap applies given companyHistory and today's UTC date (set exclusionKind='cooldown'), or (3) the posting states an explicit required spoken/written language (such as fluent/C1 German) that the candidate lacks per person.spokenLanguages or savedAnswers (set exclusionKind='language' — UNLESS requestedListing.eligibilityConflictPolicy is 'always_apply', in which case retain the posting with rejection=null so Apply can answer honestly).",
   "- 'unreadable': when the live posting text is truncated/missing or cannot be verified from this JSON.",
   "Browser fallback (needsBrowserVerification): set needsBrowserVerification=true ONLY when the structured ATS JSON is genuinely insufficient to confirm open status or eligibility (for example, the description is truncated/placeholder or explicitly defers country-eligibility/cooldown rules to an interactive application form not present in this JSON). Otherwise set needsBrowserVerification=false.",
   "When rejection is null and same is true and needsBrowserVerification is false, optionally populate location (clean verbatim summary of live hiring locations) and concise keySkills, responsibilities, minimumQualifications, and preferredQualifications directly from livePosting. Omit or leave those arrays empty when rejecting.",
@@ -244,6 +252,9 @@ export async function verifyStructuredAtsPosting(
         : {}),
       ...(input.requestedListing.storedFit
         ? { storedFit: input.requestedListing.storedFit }
+        : {}),
+      ...(input.eligibilityConflictPolicy
+        ? { eligibilityConflictPolicy: input.eligibilityConflictPolicy }
         : {}),
     },
     livePosting: {

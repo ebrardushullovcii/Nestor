@@ -22,8 +22,10 @@ import {
   collectVerifiedUploadReceipts,
   filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
+  resolveSendResume,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
+import { personSendReportSummary } from "./person-send-report";
 import {
   isWaitingSendOutcome,
   listUnsettledApplicationSends,
@@ -58,16 +60,22 @@ import {
 import {
   applicationPreparationConcurrency,
   createHttpPageReader,
+  loadVerifiedResumeBytes,
   type BrowserSessionRuntime,
   type ExecuteApplicationFlowInput,
 } from "@nestor/browser-runtime";
 import {
+  AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+  APPLY_ENDED_WITHOUT_REASON,
   AiBehaviorPreferenceSchema,
   ApplicationResumeArtifactSchema,
   applicationPageUrl,
   browserAgentPermissionsOf,
-  defaultPreApprovedDeclarations,
+  ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS,
+  eligibilityConflictConfirmKey,
+  formatEligibilityConflictConfirmPrompt,
   intendedAccountEmail,
+  isEligibilityConflictConfirmKey,
   isUploadRepairPrompt,
   isWebPageUrl,
   jobSiteTarget,
@@ -75,6 +83,7 @@ import {
   normalizeFormQuestionPrompt,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   profileTargetFitsInput,
+  resumeDocumentReference,
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
   writesResumesOnShortlist,
@@ -85,6 +94,7 @@ import {
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
   type ApplicationRow,
+  type ApplicationStopCause,
   type ApplicationUploadReceipt,
   type ApplyExecutionResult,
   type CandidateApplicationHistory,
@@ -97,6 +107,7 @@ import {
   type NeedsYouTask,
   type OpenApplicationResult,
   type ReadDiscoveryPostingPage,
+  type SiteQuotaCooldown,
   type SourceInstructionArtifact,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
@@ -145,11 +156,19 @@ import {
   buildApplyReviewCard,
   createApplyFormPreparer,
   mergeApplyReviewCards,
+  resumeDocumentLabel,
   scopeReviewCardToSameOrigin,
 } from "../internal/agent-application-preparation";
 import { withApplicationAuthorityGate } from "../internal/application-authority-gate";
 import { runApplicationSubmissionRuntime } from "../internal/application-submission-runtime";
+import {
+  explainSendReason,
+  sendPressFacts,
+  unpressedSendNote,
+} from "./send-attempt-facts";
 import { recordReportedSend } from "../internal/record-reported-send";
+import { REOPENED_FOR_CHECK_REASON } from "./reopen-confirmed-send";
+import { decideFactsRecheck } from "./facts-recheck";
 import { currentSendOutcomes } from "../internal/current-send-outcomes";
 import { authorizeReviewedApplicationOrigin } from "../internal/apply-authority-resolution";
 import {
@@ -209,6 +228,14 @@ function declarationDigest(
 export interface ApplicationServiceDeps {
   /** Whether the AI account lets calls through; the app's own by default. */
   aiAccess?: AiAccessWatch;
+  /**
+   * The platform's own network reading (Electron's `net.isOnline()` on
+   * desktop, the same signal Chromium uses to fail page loads with
+   * ERR_INTERNET_DISCONNECTED). While it reports no network the queue waits
+   * instead of claiming, and an attempt that failed before any send while it
+   * reported none goes back in the queue. Without it nothing waits.
+   */
+  connectivity?: { isOnline(): boolean };
   jobs: JobStore;
   applications: ApplicationStore;
   browser: BrowserSessionRuntime;
@@ -934,7 +961,7 @@ export const PERSON_SEND_INSTRUCTION =
  * in a second tab) and settles the existing sendCallId without re-submitting.
  */
 export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
-  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Inspect the retained application page (if open), the employer's site or candidate portal / applied list, and the person's signed-in mailbox (open Gmail in a second tab at https://mail.google.com/mail/u/0/ to look for a confirmation email for this employer and role). Use record_send_investigation to record what you checked (with no mailbox queries, subjects, message text, or verification codes in evidence). Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. Finish with a concise summary of what you found.";
+  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Inspect the retained application page (if open), the employer's site or candidate portal / applied list, and the person's signed-in mailbox (open Gmail in a second tab at https://mail.google.com/mail/u/0/ to look for a confirmation email for this employer and role). Use record_send_investigation to record what you checked (with no mailbox queries, subjects, message text, or verification codes in evidence). Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
 
 /**
  * An apply link that is not a web page, told to the run as a fact. No tab
@@ -1005,7 +1032,7 @@ export function jobFitFactsInstruction(
   if (employerPosting)
     parts.push(`employerPosting=${JSON.stringify(employerPosting)}`);
   if (parts.length === 0) return null;
-  return `Stored job fit and location facts (data from a prior assessment, board and employer; verify against the live posting). Distinguish workplace, hiring area and remote schedule. ${parts.join("; ")}.`;
+  return `Stored job fit and location facts (data from a prior assessment, board and employer; verify against the live posting; a low fitScore is never itself an eligibility conflict). Distinguish workplace, hiring area and remote schedule. ${parts.join("; ")}.`;
 }
 
 export function createApplicationService(deps: ApplicationServiceDeps) {
@@ -1028,6 +1055,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   };
   const resumes = createResumeStore(jobs);
   const active = new Map<number, AbortController>();
+  const activeRunState = new Map<
+    number,
+    {
+      jobId: number;
+      attempt: number;
+      artifact: ApplicationResumeArtifact | null;
+      hasOpenPress: () => boolean;
+    }
+  >();
   const activeWriteLeases = new Map<number, ResumeWriteLease>();
   const personSends = new Map<number, Set<AbortController>>();
   const waiting = new Map<number, number>();
@@ -1077,11 +1113,52 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const access = () => deps.aiAccess ?? APP_AI_ACCESS;
   /** Claims the periodic check may make while the AI account refuses calls. */
   let checksAllowed = 0;
+  let checkAccessOnStart = false;
   // The queue pump sees the durable edit once the profile and answers settle.
   const factsRecheck = () => ({
     settledBy: Date.now() - APPLICATION_FACTS_QUIET_MS,
     activeIds: active.keys(),
   });
+  /**
+   * Once the person's facts settle after a change, the model reviews every
+   * waiting form against what changed and names the ones to reopen; only
+   * those run again. A review that fails is reported and tried again.
+   */
+  let reviewingFacts = false;
+  let factsReviewRetryAt = 0;
+  const reviewWaitingForms = async (): Promise<void> => {
+    if (stopped || reviewingFacts || Date.now() < factsReviewRetryAt) return;
+    if (lastKnownPaused || access().status() === "blocked") return;
+    const review = applications.factsRecheck.review(
+      Date.now() - APPLICATION_FACTS_QUIET_MS,
+    );
+    if (!review) return;
+    reviewingFacts = true;
+    try {
+      const reopen = !review.applications.length
+        ? []
+        : deps.aiClient.chatWithTools
+          ? (await decideFactsRecheck({ aiClient: deps.aiClient, review })).map(
+              (entry) => entry.applicationId,
+            )
+          : // No model to judge: every form with something new reads it.
+            review.applications.map((form) => form.applicationId);
+      if (stopped) return;
+      if (
+        applications.factsRecheck.record(
+          review.revision,
+          review.considered,
+          reopen,
+        ).length
+      )
+        wake();
+    } catch (error) {
+      factsReviewRetryAt = Date.now() + 60_000;
+      if (!stopped) onError(error);
+    } finally {
+      reviewingFacts = false;
+    }
+  };
   const isActive = (): boolean => {
     if (active.size > 0 || personSends.size > 0 || checkingUncertain.size > 0) {
       return true;
@@ -1098,6 +1175,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         !lastKnownPaused &&
         !activityControl.read().paused &&
         access().status() !== "blocked" &&
+        !offline() &&
         applications.hasClaimableWork(rejectedRequests, factsRecheck())
       ) {
         return true;
@@ -1124,33 +1202,83 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     lastKnownPaused = paused;
     return paused;
   };
+  class AggressiveApprovalInvalidatedError extends Error {
+    constructor() {
+      super(AGGRESSIVE_APPROVAL_REQUIRED_ERROR);
+      this.name = "AggressiveApprovalInvalidatedError";
+    }
+  }
+  const matchesCurrentApprovedAggressive = (
+    jobId: number,
+    candidate: Pick<
+      ApplicationResumeArtifact,
+      "level" | "approvedAt" | "sha256" | "filePath" | "exportArtifactId"
+    > | null,
+  ): boolean => {
+    const currentResume = resumes.get(jobId);
+    const isAggressive =
+      candidate?.level === "aggressive" || currentResume?.level === "aggressive";
+    if (!isAggressive) return true;
+    if (
+      !candidate ||
+      currentResume?.level !== "aggressive" ||
+      currentResume.state !== "ready" ||
+      !currentResume.approvedAt ||
+      candidate.approvedAt !== currentResume.approvedAt
+    ) {
+      return false;
+    }
+    if (currentResume.draft || currentResume.pdfPath) {
+      if (!currentResume.pdfPath || !currentResume.pdfSha256) return false;
+      if (
+        candidate.exportArtifactId !== approvedJobResumeIdentity(currentResume)
+      ) {
+        return false;
+      }
+      if (
+        candidate.filePath === currentResume.pdfPath &&
+        candidate.sha256 &&
+        candidate.sha256.toLowerCase() !== currentResume.pdfSha256.toLowerCase()
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const isResumeApplyReady = (jobId: number): boolean =>
+    resumes.applyReadyIds([jobId]).has(jobId);
+  const resumeForPress = (
+    row: ApplicationRow,
+    artifact: ApplicationResumeArtifact,
+    attachments: Parameters<typeof resolveSendResume>[1],
+  ) => {
+    const { version, file } = resolveSendResume(artifact, attachments, (id, digest) =>
+      applications.findResumeArtifact(row.id, id, row.attempt, digest),
+    );
+    return {
+      version,
+      loadBytes: () =>
+        loadVerifiedResumeBytes({
+          ...version,
+          filePath: file.filePath,
+          fileName: file.fileName,
+          sha256: file.sha256,
+        }),
+    };
+  };
   /**
    * Applications the AI account refused go back in the queue, through the
    * same path as Try again: all of them once calls go through again, or the
    * oldest as the check while it still refuses. Each is tried once per
    * recovery; the queue runs them at its normal pace.
    */
-  const isResumeApplyReady = (jobId: number): boolean => {
-    const resume = resumes.get(jobId);
-    if (
-      resume?.state === "ready" ||
-      (resume?.state === "failed" && resume.recoverableRead === true)
-    )
-      return true;
-    if (resume?.state === "writing" || resume?.state === "failed") return false;
-    const row = jobs
-      .sql(
-        "SELECT write_resumes_on_shortlist AS write_on_shortlist FROM profile_settings WHERE id = 1",
-      )
-      .get() as { write_on_shortlist: number | null } | undefined;
-    return row?.write_on_shortlist === 0;
-  };
   const retryRefusedApplications = (only?: "oldest"): boolean => {
     if (stopped) return false;
     let queued = false;
     for (const row of applications.listWorkInState("failed", -1)) {
       if (!isAiProviderAccessMessage(row.error)) continue;
       if (!isResumeApplyReady(row.jobId)) continue;
+      if (!queued && !deps.aiClient.getStatus("apply").ready) return false;
       if (
         applications.retryPreparation(row.id, row.attempt, { automatic: true })
       )
@@ -1160,14 +1288,62 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     if (queued) wake();
     return queued;
   };
+  /** The platform reports no network at all; without the signal, never. */
+  const offline = (): boolean => deps.connectivity?.isOnline() === false;
+  /** Running attempts during which the platform reported no network. */
+  const lostNetwork = new Set<number>();
+  /** Reads the platform's network state; while it is down, every running attempt saw it. */
+  const noteConnectivity = (): boolean => {
+    const down = offline();
+    if (down) for (const id of active.keys()) lostNetwork.add(id);
+    return down;
+  };
+  /**
+   * An attempt that ended Failed while the computer had no network goes back
+   * in the queue, through the same path as Try again, and the queue claims it
+   * once the platform reports the network back. Only an attempt the ledger
+   * shows no confirmed or possible send for: a send that may have reached the
+   * employer is never prepared again by our code (ADR 0079 mechanic 4). A
+   * Stop, a pause that stops current work, or another attempt keeps it.
+   */
+  async function requeueAfterNetworkLoss(
+    row: ApplicationRow,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    noteConnectivity();
+    if (stopped || signal.aborted || !lostNetwork.has(row.id)) return false;
+    // An AI-account refusal keeps its own recovery (retryRefusedApplications).
+    const failed = () => {
+      const latest = applications.getApplication(row.id);
+      return (
+        latest?.attempt === row.attempt &&
+        latest.state === "failed" &&
+        !isAiProviderAccessMessage(latest.error)
+      );
+    };
+    if (!failed()) return false;
+    const sent = await recordedSend(deps.authorityRepository, row).then(
+      (receipt) => receipt !== null,
+      (ledgerError: unknown) => (onError(ledgerError), true),
+    );
+    if (sent || stopped || signal.aborted || !failed()) return false;
+    if (!applications.retryPreparation(row.id, row.attempt, { automatic: true }))
+      return false;
+    traceEvent("apply_requeued_after_network_loss", {
+      applicationKey: applicationIdentity(row.id, row.attempt).resultId,
+    });
+    wake();
+    return true;
+  }
   /** The check while the account refuses: one waiting application, claimed now. */
   const checkWithOneApplication = (): boolean => {
-    if (stopped || active.size > 0) return false;
+    if (stopped || active.size > 0 || lastKnownPaused) return false;
     const waitingRow =
       retryRefusedApplications("oldest") ||
-      applications.hasClaimableWork(rejectedRequests, factsRecheck());
+      (applications.hasClaimableWork(rejectedRequests, factsRecheck()) &&
+        deps.aiClient.getStatus("apply").ready);
     if (!waitingRow) return false;
-    checksAllowed = 1;
+    checksAllowed = access().status() === "blocked" ? 1 : 0;
     wake();
     return true;
   };
@@ -1175,43 +1351,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   let pumpAgain = false;
   let watching = false;
   let timer: ReturnType<typeof setInterval> | null = null;
-  let currentDeclarations: string | null = null;
-  let settingsRead = 0;
-  const defaultDeclarations = declarationDigest(defaultPreApprovedDeclarations);
-
-  function recheckDeclarationQuestions(row: ApplicationRow): void {
-    if (
-      !currentDeclarations ||
-      row.state !== "needs_you" ||
-      active.has(row.id) ||
-      !applications.needsYou.openFactQuestions(row.id).length ||
-      applications.needsYou.accessForApplication(row.id).length ||
-      !isResumeApplyReady(row.jobId)
-    )
-      return;
-    const previous = applications.getWork(row.id)?.profileDigest;
-    if (!previous || previous.endsWith(`:${currentDeclarations}`)) return;
-    // Unstamped cards have no evidence of a change when settings still match
-    // the built-in defaults. An explicit saved approval can reopen them.
-    if (!previous.includes(":") && currentDeclarations === defaultDeclarations)
-      return;
-    // Legacy cards can have only the site's prose. The Apply model revisits
-    // them with current permissions and settles only the cards it can answer.
-    applications.retryPreparation(row.id, row.attempt, { automatic: true });
-  }
-
-  async function refreshDeclarationQuestions(): Promise<void> {
-    const read = ++settingsRead;
-    const { settings } = await deps.readInputs();
-    if (stopped || read !== settingsRead) return;
-    const kinds = AiBehaviorPreferenceSchema.parse(settings.aiBehavior ?? {})
-      .applying.preApprovedDeclarations;
-    const digest = kinds.length ? declarationDigest(kinds) : null;
-    if (digest === currentDeclarations) return;
-    currentDeclarations = digest;
-    for (const row of applications.listWorkInState("needs_you", null))
-      recheckDeclarationQuestions(row);
-  }
 
   function current(row: ApplicationRow): boolean {
     const next = applications.getApplication(row.id);
@@ -1493,9 +1632,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const queuedInBulk = applications.isQueuedInBulk(row.id);
     const earlyTargetOrigin =
       URL.parse(applicationPageUrl(job))?.origin ?? null;
-    const earlySiteCooldown = earlyTargetOrigin
-      ? applications.getActiveSiteQuotaCooldown(earlyTargetOrigin)
-      : null;
+    const earlyCandidateOrigins = [
+      ...(earlyTargetOrigin ? [earlyTargetOrigin] : []),
+      ...applications.originsForApplications([row.id]),
+    ];
+    let earlySiteCooldown: SiteQuotaCooldown | null = null;
+    for (const candidateOrigin of earlyCandidateOrigins) {
+      const match = applications.getActiveSiteQuotaCooldown(candidateOrigin, {
+        company: job.company,
+      });
+      if (match) {
+        earlySiteCooldown = match;
+        break;
+      }
+    }
     if (
       !personSendEarly &&
       earlySiteCooldown &&
@@ -1535,6 +1685,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const targetLevel =
       resume?.level ??
       resolveProfileResumeLevel({ searchPreferences, settings });
+    if (
+      targetLevel === "aggressive" &&
+      (!resume || resume.state !== "ready" || !resume.approvedAt)
+    ) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
     if (needsOnDemandResume && targetLevel === "original") {
       if (recoverableReadRetry) resumes.requeueFailed(row.jobId);
       const originalLease = resumes.startWritingLease(row.jobId, "original");
@@ -1556,6 +1712,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // both for on-demand resume generation and for retiring legacy drafts.
     // A person-confirmed Send on a Fill-in-for-me application reuses its
     // prepared/approved resume artifact directly and never re-tailors.
+    const isDailyRun = applications.isDailyRunOwned(row.id);
+    const conflictConfirmed = applications.isEligibilityConflictConfirmed(
+      row.id,
+    );
+    const eligibilityConflictPolicy = isDailyRun
+      ? ("skip" as const)
+      : conflictConfirmed ||
+          behavior.eligibilityConflictBehavior === "always_apply"
+        ? ("always_apply" as const)
+        : behavior.eligibilityConflictBehavior;
     const needsLegacyRewrite =
       !personSendEarly &&
       !needsOnDemandResume &&
@@ -1588,6 +1754,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   readSavedAnswers: () => readSavedFitAnswers(jobs),
                   readCountryOptionFallbacks: (currentCountry) =>
                     readSavedCountryOptionFallbacks(jobs, currentCountry),
+                  resolveEligibilityConflictPolicy: () =>
+                    eligibilityConflictPolicy,
                   readPriorApplication: (jobId) => {
                     const prior = jobs
                       .sql(
@@ -1756,6 +1924,49 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         if (error instanceof PostingIneligibleError) {
           signal.throwIfAborted();
           if (!current(row)) return;
+          const isConfirmableConflict =
+            error.postingResult.category === "place" ||
+            (error.postingResult.category === "person_exclusion" &&
+              error.exclusionKind === "language");
+          if (
+            isConfirmableConflict &&
+            !isDailyRun &&
+            eligibilityConflictPolicy === "ask_once"
+          ) {
+            const confirmKey = eligibilityConflictConfirmKey(row.id);
+            const rawOrigin =
+              URL.parse(applicationPageUrl(job))?.origin ??
+              URL.parse(job.url)?.origin ??
+              "";
+            const targetOrigin = rawOrigin === "null" ? "" : rawOrigin;
+            applications.needsYou.request(
+              {
+                applicationId: row.id,
+                attempt: row.attempt,
+                fieldKey: confirmKey,
+                kind: "question",
+                key: confirmKey,
+                scope: { siteOrigin: targetOrigin },
+                prompt: formatEligibilityConflictConfirmPrompt({
+                  requirement: error.postingResult.reason,
+                }),
+                input: "choice",
+                options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+                reusePrompt: false,
+                answerScope: "employer",
+                askReason: {
+                  kind: "no_source",
+                  check: "eligibility_conflict_confirmation",
+                  detail: error.message,
+                },
+              },
+              { reuseAnswers: false, degradeOnConflict: true },
+            );
+            if (applications.getApplication(row.id)?.state === "needs_you") {
+              waiting.set(row.id, row.attempt);
+            }
+            return;
+          }
           if (
             !applications.skip(row.id, row.attempt, error.message) &&
             current(row)
@@ -1917,6 +2128,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             "The resume writer returned no draft. Nothing was attached.",
           );
         resume = resumes.saveDraft(row.jobId, draft, resume!.updatedAt);
+        if (resume.level === "aggressive") {
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "stopped",
+            error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+          });
+          return;
+        }
       }
     }
     if (!resume)
@@ -1931,16 +2151,36 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // has saved any execution result. Reuse the recorded file independently.
     const existingArtifact =
       previous?.resumeArtifact ?? applications.getResumeArtifact(row.id);
+    const preparedArtifactMatchesCurrentApproval = (
+      candidate: ApplicationResumeArtifact,
+    ): boolean => matchesCurrentApprovedAggressive(row.jobId, candidate);
     const verifiedPreparedArtifact =
       preparedSnapshot &&
       existingArtifact &&
-      Boolean(existingArtifact.sha256) &&
-      existingArtifact.filePath === preparedSnapshot.resumeArtifact.filePath &&
-      existingArtifact.sha256!.toLowerCase() ===
-        preparedSnapshot.resumeArtifact.sha256.toLowerCase() &&
+      existingArtifact.id === preparedSnapshot.resumeArtifact.id &&
+      [existingArtifact, existingArtifact.docx].some((copy) =>
+        copy?.filePath === preparedSnapshot.resumeArtifact.filePath &&
+        copy.sha256?.toLowerCase() === preparedSnapshot.resumeArtifact.sha256.toLowerCase()
+      ) &&
+      preparedArtifactMatchesCurrentApproval(existingArtifact) &&
       (await verifyPreparedResumeArtifact(preparedSnapshot)).ok
         ? existingArtifact
         : null;
+    if (
+      resume.level === "aggressive" &&
+      (resume.state !== "ready" ||
+        !resume.approvedAt ||
+        (resume.draft && (!resume.pdfPath || !resume.pdfSha256)))
+    ) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
+    if (
+      personSendEarly &&
+      existingArtifact?.level === "aggressive" &&
+      !verifiedPreparedArtifact
+    ) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
     let artifact: ApplicationResumeArtifact;
     if (verifiedPreparedArtifact) {
       artifact = verifiedPreparedArtifact;
@@ -2000,9 +2240,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     artifact = renderedResume.artifact;
     signal.throwIfAborted();
     if (!current(row)) return;
-    // Persist the declaration settings this attempt actually saw so an older
+    if (!matchesCurrentApprovedAggressive(row.jobId, artifact)) {
+      throw new AggressiveApprovalInvalidatedError();
+    }
+    const runTracker = activeRunState.get(row.id);
+    if (runTracker && runTracker.attempt === row.attempt) {
+      runTracker.artifact = artifact;
+    }
+    // Persist the declaration and apply-policy settings this attempt actually saw so an older
     // card gets revisited once, including after a restart.
-    const profileDigest = `${profileFactsDigest(savedProfile)}:${declarationDigest(behavior.preApprovedDeclarations)}`;
+    const profileDigest = `${profileFactsDigest(savedProfile)}:${declarationDigest(behavior.preApprovedDeclarations)}:${behavior.representMe ? "rep1" : "rep0"}:${eligibilityConflictPolicy}`;
     const describeForRun = (question: FormQuestion) => {
       return describeFormQuestion(question, job, profile);
     };
@@ -2244,18 +2491,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ...earlierReview,
             attachments: earlierReview.attachments.map((file) => {
               // Older cards recorded the catalog ID without a digest.
-              const prefix = "document_resume_";
+              const reference = resumeDocumentReference(file.documentId);
+              const source =
+                !file.savedSha256 && !file.retained && reference
+                  ? applications.findResumeArtifact(
+                      row.id,
+                      reference.artifactId,
+                      previous.attempt,
+                    )
+                  : null;
               const savedSha256 =
                 file.savedSha256 ??
-                (!file.retained && file.documentId?.startsWith(prefix)
-                  ? applications
-                      .findResumeArtifact(
-                        row.id,
-                        file.documentId.slice(prefix.length),
-                        previous.attempt,
-                      )
-                      ?.sha256?.toLowerCase()
-                  : undefined);
+                (reference?.format === "docx" ? source?.docx : source)
+                  ?.sha256?.toLowerCase();
               return {
                 ...file,
                 retained: true as const,
@@ -2286,7 +2534,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         sha256: docx.sha256,
         fileName: docx.fileName,
         mime: docx.mimeType,
-        prompt: "Your CV",
+        prompt: `${resumeDocumentLabel(artifact)} · Word version`,
         questionKind: "resume",
         assetKind: "resume",
         loadVerifiedBytes: async () => {
@@ -2402,7 +2650,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       instructions.push(
         waitingSendIds.has(previousSend.idempotencyKey)
           ? `Send ledger: sendCallId=${previousSend.idempotencyKey} is waiting for emailed verification. Continue on the retained verification form if it is still open, or check the employer site for what happened. Record the outcome on that sendCallId.`
-          : `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}). This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
+          : `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}).${unpressedSendNote(previousSend)} This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
       );
     const facts: Omit<ExecuteApplicationFlowInput, "prepareApplicationForm"> = {
       ...(instructions.length ? { instructions } : {}),
@@ -2434,6 +2682,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       readBrowserPermissions: async () =>
         browserAgentPermissionsOf((await deps.readInputs()).settings),
       applyAllowedOrigins: [...allowedOrigins],
+      representMe: behavior.representMe,
+      eligibilityConflictPolicy,
+      eligibilityConflictConfirmed: conflictConfirmed,
       preApprovedAttestationKinds: behavior.preApprovedDeclarations,
       salaryDisclosure: settings.salaryDisclosure ?? "pause_for_user",
       authorizeReviewedApplicationOrigin: async (nextOrigin) => {
@@ -2470,6 +2721,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // open when the run ends is stopped and recorded uncertain, so the row
     // follows the ledger instead of saying Failed with Apply again.
     const openPresses = new Map<string, AbortController>();
+    const activeTracker = activeRunState.get(row.id);
+    if (activeTracker && activeTracker.attempt === row.attempt) {
+      activeTracker.hasOpenPress = () => openPresses.size > 0;
+    }
     const settleOpenPresses = async () => {
       for (const [idempotencyKey, press] of openPresses) {
         press.abort();
@@ -2742,6 +2997,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const localAnswers = [];
       const earlierQuestionAnswers = [];
       for (const field of applications.needsYou.answeredFields(row.id)) {
+        if (isEligibilityConflictConfirmKey(field.fieldKey)) continue;
         const question = previousQuestions.get(field.fieldKey);
         const { prompt, answer, options, siteOrigin, country, savedAt } = field;
         if (!field.scoped && !question && !field.eligibilityKind) {
@@ -2814,12 +3070,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       observedMailboxTexts.size > 0
         ? { observedMailboxTexts: [...observedMailboxTexts] }
         : undefined;
-    const recordPrePressSnapshot = (
-      sendCallId: string,
-      prePress: ApplyPrePressSnapshot | undefined,
+    const reviewForPress = (
+      prePress: ApplyPrePressSnapshot,
       preparedAt: string,
     ) => {
-      if (!prePress || sendSnapshots.has(sendCallId)) return;
       const recorded = buildApplyReviewCard({
         result: {
           ...prePress.review,
@@ -2884,9 +3138,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             prePress.observation.pageUrl,
           ) ?? retainedForSend)
         : null;
-      const filteredRecorded = filteredRetainedForSend
+      return filteredRetainedForSend
         ? (mergeApplyReviewCards(filteredRetainedForSend, recorded) ?? recorded)
         : recorded;
+    };
+    const recordPrePressSnapshot = (
+      sendCallId: string,
+      prePress: ApplyPrePressSnapshot | undefined,
+      preparedAt: string,
+      review?: ApplicationReviewCard,
+    ) => {
+      if (!prePress || sendSnapshots.has(sendCallId)) return;
+      const filteredRecorded = review ?? reviewForPress(prePress, preparedAt);
       sendSnapshots.set(sendCallId, {
         sendCallId,
         observation: prePress.observation,
@@ -2916,6 +3179,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             },
       );
       persistReviewUploadReceipts(filteredRecorded);
+    };
+    // Each send call's snapshot says whether a press was issued and what the
+    // ledger recorded, so a refusal before any press never reads as a send.
+    const recordSendPress = (
+      sendCallId: string,
+      result: Parameters<typeof sendPressFacts>[0],
+    ) => {
+      const snapshot = sendSnapshots.get(sendCallId);
+      const press = sendPressFacts(result);
+      if (!snapshot || !press) return;
+      sendSnapshots.set(sendCallId, { ...snapshot, press });
+      if (attemptProgress) saveProgress(attemptProgress);
     };
     const writeConfirmedSubmissionWorkInTx = (
       receipt: SubmissionOutcomeRecord,
@@ -3269,6 +3544,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               onBrowserActionStarted,
             ) => {
               signal.throwIfAborted();
+              const now = new Date().toISOString();
+              const pressReview = prePress ? reviewForPress(prePress, now) : undefined;
+              const outgoing = resumeForPress(row, artifact, pressReview?.attachments);
+              if (!matchesCurrentApprovedAggressive(row.jobId, outgoing.version)) {
+                if (outgoing.version !== artifact) {
+                  return {
+                    outcome: null,
+                    content: "The attached resume belongs to a previous approval. No press was issued. Replace it with the current approved version from the document catalog, check the form, then use a fresh call ID.",
+                  };
+                }
+                throw new AggressiveApprovalInvalidatedError();
+              }
               const press = new AbortController();
               const executeExactlyOneFinalAction =
                 browser.executeExactlyOneFinalAction!.bind(browser);
@@ -3292,9 +3579,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 },
                 finalAction: decision,
                 ...(decision.callId ? { callId: decision.callId } : {}),
-                loadResumeBytes: async () =>
-                  new Uint8Array(await readFile(artifact.filePath)),
-                now: new Date().toISOString(),
+                loadResumeBytes: outgoing.loadBytes,
+                now,
                 signal: AbortSignal.any([signal, press.signal]),
                 runSubmission: (runtimeInput) => {
                   const sendCallId = runtimeInput.idempotencyKey;
@@ -3303,10 +3589,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     sendCallId,
                     prePress,
                     runtimeInput.now,
+                    pressReview,
                   );
-                  return runApplicationSubmissionRuntime(runtimeInput).finally(
-                    () => openPresses.delete(sendCallId),
-                  );
+                  return runApplicationSubmissionRuntime(runtimeInput)
+                    .then((result) => {
+                      recordSendPress(sendCallId, result);
+                      return result;
+                    })
+                    .finally(() => openPresses.delete(sendCallId));
                 },
               });
               const receipt = "outcome" in sent ? sent.outcome : null;
@@ -3324,6 +3614,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       receipt?.browserAction?.requestsObservedDuringAction
                     ? "The browser observed network activity. Private auxiliary-tab request details are omitted from the ledger."
                     : `Network requests the harness observed during the press: ${JSON.stringify(requests)}. An empty list means only that the harness observed no requests during the press.`;
+              const actionExplained = explainSendReason(
+                receipt?.browserAction?.reason,
+              );
               return {
                 ...(receipt ? { sendCallId: receipt.idempotencyKey } : {}),
                 ...(requests === undefined
@@ -3331,10 +3624,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   : { requestsAfterClick: requests }),
                 outcome: receipt?.outcome ?? null,
                 content: receipt
-                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt}, ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}. ${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome. ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : "The site did not confirm a send. Inspect the page and decide the next action."}`
-                  : "detail" in sent
-                    ? sent.detail
-                    : "The send did not execute; observe again.",
+                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt}, ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome. ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
+                  : sent.status === "blocked"
+                    ? `${sent.detail} No press was issued for this call and nothing reached the employer; this is not the employer's answer.`
+                    : "detail" in sent
+                      ? sent.detail
+                      : "The send did not execute; observe again.",
               };
             },
             recordSendOutcome: async (decision) => {
@@ -3426,9 +3721,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   },
                   envelope,
                   mode,
-                  resumeBytes: new Uint8Array(
-                    await readFile(artifact.filePath),
-                  ),
+                  resumeBytes: await resumeForPress(
+                    row,
+                    artifact,
+                    decision.prePressSnapshot
+                      ? reviewForPress(decision.prePressSnapshot, reportAt).attachments
+                      : undefined,
+                  ).loadBytes(),
                   decision: {
                     ...decision,
                     evidence: sanitizedEvidence,
@@ -4093,6 +4392,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             });
           })()
         : null;
+    let recordedSiteQuotaCooldown: SiteQuotaCooldown | null = null;
     if (
       !current(row) ||
       !jobs.transaction(() => {
@@ -4135,6 +4435,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         if (reportedSiteQuota) {
           const normalizedQuotaOrigin =
             URL.parse(reportedSiteQuota.origin)?.origin ?? origin;
+          const quotaEmployer =
+            reportedSiteQuota.scope === "platform"
+              ? null
+              : reportedSiteQuota.employer
+                ? sanitizeDurableMailboxEvidence(
+                    reportedSiteQuota.employer,
+                    evidenceOptions,
+                  )
+                : job.company.trim() || null;
           const recordedCooldown = applications.recordSiteQuotaCooldown({
             origin: normalizedQuotaOrigin,
             quote: sanitizeDurableMailboxEvidence(
@@ -4142,6 +4451,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               evidenceOptions,
             ),
             scope: reportedSiteQuota.scope,
+            employer: quotaEmployer,
+            resetKind: reportedSiteQuota.resetKind ?? null,
+            resetAt: reportedSiteQuota.resetAt ?? null,
             resetHint: reportedSiteQuota.resetHint
               ? sanitizeDurableMailboxEvidence(
                   reportedSiteQuota.resetHint,
@@ -4151,10 +4463,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             cooldownHours: reportedSiteQuota.cooldownHours ?? null,
             sourceApplicationId: row.id,
           });
+          recordedSiteQuotaCooldown = recordedCooldown;
           applications.pauseQueuedForSiteQuota(
             recordedCooldown.origin,
             formatSiteQuotaPauseReason(recordedCooldown),
-            row.id,
+            {
+              excludeApplicationId: row.id,
+              scope: recordedCooldown.scope,
+              employerKey: recordedCooldown.employerKey,
+            },
           );
         }
         return true;
@@ -4207,16 +4524,69 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       );
       return;
     }
+    // The model's own finish after a send the ledger recorded as not sent:
+    // the site showed an earlier application, or the posting closed. The
+    // not-sent record stays on the row and in the ledger; the row says what
+    // the model decided rather than a generic failure.
+    const modelSkipReason =
+      sanitizedResult.alreadyApplied?.evidence ??
+      sanitizedResult.skipReason ??
+      null;
+    const modelClosedPosting = result.blocker?.code === "application_closed";
     if (recordedSend && handedToPerson)
       applications.recordUnsettledSend(row.id, row.attempt, recordedSend);
-    else if (recordedSend && !isWaitingSendOutcome(recordedSend)) {
+    else if (
+      recordedSend?.outcome === "not_submitted" &&
+      (modelSkipReason || modelClosedPosting)
+    ) {
+      applications.retainNotSubmittedSend(row.id, row.attempt, recordedSend);
+      if (modelSkipReason) {
+        if (
+          !applications.skip(row.id, row.attempt, modelSkipReason) &&
+          current(row)
+        )
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "failed",
+            error: modelSkipReason,
+          });
+      } else {
+        const closedReason =
+          sanitizedResult.detail?.trim() ||
+          sanitizedResult.summary?.trim() ||
+          sanitizedResult.blocker?.summary?.trim();
+        applications.finishPreparation({
+          id: row.id,
+          attempt: row.attempt,
+          state: "closed",
+          ...(closedReason ? { error: closedReason } : {}),
+        });
+      }
+      await closePage(row.id, row.attempt);
+      return;
+    } else if (recordedSend && !isWaitingSendOutcome(recordedSend)) {
       applications.beginSubmission(row.id, row.attempt);
-      applications.recordSubmission(
-        row.id,
-        row.attempt,
-        recordedSend,
-        sendFailureReason,
-      );
+      if (
+        recordedSiteQuotaCooldown &&
+        recordedSend.outcome === "not_submitted"
+      ) {
+        applications.recordSubmission(
+          row.id,
+          row.attempt,
+          recordedSend,
+          formatSiteQuotaPauseReason(recordedSiteQuotaCooldown),
+          { stopOnNotSubmitted: true },
+        );
+        await closePage(row.id, row.attempt);
+      } else {
+        applications.recordSubmission(
+          row.id,
+          row.attempt,
+          recordedSend,
+          sendFailureReason,
+        );
+      }
       return;
     }
     if (result.requestRejected) {
@@ -4258,6 +4628,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     };
     if (retainedTechnicalFailure && result.questions.length === 0) {
       await finishTechnicalFailure();
+      await requeueAfterNetworkLoss(row, signal);
       return;
     }
     // The site took the file this time: its upload item is done, even when
@@ -4281,12 +4652,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       (result.state === "failed" || result.state === "unsupported")
     ) {
       const nextState =
-        result.blocker?.code === "application_closed" ? "closed" : "failed";
-      const failureReason =
-        sanitizedResult.detail?.trim() ||
-        sanitizedResult.summary?.trim() ||
-        sanitizedResult.blocker?.summary?.trim() ||
-        (nextState === "failed" ? "The application could not finish." : null);
+        result.blocker?.code === "application_closed"
+          ? "closed"
+          : recordedSiteQuotaCooldown
+            ? "stopped"
+            : "failed";
+      const failureReason = recordedSiteQuotaCooldown
+        ? formatSiteQuotaPauseReason(recordedSiteQuotaCooldown)
+        : sanitizedResult.detail?.trim() ||
+          sanitizedResult.summary?.trim() ||
+          sanitizedResult.blocker?.summary?.trim() ||
+          (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
         attempt: row.attempt,
@@ -4294,6 +4670,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ...(failureReason ? { error: failureReason } : {}),
       });
       await closePage(row.id, row.attempt);
+      if (result.state === "failed") await requeueAfterNetworkLoss(row, signal);
       return;
     }
     const skipReason =
@@ -4310,6 +4687,56 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         });
       await closePage(row.id, row.attempt);
       return;
+    }
+    if (prepared?.eligibilityConflictConfirmation) {
+      const conflict = prepared.eligibilityConflictConfirmation;
+      if (!isDailyRun && eligibilityConflictPolicy === "ask_once") {
+        const confirmKey = eligibilityConflictConfirmKey(row.id);
+        const rawConfirmOrigin =
+          URL.parse(prepared.finalUrl ?? target)?.origin ?? origin;
+        const confirmOrigin =
+          rawConfirmOrigin === "null" ? "" : rawConfirmOrigin;
+        applications.needsYou.request(
+          {
+            applicationId: row.id,
+            attempt: row.attempt,
+            fieldKey: confirmKey,
+            kind: "question",
+            key: confirmKey,
+            scope: { siteOrigin: confirmOrigin },
+            prompt: formatEligibilityConflictConfirmPrompt(conflict),
+            input: "choice",
+            options: [...ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS],
+            reusePrompt: false,
+            answerScope: "employer",
+            askReason: {
+              kind: "no_source",
+              check: "eligibility_conflict_confirmation",
+              detail:
+                sanitizedResult.detail?.trim() ||
+                `${conflict.requirement} (${conflict.applicantFact})`,
+            },
+          },
+          { reuseAnswers: false, degradeOnConflict: true },
+        );
+      } else if (isDailyRun || eligibilityConflictPolicy === "skip") {
+        const conflictSkipReason =
+          sanitizedResult.detail?.trim() ||
+          `Skipped: ${conflict.requirement} (${conflict.applicantFact})`;
+        if (
+          !applications.skip(row.id, row.attempt, conflictSkipReason) &&
+          current(row)
+        ) {
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "failed",
+            error: conflictSkipReason,
+          });
+        }
+        await closePage(row.id, row.attempt);
+        return;
+      }
     }
     const pendingBatch = result.questions.filter(
       (q) => q.status === "detected" && !q.submittedAnswer,
@@ -4609,19 +5036,47 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const nextState =
         result.blocker?.code === "application_closed"
           ? "closed"
-          : result.state === "cancelled"
+          : result.state === "cancelled" || recordedSiteQuotaCooldown
             ? "stopped"
             : "failed";
-      const failureReason =
-        sanitizedResult.detail?.trim() ||
-        sanitizedResult.summary?.trim() ||
-        sanitizedResult.blocker?.summary?.trim() ||
-        (nextState === "failed" ? "The application could not finish." : null);
+      const failureReason = recordedSiteQuotaCooldown
+        ? formatSiteQuotaPauseReason(recordedSiteQuotaCooldown)
+        : sanitizedResult.detail?.trim() ||
+          sanitizedResult.summary?.trim() ||
+          sanitizedResult.blocker?.summary?.trim() ||
+          (nextState === "failed"
+            ? "The application could not finish."
+            : nextState === "stopped"
+              ? APPLY_ENDED_WITHOUT_REASON
+              : null);
       applications.finishPreparation({
         id: row.id,
         attempt: row.attempt,
         state: nextState,
         ...(failureReason ? { error: failureReason } : {}),
+      });
+      await closePage(row.id, row.attempt);
+      return;
+    }
+    if (recordedSiteQuotaCooldown && !prepared?.readyToSend) {
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: formatSiteQuotaPauseReason(recordedSiteQuotaCooldown),
+      });
+      await closePage(row.id, row.attempt);
+      return;
+    }
+    if (
+      !recordedSend &&
+      !matchesCurrentApprovedAggressive(row.jobId, artifact)
+    ) {
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
       });
       await closePage(row.id, row.attempt);
       return;
@@ -4651,15 +5106,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         !applications.waitsOnFile(row.id) &&
         (sends || Boolean(prepared?.employerPageLocation))
       ) {
-        const reason =
-          sanitizedResult.detail?.trim() ||
-          sanitizedResult.summary?.trim() ||
-          undefined;
         applications.finishPreparation({
           id: row.id,
           attempt: row.attempt,
           state: "stopped",
-          ...(reason ? { error: reason } : {}),
+          error:
+            sanitizedResult.detail?.trim() ||
+            sanitizedResult.summary?.trim() ||
+            APPLY_ENDED_WITHOUT_REASON,
         });
         await closePage(row.id, row.attempt);
         return;
@@ -4708,6 +5162,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ["stopped", "failed", "submitted"].includes(latest.state)
           )
             return;
+          const outgoing = resumeForPress(
+            row,
+            artifact,
+            applications.getWork(row.id)?.reviewCard?.attachments,
+          );
+          if (!matchesCurrentApprovedAggressive(row.jobId, outgoing.version)) {
+            applications.finishPreparation({
+              id: row.id,
+              attempt: row.attempt,
+              state: "stopped",
+              error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+            });
+            await closePage(row.id, row.attempt);
+            return;
+          }
           if (
             !applications.beginSubmission(row.id, row.attempt, {
               newSendDecision: !!callId,
@@ -4735,8 +5204,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               jobId: String(row.jobId),
               campaignId: null,
             },
-            loadResumeBytes: async () =>
-              new Uint8Array(await readFile(artifact.filePath)),
+            loadResumeBytes: outgoing.loadBytes,
             now: new Date().toISOString(),
             signal,
             runSubmission: runApplicationSubmissionRuntime,
@@ -4803,9 +5271,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     if (!destination) return false;
     const identity = applicationIdentity(id, row.attempt);
     const at = new Date().toISOString();
-    const summary = sent
-      ? "You reported that this application was sent."
-      : "You reported that this application was not sent.";
+    const summary = personSendReportSummary(sent);
     const settled = await settleAllUnsettledApplicationSends({
       repository: deps.authorityRepository,
       jobId: String(row.jobId),
@@ -5065,6 +5531,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
 
   function wake(): void {
     if (stopped) return;
+    void reviewWaitingForms();
     if (pumping) {
       pumpAgain = true;
       return;
@@ -5072,9 +5539,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     pumping = withoutModelRequestYield(() =>
       (async () => {
         while (!stopped && active.size < capacity() && !(await readPaused())) {
+          // Access is unknown on launch. Prefer work already in the queue.
+          // Otherwise one previously refused application can establish that
+          // access is back. Leave the rest failed until a call succeeds.
+          if (checkAccessOnStart && !stopped) {
+            checkAccessOnStart = false;
+            if (
+              access().status() === "unknown" &&
+              active.size === 0 &&
+              !applications.hasClaimableWork(rejectedRequests, factsRecheck())
+            ) {
+              retryRefusedApplications("oldest");
+            }
+          }
           // While the AI account refuses calls, queued applications wait in
           // the queue instead of each failing; the periodic check claims one.
           if (access().status() === "blocked" && checksAllowed === 0) break;
+          // No network: queued work waits for it instead of each failing.
+          if (noteConnectivity()) break;
           const deferredByPacing = await resolvePacingAndCooldownExclusions({
             applications,
             jobs,
@@ -5098,16 +5580,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             await deps.waitForBrowserReady();
             if (stopped || active.size >= capacity() || (await readPaused()))
               break;
-            if (access().status() === "blocked" && checksAllowed === 0) break;
             browserReady = true;
           }
-          if (access().status() === "blocked") checksAllowed--;
+          // Network or account access can change while loading settings or
+          // starting the browser. Leave the attempt untouched until ready.
+          if (noteConnectivity()) break;
+          const checkingAccess = access().status() === "blocked";
+          if (checkingAccess && checksAllowed === 0) break;
           const row = applications.claimNext(
             rejectedRequests,
             factsRecheck(),
             deferredByPacing,
           );
           if (!row) break;
+          if (checkingAccess) checksAllowed--;
           void runClaimed(row, new AbortController());
         }
       })(),
@@ -5131,9 +5617,57 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     controller: AbortController,
   ): Promise<void> {
     active.set(row.id, controller);
+    activeRunState.set(row.id, {
+      jobId: row.jobId,
+      attempt: row.attempt,
+      artifact: null,
+      hasOpenPress: () => false,
+    });
     notifyActivityChange();
+    const settleAggressiveInvalidation = async () => {
+      const sent = await recordedSend(deps.authorityRepository, row).catch(
+        (ledgerError: unknown) => (onError(ledgerError), null),
+      );
+      if (sent) {
+        const followed = applications.followSendLedger(
+          row.id,
+          row.attempt,
+          sent,
+        );
+        const currentState = applications.getApplication(row.id)?.state;
+        if (
+          followed ||
+          currentState === "submitted" ||
+          currentState === "uncertain"
+        ) {
+          if (sent.outcome === "submitted")
+            await closePage(row.id, row.attempt).catch(onError);
+          else waiting.delete(row.id);
+          return;
+        }
+      }
+      if (applications.getApplication(row.id)?.state === "submitting") {
+        applications.submissionUnknown(row.id, row.attempt);
+        waiting.delete(row.id);
+        return;
+      }
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+      });
+      await closePage(row.id, row.attempt).catch(onError);
+    };
     return run(row, controller.signal)
-      .then(() => {
+      .then(async () => {
+        if (
+          !stopped &&
+          controller.signal.reason instanceof AggressiveApprovalInvalidatedError
+        ) {
+          await settleAggressiveInvalidation();
+          return;
+        }
         // A run that returned while its row still says it is working leaves
         // nothing behind to settle it: that is our failure to report.
         if (stopped || controller.signal.aborted) return;
@@ -5148,6 +5682,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
       .catch(async (error) => {
         if (stopped) return;
+        if (
+          error instanceof AggressiveApprovalInvalidatedError ||
+          controller.signal.reason instanceof AggressiveApprovalInvalidatedError
+        ) {
+          await settleAggressiveInvalidation();
+          return;
+        }
         const requestRejected = getRejectedModelRequest(error) !== null;
         try {
           // A hold the row cannot take (it is already sending) falls
@@ -5163,7 +5704,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
         if (!controller.signal.aborted) onError(error);
         try {
-          await settleFailedRun(row, error, requestRejected);
+          await settleFailedRun(row, error, requestRejected, controller.signal);
         } catch (settleError) {
           // Settling threw partway: the row still must not stay working with
           // nothing left to finish it.
@@ -5172,15 +5713,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
       })
       .finally(() => {
-        if (active.get(row.id) === controller) active.delete(row.id);
-        try {
-          if (!stopped && currentDeclarations) {
-            const latest = applications.getApplication(row.id);
-            if (latest?.attempt === row.attempt)
-              recheckDeclarationQuestions(latest);
-          }
-        } catch (error) {
-          onError(error);
+        if (active.get(row.id) === controller) {
+          active.delete(row.id);
+          activeRunState.delete(row.id);
+          lostNetwork.delete(row.id);
         }
         wake();
         notifyActivityChange();
@@ -5192,6 +5728,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     row: ApplicationRow,
     error: unknown,
     requestRejected: boolean,
+    signal: AbortSignal,
   ): Promise<void> {
     // The run failed after the ledger recorded its send: the row says
     // what the ledger says, never Failed with Apply again on offer.
@@ -5231,6 +5768,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             : "The application could not finish."),
       });
     await closePage(row.id, row.attempt).catch(onError);
+    await requeueAfterNetworkLoss(row, signal);
   }
 
   /** The last settle when the ledger path itself threw: nothing stays working. */
@@ -5254,6 +5792,50 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       onError(fallbackError);
     }
   }
+
+  const reconcileInvalidatedAggressiveApplications = (
+    changedJobIds: readonly number[] | null,
+  ): void => {
+    const matchesChanged = (jobId: number) =>
+      changedJobIds === null || changedJobIds.includes(jobId);
+
+    for (const [id, controller] of active) {
+      const state = activeRunState.get(id);
+      if (!state || !matchesChanged(state.jobId)) continue;
+      if (state.artifact === null) continue;
+      if (matchesCurrentApprovedAggressive(state.jobId, state.artifact))
+        continue;
+      if (state.hasOpenPress()) continue;
+      const latest = applications.getApplication(id);
+      if (latest?.attempt === state.attempt && latest.state === "running") {
+        controller.abort(new AggressiveApprovalInvalidatedError());
+      }
+    }
+
+    // Unanswered questions survive edits, upgrades and restarts. Answering
+    // can put the same form back in the queue. Its next attempt will pick up
+    // the newly approved file, and claimNext waits for that approval.
+    for (const id of applications.unstartedAwaitingApproval(changedJobIds)) {
+      if (active.has(id) || personSends.has(id)) continue;
+      applications.stop(id, AGGRESSIVE_APPROVAL_REQUIRED_ERROR);
+    }
+    for (const app of applications.preparedForResumeReview(changedJobIds)) {
+      if (active.has(app.id) || personSends.has(app.id)) continue;
+      let reason = AGGRESSIVE_APPROVAL_REQUIRED_ERROR;
+      try {
+        const attachment = applications.getResumeArtifact(app.id, app.attempt);
+        if (attachment && matchesCurrentApprovedAggressive(app.jobId, attachment))
+          continue;
+      } catch {
+        // Keep other applications recoverable without logging the contents
+        // of a damaged file record.
+        reason = "Could not read the resume attached to this form. Review the file in Shortlisted and try again.";
+        onError(new Error(`Application ${app.id}, attempt ${app.attempt}: ${reason}`));
+      }
+      if (applications.stop(app.id, reason))
+        void closeAllPages(app.id, app.attempt).catch(onError);
+    }
+  };
 
   return {
     async start() {
@@ -5297,16 +5879,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applications.recoverPreparation();
       resumes.requeue();
       applications.needsYou.reconcileSavedQuestions();
+      // What waiting forms hold now, for telling them later what changed.
+      applications.factsRecheck.ensureSnapshot();
+      reconcileInvalidatedAggressiveApplications(null);
       for (const state of ["ready", "needs_you"] as const)
         for (const row of applications.listWorkInState(state, null))
           waiting.set(row.id, row.attempt);
       unsubscribe = jobs.onChange((change) => {
         if (change.cause === "settings") {
-          void withoutModelRequestYield(() =>
-            refreshDeclarationQuestions(),
-          ).catch(onError);
+          reconcileInvalidatedAggressiveApplications(null);
           wake();
           notifyActivityChange();
+          return;
+        }
+        if (change.cause === "profile") {
+          reconcileInvalidatedAggressiveApplications(null);
           return;
         }
         if (
@@ -5315,6 +5902,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           !change.stages.includes("shortlisted")
         )
           return;
+        if (change.cause === "resume") {
+          reconcileInvalidatedAggressiveApplications(change.ids);
+        }
         for (const [id, controller] of active) {
           const row = applications.getApplication(id);
           if (!row || row.state === "stopped") controller.abort();
@@ -5323,6 +5913,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         notifyActivityChange();
       });
       timer = setInterval(() => {
+        noteConnectivity();
         void watch().catch(onError);
         wake();
       }, 2_000);
@@ -5332,21 +5923,22 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         checksAllowed = 0;
         if (!retryRefusedApplications()) wake();
       });
-      const stopChecking = access().onRecheck(checkWithOneApplication);
+      const stopChecking = access().onRecheck(checkWithOneApplication, [
+        "apply",
+      ]);
       stopWatchingAccess = () => {
         stopHearing();
         stopChecking();
       };
       // Calls already went through since the app started: what the account
       // refused earlier goes again now.
-      if (access().status() === "available") retryRefusedApplications();
-      await refreshDeclarationQuestions().catch(onError);
+      const startupAccess = access().status();
+      checkAccessOnStart = startupAccess === "unknown";
+      if (startupAccess === "available") retryRefusedApplications();
       wake();
     },
     stop() {
       stopped = true;
-      currentDeclarations = null;
-      settingsRead++;
       browserReady = !deps.waitForBrowserReady;
       unsubscribe?.();
       unsubscribe = null;
@@ -5385,13 +5977,22 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
      */
     async sendPrepared(id: number, callId?: string): Promise<boolean> {
       const row = applications.getApplication(id);
+      const work = row ? applications.getWork(id) : null;
       if (
         !row ||
         row.state === "running" ||
-        !applications.getWork(id) ||
+        !work ||
         !jobs.getJob(row.jobId)
       )
         return false;
+      const existingArtifact =
+        work.resumeArtifact ?? applications.getResumeArtifact(id);
+      if (!matchesCurrentApprovedAggressive(row.jobId, existingArtifact)) {
+        if (applications.stop(row.id, AGGRESSIVE_APPROVAL_REQUIRED_ERROR)) {
+          await closeAllPages(row.id, row.attempt).catch(onError);
+        }
+        return false;
+      }
       const claimed = applications.claimPersonSend(
         id,
         row.attempt,
@@ -5486,9 +6087,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       notifyActivityChange();
       return operation;
     },
-    async stopApplication(id: number): Promise<boolean> {
+    /**
+     * Stops one application. The caller says who stopped it, and the row
+     * keeps that as its reason; without a cause the row records none.
+     */
+    async stopApplication(
+      id: number,
+      cause?: ApplicationStopCause,
+    ): Promise<boolean> {
       const row = applications.getApplication(id);
-      if (!row || !applications.stop(id)) return false;
+      if (
+        !row ||
+        !(cause ? applications.stopByCause(id, cause) : applications.stop(id))
+      )
+        return false;
       active.get(id)?.abort();
       const sent =
         row.attempt > 0
@@ -5532,10 +6144,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   ): Promise<OpenApplicationResult> {
     const row = applications.getApplication(id);
     if (!row) return { opened: false, retained: false };
+    const unavailable = { opened: false, retained: false };
+    const stillReady = () => {
+      const latest = applications.getApplication(id);
+      return latest?.state === "ready" && latest.attempt === row.attempt;
+    };
     let retainedAttempt = row.attempt;
     let key = applicationIdentity(id, retainedAttempt).resultId;
-    // Focus only a live retained page. Snapshot restoration can refill fields;
-    // Open must never run preparation, replay answers or change the saved mode.
+    // Prefer the exact live page, including a person-held earlier attempt.
+    // Open never runs preparation, changes mode or authorizes a send.
     let retained = await browser
       .focusRetainedApplicationPage?.("target_site", key)
       .catch((error: unknown) => {
@@ -5562,6 +6179,46 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
       }
     }
+    if (row.state === "ready" && !stillReady()) return unavailable;
+    if (
+      !retained &&
+      row.state === "ready" &&
+      browser.getApplicationPageState &&
+      browser.reopenApplicationPage
+    ) {
+      // ADR 0055: the browser can reconstruct a verified native form and
+      // its files without the model. A plain URL would lose all that work.
+      let page = await browser.getApplicationPageState("target_site", key);
+      if (!stillReady() || page.resultId !== key) return unavailable;
+      const hadForm = page.state !== "needs_preparing";
+      if (hadForm) {
+        page = await browser.reopenApplicationPage("target_site", key);
+        if (!stillReady() || page.resultId !== key) return unavailable;
+      }
+      retained = page.state === "open" && !page.reason;
+      if (page.reason === "application_finished") return unavailable;
+      if (page.reason === "attachment_unavailable")
+        throw new Error(
+          "The saved attachment is unavailable. Prepare the application again.",
+        );
+      if (page.reason === "form_changed")
+        throw new Error(
+          "The employer’s form changed. Prepare the application again.",
+        );
+      if (
+        page.reason === "reopen_failed" ||
+        (!retained && page.state !== "needs_preparing")
+      )
+        throw new Error(
+          "Could not reopen the saved form. Try opening it again.",
+        );
+      // A legacy application without a snapshot can still open its URL.
+      // Never substitute that URL for a form lost during restoration.
+      if (!retained && (hadForm || page.reason !== "no_snapshot"))
+        throw new Error(
+          "This form could not be restored. Prepare the application again.",
+        );
+    }
     const access =
       row.state === "needs_you" || row.state === "blocked"
         ? applications.needsYou
@@ -5580,6 +6237,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             handoff.error || "Could not hand off the application page.",
           );
         const live = applications.getApplication(id);
+        if (
+          row.state === "ready" &&
+          (live?.attempt !== row.attempt || live.state !== "ready")
+        )
+          return unavailable;
         if (
           live &&
           live.attempt === row.attempt &&
@@ -5801,9 +6463,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       UNCERTAIN_SEND_CHECK_INSTRUCTION,
     ];
     if (earlierSend.length > 0) {
+      // Earlier records of the same call (a confirmation the person reopened
+      // for checking) are facts the check needs: what was observed then, and
+      // why it is open again.
+      const sendRecords = (
+        await deps.authorityRepository.listSubmissionOutcomeRecords({
+          jobId: String(row.jobId),
+        })
+      ).flatMap((record) => {
+        const parsed = SubmissionOutcomeRecordSchema.safeParse(record);
+        return parsed.success ? [parsed.data] : [];
+      });
       for (const send of earlierSend) {
+        const earlierRecords = sendRecords
+          .filter(
+            (record) =>
+              record.idempotencyKey === send.idempotencyKey &&
+              record.id !== send.id,
+          )
+          .map(
+            (record) =>
+              `${record.outcome} at ${record.verifiedAt ?? record.attemptedAt}: ${record.evidence.map((entry) => entry.summary).join(" ") || "no evidence text"}`,
+          );
+        const reopened =
+          send.browserAction?.reason === REOPENED_FOR_CHECK_REASON
+            ? ` ${send.evidence.map((entry) => entry.summary).join(" ")}`
+            : "";
         instructions.push(
-          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it. Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
+          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it.${reopened}${earlierRecords.length ? ` Earlier records of this call: ${earlierRecords.join(" | ")}` : ""} Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
         );
       }
     } else {
@@ -5843,6 +6530,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       readBrowserPermissions: async () =>
         browserAgentPermissionsOf((await deps.readInputs()).settings),
       applyAllowedOrigins: [...allowedOrigins],
+      representMe: behavior.representMe,
       preApprovedAttestationKinds: behavior.preApprovedDeclarations,
       salaryDisclosure: settings.salaryDisclosure ?? "pause_for_user",
       authorizeReviewedApplicationOrigin: (nextOrigin) => {

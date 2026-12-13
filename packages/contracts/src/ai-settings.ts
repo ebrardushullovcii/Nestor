@@ -278,6 +278,12 @@ export type AiEffectiveRoute = z.infer<typeof AiEffectiveRouteSchema>;
 export const AiProviderControlStateSchema = z.object({
   settings: AiProviderSettingsSchema,
   effective: AiEffectiveRouteSchema,
+  /** Present only when writing has its own route. This is the model used for resume import. */
+  writing: AiEffectiveRouteSchema.pick({
+    providerId: true,
+    model: true,
+    hasApiKey: true,
+  }).optional(),
   encryptionAvailable: z.boolean(),
   keys: z.array(AiProviderKeyStatusSchema),
   envSummary: z.object({

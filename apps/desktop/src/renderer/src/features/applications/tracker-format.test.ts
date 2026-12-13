@@ -1,12 +1,17 @@
+import { AI_ACCESS_MESSAGES, APPLICATION_NOT_SENT_BY_PERSON } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
 
 import { getAttemptLabel } from "@renderer/features/job-finder/lib/job-finder-utils";
 import {
+  describeDue,
+  describeDueTime,
   describeNext,
   describeSince,
   describeStatus,
   WORK_HINT,
 } from "./tracker-format";
+import { formatTime } from "@renderer/features/job-finder/lib/format-date";
+import { toLocalInput } from "./application-detail";
 
 describe("tracker-format blocked handoff copy", () => {
   it("explains that a blocked application is waiting in Needs you with the link and resume file", () => {
@@ -113,6 +118,30 @@ describe("tracker-format unified declined application state", () => {
     }
   });
 
+  it("distinguishes a correction and an AI account pause from an ordinary failed attempt", () => {
+    const corrected = {
+      status: "not_sent",
+      work: "failed",
+      workError: APPLICATION_NOT_SENT_BY_PERSON,
+    } as const;
+    expect(describeStatus(corrected)).toEqual({ label: "Not sent", tone: "neutral" });
+    expect(getAttemptLabel("failed", corrected.workError)).toBe("Not sent");
+    const waiting = {
+      status: "applying",
+      work: "failed",
+      workError: AI_ACCESS_MESSAGES.authentication,
+    } as const;
+    expect(describeStatus(waiting)).toEqual({
+      label: "Waiting for AI access",
+      tone: "warning",
+    });
+    expect(getAttemptLabel("failed", waiting.workError)).toBe("Waiting for AI access");
+    expect(describeNext({ ...waiting, nextAt: null, nextTitle: null })).toEqual({
+      text: "Check AI account",
+      act: true,
+    });
+  });
+
   it("formats persisted not_sent tracker rows truthfully", () => {
     expect(
       describeStatus({
@@ -156,5 +185,90 @@ describe("tracker-format unified declined application state", () => {
         nextTitle: null,
       }),
     ).toBeNull();
+  });
+});
+
+describe("tracker-format follow-up dates", () => {
+  // Local wall-clock times, so these hold in every time zone.
+  const at = (day: number, hour: number, minute = 0) =>
+    new Date(2026, 11, day, hour, minute).getTime();
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  it("counts calendar days, not 24-hour spans", () => {
+    const lateEvening = at(13, 23);
+    // Ten hours away but tomorrow morning: rounding said "Today".
+    expect(describeDue(iso(at(14, 9)), lateEvening)).toBe("Tomorrow");
+    expect(describeDue(iso(at(13, 23, 30)), lateEvening)).toBe("Today");
+    const morning = at(13, 8);
+    // 38 hours away is still tomorrow: rounding said "In 2 days".
+    expect(describeDue(iso(at(14, 22)), morning)).toBe("Tomorrow");
+    expect(describeDue(iso(at(16, 7)), morning)).toBe("In 3 days");
+  });
+
+  it("says due now only for today, and names the day of an older open one", () => {
+    const now = at(13, 12);
+    expect(describeDue(iso(at(13, 9)), now)).toBe("Due now");
+    expect(describeDue(iso(at(13, 0, 0)), now)).toBe("Due now");
+    expect(describeDue(iso(at(12, 23, 59)), now)).toMatch(/^Due (?!now)/u);
+    expect(describeDue(iso(at(1, 9)), now)).toMatch(/^Due Dec 1/u);
+    expect(describeDue("not a date", now)).toBe("");
+  });
+
+  it("keeps the time under the same word Applications uses, so Home reads the same", () => {
+    const now = at(13, 12);
+    const time = (h: number, m = 0) => formatTime(at(13, h, m));
+    // Later today and tomorrow: the word names the day, so only the time.
+    expect(describeDue(iso(at(13, 22, 36)), now)).toBe("Today");
+    expect(describeDueTime(iso(at(13, 22, 36)), now)).toBe(
+      time(22, 36),
+    );
+    expect(describeDue(iso(at(14, 10)), now)).toBe("Tomorrow");
+    expect(describeDueTime(iso(at(14, 10)), now)).toBe(
+      time(10),
+    );
+    // Further out the date joins the time.
+    expect(describeDue(iso(at(16, 14, 30)), now)).toBe("In 3 days");
+    expect(describeDueTime(iso(at(16, 14, 30)), now)).toMatch(/^Dec 16, /u);
+    // Overdue keeps its time under "Due now" or "Due Dec 7".
+    expect(describeDue(iso(at(7, 9)), now)).toBe("Due Dec 7");
+    expect(describeDueTime(iso(at(7, 9)), now)).toBe(
+      time(9),
+    );
+    expect(describeDueTime(null, now)).toBe("");
+    expect(describeDueTime("not a date", now)).toBe("");
+  });
+
+  it("turns a quiet Applied row into the person's step, but not one with a reminder set", () => {
+    const now = at(13, 12);
+    const quiet = {
+      status: "applied" as const,
+      work: null,
+      nextAt: null,
+      nextTitle: null,
+      statusAt: iso(now - 20 * 86_400_000),
+    };
+    expect(describeNext(quiet, now)).toEqual({
+      text: "No news for 20 days",
+      act: true,
+    });
+    expect(
+      describeNext({ ...quiet, statusAt: iso(now - 3 * 86_400_000) }, now),
+    ).toEqual({ text: "Waiting for a reply", act: false });
+    expect(
+      describeNext(
+        { ...quiet, nextAt: iso(at(15, 9)), nextTitle: "Chase" },
+        now,
+      ),
+    ).toEqual({ text: "In 2 days: Chase", act: true });
+    expect(describeNext({ ...quiet, archivedAt: iso(now) }, now)?.text).toBe(
+      "Waiting for a reply",
+    );
+  });
+
+  it("round-trips a stored time through the edit field in local time", () => {
+    const stored = iso(at(14, 9, 30));
+    expect(toLocalInput(stored)).toBe("2026-12-14T09:30");
+    expect(new Date(toLocalInput(stored)).toISOString()).toBe(stored);
+    expect(toLocalInput(null)).toBe("");
   });
 });

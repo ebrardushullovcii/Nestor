@@ -32,6 +32,7 @@ vi.mock("@renderer/features/job-lists/use-site-page", () => {
     enabledTotal: 0,
     nextCursor: null,
     counts: { all: 0, enabled: 0, disabled: 0, needs_attention: 0 },
+    loaded: true,
     loading: false,
     error: null,
     pageIndex: 0,

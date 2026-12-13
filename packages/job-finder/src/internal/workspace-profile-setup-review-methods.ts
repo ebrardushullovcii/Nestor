@@ -1,4 +1,5 @@
 import {
+  applyCompensationPreferenceChange,
   CandidateProfessionalSummarySchema,
   CandidateProfileSchema,
   CandidateWorkEligibilitySchema,
@@ -300,19 +301,48 @@ export function createWorkspaceProfileSetupReviewMethods(input: {
         }
       } else if (targetItem.target.domain === "search_preferences") {
         const key = targetItem.target.key as keyof JobSearchPreferences;
-        const currentValue = nextSearchPreferences[key];
-        const clearedValue = Array.isArray(currentValue)
-          ? []
-          : typeof currentValue === "number"
-            ? null
-            : null;
+        if (key === "salaryCurrency") {
+          nextSearchPreferences = normalizeSearchPreferences(
+            JobSearchPreferencesSchema.parse({
+              ...nextSearchPreferences,
+              salaryCurrency: null,
+              compensation: applyCompensationPreferenceChange(
+                nextSearchPreferences.compensation,
+                { currency: null, currencyStatus: "needs_clarification" },
+              ),
+            }),
+          );
+        } else if (key === "compensation") {
+          nextSearchPreferences = normalizeSearchPreferences(
+            JobSearchPreferencesSchema.parse({
+              ...nextSearchPreferences,
+              minimumSalaryUsd: null,
+              targetSalaryUsd: null,
+              salaryCurrency: null,
+              compensation: {
+                minimum: null,
+                maximum: null,
+                interval: "year",
+                currency: null,
+                currencyStatus: "needs_clarification",
+              },
+            }),
+          );
+        } else {
+          const currentValue = nextSearchPreferences[key];
+          const clearedValue = Array.isArray(currentValue)
+            ? []
+            : typeof currentValue === "number"
+              ? null
+              : null;
 
-        nextSearchPreferences = normalizeSearchPreferences(
-          JobSearchPreferencesSchema.parse({
-            ...nextSearchPreferences,
-            [key]: clearedValue,
-          }),
-        );
+          nextSearchPreferences = normalizeSearchPreferences(
+            JobSearchPreferencesSchema.parse({
+              ...nextSearchPreferences,
+              [key]: clearedValue,
+            }),
+          );
+        }
       } else if (targetItem.target.domain === "work_eligibility") {
         const currentValue =
           nextProfile.workEligibility[

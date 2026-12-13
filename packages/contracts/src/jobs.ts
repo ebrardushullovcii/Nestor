@@ -67,9 +67,9 @@ export const SavedJobReviewSchema = z.enum([
 export type SavedJobReview = z.infer<typeof SavedJobReviewSchema>;
 
 export const ShortlistStatusSchema = z.enum([
-  "can_apply", "resume_ready", "on_demand", "ready", "needs_you", "uncertain",
-  "applying", "apply_failed", "stopped", "writing", "paused", "waiting",
-  "write_failed", "unverified", "place", "person_exclusion", "mismatch", "closed", "not_a_listing",
+  "can_apply", "needs_approval", "approved_ready", "resume_ready", "on_demand", "ready", "needs_you", "uncertain",
+  "applying", "apply_paused", "apply_failed", "not_sent", "stopped", "writing", "paused", "waiting",
+  "ai_access", "write_failed", "unverified", "place", "person_exclusion", "mismatch", "closed", "not_a_listing",
 ]);
 export type ShortlistStatus = z.infer<typeof ShortlistStatusSchema>;
 
@@ -604,6 +604,8 @@ export const JobSearchProgressSchema = z.object({
   failed: z.number(),
   /** Sites a Quick search left with more listings to read. */
   partial: z.number(),
+  /** Sites stopped before finishing when the person ended the search early. */
+  stopped: z.number().int().nonnegative().optional(),
 });
 
 export type JobSearchProgress = z.infer<typeof JobSearchProgressSchema>;
@@ -615,6 +617,12 @@ export const JobSearchStatusSchema = z.object({
   fitError: z.string().nullable().optional(),
   fitChecking: z.number().int().nonnegative().optional(),
   fitRechecking: z.number().int().nonnegative().optional(),
+  /** Open Found jobs with an earlier view-deferred score (fit_stale = 4). */
+  fitDeferred: z.number().int().nonnegative().optional(),
+  /** True while background or manual fit scoring is yielding to active Apply work. */
+  fitWaitingOnApply: z.boolean().optional(),
+  /** Jobs scored so far in the current standalone fit pass. */
+  fitPassScored: z.number().int().nonnegative().optional(),
   search: JobSearchRecordSchema.nullable(),
   /**
    * The search stopped taking new work after an AI provider refusal.
@@ -650,7 +658,11 @@ export const JobFitSummarySchema = z.object({
 });
 export type JobFitSummary = z.infer<typeof JobFitSummarySchema>;
 
-export const rescoreSavedScopeValues = ["found", "found_and_hidden"] as const;
+export const rescoreSavedScopeValues = [
+  "missing_and_stale",
+  "found",
+  "found_and_hidden",
+] as const;
 export const RescoreSavedScopeSchema = z.enum(rescoreSavedScopeValues);
 export type RescoreSavedScope = z.infer<typeof RescoreSavedScopeSchema>;
 
@@ -677,6 +689,8 @@ export const RescoreSavedJobsPreviewSchema = z.object({
   cachedCount: z.number().int().nonnegative(),
   deferredCount: z.number().int().nonnegative(),
   alreadyQueuedCount: z.number().int().nonnegative(),
+  /** Subset of alreadyQueuedCount with no stored score yet (fit_score = -1). */
+  unscoredCount: z.number().int().nonnegative().optional(),
   estimatedBatches: z.number().int().nonnegative(),
   estimatedInputTokens: z.number().int().nonnegative(),
   estimatedCachedInputTokens: z.number().int().nonnegative(),

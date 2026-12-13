@@ -44,19 +44,33 @@ afterEach(() => {
 test("Guided setup shows a new profile's full access, each switch on and each one saves alone", async () => {
   const preferences = createPreferencesStore(store);
   render(<SetupAgentPermissions />);
-  const names = [
+  const defaultOnNames = [
     "Solve CAPTCHAs",
     "Sign in to websites",
     "Use Google to sign in or sign up",
     "Create website accounts",
     "Answer pay questions",
   ];
-  for (const name of names)
+  for (const name of defaultOnNames)
     expect(
       (await screen.findByRole("switch", { name })).getAttribute(
         "aria-checked",
       ),
     ).toBe("true");
+  // Expanded representation is an explicit affirmative opt-in (starts OFF).
+  const representSwitch = screen.getByRole("switch", {
+    name: "Let Nestor represent me",
+  });
+  expect(representSwitch.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(representSwitch);
+  await waitFor(() =>
+    expect(preferences.settings.read().aiBehavior?.applying.representMe).toBe(
+      true,
+    ),
+  );
+  await waitFor(() =>
+    expect(representSwitch.hasAttribute("disabled")).toBe(false),
+  );
   // One plain line each says what it lets the agent do.
   expect(
     screen.getByText(/Makes an account when a site needs one/),

@@ -4,6 +4,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAiUsageStore, openJobStore } from "@nestor/db/job-store";
 import {
+  aiAccessBlocks,
+  aiAccessStatus,
+  onAiAccessRecheck,
+  resetAiAccessState,
+} from "@nestor/ai-providers/access-state";
+import {
   createOpenAiCompatibleJobFinderAiClient,
   withModelUsageContext,
 } from "@nestor/ai-providers";
@@ -52,6 +58,7 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  resetAiAccessState();
   detachAiUsageSink();
   vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
@@ -64,6 +71,74 @@ afterEach(() => {
 });
 
 describe("AiCredentialsVault and ai-provider-control", () => {
+  it("retries one waiting task when the refusing account is replaced, without claiming it worked", async () => {
+    const store = openJobStore(":memory:");
+    try {
+      const service = createAiProviderControlService({
+        store,
+        vault: new AiCredentialsVault(
+          path.join(makeTempDir(), "ai-provider-keys.json"),
+          fakeEncryption(),
+        ),
+        env: {
+          NESTOR_AI_API_KEY: "refused-test-key",
+          NESTOR_AI_BASE_URL: "https://opencode.ai/zen/go/v1",
+          NESTOR_AI_MODEL: "deepseek-v4.1-flash",
+        },
+      });
+      const request = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () =>
+          Response.json(
+            { error: { message: "Insufficient balance." } },
+            { status: 402 },
+          ),
+        );
+      const call = () => {
+        const route = service.resolveRouting().primary;
+        return createOpenAiCompatibleJobFinderAiClient({
+          ...route,
+          apiKey: route.apiKey!,
+          streaming: false,
+        }).chatWithTools([{ role: "user", content: "test" }], []);
+      };
+      await expect(call()).rejects.toThrow();
+      expect(aiAccessStatus()).toBe("blocked");
+      const recheck = vi.fn(() => true);
+      const other = vi.fn(() => true);
+      onAiAccessRecheck(recheck);
+      onAiAccessRecheck(other);
+      service.saveApiKey({ providerId: "openai", apiKey: "unused-test-key" });
+      service.saveApiKey({
+        providerId: "opencode_go",
+        apiKey: "refused-test-key",
+      });
+      expect(recheck).not.toHaveBeenCalled();
+      expect(aiAccessBlocks()).toHaveLength(1);
+      await expect(call()).rejects.toThrow();
+      expect(request).toHaveBeenCalledTimes(1);
+
+      service.saveApiKey({
+        providerId: "opencode_go",
+        apiKey: "replacement-test-key",
+      });
+      expect(aiAccessStatus()).toBe("unknown");
+      expect(aiAccessBlocks()).toEqual([]);
+      expect(recheck).toHaveBeenCalledOnce();
+      expect(other).not.toHaveBeenCalled();
+      request.mockResolvedValueOnce(
+        Response.json({
+          choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+        }),
+      );
+      await call();
+      expect(aiAccessStatus()).toBe("available");
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      store.close();
+    }
+  });
+
   it("encrypts API keys outside SQLite, masks metadata, refuses plaintext when keychain is unavailable, and supports hybrid routing", () => {
     const dir = makeTempDir();
     const keyFile = path.join(dir, "ai-provider-keys.json");
@@ -136,6 +211,11 @@ describe("AiCredentialsVault and ai-provider-control", () => {
         },
       });
       const routing = service.resolveRouting();
+      expect(service.getState().writing).toEqual({
+        providerId: "openai",
+        model: "gpt-6.2-sol",
+        hasApiKey: true,
+      });
       expect(routing.useLegacyEnvClient).toBe(false);
       expect(routing.primary).toMatchObject({
         apiKey: "oc-env-key-7788",
@@ -153,6 +233,8 @@ describe("AiCredentialsVault and ai-provider-control", () => {
 
       // Clearing saved key removes it cleanly, and a cross-provider stage without its own key never inherits the primary key.
       const afterClear = service.clearApiKey({ providerId: "openai" });
+      expect(afterClear.effective.hasApiKey).toBe(true);
+      expect(afterClear.writing?.hasApiKey).toBe(false);
       expect(
         afterClear.keys.find((item) => item.providerId === "openai"),
       ).toMatchObject({

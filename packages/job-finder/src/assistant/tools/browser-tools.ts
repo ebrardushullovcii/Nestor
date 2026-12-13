@@ -144,7 +144,7 @@ function refuseFinalSend(
   if (name === "click" && ref) {
     const action = observation.actions.find((entry) => entry.ref === ref);
     if (action?.kind === "final") {
-      return `"${action.label}" sends this application. Sending goes through apply_here and send_applications, so it is checked and recorded; it is not pressed from the browser tools.`;
+      return `"${action.label}" sends this application. Sending goes through apply_here, apply_to_jobs and send_application, so it is checked and recorded; it is not pressed from the browser tools.`;
     }
   }
   if (
@@ -153,7 +153,7 @@ function refuseFinalSend(
     args.key.split("+").some((key) => key.toLowerCase() === "enter") &&
     observation.actions.some((entry) => entry.kind === "final")
   ) {
-    return "Pressing Enter in this form could send the application. Sending goes through apply_here and send_applications.";
+    return "Pressing Enter in this form could send the application. Sending goes through apply_here, apply_to_jobs and send_application.";
   }
   return null;
 }
@@ -197,7 +197,7 @@ function forwardedTool(name: string): AssistantToolDefinition | null {
       ) {
         throw new AssistantToolError(
           "refused",
-          "This tab holds a prepared application. Use retry_application with openPage:true to edit its exact form. Use browser_open for unrelated pages.",
+          "This tab holds a prepared application. Use browser_use_application to inspect it or open_application to show its exact form. Use browser_open for unrelated pages.",
         );
       }
       if (name !== "observe" && !tools.state.observation) {

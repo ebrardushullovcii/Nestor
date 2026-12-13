@@ -177,11 +177,22 @@ function existingScalarValueForCandidate(
       return searchPreferences.employmentTypes;
     case "search_preferences.compensation":
       return searchPreferences.compensation.minimum === null &&
+        searchPreferences.compensation.maximum === null &&
         searchPreferences.compensation.currency === null
         ? null
         : searchPreferences.compensation;
     case "search_preferences.salaryCurrency":
-      return searchPreferences.salaryCurrency;
+      if (
+        searchPreferences.compensation.currencyStatus ===
+          "needs_clarification" &&
+        !searchPreferences.compensation.currency
+      ) {
+        return null;
+      }
+      return (
+        searchPreferences.compensation.currency ??
+        searchPreferences.salaryCurrency
+      );
     case "work_eligibility.authorizedWorkCountries":
       return profile.workEligibility.authorizedWorkCountries;
     case "work_eligibility.requiresVisaSponsorship":
@@ -452,6 +463,19 @@ function scalarValueMatchesWorkspace(
     );
   }
 
+  return scalarValueMatchesCandidate(
+    currentValue,
+    candidate,
+    profile.currentCity,
+  );
+}
+
+/** Use the same comparison for a saved value and an earlier reading of the document. */
+export function scalarValueMatchesCandidate(
+  currentValue: unknown,
+  candidate: ResumeImportFieldCandidate,
+  currentCity?: string | null,
+): boolean {
   if (
     candidate.target.section === "identity" &&
     candidate.target.key === "yearsExperience"
@@ -503,8 +527,8 @@ function scalarValueMatchesWorkspace(
       if (normalizedCurrent === normalizedCandidate) {
         return true;
       }
-      const savedCity = profile.currentCity
-        ? normalizeLocationForComparison(profile.currentCity)
+      const savedCity = currentCity
+        ? normalizeLocationForComparison(currentCity)
         : "";
       return Boolean(savedCity && normalizedCandidate === savedCity);
     }
@@ -1642,11 +1666,22 @@ function promoteImportCandidatesIntoEmptyProfile(
       : replacesExistingList
         ? freshStart || existingIsEmpty
         : freshStart || isListTarget(candidate) || existingIsEmpty;
+    const existingPayNeedsCurrencyClarification =
+      candidate.target.section === "search_preferences" &&
+      candidate.target.key === "salaryCurrency" &&
+      (searchPreferences.compensation.minimum !== null ||
+        searchPreferences.compensation.maximum !== null) &&
+      !searchPreferences.compensation.currency &&
+      searchPreferences.compensation.currencyStatus === "needs_clarification";
     if (
       !eligible ||
-      (["employmentTypes", "compensation", "limitedWorkPermissions"].includes(
-        candidate.target.key,
-      ) &&
+      existingPayNeedsCurrencyClarification ||
+      ([
+        "employmentTypes",
+        "compensation",
+        "salaryCurrency",
+        "limitedWorkPermissions",
+      ].includes(candidate.target.key) &&
         scalarValueConflictsWithWorkspace(
           profile,
           searchPreferences,
@@ -2132,7 +2167,7 @@ function listCandidateMatchesWorkspace(
 
 // Record identity means the same role or school, not the same saved facts.
 // An import may omit saved details, but new or changed details need review.
-function recordDetailsAlreadySaved(
+export function recordDetailsAlreadySaved(
   saved: Record<string, unknown>,
   incoming: ResumeImportFieldCandidate["value"],
 ): boolean {
@@ -2256,11 +2291,23 @@ function recordCandidateMatchesWorkspace(
   experiences: readonly CandidateExperience[] = profile.experiences,
 ): boolean {
   if (candidate.target.section === "experience") {
-    return profile.experiences.some(
-      (record) =>
-        areEquivalentExperienceRecords(record, candidate.value) &&
-        recordDetailsAlreadySaved(record, candidate.value),
-    );
+    const incoming = candidate.value;
+    if (!isObject(incoming)) return false;
+    return profile.experiences.some((record) => {
+      if (!recordDetailsAlreadySaved(record, incoming)) return false;
+      if (areEquivalentExperienceRecords(record, incoming)) return true;
+
+      // The text and page readers can return the same undated role in
+      // different stages. Compare the facts in both directions so a second
+      // stint or a more detailed reading still reaches review.
+      return Boolean(
+        !record.startDate &&
+        !record.endDate &&
+        recordFieldText(incoming, "companyName") &&
+        recordFieldText(incoming, "title") &&
+        recordDetailsAlreadySaved(incoming, record),
+      );
+    });
   }
 
   if (candidate.target.section === "education") {
@@ -3172,7 +3219,7 @@ function normalizeContactLinkCandidate(
   return { ...candidate, value, normalizedValue: value, valuePreview: value };
 }
 
-function normalizeLinkForComparison(value: unknown): string | null {
+export function normalizeLinkForComparison(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
   }

@@ -295,3 +295,79 @@ it("explains how to proceed when all Windows direct browser password rows are di
     "Use Import password CSV above, or sign in on the site in Nestor’s browser",
   );
 });
+
+it("clearly labels succeeded, already-up-to-date, and cancelled password import outcomes", async () => {
+  const { bridge, passwords, listSources } = setup();
+  listSources.mockResolvedValue({
+    sources: [
+      {
+        id: "mac-chrome",
+        browser: "chrome",
+        browserLabel: "Google Chrome",
+        profileLabel: "Default",
+        supported: true,
+        note: "macOS asks once for Keychain access to read browser cookies.",
+        passwordImport: {
+          supported: true,
+          note: "macOS asks for Keychain access to read saved passwords.",
+        },
+      },
+    ],
+    note: null,
+  });
+  passwords.importFromBrowser
+    .mockResolvedValueOnce({
+      status: "cancelled",
+      added: 0,
+      updated: 0,
+      skipped: 0,
+      message: "Keychain access was not granted.",
+    })
+    .mockResolvedValueOnce({
+      status: "imported",
+      added: 0,
+      updated: 0,
+      skipped: 2,
+      counts: {
+        added: 0,
+        updated: 0,
+        upgradedToHttps: 0,
+        alreadySaved: 2,
+        locked: 0,
+        unsupportedEncryption: 0,
+        unreadable: 0,
+        androidApp: 0,
+        unsupportedOrigin: 0,
+        invalid: 0,
+        couldNotSave: 0,
+      },
+      message: "All readable logins were already saved in Nestor.",
+    });
+
+  render(<BrowserPasswordPanel bridge={bridge} tabId="tab" close={vi.fn()} />);
+  expect(
+    await screen.findByText(
+      /kept even if you close the Job Finder browser\. Separate from cookie import/i,
+    ),
+  ).toBeTruthy();
+
+  fireEvent.click(await screen.findByText("Import directly from a browser"));
+  const chromeButton = screen.getByRole<HTMLButtonElement>("button", {
+    name: /Google Chrome\s*Default/,
+  });
+
+  fireEvent.click(chromeButton);
+  const cancelled = await screen.findByRole("status");
+  expect(
+    cancelled.getAttribute("data-browser-password-import-outcome"),
+  ).toBe("cancelled");
+  expect(cancelled.textContent).toContain("Password import cancelled");
+
+  await waitFor(() => expect(chromeButton.disabled).toBe(false));
+  fireEvent.click(chromeButton);
+  const upToDate = await screen.findByRole("status");
+  expect(upToDate.getAttribute("data-browser-password-import-outcome")).toBe(
+    "imported",
+  );
+  expect(upToDate.textContent).toContain("No new passwords needed");
+});

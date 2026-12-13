@@ -1,6 +1,7 @@
 import {
   getAiProviderAccessFailure,
   getRejectedModelRequest,
+  isAiProviderAccessMessage,
   isAiProviderRateLimited,
   isAiServiceBusy,
 } from "@nestor/ai-providers";
@@ -12,9 +13,13 @@ import {
 import type { JobStore, ResumeStore } from "@nestor/db/job-store";
 import {
   listingIdentity,
+  PostingAccessBlockedError,
+  PostingAiAccessError,
   type PostingReader,
 } from "../internal/browser-listing-read";
 import { recordEmployerPageLocation } from "../job-search/employer-page-location";
+
+export { PostingAccessBlockedError, PostingAiAccessError };
 
 const words = (value: string) =>
   value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -36,7 +41,7 @@ class PostingVerdictError extends Error {
 
   constructor(
     category: ResumePostingResult["category"],
-    detail: string | { reason: string },
+    detail: string | { reason: string; exclusionKind?: ResumePostingResult["exclusionKind"] },
   ) {
     const reason = typeof detail === "string" ? detail : detail.reason;
     super(
@@ -44,7 +49,13 @@ class PostingVerdictError extends Error {
         ? detail
         : resumePostingMessage({ category, reason }),
     );
-    this.postingResult = { category, reason };
+    this.postingResult = {
+      category,
+      reason,
+      ...(category === "person_exclusion" && typeof detail !== "string" && detail.exclusionKind
+        ? { exclusionKind: detail.exclusionKind }
+        : {}),
+    };
   }
 }
 
@@ -86,14 +97,34 @@ export class PostingVerificationTransientError extends Error {
  */
 export class PostingIneligibleError extends PostingVerdictError {
   override name = "PostingIneligibleError";
+  readonly exclusionKind?: "duplicate" | "cooldown" | "language" | undefined;
+
+  constructor(
+    category: ResumePostingResult["category"],
+    detail:
+      | string
+      | {
+          reason: string;
+          exclusionKind?: "duplicate" | "cooldown" | "language" | undefined;
+        },
+  ) {
+    super(category, detail);
+    if (typeof detail !== "string" && detail.exclusionKind) {
+      this.exclusionKind = detail.exclusionKind;
+    }
+  }
 }
 
 /** True for recoverable live-read failures (unreadable bot walls / transient errors), never model verdicts. */
 export function isRecoverablePostingReadError(
   error: unknown,
-): error is PostingUnreadableError | PostingVerificationTransientError {
+): error is
+  | PostingUnreadableError
+  | PostingAccessBlockedError
+  | PostingVerificationTransientError {
   return (
     error instanceof PostingUnreadableError ||
+    error instanceof PostingAccessBlockedError ||
     error instanceof PostingVerificationTransientError
   );
 }
@@ -225,10 +256,13 @@ export function createResumeListingReader(deps: {
         error instanceof PostingClosedError ||
         error instanceof PostingIneligibleError ||
         error instanceof PostingMismatchError ||
+        error instanceof PostingAccessBlockedError ||
+        error instanceof PostingAiAccessError ||
         error instanceof PostingUnreadableError ||
         error instanceof PostingVerificationTransientError ||
         getRejectedModelRequest(error) ||
         getAiProviderAccessFailure(error) ||
+        (error instanceof Error && isAiProviderAccessMessage(error.message)) ||
         isAiProviderRateLimited(error) ||
         isAiServiceBusy(error)
       ) {

@@ -63,6 +63,13 @@ export interface JobFinderDocumentManager {
   renderResumeDocxArtifact?(input: {
     renderDocument: ResumeRenderDocument;
     profile: CandidateProfile;
+    /** Optional employer-facing filename matching the companion PDF stem. */
+    fileName?: string | null;
+  }): Promise<RenderedLetterArtifact>;
+  /** Retains an immutable byte-identical copy of an uploaded Word resume. */
+  retainResumeDocxArtifact?(input: {
+    fileName: string;
+    bytes: Uint8Array;
   }): Promise<RenderedLetterArtifact>;
   /**
    * Renders a cover or motivation letter to a file, through the same path the

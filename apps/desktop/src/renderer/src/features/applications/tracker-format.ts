@@ -1,5 +1,7 @@
 import {
+  APPLICATION_NOT_SENT_BY_PERSON,
   CLOSED_TRACKER_STATUSES,
+  TRACKER_QUIET_DAYS,
   TRACKER_STATUS_LABEL,
   type ApplicationWorkState,
   type JobChange,
@@ -12,10 +14,12 @@ import {
 import {
   formatDate,
   formatDateTime,
+  formatTime,
 } from "@renderer/features/job-finder/lib/format-date";
 import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
 import { effectiveApplicationWorkState } from "@renderer/features/job-finder/lib/application-work-state";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
+import { aiAccessWait } from "./ai-access-wait";
 
 /** The tracker includes queued/unsent applications as well as sent ones. */
 export function affectsTracker(change: JobChange): boolean | "immediate" {
@@ -53,7 +57,7 @@ export const STAGE_GROUPS: readonly {
   // Terminal attempts have their own place, separate from active work.
   {
     id: "not_sent",
-    label: "Could not apply",
+    label: TRACKER_STATUS_LABEL.not_sent,
     statuses: ["not_sent"],
     onlyWhenAny: true,
   },
@@ -131,7 +135,7 @@ export function shownGroups(counts: TrackerStatusCounts) {
 /** True when an unarchived Applied row has gone quiet for at least `quietDays`. */
 export function isQuietAppliedRow(
   row: Pick<TrackerRow, "status" | "statusAt" | "archivedAt">,
-  quietDays = 14,
+  quietDays = TRACKER_QUIET_DAYS,
   nowMs = Date.now(),
 ): boolean {
   if (row.archivedAt || row.status !== "applied") return false;
@@ -148,7 +152,7 @@ export function isQuietAppliedRow(
  */
 export function describeSince(
   row: Pick<TrackerRow, "status" | "work" | "statusAt"> &
-    Partial<Pick<TrackerRow, "workError">>,
+    Partial<Pick<TrackerRow, "workError" | "resumeApprovalRequired">>,
 ): string {
   const day = formatDate(row.statusAt);
   if (row.status !== "applying" && row.status !== "not_sent")
@@ -215,7 +219,7 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
 
 export function describeStatus(
   row: Pick<TrackerRow, "status" | "work"> &
-    Partial<Pick<TrackerRow, "workError">>,
+    Partial<Pick<TrackerRow, "workError" | "resumeApprovalRequired">>,
 ): {
   label: string;
   tone: BadgeTone;
@@ -225,6 +229,15 @@ export function describeStatus(
       state: row.work,
       error: row.workError,
     });
+    if (work === "queued" && row.resumeApprovalRequired)
+      return { label: "Needs resume approval", tone: "warning" };
+    const paused = work === "failed" && aiAccessWait(row.workError);
+    if (paused) return { label: paused.label, tone: "warning" };
+    if (
+      (work === "failed" || work === "stopped") &&
+      row.workError === APPLICATION_NOT_SENT_BY_PERSON
+    )
+      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "neutral" };
     if (work) {
       return { label: WORK_LABEL[work], tone: APPLICATION_WORK_TONE[work] };
     }
@@ -254,14 +267,42 @@ export function formatWhen(iso: string | null): string {
   return formatDateTime(iso);
 }
 
-/** "Due now", "in 3 days", "tomorrow": how soon the next thing is. */
+/** The person's calendar day a moment falls on, as a whole day number. */
+function localDay(ms: number): number {
+  const date = new Date(ms);
+  return (
+    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
+  );
+}
+
+/**
+ * How soon the next thing is, by the person's calendar days rather than
+ * 24-hour spans: "Today" (later today), "Tomorrow", "In 3 days"; "Due now"
+ * once its time today has passed, and "Due Nov 2" when an earlier day's
+ * reminder is still open, so a weeks-old one never reads as just due.
+ */
 export function describeDue(iso: string | null, now = Date.now()): string {
   if (!iso) return "";
-  const days = Math.round((Date.parse(iso) - now) / 86_400_000);
-  if (Date.parse(iso) <= now) return "Due now";
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const days = localDay(at) - localDay(now);
+  if (at <= now) return days < 0 ? `Due ${formatDate(at)}` : "Due now";
   if (days <= 0) return "Today";
   if (days === 1) return "Tomorrow";
   return `In ${days} days`;
+}
+
+/**
+ * The clock time to show under {@link describeDue}'s word, so the two read
+ * as one "when": "10:00 AM" when the word already names the day (Today,
+ * Tomorrow, Due now, Due Nov 2), "Nov 16, 10:00 AM" under "In 3 days".
+ */
+export function describeDueTime(iso: string | null, now = Date.now()): string {
+  if (!iso) return "";
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const days = localDay(at) - localDay(now);
+  return at > now && days > 1 ? formatDateTime(at) : formatTime(at);
 }
 
 /** What comes next on an application with nothing scheduled, by its stage. */
@@ -288,11 +329,12 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
  */
 export function describeNext(
   row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle"> &
-    Partial<Pick<TrackerRow, "workError">>,
+    Partial<Pick<TrackerRow, "workError" | "statusAt" | "archivedAt" | "resumeApprovalRequired">>,
+  now = Date.now(),
 ): { text: string; act: boolean } | null {
   if (row.nextAt)
     return {
-      text: `${describeDue(row.nextAt)}: ${row.nextTitle ?? ""}`.replace(
+      text: `${describeDue(row.nextAt, now)}: ${row.nextTitle ?? ""}`.replace(
         /: $/u,
         "",
       ),
@@ -303,11 +345,33 @@ export function describeNext(
       state: row.work,
       error: row.workError,
     });
+    if (work === "queued" && row.resumeApprovalRequired)
+      return { text: "Review in Shortlisted", act: true };
+    const paused = work === "failed" && aiAccessWait(row.workError);
+    if (paused) return { text: paused.next, act: paused.needsAction };
     if (work) return WORK_NEXT[work];
     return row.status === "not_sent" ? null : WORK_NEXT.queued;
   }
-  if (row.status === "applied")
+  if (row.status === "applied") {
+    // The "Quiet" filter's rows: weeks without news are the person's call,
+    // to follow up or close as No reply.
+    if (
+      row.statusAt &&
+      isQuietAppliedRow(
+        {
+          status: row.status,
+          statusAt: row.statusAt,
+          archivedAt: row.archivedAt ?? null,
+        },
+        TRACKER_QUIET_DAYS,
+        now,
+      )
+    ) {
+      const days = Math.floor((now - Date.parse(row.statusAt)) / 86_400_000);
+      return { text: `No news for ${days} days`, act: true };
+    }
     return { text: "Waiting for a reply", act: false };
+  }
   if (CLOSED_TRACKER_STATUSES.includes(row.status)) return null;
   return { text: "No next step set", act: false };
 }

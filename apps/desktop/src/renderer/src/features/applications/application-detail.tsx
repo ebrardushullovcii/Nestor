@@ -3,22 +3,39 @@ import {
   CLOSED_TRACKER_STATUSES,
   TRACKER_STATUS_LABEL,
   type TrackerEvent,
+  type TrackerRow,
   type TrackerChange,
   type TrackerSelectionInput,
   type TrackerStatus,
 } from "@nestor/contracts";
-import { Archive, ArchiveRestore, ExternalLink, Trash2, X } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  ExternalLink,
+  Pencil,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Disclosure } from "@renderer/components/ui/disclosure";
+import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { Input } from "@renderer/components/ui/input";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import { useDeviceOffline } from "@renderer/features/job-finder/lib/use-device-offline";
 import {
   effectiveApplicationWorkState,
   isUnfilledDeclinedApplication,
@@ -27,8 +44,8 @@ import {
   DetailSheetBack,
   EmptyPane,
   type BesideList,
-  LIST_DETAIL_REGION_ID,
   ListReadError,
+  useListDetailRegionId,
 } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
 
@@ -46,7 +63,7 @@ import {
   StopApply,
   useApplicationWork,
 } from "./application-work";
-import { applyFailureLine } from "./apply-failure";
+import { applyFailureLine, describeStructuredFailure } from "./apply-failure";
 import { isRecordedEmployerForm, JobPosting } from "./job-posting";
 import { describeRecord } from "./sent-review";
 import { describeError, useApplication } from "./use-application";
@@ -158,12 +175,57 @@ const ADD_LABEL: Record<AddKind, string> = {
   note: "Note",
 };
 
+const ADD_HINT: Record<AddKind, string> = {
+  reply:
+    "An answer from the employer. It moves an Applied application to Heard back and counts on Home. Log an automatic “we received your application” email as a note.",
+  interview:
+    "Moves the application to Interview, and shows in Coming up on Home until you tick it done.",
+  reminder:
+    "Shows in Coming up on Home, then under Follow-ups due once its time comes, until you tick it done.",
+  note: "Kept on the timeline. A note never changes the status or Home's numbers.",
+};
+
+/**
+ * The place field takes the rest of the When line only while it still has
+ * room for a meeting link; narrower, it wraps under When at full width
+ * rather than shrinking to a sliver.
+ */
+const PLACE_FIELD_CLASS = "min-w-0 flex-[1_1_14rem]";
+
+/**
+ * Scrolls only the detail's own scroll region (never the locked screen
+ * around it) so the whole of `node` is in view, its top first when it is
+ * taller than the region.
+ */
+function revealInDetail(node: HTMLElement) {
+  const scroller = node.closest<HTMLElement>(
+    "[data-locked-pane-scroll-region]",
+  );
+  if (!scroller) return;
+  const gap = 16;
+  const box = node.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  let delta = 0;
+  if (box.bottom > view.bottom - gap) delta = box.bottom - view.bottom + gap;
+  if (box.top - delta < view.top + gap) delta = box.top - view.top - gap;
+  if (delta !== 0) scroller.scrollTop += delta;
+}
+
 const TITLE_HINT: Record<AddKind, string> = {
   reply: "Who wrote and what they said, in a line",
   interview: "Phone screen with the recruiter",
   reminder: "Follow up if no news",
   note: "Anything worth remembering",
 };
+
+/** An ISO time as a `datetime-local` value in the person's own time. */
+export function toLocalInput(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 /** Every local tracker change offers the same guarded store Undo. */
 export function useTrackerChangeToast() {
@@ -258,9 +320,49 @@ export function useSetArchived() {
   };
 }
 
+function ApplicationTitle({
+  job,
+}: {
+  job: Pick<TrackerRow, "title" | "company" | "location" | "appliedAt">;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <h2 className="min-w-0 break-words font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
+        {job.title}
+      </h2>
+      <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-(length:--text-description) text-foreground-soft">
+        {[
+          job.company,
+          job.location,
+          job.appliedAt ? `Applied ${formatDay(job.appliedAt)}` : null,
+        ]
+          .filter((item): item is string => Boolean(item))
+          .map((item, index) => (
+            <span
+              className="min-w-0 whitespace-normal break-words"
+              key={`${index}:${item}`}
+            >
+              {index > 0 ? (
+                <span aria-hidden="true" className="mr-1.5">
+                  ·
+                </span>
+              ) : null}
+              {item}
+            </span>
+          ))}
+      </p>
+    </div>
+  );
+}
+
 /** One application: where it stands, what is next, and its history. */
 export function ApplicationDetail(props: {
   jobId: number | null;
+  /** The selected row already has the title while its full record loads. */
+  rows?: readonly TrackerRow[];
+  firstRead?: boolean;
+  /** Explicit region id when rendered outside `ListDetailLayout` (e.g. board sheet). */
+  id?: string;
   /** Stacked under a sheet: closes the sheet back to the list. */
   onBack?: () => void;
   /**
@@ -272,7 +374,15 @@ export function ApplicationDetail(props: {
   /** The list beside it: with nothing in it, there is nothing to pick. */
   list?: BesideList;
 }) {
+  const regionId = useListDetailRegionId();
+  const detailId = props.id ?? regionId;
+  const timelineHeadingId = useId();
+  const offline = useDeviceOffline();
   const framed = props.framed ?? true;
+  const headerClass = cn(
+    "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-4",
+    framed && "border-b border-(--surface-panel-border) px-6 py-5",
+  );
   const { application, error: readError, reload } = useApplication(props.jobId);
   const work = useApplicationWork(props.jobId);
   const { showToast } = useToast();
@@ -283,6 +393,28 @@ export function ApplicationDetail(props: {
   const [markingNoReply, setMarkingNoReply] = useState(false);
   const [drafts, setDrafts] = useState<Record<number, ApplicationDraft>>({});
   const [composer, setComposer] = useState(false);
+  // One timeline entry is edited at a time.
+  const [editingEventId, setEditingEventId] = useState<number | null>(null);
+  // An entry deleted with the keyboard (or pointer) on it takes the focus
+  // with it; it goes to the entry now in its place, or the Timeline heading.
+  const historyRef = useRef<HTMLOListElement>(null);
+  const timelineHeadingRef = useRef<HTMLHeadingElement>(null);
+  const refocusAt = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const at = refocusAt.current;
+    if (at === null) return;
+    refocusAt.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const items = [...(historyRef.current?.children ?? [])];
+    const order = [...items.slice(at), ...items.slice(0, at).reverse()];
+    const next = order
+      .map((item) =>
+        item.querySelector<HTMLElement>("[data-timeline-actions] button"),
+      )
+      .find((button) => button !== null);
+    (next ?? timelineHeadingRef.current)?.focus({ preventScroll: true });
+  });
   const { kind, title, body, due, place, tag } =
     props.jobId === null ? EMPTY_DRAFT : (drafts[props.jobId] ?? EMPTY_DRAFT);
   const editDraft = (patch: Partial<ApplicationDraft>) => {
@@ -295,9 +427,9 @@ export function ApplicationDetail(props: {
   };
 
   if (!application || application.job.id !== props.jobId) {
-    if (props.jobId === null)
+    if (props.jobId === null && !props.firstRead)
       return (
-        <EmptyPane label="Application details" list={props.list}>
+        <EmptyPane id={detailId} label="Application details" list={props.list}>
           Pick an application to see where it stands.
         </EmptyPane>
       );
@@ -310,7 +442,7 @@ export function ApplicationDetail(props: {
             framed && DETAIL_FRAME_CLASS,
           )}
           data-application-read-error
-          id={LIST_DETAIL_REGION_ID}
+          id={detailId}
         >
           {props.onBack ? <DetailSheetBack onBack={props.onBack} /> : null}
           <div className="grid flex-1 place-items-center p-6">
@@ -323,16 +455,50 @@ export function ApplicationDetail(props: {
           </div>
         </section>
       );
+    const opening = props.rows?.find((row) => row.id === props.jobId);
     return (
       <section
         aria-busy="true"
+        aria-label="Application details"
         className={cn(
-          "grid min-h-0 place-items-center p-8 text-sm text-foreground-soft",
+          "flex min-h-0 min-w-0 flex-col",
           framed && DETAIL_FRAME_CLASS,
         )}
-        id={LIST_DETAIL_REGION_ID}
+        id={detailId}
       >
-        Opening…
+        {props.onBack ? <DetailSheetBack onBack={props.onBack} /> : null}
+        <header className={headerClass}>
+          {opening ? (
+            <div className="flex min-w-0 items-start gap-3">
+              <ApplicationTitle job={opening} />
+              <span aria-hidden="true" className="skeleton h-8 w-20 shrink-0" />
+            </div>
+          ) : (
+            <div aria-hidden="true" className="grid gap-2">
+              <span className="skeleton h-6 w-2/3" />
+              <span className="skeleton h-4 w-2/5" />
+            </div>
+          )}
+          {props.onBack ? (
+            <div aria-hidden="true" className="grid gap-2">
+              <span className="skeleton h-10 w-60 max-w-full" />
+              <span className="skeleton h-1.5 w-full" />
+              <span className="skeleton h-3 w-2/3" />
+            </div>
+          ) : null}
+        </header>
+        <LoadingPlaceholder immediate={!opening || Boolean(props.onBack)}>
+          <div
+            aria-label="Loading application"
+            className="grid gap-3 overflow-hidden p-6"
+            role="status"
+          >
+            <span className="skeleton h-7 w-72 max-w-full" />
+            <span className="skeleton h-5 w-36" />
+            <span className="skeleton h-4 w-3/4" />
+            <span className="skeleton h-4 w-1/2" />
+          </div>
+        </LoadingPlaceholder>
       </section>
     );
   }
@@ -354,18 +520,42 @@ export function ApplicationDetail(props: {
               state: row.work,
               error: row.workError,
             });
-  const stopReason =
+  const structuredOutcome =
+    work &&
+    effectiveWork !== "submitted" &&
+    effectiveWork !== "uncertain" &&
+    (effectiveWork === "failed" || effectiveWork === "stopped")
+      ? describeStructuredFailure(work)
+      : null;
+  const rawStopReason =
     work?.application.state === "stopped"
       ? work.application.error?.trim() || null
       : !work && row.work === "stopped"
         ? row.workError?.trim() || null
         : null;
+  const stopReason =
+    effectiveWork === "uncertain" &&
+    rawStopReason ===
+      "Stopped before submitting (reason not recorded in earlier build)."
+      ? null
+      : rawStopReason;
   const applyOwned = row.status === "applying" || row.status === "not_sent";
-  const status = describeStatus(
+  const baseStatus = describeStatus(
     applyOwned
-      ? { status: row.status, work: effectiveWork, workError: row.workError }
+      ? { ...row, work: effectiveWork }
       : row,
   );
+  const status =
+    structuredOutcome?.badgeLabel && applyOwned
+      ? {
+          ...baseStatus,
+          label: structuredOutcome.badgeLabel,
+          ...(structuredOutcome.kind === "person_not_sent" ? { tone: "neutral" as const } : {}),
+        }
+      : baseStatus;
+  const canRetryOutcome =
+    work !== null &&
+    (work.receipt === null || work.receipt.outcome === "not_submitted");
   const dated = kind === "interview" || kind === "reminder";
   const formUrl = work?.reviewCard?.pageUrl ?? null;
   const hideFormLinks =
@@ -403,7 +593,10 @@ export function ApplicationDetail(props: {
       `${ADD_LABEL[kind]} added`,
     );
     if (ok) {
+      // Done: the form closes (keeping the kind for the next one), so the
+      // new entry is the only thing that reads as open below.
       editDraft({ title: "", body: "", due: "", place: "" });
+      setComposer(false);
     }
   };
 
@@ -422,7 +615,8 @@ export function ApplicationDetail(props: {
     if (ok) editDraft({ tag: "" });
   };
 
-  const composerOpen = composer || Boolean(title || body || due || place);
+  const composerDraft = Boolean(title || body || due || place);
+  const composerOpen = composer || composerDraft;
 
   return (
     <section
@@ -435,7 +629,7 @@ export function ApplicationDetail(props: {
           : "gap-4 overflow-y-auto stacked:rounded-(--radius-panel) stacked:bg-(--background) stacked:p-3",
       )}
       data-locked-pane-scroll-region={framed ? undefined : true}
-      id={LIST_DETAIL_REGION_ID}
+      id={detailId}
     >
       {props.onBack ? <DetailSheetBack onBack={props.onBack} /> : null}
       {readError ? (
@@ -449,39 +643,9 @@ export function ApplicationDetail(props: {
       ) : null}
       {/* Led by where it stands and what is next; logging a reply or an
           interview is one step away, not the biggest thing on the pane. */}
-      <header
-        className={cn(
-          "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-4",
-          framed && "border-b border-(--surface-panel-border) px-6 py-5",
-        )}
-      >
+      <header className={headerClass}>
         <div className="flex min-w-0 items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <h2 className="min-w-0 break-words font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
-              {job.title}
-            </h2>
-            <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-(length:--text-description) text-foreground-soft">
-              {[
-                job.company,
-                job.location,
-                row.appliedAt ? `Applied ${formatDay(row.appliedAt)}` : null,
-              ]
-                .filter((item): item is string => Boolean(item))
-                .map((item, index) => (
-                  <span
-                    className="min-w-0 whitespace-normal break-words"
-                    key={`${index}:${item}`}
-                  >
-                    {index > 0 ? (
-                      <span aria-hidden="true" className="mr-1.5">
-                        ·
-                      </span>
-                    ) : null}
-                    {item}
-                  </span>
-                ))}
-            </p>
-          </div>
+          <ApplicationTitle job={row} />
           {!hideListingLink ? (
             <Button
               className="shrink-0"
@@ -553,25 +717,70 @@ export function ApplicationDetail(props: {
               </div>
             </div>
             {effectiveWork === "failed" ? (
-              <p
-                className="min-w-0 break-words text-sm text-foreground"
-                data-apply-failed
+              <div
+                className="grid gap-0.5"
+                data-outcome-kind={structuredOutcome?.kind}
               >
-                {applyFailureLine(
-                  work?.application.error?.trim() ||
-                    row.workError?.trim() ||
-                    work?.detail ||
-                    work?.summary,
-                )}
-              </p>
+                <p
+                  className="min-w-0 break-words text-sm text-foreground"
+                  data-apply-failed
+                >
+                  {structuredOutcome?.cause ??
+                    applyFailureLine(
+                      work?.application.error?.trim() ||
+                        row.workError?.trim() ||
+                        work?.detail ||
+                        work?.summary,
+                    )}
+                </p>
+                {structuredOutcome?.recovery ? (
+                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                    {structuredOutcome.recovery}
+                  </p>
+                ) : canRetryOutcome ? (
+                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                    Use Apply again, or Apply by hand.
+                  </p>
+                ) : null}
+              </div>
             ) : work &&
               (effectiveWork === "uncertain" ||
-                effectiveWork === "skipped") ? null : (
-              <p className="min-w-0 break-words text-sm text-foreground-soft">
-                {unfilledDeclined
-                  ? "Apply stopped without filling the form."
-                  : WORK_HINT[effectiveWork ?? "queued"]}
-              </p>
+                effectiveWork === "skipped") ? null : effectiveWork ===
+                "stopped" && structuredOutcome ? (
+              <div
+                className="grid gap-0.5"
+                data-outcome-kind={structuredOutcome.kind}
+              >
+                <p className="min-w-0 break-words text-sm text-foreground">
+                  {structuredOutcome.cause}
+                </p>
+                {structuredOutcome.recovery ? (
+                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                    {structuredOutcome.recovery}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <div className="grid gap-0.5">
+                <p className="min-w-0 break-words text-sm text-foreground-soft">
+                  {unfilledDeclined
+                    ? "Apply stopped without filling the form."
+                    : effectiveWork === "queued" && row.resumeApprovalRequired
+                      ? "Your application will continue after you approve the resume."
+                      : effectiveWork === "queued" && offline && !row.workError
+                        ? "You’re offline. This application stays in the queue and can continue when you reconnect."
+                        : effectiveWork === "stopped" && !stopReason
+                          ? "Apply stopped (no reason recorded)."
+                          : WORK_HINT[effectiveWork ?? "queued"]}
+                </p>
+                {effectiveWork === "stopped" &&
+                canRetryOutcome &&
+                !unfilledDeclined ? (
+                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                    Use Apply again to start a new attempt, or Apply by hand.
+                  </p>
+                ) : null}
+              </div>
             )}
             {row.workError?.trim() &&
             !stopReason &&
@@ -612,7 +821,8 @@ export function ApplicationDetail(props: {
           />
         )}
 
-        {stopReason ? (
+        {stopReason &&
+        structuredOutcome?.kind !== "person_not_sent" ? (
           <p className="min-w-0 whitespace-pre-line break-words text-sm text-foreground">
             {stopReason}
           </p>
@@ -699,13 +909,14 @@ export function ApplicationDetail(props: {
         </div>
 
         <section
-          aria-labelledby={`timeline-${job.id}`}
+          aria-labelledby={timelineHeadingId}
           className={cn(SECTION_RULE_CLASS, "grid gap-3")}
           data-record-section="timeline"
         >
           <h3
             className="font-display text-(length:--text-heading-3) font-semibold text-(--text-headline) outline-none"
-            id={`timeline-${job.id}`}
+            id={timelineHeadingId}
+            ref={timelineHeadingRef}
             tabIndex={-1}
           >
             Timeline
@@ -746,7 +957,7 @@ export function ApplicationDetail(props: {
                   {kind === "interview" ? (
                     <Input
                       aria-label="Where or meeting link"
-                      className="min-w-0 flex-1"
+                      className={PLACE_FIELD_CLASS}
                       onChange={(event) =>
                         editDraft({ place: event.target.value })
                       }
@@ -765,6 +976,11 @@ export function ApplicationDetail(props: {
                   value={body}
                 />
               ) : null}
+              {/* What each kind does to the status and Home's numbers, so an
+                  automatic receipt is not counted as hearing back. */}
+              <p className="text-xs text-foreground-soft" data-add-kind-hint>
+                {ADD_HINT[kind]}
+              </p>
               <Button
                 className="justify-self-start"
                 disabled={!title.trim() || (dated && !due)}
@@ -777,9 +993,21 @@ export function ApplicationDetail(props: {
           </Disclosure>
 
           {events.length > 0 ? (
-            <ol aria-label="History" className="grid gap-2">
-              {events.map((event) => (
-                <TimelineItem event={event} key={event.id} />
+            <ol aria-label="History" className="grid gap-2" ref={historyRef}>
+              {events.map((event, index) => (
+                <TimelineItem
+                  editing={editingEventId === event.id}
+                  event={event}
+                  key={event.id}
+                  onLeaveWithFocus={() => {
+                    refocusAt.current = index;
+                  }}
+                  onEditingChange={(open) => {
+                    setEditingEventId(open ? event.id : null);
+                    // An empty add form would read as a second editor.
+                    if (open && !composerDraft) setComposer(false);
+                  }}
+                />
               ))}
             </ol>
           ) : (
@@ -923,10 +1151,72 @@ function StageStatus(props: {
   );
 }
 
-function TimelineItem({ event }: { event: TrackerEvent }) {
+function TimelineItem(props: {
+  event: TrackerEvent;
+  editing: boolean;
+  onEditingChange: (open: boolean) => void;
+  /** Gone (deleted) while focus was in it. */
+  onLeaveWithFocus: () => void;
+}) {
+  const { event, onEditingChange } = props;
   const { showToast } = useToast();
   const showChange = useTrackerChangeToast();
   const dated = event.kind === "interview" || event.kind === "reminder";
+  const [draft, setDraft] = useState<{
+    title: string;
+    due: string;
+    place: string;
+    body: string;
+  } | null>(null);
+  const editing = props.editing && draft !== null ? draft : null;
+  const formRef = useRef<HTMLFormElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  // Set when the editor closes from inside it, so focus goes back to the
+  // entry's Edit button rather than being dropped on the page.
+  const returnFocus = useRef(false);
+  // The entry's element (view or editor), kept after React lets go of it.
+  const itemRef = useRef<HTMLLIElement | null>(null);
+  const keepItem = (node: HTMLLIElement | null) => {
+    if (node) itemRef.current = node;
+  };
+  const onLeave = useRef(props.onLeaveWithFocus);
+  onLeave.current = props.onLeaveWithFocus;
+  // Runs while the removed entry is still in the page, focus still in it.
+  useLayoutEffect(
+    () => () => {
+      if (itemRef.current?.contains(document.activeElement)) onLeave.current();
+    },
+    [],
+  );
+  const isOpen = editing !== null;
+  // The whole form, Save and Cancel included, scrolls into the detail's view
+  // and the title takes the keyboard, before the first paint.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const form = formRef.current;
+    if (form) revealInDetail(form);
+    titleRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+  useEffect(() => {
+    if (isOpen || !returnFocus.current) return;
+    returnFocus.current = false;
+    editButtonRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+  const open = () => {
+    setDraft({
+      title: event.title,
+      due: toLocalInput(event.dueAt),
+      place: event.place ?? "",
+      body: event.body ?? "",
+    });
+    onEditingChange(true);
+  };
+  const close = () => {
+    returnFocus.current = true;
+    setDraft(null);
+    onEditingChange(false);
+  };
   const toggle = async (done: boolean) => {
     try {
       const result = await window.nestor.tracker.run("update_event", {
@@ -938,12 +1228,120 @@ function TimelineItem({ event }: { event: TrackerEvent }) {
       showToast({ title: describeError(error), tone: "warning" });
     }
   };
+  // Corrects a title, date, place or details in place; Undo puts it back.
+  const save = async (formEvent: FormEvent) => {
+    formEvent.preventDefault();
+    if (!editing || !editing.title.trim() || (dated && !editing.due)) return;
+    try {
+      const result = await window.nestor.tracker.run("update_event", {
+        id: event.id,
+        title: editing.title.trim(),
+        ...(dated
+          ? { dueAt: new Date(editing.due).toISOString() }
+          : { body: editing.body.trim() || null }),
+        ...(event.kind === "interview"
+          ? { place: editing.place.trim() || null }
+          : {}),
+      });
+      showChange("Saved your change", result);
+      close();
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    }
+  };
+  // Deleting is one press: the toast's Undo brings the entry back.
+  const remove = () =>
+    void window.nestor.tracker
+      .run("delete_event", { id: event.id })
+      .then((result) => showChange("Deleted tracker entry", result))
+      .catch((error: unknown) =>
+        showToast({ title: describeError(error), tone: "warning" }),
+      );
+  if (editing)
+    return (
+      <li
+        className="rounded-(--radius-field) border border-(--surface-panel-border) px-2 py-2 text-sm"
+        ref={keepItem}
+      >
+        <form
+          aria-label={`Edit ${event.title}`}
+          className="grid scroll-my-4 gap-2"
+          data-timeline-edit
+          onKeyDown={(keyEvent) => {
+            if (keyEvent.key === "Escape") {
+              keyEvent.preventDefault();
+              keyEvent.stopPropagation();
+              close();
+            }
+          }}
+          onSubmit={(formEvent) => void save(formEvent)}
+          ref={formRef}
+        >
+          <Input
+            aria-label="Title"
+            onChange={(e) => setDraft({ ...editing, title: e.target.value })}
+            ref={titleRef}
+            value={editing.title}
+          />
+          {dated ? (
+            <div className="flex flex-wrap gap-2">
+              <Input
+                aria-label="When"
+                className="w-56"
+                onChange={(e) =>
+                  setDraft({ ...editing, due: e.target.value })
+                }
+                type="datetime-local"
+                value={editing.due}
+              />
+              {event.kind === "interview" ? (
+                <Input
+                  aria-label="Where or meeting link"
+                  className={PLACE_FIELD_CLASS}
+                  onChange={(e) =>
+                    setDraft({ ...editing, place: e.target.value })
+                  }
+                  placeholder="Where, or the meeting link"
+                  value={editing.place}
+                />
+              ) : null}
+            </div>
+          ) : (
+            <Textarea
+              aria-label="Details"
+              onChange={(e) => setDraft({ ...editing, body: e.target.value })}
+              placeholder="Details (optional)"
+              rows={2}
+              value={editing.body}
+            />
+          )}
+          <div className="flex gap-2">
+            <Button
+              disabled={!editing.title.trim() || (dated && !editing.due)}
+              size="toolbar"
+              type="submit"
+            >
+              Save
+            </Button>
+            <Button
+              onClick={close}
+              size="toolbar"
+              type="button"
+              variant="ghost"
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      </li>
+    );
   return (
     <li
       className={cn(
-        "flex gap-3 rounded-(--radius-field) px-2 py-1.5 text-sm",
+        "flex items-start gap-3 rounded-(--radius-field) px-2 py-1.5 text-sm",
         event.kind !== "status" && "border border-(--surface-panel-border)",
       )}
+      ref={keepItem}
     >
       {dated ? (
         <Checkbox
@@ -965,7 +1363,7 @@ function TimelineItem({ event }: { event: TrackerEvent }) {
           )}
         </p>
         {event.dueAt ? (
-          <p className="text-xs text-foreground-soft">
+          <p className="text-xs break-words text-foreground-soft">
             {formatWhen(event.dueAt)}
             {event.place ? ` · ${event.place}` : ""}
           </p>
@@ -976,25 +1374,34 @@ function TimelineItem({ event }: { event: TrackerEvent }) {
           </p>
         ) : null}
       </div>
-      <span className="shrink-0 text-xs text-foreground-muted">
+      <span className="shrink-0 pt-0.5 text-xs text-foreground-muted">
         {formatDay(event.at)}
       </span>
       {event.kind !== "status" ? (
-        <button
-          aria-label={`Delete ${event.title}`}
-          className="shrink-0 text-foreground-muted hover:text-foreground"
-          onClick={() =>
-            void window.nestor.tracker
-              .run("delete_event", { id: event.id })
-              .then((result) => showChange("Deleted tracker entry", result))
-              .catch((error: unknown) =>
-                showToast({ title: describeError(error), tone: "warning" }),
-              )
-          }
-          type="button"
-        >
-          <Trash2 aria-hidden className="size-4" />
-        </button>
+        // Two 32px targets with room between them, on the app's focus ring.
+        <span className="-my-1 -mr-1 flex shrink-0 gap-1" data-timeline-actions>
+          <Button
+            aria-label={`Edit ${event.title}`}
+            onClick={open}
+            ref={editButtonRef}
+            size="icon-sm"
+            title="Edit"
+            type="button"
+            variant="ghost"
+          >
+            <Pencil aria-hidden />
+          </Button>
+          <Button
+            aria-label={`Delete ${event.title}`}
+            onClick={remove}
+            size="icon-sm"
+            title="Delete (Undo in the notice)"
+            type="button"
+            variant="ghost"
+          >
+            <Trash2 aria-hidden />
+          </Button>
+        </span>
       ) : null}
     </li>
   );

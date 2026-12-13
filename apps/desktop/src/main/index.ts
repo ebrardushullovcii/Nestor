@@ -1,5 +1,5 @@
 import { registerNeedsYouRoutes } from "./routes/needs-you";
-import { app, BaseWindow, BrowserWindow, Menu, ipcMain } from "electron";
+import { app, BaseWindow, BrowserWindow, ipcMain } from "electron";
 import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ import { createQuitLifecycleController } from "./setup/quit-lifecycle";
 import { getMainWindowCloseGuard } from "./setup/main-window-close-guard";
 import { closeJobStore, getJobStore } from "./services/job-store";
 import {
+  attachJobStoreWatchers,
   beginJobSearchShutdown,
   registerJobRoutes,
   suspendJobSearch,
@@ -339,12 +340,7 @@ if (hasSingleInstanceLock) {
     ensureJobFinderAssetRoutesReady,
     ensureLiveAssistantRoutesReady,
   );
-  try {
-    // Opens the job store too, before the window asks for its first page.
-    registerJobRoutes(ipcMain);
-  } catch (error) {
-    console.error("[Desktop] The Job Finder store failed to open.", error);
-  }
+  registerJobRoutes(ipcMain, { deferStoreOpen: true });
   registerResumeRoutes(ipcMain);
   registerNeedsYouRoutes(ipcMain);
   registerTrackerRoutes(ipcMain);
@@ -388,13 +384,19 @@ void app
       const brandIcons = resolveBrandIconPaths(app.getAppPath());
       if (brandIcons) app.dock?.setIcon(brandIcons.appIcon);
     }
-    Menu.setApplicationMenu(null);
     recordStartupDiagnostic("creating main window");
     const mainWindow = createMainWindowSafely();
     if (!mainWindow) {
       return;
     }
     recordStartupDiagnostic("main window created");
+    // Open SQLite and attach change watchers right after `loadFile` has started
+    // so main-process DB open overlaps with Chromium booting the renderer.
+    try {
+      attachJobStoreWatchers();
+    } catch (error) {
+      console.error("[Desktop] The Job Finder store failed to open.", error);
+    }
     // Background services share main's thread with the first screen, so
     // they start once it is usable (whichever window says so first).
     ipcMain.on("system:first-screen-shown", () =>

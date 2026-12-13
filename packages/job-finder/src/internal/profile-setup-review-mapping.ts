@@ -77,6 +77,7 @@ export function summarizeValue(value: unknown): string | null {
   if (value && typeof value === "object") {
     const entries = Object.entries(value)
       .flatMap(([key, entry]) => {
+        if (key === "id" || key === "isDraft" || key.endsWith("Id") || key.endsWith("Ids")) return [];
         const summarized = summarizeValue(entry);
         return summarized
           ? [`${humanizeRecordFieldKey(key)}: ${summarized}`]
@@ -240,9 +241,9 @@ function buildCandidateReason(candidate: ResumeImportFieldCandidate): string {
     case "skill":
       return "Imported profile details need confirmation before discovery, resumes, and applications rely on them everywhere.";
     case "experience":
-      return "Work-history records stay review-first so resume tailoring and fit scoring do not assume the wrong role details.";
+      return "Check the employer, title and dates before adding this role to your work history.";
     case "education":
-      return "Education records stay review-first until the imported school and degree details are confirmed.";
+      return "Check the school and qualification before saving this entry.";
     case "search_preferences":
       return "Targeting details need review so discovery avoids generic or mismatched searches.";
     case "work_eligibility":
@@ -252,9 +253,9 @@ function buildCandidateReason(candidate: ResumeImportFieldCandidate): string {
     case "proof_point":
       return "Check this achievement before saving it for future applications.";
     case "answer_bank":
-      return "Reusable screener answers should be confirmed before apply flows reuse them.";
+      return "Check this answer before saving it for future applications.";
     case "application_identity":
-      return "Application identity defaults should be confirmed before forms reuse them automatically.";
+      return "Check which contact details to use on application forms.";
     default:
       return "This imported suggestion should be reviewed before setup is complete.";
   }
@@ -269,17 +270,27 @@ export function shouldIncludeCandidateInSetupReview(
         candidate.target.key,
       );
     case "contact":
-      return ["email", "phone", "linkedinUrl", "portfolioUrl"].includes(
-        candidate.target.key,
-      );
+      return [
+        "email",
+        "phone",
+        "linkedinUrl",
+        "portfolioUrl",
+        "githubUrl",
+        "personalWebsiteUrl",
+      ].includes(candidate.target.key);
     case "location":
       return candidate.target.key === "currentLocation";
     case "skill":
       return candidate.target.key === "skills";
     case "search_preferences":
-      return ["targetRoles", "locations", "workModes"].includes(
-        candidate.target.key,
-      );
+      return [
+        "targetRoles",
+        "locations",
+        "workModes",
+        "employmentTypes",
+        "compensation",
+        "salaryCurrency",
+      ].includes(candidate.target.key);
     case "work_eligibility":
       return true;
     case "experience":

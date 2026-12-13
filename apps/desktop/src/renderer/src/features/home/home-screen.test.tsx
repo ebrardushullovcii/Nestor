@@ -2,6 +2,7 @@
 
 import {
   JobSearchSettingsSchema,
+  ResumeDraftSchema,
   type AiProviderControlState,
   type DesktopAiBridge,
   type FoundJob,
@@ -11,6 +12,7 @@ import {
 import { createApplicationStore } from "@nestor/db/applications";
 import {
   createHomeStore,
+  createResumeStore,
   createTrackerStore,
   approveOriginalResumesForTests,
   openJobStore,
@@ -27,6 +29,10 @@ import {
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  formatDateTime,
+  formatTime,
+} from "@renderer/features/job-finder/lib/format-date";
 import { describeApply, HomeScreen } from "./home-screen";
 import { countNeedsYouActions, countOpenNeedsYouTasks } from "../needs-you/use-needs-you-count";
 
@@ -242,6 +248,17 @@ describe("Home", () => {
     expect(
       await screen.findByText("Needs you opened at ?kind=sign_in"),
     ).toBeTruthy();
+  });
+
+  it("keeps uncertain sends actionable without claiming that nothing was sent", async () => {
+    store
+      .sql("UPDATE applications SET state = 'uncertain', submitted_at = NULL")
+      .run();
+    renderHome();
+    expect(await screen.findByText(/Check the send result for 2 approved jobs|Check 2 uncertain applications/)).toBeTruthy();
+    expect(screen.getByText(/No applications recorded as sent in 30 days/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing sent|pressed Send/)).toBeNull();
+    expect(screen.queryByRole("figure", { name: /Sent per day/ })).toBeNull();
   });
 
   it("shows charts only once something was sent", async () => {
@@ -484,7 +501,7 @@ describe("Home", () => {
       return { bridge, getState, updateSettings, testConnection };
     }
 
-    it("shows the free bundled AI connection state on first-run Home and routes to Settings > AI", async () => {
+    it("shows that an unconfigured client needs setup on first-run Home and routes to Settings > AI", async () => {
       setupFirstRun(
         {
           search: null,
@@ -532,12 +549,12 @@ describe("Home", () => {
       renderHome();
       expect(
         await screen.findByText(
-          /OpenCode Go \(muse-ember-1\.1-free\) — free bundled provider, no API key needed/i,
+          /AI needs setup/i,
         ),
       ).toBeTruthy();
       const status = document.querySelector("[data-ai-connection-status]");
       expect(status?.getAttribute("data-ai-connection-surface")).toBe("home");
-      expect(status?.getAttribute("data-ai-connection-status")).toBe("bundled_free");
+      expect(status?.getAttribute("data-ai-connection-status")).toBe("missing_credentials");
       expect(testConnection).not.toHaveBeenCalled();
       expect(updateSettings).not.toHaveBeenCalled();
 
@@ -632,5 +649,224 @@ describe("Home", () => {
       ).toBeTruthy();
       expect(document.querySelector("[data-ai-connection-status]")).toBeNull();
     });
+  });
+});
+
+describe("Home's follow-ups", () => {
+  function ApplicationsProbe() {
+    const { search } = useLocation();
+    const view = new URLSearchParams(search).get("applications");
+    return <p>Applications view {view}</p>;
+  }
+
+  function renderWithProbe() {
+    render(
+      <MemoryRouter initialEntries={["/job-finder/home"]}>
+        <Routes>
+          <Route element={<HomeScreen />} path="/job-finder/home" />
+          <Route
+            element={<ApplicationsProbe />}
+            path="/job-finder/applications"
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  it("opens Applications on the due rows it counts, and says how many more are coming up", async () => {
+    const tracker = createTrackerStore(store);
+    for (let n = 0; n < 8; n += 1)
+      tracker.addEvent({
+        jobId: ids[n % 2]!,
+        kind: "reminder",
+        title: `Reminder ${n + 1}`,
+        dueAt: new Date(Date.now() - (n + 1) * DAY).toISOString(),
+      });
+    renderWithProbe();
+
+    expect(await screen.findByText("Follow up on 2 applications")).toBeTruthy();
+    expect(screen.getByText("2 sent in all")).toBeTruthy();
+    const more = screen.getByRole("button", { name: /2 more coming up/ });
+    expect(more).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Follow up/ }));
+    const opened = await screen.findByText(/^Applications view/);
+    expect(JSON.parse(opened.textContent.replace("Applications view ", ""))).toMatchObject({
+      due: true,
+      sort: "next",
+      archived: false,
+    });
+  });
+
+  it("words Coming up as Applications does, with each item's time kept", async () => {
+    const tracker = createTrackerStore(store);
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    tomorrow.setHours(10, 0, 0, 0);
+    const later = new Date();
+    later.setDate(later.getDate() + 3);
+    later.setHours(14, 30, 0, 0);
+    tracker.addEvent({
+      jobId: ids[0]!,
+      kind: "interview",
+      title: "Video interview",
+      dueAt: tomorrow.toISOString(),
+    });
+    tracker.addEvent({
+      jobId: ids[1]!,
+      kind: "reminder",
+      title: "Chase the recruiter",
+      dueAt: later.toISOString(),
+    });
+    renderWithProbe();
+    await screen.findAllByText("Video interview");
+    const whens = [
+      ...document.querySelectorAll<HTMLElement>("[data-upcoming-when]"),
+    ].map((node) => [...node.children].map((part) => part.textContent));
+    expect(whens).toContainEqual([
+      "Tomorrow",
+      formatTime(tomorrow.toISOString()),
+    ]);
+    expect(whens).toContainEqual([
+      "In 3 days",
+      formatDateTime(later.toISOString()),
+    ]);
+  });
+
+  it("names applications with weeks of no news as a step of their own", async () => {
+    store
+      .sql("UPDATE tracker SET status_at = ? WHERE status = 'applied'")
+      .run(Date.now() - 30 * DAY);
+    // A logged note keeps an application Quiet, and the step's copy agrees.
+    createTrackerStore(store).addEvent({
+      jobId: ids[0]!,
+      kind: "note",
+      title: "Automatic email: thanks for applying",
+    });
+    renderWithProbe();
+    expect(
+      await screen.findByText("Check 2 applications with no news for 14+ days"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Nothing logged/u)).toBeNull();
+    expect(screen.getByText(/A logged note doesn’t count as news/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Review/ }));
+    const opened = await screen.findByText(/^Applications view/);
+    expect(JSON.parse(opened.textContent.replace("Applications view ", ""))).toMatchObject({
+      quietForDays: 14,
+      due: false,
+    });
+  });
+});
+
+describe("Home's structured Shortlisted routing", () => {
+  function ShortlistedProbe() {
+    const { search } = useLocation();
+    return <p>Shortlisted opened at {search || "(unfiltered)"}</p>;
+  }
+
+  function renderWithShortlistedProbe() {
+    render(
+      <MemoryRouter initialEntries={["/job-finder/home"]}>
+        <Routes>
+          <Route element={<HomeScreen />} path="/job-finder/home" />
+          <Route
+            element={<ShortlistedProbe />}
+            path="/job-finder/review-queue"
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  it("distinguishes Aggressive approval, unverified reads, write failures, and posting verdicts, and routes to exact Shortlisted filters", async () => {
+    const extra = store.saveFoundJobs({
+      searchId: null,
+      jobs: [10, 11, 12, 13, 14, 15].map(job),
+    }).added;
+    store.setStage(extra, "shortlisted");
+    const resumes = createResumeStore(store);
+    const [aggId, unverifiedId, writeFailId, closedId, placeId, cooldownId] =
+      extra as [number, number, number, number, number, number];
+
+    const lAgg = resumes.startWritingLease(aggId, "aggressive")!;
+    resumes.finishWriting(
+      aggId,
+      ResumeDraftSchema.parse({
+        id: "draft-agg",
+        jobId: String(aggId),
+        status: "draft",
+        templateId: "classic_ats",
+        createdAt: "2026-12-13T10:00:00.000Z",
+        updatedAt: "2026-12-13T10:00:00.000Z",
+      }),
+      lAgg,
+    );
+
+    const lUnv = resumes.startWritingLease(unverifiedId, "tailored")!;
+    resumes.failWriting(unverifiedId, "Cloudflare blocked verification.", lUnv, {
+      recoverableRead: true,
+      failure: { stage: "verify", kind: "site_protection" },
+    });
+
+    const lFail = resumes.startWritingLease(writeFailId, "tailored")!;
+    resumes.failWriting(writeFailId, "Malformed JSON output.", lFail, {
+      failure: { stage: "write", kind: "generation", verifiedListing: true },
+    });
+
+    const lClosed = resumes.startWritingLease(closedId, "tailored")!;
+    resumes.failWriting(closedId, "The posting is closed: Filled.", lClosed, {
+      postingResult: { category: "closed", reason: "Filled." },
+    });
+
+    const lPlace = resumes.startWritingLease(placeId, "tailored")!;
+    resumes.failWriting(placeId, "The posting is region-ineligible: US only.", lPlace, {
+      postingResult: { category: "place", reason: "US only." },
+    });
+
+    const lCool = resumes.startWritingLease(cooldownId, "tailored")!;
+    resumes.failWriting(cooldownId, "Employer cooldown active.", lCool, {
+      postingResult: {
+        category: "person_exclusion",
+        reason: "90-day cooldown active.",
+        exclusionKind: "cooldown",
+      },
+    });
+
+    renderWithShortlistedProbe();
+
+    expect(
+      await screen.findByText("Review and approve 1 Aggressive resume"),
+    ).toBeTruthy();
+    expect(screen.getByText("Retry 1 failed resume")).toBeTruthy();
+    expect(screen.getByText("Recheck 1 unverified posting")).toBeTruthy();
+    expect(
+      screen.getByText("Review 3 ruled-out shortlisted postings"),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain("couldn’t be written");
+    expect(document.body.textContent).not.toContain("couldn't be written");
+
+    // Clicking a per-category filter chip opens that exact Shortlisted filter.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Eligibility restriction (1)" }),
+    );
+    expect(
+      await screen.findByText("Shortlisted opened at ?status=person_exclusion"),
+    ).toBeTruthy();
+
+    cleanup();
+    renderWithShortlistedProbe();
+    fireEvent.click(await screen.findByRole("button", { name: /^Recheck/ }));
+    expect(
+      await screen.findByText("Shortlisted opened at ?status=unverified"),
+    ).toBeTruthy();
+
+    cleanup();
+    renderWithShortlistedProbe();
+    const aggRow = (
+      await screen.findByText("Review and approve 1 Aggressive resume")
+    ).closest("li")!;
+    fireEvent.click(within(aggRow).getByRole("button", { name: /^Review/ }));
+    expect(
+      await screen.findByText("Shortlisted opened at ?status=needs_approval"),
+    ).toBeTruthy();
   });
 });

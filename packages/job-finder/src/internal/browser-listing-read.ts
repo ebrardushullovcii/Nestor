@@ -11,7 +11,9 @@ import {
   toJobSearchGoals,
   type BrowserAgentPermissions,
   type CandidateProfile,
+  type DiscoveryAccessBlockerReason,
   type DiscoveryRunResult,
+  type EligibilityConflictBehavior,
   type FitCompanyApplicationHistory,
   type JobDetail,
   type JobListingFactsInput,
@@ -19,9 +21,42 @@ import {
   type JobFinderSettings,
   type JobSearchPreferences,
   type ReadDiscoveryPostingPage,
+  type ResumeFailureAccessReason,
   type SavedFitAnswer,
   type SavedOptionFallback,
 } from "@nestor/contracts";
+
+/**
+ * Live posting verification was blocked by a structured site access check
+ * (`site_protection`, `auth_required`, or `manual_step_required`) reported on
+ * `discovery.agentMetadata.accessBlockerReason`.
+ */
+export class PostingAccessBlockedError extends Error {
+  override name = "PostingAccessBlockedError";
+  readonly accessBlockerReason: DiscoveryAccessBlockerReason;
+
+  constructor(
+    accessBlockerReason: DiscoveryAccessBlockerReason,
+    message: string,
+  ) {
+    super(message);
+    this.accessBlockerReason = accessBlockerReason;
+  }
+}
+
+/**
+ * Live posting verification stopped because the AI account or model route
+ * refused the call (propagated via `discovery.warning` from browser discovery).
+ */
+export class PostingAiAccessError extends Error {
+  override name = "PostingAiAccessError";
+  readonly accessReason?: ResumeFailureAccessReason | undefined;
+
+  constructor(message: string, accessReason?: ResumeFailureAccessReason) {
+    super(message);
+    this.accessReason = accessReason;
+  }
+}
 
 /** What the model reading a vacancy in Nestor's browser is given about the person. */
 export interface BrowserListingReadContext {
@@ -76,6 +111,7 @@ export async function readListingInBrowser(
     context: BrowserListingReadContext;
     signal: AbortSignal;
     verifyEligibility?: boolean;
+    eligibilityConflictPolicy?: EligibilityConflictBehavior;
     extraInstructions?: readonly string[];
     extraHostnames?: readonly string[];
   },
@@ -120,6 +156,9 @@ export async function readListingInBrowser(
     requestedListing: {
       ...input.listing,
       ...(verifyEligibility ? { verifyEligibility: true } : {}),
+      ...(input.eligibilityConflictPolicy
+        ? { eligibilityConflictPolicy: input.eligibilityConflictPolicy }
+        : {}),
     },
     retainAllFound: true,
     userProfile: context.profile,
@@ -258,6 +297,11 @@ export function createBrowserPostingReader(
     readCountryOptionFallbacks?: (
       currentCountry: string | null,
     ) => readonly SavedOptionFallback[];
+    /** Effective eligibility-conflict policy for this job read; omitted defaults to "skip". */
+    resolveEligibilityConflictPolicy?: (
+      job: JobDetail,
+      settings: JobFinderSettings,
+    ) => EligibilityConflictBehavior;
   },
 ): PostingReader {
   let sharedHttpPageReader: ReadDiscoveryPostingPage | null =
@@ -320,7 +364,9 @@ export function createBrowserPostingReader(
     return urls;
   };
   return async (job, signal) => {
-    const { profile, searchPreferences } = await deps.readInputs();
+    const { profile, searchPreferences, settings } = await deps.readInputs();
+    const eligibilityConflictPolicy =
+      deps.resolveEligibilityConflictPolicy?.(job, settings) ?? "skip";
     const sighting =
       job.sightings.find((entry) => entry.url === job.url) ?? job.sightings[0];
     const history = deps.readCompanyHistory?.(job.company);
@@ -343,7 +389,9 @@ export function createBrowserPostingReader(
       profile.currentCountry ?? null,
     );
     const extraInstructions: string[] = [
-      "Report a rejection (via extract_jobs rejected or save_jobs_from_data rejection) ONLY for hard unavailability or ineligibility: category 'closed' ONLY if the posting itself is proven closed, expired, filled, or removed (never for a live/open posting that only excludes the candidate by location, residence, or work authorization); category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the live/open posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location, citizenship, work eligibility, relocation regions, country fallbacks, and saved answers; category 'person_exclusion' if (1) recorded prior sends or send-ledger history confirm this exact posting or requisition was already submitted (matching posting/apply/authoritative submission URL or requisition ID; if only employer and a generic title match on different URLs, confirm on the live posting whether it is actually the same requisition rather than a distinct open vacancy), (2) an active employer cooldown, re-application waiting period, or exhausted application cap applies given recorded company history and today's UTC date, or (3) the posting states an explicit required spoken/written language (such as fluent/C1 German or native French) that the candidate lacks according to their recorded spokenLanguages or savedAnswers (never merely because the posting is written in another language when no language requirement excludes them or spokenLanguages is unstated); category 'unreadable' if the live posting cannot be loaded or verified. Do not reject for ordinary role fit, skill gaps, salary, or preferences.",
+      eligibilityConflictPolicy === "always_apply"
+        ? "The person explicitly selected this job and authorized applying with their real, accurate details even when the posting states a location, residence, work-permit/authorization, or spoken/written language requirement that conflicts with their profile. Do NOT reject with category 'place' or for required spoken/written language under 'person_exclusion' — retain the posting (still record employerPageLocation if observed) so Apply can open the form and answer honestly. Report a rejection (via extract_jobs rejected or save_jobs_from_data rejection) ONLY for: category 'closed' ONLY if the posting itself is proven closed, expired, filled, or removed; category 'not_a_listing' if it is a waitlist, closed intake, or talent pool; category 'person_exclusion' ONLY for (1) recorded prior sends or send-ledger history confirming this exact posting or requisition was already submitted (exclusionKind: 'duplicate') or (2) an active employer cooldown, re-application waiting period, or exhausted application cap (exclusionKind: 'cooldown'); category 'unreadable' if the live posting cannot be loaded or verified. Never reject for a low fit score, location ambiguity, ordinary role fit, skill gaps, salary, or preferences."
+        : "Report a rejection (via extract_jobs rejected or save_jobs_from_data rejection) ONLY for hard unavailability or ineligibility: category 'closed' ONLY if the posting itself is proven closed, expired, filled, or removed (never for a live/open posting that only excludes the candidate by location, residence, or work authorization); category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the live/open posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location, citizenship, work eligibility, relocation regions, country fallbacks, and saved answers; category 'person_exclusion' if (1) recorded prior sends or send-ledger history confirm this exact posting or requisition was already submitted (set exclusionKind: 'duplicate'; matching posting/apply/authoritative submission URL or requisition ID; if only employer and a generic title match on different URLs, confirm on the live posting whether it is actually the same requisition rather than a distinct open vacancy), (2) an active employer cooldown, re-application waiting period, or exhausted application cap applies given recorded company history and today's UTC date (set exclusionKind: 'cooldown'), or (3) the posting states an explicit required spoken/written language (such as fluent/C1 German or native French) that the candidate lacks according to their recorded spokenLanguages or savedAnswers (set exclusionKind: 'language'; never merely because the posting is written in another language when no language requirement excludes them or spokenLanguages is unstated); category 'unreadable' if the live posting cannot be loaded or verified. A low fit score, location ambiguity (such as 'Remote' without an explicit exclusion), ordinary role fit, skill gaps, salary, or preferences is NEVER an eligibility conflict — do not reject for those.",
     ];
     const extraHostnames: string[] = [];
     let directExternalApplyUrl: string | undefined;
@@ -375,9 +423,9 @@ export function createBrowserPostingReader(
         }
       }
     }
-    if (profile.spokenLanguages.length > 0) {
+    if (profile.spokenLanguages.length > 0 && eligibilityConflictPolicy !== "always_apply") {
       extraInstructions.push(
-        `Candidate recorded spoken languages from Profile (compare against any explicit required spoken/written language on the posting; reject with category 'person_exclusion' when an explicit required language is missing from this list and not established in savedAnswers): ${JSON.stringify(
+        `Candidate recorded spoken languages from Profile (compare against any explicit required spoken/written language on the posting; reject with category 'person_exclusion' and exclusionKind 'language' when an explicit required language is missing from this list and not established in savedAnswers): ${JSON.stringify(
           profile.spokenLanguages.map(({ language, proficiency, notes }) => ({
             language,
             proficiency,
@@ -446,8 +494,10 @@ export function createBrowserPostingReader(
         job.fit?.limit?.kind === "eligibility_unconfirmed";
       extraInstructions.push(
         flaggedEligibility
-          ? `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — verify directly on the live employer posting's header, location metadata, full body, and apply page; if the live employer posting confirms an explicit restriction excluding this candidate, report rejection category 'place' — never 'closed'; if live evidence shows the candidate is eligible, retain the posting): ${fitParts.join("; ")}.`
-          : `Stored prior fit assessment for this posting (prior assessment only — verify eligibility directly on the live employer page before deciding whether to reject): ${fitParts.join("; ")}.`,
+          ? eligibilityConflictPolicy === "always_apply"
+            ? `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — the person explicitly selected this job under always-apply; verify live open status and record employerPageLocation if observed, without rejecting for location/permit/language): ${fitParts.join("; ")}.`
+            : `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — a low fit score alone is never an eligibility conflict; verify directly on the live employer posting's header, location metadata, full body, and apply page; if the live employer posting confirms an explicit restriction excluding this candidate, report rejection category 'place' — never 'closed'; if live evidence shows the candidate is eligible or location is ambiguous, retain the posting): ${fitParts.join("; ")}.`
+          : `Stored prior fit assessment for this posting (prior assessment only — a low fit score is never itself an eligibility conflict; verify eligibility directly on the live employer page before deciding whether to reject): ${fitParts.join("; ")}.`,
       );
     }
 
@@ -464,7 +514,7 @@ export function createBrowserPostingReader(
       const [readHttpPage, { readStructuredAtsPosting, verifyStructuredAtsPosting }] =
         await Promise.all([getHttpPageReader(), loadBrowserAgent()]);
       const contextWindowTokens =
-        deps.aiClient.getStatus().modelContextWindowTokens ?? undefined;
+        deps.aiClient.getStatus("discovery").modelContextWindowTokens ?? undefined;
       const storedFit: Record<string, unknown> | undefined =
         fitParts.length > 0
           ? {
@@ -496,6 +546,7 @@ export function createBrowserPostingReader(
             ...(countryOptionFallbacks?.length
               ? { countryOptionFallbacks }
               : {}),
+            eligibilityConflictPolicy,
             requestedListing: {
               url: job.url,
               applyUrl: job.applyUrl ?? null,
@@ -576,6 +627,7 @@ export function createBrowserPostingReader(
             browserAgentPermissionsOf((await deps.readInputs()).settings),
         },
         verifyEligibility: true,
+        eligibilityConflictPolicy,
         extraInstructions: options.instructions,
         ...(extraHostnames.length > 0 ? { extraHostnames } : {}),
         signal,
@@ -595,6 +647,7 @@ export function createBrowserPostingReader(
         const {
           getRejectedModelRequest,
           getAiProviderAccessFailure,
+          isAiProviderAccessMessage,
           isAiProviderRateLimited,
           isAiServiceBusy,
         } = await loadAiProviders();
@@ -603,6 +656,7 @@ export function createBrowserPostingReader(
           (error instanceof Error && error.name === "AbortError") ||
           getRejectedModelRequest(error) ||
           getAiProviderAccessFailure(error) ||
+          isAiProviderAccessMessage(detail) ||
           isAiProviderRateLimited(error) ||
           isAiServiceBusy(error) ||
           detail === "Browser navigation is unavailable." ||
@@ -709,17 +763,40 @@ export function createBrowserPostingReader(
       read.at(-1);
     if (!posting) {
       const warning = discovery.warning?.trim();
+      const accessBlockerReason =
+        discovery.agentMetadata?.accessBlockerReason ?? null;
+      if (warning) {
+        const {
+          AI_MODEL_NOT_CONFIGURED_MESSAGE,
+          NO_AI_PROVIDER_REASON,
+          aiProviderAccessReasonFromMessage,
+          isAiProviderAccessMessage,
+        } = await loadAiProviders();
+        if (isAiProviderAccessMessage(warning)) {
+          const normalized =
+            warning === NO_AI_PROVIDER_REASON
+              ? AI_MODEL_NOT_CONFIGURED_MESSAGE
+              : warning;
+          throw new PostingAiAccessError(
+            normalized,
+            aiProviderAccessReasonFromMessage(normalized),
+          );
+        }
+      }
+      if (accessBlockerReason) {
+        const defaultBlockerMessage =
+          accessBlockerReason === "site_protection"
+            ? "Could not verify this posting because a site security check blocked access."
+            : accessBlockerReason === "auth_required"
+              ? "Could not verify this posting because the site requires sign-in."
+              : "Could not verify this posting because the site requires a manual step.";
+        throw new PostingAccessBlockedError(
+          accessBlockerReason,
+          warning || defaultBlockerMessage,
+        );
+      }
       if (warning) throw new Error(warning);
-      throw new Error(
-        discovery.agentMetadata?.accessBlockerReason === "site_protection"
-          ? "Could not verify this posting because a site security check blocked access."
-          : discovery.agentMetadata?.accessBlockerReason === "auth_required"
-            ? "Could not verify this posting because the site requires sign-in."
-            : discovery.agentMetadata?.accessBlockerReason ===
-                "manual_step_required"
-              ? "Could not verify this posting because the site requires a manual step."
-              : "The browser agent did not finish reading this vacancy.",
-      );
+      throw new Error("The browser agent did not finish reading this vacancy.");
     }
     return { ...posting, matchedByListingUrl: matchesKnownUrl(posting) };
   };

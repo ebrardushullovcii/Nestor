@@ -87,6 +87,12 @@ export const STAGE_LABEL: Record<JobStage, string> = {
   applied: "Applied",
 };
 
+let numberFormatter: Intl.NumberFormat | null = null;
+export function formatCount(count: number): string {
+  numberFormatter ??= new Intl.NumberFormat();
+  return numberFormatter.format(count);
+}
+
 export function plural(count: number, noun: string): string {
-  return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
+  return `${formatCount(count)} ${noun}${count === 1 ? "" : "s"}`;
 }

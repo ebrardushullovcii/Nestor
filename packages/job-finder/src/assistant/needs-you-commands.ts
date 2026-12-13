@@ -58,11 +58,25 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
     results: {
       list_needs_you: (page) => {
         const workload = needsYouWorkload(page.counts);
+        const { counts } = page;
+        // Per-kind totals answer "any sign-in/CAPTCHA/browser step?" from one
+        // read, so a kind question needs no further filtered calls.
+        const byKind = `${counts.question} questions, ${counts.sign_in} sign-in, ${counts.captcha} CAPTCHA, ${counts.mfa} MFA and ${counts.other} other page steps (per-kind totals include parked)`;
         return {
-          summary: `Matching items including parked: ${page.total}${page.totalCapped ? "+" : ""}. Across Needs you: ${workload.activeTasks} active steps, ${workload.applicationActions} ready or uncertain applications, ${workload.parked} parked.`,
+          summary:
+            `Matching items including parked: ${page.total}${page.totalCapped ? "+" : ""}. Across Needs you: ${workload.activeTasks} active steps, ${workload.applicationActions} ready or uncertain applications, ${workload.parked} parked; by kind ${byKind}.` +
+            (workload.total === 0 && workload.parked === 0
+              ? " Nothing is waiting on the person: no question, browser step (sign-in, CAPTCHA, MFA or other page step) or application is open in Needs you."
+              : ""),
           data: { ...page, workload },
         };
       },
+      get_need: (value, { id }) => ({
+        summary: value
+          ? "Read the Needs you item."
+          : `No open Needs you item has id ${id}. It was resolved, removed or never existed; list_needs_you shows what is open.`,
+        data: value,
+      }),
       read_need_questions: (rows, _input, { session }) =>
         waitingQuestionFacts(rows, session.handles, session.readPageChars),
       list_form_answers: (page, _input, { session }) =>
@@ -99,9 +113,33 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
             : "That saved answer no longer exists.",
           context,
         ),
-      check_need: async (complete, { id }) => {
+      check_need: async (complete, { id }, { session }) => {
         const need = complete ? null : await run("get_need", { id });
         const states = need?.applications.map(({ state }) => state) ?? [];
+        // Apply reads each page in the background. This conversation follows
+        // exactly the applications whose check is pending or under way and
+        // continues with what Apply records when that run ends. The person
+        // started those applications, so the chat only follows them: stopping
+        // or deleting the chat never stops the application.
+        const following = (need?.applications ?? []).filter(
+          (application) =>
+            application.checkPending ||
+            application.state === "queued" ||
+            application.state === "running",
+        );
+        for (const application of following)
+          await session.watchRun(
+            {
+              kind: "apply_run",
+              id: String(application.id),
+              jobIds: [String(application.jobId)],
+            },
+            `Apply's page check for Needs you step ${id} (${application.title} at ${application.company}), which the person asked for`,
+            { follow: true },
+          );
+        const followUp = following.length
+          ? " Apply reports the page result in this chat when the check ends; until then the step is not done."
+          : "";
         const status = complete
           ? "resolved"
           : !need
@@ -127,8 +165,13 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
           open: "The step remains open. Inspect the current page and application before asking for anything else.",
         };
         return {
-          summary: messages[status],
-          data: { complete, status, applications: need?.applications ?? [] },
+          summary: messages[status] + followUp,
+          data: {
+            complete,
+            status,
+            applications: need?.applications ?? [],
+            following: following.map((application) => application.id),
+          },
         };
       },
       open_need: (value) => ({

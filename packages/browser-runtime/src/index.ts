@@ -5,6 +5,7 @@ export type {
   ApplicationExecutionMode,
   ApplicationPreparationProgress,
   BrowserSessionRuntime,
+  NativePreparedFormSyncInput,
   PreparedApplicationFormStore,
   CatalogBrowserSessionRuntimeSeed,
   ExecuteApplicationFlowInput,
@@ -75,6 +76,13 @@ export {
   APPLY_ACTION_SELECTOR,
   APPLY_CONTROL_SELECTOR,
 } from "./apply-page-mechanics";
+
+export {
+  PREPARED_FORM_FIELDS_SELECTOR,
+  collectPreparedFormInDocument,
+  finalizePreparedFormCapture,
+  type RawPreparedFormCapture,
+} from "./prepared-form-recovery";
 
 export { createHttpPageReader } from "./http-page-reader";
 

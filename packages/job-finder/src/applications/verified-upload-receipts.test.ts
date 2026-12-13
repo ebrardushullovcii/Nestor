@@ -11,6 +11,7 @@ import {
   collectVerifiedUploadReceipts,
   filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
+  resolveSendResume,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
 
@@ -38,6 +39,68 @@ function makeArtifact(
 }
 
 describe("verified-upload-receipts", () => {
+  it("binds the preflight to the uploaded format and the approval to its version", () => {
+    const earlier = makeArtifact("resume_319_1", "resume.pdf", SHA_A);
+    const selected = {
+      ...makeArtifact("resume_319_2", "resume.pdf", SHA_B),
+      docx: { fileName: "resume.docx", filePath: "/tmp/319/resume.docx", sha256: SHA_C },
+    };
+    const findEarlier = (id: string) => id === earlier.id ? earlier : null;
+    const word = { documentId: "document_asset_resume_319_2_docx", savedSha256: SHA_C };
+    const letter = { documentId: "document_asset_cover_letter_docx", savedSha256: "d".repeat(64) };
+    expect(resolveSendResume(selected, [letter, word], findEarlier)).toEqual({
+      version: selected, file: selected.docx,
+    });
+    expect(resolveSendResume(selected, [{
+      documentId: "document_resume_resume_319_1", savedSha256: SHA_A, retained: true,
+    }], findEarlier)).toEqual({ version: earlier, file: earlier });
+    // Old, unverified uploads are not evidence that the Word copy went.
+    expect(resolveSendResume(selected, [{ documentId: word.documentId, retained: true }], findEarlier).file).toBe(selected);
+    expect(resolveSendResume(selected, [letter], findEarlier).file).toBe(selected);
+    expect(resolveSendResume(selected, [{ ...letter, savedSha256: SHA_C }], findEarlier).file).toBe(selected);
+    const retained = { documentId: "document_resume_resume_319_1", savedSha256: SHA_A, retained: true as const };
+    expect(resolveSendResume(selected, [retained, word], findEarlier).file).toBe(selected.docx);
+    expect(resolveSendResume(selected, [word, retained], findEarlier).file).toBe(selected.docx);
+    const pdf = {documentId: "document_resume_resume_319_2", savedSha256: SHA_B};
+    expect(resolveSendResume(selected, [pdf, word], findEarlier).file).toBe(selected.docx);
+    expect(resolveSendResume(selected, [word, pdf], findEarlier).file).toBe(selected);
+    expect(resolveSendResume(selected, [
+      {...word, uploadedAt: "2026-12-05T10:00:02.000Z"},
+      {...pdf, uploadedAt: "2026-12-05T10:00:01.000Z"},
+    ], findEarlier).file).toBe(selected.docx);
+    const prior = {...selected, docx: {...selected.docx, sha256: SHA_A}};
+    expect(resolveSendResume(selected, [{...word, savedSha256: SHA_A, retained:true}],
+      (id,digest) => id===selected.id && digest===SHA_A ? prior : null)).toEqual({version:prior,file:prior.docx});
+  });
+
+  it.each([true, false])("replaces a prior resume while preserving an unrelated Word asset (PDF first %s)", (pdfFirst) => {
+    const artifact = {
+      ...makeArtifact("resume_319_test", "resume.pdf", SHA_A),
+      docx: { fileName: "resume.docx", filePath: "/tmp/319/resume.docx", sha256: SHA_B },
+    };
+    const pageUrl = "https://synthetic.test/jobs/319/apply";
+    const pdf = { field: "Resume", fileName: "resume.pdf", documentId: "document_resume_resume_319_test" };
+    const word = { field: "Word CV", fileName: "resume.docx", documentId: "document_asset_resume_319_test_docx" };
+    const letter = { field: "Cover letter", fileName: "letter.docx", documentId: "document_asset_letter_docx" };
+    const receipts = collectVerifiedUploadReceipts({
+      currentAttempt: 3,
+      earlierAttemptProgress: [[pdfFirst ? pdf : word, letter], [pdfFirst ? word : pdf]].map(
+        (uploadedFiles, index) => ({
+          attempt: index + 1, pageUrl, step: {label: null,index: null,total: null},
+          filledFields: [], uploadedFiles,
+        }),
+      ),
+      previousReview: null,
+      previousAttempt: undefined,
+      currentArtifact: artifact,
+      attachmentArtifacts: [{ assetId:"letter_docx", fileName:letter.fileName, sha256:SHA_C, prompt:letter.field }],
+      findResumeArtifact: () => artifact,
+    });
+    expect(receipts.map(({fileName, savedSha256}) => [fileName, savedSha256])).toEqual([
+      [letter.fileName, SHA_C], [pdfFirst ? word.fileName : pdf.fileName, pdfFirst ? SHA_B : SHA_A],
+    ]);
+  });
+
   it("resolves explicit documentId authoritatively before priorReceipts so a regenerated same-filename resume keeps shaB instead of shaA", () => {
     const art1 = makeArtifact("art1", "Candidate_Resume.pdf", SHA_A);
     const art2 = makeArtifact("art2", "Candidate_Resume.pdf", SHA_B);

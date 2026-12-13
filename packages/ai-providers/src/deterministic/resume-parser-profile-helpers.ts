@@ -282,6 +282,11 @@ function inferEducationEntry(resumeText: string) {
     }
   }
   // A qualification, institution and graduation year are structural fields;
+  const educationDegreePattern =
+    /\b(?:degree|associate|bachelor|master|ph\.?d|b\.?sc|m\.?sc|b\.?a|m\.?a|b\.?s|m\.?s|mba|btech|mtech|diploma)\b/i;
+  const educationSchoolPattern =
+    /(college|university|school|institute|kolegji|polytechnic|academy|\beth\b|\bepfl\b|\bmit\b)/i;
+
   // their wording need not belong to an English degree vocabulary.
   const inline = educationLines
     .map((line) =>
@@ -291,11 +296,18 @@ function inferEducationEntry(resumeText: string) {
     )
     .find(Boolean);
   if (inline) {
-    const qualification = (inline[1] ?? "").match(/^(.+?)\s+in\s+(.+)$/i);
+    const first = cleanLine(inline[1] ?? "");
+    const second = cleanLine(inline[2] ?? "");
+    const firstIsSchool =
+      educationSchoolPattern.test(first) && !educationDegreePattern.test(first);
+    const secondIsDegree = educationDegreePattern.test(second);
+    const schoolPart = firstIsSchool && secondIsDegree ? first : second;
+    const degreePart = firstIsSchool && secondIsDegree ? second : first;
+    const qualification = degreePart.match(/^(.+?)\s+in\s+(.+)$/i);
     return [
       {
-        schoolName: inline[2] ?? null,
-        degree: qualification?.[1] ?? inline[1] ?? null,
+        schoolName: schoolPart || null,
+        degree: qualification?.[1] ?? (degreePart || null),
         fieldOfStudy: qualification?.[2] ?? null,
         location: inline[3] ?? null,
         startDate: null,
@@ -304,18 +316,16 @@ function inferEducationEntry(resumeText: string) {
       },
     ];
   }
-  const educationDegreePattern =
-    /\b(?:degree|associate|bachelor|master|ph\.?d|b\.?sc|m\.?sc|b\.?a|m\.?a|btech|mtech)\b/i;
 
   const directEducationLineIndex = candidatePool.findIndex(
     (line) =>
       educationDegreePattern.test(line) &&
-      /(college|university|school|institute|kolegji)/i.test(line) &&
+      educationSchoolPattern.test(line) &&
       !isResumeSectionHeading(line),
   );
   const schoolOnlyLineIndex = candidatePool.findIndex(
     (line, index) =>
-      /(college|university|school|institute|kolegji)/i.test(line) &&
+      educationSchoolPattern.test(line) &&
       !isResumeSectionHeading(line) &&
       [
         candidatePool[index - 1],
@@ -331,16 +341,23 @@ function inferEducationEntry(resumeText: string) {
         candidatePool[index - 2],
         candidatePool[index - 1],
         candidatePool[index + 1],
-      ].some((nearbyLine) =>
-        /(college|university|school|institute|kolegji)/i.test(nearbyLine ?? ""),
-      ),
+      ].some((nearbyLine) => educationSchoolPattern.test(nearbyLine ?? "")),
   );
+  const sectionDegreeFallbackIndex =
+    educationLines.length > 0
+      ? candidatePool.findIndex(
+          (line) =>
+            educationDegreePattern.test(line) && !isResumeSectionHeading(line),
+        )
+      : -1;
   const educationLineIndex =
     directEducationLineIndex !== -1
       ? directEducationLineIndex
       : schoolOnlyLineIndex !== -1
         ? schoolOnlyLineIndex
-        : degreeOnlyLineIndex;
+        : degreeOnlyLineIndex !== -1
+          ? degreeOnlyLineIndex
+          : sectionDegreeFallbackIndex;
 
   if (educationLineIndex === -1) {
     return [];
@@ -387,16 +404,21 @@ function inferEducationEntry(resumeText: string) {
 
   if (splitParts.length >= 2) {
     const [left, right] = splitParts;
-    const leftHasSchool = /(college|university|school|institute|kolegji)/i.test(
-      left ?? "",
-    );
-    const rightHasSchool =
-      /(college|university|school|institute|kolegji)/i.test(right ?? "");
+    const leftHasSchool = educationSchoolPattern.test(left ?? "");
+    const rightHasSchool = educationSchoolPattern.test(right ?? "");
+    const leftHasDegree = educationDegreePattern.test(left ?? "");
+    const rightHasDegree = educationDegreePattern.test(right ?? "");
 
     if (leftHasSchool && !rightHasSchool) {
       schoolName = left ?? null;
       degree = right ?? null;
     } else if (!leftHasSchool && rightHasSchool) {
+      degree = left ?? null;
+      schoolName = right?.replace(/,\s*(?:19|20)\d{2}\s*$/, "") ?? null;
+    } else if (!leftHasDegree && rightHasDegree) {
+      schoolName = left ?? null;
+      degree = right ?? null;
+    } else if (leftHasDegree && !rightHasDegree) {
       degree = left ?? null;
       schoolName = right?.replace(/,\s*(?:19|20)\d{2}\s*$/, "") ?? null;
     }
@@ -470,7 +492,7 @@ function inferEducationEntry(resumeText: string) {
 
   if (degree) {
     const degreeWithFieldMatch = degree.match(
-      /^(.*?(?:degree|associate of (?:applied science|arts|science)))(?:\s+in\s+|,\s+)(.+)$/i,
+      /^(.*?(?:degree|associate of (?:applied science|arts|science)|bachelor(?:\s+of\s+[A-Za-z]+)?|master(?:\s+of\s+[A-Za-z]+)?|b\.?sc\.?|m\.?sc\.?|b\.?a\.?|m\.?a\.?|b\.?s\.?|m\.?s\.?|ph\.?d\.?))(?:\s+in\s+|,\s+)(.+)$/i,
     );
 
     if (degreeWithFieldMatch) {

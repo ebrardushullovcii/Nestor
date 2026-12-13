@@ -43,6 +43,23 @@ function parseRouteUrl(value: string): URL | null {
   }
 }
 
+/** Read the same labels as the list's keyboard controls, after navigation. */
+function displayedJobRows() {
+  return shownElements("main [data-list-row-id]")
+    .filter((row) => !row.closest("[inert]"))
+    .flatMap((row) => {
+      const jobId = Number(row.getAttribute("data-list-row-id"));
+      const label = row
+        .querySelector("[aria-controls][aria-label]")
+        ?.getAttribute("aria-label")
+        ?.trim();
+      return Number.isSafeInteger(jobId) && jobId > 0 && label
+        ? [{ jobId, label: label.slice(0, 300) }]
+        : [];
+    })
+    .slice(0, 6);
+}
+
 /** A route request is complete only after its content is mounted and uncovered. */
 export async function waitForDisplayedDestination(
   route: string,
@@ -239,8 +256,15 @@ export async function waitForDisplayedDestination(
       viewDisplayed &&
       overlay === "none" &&
       (!expectedSection || section === expectedSection)
-    )
-      return { ...display, status: "displayed", reason: null };
+    ) {
+      const rows = displayedJobRows();
+      return {
+        ...display,
+        status: "displayed",
+        reason: null,
+        ...(rows.length ? { rowPreview: rows } : {}),
+      };
+    }
     if (overlay === "dialog") return display;
     await new Promise((resolve) => setTimeout(resolve, 40));
   } while (Date.now() < deadline);

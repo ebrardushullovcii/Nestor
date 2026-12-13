@@ -17,6 +17,7 @@ import type { CSSProperties, MouseEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { cn } from "@renderer/lib/cn";
+import { useEffectWhileKeptRouteShown } from "../../lib/kept-route-visibility";
 import { SHELL_SCROLLING_ROUTE_BOTTOM_GUTTER_CANCEL_CLASS } from "../../lib/job-finder-shell-gutters";
 import { PageHeaderStack } from "../../components/page-header";
 import {
@@ -56,6 +57,8 @@ export const SETTINGS_APPLICATION_AUTHORITY_LABEL =
 
 /** The nearest ancestor that scrolls vertically (the shell's main). */
 function scrollParentOf(element: HTMLElement): HTMLElement | null {
+  const shellScroller = element.closest<HTMLElement>(".screen-scroll-area");
+  if (shellScroller) return shellScroller;
   for (let node = element.parentElement; node; node = node.parentElement) {
     const overflow = getComputedStyle(node).overflowY;
     if (overflow === "auto" || overflow === "scroll") return node;
@@ -208,9 +211,15 @@ export function SettingsScreen(props: {
     }
   };
 
+  const locationHashRef = useRef(location.hash);
+  locationHashRef.current = location.hash;
+
   useLayoutEffect(() => {
     // A hash names a whole section or one group inside it (Find jobs links to
     // the search-pickiness group), and the nav marks the owning section.
+    if (rootRef.current?.closest('[data-kept-route="hidden"]')) {
+      return;
+    }
     const targetId = location.hash.slice(1);
     if (!targetId) {
       return;
@@ -231,7 +240,7 @@ export function SettingsScreen(props: {
   // sticky band's bottom edge: the heading that just slid under the band, not
   // whichever section happens to fill most of the window. At the very end of
   // the page the last section is current even if its top never got there.
-  useEffect(() => {
+  useEffectWhileKeptRouteShown(() => {
     const root = rootRef.current;
     const scroller = root ? scrollParentOf(root) : null;
     if (!root || !scroller) return undefined;
@@ -262,7 +271,12 @@ export function SettingsScreen(props: {
     };
     scroller.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
-    schedule();
+    // At scrollTop 0 the first section is already active; calling `update`
+    // immediately would measure every `content-visibility: auto` section below
+    // the fold and defeat deferred layout on first paint. When returning to
+    // a kept Settings page at the top without a hash, reset the active tab.
+    if (scroller.scrollTop > 0) schedule();
+    else if (!locationHashRef.current) setActiveSectionId(settingsTabs[0]!.id);
     return () => {
       scroller.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
@@ -297,8 +311,15 @@ export function SettingsScreen(props: {
   // The row scrolls sideways when it is wider than the page, so the current
   // section's link is brought into view as the page scrolls. Only the row's
   // own scrollLeft moves; the page's vertical scroll is never touched.
+  const subnavScrollInitializedRef = useRef(false);
   useEffect(() => {
     const row = subnavRowRef.current;
+    if (!subnavScrollInitializedRef.current) {
+      subnavScrollInitializedRef.current = true;
+      // On initial mount at the first tab, ResizeObserver paints the faded
+      // edges after layout without forcing a synchronous layout here.
+      if (activeSectionId === settingsTabs[0]?.id) return;
+    }
     const link = row?.querySelector<HTMLElement>('[aria-current="location"]');
     if (row && link) {
       const start = link.offsetLeft - row.offsetLeft;

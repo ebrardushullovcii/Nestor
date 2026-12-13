@@ -4,7 +4,7 @@ import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 // A rubric-only bump keeps saved scores until an explicit rescore.
-export const LISTING_FIT_SCORER_VERSION = 25;
+export const LISTING_FIT_SCORER_VERSION = 26;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -109,6 +109,8 @@ export function fitInputFingerprint(
     cardDateLabel: job.facts.postingDateEvidence?.card?.text,
     detailDateLabel: job.facts.postingDateEvidence?.detail?.text,
     fullListingRead: job.facts.fullListingRead ?? null,
+    atsProvider: job.facts.atsProvider ?? null,
+    employerDomain: job.facts.employerDomain ?? null,
     employerPosting: job.facts.employerPosting,
     listingLocation: job.facts.listingLocation,
     listingCardText: job.facts.listingCardText,

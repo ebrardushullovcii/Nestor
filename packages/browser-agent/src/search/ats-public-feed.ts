@@ -548,6 +548,10 @@ export async function collectAtsFeed(
   };
 }
 
+export function atsProviderForAtsFeedUrl(url: string): string | null {
+  return boardOf(url)?.adapter.provider ?? null;
+}
+
 export function isActiveOpeningsAtsFeedUrl(url: string): boolean {
   const board = boardOf(url);
   return Boolean(
@@ -641,6 +645,10 @@ export async function readAtsListing(
     !compatibleTitles(detail.title, card.title)
   )
     return null;
+  const jobLocations = detail.jobLocations ?? [];
+  const extraLocationDetails = detail.locationDetails.filter(
+    (label) => !jobLocations.includes(label),
+  );
   return {
     ...card,
     title: detail.title,
@@ -662,6 +670,28 @@ export async function readAtsListing(
       salaryText: detail.salaryText,
       applyUrl: detail.applicationUrl ?? card.url,
       postedAt: detail.postedAt,
+      facts: {
+        atsProvider: detail.provider,
+        employerPosting: {
+          pageUrl: detail.canonicalUrl,
+          title: detail.title,
+          jobLocations,
+          company: detail.company,
+          ...(detail.sourceJobId ? { sourceJobId: detail.sourceJobId } : {}),
+          ...(extraLocationDetails.length
+            ? { locationDetails: extraLocationDetails }
+            : {}),
+          ...(detail.workModes.length ? { workModes: detail.workModes } : {}),
+          ...(detail.employmentType
+            ? { employmentType: detail.employmentType }
+            : {}),
+          ...(detail.salaryText ? { salaryText: detail.salaryText } : {}),
+          ...(detail.postedAt ? { postedAt: detail.postedAt } : {}),
+          ...(Object.keys(detail.metadata).length
+            ? { metadata: detail.metadata }
+            : {}),
+        },
+      },
     },
   };
 }

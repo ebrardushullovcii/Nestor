@@ -26,6 +26,7 @@ import {
   createJobSitesStore,
   createProfileStore,
   createSearchSourcesStore,
+  readPersistedJobSearchStatus,
   type JobStore,
 } from "@nestor/db/job-store";
 import type { z } from "zod";
@@ -180,12 +181,7 @@ export function createJobCommandRunner(deps: {
     Promise.reject(new Error("Searching is not available here."));
   const current = () => deps.currentSearch?.() ?? null;
   const status = (): JobSearchStatus =>
-    current()?.status() ?? {
-      search: store.searches.latest(),
-      sources: [],
-      progress: null,
-      sourceRevision: 0,
-    };
+    current()?.status() ?? readPersistedJobSearchStatus(store);
   const scorerRoute = async () =>
     deps.readScorerRoute
       ? Promise.resolve(deps.readScorerRoute()).catch(() => undefined)

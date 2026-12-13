@@ -1,3 +1,4 @@
+import { RESUME_IMPORT_AI_UNAVAILABLE } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,6 +9,17 @@ import {
 } from "./describe-failure";
 
 describe("recorded Job Finder copy", () => {
+  it("explains how to resume an import when the writing model is unavailable", () => {
+    const failure = describeFailure(
+      new Error(`Error invoking remote method 'profile:import': Error: ${RESUME_IMPORT_AI_UNAVAILABLE}`),
+      { action: "import your resume" },
+    );
+    expect(failure.kind).toBe("resume_import_ai_unavailable");
+    expect(failure.userMessage).toContain("resume and profile are unchanged");
+    expect(failure.userMessage).toMatch(/Settings > AI.*manually/);
+    expect(failure.userMessage).not.toContain("remote method");
+  });
+
   const internal =
     "The page did not expose a new form state after the previous safe advance. The runtime stopped instead of repeating a control or guessing at page behavior.";
 
@@ -124,5 +136,23 @@ describe("the AI refusing or not answering", () => {
     expect(description.userMessage).toBe(
       "Could not read your resume again. The AI did not answer, so nothing changed. If Needs you shows a step for your AI account, finish it there and this carries on by itself; otherwise try again in a few minutes.",
     );
+  });
+});
+
+describe("damaged, incomplete, or empty resume files", () => {
+  it.each([
+    "Error invoking remote method 'job-finder:profile-workflow-import': Error: p19-cv-export-error.pdf could not be opened as a PDF; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a DOCX or text copy.",
+    "p19-messy-roles-truncated.pdf could not be opened as a PDF; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a DOCX or text copy.",
+    "broken.docx could not be opened as a DOCX; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a PDF or text copy.",
+    "empty.txt is empty and has no resume text to import. Your current resume is unchanged. Choose another file or paste your resume text.",
+    "Drop a PDF, DOCX, TXT or Markdown file, or choose one instead.",
+  ])("explains the unreadable file refusal instead of a generic error: %s", (message) => {
+    const description = describeFailure(new Error(message), {
+      action: "import your resume",
+    });
+    expect(description.kind).toBe("unreadable_resume_file");
+    expect(description.userMessage).toMatch(/could not be opened|damaged|incomplete/i);
+    expect(description.userMessage).toContain("Your current resume is unchanged.");
+    expect(description.userMessage).not.toContain("remote method");
   });
 });

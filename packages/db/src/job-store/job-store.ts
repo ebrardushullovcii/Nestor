@@ -17,6 +17,7 @@ import {
   type JobStage,
   type JobStageCounts,
   type MoveJobsResult,
+  type PaletteJobMatch,
   type RescoreSavedJobsPreview,
   type SelectedFitPreview,
   type RescoreSavedScope,
@@ -32,7 +33,13 @@ import { DatabaseSync } from "node:sqlite";
 
 import { isSpecificApplyUrl, normalizeUrl, writeFoundJobs } from "./found-jobs";
 import { normalizeSyncedEmployerLocation } from "./listing-text-normalize";
-import { countJobs, getJob, listJobs, readStageCounts } from "./job-list";
+import {
+  countJobs,
+  getJob,
+  listJobs,
+  readStageCounts,
+  searchPaletteJobs,
+} from "./job-list";
 import { readFitHistory, recordFitChange } from "./fit-history";
 import { selectedFitIds } from "./selected-fit";
 import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
@@ -53,7 +60,10 @@ import {
   type AddedColumn,
 } from "./schema";
 import { createSearches, type JobSearches } from "./searches";
-import { migrateNeedsYouKinds } from "./application-schema";
+import {
+  migrateNeedsYouKinds,
+  migrateSiteQuotaCooldowns,
+} from "./application-schema";
 import { createStatements, type Statements } from "./statements";
 import { lookupSeenCards, rememberSeenCards } from "./seen-cards";
 import {
@@ -64,6 +74,7 @@ import {
 } from "./listing-card-evidence";
 import {
   backgroundFitJobIds,
+  deferredFitCount,
   syncFitContext,
   fitCounts,
   fitSummary,
@@ -101,7 +112,10 @@ export {
 } from "./preferences-store";
 export { createJobSitesStore, type JobSitesStore } from "./job-sites";
 export { createSourceAccessStore } from "./source-access";
-export { createSearchSourcesStore } from "./search-sources";
+export {
+  createSearchSourcesStore,
+  readPersistedJobSearchStatus,
+} from "./search-sources";
 export { createTrackerStore, type TrackerStore } from "./tracker";
 export {
   createDailyRunStore,
@@ -145,7 +159,13 @@ export interface JobStore {
   /** Called after each committed write. Returns the unsubscribe. */
   onChange(listener: (change: JobChange) => void): () => void;
   /** Setup progress refreshes Profile views without changing applicant facts. */
-  notify(change: JobChange, options?: { profileSetupOnly: true }): void;
+  notify(
+    change: JobChange,
+    options?: {
+      profileSetupOnly?: true;
+      applyingPermissionsChanged?: true;
+    },
+  ): void;
 
   /** Saves what a search found: new jobs start in `found`, others merge. */
   saveFoundJobs(input: {
@@ -173,6 +193,7 @@ export interface JobStore {
   ): boolean;
   requestDeferredFits(ids: readonly number[]): number[];
   fitCounts(): { checking: number; rechecking: number };
+  deferredFitCount(): number;
   fitRevision(): string;
   fitSummary(minFit: number): JobFitSummary;
   hasSavedJobsToRescore(
@@ -224,6 +245,7 @@ export interface JobStore {
     query: JobListQueryInput,
     additionalStages?: readonly JobStage[],
   ): JobListPage;
+  searchPalette(text: string, perStage?: number): PaletteJobMatch[];
   /** Every job a filter matches, with no cap. */
   countJobs(
     filter: JobFilterInput,
@@ -350,6 +372,7 @@ export function openJobStore(
     const addedColumns = addMissingColumns(db, JOB_STORE_ADDED_COLUMNS);
     migrateNeedsYouKinds(db);
     migrateTrackerStatuses(db);
+    migrateSiteQuotaCooldowns(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
     const proofBankColumnsAdded = addedColumns.some(
@@ -414,7 +437,12 @@ export function openJobStore(
       return;
     // Record facts with the write. Publishing after commit must not advance
     // the revision again or restart the quiet period for parked questions.
-    if (change.cause === "profile" && !options?.profileSetupOnly)
+    // Saved answers are the person's facts as much as the Profile is.
+    if (
+      (change.cause === "profile" && !options?.profileSetupOnly) ||
+      change.cause === "saved_answers" ||
+      (change.cause === "settings" && options?.applyingPermissionsChanged)
+    )
       sql(`UPDATE application_facts_revision SET revision=revision+1, changed_at=?
         WHERE id=1`).run(Date.now());
     if (depth > 0) {
@@ -715,6 +743,7 @@ export function openJobStore(
     },
     requestDeferredFits: (ids) => requestDeferredFits(sql, ids),
     fitCounts: () => fitCounts(sql),
+    deferredFitCount: () => deferredFitCount(sql),
     fitRevision: () => {
       const profileRevision = sql(
         `SELECT version || ':' || coalesce((SELECT ai_behavior_job_search_remote_counts_as_any_location FROM profile_settings WHERE id=1),'') AS revision FROM profile_revision WHERE id=1`,
@@ -796,6 +825,7 @@ export function openJobStore(
 
     listJobs: (query, stages) =>
       listJobs(sql, JobListQuerySchema.parse(query), stages),
+    searchPalette: (text, perStage) => searchPaletteJobs(sql, text, perStage),
     countJobs: (filter, stages) =>
       countJobs(sql, JobFilterSchema.parse(filter), stages),
     getJob: (id) => getJob(sql, id),

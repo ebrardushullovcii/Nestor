@@ -63,7 +63,9 @@ export function useListKeys(keys: ListKeys): void {
           target.blur();
         return;
       }
-      if (document.querySelector('[aria-modal="true"]')) return;
+      for (const modal of document.querySelectorAll('[aria-modal="true"]')) {
+        if (!modal.closest('[data-kept-route="hidden"]')) return;
+      }
       const current = latest.current;
       const key = event.key.toLowerCase();
       const mod = event.ctrlKey || event.metaKey;
@@ -92,7 +94,15 @@ export function useListKeys(keys: ListKeys): void {
       else if ((key === "o" || key === "enter") && current.open) {
         if (current.activeId !== null) current.open(current.activeId);
       } else if (key === "/" && current.filterSelector) {
-        document.querySelector<HTMLElement>(current.filterSelector)?.focus();
+        const field = [
+          ...document.querySelectorAll<HTMLElement>(current.filterSelector),
+        ].find(
+          (node) =>
+            !node.closest('[data-kept-route="hidden"], [inert]') &&
+            !(node instanceof HTMLInputElement && node.disabled),
+        );
+        if (!field) return;
+        field.focus();
       } else {
         const action = current.actions?.[key];
         if (!action) return;

@@ -5,6 +5,7 @@ import {
   ProfileReviewItemSchema,
   ResumeImportFieldCandidateSchema,
   ResumeImportRunSchema,
+  ResumeTimelineRepairProposalSchema,
 } from "@nestor/contracts";
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,9 +13,14 @@ import {
   createSeed,
   createProfileServiceHarness,
 } from "../../profile-service.test-support";
-import { buildProfileDigest } from "../prompt";
+import {
+  ASSISTANT_SYSTEM_PROMPT,
+  buildContextBlock,
+  buildProfileDigest,
+} from "../prompt";
 import type { AssistantHostPorts } from "../ports";
 import { toConversationTool, type AssistantTurnSession } from "../tool-kit";
+import { executeRegisteredAssistantAction } from "./registered-action-tools";
 import {
   editProfileTool,
   finishProfileSetupTool,
@@ -177,6 +183,12 @@ describe("profile editing rules", () => {
     expect(
       propertiesFor("replace_profile_list_fields", "value").properties,
     ).not.toHaveProperty("workModes");
+    const exposedOps = schemas.map(
+      (schema) => (schema.properties.operation as { const: string }).const,
+    );
+    expect(exposedOps).not.toContain("replace_answer_bank_fields");
+    expect(exposedOps).not.toContain("upsert_reusable_answer");
+    expect(exposedOps).not.toContain("remove_reusable_answer");
   });
 
   it("rejects the observed pasted-resume payload atomically with canonical field names", async () => {
@@ -398,6 +410,11 @@ describe("sidebar resume import outcomes", () => {
     "names only the actually missing setup eligibility answers: $missing",
     async ({ countries, sponsorship, missing }) => {
       const seed = createSeed();
+      seed.profileSetupState = {
+        ...seed.profileSetupState,
+        status: "in_progress",
+        completedAt: null,
+      };
       seed.profile = {
         ...seed.profile,
         workEligibility: {
@@ -412,6 +429,7 @@ describe("sidebar resume import outcomes", () => {
       };
       seed.searchPreferences = { ...seed.searchPreferences, workModes: [] };
       const { service } = createProfileServiceHarness({ seed });
+      await service.read();
       const result = await readProfileTool.execute(
         { section: "basics" },
         {
@@ -425,12 +443,16 @@ describe("sidebar resume import outcomes", () => {
       const setup = (
         result.data as {
           setup: {
+            status: string;
+            completed: boolean;
             missingWorkEligibilityAnswers: { field: string }[];
             canFinish: boolean;
             note: string;
           };
         }
       ).setup;
+      expect(setup.status).toBe("in_progress");
+      expect(setup.completed).toBe(false);
       expect(
         setup.missingWorkEligibilityAnswers.map((answer) => answer.field),
       ).toEqual(missing);
@@ -438,6 +460,128 @@ describe("sidebar resume import outcomes", () => {
       expect(setup.note).toContain("work-mode preferences are optional");
     },
   );
+
+  it("treats workAuthorizationInOwnWords and limitedWorkPermissions as answering authorization during setup", async () => {
+    for (const patch of [
+      { workAuthorizationInOwnWords: "EU citizen authorized to work across the EU." },
+      {
+        limitedWorkPermissions: [
+          {
+            country: "Germany",
+            conditions: "Up to 20 hours/week on student permit",
+            requiresFutureSponsorship: null,
+          },
+        ],
+      },
+    ]) {
+      const seed = createSeed();
+      seed.profileSetupState = {
+        ...seed.profileSetupState,
+        status: "in_progress",
+        completedAt: null,
+      };
+      seed.profile = {
+        ...seed.profile,
+        workEligibility: {
+          ...seed.profile.workEligibility,
+          authorizedWorkCountries: [],
+          requiresVisaSponsorship: false,
+          ...patch,
+        },
+      };
+      const { service } = createProfileServiceHarness({ seed });
+      await service.read();
+      const result = await readProfileTool.execute(
+        { section: "basics" },
+        {
+          service,
+          session: {
+            firstProfileRead: () => Promise.resolve(false),
+          } as unknown as AssistantTurnSession,
+          ports: assistantTestReads(service) as unknown as AssistantHostPorts,
+        },
+      );
+      expect(result.data).toMatchObject({
+        setup: {
+          status: "in_progress",
+          completed: false,
+          canFinish: true,
+          blockers: [],
+          missingWorkEligibilityAnswers: [],
+        },
+      });
+    }
+  });
+
+  it("clearly separates already-completed setup from unfilled optional profile facts", async () => {
+    const seed = createSeed();
+    seed.profileSetupState = {
+      ...seed.profileSetupState,
+      status: "completed",
+      completedAt: "2026-09-27T09:00:00.000Z",
+    };
+    seed.profile = {
+      ...seed.profile,
+      workEligibility: {
+        ...seed.profile.workEligibility,
+        authorizedWorkCountries: [],
+        requiresVisaSponsorship: null,
+        willingToRelocate: null,
+        noticePeriodDays: null,
+        availableStartDate: null,
+        remoteEligible: null,
+      },
+    };
+    const { service } = createProfileServiceHarness({ seed });
+    const snapshot = await service.read();
+    const result = await readProfileTool.execute(
+      { section: "basics" },
+      {
+        service,
+        session: {
+          firstProfileRead: () => Promise.resolve(false),
+        } as unknown as AssistantTurnSession,
+        ports: assistantTestReads(service) as unknown as AssistantHostPorts,
+      },
+    );
+    expect(result.data).toMatchObject({
+      setup: {
+        status: "completed",
+        completed: true,
+        completedAt: "2026-09-27T09:00:00.000Z",
+        canFinish: true,
+        blockers: [],
+        missingWorkEligibilityAnswers: [],
+        requiredReviewItems: [],
+        requiredReviewItemCount: 0,
+        optionalMissingFacts: [
+          expect.objectContaining({ field: "authorizedWorkCountries" }),
+          expect.objectContaining({ field: "requiresVisaSponsorship" }),
+        ],
+      },
+    });
+    expect(
+      (result.data as { setup: { note: string } }).setup.note,
+    ).toContain("Guided setup is already completed; nothing is left or required to finish setup.");
+    const contextBlock = buildContextBlock({
+      context: null,
+      resultSets: [],
+      snapshot,
+      plan: null,
+      grants: [],
+      pendingQuestions: [],
+      now: "2026-09-27T09:00:00.000Z",
+    });
+    expect(contextBlock).toContain(
+      "Guided setup: completed (nothing is left to finish setup).",
+    );
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "For work-history date repairs, load read_profile and action_apply_resume_timeline_repair_action together by name.",
+    );
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "background projects/links/spoken languages/proof points",
+    );
+  });
 
   it("finishes ready setup through the existing service without starting search or applying", async () => {
     const seed = createSeed();
@@ -1007,5 +1151,180 @@ describe("sidebar resume import outcomes", () => {
       ),
     ).rejects.toThrow("Import stopped");
     expect(publishWorkspaceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("exposes timelineRepairProposals in read_profile and applies accept and undo via the registered repair action", async () => {
+    const seed = createSeed();
+    const reversed = CandidateExperienceSchema.parse({
+      id: "exp_reversed",
+      companyName: "Harbor Systems",
+      title: "Product designer",
+      startDate: "2024-06",
+      endDate: "2023-01",
+      isCurrent: false,
+      isDraft: false,
+    });
+    const ambiguous = CandidateExperienceSchema.parse({
+      id: "exp_ambiguous",
+      companyName: "Studio Nova",
+      title: "Visual designer",
+      startDate: "03/04/2020",
+      endDate: "05/06/2021",
+      isCurrent: false,
+      isDraft: false,
+    });
+    seed.profile.experiences = [reversed, ambiguous];
+    const { service, repository } = createProfileServiceHarness({ seed });
+    const run = ResumeImportRunSchema.parse({
+      id: "run_timeline_1",
+      sourceResumeId: seed.profile.baseResume.id,
+      sourceResumeFileName: seed.profile.baseResume.fileName,
+      trigger: "import",
+      status: "applied",
+      startedAt: "2026-09-27T09:00:00.000Z",
+      completedAt: "2026-09-27T09:00:00.000Z",
+      warnings: [],
+      errorMessage: null,
+      timelineRepairProposals: [
+        ResumeTimelineRepairProposalSchema.parse({
+          id: "proposal_reversed",
+          runId: "run_timeline_1",
+          issueKind: "reversed_dates",
+          status: "pending",
+          certainty: "deterministic_normalization",
+          title: "Review reversed dates for Product designer",
+          explanation: "Start date is later than end date.",
+          affectedExperienceIds: [reversed.id],
+          beforeExperiences: [reversed],
+          proposedExperiences: [
+            CandidateExperienceSchema.parse({
+              ...reversed,
+              startDate: "2023-01",
+              endDate: "2024-06",
+            }),
+          ],
+          evidence: [
+            {
+              candidateId: "cand_reversed",
+              sourceBlockIds: ["b1"],
+              excerpt: "Product designer at Harbor Systems 2024-06 to 2023-01",
+            },
+          ],
+          createdAt: "2026-09-27T09:00:00.000Z",
+          resolvedAt: null,
+          actionHistory: [],
+        }),
+        ResumeTimelineRepairProposalSchema.parse({
+          id: "proposal_ambiguous",
+          runId: "run_timeline_1",
+          issueKind: "ambiguous_dates",
+          status: "pending",
+          certainty: "review_only",
+          title: "Review ambiguous dates for Visual designer",
+          explanation: "Date format is ambiguous.",
+          affectedExperienceIds: [ambiguous.id],
+          beforeExperiences: [ambiguous],
+          proposedExperiences: [ambiguous],
+          evidence: [
+            {
+              candidateId: "cand_ambiguous",
+              sourceBlockIds: ["b2"],
+              excerpt: "Visual designer at Studio Nova 03/04/2020 to 05/06/2021",
+            },
+          ],
+          createdAt: "2026-09-27T09:00:00.000Z",
+          resolvedAt: null,
+          actionHistory: [],
+        }),
+      ],
+    });
+    await repository.finalizeResumeImportRun({
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      run,
+      documentBundles: [],
+      fieldCandidates: [],
+    });
+    const session = {
+      assertCurrent: () => undefined,
+      context: null,
+      firstProfileRead: () => Promise.resolve(false),
+      readPageChars: 12_000,
+    } as unknown as AssistantTurnSession;
+    const ports = {
+      ...assistantTestReads(service),
+      publishWorkspaceUpdate: vi.fn(),
+    } as unknown as AssistantHostPorts;
+
+    for (const section of ["experience", "review", "all"] as const) {
+      const read = await readProfileTool.execute(
+        { section },
+        { service, session, ports },
+      );
+      expect(read.summary).toContain("2 timeline repairs waiting");
+      expect(read.data).toMatchObject({
+        timelineRepairProposals: [
+          {
+            proposalId: "proposal_reversed",
+            runId: "run_timeline_1",
+            issueKind: "reversed_dates",
+            certainty: "deterministic_normalization",
+            status: "pending",
+          },
+          {
+            proposalId: "proposal_ambiguous",
+            runId: "run_timeline_1",
+            issueKind: "ambiguous_dates",
+            certainty: "review_only",
+            status: "pending",
+          },
+        ],
+      });
+      if (section !== "experience") {
+        expect(read.data).toMatchObject({
+          importOutcome: { pendingTimelineRepairCount: 2 },
+        });
+      }
+    }
+
+    await executeRegisteredAssistantAction(
+      {
+        actionId: "apply-resume-timeline-repair-action",
+        input: {
+          runId: "run_timeline_1",
+          proposalId: "proposal_reversed",
+          action: "accept",
+        },
+      },
+      { service, session, ports },
+    );
+    const afterAccept = await repository.getProfile();
+    expect(
+      afterAccept.experiences.find((entry) => entry.id === "exp_reversed"),
+    ).toMatchObject({ startDate: "2023-01", endDate: "2024-06" });
+    expect(
+      afterAccept.experiences.find((entry) => entry.id === "exp_ambiguous"),
+    ).toMatchObject({ startDate: "03/04/2020", endDate: "05/06/2021" });
+    const afterAcceptRead = await readProfileTool.execute(
+      { section: "experience" },
+      { service, session, ports },
+    );
+    expect(afterAcceptRead.summary).toContain("1 timeline repair waiting");
+
+    await executeRegisteredAssistantAction(
+      {
+        actionId: "apply-resume-timeline-repair-action",
+        input: {
+          runId: "run_timeline_1",
+          proposalId: "proposal_reversed",
+          action: "undo",
+        },
+      },
+      { service, session, ports },
+    );
+    const afterUndo = await repository.getProfile();
+    expect(
+      afterUndo.experiences.find((entry) => entry.id === "exp_reversed"),
+    ).toMatchObject({ startDate: "2024-06", endDate: "2023-01" });
   });
 });

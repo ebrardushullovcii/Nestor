@@ -1,6 +1,7 @@
 import {
   normalizeFormQuestionPrompt,
   normalizedPostingScopeSegments,
+  resumeDocumentReference,
   type ApplicationAttemptProgress,
   type ApplicationUploadInvalidation,
 } from "@nestor/contracts";
@@ -1471,7 +1472,7 @@ export function clearSupersededAttachmentsOnUpload(input: {
     prior.fileName.toLowerCase() === entry.fileName.toLowerCase() ||
     sameNonEmptyPrompt(prior.controlLabel ?? prior.field, entry.controlLabel) ||
     (uploadedDoc?.kind === "resume" &&
-      (prior.documentId?.startsWith("document_resume_") ||
+      (resumeDocumentReference(prior.documentId) ||
         prior.documentId === entry.documentId ||
         documentCatalog.some(
           (doc) => doc.id === prior.documentId && doc.kind === "resume",
@@ -1479,8 +1480,16 @@ export function clearSupersededAttachmentsOnUpload(input: {
 
   for (const [key, previous] of attemptedAttachments) {
     if ((previous.auxiliaryTabId ?? undefined) !== auxiliaryTabId) continue;
+    // On the next step a site can swap the PDF control for a Word control.
+    // Keep the previous receipt until observation verifies the replacement.
+    // Separate controls visible together can still request both files.
+    const replacedResumeOnAnotherStep =
+      previous.screen !== screen &&
+      previous.frame === frame &&
+      resumeDocumentReference(entry.documentId) &&
+      resumeDocumentReference(previous.entry.documentId);
     if (
-      previous.observedWithoutControl &&
+      (previous.observedWithoutControl || replacedResumeOnAnotherStep) &&
       origin &&
       previous.origin === origin &&
       supersedesPrior(previous.entry)

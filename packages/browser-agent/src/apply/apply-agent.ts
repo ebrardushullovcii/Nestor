@@ -1583,6 +1583,7 @@ async function runApplyAgentPrivate(
   let declined = false;
   let settledQuestionIds: number[] | undefined;
   let employerPageLocation: ApplyAgentResult["employerPageLocation"];
+  let eligibilityConflictConfirmation: ApplyAgentResult["eligibilityConflictConfirmation"];
   let siteQuotaReached: ApplyAgentResult["siteQuotaReached"];
   let readyToSend: ApplyAgentResult["readyToSend"] = null;
   const modelCallIds = new Map<string, string[]>();
@@ -3099,7 +3100,7 @@ async function runApplyAgentPrivate(
           outcome.reason,
           outcome.stuck,
           outcome.forPerson,
-          outcome.needsPerson,
+          Boolean(outcome.needsPerson && !proposal.eligibilityConflictConfirmation),
           proposal.settledQuestionIds,
         );
         if (result.kind === "finish") {
@@ -3112,6 +3113,8 @@ async function runApplyAgentPrivate(
           declined = proposal.outcome === "declined";
           settledQuestionIds = proposal.settledQuestionIds;
           employerPageLocation = proposal.employerPageLocation;
+          eligibilityConflictConfirmation =
+            proposal.eligibilityConflictConfirmation;
           siteQuotaReached = proposal.siteQuotaReached;
         } else if (pendingAuxiliaryHandoff) {
           handoffAuxiliaryTabSnapshot = null;
@@ -5532,9 +5535,9 @@ async function runApplyAgentPrivate(
             ? "skipped"
             : applicationClosed
               ? "closed"
-              : readyToSend
+              : readyToSend && !eligibilityConflictConfirmation
                 ? "ready_to_send"
-                : pauses.length
+                : pauses.length || eligibilityConflictConfirmation
                   ? "paused"
                   : declined
                     ? "declined"
@@ -5684,6 +5687,9 @@ async function runApplyAgentPrivate(
     return {
       outcome,
       ...(employerPageLocation ? { employerPageLocation } : {}),
+      ...(eligibilityConflictConfirmation
+        ? { eligibilityConflictConfirmation }
+        : {}),
       ...(sanitizedSiteQuotaReached
         ? { siteQuotaReached: sanitizedSiteQuotaReached }
         : {}),
@@ -5758,7 +5764,11 @@ async function runApplyAgentPrivate(
       modelTurns: timingRecord.snapshot().modelTurns,
       timing: timingRecord.snapshot(),
       readyToSend:
-        outcome === "skipped" || outcome === "declined" ? null : readyToSend,
+        outcome === "skipped" ||
+        outcome === "declined" ||
+        Boolean(eligibilityConflictConfirmation)
+          ? null
+          : readyToSend,
       questionContexts: occurrences.snapshot(),
       pickerAttempts: [],
       formPath: [],

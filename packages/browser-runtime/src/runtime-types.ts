@@ -9,6 +9,7 @@ import type {
   ApplicationPageReopenProgress,
   PreparedApplicationForm,
   PreparedFormAttachment,
+  PreparedFormSnapshot,
   AgentDiscoveryProgress,
   ApplicationAttestationKind,
   ApplicationAuthorityEnvelope,
@@ -31,6 +32,7 @@ import type {
   CandidateProfile,
   CandidateAssetKind,
   DiscoveryRunResult,
+  EligibilityConflictBehavior,
   JobFinderSettings,
   JobFinderSearchRequest,
   JobPosting,
@@ -248,6 +250,18 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    */
   preApprovedAttestationKinds?: readonly ApplicationAttestationKind[];
   /**
+   * Person's explicit "Let Nestor represent me" preference: covers filling forms,
+   * drafting written answers in their voice, and accepting enabled declarations.
+   */
+  representMe?: boolean;
+  /**
+   * Effective eligibility-conflict policy for this application ("ask_once",
+   * "always_apply", or "skip"). Daily run always passes "skip".
+   */
+  eligibilityConflictPolicy?: EligibilityConflictBehavior;
+  /** True when the person already confirmed applying to this specific job despite a hard eligibility conflict. */
+  eligibilityConflictConfirmed?: boolean;
+  /**
    * What to do when a form asks what pay they expect. Omitted leaves it to
    * them, which is the safe answer.
    */
@@ -306,6 +320,11 @@ export interface ApplicationPreparationProgress {
   progressSteps: number;
   elapsedMs: number;
 }
+
+export type NativePreparedFormSyncInput =
+  | { status: "captured"; snapshot: PreparedFormSnapshot }
+  | { status: "unsupported" }
+  | { status: "sent" };
 
 export interface BrowserSessionRuntime {
   readRenderedPage?(
@@ -425,6 +444,17 @@ export interface BrowserSessionRuntime {
     source: JobSource,
     pageBindingKey: string,
   ): Promise<void | ApplyWriteResult>;
+  /** Mark a live native person-held binding as handed to the person without CDP. */
+  noteApplicationPageWithPerson?(
+    source: JobSource,
+    pageBindingKey: string,
+  ): void;
+  /** Persist a person-held native form's supported snapshot, or clear a stale/sent one. */
+  persistNativePreparedForm?(
+    source: JobSource,
+    pageBindingKey: string,
+    input: NativePreparedFormSyncInput,
+  ): Promise<void>;
   /**
    * Reads a prepared application page only while it is handed to the person
    * (after `handApplicationPageToPerson`, before it is locked again). Null

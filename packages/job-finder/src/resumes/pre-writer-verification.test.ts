@@ -383,6 +383,7 @@ async function setupApplyEnv(options: {
 
   return {
     store,
+    preferences,
     applications,
     resumes,
     seed,
@@ -404,7 +405,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     async () => {
       const env = await setupApplyEnv({
         writeResumesOnShortlist: false,
-        tailoringMode: "aggressive",
+        tailoringMode: "balanced",
         readsByUrl: {
           // 1. Closed posting returned with fullPostingText: false (verifies rejected card_only reads are never dropped!)
           "https://replica.test/jobs/1": {
@@ -452,6 +453,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
           },
         },
       });
+
+      env.preferences.settings.patch({
+        fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+      });
+      env.seed.settings = env.preferences.settings.read();
 
       // Seed a prior cooldown stop for Employer 4 so companyApplicationHistory is passed to the reader.
       const [priorCooldownJob] = env.store.saveFoundJobs({
@@ -546,7 +552,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       expect(
         env.createResumeDraft.mock.calls[0]?.[0].searchPreferences
           .tailoringMode,
-      ).toBe("aggressive");
+      ).toBe("balanced");
       expect(env.resumes.get(eligibleId!)?.state).toBe("ready");
       expect(env.resumes.get(eligibleId!)?.draft?.writerVersion).toBe(
         RESUME_WRITER_VERSION,
@@ -606,10 +612,28 @@ describe("pre-writer posting verification and on-demand resumes", () => {
         jobs: [makeJob(100)],
       }).added;
       env.store.moveJobs({ selection: { ids: [jobId!] }, to: "shortlisted" });
-      env.applications.applyJobs(
+      const queue = () => env.applications.applyJobs(
         { selection: { ids: [jobId!] } },
         "confirm_before_submit",
       );
+      if (expectedLevel === "aggressive") {
+        expect(queue()).toMatchObject({
+          queued: 0,
+          skipped: [{ jobId, reason: "resume_approval_required" }],
+        });
+        expect(env.createResumeDraft).not.toHaveBeenCalled();
+        expect(env.executeApplicationFlow).not.toHaveBeenCalled();
+        env.resumeService.start();
+        env.resumeService.setLevel(jobId!, "aggressive");
+        await vi.waitFor(() =>
+          expect(env.resumes.get(jobId!)?.state).toBe("ready"),
+        );
+        const draft = env.resumes.get(jobId!)!;
+        expect(draft.approvedAt).toBeNull();
+        expect(queue().queued).toBe(0);
+        await env.resumeService.approve(jobId!, draft.updatedAt);
+      }
+      expect(queue().queued).toBe(1);
       await env.applicationService.start();
       await vi.waitFor(
         () => expect(env.executeApplicationFlow).toHaveBeenCalledOnce(),
@@ -879,7 +903,12 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       () => {
         const rows = env.applications.forJobs(ids);
         expect(rows).toHaveLength(3);
-        expect(rows.every((row) => row.state === "skipped")).toBe(true);
+        const byJob = new Map(rows.map((row) => [row.jobId, row.state]));
+        expect(byJob.get(ids[0]!)).toBe("skipped");
+        // Under default ask_once, an explicit selection with a hard place
+        // conflict asks once in Needs you before writing any resume.
+        expect(byJob.get(ids[1]!)).toBe("needs_you");
+        expect(byJob.get(ids[2]!)).toBe("skipped");
       },
       { timeout: 10_000 },
     );
@@ -1035,7 +1064,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
 
     const env = await setupApplyEnv({
       writeResumesOnShortlist: false,
-      tailoringMode: "aggressive",
+      tailoringMode: "balanced",
       onDiscovery: (discoveryOptions) => {
         if (
           switchToOriginalDuringDiscoveryJobId !== null &&
@@ -1048,7 +1077,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       createResumeDraft: async (input, base) => {
         if (
           input.job.canonicalUrl === "https://replica.test/jobs/41" &&
-          input.searchPreferences.tailoringMode === "aggressive"
+          input.searchPreferences.tailoringMode === "balanced"
         ) {
           enteredApplyWrite();
           await applyWriteGate;
@@ -1079,18 +1108,18 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     // Start applicationService FIRST (before resumeService) to verify resumeService.start() does NOT clobber active on-demand write lease!
     await env.applicationService.start();
 
-    // Case A: User calls setLevel(levelRaceId, "light") while Apply is mid-writeResume for "aggressive".
+    // Case A: User calls setLevel(levelRaceId, "light") while Apply is mid-writeResume for "tailored".
     env.applications.applyJobs({ selection: { ids: [levelRaceId] } });
     await applyWriteEntered;
     expect(env.resumes.get(levelRaceId)).toMatchObject({
-      level: "aggressive",
+      level: "tailored",
       state: "writing",
     });
 
     // Starting resumeService mid-write MUST NOT requeue/clobber Apply's active writing lease.
     env.resumeService.start();
     expect(env.resumes.get(levelRaceId)).toMatchObject({
-      level: "aggressive",
+      level: "tailored",
       state: "writing",
     });
 
@@ -1103,7 +1132,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       });
     });
 
-    // Now Apply's stale "aggressive" write resolves: lease MUST prevent overwriting "light", and Apply reuses the ready "light" resume!
+    // Now Apply's stale "tailored" write resolves: lease MUST prevent overwriting "light", and Apply reuses the ready "light" resume!
     releaseApplyWrite();
     await vi.waitFor(() => {
       expect(env.applications.forJobs([levelRaceId])[0]?.state).toBe("ready");
@@ -1114,7 +1143,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     });
     const savedLightJson = JSON.stringify(env.resumes.get(levelRaceId)?.draft);
     expect(savedLightJson).toContain("conservative");
-    expect(savedLightJson).not.toContain("aggressive");
+    expect(savedLightJson).not.toContain("balanced");
 
     // Case B: User switches level to "original" while Apply is mid-writeResume -> Apply reuses ready original instead of failing.
     env.applications.applyJobs({ selection: { ids: [originalRaceId] } });
@@ -1197,7 +1226,9 @@ describe("pre-writer posting verification and on-demand resumes", () => {
           env.applications.forJobs(ids).map((row) => [row.jobId, row]),
         );
         expect(byJob.get(liveEligibleId)?.state).toBe("ready");
-        expect(byJob.get(liveIneligibleId)?.state).toBe("skipped");
+        // Under default ask_once, an explicitly selected job with a confirmed
+        // live 'place' conflict asks once in Needs you with 0 writer calls.
+        expect(byJob.get(liveIneligibleId)?.state).toBe("needs_you");
       },
       { timeout: 10_000 },
     );
@@ -2107,7 +2138,13 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     }).added as [number];
     env.store.moveJobs({ selection: { ids: [jobId] }, to: "shortlisted" });
 
-    // Attempt 1: skipped before executeApplicationFlow -> NO application_details row exists.
+    // Attempt 1: under explicit skip policy, skipped before executeApplicationFlow -> NO application_details row exists.
+    env.preferences.settings.patch({
+      fields: {
+        "aiBehavior.applying.eligibilityConflictBehavior": "skip",
+      },
+    });
+    env.seed.settings = env.preferences.settings.read();
     env.applications.applyJobs({ selection: { ids: [jobId] } });
     await env.applicationService.start();
     await vi.waitFor(
@@ -3432,10 +3469,19 @@ describe("pre-writer posting verification and on-demand resumes", () => {
           company: "Orbit Platform Division",
           title: "Senior Platform Engineer",
           url: "https://board-b.example.test/jobs/221",
-          applyUrl: "https://ats.orbit.example.test/jobs/req-221/apply",
+          applyUrl: null,
         }),
       ],
     }).added as [number, number];
+
+    // An older database can still have two jobs when the second board only
+    // exposed its ATS destination after discovery. Current ingestion would
+    // have merged them had that destination been present on the card.
+    const destination = "https://ats.orbit.example.test/jobs/req-221/apply";
+    env.store.sql("UPDATE jobs SET apply_url = ? WHERE id = ?")
+      .run(destination, duplicateJobId);
+    env.store.sql("UPDATE job_sightings SET apply_url = ? WHERE job_id = ?")
+      .run(destination, duplicateJobId);
 
     env.store.moveJobs({
       selection: { ids: [germanJobId, duplicateJobId] },

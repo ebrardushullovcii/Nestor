@@ -10,9 +10,11 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { acquireJobFinderOverlay } from "../lib/job-finder-overlay-ownership";
 import {
   JobFinderGlobalSearch,
   JobFinderGlobalSearchDialog,
+  type JobFinderGlobalSearchMore,
 } from "./job-finder-global-search";
 
 const sampleEntries = [
@@ -103,6 +105,7 @@ describe("JobFinderGlobalSearchDialog", () => {
     onClose: ReturnType<typeof vi.fn>;
     onNavigate: ReturnType<typeof vi.fn>;
     startOpen?: boolean;
+    searchMore?: JobFinderGlobalSearchMore;
   }) {
     const [open, setOpen] = useState(props.startOpen ?? true);
     return (
@@ -114,6 +117,7 @@ describe("JobFinderGlobalSearchDialog", () => {
           <JobFinderGlobalSearchDialog
             entries={sampleEntries}
             focusRequest={1}
+            {...(props.searchMore ? { searchMore: props.searchMore } : {})}
             onClose={(...args) => {
               props.onClose(...args);
               setOpen(false);
@@ -130,6 +134,7 @@ describe("JobFinderGlobalSearchDialog", () => {
       onClose: ReturnType<typeof vi.fn>;
       onNavigate: ReturnType<typeof vi.fn>;
       startOpen: boolean;
+      searchMore: JobFinderGlobalSearchMore;
     }> = {},
   ) {
     const onClose = overrides.onClose ?? vi.fn();
@@ -139,9 +144,7 @@ describe("JobFinderGlobalSearchDialog", () => {
       <DialogHarness
         onClose={onClose}
         onNavigate={onNavigate}
-        {...(overrides.startOpen !== undefined
-          ? { startOpen: overrides.startOpen }
-          : {})}
+        {...overrides}
       />,
       { container: appRoot },
     );
@@ -208,33 +211,102 @@ describe("JobFinderGlobalSearchDialog", () => {
     ).toBe(true);
   });
 
-  it("closes through Escape while restoring focus to the opener", async () => {
-    const { onClose } = renderDialog({ startOpen: false });
+  it.each(["", "a", "platform", "no match"])(
+    "dismisses the whole palette in one Escape with query %j and consumes the key",
+    (query) => {
+      const { onClose, onNavigate } = renderDialog({ startOpen: false });
+      const opener = screen.getByRole("button", { name: "Open search" });
+      opener.focus();
+      fireEvent.click(opener);
+      const input = screen.getByRole("combobox");
+      const layer = screen.getByRole("dialog").parentElement;
+      typeQuery(query);
+      const outside = vi.fn();
+      document.addEventListener("keydown", outside);
+      try {
+        expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false);
+        expect(outside).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener("keydown", outside);
+      }
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(layer?.isConnected).toBe(false);
+      expect(document.activeElement).toBe(opener);
+      expect(appRoot.hasAttribute("inert")).toBe(false);
+      expect(appRoot.hasAttribute("aria-hidden")).toBe(false);
+    },
+  );
 
-    const opener = screen.getByRole("button", { name: "Open search" });
-    opener.focus();
-    fireEvent.click(opener);
-    await waitFor(() =>
-      expect(
-        screen.getByRole("dialog", {
-          name: "Search your workspace",
-        }),
-      ),
-    );
+  it.each(["pending", "ready"])(
+    "dismisses with one Escape while saved matches are %s",
+    async (phase) => {
+      const searchMore = vi.fn<JobFinderGlobalSearchMore>().mockResolvedValue({
+        entries: [{ ...sampleEntries[0]!, subtitle: "Aster Studio · Remote" }],
+        incomplete: false,
+        failed: false,
+      });
+      const { onClose } = renderDialog({ searchMore });
+      typeQuery("Aster Studio");
+      const input = screen.getByRole("combobox");
+      if (phase === "ready") {
+        const option = await screen.findByRole("option", {
+          name: /Aster Studio/,
+        });
+        expect(input.getAttribute("aria-activedescendant")).toBe(option.id);
+        expect(document.activeElement).toBe(input);
+      } else {
+        // The read has not landed yet: no row for it and no count claimed.
+        expect(screen.queryByRole("option", { name: /Aster/ })).toBeNull();
+        expect(screen.getByRole("status").textContent).toBe("");
+        typeQuery("Aster Studio Remote");
+      }
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+      expect(searchMore).toHaveBeenCalledTimes(1);
+    },
+  );
 
-    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
-
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", {
-          name: "Search your workspace",
-        }),
-      ).toBeNull(),
-    );
+  it("leaves composition and a newer overlay in control without collapsing results", () => {
+    const { onClose } = renderDialog();
+    const input = screen.getByRole("combobox");
+    // Chromium clears a native search field on Escape, even with the × hidden.
+    expect(input.getAttribute("type")).toBe("text");
+    typeQuery("platform");
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    const above = acquireJobFinderOverlay(vi.fn());
+    try {
+      expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(true);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByText("2 results")).toBeTruthy();
+    } finally {
+      above.release();
+    }
+    fireEvent.keyDown(input, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(document.activeElement).toBe(opener);
-    expect(appRoot.hasAttribute("inert")).toBe(false);
-    expect(appRoot.hasAttribute("aria-hidden")).toBe(false);
+  });
+
+  it("keeps typing, selection and activation in the palette while allowing the search shortcut", () => {
+    const { onNavigate } = renderDialog();
+    const input = screen.getByRole("combobox");
+    typeQuery("platform");
+    const outside = vi.fn();
+    document.addEventListener("keydown", outside);
+    try {
+      fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+      expect(outside).toHaveBeenCalledTimes(1);
+      outside.mockClear();
+      fireEvent.keyDown(input, { key: "/" });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onNavigate).toHaveBeenCalledWith(sampleEntries[1]);
+      expect(outside).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", outside);
+    }
   });
 
   it("closes through a named control while restoring focus to the opener", async () => {
@@ -350,7 +422,12 @@ describe("JobFinderGlobalSearch", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
 
+    const results = screen
+      .getByRole("listbox")
+      .closest<HTMLElement>("[data-job-finder-global-search-results]")!;
+    results.scrollTop = 65;
     fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(results.scrollTop).toBe(0);
     expect(input.getAttribute("aria-activedescendant")).toMatch(/-option-0$/);
 
     fireEvent.keyDown(input, { key: "Enter" });
@@ -472,7 +549,7 @@ describe("JobFinderGlobalSearch", () => {
     expect(screen.getByText(/Try a company, a job title/)).toBeTruthy();
   });
 
-  it("adds the saved jobs the store finds, and says it is searching until they arrive", async () => {
+  it("adds the saved jobs the store finds, and says it is searching once the read is slow", async () => {
     let answer: (found: {
       entries: typeof sampleEntries;
       incomplete: boolean;
@@ -497,12 +574,18 @@ describe("JobFinderGlobalSearch", () => {
     );
     typeQuery("platform");
     await waitFor(() => expect(searchMore).toHaveBeenCalledWith("platform"));
-    expect(screen.getByText("Searching your saved jobs…")).toBeTruthy();
+    // A quick read lands silently; only a slow one is announced.
+    expect(screen.getByRole("combobox").getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByText("Searching your saved jobs…")).toBeNull();
+    expect(await screen.findByText("Searching your saved jobs…")).toBeTruthy();
     expect(screen.queryByText(/^No results for/)).toBeNull();
     answer({ entries: [sampleEntries[0]!], incomplete: false, failed: false });
     expect(
       await screen.findByRole("option", { name: /Platform Engineer/ }),
     ).toBeTruthy();
+    expect(screen.getByRole("combobox").getAttribute("aria-busy")).toBe(
+      "false",
+    );
     expect(screen.getByText("1 result")).toBeTruthy();
   });
 
@@ -538,7 +621,10 @@ describe("JobFinderGlobalSearch", () => {
     expect(screen.getByRole("option", { name: /Settings/ })).toBeTruthy();
     expect(screen.queryByText("Searching your saved jobs…")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(screen.getByRole("combobox"));
     await waitFor(() => expect(searchMore).toHaveBeenCalledTimes(2));
     expect(
       await screen.findByRole("option", { name: /Platform Engineer/ }),
@@ -585,6 +671,262 @@ describe("JobFinderGlobalSearch", () => {
     expect(
       screen.getByText(/Some of your saved jobs could not be searched/),
     ).toBeTruthy();
+  });
+
+  it("dispatches searchMore immediately on input and coalesces rapid bursts to the latest query", async () => {
+    const resolvers: Array<
+      (found: {
+        entries: typeof sampleEntries;
+        incomplete: boolean;
+        failed: boolean;
+      }) => void
+    > = [];
+    const searchMore = vi.fn(
+      () =>
+        new Promise<{
+          entries: typeof sampleEntries;
+          incomplete: boolean;
+          failed: boolean;
+        }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    render(
+      <JobFinderGlobalSearch
+        entries={[]}
+        onNavigate={vi.fn()}
+        searchMore={searchMore}
+      />,
+    );
+
+    typeQuery("En");
+    expect(searchMore).toHaveBeenCalledTimes(1);
+    expect(searchMore).toHaveBeenLastCalledWith("En");
+
+    // Rapid typing while "En" is in flight coalesces intermediate prefixes.
+    typeQuery("Eng");
+    typeQuery("Engi");
+    typeQuery("Engineer");
+    expect(searchMore).toHaveBeenCalledTimes(1);
+
+    // Stale "En" resolves: its entries are ignored and only "Engineer" fires next.
+    resolvers[0]!({
+      entries: [sampleEntries[1]!],
+      incomplete: false,
+      failed: false,
+    });
+    await waitFor(() => expect(searchMore).toHaveBeenCalledTimes(2));
+    expect(searchMore).toHaveBeenLastCalledWith("Engineer");
+    expect(await screen.findByText("Searching your saved jobs…")).toBeTruthy();
+
+    resolvers[1]!({
+      entries: [sampleEntries[0]!],
+      incomplete: false,
+      failed: false,
+    });
+    expect(
+      await screen.findByRole("option", { name: /Platform Engineer Acme/ }),
+    ).toBeTruthy();
+    expect(screen.getByText("1 result")).toBeTruthy();
+  });
+
+  it.each(["initial", "keyboard", "pointer"])(
+    "keeps the %s choice when a saved job arrives above it",
+    async (choice) => {
+      const onNavigate = vi.fn();
+      const searchMore = vi.fn(() =>
+        Promise.resolve({
+          entries: [sampleEntries[0]!],
+          incomplete: false,
+          failed: false,
+        }),
+      );
+      render(
+        <JobFinderGlobalSearch
+          entries={[
+            ...(choice === "initial" ? [] : [sampleEntries[1]!]),
+            { ...sampleEntries[2]!, metadata: ["platform"] },
+          ]}
+          onNavigate={onNavigate}
+          searchMore={searchMore}
+        />,
+      );
+      const input = screen.getByRole("combobox");
+      typeQuery("platform");
+      const chosen = screen.getByRole("option", { name: /Elian/ });
+      if (choice === "keyboard") fireEvent.keyDown(input, { key: "ArrowDown" });
+      if (choice === "pointer") fireEvent.mouseMove(chosen);
+      expect(chosen.getAttribute("aria-selected")).toBe("true");
+      await screen.findByRole("option", { name: /Acme/ });
+      expect(chosen.getAttribute("aria-selected")).toBe("true");
+      expect(input.getAttribute("aria-activedescendant")).toBe(chosen.id);
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onNavigate).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "resume" }),
+      );
+    },
+  );
+
+  it("ignores a superseded request even if the person types the same words again", async () => {
+    const answers: Array<
+      (value: Awaited<ReturnType<JobFinderGlobalSearchMore>>) => void
+    > = [];
+    const searchMore = vi.fn<JobFinderGlobalSearchMore>(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const onNavigate = vi.fn();
+    render(
+      <JobFinderGlobalSearch
+        entries={[]}
+        onNavigate={onNavigate}
+        searchMore={searchMore}
+      />,
+    );
+    typeQuery("Aster Studio");
+    typeQuery("Aster");
+    typeQuery("Aster Studio");
+    answers[0]!({
+      entries: [sampleEntries[0]!],
+      incomplete: false,
+      failed: false,
+    });
+    await waitFor(() => expect(searchMore).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("option")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(onNavigate).not.toHaveBeenCalled();
+    answers[1]!({
+      entries: [sampleEntries[1]!],
+      incomplete: false,
+      failed: false,
+    });
+    expect(await screen.findByRole("option", { name: /Globex/ })).toBeTruthy();
+    typeQuery("Aster");
+    typeQuery("Aster Studio");
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  it("keeps a matching saved job in place while a longer query is read, and opens it as the latest answer has it", async () => {
+    const answers: Array<
+      (value: Awaited<ReturnType<JobFinderGlobalSearchMore>>) => void
+    > = [];
+    const searchMore = vi.fn<JobFinderGlobalSearchMore>(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const onNavigate = vi.fn();
+    const aster = {
+      ...sampleEntries[0]!,
+      id: "job:7",
+      subtitle: "Aster Studio · Remote",
+    };
+    const other = {
+      ...sampleEntries[1]!,
+      id: "job:8",
+      subtitle: "Globex · Hybrid",
+    };
+    render(
+      <JobFinderGlobalSearch
+        entries={[]}
+        onNavigate={onNavigate}
+        searchMore={searchMore}
+      />,
+    );
+    const input = screen.getByRole("combobox");
+    typeQuery("platform");
+    answers[0]!({
+      entries: [aster, other],
+      incomplete: false,
+      failed: false,
+    });
+    await screen.findByRole("option", { name: /Aster Studio/ });
+    expect(screen.getByText("2 results")).toBeTruthy();
+
+    const results = screen
+      .getByRole("listbox")
+      .closest<HTMLElement>("[data-job-finder-global-search-results]")!;
+    results.scrollTop = 65;
+    typeQuery("platform aster");
+    expect(results.scrollTop).toBe(0);
+    expect(input.getAttribute("aria-busy")).toBe("true");
+    // The row that still matches never leaves; the one that does not goes.
+    const kept = screen.getByRole("option", { name: /Aster Studio/ });
+    expect(screen.queryByRole("option", { name: /Globex/ })).toBeNull();
+    expect(kept.getAttribute("aria-selected")).toBe("true");
+    // The count does not flash to "Searching" for a quick read.
+    expect(screen.getByRole("status").textContent).toBe("2 results");
+
+    // Enter before the latest answer waits for it instead of opening the
+    // earlier answer's copy of the job.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onNavigate).not.toHaveBeenCalled();
+    answers[1]!({
+      entries: [{ ...aster, subtitle: "Aster Studio · Remote · Shortlisted" }],
+      incomplete: false,
+      failed: false,
+    });
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledTimes(1));
+    expect(onNavigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "job:7",
+        subtitle: "Aster Studio · Remote · Shortlisted",
+      }),
+    );
+  });
+
+  it("opens nothing when the job chosen early is not in the latest answer", async () => {
+    const answers: Array<
+      (value: Awaited<ReturnType<JobFinderGlobalSearchMore>>) => void
+    > = [];
+    const searchMore = vi.fn<JobFinderGlobalSearchMore>(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const onNavigate = vi.fn();
+    const stale = { ...sampleEntries[0]!, id: "job:7" };
+    const current = { ...sampleEntries[1]!, id: "job:9" };
+    render(
+      <JobFinderGlobalSearch
+        entries={[]}
+        onNavigate={onNavigate}
+        searchMore={searchMore}
+      />,
+    );
+    const input = screen.getByRole("combobox");
+    typeQuery("platform");
+    answers[0]!({ entries: [stale], incomplete: false, failed: false });
+    await screen.findByRole("option", { name: /Acme/ });
+    typeQuery("platform eng");
+    fireEvent.keyDown(input, { key: "Enter" });
+    answers[1]!({ entries: [current], incomplete: false, failed: false });
+    await screen.findByRole("option", { name: /Globex/ });
+    expect(screen.queryByRole("option", { name: /Acme/ })).toBeNull();
+    expect(onNavigate).not.toHaveBeenCalled();
+    // The latest answer's own rows open at once.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onNavigate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "job:9" }),
+    );
+  });
+
+  it("says a capped list is not every match", async () => {
+    const searchMore = vi.fn<JobFinderGlobalSearchMore>(() =>
+      Promise.resolve({
+        entries: [sampleEntries[0]!, sampleEntries[1]!],
+        incomplete: false,
+        failed: false,
+        limited: true,
+      }),
+    );
+    render(
+      <JobFinderGlobalSearch
+        entries={[]}
+        onNavigate={vi.fn()}
+        searchMore={searchMore}
+      />,
+    );
+    typeQuery("platform");
+    expect(
+      await screen.findByText("Showing 2 matches · keep typing to narrow"),
+    ).toBeTruthy();
+    expect(screen.queryByText("2 results")).toBeNull();
   });
 
   it("does not search on one noisy character", () => {

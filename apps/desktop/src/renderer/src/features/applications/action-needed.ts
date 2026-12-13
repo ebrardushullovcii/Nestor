@@ -1,6 +1,7 @@
 import type { ApplicationDetails, NeedsYouTask } from "@nestor/contracts";
 
 import { formProgress } from "./form-progress";
+import { receiptCheckedBy } from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
 
 /**
@@ -316,14 +317,19 @@ export function sentStatus(details: ApplicationDetails): string {
     receipt?.outcome === "submitted" ||
     (!receipt && application.submittedAt)
   ) {
-    const by = receipt?.evidence.some(
-      (entry) => entry.kind === "operator_confirmation",
-    )
-      ? "you confirmed"
-      : "site confirmed";
+    // Who recorded it, from the receipt's structure: a page note is not the
+    // employer's own confirmation.
+    const by = receipt ? receiptCheckedBy(receipt) : "recorded";
     const when = receipt?.verifiedAt ?? application.submittedAt;
-    return `yes, ${receipt ? by : "recorded"}${when ? ` ${formatWhen(when)}` : ""}.`;
+    return `yes, ${by}${when ? ` ${formatWhen(when)}` : ""}.`;
   }
+  if (
+    receipt?.outcome === "outcome_uncertain" &&
+    receipt.browserAction?.reason === "reopened_for_check"
+  )
+    // The record that was reopened may have been a page note with no
+    // checker, so it is "the earlier record", never a confirmation.
+    return "unconfirmed (reopened — the earlier record is in Send history).";
   if (
     receipt?.outcome === "outcome_uncertain" ||
     application.state === "uncertain"

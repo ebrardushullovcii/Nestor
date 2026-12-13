@@ -1386,6 +1386,18 @@ describe("tool-using AI capabilities", () => {
             ? "education"
             : "experience",
       );
+      if (stage === "identity_summary") {
+        expect(sectionValues).toEqual(
+          expect.arrayContaining([
+            "contact",
+            "location",
+            "search_preferences",
+            "work_eligibility",
+          ]),
+        );
+        expect(instructions).toContain("contact.email");
+        expect(instructions).toContain("contact.phone");
+      }
       if (stage === "experience") {
         expect(instructions).toContain("achievements (array of strings)");
         expect(instructions).toContain(

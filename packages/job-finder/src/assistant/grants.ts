@@ -63,8 +63,16 @@ export function checkGrantTargets(input: {
   // Result sets shown before the message count too: the person saw them and
   // "those" can point back at them.
   for (const resultSet of input.resultSets) {
-    if (resultSet.kind === "jobs" || resultSet.kind === "page_jobs") {
-      for (const id of resultSet.itemIds) reachable.add(id);
+    if (
+      resultSet.kind === "jobs" ||
+      resultSet.kind === "page_jobs" ||
+      resultSet.kind === "applications"
+    ) {
+      for (const id of resultSet.itemIds) {
+        reachable.add(id);
+        const mapped = input.jobIdForApplication?.(id);
+        if (mapped) reachable.add(mapped);
+      }
     }
   }
   const accepted: string[] = [];

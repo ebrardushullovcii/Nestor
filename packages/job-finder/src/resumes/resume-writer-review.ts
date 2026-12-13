@@ -8,6 +8,10 @@ import type { ResumeDraft, ResumeWriterReview } from "@nestor/contracts";
 import { collectResumeRevisionFields } from "../internal/resume-workspace-language";
 
 type Line = NonNullable<TailoredResumeDraft["summarySource"]>;
+type ReviewCitation = Omit<Line, "jobRef"> & {
+  jobRef?: string | null;
+  jobRefs?: readonly string[];
+};
 
 /** Keep the sources the writer actually named, once per draft. The linkage
  * follows stable field IDs through translation and never enters the PDF. */
@@ -21,21 +25,40 @@ export function buildResumeWriterReview(
   const record = (
     fieldId: string,
     writtenText: string | null,
-    ...citations: Array<Line | undefined>
+    ...citations: Array<ReviewCitation | undefined>
   ) => {
-    const cited = citations.filter((item): item is Line => Boolean(item));
+    const cited = citations.filter((item): item is ReviewCitation =>
+      Boolean(item),
+    );
     if (!writtenText || !cited.length) return;
+    const assumptions = [
+      ...new Set(
+        cited.flatMap((item) =>
+          item.assumption?.trim() ? [item.assumption.trim()] : [],
+        ),
+      ),
+    ];
+    const inferred = cited.some((item) => item.inferred);
     lines.push({
       fieldId,
       writtenText,
-      inferred: cited.some((item) => item.inferred),
+      inferred,
+      ...(inferred && assumptions.length
+        ? { assumption: assumptions.join("; ") }
+        : {}),
       evidenceRefs: [...new Set(cited.flatMap((item) => item.evidenceRefs))],
       jobRefs: [
-        ...new Set(cited.flatMap((item) => (item.jobRef ? [item.jobRef] : []))),
+        ...new Set(
+          cited.flatMap((item) => [
+            ...(item.jobRef ? [item.jobRef] : []),
+            ...(item.jobRefs ?? []),
+          ]),
+        ),
       ],
     });
   };
 
+  const previousReview = previousDraft?.writerReview ?? draft.writerReview;
   let lastRevision: ResumeWriterReview["lastRevision"];
   if (written.revision) {
     const before = new Map(
@@ -45,6 +68,9 @@ export function buildResumeWriterReview(
             field.text,
           ])
         : [],
+    );
+    const previousLinesByFieldId = new Map(
+      (previousReview?.lines ?? []).map((line) => [line.fieldId, line]),
     );
     const edits = new Map(
       written.revision.edits.map((edit) => [edit.fieldId, edit]),
@@ -58,28 +84,85 @@ export function buildResumeWriterReview(
           before: originalText || "(empty)",
           after: edit.text,
         });
+      const previousLine = previousLinesByFieldId.get(edit.fieldId);
       // Wording-only edits supply no new attribution. Keep the earlier line
       // with its own writtenText so the UI can identify its sources as historical.
       if (
         edit.evidenceRefs === undefined &&
         edit.jobRef === undefined &&
         edit.inferred === undefined &&
-        previousDraft?.writerReview?.lines.some(
-          (line) => line.fieldId === edit.fieldId,
-        )
+        edit.assumption === undefined &&
+        previousLine
       )
         continue;
+      const trimmedAssumption = edit.assumption?.trim() || null;
+      const inferred =
+        edit.inferred === false
+          ? false
+          : edit.inferred === true || Boolean(trimmedAssumption)
+            ? true
+            : (previousLine?.inferred ?? false);
+      const assumption = inferred
+        ? (trimmedAssumption ?? previousLine?.assumption ?? null)
+        : null;
       record(edit.fieldId, edit.text, {
         text: edit.text,
-        inferred: edit.inferred ?? false,
-        evidenceRefs: edit.evidenceRefs ?? [],
-        jobRef: edit.jobRef ?? null,
+        inferred,
+        assumption,
+        evidenceRefs: edit.evidenceRefs ?? previousLine?.evidenceRefs ?? [],
+        jobRefs:
+          edit.jobRef !== undefined
+            ? [edit.jobRef]
+            : (previousLine?.jobRefs ?? []),
       });
     }
   } else {
+    const coreSkillSourcesByKey = new Map(
+      (written.coreSkillSources ?? []).map((source) => [
+        source.text.trim().toLowerCase(),
+        source,
+      ]),
+    );
+    const additionalSkillSourcesByKey = new Map(
+      (written.additionalSkillSources ?? []).map((source) => [
+        source.text.trim().toLowerCase(),
+        source,
+      ]),
+    );
     for (const section of draft.sections) {
       if (section.kind === "summary") {
         record(`${section.id}:text`, section.text, written.summarySource);
+      }
+      if (
+        (section.kind === "skills" || section.kind === "keywords") &&
+        section.id !== "section_languages"
+      ) {
+        const isAdditional = section.id === "section_additional_skills";
+        const preLocalized = isAdditional
+          ? written.additionalSkills
+          : written.coreSkills;
+        const primarySources = isAdditional
+          ? additionalSkillSourcesByKey
+          : coreSkillSourcesByKey;
+        const fallbackSources = isAdditional
+          ? coreSkillSourcesByKey
+          : additionalSkillSourcesByKey;
+        section.bullets.forEach((bullet, index) => {
+          if (!bullet.included) return;
+          const preLocalizedKey = preLocalized[index]?.trim().toLowerCase();
+          const currentKey = bullet.text.trim().toLowerCase();
+          const matched =
+            (preLocalizedKey ? primarySources.get(preLocalizedKey) : undefined) ??
+            primarySources.get(currentKey) ??
+            (preLocalizedKey
+              ? fallbackSources.get(preLocalizedKey)
+              : undefined) ??
+            fallbackSources.get(currentKey);
+          if (matched) {
+            record(bullet.id, bullet.text, matched);
+          }
+        });
+        continue;
       }
       if (section.kind !== "experience" && section.kind !== "projects")
         continue;
@@ -111,6 +194,31 @@ export function buildResumeWriterReview(
           );
         });
       }
+    }
+    const writtenHeadline = draft.identity?.headline?.trim() ?? "";
+    const profileHeadline =
+      request.profile.headline?.trim() ||
+      request.profile.experiences.find(
+        (entry) => !entry.isDraft && entry.isCurrent,
+      )?.title?.trim() ||
+      request.profile.experiences.find((entry) => !entry.isDraft)?.title?.trim() ||
+      "";
+    if (
+      request.searchPreferences.tailoringMode === "aggressive" &&
+      writtenHeadline &&
+      writtenHeadline.toLowerCase() !== profileHeadline.toLowerCase()
+    ) {
+      record("headline", writtenHeadline, {
+        text: writtenHeadline,
+        inferred: true,
+        assumption: profileHeadline
+          ? `Aligned headline from "${profileHeadline}" to the target role title.`
+          : "Aligned headline to the target role title.",
+        evidenceRefs: request.profile.headline?.trim()
+          ? ["profile:headline"]
+          : [],
+        jobRef: "description",
+      });
     }
   }
   const { job, profile } = request;
@@ -155,11 +263,11 @@ export function buildResumeWriterReview(
       addJob(`${field}:${index}`, label, text),
     );
   }
-  if (written.revision && draft.writerReview) {
+  if (written.revision && previousReview) {
     // A profile or listing may have been edited between writes. Never
     // silently rebind the old lines to the new wording under the same ID.
     const replaced = new Set(lines.map((line) => line.fieldId));
-    const previous = draft.writerReview;
+    const previous = previousReview;
     const retain = (id: string, prefix: string) => {
       const before = previous.sources.find((item) => item.id === prefix + id);
       let local = id;
@@ -174,6 +282,15 @@ export function buildResumeWriterReview(
         local = `previous:${local}`;
       }
     };
+    const ensureCarriedSource = (id: string, prefix: string) => {
+      if (sources.some((item) => item.id === prefix + id)) return;
+      const before = previous.sources.find((item) => item.id === prefix + id);
+      if (before) sources.push(before);
+    };
+    for (const line of lines) {
+      for (const id of line.evidenceRefs) ensureCarriedSource(id, "");
+      for (const id of line.jobRefs) ensureCarriedSource(id, "job:");
+    }
     for (const line of previous.lines) {
       if (!replaced.has(line.fieldId))
         lines.push({

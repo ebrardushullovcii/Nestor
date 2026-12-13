@@ -15,13 +15,15 @@ import { AssistantToolError } from "./tool-kit";
 
 type Catalog = Record<string, AppCommandDefinition>;
 
+/** An embedded tool schema needs no dialect declaration. Keep all of its
+ * validation keywords, including closed objects and nullable enums. */
 export function assistantToolParameters(
   input: z.ZodType<unknown, z.ZodTypeDef, unknown>,
 ): AssistantToolDefinition["parameters"] {
-  const derived = zodToJsonSchema(input, { $refStrategy: "none" }) as Record<
-    string,
-    unknown
-  >;
+  const derived: Record<string, unknown> = zodToJsonSchema(input, {
+    $refStrategy: "none",
+  });
+  delete derived.$schema;
   return {
     ...derived,
     type: "object",

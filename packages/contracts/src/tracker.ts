@@ -72,6 +72,12 @@ export const TRACKER_STATUS_LABEL: Record<TrackerStatus, string> = {
   no_reply: "No reply",
 };
 
+/**
+ * How long an `applied` application goes without news before Applications'
+ * "Quiet" filter and Home's next step offer to follow it up or close it.
+ */
+export const TRACKER_QUIET_DAYS = 14;
+
 /** `recent`: last status change first. `applied`: newest sent first. `next`: soonest interview or reminder first. */
 export const trackerSortValues = ["recent", "applied", "next"] as const;
 export const TrackerSortSchema = z.enum(trackerSortValues);
@@ -90,7 +96,7 @@ export const TrackerFilterSchema = z
     text: z.string().max(200).default(""),
     /** Only applications with a reminder or interview due by now. */
     due: z.boolean().default(false),
-    /** Only `applied` ones with no news for this many days. */
+    /** Only `applied` ones with no news for this many days and no interview or reminder still open. */
     quietForDays: z.number().int().min(1).max(365).nullable().default(null),
     /** When true, lists archived records instead of active ones. */
     archived: z.boolean().default(false),
@@ -137,6 +143,7 @@ export const TrackerRowSchema = z.object({
   /** Apply's step while `applying` or `not_sent`; null once sent or when added by hand. */
   work: ApplicationWorkStateSchema.nullable(),
   workError: z.string().nullable(),
+  resumeApprovalRequired: z.boolean().optional(),
   appliedAt: z.string().nullable(),
   /** The next interview or reminder still open, if any. */
   nextAt: z.string().nullable(),
@@ -254,7 +261,7 @@ export const TRACKER_COMMANDS = {
   list_tracker_agenda: {
     effect: "read",
     description:
-      "Open interviews and reminders due by the next days, earliest first, including overdue entries. Each entry has its jobId and an ISO date with timezone; display dates in the person's timezone.",
+      "Open interviews and reminders on active applications due by the next days, earliest first, including overdue entries (archived applications excluded). Each entry has its jobId and an ISO date with timezone; display dates in the person's timezone.",
     input: z
       .object({
         days: z.number().int().min(1).max(60).default(14),
@@ -288,7 +295,7 @@ export const TRACKER_COMMANDS = {
   set_archived: {
     effect: "local_write",
     description:
-      "Archives inactive applications (Could not apply or Closed: rejected, withdrawn, no_reply) out of the active view while strictly preserving receipts, history and artifacts, or restores archived records (archived: false). Returns an undoId for undo_tracker_change.",
+      "Archives inactive applications (Not sent or Closed, including rejected, withdrawn and no_reply) out of the active view while preserving receipts, history and artifacts, or restores archived records (archived: false). Returns an undoId for undo_tracker_change.",
     input: z
       .object({
         selection: TrackerSelectionSchema,

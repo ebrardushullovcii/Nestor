@@ -16,7 +16,10 @@ import {
 } from "../../../lib/profile-editor";
 import { getJobFinderScrollBehavior } from "../../../lib/job-finder-scroll-behavior";
 import { revealBelowShellHeader } from "../../../lib/job-finder-scroll-reveal";
-import { getReviewItemScrollTargetId } from "./profile-setup-review-scroll-targets";
+import {
+  getReviewItemScrollFallbackTargetIds,
+  getReviewItemScrollTargetId,
+} from "./profile-setup-review-scroll-targets";
 import {
   PROFILE_SETUP_VALIDATION_ALERT_ID,
   type ProfileSetupReviewItemDisplay,
@@ -214,8 +217,15 @@ export function useProfileSetupScreenActions(input: {
     [input.draftAwareReviewItems, input.profileSetupCurrentStep],
   );
 
-  function openAndScrollToReviewTarget(targetId: string) {
-    const target = document.getElementById(targetId);
+  function openAndScrollToReviewTarget(item: ProfileSetupReviewItemDisplay) {
+    const targetId = getReviewItemScrollTargetId(item);
+    const target =
+      [
+        ...(targetId ? [targetId] : []),
+        ...getReviewItemScrollFallbackTargetIds(item),
+      ]
+        .map((id) => document.getElementById(id))
+        .find((element) => element !== null) ?? null;
 
     if (!target) {
       return;
@@ -269,13 +279,15 @@ export function useProfileSetupScreenActions(input: {
       return;
     }
 
-    const targetId = getReviewItemScrollTargetId(focusedItem);
-    if (!targetId) {
+    if (
+      !getReviewItemScrollTargetId(focusedItem) &&
+      getReviewItemScrollFallbackTargetIds(focusedItem).length === 0
+    ) {
       return;
     }
 
     const frame = window.requestAnimationFrame(() => {
-      openAndScrollToReviewTarget(targetId);
+      openAndScrollToReviewTarget(focusedItem);
     });
 
     return () => window.cancelAnimationFrame(frame);
@@ -403,13 +415,15 @@ export function useProfileSetupScreenActions(input: {
       return;
     }
 
-    const targetId = getReviewItemScrollTargetId(item);
-    if (!targetId) {
+    if (
+      !getReviewItemScrollTargetId(item) &&
+      getReviewItemScrollFallbackTargetIds(item).length === 0
+    ) {
       return;
     }
 
     window.requestAnimationFrame(() => {
-      openAndScrollToReviewTarget(targetId);
+      openAndScrollToReviewTarget(item);
     });
   }
 

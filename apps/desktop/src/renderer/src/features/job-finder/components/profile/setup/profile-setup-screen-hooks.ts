@@ -16,7 +16,6 @@ import {
   type ProfileEditorValues,
   type SearchPreferencesEditorValues,
 } from "../../../lib/profile-editor";
-import { buildComparableValueFingerprint } from "../../../lib/profile-editor-review-candidates";
 import { buildDraftAwareSetupReviewItems } from "./profile-setup-screen-helpers";
 import { buildProfileSetupPayload } from "./profile-setup-screen-actions";
 
@@ -292,6 +291,75 @@ export function mergeDirtyEditorValues<TValue>(
     : outcome;
 }
 
+function buildOrderedContentFingerprint(value: unknown): string {
+  return JSON.stringify(value) ?? "undefined";
+}
+
+function profileEditorDirtyFields(dirtyFields: unknown): unknown {
+  // Permissions are one compared-and-replaced value, not id-bearing records.
+  // RHF can mark removal of its last row with an empty dirty array; preserve
+  // that structural edit instead of adopting the saved list again.
+  if (
+    isRecord(dirtyFields) &&
+    isRecord(dirtyFields.eligibility) &&
+    Array.isArray(dirtyFields.eligibility.limitedWorkPermissions)
+  ) {
+    return {
+      ...dirtyFields,
+      eligibility: { ...dirtyFields.eligibility, limitedWorkPermissions: true },
+    };
+  }
+  return dirtyFields;
+}
+
+/** A background edit to a dirty value needs a choice, never a silent overwrite. */
+function conflictsWithDirtyEdit(
+  before: unknown,
+  incoming: unknown,
+  draft: unknown,
+  dirty: unknown,
+  ownSave?: unknown,
+): boolean {
+  if (dirty === true)
+    return (
+      JSON.stringify(before) !== JSON.stringify(incoming) &&
+      JSON.stringify(incoming) !== JSON.stringify(draft) &&
+      JSON.stringify(incoming) !== JSON.stringify(ownSave)
+    );
+  if (!dirty || typeof dirty !== "object") return false;
+  if (Array.isArray(dirty) && Array.isArray(draft)) {
+    const draftRows: unknown[] = draft;
+    const rowFor = (rows: unknown, id: string | null): unknown =>
+      id && Array.isArray(rows)
+        ? rows.find((row: unknown) => stableRecordId(row) === id)
+        : undefined;
+    return dirty.some((child: unknown, index) => {
+      const row = draftRows[index];
+      const id = stableRecordId(row);
+      return conflictsWithDirtyEdit(
+        rowFor(before, id),
+        rowFor(incoming, id),
+        row,
+        child,
+        rowFor(ownSave, id),
+      );
+    });
+  }
+  const value = (row: unknown, key: string) =>
+    row && typeof row === "object"
+      ? (row as Record<string, unknown>)[key]
+      : undefined;
+  return Object.entries(dirty).some(([key, child]) =>
+    conflictsWithDirtyEdit(
+      value(before, key),
+      value(incoming, key),
+      value(draft, key),
+      child,
+      value(ownSave, key),
+    ),
+  );
+}
+
 export function useProfileSetupForms(input: {
   latestResumeImportReviewCandidates: readonly ResumeImportFieldCandidateSummary[];
   onDraftEdited?: () => void;
@@ -345,11 +413,11 @@ export function useProfileSetupForms(input: {
   // rebuilt on every render (six walks of the profile and of every saved
   // source) and thrown away, about 40 ms per Profile tab switch.
   const [initialFingerprints] = useState(() => ({
-    profile: buildComparableValueFingerprint(input.profile),
-    reviewCandidates: buildComparableValueFingerprint(
+    profile: buildOrderedContentFingerprint(input.profile),
+    reviewCandidates: buildOrderedContentFingerprint(
       input.latestResumeImportReviewCandidates,
     ),
-    searchPreferences: buildComparableValueFingerprint(input.searchPreferences),
+    searchPreferences: buildOrderedContentFingerprint(input.searchPreferences),
   }));
   const loadedProfileContentFingerprintRef = useRef(
     initialFingerprints.profile,
@@ -374,6 +442,9 @@ export function useProfileSetupForms(input: {
   // these, so own-save echo detection matches the payload the save emitted
   // even when earlier background updates were left unmerged.
   const pendingCanonicalProfileRef = useRef(input.profile);
+  const pendingCanonicalReviewCandidatesRef = useRef(
+    input.latestResumeImportReviewCandidates,
+  );
   const pendingCanonicalSearchPreferencesRef = useRef(input.searchPreferences);
   const currentProfileBaseline = latestProfileRef.current;
   const currentSearchPreferencesBaseline = latestSearchPreferencesRef.current;
@@ -391,11 +462,31 @@ export function useProfileSetupForms(input: {
     profile: CandidateProfile | null;
     preferences: JobSearchPreferences | null;
   }>({ profile: null, preferences: null });
+  // Tracks the latest save still in flight even if the person keeps typing
+  // before its echo arrives (which clears `ownSaveRef` so the echo cannot
+  // wipe newer typing, yet must not be mistaken for a background conflict).
+  const inFlightOwnSaveRef = useRef<{
+    profile: CandidateProfile | null;
+    preferences: JobSearchPreferences | null;
+  }>({ profile: null, preferences: null });
   const markOwnSave = (
     profile: CandidateProfile,
     preferences: JobSearchPreferences,
   ) => {
     ownSaveRef.current = { profile, preferences };
+    inFlightOwnSaveRef.current = { profile, preferences };
+  };
+  const clearOwnSave = (
+    profile: CandidateProfile,
+    preferences: JobSearchPreferences,
+  ) => {
+    if (ownSaveRef.current.profile === profile) ownSaveRef.current.profile = null;
+    if (ownSaveRef.current.preferences === preferences)
+      ownSaveRef.current.preferences = null;
+    if (inFlightOwnSaveRef.current.profile === profile)
+      inFlightOwnSaveRef.current.profile = null;
+    if (inFlightOwnSaveRef.current.preferences === preferences)
+      inFlightOwnSaveRef.current.preferences = null;
   };
 
   // Raised only around this hook's own canonical reseeds as defense in depth
@@ -681,10 +772,10 @@ export function useProfileSetupForms(input: {
   );
 
   useEffect(() => {
-    const incomingProfileFingerprint = buildComparableValueFingerprint(
+    const incomingProfileFingerprint = buildOrderedContentFingerprint(
       input.profile,
     );
-    const incomingCandidatesFingerprint = buildComparableValueFingerprint(
+    const incomingCandidatesFingerprint = buildOrderedContentFingerprint(
       input.latestResumeImportReviewCandidates,
     );
     const profileChangedSinceSeen =
@@ -708,7 +799,7 @@ export function useProfileSetupForms(input: {
     const savedDraftEchoFingerprints = new Set(
       [savedDraftPayload, pendingCanonicalPayload]
         .filter((payload) => payload !== undefined)
-        .map((payload) => buildComparableValueFingerprint(payload)),
+        .map((payload) => buildOrderedContentFingerprint(payload)),
     );
     const ownProfile = ownSaveRef.current.profile;
     const ownProfileOverlay = ownProfile
@@ -729,8 +820,8 @@ export function useProfileSetupForms(input: {
       (savedDraftEchoFingerprints.has(incomingProfileFingerprint) ||
         (profileChangedSinceSeen &&
           ownProfileOverlay?.status === "merged" &&
-          buildComparableValueFingerprint(ownProfileOverlay.value) ===
-            buildComparableValueFingerprint(
+          buildOrderedContentFingerprint(ownProfileOverlay.value) ===
+            buildOrderedContentFingerprint(
               createProfileEditorValues(
                 input.profile,
                 input.latestResumeImportReviewCandidates,
@@ -743,9 +834,12 @@ export function useProfileSetupForms(input: {
     seenReviewCandidatesContentFingerprintRef.current =
       incomingCandidatesFingerprint;
     pendingCanonicalProfileRef.current = input.profile;
+    pendingCanonicalReviewCandidatesRef.current =
+      input.latestResumeImportReviewCandidates;
 
     if (isSavedProfileDraftEcho) {
       ownSaveRef.current.profile = null;
+      inFlightOwnSaveRef.current.profile = null;
       latestProfileRef.current = input.profile;
       loadedProfileContentFingerprintRef.current = incomingProfileFingerprint;
       loadedReviewCandidatesContentFingerprintRef.current =
@@ -774,6 +868,8 @@ export function useProfileSetupForms(input: {
     }
 
     if (!profileForm.formState.isDirty) {
+      ownSaveRef.current.profile = null;
+      inFlightOwnSaveRef.current.profile = null;
       latestProfileRef.current = input.profile;
       loadedProfileContentFingerprintRef.current = incomingProfileFingerprint;
       loadedReviewCandidatesContentFingerprintRef.current =
@@ -799,25 +895,50 @@ export function useProfileSetupForms(input: {
 
     // Meaningful external update while dirty: merge the fresh canonical
     // editor values under the kept dirty edits.
-    const mergeOutcome = mergeDirtyEditorValues(
-      createProfileEditorValues(
-        input.profile,
-        input.latestResumeImportReviewCandidates,
-      ),
-      draftValues,
+    const dirtyProfileFields = profileEditorDirtyFields(
       profileForm.formState.dirtyFields,
     );
+    const incomingEditorValues = createProfileEditorValues(
+      input.profile,
+      input.latestResumeImportReviewCandidates,
+    );
+    const mergeOutcome = mergeDirtyEditorValues(
+      incomingEditorValues,
+      draftValues,
+      dirtyProfileFields,
+    );
 
-    if (mergeOutcome.status === "conflict") {
+    if (
+      mergeOutcome.status === "conflict" ||
+      conflictsWithDirtyEdit(
+        createProfileEditorValues(
+          latestProfileRef.current,
+          input.latestResumeImportReviewCandidates,
+        ),
+        incomingEditorValues,
+        draftValues,
+        dirtyProfileFields,
+        inFlightOwnSaveRef.current.profile
+          ? createProfileEditorValues(
+              inFlightOwnSaveRef.current.profile,
+              input.latestResumeImportReviewCandidates,
+            )
+          : undefined,
+      )
+    ) {
       // Atomic abort: keep every local value, keep the previous baseline for
       // stale-save protection, and leave dirty guards untouched. The surface
       // is marked conflicted so the discard-and-reload affordance appears and
-      // a later Save overwrites only with explicit intent.
+      // a later Save is checked against the pre-conflict baseline.
       applyBackgroundConflictSurface("profile", true);
       setBackgroundMergeNotice(backgroundConflictNoticeMessage);
       return;
     }
 
+    const mergedDraftUnchanged =
+      buildOrderedContentFingerprint(mergeOutcome.value) ===
+      buildOrderedContentFingerprint(draftValues);
+    inFlightOwnSaveRef.current.profile = null;
     latestProfileRef.current = input.profile;
     loadedProfileContentFingerprintRef.current = incomingProfileFingerprint;
     loadedReviewCandidatesContentFingerprintRef.current =
@@ -829,12 +950,14 @@ export function useProfileSetupForms(input: {
     );
     applyBackgroundConflictSurface("profile", false);
     setValidationMessage(null);
-    setBackgroundMergeNotice(
-      resolvedBackgroundMergeNotice(
-        backgroundConflictSurfacesRef.current.preferences,
-        backgroundMergedNoticeMessage,
-      ),
-    );
+    if (profileChangedSinceSeen || !mergedDraftUnchanged) {
+      setBackgroundMergeNotice(
+        resolvedBackgroundMergeNotice(
+          backgroundConflictSurfacesRef.current.preferences,
+          backgroundMergedNoticeMessage,
+        ),
+      );
+    }
   }, [
     applyBackgroundConflictSurface,
     input.latestResumeImportReviewCandidates,
@@ -843,7 +966,7 @@ export function useProfileSetupForms(input: {
   ]);
 
   useEffect(() => {
-    const incomingPreferencesFingerprint = buildComparableValueFingerprint(
+    const incomingPreferencesFingerprint = buildOrderedContentFingerprint(
       input.searchPreferences,
     );
     const preferencesChangedSinceSeen =
@@ -865,7 +988,7 @@ export function useProfileSetupForms(input: {
         .filter((payload) => payload !== undefined)
         .some(
           (payload) =>
-            buildComparableValueFingerprint(payload) ===
+            buildOrderedContentFingerprint(payload) ===
             incomingPreferencesFingerprint,
         );
     };
@@ -882,8 +1005,8 @@ export function useProfileSetupForms(input: {
       (isEchoOfSavedPayload() ||
         (preferencesChangedSinceSeen &&
           ownPreferencesOverlay?.status === "merged" &&
-          buildComparableValueFingerprint(ownPreferencesOverlay.value) ===
-            buildComparableValueFingerprint(
+          buildOrderedContentFingerprint(ownPreferencesOverlay.value) ===
+            buildOrderedContentFingerprint(
               createSearchPreferencesEditorValues(input.searchPreferences),
             )));
 
@@ -893,6 +1016,7 @@ export function useProfileSetupForms(input: {
 
     if (isSavedPreferencesDraftEcho) {
       ownSaveRef.current.preferences = null;
+      inFlightOwnSaveRef.current.preferences = null;
       latestSearchPreferencesRef.current = input.searchPreferences;
       loadedSearchPreferencesContentFingerprintRef.current =
         incomingPreferencesFingerprint;
@@ -917,6 +1041,8 @@ export function useProfileSetupForms(input: {
     }
 
     if (!preferencesForm.formState.isDirty) {
+      ownSaveRef.current.preferences = null;
+      inFlightOwnSaveRef.current.preferences = null;
       latestSearchPreferencesRef.current = input.searchPreferences;
       loadedSearchPreferencesContentFingerprintRef.current =
         incomingPreferencesFingerprint;
@@ -936,18 +1062,35 @@ export function useProfileSetupForms(input: {
       return;
     }
 
+    const incomingPreferencesValues = createSearchPreferencesEditorValues(
+      input.searchPreferences,
+    );
     const preferencesMergeOutcome = mergeDirtyEditorValues(
-      createSearchPreferencesEditorValues(input.searchPreferences),
+      incomingPreferencesValues,
       draftPreferencesValues,
       preferencesForm.formState.dirtyFields,
     );
 
-    if (preferencesMergeOutcome.status === "conflict") {
+    if (
+      preferencesMergeOutcome.status === "conflict" ||
+      conflictsWithDirtyEdit(
+        createSearchPreferencesEditorValues(latestSearchPreferencesRef.current),
+        incomingPreferencesValues,
+        draftPreferencesValues,
+        preferencesForm.formState.dirtyFields,
+        inFlightOwnSaveRef.current.preferences
+          ? createSearchPreferencesEditorValues(
+              inFlightOwnSaveRef.current.preferences,
+            )
+          : undefined,
+      )
+    ) {
       applyBackgroundConflictSurface("preferences", true);
       setBackgroundMergeNotice(backgroundConflictNoticeMessage);
       return;
     }
 
+    inFlightOwnSaveRef.current.preferences = null;
     latestSearchPreferencesRef.current = input.searchPreferences;
     loadedSearchPreferencesContentFingerprintRef.current =
       incomingPreferencesFingerprint;
@@ -971,6 +1114,79 @@ export function useProfileSetupForms(input: {
     preferencesForm,
   ]);
 
+  // Clear dirty state after a successful save whose normalized values already
+  // matched the canonical store (e.g. whitespace-only edits), where no new
+  // canonical snapshot arrives to trigger the echo effect above.
+  const reconcileOwnSave = (
+    profile: CandidateProfile,
+    preferences: JobSearchPreferences,
+  ) => {
+    if (
+      ownSaveRef.current.profile === profile &&
+      profileForm.formState.isDirty &&
+      buildOrderedContentFingerprint(profile) ===
+        buildOrderedContentFingerprint(pendingCanonicalProfileRef.current)
+    ) {
+      ownSaveRef.current.profile = null;
+      inFlightOwnSaveRef.current.profile = null;
+      latestProfileRef.current = pendingCanonicalProfileRef.current;
+      loadedProfileContentFingerprintRef.current =
+        buildOrderedContentFingerprint(pendingCanonicalProfileRef.current);
+      loadedReviewCandidatesContentFingerprintRef.current =
+        buildOrderedContentFingerprint(
+          pendingCanonicalReviewCandidatesRef.current,
+        );
+      runWithoutDraftEditSignal(() =>
+        profileForm.reset(
+          createProfileEditorValues(
+            pendingCanonicalProfileRef.current,
+            pendingCanonicalReviewCandidatesRef.current,
+          ),
+        ),
+      );
+      applyBackgroundConflictSurface("profile", false);
+      setValidationMessage(null);
+      setBackgroundMergeNotice(
+        resolvedBackgroundMergeNotice(
+          backgroundConflictSurfacesRef.current.preferences,
+          null,
+        ),
+      );
+    }
+    if (
+      ownSaveRef.current.preferences === preferences &&
+      preferencesForm.formState.isDirty &&
+      buildOrderedContentFingerprint(preferences) ===
+        buildOrderedContentFingerprint(
+          pendingCanonicalSearchPreferencesRef.current,
+        )
+    ) {
+      ownSaveRef.current.preferences = null;
+      inFlightOwnSaveRef.current.preferences = null;
+      latestSearchPreferencesRef.current =
+        pendingCanonicalSearchPreferencesRef.current;
+      loadedSearchPreferencesContentFingerprintRef.current =
+        buildOrderedContentFingerprint(
+          pendingCanonicalSearchPreferencesRef.current,
+        );
+      runWithoutDraftEditSignal(() =>
+        preferencesForm.reset(
+          createSearchPreferencesEditorValues(
+            pendingCanonicalSearchPreferencesRef.current,
+          ),
+        ),
+      );
+      applyBackgroundConflictSurface("preferences", false);
+      setValidationMessage(null);
+      setBackgroundMergeNotice(
+        resolvedBackgroundMergeNotice(
+          backgroundConflictSurfacesRef.current.profile,
+          null,
+        ),
+      );
+    }
+  };
+
   // Explicit recovery for an unresolved background conflict: drop every
   // editor-owned draft value and reseed both forms from the newest canonical
   // props, advancing baselines and loaded fingerprints exactly like the
@@ -978,6 +1194,8 @@ export function useProfileSetupForms(input: {
   // handling. Saving instead remains possible and now means a deliberate
   // overwrite stated in the conflict notice.
   function discardEditsAndReloadCanonical() {
+    ownSaveRef.current = { profile: null, preferences: null };
+    inFlightOwnSaveRef.current = { profile: null, preferences: null };
     runWithoutDraftEditSignal(() =>
       profileForm.reset(
         createProfileEditorValues(
@@ -987,10 +1205,11 @@ export function useProfileSetupForms(input: {
       ),
     );
     latestProfileRef.current = input.profile;
-    loadedProfileContentFingerprintRef.current =
-      buildComparableValueFingerprint(input.profile);
+    loadedProfileContentFingerprintRef.current = buildOrderedContentFingerprint(
+      input.profile,
+    );
     loadedReviewCandidatesContentFingerprintRef.current =
-      buildComparableValueFingerprint(input.latestResumeImportReviewCandidates);
+      buildOrderedContentFingerprint(input.latestResumeImportReviewCandidates);
 
     runWithoutDraftEditSignal(() =>
       preferencesForm.reset(
@@ -999,7 +1218,7 @@ export function useProfileSetupForms(input: {
     );
     latestSearchPreferencesRef.current = input.searchPreferences;
     loadedSearchPreferencesContentFingerprintRef.current =
-      buildComparableValueFingerprint(input.searchPreferences);
+      buildOrderedContentFingerprint(input.searchPreferences);
 
     applyBackgroundConflictSurface("profile", false);
     applyBackgroundConflictSurface("preferences", false);
@@ -1013,7 +1232,9 @@ export function useProfileSetupForms(input: {
 
   return {
     backgroundArrays,
+    clearOwnSave,
     markOwnSave,
+    reconcileOwnSave,
     /**
      * The profile and goals the form's draft was built on: the newest values
      * the form adopted, which stay put while a conflicting background change

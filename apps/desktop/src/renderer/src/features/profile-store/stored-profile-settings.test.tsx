@@ -573,3 +573,140 @@ test("a primary contact autosave cannot replay its former application email", as
     createProfileStore(store).read().applicationIdentity.preferredEmail,
   ).toBe("new-contact@example.test");
 });
+
+test("Profile work history reflects external updates after saving and supports repeat edits without stale shadowing", async () => {
+  profileScreen("experience");
+  await screen.findByText("1–25 of 30");
+  const title = (await screen.findAllByLabelText(/^Title$/u))[0]!;
+  fireEvent.change(title, { target: { value: "Lead Analyst" } });
+  await screen.findByText("Profile saved.");
+  const profileStore = createProfileStore(store);
+  expect(profileStore.records.get("experiences", "work-0")?.record).toMatchObject(
+    { title: "Lead Analyst" },
+  );
+
+  // External update to the same record after our own save must not be shadowed
+  // by stale optimistic state, and a follow-up edit must save against the new value.
+  const current = profileStore.records.get("experiences", "work-0");
+  if (!current || current.collection !== "experiences")
+    throw Error("Missing fixture");
+  act(() => {
+    profileStore.records.upsert({
+      ...current,
+      record: { ...current.record, title: "Principal Analyst" },
+    });
+  });
+  await waitFor(() =>
+    expect(
+      (screen.getAllByLabelText(/^Title$/u)[0] as HTMLInputElement).value,
+    ).toBe("Principal Analyst"),
+  );
+
+  fireEvent.change(screen.getAllByLabelText(/^Title$/u)[0]!, {
+    target: { value: "Staff Analyst" },
+  });
+  await waitFor(() =>
+    expect(
+      profileStore.records.get("experiences", "work-0")?.record,
+    ).toMatchObject({ title: "Staff Analyst" }),
+  );
+  expect(
+    screen.queryByText(/saved experiences record changed while/u),
+  ).toBeNull();
+});
+
+test("failed resume upload in full Profile shows an untruncated alert in the resume panel and preserves saved edits", async () => {
+  profileScreen("basics");
+  window.nestor.profileWorkflow.importResume = () =>
+    Promise.reject(
+      new Error(
+        "Error invoking remote method 'profile-workflow:import-resume': ResumeImportUnreadableFileError: p19-cv-export-error.pdf could not be opened as a PDF; it looks damaged or incomplete. Your current resume is unchanged. Save or export it again, or import a DOCX or text copy.",
+      ),
+    );
+  const headline = await screen.findByLabelText(/^Headline/u);
+  fireEvent.change(headline, { target: { value: "Kept headline" } });
+  await waitFor(() =>
+    expect(createProfileStore(store).overview().fields.headline).toBe(
+      "Kept headline",
+    ),
+  );
+  await screen.findByText("Profile saved.");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: /Import resume|Replace resume/u }),
+  );
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("damaged, incomplete, or empty");
+  expect(alert.textContent).toContain("Your current resume is unchanged.");
+  expect(createProfileStore(store).overview().fields.headline).toBe(
+    "Kept headline",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss import error" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("clicking Replace resume in full Profile flushes valid pending edits before starting the import", async () => {
+  profileScreen("basics");
+  const events: string[] = [];
+  const origRun = window.nestor.jobs.run;
+  window.nestor.jobs.run = (name, input) => {
+    if (name === "commit_profile_edits") events.push("commit");
+    return origRun(name, input);
+  };
+  window.nestor.profileWorkflow.importResume = () => {
+    events.push("import");
+    return Promise.resolve({
+      state: {
+        profileSetupState: {
+          status: "completed",
+          currentStep: "ready_check",
+          completedAt: "2026-01-01T00:00:00.000Z",
+          lastResumedAt: null,
+          reviewItems: [],
+        },
+        latestResumeImportRun: null,
+        latestResumeImportReviewCandidates: [],
+        resumeImportActive: false,
+      },
+      message: "Resume imported.",
+    });
+  };
+
+  const headline = await screen.findByLabelText(/^Headline/u);
+  fireEvent.change(headline, { target: { value: "Saved before import" } });
+  // Click Replace/Import immediately before the 350ms autosave debounce fires.
+  fireEvent.click(
+    screen.getByRole("button", { name: /Import resume|Replace resume/u }),
+  );
+  await waitFor(() => expect(events).toEqual(["commit", "import"]));
+  expect(createProfileStore(store).overview().fields.headline).toBe(
+    "Saved before import",
+  );
+});
+
+test("unmounting full Profile with an unresolved background conflict does not flush a spurious overwrite", async () => {
+  profileScreen("basics");
+  const headline = await screen.findByLabelText(/^Headline/u);
+  fireEvent.change(headline, { target: { value: "Local conflicted edit" } });
+
+  // Concurrent background update to the same dirty field triggers a conflict.
+  act(() => {
+    createProfileStore(store).patch({
+      fields: { headline: "Background winner" },
+    });
+  });
+  await screen.findByRole("button", { name: "Discard my edits and reload" });
+
+  const commitsBeforeUnmount = calls.filter(
+    (call) => call.name === "commit_profile_edits",
+  ).length;
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(
+    calls.filter((call) => call.name === "commit_profile_edits"),
+  ).toHaveLength(commitsBeforeUnmount);
+  expect(createProfileStore(store).overview().fields.headline).toBe(
+    "Background winner",
+  );
+});

@@ -38,28 +38,39 @@ const LABELS: Record<JobSearchSourceState["state"], string> = {
   partial: "More to read",
 };
 
+function cleanKeepReadingError(reason: unknown): string {
+  if (!(reason instanceof Error)) return "Could not keep reading. Try again.";
+  return (
+    reason.message.replace(
+      /^Error invoking remote method '[^']+': (Error: )?/u,
+      "",
+    ) || "Could not keep reading. Try again."
+  );
+}
+
 /**
  * Keep reading: a full read of one site, or of every site the last Quick
  * search stopped early. The search panel shows the run it starts.
  */
 export function useKeepReading() {
-  const [pending, setPending] = useState(false),
+  const [pendingTarget, setPendingTarget] = useState<number | "all" | null>(
+      null,
+    ),
     [error, setError] = useState<string | null>(null);
   const keepReading = useCallback((id?: number) => {
-    setPending(true);
+    setPendingTarget(id === undefined ? "all" : id);
     setError(null);
     void window.nestor.jobs
       .run("keep_reading", id === undefined ? {} : { id })
-      .catch((reason: unknown) =>
-        setError(
-          reason instanceof Error
-            ? reason.message
-            : "Could not keep reading. Try again.",
-        ),
-      )
-      .finally(() => setPending(false));
+      .catch((reason: unknown) => setError(cleanKeepReadingError(reason)))
+      .finally(() => setPendingTarget(null));
   }, []);
-  return { keepReading, pending, error };
+  return {
+    keepReading,
+    pending: pendingTarget !== null,
+    pendingTarget,
+    error,
+  };
 }
 function failureReason(message: string | null): string {
   if (/\btimed? out\b|\btimeout\b|\btook too long\b/iu.test(message ?? ""))
@@ -344,6 +355,9 @@ export function SiteResults(props: {
                 {summary.seenWithoutAdditions > 0
                   ? `${plural(summary.seenWithoutAdditions, "site")} had listings you’d seen before and no new jobs.`
                   : null}
+                {summary.unfinishedSites > 0
+                  ? `${summary.seenWithoutAdditions > 0 ? " " : ""}${plural(summary.unfinishedSites, "site")} unfinished — unseen listings may remain.`
+                  : null}
               </p>
               <div
                 role="group"
@@ -440,21 +454,30 @@ export function SiteResults(props: {
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <span>
                         {source.state === "partial"
-                          ? "This site's coverage is unfinished."
+                          ? "This site's coverage is unfinished — unseen listings may remain."
                           : "Saved results are kept. Continue this site's unfinished work."}
                       </span>
-                      <Button
-                        size="toolbar"
-                        variant="outline"
-                        pending={more.pending}
-                        onClick={() =>
-                          more.keepReading(Number(source.sourceId))
-                        }
-                      >
-                        {source.state === "partial"
-                          ? "Keep reading"
-                          : "Continue site"}
-                      </Button>
+                      {Number.isSafeInteger(Number(source.sourceId)) &&
+                      Number(source.sourceId) > 0 ? (
+                        <Button
+                          size="toolbar"
+                          variant="outline"
+                          disabled={
+                            more.pending &&
+                            more.pendingTarget !== Number(source.sourceId)
+                          }
+                          pending={
+                            more.pendingTarget === Number(source.sourceId)
+                          }
+                          onClick={() =>
+                            more.keepReading(Number(source.sourceId))
+                          }
+                        >
+                          {source.state === "partial"
+                            ? "Keep reading"
+                            : "Continue site"}
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
                   {source.state === "failed" && source.message ? (

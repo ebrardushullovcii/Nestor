@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { ActivityFeed } from "@nestor/contracts";
+import { AI_ACCESS_MESSAGES } from "@nestor/contracts";
 import {
   cleanup,
   fireEvent,
@@ -106,6 +107,59 @@ const summary = () =>
   screen.getByText("Activity", { selector: "span" }).closest("button")!;
 
 describe("JobFinderTaskCenter", () => {
+  test("shows work that can resume with the AI account as waiting", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const items = toActivityItems({
+      ...feed,
+      applications: [
+        { ...feed.applications[0]!, state: "failed", error: AI_ACCESS_MESSAGES.permission },
+      ],
+    });
+    expect(items.running.find((row) => row.kind === "application")).toMatchObject({
+      badge: "AI access paused",
+      detail: "Ledger · Will retry automatically when AI access returns",
+    });
+  });
+
+  test("explains the network wait only on queued applications", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const pending: ActivityFeed = {
+      ...feed,
+      applications: [{ ...feed.applications[0]!, state: "queued" }],
+    };
+    const application = (offline: boolean) =>
+      toActivityItems(pending, offline).running.find(
+        (item) => item.kind === "application",
+      );
+    expect(application(true)).toMatchObject({
+      badge: "Offline",
+      detail: "Ledger · Waiting for a connection",
+    });
+    expect(application(false)).toMatchObject({
+      badge: "Waiting",
+      detail: "Ledger · Waiting to apply",
+    });
+    expect(toActivityItems(feed, true).finished).toEqual(
+      toActivityItems(feed, false).finished,
+    );
+  });
+
+  test("a skip uses the recorded reason without implying an earlier application", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const items = toActivityItems({
+      ...feed,
+      applications: [{
+        ...feed.applications[0]!,
+        state: "skipped",
+        error: "You skipped this job.",
+      }],
+    });
+    expect(items.finished.find((item) => item.kind === "application")).toMatchObject({
+      badge: "Skipped",
+      detail: "Ledger · You skipped this job.",
+    });
+  });
+
   test.each([
     [1, "1"],
     [3, "3"],
@@ -280,5 +334,115 @@ describe("JobFinderTaskCenter", () => {
         "2 jobs had moved on since. They stayed where they are.",
       ),
     ).toBeTruthy();
+  });
+
+  test("distinguishes posting exclusions, unverified reads, AI access pauses, Aggressive approval drafts, and write failures honestly in Activity", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const items = toActivityItems({
+      searches: [],
+      applications: [],
+      moves: [],
+      running: 0,
+      resumes: [
+        {
+          jobId: 1,
+          stage: "shortlisted",
+          title: "Backend Engineer",
+          company: "ClosedCo",
+          state: "failed",
+          at: "2026-12-13T10:00:00.000Z",
+          error: "The posting is closed: Filled.",
+          postingResult: { category: "closed", reason: "Filled." },
+        },
+        {
+          jobId: 2,
+          stage: "shortlisted",
+          title: "Staff Engineer",
+          company: "CooldownCo",
+          state: "failed",
+          at: "2026-12-13T10:01:00.000Z",
+          error: "Employer cooldown",
+          postingResult: {
+            category: "person_exclusion",
+            reason: "90-day cooldown active.",
+            exclusionKind: "cooldown",
+          },
+        },
+        {
+          jobId: 3,
+          stage: "shortlisted",
+          title: "Frontend Engineer",
+          company: "ShieldCo",
+          state: "failed",
+          at: "2026-12-13T10:02:00.000Z",
+          error: "Site security check blocked access.",
+          recoverableRead: true,
+          failure: { stage: "verify", kind: "site_protection" },
+        },
+        {
+          jobId: 4,
+          stage: "shortlisted",
+          title: "Platform Engineer",
+          company: "QuotaCo",
+          state: "failed",
+          at: "2026-12-13T10:03:00.000Z",
+          error: "Retired model.",
+          failure: { stage: "write", kind: "ai_access", accessReason: "route" },
+        },
+        {
+          jobId: 5,
+          stage: "shortlisted",
+          title: "Infra Engineer",
+          company: "LegacyCo",
+          state: "failed",
+          at: "2026-12-13T10:04:00.000Z",
+          error: null,
+        },
+        {
+          jobId: 6,
+          stage: "shortlisted",
+          title: "Principal Engineer",
+          company: "BoldCo",
+          state: "ready",
+          at: "2026-12-13T10:05:00.000Z",
+          error: null,
+          needsApproval: true,
+        },
+      ],
+    }).finished;
+
+    const byCompany = Object.fromEntries(
+      items.map((item) => [item.detail.split(" · ")[0]!, item]),
+    );
+    expect(byCompany.ClosedCo).toMatchObject({
+      status: "stopped",
+      badge: "Posting closed",
+      detail: "ClosedCo · Filled.",
+    });
+    expect(byCompany.CooldownCo).toMatchObject({
+      status: "stopped",
+      badge: "Employer cooldown",
+      detail: "CooldownCo · 90-day cooldown active.",
+    });
+    expect(byCompany.ShieldCo).toMatchObject({
+      status: "failed",
+      badge: "Posting unverified",
+      detail: "ShieldCo · Site security check blocked access.",
+    });
+    expect(byCompany.QuotaCo).toMatchObject({
+      status: "failed",
+      badge: "AI access paused",
+      detail: "QuotaCo · Retired model.",
+    });
+    expect(byCompany.LegacyCo).toMatchObject({
+      status: "failed",
+      badge: "Writing failed",
+      detail: "LegacyCo · Resume writing failed",
+    });
+    expect(byCompany.BoldCo).toMatchObject({
+      status: "done",
+      badge: "Needs approval",
+      tone: "warning",
+    });
   });
 });

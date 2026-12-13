@@ -1,6 +1,8 @@
 import {
   AiBehaviorPreferenceSchema,
   applicationPageUrl,
+  doesSiteQuotaCooldownApply,
+  formatSiteQuotaCooldownReason,
   normalizeEmployerKey,
   type SiteQuotaCooldown,
 } from "@nestor/contracts";
@@ -17,9 +19,25 @@ export function formatEmployerPacingPauseReason(
 export function formatSiteQuotaPauseReason(
   cooldown: SiteQuotaCooldown,
 ): string {
-  const host = URL.parse(cooldown.origin)?.host ?? cooldown.origin;
-  const reset = cooldown.resetHint ? ` (${cooldown.resetHint})` : "";
-  return `Paused by site application quota on ${host}: "${cooldown.quote}"${reset}.`;
+  return formatSiteQuotaCooldownReason(cooldown);
+}
+
+function findMatchingCooldownForRow(
+  activeCooldowns: readonly SiteQuotaCooldown[],
+  origins: readonly string[],
+  company: string,
+): SiteQuotaCooldown | null {
+  if (activeCooldowns.length === 0 || origins.length === 0) return null;
+  for (const cooldown of activeCooldowns) {
+    if (
+      origins.some((origin) =>
+        doesSiteQuotaCooldownApply(cooldown, { origin, company }),
+      )
+    ) {
+      return cooldown;
+    }
+  }
+  return null;
 }
 
 export async function resolvePacingAndCooldownExclusions(input: {
@@ -35,9 +53,6 @@ export async function resolvePacingAndCooldownExclusions(input: {
   if (queued.length === 0 && needsYou.length === 0) return deferred;
 
   const activeCooldowns = applications.listActiveSiteQuotaCooldowns();
-  const cooldownByOrigin = new Map(
-    activeCooldowns.map((entry) => [entry.origin, entry]),
-  );
 
   let employerLimit: number | null = null;
   try {
@@ -77,14 +92,20 @@ export async function resolvePacingAndCooldownExclusions(input: {
     if (applications.isPersonSend(row.id)) continue;
     const bulkQueued = applications.isQueuedInBulk(row.id);
 
-    if (cooldownByOrigin.size > 0) {
+    if (activeCooldowns.length > 0) {
       const job = jobs.getJob(row.jobId);
       const targetOrigin = job
         ? (URL.parse(applicationPageUrl(job))?.origin ?? null)
         : null;
-      const cooldown = targetOrigin
-        ? cooldownByOrigin.get(targetOrigin)
-        : undefined;
+      const candidateOrigins = [
+        ...(targetOrigin ? [targetOrigin] : []),
+        ...applications.originsForApplications([row.id]),
+      ];
+      const cooldown = findMatchingCooldownForRow(
+        activeCooldowns,
+        candidateOrigins,
+        row.company,
+      );
       if (
         cooldown &&
         (bulkQueued ||
@@ -93,6 +114,10 @@ export async function resolvePacingAndCooldownExclusions(input: {
         applications.pauseQueuedForSiteQuota(
           cooldown.origin,
           formatSiteQuotaPauseReason(cooldown),
+          {
+            scope: cooldown.scope,
+            employerKey: cooldown.employerKey,
+          },
         );
         deferred.add(row.id);
         continue;
@@ -131,14 +156,20 @@ export async function resolvePacingAndCooldownExclusions(input: {
     if (applications.isPersonSend(row.id)) continue;
     const bulkQueued = applications.isQueuedInBulk(row.id);
 
-    if (cooldownByOrigin.size > 0) {
+    if (activeCooldowns.length > 0) {
       const job = jobs.getJob(row.jobId);
       const targetOrigin = job
         ? (URL.parse(applicationPageUrl(job))?.origin ?? null)
         : null;
-      const cooldown = targetOrigin
-        ? cooldownByOrigin.get(targetOrigin)
-        : undefined;
+      const candidateOrigins = [
+        ...(targetOrigin ? [targetOrigin] : []),
+        ...applications.originsForApplications([row.id]),
+      ];
+      const cooldown = findMatchingCooldownForRow(
+        activeCooldowns,
+        candidateOrigins,
+        row.company,
+      );
       if (
         cooldown &&
         (bulkQueued ||

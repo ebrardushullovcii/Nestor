@@ -12,6 +12,7 @@ import {
   PROFILE_ANSWER_TARGETS,
   STEP_PRESSED_ANSWER,
   UPLOAD_ATTACHED_ANSWER,
+  isEligibilityConflictConfirmKey,
   isStepHandoverPrompt,
   isUploadRepairPrompt,
   reusableAnswerCountry,
@@ -31,6 +32,7 @@ import {
 import { ActionNeededLine } from "@renderer/features/applications/action-needed-line";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
+import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
 import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
@@ -115,9 +117,13 @@ function taskActionLine(
   details: NeedsYouDetails,
   record: ApplicationDetails | null | undefined,
 ): ActionNeeded {
-  if (details.task.kind === "question" && details.applications.length > 1 &&
-      details.task.input !== "file" && !isStepHandoverPrompt(details.task.prompt) &&
-      !isUploadRepairPrompt(details.task.prompt)) {
+  if (
+    details.task.kind === "question" &&
+    details.applications.length > 1 &&
+    details.task.input !== "file" &&
+    !isStepHandoverPrompt(details.task.prompt) &&
+    !isUploadRepairPrompt(details.task.prompt)
+  ) {
     return {
       site: actionSite(details.task, details.applications),
       action: `The same question is waiting on ${details.applications.length} applications.`,
@@ -189,6 +195,7 @@ export function TaskPane(props: {
   onPark?: (id: number, parked: boolean) => Promise<boolean>;
 }) {
   const { id, onEditing, onResolved } = props;
+  const detailId = useListDetailRegionId();
   const { showToast } = useToast();
   const onMissing = useRef(props.onMissing);
   onMissing.current = props.onMissing;
@@ -361,7 +368,8 @@ export function TaskPane(props: {
       details.task.answerScope === "employer" ||
       details.task.input === "file" ||
       isUploadRepairPrompt(details.task.prompt) ||
-      isStepHandoverPrompt(details.task.prompt));
+      isStepHandoverPrompt(details.task.prompt) ||
+      isEligibilityConflictConfirmKey(details.task.key));
   const byRole =
     perApplication &&
     details?.task.kind === "question" &&
@@ -411,11 +419,11 @@ export function TaskPane(props: {
         result.applyStartError
           ? `Answer saved. Apply couldn’t start. ${result.applyStartError}`
           : result.queued === 1
-            ? "Answer saved. One application can continue."
+            ? "Answer saved. One application queued."
             : result.queued
-              ? `Answer saved. ${result.queued} applications can continue.`
+              ? `Answer saved. ${result.queued} applications queued.`
               : result.rechecking
-                ? "Answer saved. Checking linked applications."
+                ? "Answer saved. Checking waiting applications with it."
                 : "Answer saved. Other steps are still waiting.",
         {
           roles: (details?.applications ?? []).filter(
@@ -450,8 +458,8 @@ export function TaskPane(props: {
           : result.queued === 0
             ? "Answer saved. Other steps are still waiting."
             : result.queued === 1
-              ? "Answer saved. One application can continue."
-              : `Answer saved. ${result.queued} applications can continue.`,
+              ? "Answer saved. One application queued."
+              : `Answer saved. ${result.queued} applications queued.`,
       result.resolved
         ? {
             roles: role ? [role] : (details?.applications ?? []),
@@ -465,7 +473,9 @@ export function TaskPane(props: {
   const hasSharedDraft =
     sharedQuestion &&
     !!details.draft?.answer.trim() &&
-    (details.draft.remember || !savedRoles || savedRoles.length !== 1 ||
+    (details.draft.remember ||
+      !savedRoles ||
+      savedRoles.length !== 1 ||
       (details.draft.workbench?.taskIds?.length ?? 0) > 1);
   const openedForAnotherRole =
     props.forApplicationId &&
@@ -525,7 +535,7 @@ export function TaskPane(props: {
   }
   return (
     <section
-      id="list-detail"
+      id={detailId}
       aria-label="Task details"
       data-needs-detail-id={task?.id}
       className="surface-panel-shell min-h-0 min-w-0 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
@@ -543,7 +553,10 @@ export function TaskPane(props: {
         </div>
       ) : hasSharedDraft ? (
         <div className="grid gap-3 text-sm">
-          <p>This question already has a draft for more than one role. Review it before continuing.</p>
+          <p>
+            This question already has a draft for more than one role. Review it
+            before continuing.
+          </p>
           <TextLink asChild>
             <Link to={itemDetailsRoute(id)}>Review saved selection</Link>
           </TextLink>
@@ -604,7 +617,10 @@ export function TaskPane(props: {
                           ? "Nestor pressed this step's button once, but the form did not show the next step."
                           : task.askReason.check === "step_handover"
                             ? "Nestor could not prove this button only moves the form to its next step, so pressing it is yours."
-                            : ASK_REASON_LEAD[task.askReason.kind]}
+                            : task.askReason.check ===
+                                "eligibility_conflict_confirmation"
+                              ? "This job states an eligibility requirement that conflicts with your profile, and your setting asks once before applying."
+                              : ASK_REASON_LEAD[task.askReason.kind]}
                   </p>
                   {task.askReason.detail &&
                   task.askReason.check !== "pay_permission" ? (
@@ -649,16 +665,23 @@ export function TaskPane(props: {
               </select>
             </label>
           ) : null}
-          {sharedQuestion && role && task.input !== "file" &&
-          !isStepHandoverPrompt(task.prompt) && !isUploadRepairPrompt(task.prompt) &&
+          {sharedQuestion &&
+          role &&
+          task.input !== "file" &&
+          !isStepHandoverPrompt(task.prompt) &&
+          !isUploadRepairPrompt(task.prompt) &&
           !draft.answer.trim() ? (
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
               <TextLink asChild>
-                <Link to={applicationStepsRoute(role.id)}>Choose more roles</Link>
+                <Link to={applicationStepsRoute(role.id)}>
+                  Choose more roles
+                </Link>
               </TextLink>
               {country !== null && task.answerScope !== "employer" ? (
                 <TextLink asChild>
-                  <Link to={itemDetailsRoute(id)}>Answer for all waiting roles</Link>
+                  <Link to={itemDetailsRoute(id)}>
+                    Answer for all waiting roles
+                  </Link>
                 </TextLink>
               ) : null}
             </div>
@@ -883,8 +906,9 @@ export function TaskPane(props: {
                 </p>
               ) : perApplication ? (
                 <p className="text-xs text-foreground-muted">
-                  This is for this application only. Nothing is saved for other
-                  forms.
+                  {isEligibilityConflictConfirmKey(task.key)
+                    ? "Choose whether to apply to this job once, remember always for jobs you pick, or skip it."
+                    : "This is for this application only. Nothing is saved for other forms."}
                 </p>
               ) : (
                 <>
@@ -1093,28 +1117,28 @@ export function TaskPane(props: {
               </div>
             </>
           )}
-            {details.applications.length > 1 ? (
-              <Disclosure
-                summary={`Progress and send status for ${details.applications.length} applications`}
-              >
-                <ul className="grid gap-2 px-2 pb-2 text-sm">
-                  {details.applications.map((application) => (
-                    <li key={application.id} className="break-words">
-                      <TextLink asChild>
-                        <Link
-                          to={`/job-finder/applications?jobId=${application.jobId}`}
-                        >
-                          {application.title} at {application.company}
-                          {application.location
-                            ? ` · ${application.location}`
-                            : ""}
-                        </Link>
-                      </TextLink>
-                    </li>
-                  ))}
-                </ul>
-              </Disclosure>
-            ) : null}
+          {details.applications.length > 1 ? (
+            <Disclosure
+              summary={`Progress and send status for ${details.applications.length} applications`}
+            >
+              <ul className="grid gap-2 px-2 pb-2 text-sm">
+                {details.applications.map((application) => (
+                  <li key={application.id} className="break-words">
+                    <TextLink asChild>
+                      <Link
+                        to={`/job-finder/applications?jobId=${application.jobId}`}
+                      >
+                        {application.title} at {application.company}
+                        {application.location
+                          ? ` · ${application.location}`
+                          : ""}
+                      </Link>
+                    </TextLink>
+                  </li>
+                ))}
+              </ul>
+            </Disclosure>
+          ) : null}
           {props.onPark ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-foreground-soft">
               <span className="min-w-44 flex-1">

@@ -386,6 +386,25 @@ function employerFacingFileBaseName(
   return name ? `${name}-${documentKind}` : documentKind;
 }
 
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+function sanitizeDocxFileName(
+  raw: string | null | undefined,
+  fallback: string,
+): string {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed.includes("\0")) return fallback;
+  const normalized = trimmed.replaceAll("\\", "/");
+  const base = path.posix.basename(normalized).trim();
+  if (!base || base === "." || base === ".." || /^[A-Za-z]:/u.test(base)) {
+    return fallback;
+  }
+  const stem = base.replace(/\.docx$/iu, "").trim();
+  if (!stem || stem === "." || stem === "..") return fallback;
+  return /\.docx$/iu.test(base) ? base : `${stem}.docx`;
+}
+
 export function createLocalJobFinderDocumentManager(
   options: CreateLocalJobFinderDocumentManagerOptions,
 ): JobFinderDocumentManager {
@@ -551,7 +570,11 @@ export function createLocalJobFinderDocumentManager(
         `${Date.now()}_${randomUUID()}`,
       );
       await mkdir(directory, { recursive: true });
-      const fileName = `${employerFacingFileBaseName(input.profile.fullName, "resume")}.docx`;
+      const defaultFileName = `${employerFacingFileBaseName(
+        input.renderDocument.fullName?.trim() || input.profile.fullName,
+        "resume",
+      )}.docx`;
+      const fileName = sanitizeDocxFileName(input.fileName, defaultFileName);
       const storagePath = path.join(directory, fileName);
       const document = input.renderDocument;
       const text = [
@@ -587,8 +610,25 @@ export function createLocalJobFinderDocumentManager(
       return {
         ok: true,
         fileName,
-        mimeType:
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        mimeType: DOCX_MIME_TYPE,
+        storagePath,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+    },
+    async retainResumeDocxArtifact(input) {
+      const directory = path.join(
+        path.join(options.outputDirectory, "..", "applications"),
+        `${Date.now()}_${randomUUID()}`,
+      );
+      await mkdir(directory, { recursive: true });
+      const fileName = sanitizeDocxFileName(input.fileName, "resume.docx");
+      const storagePath = path.join(directory, fileName);
+      const bytes = Buffer.from(input.bytes);
+      await writeFile(storagePath, bytes);
+      return {
+        ok: true,
+        fileName,
+        mimeType: DOCX_MIME_TYPE,
         storagePath,
         sha256: createHash("sha256").update(bytes).digest("hex"),
       };
@@ -607,7 +647,7 @@ export function createLocalJobFinderDocumentManager(
         cleanup?.rendering(artifactDirectory);
       if (input.targetPath) cleanup?.renderingFile(input.targetPath);
       const artifactBaseName = employerFacingFileBaseName(
-        input.profile.fullName,
+        input.renderDocument.fullName?.trim() || input.profile.fullName,
         "resume",
       );
       const htmlFileName = `${artifactBaseName}.html`;

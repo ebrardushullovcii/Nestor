@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { applicationOutcome } from "../applications/application-outcome";
+import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
 import { onApplicationChanges } from "./application-changes";
 import { applicationNeedRoute } from "./triage-format";
 
@@ -65,7 +66,7 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
     const stop = onApplicationChanges(
       read,
       () => revision++,
-      ["move", "undo", "stage"],
+      ["move", "undo", "stage", "resume"],
       jobs,
     );
     void read();
@@ -78,12 +79,14 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
 
   const open = async (
     role: AnswerRecipient,
-    state: ApplicationRow["state"],
+    { state, resumeApprovalRequired }: ApplicationRow,
   ) => {
     const action = ++navigation.current;
     setError(false);
     let to = `/job-finder/applications?jobId=${role.jobId}`;
-    if (state === "needs_you" || state === "blocked") {
+    if (state === "queued" && resumeApprovalRequired) {
+      to = savedJobHref(role.jobId, "shortlisted");
+    } else if (state === "needs_you" || state === "blocked") {
       try {
         const steps = await window.nestor.needsYou.run("application_needs", {
           id: role.id,
@@ -106,8 +109,11 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
       role.startedAttempt != null && role.startedAttempt === row?.attempt;
     return { role, row, resumed };
   });
+  const awaitingApproval = applications.filter(
+    ({ row }) => row?.state === "queued" && row.resumeApprovalRequired,
+  ).length;
   const queued = applications.filter(
-    ({ row }) => row?.state === "queued",
+    ({ row }) => row?.state === "queued" && !row.resumeApprovalRequired,
   ).length;
   const resumedCount = applications.filter((item) => item.resumed).length;
   return (
@@ -124,6 +130,7 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
               {[
                 `${recipients.length.toLocaleString()} applications`,
                 queued ? `${queued.toLocaleString()} queued` : null,
+                awaitingApproval ? `${awaitingApproval.toLocaleString()} awaiting resume approval` : null,
                 resumedCount
                   ? `${resumedCount.toLocaleString()} resumed automatically`
                   : null,
@@ -156,6 +163,7 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
         <ul className="grid max-h-48 gap-2 overflow-y-auto" aria-live="polite">
           {applications.map(({ role, row, resumed }) => {
             const status = row && applicationOutcome(row);
+            const review = row?.state === "queued" && row.resumeApprovalRequired;
             const step = row?.state === "needs_you" || row?.state === "blocked";
             const label = [role.company, role.title]
               .filter(Boolean)
@@ -177,7 +185,9 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
                     </span>
                   ) : null}
                   <span className="font-medium">
-                    {row?.state === "queued"
+                    {review
+                      ? "Answer saved. Approve the resume to continue."
+                      : row?.state === "queued"
                       ? "Queued for Apply"
                       : row?.state === "running"
                         ? "Filling in application…"
@@ -188,9 +198,11 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void open(role, row.state)}
+                    onClick={() => void open(role, row)}
                   >
-                    {step
+                    {review
+                      ? "Review in Shortlisted"
+                      : step
                       ? "View next step"
                       : status?.review
                         ? "Review application"

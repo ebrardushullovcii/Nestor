@@ -269,9 +269,9 @@ export function profilePatchReceipts(
           data: value,
         };
       },
-      list_profile_records: (
+      list_profile_records: async (
         value: ProfileRecordPage,
-        _input: ProfileRecordQuery,
+        input: ProfileRecordQuery,
         context: AssistantToolContext,
       ) => {
         for (const row of value.rows)
@@ -279,8 +279,21 @@ export function profilePatchReceipts(
             recordKey(row.collection, row.record.id),
             row,
           );
+        let repairNote = "";
+        if (
+          input.collection === "experiences" &&
+          context.ports?.readPersonalState
+        ) {
+          const pendingRepairs = (
+            (await context.ports.readPersonalState()).latestResumeImportRun
+              ?.timelineRepairProposals ?? []
+          ).filter((proposal) => proposal.status === "pending");
+          if (pendingRepairs.length > 0) {
+            repairNote = ` ${pendingRepairs.length} pending work-history timeline repair ${pendingRepairs.length === 1 ? "proposal" : "proposals"} from the latest resume import can be inspected with read_profile (section experience or review) and acted on with action_apply_resume_timeline_repair_action.`;
+          }
+        }
         return {
-          summary: `Read ${value.rows.length} Profile records.`,
+          summary: `Read ${value.rows.length} Profile records.${repairNote}`,
           data: value,
         };
       },

@@ -46,6 +46,24 @@ export async function readRunStatus(
   const needs = waiting
     ? await ports.readCommand("application_needs", { id: row.id })
     : [];
+  // A page check the person asked for is Apply's work until it claims and
+  // reads this application's page; the wait before then is not a result.
+  let checkPending = false;
+  for (const need of needs) {
+    if (checkPending || need.kind === "question") continue;
+    const step = await ports.readCommand("get_need", { id: need.id });
+    checkPending =
+      step?.applications.some(
+        (application) => application.id === row.id && application.checkPending,
+      ) ?? false;
+  }
+  if (checkPending)
+    return {
+      done: false,
+      summary: `${row.title} at ${row.company}: Apply has yet to check the page.`,
+      jobIds: [String(row.jobId)],
+      details: { ...value, needs },
+    };
   const resultKey = `${row.attempt}:${row.state}:${row.updatedAt}`;
   return {
     done: !["queued", "running", "submitting"].includes(row.state),

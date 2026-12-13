@@ -68,6 +68,18 @@ function preview(
 }
 
 const PREVIEWS: Record<RescoreSavedScope, RescoreSavedJobsPreview> = {
+  missing_and_stale: preview("missing_and_stale", {
+    rowCount: 1033,
+    foundCount: 1033,
+    hiddenCount: 0,
+    cachedCount: 0,
+    deferredCount: 1000,
+    alreadyQueuedCount: 33,
+    unscoredCount: 12,
+    estimatedBatches: 52,
+    estimatedListCostUsd: 0.72,
+    estimatedAllowanceUsd: 0.36,
+  }),
   found: preview("found"),
   found_and_hidden: preview("found_and_hidden", {
     rowCount: 9245,
@@ -293,7 +305,7 @@ describe("RescoreSavedJobs", () => {
     const pending: Record<
       RescoreSavedScope,
       Deferred<RescoreSavedJobsPreview>[]
-    > = { found: [], found_and_hidden: [] };
+    > = { missing_and_stale: [], found: [], found_and_hidden: [] };
     stubRun((name, input) => {
       if (name !== "rescore_saved_preview") throw new Error(name);
       const gate = deferred<RescoreSavedJobsPreview>();

@@ -251,7 +251,6 @@ describe("useProfileSetupForms background-snapshot durability", () => {
       createInput({
         profile: {
           ...profile,
-          headline: "External canonical headline",
           currentLocation: "Berlin",
         },
       }),
@@ -543,7 +542,6 @@ describe("useProfileSetupForms background-snapshot durability", () => {
 
     const externallyUpdatedProfile = {
       ...profile,
-      headline: "External canonical headline",
       currentLocation: "Berlin",
     };
     rerender(createInput({ profile: externallyUpdatedProfile }));
@@ -909,4 +907,165 @@ it("keeps a newer edit while the person's own setup save is in flight", () => {
     "newer@synthetic.example",
   );
   expect(result.current.hasUserDraftChanges).toBe(true);
+});
+
+it("adopts capitalization-only and order-only canonical updates so saveBaseline never goes stale", () => {
+  const initialProfile = {
+    ...profile,
+    experiences: [
+      { ...profile.experiences[0]!, title: "designer" },
+      profile.experiences[1]!,
+    ],
+  };
+  const initialPreferences = {
+    ...searchPreferences,
+    targetRoles: ["Product Designer", "Systems Designer"],
+  };
+  const { result, rerender } = renderHook(
+    (input: ProfileSetupFormProps) => useProfileSetupForms(input),
+    {
+      initialProps: createInput({
+        profile: initialProfile,
+        searchPreferences: initialPreferences,
+      }),
+    },
+  );
+
+  const updatedProfile = {
+    ...initialProfile,
+    experiences: [
+      { ...initialProfile.experiences[0]!, title: "Designer" },
+      initialProfile.experiences[1]!,
+    ],
+  };
+  const updatedPreferences = {
+    ...initialPreferences,
+    targetRoles: ["Systems Designer", "Product Designer"],
+  };
+  rerender(
+    createInput({
+      profile: updatedProfile,
+      searchPreferences: updatedPreferences,
+    }),
+  );
+
+  expect(result.current.saveBaseline().profile.experiences[0]?.title).toBe(
+    "Designer",
+  );
+  expect(result.current.saveBaseline().goals.targetRoles).toEqual([
+    "Systems Designer",
+    "Product Designer",
+  ]);
+  expect(
+    (
+      result.current.profileForm.getValues("records.experiences") as Array<{
+        title: string;
+      }>
+    )[0]?.title,
+  ).toBe("Designer");
+  expect(result.current.hasUserDraftChanges).toBe(false);
+});
+
+it("reconcileOwnSave clears dirty whitespace edits and clearOwnSave drops failed own-save markers", () => {
+  const { result } = renderHook(
+    (input: ProfileSetupFormProps) => useProfileSetupForms(input),
+    { initialProps: createInput() },
+  );
+
+  act(() => {
+    result.current.profileForm.setValue(
+      "identity.headline",
+      `${profile.headline}   `,
+      { shouldDirty: true },
+    );
+  });
+  expect(result.current.hasUserDraftChanges).toBe(true);
+
+  const normalized = buildProfileSetupPayload(
+    profile,
+    result.current.profileForm.getValues(),
+  ).payload!;
+
+  // Failed save leaves the draft dirty and clears the own-save marker.
+  act(() => {
+    result.current.markOwnSave(normalized, searchPreferences);
+    result.current.clearOwnSave(normalized, searchPreferences);
+    result.current.reconcileOwnSave(normalized, searchPreferences);
+  });
+  expect(result.current.hasUserDraftChanges).toBe(true);
+
+  // Successful save whose normalized payload matches canonical clears dirty state cleanly.
+  act(() => {
+    result.current.markOwnSave(normalized, searchPreferences);
+    result.current.reconcileOwnSave(normalized, searchPreferences);
+  });
+  expect(result.current.hasUserDraftChanges).toBe(false);
+  expect(result.current.backgroundMergeNotice).toBeNull();
+});
+
+it("flags a same-field background profile or preferences update as a conflict and preserves the pre-conflict save baseline", () => {
+  const { result, rerender } = renderHook(
+    (input: ProfileSetupFormProps) => useProfileSetupForms(input),
+    { initialProps: createInput() },
+  );
+
+  act(() => {
+    result.current.profileForm.setValue("identity.headline", "My local headline", {
+      shouldDirty: true,
+    });
+  });
+
+  rerender(
+    createInput({
+      profile: {
+        ...profile,
+        headline: "Changed in background",
+        currentLocation: "Berlin",
+      },
+    }),
+  );
+
+  expect(result.current.hasBackgroundConflict).toBe(true);
+  expect(result.current.backgroundMergeNotice).toBe(
+    backgroundConflictNoticeMessage,
+  );
+  expect(result.current.profileForm.getValues("identity.headline")).toBe(
+    "My local headline",
+  );
+  expect(result.current.saveBaseline().profile.headline).toBe(profile.headline);
+
+  // Discard reloads the background values cleanly.
+  act(() => {
+    result.current.discardEditsAndReloadCanonical();
+  });
+  expect(result.current.hasBackgroundConflict).toBe(false);
+  expect(result.current.profileForm.getValues("identity.headline")).toBe(
+    "Changed in background",
+  );
+
+  // Same-field preferences conflict also holds the pre-conflict goals baseline.
+  act(() => {
+    result.current.preferencesForm.setValue(
+      "targetRoles",
+      "Staff Product Designer",
+      { shouldDirty: true },
+    );
+  });
+  rerender(
+    createInput({
+      profile: {
+        ...profile,
+        headline: "Changed in background",
+        currentLocation: "Berlin",
+      },
+      searchPreferences: {
+        ...searchPreferences,
+        targetRoles: ["Design Manager"],
+      },
+    }),
+  );
+  expect(result.current.hasBackgroundConflict).toBe(true);
+  expect(result.current.saveBaseline().goals.targetRoles).toEqual(
+    searchPreferences.targetRoles,
+  );
 });

@@ -90,6 +90,30 @@ describe("checkGrantTargets", () => {
     expect(result.accepted).toEqual([]);
     expect(result.rejected).toEqual(["job_a"]);
   });
+
+  it("accepts jobs from Applications-screen selections after navigating away", () => {
+    const result = checkGrantTargets({
+      requestedJobIds: ["42"],
+      authorizingMessage: message({
+        screen: "home",
+        route: "/job-finder/home",
+        capturedAt: at(2),
+      }),
+      resultSets: [
+        AssistantResultSetSchema.parse({
+          id: "rs_apps",
+          conversationId: "conv_1",
+          kind: "applications",
+          label: "Selected on screen",
+          itemIds: ["42"],
+          source: "screen_selection",
+          createdAt: at(1),
+        }),
+      ],
+    });
+    expect(result.accepted).toEqual(["42"]);
+    expect(result.rejected).toEqual([]);
+  });
 });
 
 describe("decideUnderGrants", () => {

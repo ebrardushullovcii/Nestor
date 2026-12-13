@@ -80,15 +80,6 @@ export function ProfileCoreTab({ profileForm }: ProfileCoreTabProps) {
         >
           <div className="grid gap-(--gap-content) md:grid-cols-2">
             <Field>
-              <FieldLabel htmlFor={buildProfileCoreFieldId("middle-name")}>
-                Middle name
-              </FieldLabel>
-              <ProfileInput
-                id={buildProfileCoreFieldId("middle-name")}
-                {...register("identity.middleName")}
-              />
-            </Field>
-            <Field>
               <FieldLabel htmlFor={buildProfileCoreFieldId("time-zone")}>
                 Time zone
               </FieldLabel>

@@ -14,6 +14,10 @@ import type {
   AssistantPersonalState,
   RunAssistantReadCommand,
 } from "./store-reads";
+import type {
+  JobSourceProbeResult,
+  ProbeJobSourcesInput,
+} from "./tools/job-source-probe";
 
 /**
  * What the assistant needs from the host that is not a workspace-service
@@ -52,6 +56,10 @@ export interface AssistantHostPorts {
   batchManageJobSources?(
     input: BatchManageJobSourcesInput,
   ): Promise<BatchManageJobSourcesResult & SiteChange>;
+  /** Optional override for probing candidate job-source URLs (offline evals/tests). */
+  probeJobSources?(
+    input: ProbeJobSourcesInput,
+  ): Promise<JobSourceProbeResult[]>;
   listDocuments(): Promise<readonly CandidateAsset[]>;
   /** Plain text of one document, bounded; null when it has none. */
   readDocumentText(documentId: string): Promise<string | null>;

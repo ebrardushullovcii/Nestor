@@ -2,6 +2,8 @@ import {
   ApplicationUploadReceiptSchema,
   normalizeFormQuestionPrompt,
   postingScopesOverlap,
+  preferredUploadOrder,
+  resumeDocumentReference,
   type ApplicationAttemptProgress,
   type ApplicationResumeArtifact,
   type ApplicationReviewAttachment,
@@ -12,6 +14,46 @@ import {
 
 const RESUME_DOCUMENT_PREFIX = "document_resume_";
 const ASSET_DOCUMENT_PREFIX = "document_asset_";
+
+type ResumeAttachment = Pick<
+  ApplicationReviewAttachment,
+  "documentId" | "savedSha256" | "retained" | "uploadedAt"
+>;
+
+/**
+ * Resolve the version and the bytes separately. Approval belongs to the
+ * résumé version, while the ledger identifies the file used on this form.
+ * Without an identifiable upload, preflight records the selection only.
+ * Never use a filename to attribute an employer's stored file to a draft.
+ */
+export function resolveSendResume(
+  selected: ApplicationResumeArtifact,
+  attachments: readonly ResumeAttachment[] | undefined,
+  findEarlier: (id: string, digest?: string) => ApplicationResumeArtifact | null,
+) {
+  for (const file of preferredUploadOrder(attachments ?? [])) {
+    const digest = file.savedSha256?.toLowerCase();
+    const reference = resumeDocumentReference(file.documentId, (id) =>
+      id === selected.id || Boolean(findEarlier(id, digest)?.docx),
+    );
+    if (!reference && (file.documentId || !digest)) continue;
+    const current = reference?.format === "docx" ? selected.docx : selected;
+    const version =
+      !reference || (reference.artifactId === selected.id &&
+        (!digest || digest === current?.sha256?.toLowerCase()))
+        ? selected
+        : findEarlier(reference.artifactId, digest);
+    if (!version) continue;
+    const word = reference
+      ? reference.format === "docx"
+      : digest === version.docx?.sha256.toLowerCase();
+    const copy = word ? version.docx : version;
+    if (!copy?.sha256) continue;
+    if (digest ? digest !== copy.sha256.toLowerCase() : file.retained) continue;
+    return { version, file: copy };
+  }
+  return { version: selected, file: selected };
+}
 
 export interface AttachmentArtifactSummary {
   assetId: string;
@@ -100,17 +142,18 @@ function resolveAttachmentIdentity(input: {
   const lowerName = fileName.toLowerCase();
 
   // 1. Authoritative explicit documentId resolution FIRST.
-  if (documentId?.startsWith(RESUME_DOCUMENT_PREFIX)) {
-    const artifactId = documentId.slice(RESUME_DOCUMENT_PREFIX.length);
+  const reference = resumeDocumentReference(documentId);
+  if (reference) {
+    const { artifactId, format } = reference;
     const matchedArtifact =
       currentArtifact.id === artifactId
         ? currentArtifact
         : findResumeArtifact(artifactId, attempt);
-    if (matchedArtifact) {
-      savedSha256 ??= matchedArtifact.sha256?.toLowerCase();
-    }
+    const file = format === "docx" ? matchedArtifact?.docx : matchedArtifact;
+    savedSha256 ??= file?.sha256?.toLowerCase();
     if (!label) label = "Your CV";
-  } else if (documentId?.startsWith(ASSET_DOCUMENT_PREFIX)) {
+  }
+  if (documentId?.startsWith(ASSET_DOCUMENT_PREFIX)) {
     const assetId = documentId.slice(ASSET_DOCUMENT_PREFIX.length);
     const matchedAsset = attachmentArtifacts.find(
       (asset) => asset.assetId === assetId,
@@ -445,8 +488,8 @@ export function collectVerifiedUploadReceipts(input: {
       const bothResumeDocs =
         fromEarlierAttempt &&
         Boolean(
-          existing.receipt.documentId?.startsWith(RESUME_DOCUMENT_PREFIX) &&
-          receipt.documentId?.startsWith(RESUME_DOCUMENT_PREFIX),
+          resumeDocumentReference(existing.receipt.documentId) &&
+          resumeDocumentReference(receipt.documentId),
         );
       if (sameFile || sameFieldKey || sameField || bothResumeDocs) {
         byKey.delete(key);

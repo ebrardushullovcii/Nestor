@@ -61,6 +61,7 @@ import { modelConversationKeys } from "./model-request-identity";
 import type { ModelReasoningTask } from "./openai-compatible-transport";
 import {
   ResumeImportStageExtractionResultSchema,
+  resumeImportTargetSectionsByStage,
   sanitizeStageCandidates,
   type ResumeImportStageExtractionResult,
 } from "./resume-import";
@@ -172,25 +173,6 @@ export function mergeImportCandidateSets(
     notes: [...new Set([...previous.notes, ...next.notes])],
   };
 }
-
-const resumeImportTargetSectionsByStage = {
-  identity_summary: ["identity", "contact", "location", "search_preferences"],
-  experience: ["experience"],
-  background: [
-    "education",
-    "certification",
-    "link",
-    "project",
-    "language",
-    "skill",
-  ],
-  shared_memory: [
-    "narrative",
-    "proof_point",
-    "answer_bank",
-    "application_identity",
-  ],
-} as const;
 
 /**
  * What each patch operation must carry to be appliable. The patch schema
@@ -1251,7 +1233,18 @@ export async function runResumeGenerationAgentTask(input: {
                 description:
                   "The listing source this change addresses, such as description, responsibilities:0 or minimumQualifications:1. Indices start at zero.",
               },
-              inferred: { type: "boolean" },
+              inferred: {
+                type: "boolean",
+                description:
+                  "Set true when this revised wording still proposes anything beyond explicitly recorded Profile facts; set false if this edit removed all proposed assumptions and returned to recorded facts.",
+              },
+              assumption: {
+                type: "string",
+                minLength: 1,
+                pattern: "\\S",
+                description:
+                  "When inferred is true, a short plain-language note explaining what was proposed beyond recorded Profile facts so the person can review it in one pass.",
+              },
             },
             ["fieldId", "text"],
           ),
@@ -1277,7 +1270,7 @@ export async function runResumeGenerationAgentTask(input: {
         ]),
     "For full composition: Make the first compose_resume_proposal fit targetPageCount on the first render without needing a second rewrite pass. For two pages, aim to fill about 78–82% of the combined printable height (lengthBudget.firstDraftTargetLines body-line equivalents) so natural wrapping and keep-together page breaks land comfortably inside page 2 instead of spilling onto page 3. Use templateLayout's printable dimensions, approximateCharsPerBodyLine, approximateWordsPerBodyLine, estimatedFixedChromeLines, line heights, gaps, and keep-together blocks to budget rendered height before writing. Subtract templateLayout.estimatedFixedChromeLines (header, contacts, section/entry headings, padding, and page-break grouping) plus wrapped skills, education, credentials, and any retained projects or role summaries BEFORE allocating bullet lines. Every unrewritten project renders all of its saved lines, so explicitly shorten or mark lower-priority projects hidden:true when they would push past targetPageCount. The retained source counts are before wrapping, so divide each bullet's characters by templateLayout.approximateCharsPerBodyLine (counting a 25+ word bullet as 2–3 rendered lines) and charge the gaps between bullets. Count replacements once.",
     "For full drafts, use lengthBudget.targetSummaryWords (2–3 rendered lines) and lengthBudget.targetBulletWords (1–2 rendered lines) to estimate wrapping. Shorter prose is fine. Never pad the opening or pack separate achievements into a sentence to meet a word target. Keep skills around lengthBudget.approximateMaxSkills so skill blocks wrap to 2–3 lines instead of pushing a section onto page 3, and distribute lengthBudget.approximateBullets across visible roles and projects (2–3 for the 2 most relevant recent roles, 1–2 for earlier roles, 0–1 per project). If fixed chrome, retained education/credentials, or many roles consume extra height, tighten older role summaries, trim lower-priority skills, and drop secondary bullets before the first render. Preserve the most relevant results and their exact figures. Follow the selected mode's coverage instructions.",
-    "compose_resume_proposal renders the resume and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. The render measures layout. You are responsible for checking your wording against the cited facts and the selected mode's permissions before composing. Preserve those citations and jobRef links when tightening. Never invent missing candidate facts, dates, or chronology. In every mode, use the candidate's stated facts and the selected level's permissions directly. Keep any permitted inferences linked to their sources. Resolve unsupported wording yourself before composing. Never leave a request to confirm or approve individual lines.",
+    "compose_resume_proposal renders the resume and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. The render measures layout. You are responsible for checking your wording against the cited facts and the selected mode's permissions before composing. Preserve those citations, jobRef links, inferred flags and assumption notes (including on structured novel skills in coreSkills/additionalSkills) when tightening. Never invent missing candidate facts, dates, or chronology. In every mode, use the candidate's stated facts and the selected level's permissions directly. Keep any permitted inferences linked to their sources with inferred:true and a brief assumption note so the person can review them in one pass before approving. Resolve unsupported wording yourself before composing. Never add line-by-line confirmation prompts or ask for permission inside the resume prose.",
     "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
     "Translation targets start with languageFields. Apply jobLanguageFieldChanges for this posting, including its headline target, then apply the latest languageFieldChanges on revision. Each upsert replaces or adds entries by ID and removedIds removes entries. Apply each revision's changes to the opening job fields, keeping every ID it leaves unchanged.",
     "On revision, workingProposalRef names the applied writing tool call by tool call ID. Read its proposal argument from the recorded assistant call and apply any workingProposalChanges (set replaces whole top-level fields and removedKeys deletes them).",
@@ -1385,7 +1378,7 @@ export async function runResumeGenerationAgentTask(input: {
                 })),
               ],
               description:
-                "Sparse summary, experienceEntries, projectEntries, optional coreSkills, and optional languagePresentation from the task instructions. Include non-empty summary or accomplishment prose; return saved wording explicitly when it already fits.",
+                "Sparse summary, experienceEntries, projectEntries, optional coreSkills/additionalSkills (strings for recorded skills or evidence-linked objects for proposed novel skills), and optional languagePresentation from the task instructions. Include non-empty summary or accomplishment prose; return saved wording explicitly when it already fits.",
             },
             templateId: {
               type: "string",

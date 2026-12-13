@@ -98,6 +98,7 @@ export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
 const MAX_TOTAL_TABS = EMBEDDED_BROWSER_MAX_TOTAL_TABS;
 const MEMORY_CLEANUP_INTERVAL_MS = 10_000;
+const MEMORY_CLEANUP_SLICE_MS = 5_000;
 interface BrowserPage extends BrowserCdpPage {
   view: WebContentsView;
   createdAt: number;
@@ -312,7 +313,8 @@ export class EmbeddedBrowser {
     const pageUrl = this.pageMap.get(tabId)?.contents.getURL();
     if (pageUrl)
       for (const [resultId, tabs] of this.ownedTabs)
-        if (tabs.has(tabId))
+        if (tabs.has(tabId)) {
+          void this.triggerPreparedFormSync(resultId);
           for (const listener of this.applicationSendListeners)
             listener({
               resultId,
@@ -321,6 +323,7 @@ export class EmbeddedBrowser {
               ).toISOString(),
               pageUrl,
             });
+        }
   }
 
   private noteUnboundSend(tabId: string): void {
@@ -494,10 +497,6 @@ export class EmbeddedBrowser {
       if (this.window !== window) return;
       this.window = null;
       void this.close("window_closed");
-      if (this.backstage && !this.backstage.isDestroyed())
-        this.backstage.destroy();
-      this.backstage = null;
-      this.backstageUntilFocus = false;
     });
   }
 
@@ -620,11 +619,14 @@ export class EmbeddedBrowser {
   private readonly ownedTabs = new Map<string, Set<string>>();
   private readonly releasedOwnedTabs = new Set<string>();
   private readonly preparedForms = new Map<string, number>();
+  private preparedFormOrder = 0;
   private liveWaitingLimit = MAX_LIVE_WAITING_FORMS;
   // A durable save or exact refill can still be in progress. Suppress
   // repeated work only until the next regular memory cleanup. Released
   // bindings take their deferral with them.
   private readonly deferredReclaims = new WeakMap<Set<string>, number>();
+  // Tabs already reclaimed by the runtime while waiting for native destroy.
+  private readonly reclaimedTabs = new WeakSet<Set<string>>();
 
   /** How many waiting pages stay live: the Speed setting's level. */
   setLiveWaitingPageLimit(limit: number): void {
@@ -651,6 +653,12 @@ export class EmbeddedBrowser {
   private reclaimPreparedForm:
     | ((owner: string, canDiscard: () => boolean) => Promise<boolean>)
     | null = null;
+  private persistPreparedForm: ((owner: string) => Promise<void>) | null = null;
+  private readonly preparedFormSyncTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+  private readonly preparedFormSyncPromises = new Map<string, Promise<void>>();
 
   setPreparedFormReclaimer(
     reclaim: (owner: string, canDiscard: () => boolean) => Promise<boolean>,
@@ -658,10 +666,191 @@ export class EmbeddedBrowser {
     this.reclaimPreparedForm = reclaim;
   }
 
+  setPreparedFormPersister(persist: (owner: string) => Promise<void>): void {
+    this.persistPreparedForm = persist;
+  }
+
+  private isTabHeldByPerson(tabId: string): boolean {
+    return (
+      !this.lentTabs.has(tabId) &&
+      (this.heldTabs.has(tabId) ||
+        this.parkedTabs.has(tabId) ||
+        this.personTabs.has(tabId) ||
+        this.personInputTabs.has(tabId))
+    );
+  }
+
+  isApplicationPageHeldByPerson(owner: string): boolean {
+    const tabs = this.getApplicationTabIds(owner);
+    return tabs.length > 0 && tabs.some((id) => this.isTabHeldByPerson(id));
+  }
+
+  async ensureApplicationPageOpenForPerson(owner: string): Promise<boolean> {
+    const tabs = this.getApplicationTabIds(owner);
+    if (!tabs.length || !tabs.some((id) => this.isTabHeldByPerson(id)))
+      return false;
+    await Promise.all(
+      tabs.map(async (tabId) => {
+        const page = this.pageMap.get(tabId);
+        if (!page || page.contents.isDestroyed()) return;
+        await Promise.all(
+          page.contents.mainFrame.framesInSubtree.map((frame) =>
+            frame
+              .executeJavaScript(OPEN_PREPARE_ONLY_GUARD_FOR_PERSON, false)
+              .catch(() => undefined),
+          ),
+        );
+      }),
+    );
+    return this.getApplicationTabIds(owner).length > 0;
+  }
+
+  async captureNativePreparedForm<T>(
+    owner: string,
+    script: string,
+  ): Promise<
+    | { status: "captured"; value: T }
+    | { status: "unsupported" }
+    | { status: "unavailable" }
+  > {
+    if (this.ownerHasSendEvidence(owner)) return { status: "unavailable" };
+    const tabs = this.getApplicationTabIds(owner);
+    if (tabs.length !== 1) return { status: "unavailable" };
+    const tabId = tabs[0]!;
+    if (!this.isTabHeldByPerson(tabId)) return { status: "unavailable" };
+    const page = this.pageMap.get(tabId);
+    if (!page || page.contents.isDestroyed() || page.contents.isLoading())
+      return { status: "unavailable" };
+    if (page.contents.mainFrame.framesInSubtree.length !== 1)
+      return { status: "unsupported" };
+    const read = await this.readTab<T | null>(tabId, script).catch(() => null);
+    if (!read) return { status: "unavailable" };
+    if (
+      this.ownerHasSendEvidence(owner) ||
+      !this.ownedTabs.get(owner)?.has(tabId) ||
+      !this.isTabHeldByPerson(tabId) ||
+      page.contents.isDestroyed() ||
+      page.contents.isLoading() ||
+      page.contents.mainFrame.framesInSubtree.length !== 1
+    )
+      return { status: "unavailable" };
+    if (read.value === null) return { status: "unsupported" };
+    return { status: "captured", value: read.value };
+  }
+
+  private ownersForTab(tabId: string): string[] {
+    return [...this.ownedTabs.entries()]
+      .filter(([, tabs]) => tabs.has(tabId))
+      .map(([owner]) => owner);
+  }
+
+  private clearPreparedFormSyncTimer(owner: string): void {
+    const timer = this.preparedFormSyncTimers.get(owner);
+    if (timer) clearTimeout(timer);
+    this.preparedFormSyncTimers.delete(owner);
+  }
+
+  private triggerPreparedFormSync(owner: string): Promise<void> {
+    this.clearPreparedFormSyncTimer(owner);
+    const persist = this.persistPreparedForm;
+    if (!persist) return Promise.resolve();
+    const run = Promise.resolve()
+      .then(() => persist(owner))
+      .catch(() => undefined);
+    this.preparedFormSyncPromises.set(owner, run);
+    void run.finally(() => {
+      if (this.preparedFormSyncPromises.get(owner) === run)
+        this.preparedFormSyncPromises.delete(owner);
+    });
+    return run;
+  }
+
+  private schedulePreparedFormSyncForTab(tabId: string): void {
+    if (!this.persistPreparedForm || this.closing) return;
+    if (!this.isTabHeldByPerson(tabId)) return;
+    for (const owner of this.ownersForTab(tabId)) {
+      this.clearPreparedFormSyncTimer(owner);
+      const timer = setTimeout(() => {
+        this.preparedFormSyncTimers.delete(owner);
+        if (this.closing) return;
+        if (
+          !this.isApplicationPageHeldByPerson(owner) &&
+          !this.ownerHasSendEvidence(owner)
+        )
+          return;
+        void this.triggerPreparedFormSync(owner);
+      }, 300);
+      timer.unref();
+      this.preparedFormSyncTimers.set(owner, timer);
+    }
+  }
+
+  private async flushPreparedFormsForTab(tabId: string): Promise<void> {
+    if (!this.persistPreparedForm) return;
+    const owners = this.ownersForTab(tabId).filter(
+      (owner) =>
+        this.isApplicationPageHeldByPerson(owner) ||
+        this.ownerHasSendEvidence(owner),
+    );
+    if (!owners.length) return;
+    await Promise.allSettled(
+      owners.map((owner) => this.triggerPreparedFormSync(owner)),
+    );
+  }
+
+  private async flushAllPersonHeldPreparedForms(): Promise<void> {
+    for (const timer of this.preparedFormSyncTimers.values())
+      clearTimeout(timer);
+    this.preparedFormSyncTimers.clear();
+    const owners = this.persistPreparedForm
+      ? [...this.ownedTabs.keys()].filter(
+          (owner) =>
+            this.isApplicationPageHeldByPerson(owner) ||
+            this.ownerHasSendEvidence(owner),
+        )
+      : [];
+    const pending = [
+      ...new Set([...owners, ...this.preparedFormSyncPromises.keys()]),
+    ];
+    if (!pending.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(
+          pending.map((owner) =>
+            owners.includes(owner)
+              ? this.triggerPreparedFormSync(owner)
+              : (this.preparedFormSyncPromises.get(owner) ?? Promise.resolve()),
+          ),
+        ),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 3_000);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private nextPreparedFormOrder(): number {
+    this.preparedFormOrder += 1;
+    return this.preparedFormOrder;
+  }
+
+  private isReclaimDeferred(owner: string): boolean {
+    const tabs = this.ownedTabs.get(owner);
+    const deferred = tabs && this.deferredReclaims.get(tabs);
+    return (
+      deferred !== undefined &&
+      Date.now() - deferred <= MEMORY_CLEANUP_INTERVAL_MS
+    );
+  }
+
   markPreparedForm(owner: string): boolean {
     const tabs = this.ownedTabs.get(owner);
     if (!tabs?.size) return false;
-    this.preparedForms.set(owner, Date.now());
+    this.preparedForms.set(owner, this.nextPreparedFormOrder());
     for (const id of tabs) {
       this.finishedTabs.delete(id);
       const page = this.pageMap.get(id);
@@ -688,16 +877,18 @@ export class EmbeddedBrowser {
       this.emit();
     }
     this.deferredReclaims.delete(tabs);
+    this.reclaimedTabs.delete(tabs);
     // One more live page than the limit closes the oldest that has settled.
     if (this.liveWaitingForms().length > this.liveWaitingLimit)
       void this.reduceWaitingFormMemory().catch(() => undefined);
     return true;
   }
 
-  private liveWaitingForms(except?: ReadonlySet<string>): string[] {
-    return [...this.preparedForms.keys()].filter(
-      (owner) => !except?.has(owner) && this.ownedTabs.get(owner)?.size,
-    );
+  private liveWaitingForms(): string[] {
+    return [...this.preparedForms.keys()].filter((owner) => {
+      const tabs = this.ownedTabs.get(owner);
+      return Boolean(tabs?.size) && !this.reclaimedTabs.has(tabs!);
+    });
   }
 
   private canDiscardPreparedForm(owner: string): boolean {
@@ -732,6 +923,7 @@ export class EmbeddedBrowser {
   async reclaimOwnedTabs(owner: string): Promise<() => void> {
     const tabs = this.ownedTabs.get(owner);
     if (!tabs) return () => {};
+    this.clearPreparedFormSyncTimer(owner);
     const previous = [...tabs].map((id) => ({
       id,
       held: this.heldTabs.get(id),
@@ -802,6 +994,7 @@ export class EmbeddedBrowser {
 
   /** Called synchronously after the last send-evidence check and ownership move. */
   completeOwnedTabReclaim(owner: string): void {
+    this.clearPreparedFormSyncTimer(owner);
     for (const id of this.ownedTabs.get(owner) ?? []) {
       if (this.personSendPressedAt.has(id) || this.sentTabs.has(id)) continue;
       this.personInputTabs.delete(id);
@@ -811,6 +1004,7 @@ export class EmbeddedBrowser {
 
   transferOwnedTabs(previousKey: string, nextKey: string): void {
     if (previousKey === nextKey) return;
+    this.clearPreparedFormSyncTimer(previousKey);
     const tabs = this.ownedTabs.get(previousKey);
     if (!tabs) return;
     const next = this.ownedTabs.get(nextKey) ?? new Set<string>();
@@ -818,6 +1012,7 @@ export class EmbeddedBrowser {
     this.ownedTabs.set(nextKey, next);
     this.ownedTabs.delete(previousKey);
     this.preparedForms.delete(previousKey);
+    for (const id of next) this.schedulePreparedFormSyncForTab(id);
   }
 
   /**
@@ -825,6 +1020,7 @@ export class EmbeddedBrowser {
    * closes all its own tabs, including the one the person used to send it.
    */
   releaseOwnedTabs(owner: string, options: { finished?: boolean } = {}): void {
+    this.clearPreparedFormSyncTimer(owner);
     const tabs = this.ownedTabs.get(owner);
     this.ownedTabs.delete(owner);
     this.preparedForms.delete(owner);
@@ -1401,6 +1597,7 @@ export class EmbeddedBrowser {
         claims.map((claim) => claim.id),
       );
     } else this.openTabForPerson(tabId);
+    this.schedulePreparedFormSyncForTab(tabId);
   }
 
   async readApplicationPageWithPerson(
@@ -1473,7 +1670,9 @@ export class EmbeddedBrowser {
 
   /** Every open tab, the person's own included; the limit counts them all. */
   openTabCount(): number {
-    return this.pageMap.size;
+    return [...this.pageMap.values()].filter(
+      (page) => !page.contents.isDestroyed(),
+    ).length;
   }
 
   /** Waiting forms keep their renderers and attachments but release working capacity. */
@@ -1484,13 +1683,14 @@ export class EmbeddedBrowser {
     const waiting = new Set(
       [...this.ownedTabs.values()].flatMap((tabs) => [...tabs]),
     );
-    return [...this.pageMap.keys()].filter(
-      (id) =>
-        working.has(id) ||
-        (!this.parkedTabs.has(id) &&
-          !waiting.has(id) &&
-          !this.personTabs.has(id) &&
-          !this.heldTabs.has(id)),
+    return [...this.pageMap.values()].filter(
+      (page) =>
+        !page.contents.isDestroyed() &&
+        (working.has(page.id) ||
+          (!this.parkedTabs.has(page.id) &&
+            !waiting.has(page.id) &&
+            !this.personTabs.has(page.id) &&
+            !this.heldTabs.has(page.id))),
     ).length;
   }
 
@@ -1597,7 +1797,28 @@ export class EmbeddedBrowser {
   }
 
   private memoryCleanup: Promise<void> | null = null;
+  private memoryCleanupPending = false;
+  private memoryCleanupContinuationTimer: ReturnType<typeof setTimeout> | null =
+    null;
+  private memoryCleanupWaitingForCapacity = false;
   private lastMemoryCleanupAt = 0;
+
+  private clearMemoryCleanupContinuation(): void {
+    if (this.memoryCleanupContinuationTimer !== null) {
+      clearTimeout(this.memoryCleanupContinuationTimer);
+      this.memoryCleanupContinuationTimer = null;
+    }
+  }
+
+  private scheduleMemoryCleanupContinuation(): void {
+    if (this.closing) return;
+    if (this.memoryCleanupContinuationTimer !== null) return;
+    this.memoryCleanupContinuationTimer = setTimeout(() => {
+      this.memoryCleanupContinuationTimer = null;
+      if (this.closing) return;
+      void this.runReduceWaitingFormMemory(true).catch(() => undefined);
+    }, 0);
+  }
 
   /**
    * A retained application form has its own reclamation target. Only forms
@@ -1608,7 +1829,9 @@ export class EmbeddedBrowser {
    */
   private isWaitingFormTab(id: string): boolean {
     return (
-      [...this.ownedTabs.values()].some((tabs) => tabs.has(id)) &&
+      [...this.ownedTabs.values()].some(
+        (tabs) => tabs.has(id) && !this.reclaimedTabs.has(tabs),
+      ) &&
       ![...this.operationClaims.values()].some((claim) => claim.tabs.has(id))
     );
   }
@@ -1631,77 +1854,139 @@ export class EmbeddedBrowser {
   }
 
   async reduceWaitingFormMemory(): Promise<WaitingFormMemory> {
+    return this.runReduceWaitingFormMemory(false);
+  }
+
+  private async runReduceWaitingFormMemory(
+    continuation: boolean,
+  ): Promise<WaitingFormMemory> {
+    if (this.closing) return this.getWaitingFormMemory();
+    this.clearMemoryCleanupContinuation();
     if (this.memoryCleanup) {
+      this.memoryCleanupPending = true;
       await this.memoryCleanup;
       return this.getWaitingFormMemory();
     }
-    // A reclaimed form's tabs close asynchronously; it stops counting at once.
-    const reclaimed = new Set<string>();
     // Live pages past the most recent `liveWaitingLimit`: the ones to close.
     // A page that could not close never makes a more recent one close.
     const beyondLimit = () =>
       new Set(
-        this.liveWaitingForms(reclaimed)
+        this.liveWaitingForms()
           .sort(
             (a, b) =>
               (this.preparedForms.get(b) ?? 0) -
               (this.preparedForms.get(a) ?? 0),
           )
           .slice(this.liveWaitingLimit)
-          .filter((owner) => {
-            // A held page alone is no reason to collect every hidden
-            // renderer's heap after each operation.
-            if (!this.canDiscardPreparedForm(owner)) return false;
-            const tabs = this.ownedTabs.get(owner);
-            const deferred = tabs && this.deferredReclaims.get(tabs);
-            return (
-              deferred === undefined ||
-              Date.now() - deferred > MEMORY_CLEANUP_INTERVAL_MS
-            );
-          }),
+          .filter(
+            (owner) =>
+              // A held page alone is no reason to collect every hidden
+              // renderer's heap after each operation.
+              this.canDiscardPreparedForm(owner) &&
+              !this.isReclaimDeferred(owner),
+          ),
       );
     const tooManyForms = () => beyondLimit().size > 0;
     let memory = this.getWaitingFormMemory();
     const memoryPressure = () =>
       (memory.measurementComplete && !waitingFormsHaveCapacity(memory)) ||
-      this.pageMap.size >= MAX_TOTAL_TABS - 2;
+      this.openTabCount() >= MAX_TOTAL_TABS - 2;
     const needsReclaim = () => tooManyForms() || memoryPressure();
-    if (
-      needsReclaim() &&
-      (tooManyForms() ||
-        Date.now() - this.lastMemoryCleanupAt > MEMORY_CLEANUP_INTERVAL_MS)
-    ) {
-      this.lastMemoryCleanupAt = Date.now();
-      this.memoryCleanup = (async () => {
-        const oldest = [...this.preparedForms].sort((a, b) => a[1] - b[1]);
+    const nextReclaimCandidate = (): string | null => {
+      if (!this.reclaimPreparedForm) return null;
+      const pressure = memoryPressure();
+      const excess = beyondLimit();
+      if (!pressure && excess.size === 0) return null;
+      const candidates = this.liveWaitingForms()
+        .filter(
+          (owner) =>
+            (pressure || excess.has(owner)) &&
+            this.canDiscardPreparedForm(owner) &&
+            !this.isReclaimDeferred(owner),
+        )
+        .sort(
+          (a, b) =>
+            (this.preparedForms.get(a) ?? 0) - (this.preparedForms.get(b) ?? 0),
+        );
+      return candidates[0] ?? null;
+    };
+    const shouldStartPass = (isContinuation: boolean): boolean => {
+      if (this.closing) return false;
+      if (!needsReclaim()) return false;
+      if (tooManyForms()) return true;
+      if (isContinuation && nextReclaimCandidate() !== null) return true;
+      return Date.now() - this.lastMemoryCleanupAt > MEMORY_CLEANUP_INTERVAL_MS;
+    };
+    if (!shouldStartPass(continuation)) return memory;
+    this.memoryCleanupPending = true;
+    this.memoryCleanup = (async () => {
+      let isContinuation = continuation;
+      let firstPass = true;
+      while (this.memoryCleanupPending && !this.closing) {
+        this.memoryCleanupPending = false;
+        if (!firstPass) {
+          memory = this.getWaitingFormMemory();
+          if (!shouldStartPass(isContinuation)) break;
+        }
+        firstPass = false;
+        if (!isContinuation) this.lastMemoryCleanupAt = Date.now();
+        isContinuation = false;
+        this.memoryCleanupWaitingForCapacity = false;
         const started = Date.now();
-        for (const [owner] of oldest) {
-          if (!needsReclaim()) break;
-          if (!memoryPressure() && !beyondLimit().has(owner)) continue;
+        let attemptedInSlice = 0;
+        let sliced = false;
+        while (!this.closing) {
+          const owner = nextReclaimCandidate();
+          if (!owner) break;
           // Exact refill verification needs a temporary working tab. Wait
           // for one rather than treating a full browser as an unsafe form.
-          if (!this.hasTabCapacity()) break;
-          if (!this.canDiscardPreparedForm(owner)) continue;
-          if (Date.now() - started > 5_000) break;
-          const tabs = this.ownedTabs.get(owner)!;
+          if (!this.hasTabCapacity()) {
+            this.memoryCleanupWaitingForCapacity = true;
+            break;
+          }
+          if (
+            attemptedInSlice > 0 &&
+            Date.now() - started > MEMORY_CLEANUP_SLICE_MS
+          ) {
+            sliced = true;
+            break;
+          }
+          const tabs = this.ownedTabs.get(owner);
+          if (!tabs) continue;
           const label = [...tabs]
             .map((id) => this.applicationTabLabels.get(id))
             .find((value) => value !== undefined);
-          const discarded = await this.reclaimPreparedForm?.(
+          attemptedInSlice += 1;
+          const discarded = await this.reclaimPreparedForm!(
             owner,
             () =>
               this.ownedTabs.get(owner) === tabs &&
               this.canDiscardPreparedForm(owner),
           ).catch(() => false);
-          if (discarded) reclaimed.add(owner);
-          else this.deferredReclaims.set(tabs, Date.now());
+          if (discarded) {
+            this.reclaimedTabs.add(tabs);
+            const currentTabs = this.ownedTabs.get(owner);
+            if (label && (!currentTabs || currentTabs === tabs))
+              this.discardedFormLabels.set(owner, label);
+          } else if (this.ownedTabs.get(owner) === tabs) {
+            this.deferredReclaims.set(tabs, Date.now());
+          }
           // Re-sample only after yielding to work that may change the pages.
           memory = this.getWaitingFormMemory();
-          if (discarded && label) this.discardedFormLabels.set(owner, label);
         }
-        if (!needsReclaim()) return;
+        if (sliced) {
+          // Remaining eligible forms continue on the next turn so
+          // time-slicing never strands waiting pages or blocks concurrent callers.
+          this.memoryCleanupPending = false;
+          if (nextReclaimCandidate() !== null)
+            this.scheduleMemoryCleanupContinuation();
+          break;
+        }
+        if (this.memoryCleanupPending) continue;
+        if (this.closing || !needsReclaim()) continue;
         // Unsupported forms keep their exact page; reclaim unreachable objects
         // without retrying an AI preparation or changing their answers.
+        this.lastMemoryCleanupAt = Date.now();
         const hidden = memory.tabs.filter(
           (tab) =>
             tab.tabId !== this.activeTabId || this.presentation === "minimized",
@@ -1730,20 +2015,20 @@ export class EmbeddedBrowser {
             }
           }),
         );
-      })().finally(() => {
-        this.memoryCleanup = null;
-      });
-      await this.memoryCleanup;
-      return this.getWaitingFormMemory();
-    }
-    return memory;
+      }
+    })().finally(() => {
+      this.memoryCleanup = null;
+      this.memoryCleanupPending = false;
+    });
+    await this.memoryCleanup;
+    return this.getWaitingFormMemory();
   }
 
   hasAutomationTabCapacity(reservedTabs = 0): boolean {
     const memory = this.getWaitingFormMemory();
     if (
       (memory.measurementComplete && !waitingFormsHaveCapacity(memory)) ||
-      this.pageMap.size + reservedTabs >= MAX_TOTAL_TABS - 2
+      this.openTabCount() + reservedTabs >= MAX_TOTAL_TABS - 2
     )
       void this.reduceWaitingFormMemory().catch(() => undefined);
     // Finished search tabs give way before a search waits for a free tab;
@@ -1755,13 +2040,13 @@ export class EmbeddedBrowser {
 
   private hasTabCapacity(reservedTabs = 0): boolean {
     return (
-      this.pageMap.size + reservedTabs < MAX_TOTAL_TABS &&
+      this.openTabCount() + reservedTabs < MAX_TOTAL_TABS &&
       this.workingTabCount() + reservedTabs < MAX_TABS
     );
   }
 
   private reportTabLimit(): void {
-    if (this.pageMap.size >= MAX_TOTAL_TABS)
+    if (this.openTabCount() >= MAX_TOTAL_TABS)
       reportSelfLimitHit({
         limit: "browser_total_tabs",
         kind: "concurrency",
@@ -1856,7 +2141,10 @@ export class EmbeddedBrowser {
       }
     };
     page.contents.on("did-start-loading", update);
-    page.contents.on("did-stop-loading", update);
+    page.contents.on("did-stop-loading", () => {
+      update();
+      this.schedulePreparedFormSyncForTab(page.id);
+    });
     // Observe the person's final control without cancelling it or granting
     // page scripts access to any app command. The native input ledger excludes
     // automation; this message can only create a dismissible recording hint.
@@ -1968,7 +2256,10 @@ export class EmbeddedBrowser {
       this.passwordManager?.navigation(page.id, url);
       update();
     });
-    page.contents.on("did-navigate-in-page", update);
+    page.contents.on("did-navigate-in-page", () => {
+      update();
+      this.schedulePreparedFormSyncForTab(page.id);
+    });
     page.contents.on("will-navigate", (event, target) => {
       if (!isBrowserNavigationAllowed(target)) event.preventDefault();
     });
@@ -2094,6 +2385,7 @@ export class EmbeddedBrowser {
       for (const [owner, tabs] of this.ownedTabs) {
         tabs.delete(page.id);
         if (tabs.size === 0) {
+          this.clearPreparedFormSyncTimer(owner);
           this.ownedTabs.delete(owner);
           this.preparedForms.delete(owner);
           this.applicationTabsClosed?.(owner);
@@ -2120,6 +2412,14 @@ export class EmbeddedBrowser {
         this.closeIdleFinishedTabs({ keepActive: true });
       if (page.host && !page.host.isDestroyed())
         page.host.contentView.removeChildView(view);
+      if (
+        !this.closing &&
+        this.memoryCleanupWaitingForCapacity &&
+        this.hasTabCapacity()
+      ) {
+        this.memoryCleanupWaitingForCapacity = false;
+        void this.reduceWaitingFormMemory().catch(() => undefined);
+      }
       this.layout();
       this.emit();
     });
@@ -2175,15 +2475,18 @@ export class EmbeddedBrowser {
 
   private selectPage(id: string): void {
     if (!this.pageMap.has(id)) return;
+    const previousTabId = this.activeTabId;
     this.activeTabId = id;
     if (this.viewport?.visible)
       this.closeIdleFinishedTabs({ keepActive: true });
     // Opening a waiting form makes it one of the most recent, kept live.
     for (const [owner, tabs] of this.ownedTabs)
       if (tabs.has(id) && this.preparedForms.has(owner))
-        this.preparedForms.set(owner, Date.now());
+        this.preparedForms.set(owner, this.nextPreparedFormOrder());
     this.layout();
     this.emit();
+    if (previousTabId && previousTabId !== id)
+      void this.flushPreparedFormsForTab(previousTabId);
   }
   private closePage(id: string): void {
     const page = this.pageMap.get(id);
@@ -2915,6 +3218,8 @@ export class EmbeddedBrowser {
         else this.createPage(requestedUrl);
       }
     } else if (command.type === "minimize") {
+      if (this.activeTabId)
+        void this.flushPreparedFormsForTab(this.activeTabId);
       this.setPresentation("minimized");
       if (
         this.releasePending &&
@@ -2943,6 +3248,8 @@ export class EmbeddedBrowser {
       const handedBack = [...this.heldTabs.entries()];
       this.heldTabs.clear();
       for (const [tabId] of handedBack) {
+        for (const owner of this.ownersForTab(tabId))
+          this.clearPreparedFormSyncTimer(owner);
         const page = this.pageMap.get(tabId);
         await this.closeTabForAutomation(tabId);
         if (page && this.bridge) await this.bridge.reclaimPage(page);
@@ -2960,6 +3267,7 @@ export class EmbeddedBrowser {
     else if (command.type === "close_finished_tabs") this.closeFinishedTabs();
     else if (command.type === "new_tab") this.openPersonTab("about:blank");
     else if (command.type === "close_tab") {
+      await this.flushPreparedFormsForTab(command.tabId);
       // The closed page leaves pageMap only when Electron destroys it, after
       // this returns; decide from the other tabs, so closing the last one
       // hides the panel instead of leaving the empty browser over the app.
@@ -3169,7 +3477,9 @@ export class EmbeddedBrowser {
     // Closing the last tab in that gap only hides the panel.
     if (reason === "idle" && this.operations.size > 0) return;
     this.closing = true;
-    this.applicationTabsClosed?.(null);
+    this.clearMemoryCleanupContinuation();
+    this.memoryCleanupPending = false;
+    this.memoryCleanupWaitingForCapacity = false;
     this.releasePending = false;
     const handover =
       reason === "requested" ? this.stopEverythingForClose() : null;
@@ -3178,14 +3488,19 @@ export class EmbeddedBrowser {
     else if (reason === "idle") this.disconnectAutomation();
     for (const timer of this.automationIdleTimers.values()) clearTimeout(timer);
     this.automationIdleTimers.clear();
-    if (this.backstage && !this.backstage.isDestroyed())
-      this.backstage.destroy();
-    this.backstage = null;
-    this.backstageUntilFocus = false;
     this.setPresentation("minimized");
     this.layout();
     this.emit();
     const closing = (async () => {
+      try {
+        await this.flushAllPersonHeldPreparedForms();
+      } finally {
+        this.applicationTabsClosed?.(null);
+      }
+      if (this.backstage && !this.backstage.isDestroyed())
+        this.backstage.destroy();
+      this.backstage = null;
+      this.backstageUntilFocus = false;
       for (const id of [...this.pageMap.keys()]) this.closePage(id);
       this.pageMap.clear();
       this.activeTabId = null;
@@ -3208,6 +3523,10 @@ export class EmbeddedBrowser {
       this.heldTabs.clear();
       this.ownedTabs.clear();
       this.preparedForms.clear();
+      for (const timer of this.preparedFormSyncTimers.values())
+        clearTimeout(timer);
+      this.preparedFormSyncTimers.clear();
+      this.preparedFormSyncPromises.clear();
       this.discardedFormLabels.clear();
       this.releasedOwnedTabs.clear();
       this.closePromise = null;

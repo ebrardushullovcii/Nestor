@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "@renderer/lib/cn";
 
-import { LIST_DETAIL_REGION_ID } from "./list-pane";
+import { useListDetailRegionId } from "./list-pane";
 
 /**
  * What the list beside an empty details pane holds: rows to pick from, none
@@ -45,6 +45,7 @@ export function EmptyPane(props: {
   list?: BesideList | undefined;
 }) {
   const list = props.list ?? "rows";
+  const detailId = useListDetailRegionId();
   return (
     <section
       aria-label={props.label}
@@ -53,7 +54,7 @@ export function EmptyPane(props: {
         props.className,
       )}
       data-empty-pane={list === "rows" ? "" : list}
-      id={props.id ?? LIST_DETAIL_REGION_ID}
+      id={props.id ?? detailId}
     >
       {props.state ? (
         props.children

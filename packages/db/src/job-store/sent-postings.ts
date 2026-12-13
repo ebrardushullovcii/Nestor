@@ -79,6 +79,56 @@ export interface EffectiveLedgerOutcome {
   jobId: string;
   outcome: string;
   value: string;
+  /**
+   * Canonical confirmed-send timestamp (epoch ms) for effective `submitted`
+   * outcomes, preserving the original confirmation or attempt timestamp when a
+   * later revision re-confirms an older receipt.
+   */
+  confirmedAtMs?: number | null;
+}
+
+export interface SendTimestampCandidate {
+  id: string;
+  outcome: string;
+  attemptedAt?: string | null;
+  verifiedAt?: string | null;
+}
+
+/**
+ * Resolves the canonical confirmed-send timestamp (epoch ms) for an effective
+ * `submitted` receipt given its same-call history (oldest first).
+ *
+ * - Re-confirming an earlier confirmed send preserves the earliest `submitted`
+ *   record's `verifiedAt ?? attemptedAt`, so checking an old receipt today
+ *   never shifts its original application day or daily send count to today.
+ * - Confirming an earlier `outcome_uncertain` send preserves `attemptedAt`
+ *   (when the send actually occurred), keeping `verifiedAt` as the check date.
+ * - A first-time unrevised `submitted` record keeps `verifiedAt ?? attemptedAt`.
+ */
+export function confirmedSendTimestampMs(
+  receipt: SendTimestampCandidate,
+  sameCallHistory: readonly SendTimestampCandidate[],
+): number {
+  const earlier = sameCallHistory.filter((entry) => entry.id !== receipt.id);
+  const earlierSubmitted = earlier.find(
+    (entry) => entry.outcome === "submitted",
+  );
+  if (earlierSubmitted) {
+    const original = Date.parse(
+      earlierSubmitted.verifiedAt ?? earlierSubmitted.attemptedAt ?? "",
+    );
+    if (Number.isFinite(original)) return original;
+  }
+  const hadEarlierUncertain = earlier.some(
+    (entry) => entry.outcome === "outcome_uncertain",
+  );
+  if (hadEarlierUncertain) {
+    const attempted = Date.parse(receipt.attemptedAt ?? "");
+    if (Number.isFinite(attempted)) return attempted;
+  }
+  const verified = Date.parse(receipt.verifiedAt ?? "");
+  if (Number.isFinite(verified)) return verified;
+  return Date.parse(receipt.attemptedAt ?? "");
 }
 
 export interface SendOutcomeForSelection<T = unknown> {
@@ -379,8 +429,51 @@ export function effectiveLedgerOutcomes(
     });
   }
 
-  return selectEffectiveSendOutcomes(entries, keyPointers, {
+  const historyByCall = new Map<string, SendTimestampCandidate[]>();
+  const callGroupKey = (entry: {
+    jobId: string;
+    id: string;
+    idempotencyKey?: string | null;
+    preflightId?: string | null;
+  }) => {
+    const idem = trimmedNonEmpty(entry.idempotencyKey);
+    const pf = trimmedNonEmpty(entry.preflightId);
+    const key = idem ? `idem:${idem}` : pf ? `pf:${pf}` : `id:${entry.id}`;
+    return `${entry.jobId}\0${key}`;
+  };
+
+  for (const entry of entries) {
+    const groupKey = callGroupKey(entry);
+    const group = historyByCall.get(groupKey);
+    const candidate: SendTimestampCandidate = {
+      id: entry.id,
+      outcome: entry.outcome,
+      attemptedAt: entry.attemptedAt ?? null,
+      verifiedAt: entry.verifiedAt ?? null,
+    };
+    if (group) group.push(candidate);
+    else historyByCall.set(groupKey, [candidate]);
+  }
+
+  const effective = selectEffectiveSendOutcomes(entries, keyPointers, {
     orderByRowOrderDesc: true,
+  });
+  const entryById = new Map(entries.map((entry) => [entry.id, entry]));
+  return effective.map((item) => {
+    if (item.outcome !== "submitted") return item;
+    const matched = entryById.get(item.id);
+    if (!matched) return item;
+    const history = historyByCall.get(callGroupKey(matched)) ?? [];
+    const ms = confirmedSendTimestampMs(
+      {
+        id: matched.id,
+        outcome: matched.outcome,
+        attemptedAt: matched.attemptedAt ?? null,
+        verifiedAt: matched.verifiedAt ?? null,
+      },
+      history,
+    );
+    return Number.isFinite(ms) ? { ...item, confirmedAtMs: ms } : item;
   });
 }
 

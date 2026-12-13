@@ -9,6 +9,7 @@ import {
   type JobSearchSourcePage,
   type JobSearchSourceRow,
   type JobSearchProgress,
+  type JobSearchStatus,
 } from "@nestor/contracts";
 import { sanitizeRecordedUrl, traceSafe } from "@nestor/core/run-trace";
 import type { JobStore } from "./job-store";
@@ -936,8 +937,20 @@ export function createSearchSourcesStore(store: JobStore) {
     unfinishedIds(searchId: string): string[] {
       return (
         sql(
-          `SELECT source_id FROM search_sources WHERE search_id = ? AND ${unfinished} ORDER BY id`,
-        ).all(searchId) as { source_id: string }[]
+          `SELECT source_id FROM (
+             SELECT source_id, 0 AS grp, id AS ord
+             FROM search_sources
+             WHERE search_id = ? AND ${unfinished}
+             UNION ALL
+             SELECT q.source_id, 1 AS grp, q.rowid AS ord
+             FROM search_source_queue q
+             WHERE q.search_id = ? AND q.completed = 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM search_sources s
+                 WHERE s.search_id = q.search_id AND s.source_id = q.source_id
+               )
+           ) ORDER BY grp, ord`,
+        ).all(searchId, searchId) as { source_id: string }[]
       ).map((row) => row.source_id);
     },
     compact(searchId: string): {
@@ -950,7 +963,8 @@ export function createSearchSourcesStore(store: JobStore) {
       const rows = sql(
         `SELECT state, phase, count(*) AS n FROM search_sources WHERE search_id = ? GROUP BY state, phase`,
       ).all(searchId) as { state: string; phase: string | null; n: number }[];
-      const progress = {
+      let stopped = 0;
+      const progress: JobSearchProgress = {
         httpQueued: 0,
         httpActive: 0,
         browserQueued: 0,
@@ -975,8 +989,37 @@ export function createSearchSourcesStore(store: JobStore) {
         if (row.state === "needs_you") progress.needsYou += row.n;
         if (row.state === "failed") progress.failed += row.n;
         if (row.state === "partial") progress.partial += row.n;
+        if (row.state === "stopped") stopped += row.n;
       }
+      if (stopped > 0) progress.stopped = stopped;
       return { sources, progress };
     },
+  };
+}
+
+/**
+ * Persisted search and fit status read directly from SQLite when no live
+ * runner exists yet (cold launch or idle command reads), so partial/failed
+ * sites and pending/stale fit work remain visible immediately.
+ */
+export function readPersistedJobSearchStatus(
+  store: JobStore,
+): JobSearchStatus {
+  const search = store.searches.latest();
+  const compact = search
+    ? createSearchSourcesStore(store).compact(search.id)
+    : { sources: [], progress: null };
+  const fits = store.fitCounts();
+  const deferred = store.deferredFitCount();
+  return {
+    fitRunning: false,
+    fitError: fits.checking > 0 ? (search?.error ?? null) : null,
+    fitChecking: fits.checking,
+    fitRechecking: fits.rechecking,
+    ...(deferred > 0 ? { fitDeferred: deferred } : {}),
+    search,
+    sources: compact.sources,
+    progress: compact.progress,
+    sourceRevision: 0,
   };
 }

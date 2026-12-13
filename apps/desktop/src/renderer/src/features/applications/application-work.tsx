@@ -1,9 +1,11 @@
 import { SentReview } from "./sent-review";
+import { aiAccessWait } from "./ai-access-wait";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import type {
-  ApplicationDetails,
-  ApplicationWorkState,
-  NeedsYouTask,
+import {
+  AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+  type ApplicationDetails,
+  type ApplicationWorkState,
+  type NeedsYouTask,
 } from "@nestor/contracts";
 import {
   ArrowRight,
@@ -22,6 +24,11 @@ import { Button } from "@renderer/components/ui/button";
 import { useToast, type ToastInput } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
 import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
+import {
+  JOB_FINDER_SETTINGS_AI_HREF,
+  savedJobHref,
+} from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
 import {
   actionSite,
@@ -79,9 +86,12 @@ export function useApplicationWork(jobId: number | null) {
   const [details, setDetails] = useState<ApplicationDetails | null>(null);
   const latest = useRef(jobId);
   latest.current = jobId;
+  const dirtyWhileHidden = useRef(false);
+  const onShownChange = useRef<(() => void) | null>(null);
 
   const load = useCallback(async () => {
     const id = latest.current;
+    dirtyWhileHidden.current = false;
     if (id === null) return;
     const [row] = await window.nestor.jobFinder.applicationsForJobs({
       jobIds: [id],
@@ -93,6 +103,23 @@ export function useApplicationWork(jobId: number | null) {
   }, []);
 
   useEffect(() => {
+    setDetails(null);
+    void load().catch(() => undefined);
+  }, [jobId, load]);
+
+  useEffect(
+    () =>
+      window.nestor.jobFinder.onApplicationsChange((change) => {
+        const id = latest.current;
+        if (id !== null && (change.ids === null || change.ids.includes(id))) {
+          if (onShownChange.current) onShownChange.current();
+          else dirtyWhileHidden.current = true;
+        }
+      }),
+    [],
+  );
+
+  useEffectWhileKeptRouteShown(() => {
     if (jobId !== null) {
       viewedJobId = jobId;
       if (activeSendToastScope && activeSendToastScope.jobId !== jobId) {
@@ -100,19 +127,12 @@ export function useApplicationWork(jobId: number | null) {
         activeSendToastScope = null;
       }
     }
-    setDetails(null);
-    void load().catch(() => undefined);
+    onShownChange.current = () => void load().catch(() => undefined);
+    if (dirtyWhileHidden.current) void load().catch(() => undefined);
+    return () => {
+      onShownChange.current = null;
+    };
   }, [dismissToast, jobId, load]);
-
-  useEffect(
-    () =>
-      window.nestor.jobFinder.onApplicationsChange((change) => {
-        const id = latest.current;
-        if (id !== null && (change.ids === null || change.ids.includes(id)))
-          void load().catch(() => undefined);
-      }),
-    [load],
-  );
 
   return details?.application.jobId === jobId ? details : null;
 }
@@ -135,7 +155,7 @@ export function ApplicationWork(props: {
   details: ApplicationDetails | null;
   /** Off where the detail's Apply status line shows {@link StopApply}. */
   showStop: boolean;
-  /** The job's application page, for Apply by hand after a failure. */
+  /** The job's application page, for Apply by hand after a failure or Stop. */
   applyUrl?: string | null;
 }) {
   const { dismissToast } = useToast();
@@ -201,9 +221,12 @@ function canStopApply(details: ApplicationDetails) {
   return (
     !isConfirmedSent(details) &&
     !isUnfilledDeclinedReady(details) &&
-    ["queued", "running", "needs_you", "ready"].includes(
+    (["queued", "running", "needs_you", "ready"].includes(
       details.application.state,
-    )
+    ) ||
+      (details.application.state === "failed" &&
+        (!details.receipt || details.receipt.outcome === "not_submitted") &&
+        Boolean(aiAccessWait(details.application.error))))
   );
 }
 
@@ -310,15 +333,29 @@ function applicationActionLine(
   const { application } = details;
   const done = doneSoFar(details);
   const sent = sentStatus(details);
-  if (unconfirmed && !waiting)
+  if (unconfirmed && !waiting) {
+    const hasFormProgress = Boolean(
+      details.reviewCard || details.earlierSendForm,
+    );
+    const action =
+      application.state === "stopped"
+        ? canCheck
+          ? "Apply stopped, with an earlier unconfirmed send. Use “Check with AI” to check without resending, or check the site and email, then mark what you find. Checking won’t restart Apply."
+          : "Apply stopped, with an earlier unconfirmed send. Check the employer’s site and your email, then mark what you find. Checking won’t restart Apply."
+        : application.state === "closed"
+          ? canCheck
+            ? "Posting closed, with an earlier unconfirmed send. Use “Check with AI” to check without resending, or check the site and email, then mark what you find. Checking won’t restart Apply."
+            : "Posting closed, with an earlier unconfirmed send. Check the employer’s site and your email, then mark what you find. Checking won’t restart Apply."
+          : canCheck
+            ? "Use “Check with AI” to check without resending, or check the employer’s site and email, then mark what you find."
+            : "Check the employer’s site and your email. Only mark an outcome you can verify.";
     return {
       site: application.company,
-      action: canCheck
-        ? "Use “Check with AI” to look for confirmation without resending. You can also check the employer’s site or your email."
-        : "Check the employer’s site and your email. Only mark an outcome you can verify.",
-      done,
+      action,
+      done: hasFormProgress ? done : null,
       sent,
     };
+  }
   if (!waiting) return null;
   const more = waiting.count - 1;
   return {
@@ -346,7 +383,15 @@ function ApplyActions(props: {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState<
-    "open" | "stop" | "retry" | "send" | "sent" | "not_sent" | "check_ai" | null
+    | "open"
+    | "stop"
+    | "retry"
+    | "send"
+    | "sent"
+    | "not_sent"
+    | "check_ai"
+    | "reopen"
+    | null
   >(null);
   const { application, receipt } = props.details;
   const confirmedSent = isConfirmedSent(props.details);
@@ -377,9 +422,21 @@ function ApplyActions(props: {
     !unfilledDeclined &&
     (unconfirmed || ["ready", "needs_you"].includes(application.state));
   const canStop = props.showStop && canStopApply(props.details);
+  const paused =
+    application.state === "failed" &&
+    !confirmedSent &&
+    !unconfirmed &&
+    aiAccessWait(application.error);
+  const needsAggressiveResumeReview =
+    !confirmedSent &&
+    !unconfirmed &&
+    (application.resumeApprovalRequired ||
+      (application.state === "stopped" &&
+        application.error?.trim() === AGGRESSIVE_APPROVAL_REQUIRED_ERROR));
   // Any attempt whose send the site did not take can start a new run; its
   // old send stays in the ledger. An unsettled send is settled first.
   const canRetry =
+    !paused &&
     ["ready", "needs_you", "failed", "stopped"].includes(application.state) &&
     !confirmedSent &&
     (receipt === null || receipt.outcome === "not_submitted");
@@ -389,11 +446,60 @@ function ApplyActions(props: {
   const canSend =
     !confirmedSent && application.state === "ready" && !unfilledDeclined;
   // An unresolved attempt needs a check before suggesting a fresh application.
+  // A stop is the person's way out of an automatic wait ("Stop Apply first if
+  // you want to apply by hand"), so a stopped attempt offers it too.
   const byHand =
-    application.state === "failed" && canRetry ? props.applyUrl : null;
+    (application.state === "failed" || application.state === "stopped") &&
+    canRetry
+      ? props.applyUrl
+      : null;
   // A line only leads a handoff (needs you, or an unconfirmed send), and
   // both always offer an action below it.
-  if (!canOpen && !canStop && !canRetry && !canSettle && !byHand) return null;
+  // A send recorded as confirmed can be reopened for checking when the
+  // person doubts it (for example it only said delivery was scheduled). The
+  // ledger keeps the confirmation; nothing is sent again.
+  const canReopen =
+    confirmedSent &&
+    receipt?.outcome === "submitted" &&
+    typeof window.nestor.jobFinder?.reopenConfirmedSend === "function";
+  if (
+    !canOpen &&
+    !canStop &&
+    !canRetry &&
+    !canSettle &&
+    !byHand &&
+    !canReopen
+  )
+    return null;
+
+  const reopen = async () => {
+    const reopenSend = window.nestor.jobFinder?.reopenConfirmedSend;
+    if (typeof reopenSend !== "function") return;
+    setBusy("reopen");
+    try {
+      const result = await reopenSend({ id: application.id });
+      showToast(
+        result.reopened
+          ? {
+              title: "Reopened for checking",
+              description:
+                "No new application was sent. Check with AI or on the employer’s site, then mark what you find.",
+            }
+          : result.reason === "no_ledger_record"
+            ? {
+                title: "Couldn’t reopen this record",
+                description:
+                  "No saved submission record was found for this application.",
+                tone: "warning",
+              }
+            : { title: "It had already moved on.", tone: "warning" },
+      );
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const settle = async (sent: boolean) => {
     setBusy(sent ? "sent" : "not_sent");
@@ -581,6 +687,7 @@ function ApplyActions(props: {
   return (
     <>
       {unconfirmed &&
+      waiting &&
       (application.state === "closed" || application.state === "stopped") ? (
         <p className="text-sm text-foreground-soft">
           {application.state === "closed"
@@ -590,7 +697,31 @@ function ApplyActions(props: {
         </p>
       ) : null}
       {line ? <ActionNeededLine line={line} /> : null}
+      {application.resumeApprovalRequired && needsAggressiveResumeReview ? (
+        <p className="text-sm text-foreground-soft">
+          {application.state === "needs_you"
+            ? "You can answer now. Apply also needs your approval of this Aggressive resume."
+            : "Your answers are saved. Review the proposed changes to your Aggressive resume."}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
+        {paused && paused.account ? (
+          <Button
+            onClick={() => void navigate("/job-finder/actions")}
+            size="toolbar"
+          >
+            Check AI account
+          </Button>
+        ) : null}
+        {paused ? (
+          <Button
+            onClick={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
+            size="toolbar"
+            variant={paused.account ? "outline" : "primary"}
+          >
+            Open AI settings
+          </Button>
+        ) : null}
         {canSend ? (
           <Button
             disabled={busy !== null}
@@ -602,6 +733,17 @@ function ApplyActions(props: {
             Send
           </Button>
         ) : null}
+        {needsAggressiveResumeReview ? (
+          <Button
+            onClick={() =>
+              void navigate(savedJobHref(application.jobId, "shortlisted"))
+            }
+            size="toolbar"
+          >
+            <ArrowRight aria-hidden />
+            Review in Shortlisted
+          </Button>
+        ) : null}
         {canRetry &&
         (["failed", "stopped"].includes(application.state) ||
           unfilledDeclined) ? (
@@ -609,6 +751,7 @@ function ApplyActions(props: {
             onClick={() => void retry()}
             pending={busy === "retry"}
             size="toolbar"
+            variant={needsAggressiveResumeReview ? "outline" : "primary"}
           >
             <RotateCcw aria-hidden />
             Apply again
@@ -706,6 +849,30 @@ function ApplyActions(props: {
           </Button>
         ) : null}
       </div>
+      {canReopen ? (
+        <Disclosure
+          className="text-sm"
+          contentClassName="grid gap-2 pl-7.5"
+          summary="Not sure it went through?"
+        >
+          <p className="text-xs text-foreground-soft">
+            Reopens this for checking without sending again. The earlier
+            record stays in Send history.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={busy !== null}
+              onClick={() => void reopen()}
+              pending={busy === "reopen"}
+              size="toolbar"
+              variant="outline"
+            >
+              <RotateCcw aria-hidden />
+              Reopen for checking
+            </Button>
+          </div>
+        </Disclosure>
+      ) : null}
       {canSettle && !unconfirmed ? (
         <Disclosure
           className="text-sm"

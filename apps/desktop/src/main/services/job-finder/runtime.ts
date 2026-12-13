@@ -62,7 +62,7 @@ import {
   suspendJobSearch,
 } from "../job-commands";
 import { rearmDailyRunForStartup, stopDailyRunScheduler } from "../daily-run";
-import { getJobStore } from "../job-store";
+import { ensureSamePostingsMerged, getJobStore } from "../job-store";
 import { getSourceHandoffs } from "./application-store";
 import { resolveDesktopAiRouting } from "../ai-provider-control";
 import { getSendGuards } from "../send-guards";
@@ -428,6 +428,7 @@ async function createJobFinderRuntime(
   const usesEmbeddedBrowser = usesEmbeddedBrowserHost(env);
   await ensureJobFinderUserDataDirectory();
   const store = getJobStore();
+  ensureSamePostingsMerged();
   const repository = createJobFinderRepository(store);
   // Reconcile any crash-interrupted send before Apply starts. The transition
   // is durable and idempotent: armed attempts become permanently uncertain,

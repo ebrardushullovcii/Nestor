@@ -59,28 +59,40 @@ afterEach(() => {
 });
 
 describe("describeAiConnectionState", () => {
-  it("reports the free bundled provider as ready with no API key needed", () => {
-    const result = describeAiConnectionState(makeState());
-    expect(result).toEqual({
-      kind: "bundled_free",
-      tone: "ready",
-      summary:
-        "AI: OpenCode Go (muse-ember-1.1-free) — free bundled provider, no API key needed.",
-      actionLabel: "Settings > AI",
-    });
+  it("does not infer a configured client from the price or name of a model", () => {
+    for (const source of ["default", "in_app", "env"] as const) {
+      const result = describeAiConnectionState(
+        makeState({ effective: { source } }),
+      );
+      expect(result.kind).toBe("missing_credentials");
+      expect(result.tone).toBe("warning");
+      expect(result.summary).toContain("API key");
+      expect(result.actionLabel).toBe("Settings > AI");
+    }
   });
 
-  it("reports in-app free OpenCode Go configuration without demanding a key", () => {
-    const result = describeAiConnectionState(
-      makeState({
-        settings: { configuredInApp: true },
-        effective: { source: "in_app", hasApiKey: false, keySource: "none" },
-      }),
+  it("uses the writing override for setup even when primary readiness differs", () => {
+    const writing = {
+      providerId: "openai" as const,
+      model: "test-writer",
+      hasApiKey: false,
+    };
+    const primaryReady = {
+      ...makeState({ effective: { hasApiKey: true, keySource: "env" } }),
+      writing,
+    };
+    expect(describeAiConnectionState(primaryReady, "home").tone).toBe("ready");
+    const setup = describeAiConnectionState(primaryReady, "setup");
+    expect(setup.tone).toBe("warning");
+    expect(setup.summary).toMatch(/Resume import.*key.*OpenAI.*test-writer/);
+    const writingReady = {
+      ...makeState(),
+      writing: { ...writing, hasApiKey: true },
+    };
+    expect(describeAiConnectionState(writingReady, "setup").tone).toBe("ready");
+    expect(describeAiConnectionState(writingReady, "home").tone).toBe(
+      "warning",
     );
-    expect(result.kind).toBe("bundled_free");
-    expect(result.tone).toBe("ready");
-    expect(result.summary).toContain("configured in Settings");
-    expect(result.summary).toContain("no API key needed");
   });
 
   it("reports personal providers configured in Settings or .env.local with credentials", () => {
@@ -223,10 +235,13 @@ describe("AiConnectionStatus", () => {
       <AiConnectionStatus onOpenSettings={onOpenSettings} surface="setup" />,
     );
 
-    const status = await screen.findByText(/free bundled provider, no API key needed/i);
+    const status = await screen.findByText(/AI needs setup/i);
     const root = status.closest("[data-ai-connection-status]");
-    expect(root?.getAttribute("data-ai-connection-status")).toBe("bundled_free");
-    expect(root?.getAttribute("data-ai-connection-tone")).toBe("ready");
+    expect(root?.getAttribute("data-ai-connection-status")).toBe(
+      "missing_credentials",
+    );
+    expect(root?.getAttribute("data-ai-connection-tone")).toBe("warning");
+    expect(root?.className).not.toContain("--warning-surface");
     expect(root?.getAttribute("data-ai-connection-surface")).toBe("setup");
 
     fireEvent.click(screen.getByRole("button", { name: "Settings > AI" }));

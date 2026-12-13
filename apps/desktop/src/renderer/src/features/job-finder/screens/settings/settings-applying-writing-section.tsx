@@ -11,6 +11,7 @@ import {
   type CoverLetterPolicy,
   type CoverLetterPreference,
   type CoverLetterTone,
+  type EligibilityConflictBehavior,
   type JobFinderSettings,
   type UpdateAiBehaviorInput,
   type WrittenAnswerLength,
@@ -65,6 +66,25 @@ const writtenAnswerLengthOptions: readonly ChoiceCardOption<WrittenAnswerLength>
       id: "full",
       label: "Full",
       detail: "A paragraph or two with specifics.",
+    },
+  ];
+
+const eligibilityConflictBehaviorOptions: readonly ChoiceCardOption<EligibilityConflictBehavior>[] =
+  [
+    {
+      id: "ask_once",
+      label: "Ask me once",
+      detail: "Confirm once per job when the form accepts your accurate details.",
+    },
+    {
+      id: "always_apply",
+      label: "Always apply",
+      detail: "Apply to jobs you pick using your real, accurate details.",
+    },
+    {
+      id: "skip",
+      label: "Skip",
+      detail: "Skip jobs with a hard residence, permit, or language conflict.",
     },
   ];
 
@@ -305,6 +325,9 @@ export function SettingsApplyingWritingSection(props: {
     );
 
   const writesLetters = draft.applying.coverLetterPolicy !== "never";
+  const enabledDeclarationCount = draft.applying.preApprovedDeclarations.filter(
+    (kind) => declarationChoices.some((choice) => choice.kind === kind),
+  ).length;
 
   return (
     <div
@@ -317,7 +340,8 @@ export function SettingsApplyingWritingSection(props: {
             What it writes
           </h4>
           <p className="max-w-[72ch] text-(length:--text-description) leading-5 text-foreground-soft">
-            What Job Finder writes while it fills in an application.
+            How Nestor represents you, handles conflicts on jobs you pick, and
+            writes while filling in an application.
           </p>
         </div>
         <SettingsSectionSaveControl
@@ -329,6 +353,44 @@ export function SettingsApplyingWritingSection(props: {
           effect="Applies from your next application."
         />
       </div>
+
+      <div
+        className={cn(
+          "grid min-w-0 gap-2 border-b border-(--surface-panel-border) pb-3",
+          SETTINGS_MEASURE_CLASS,
+        )}
+        data-testid="settings-represent-me"
+      >
+        <ToggleField
+          checked={draft.applying.representMe}
+          description='Authorizes Nestor to act as your representative even when a form asks for answers in your own words (rather than generic AI), alongside routine form filling and your enabled agreements below. Off: routine filling and enabled agreements stay active, while explicit "own words / no AI" prompts wait for you. Factual AI-use questions are always answered accurately, and any mandatory "I did not use AI" certification stays on the open form for you.'
+          label="Let Nestor represent me"
+          onCheckedChange={(representMe) =>
+            editApplying(() => ({ representMe }))
+          }
+        />
+      </div>
+
+      <Field
+        className={SETTINGS_MEASURE_CLASS}
+        data-testid="settings-eligibility-conflict"
+      >
+        <FieldLabel>When a job I pick has an eligibility conflict</FieldLabel>
+        <ChoiceCards
+          aria-label="When a job you pick has an eligibility conflict"
+          columns={3}
+          onChange={(eligibilityConflictBehavior) =>
+            editApplying(() => ({ eligibilityConflictBehavior }))
+          }
+          options={eligibilityConflictBehaviorOptions}
+          value={draft.applying.eligibilityConflictBehavior}
+        />
+        <p className="text-(length:--text-small) leading-5 text-muted-foreground">
+          Applies only to jobs you select when the form accepts your real
+          details. Answers to employers stay accurate. A low fit score is never
+          an eligibility conflict, and Daily run selection is unchanged.
+        </p>
+      </Field>
       <div
         className={cn(
           "grid min-w-0 gap-3 lg:grid-cols-[3fr_2fr]",
@@ -474,7 +536,7 @@ export function SettingsApplyingWritingSection(props: {
       </Field>
 
       <MoreChoices
-        summary={`Declarations it may tick for you: ${draft.applying.preApprovedDeclarations.filter((kind) => declarationChoices.some((choice) => choice.kind === kind)).length} of ${declarationChoices.length} allowed`}
+        summary={`Declarations it may tick for you: ${enabledDeclarationCount} of ${declarationChoices.length} allowed`}
       >
         <p className="text-(length:--text-small) leading-5 text-muted-foreground">
           Any box not allowed here is left for you, and the run carries on with

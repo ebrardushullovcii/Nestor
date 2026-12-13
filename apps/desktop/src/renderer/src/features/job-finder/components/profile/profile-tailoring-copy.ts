@@ -38,8 +38,8 @@ export const RESUME_APPROACH_OPTIONS = [
   },
   {
     description:
-      "A fuller rewrite that stretches toward the job to get you the first interview: it can use a close job title, add adjacent tools and languages the job asks for when your background makes them credible (including ones named only in the qualifications), and frame your real work in the job's words. It keeps your employers, dates, degrees, certifications and real roles, and it will not move you into a different profession or invent leadership or licensed duties. Read the draft before you approve it; what you send is your call.",
-    label: "Aggressive: may stretch, with your say-so",
+      "Opt-in bold rewrite tailored to land the first interview: proposes job-specific claims including adjacent skills, frameworks, responsibilities, and inferred durations grounded in your timeline, marked clearly as unverified assumptions so you can edit or remove them in one pass. Your employers, dates, past titles, degrees, certifications, and Profile stay intact. Unlike Original, Light, and Tailored, Aggressive resumes require your approval of the exact draft before Apply can queue or send them.",
+    label: "Aggressive: bold job claims, approval required",
     value: "aggressive",
   },
 ] as const satisfies readonly {
@@ -58,8 +58,8 @@ export const TAILORING_MODE_DESCRIPTIONS: Record<string, string> = {
   balanced:
     "More of your wording is rewritten for the job. Every fact you wrote still stays exactly as you wrote it.",
   aggressive:
-    "A fuller rewrite that stretches toward the job to get you the first interview: it can use a close job title, add adjacent tools and languages the job asks for when your background makes them credible (including ones named only in the qualifications), and frame your real work in the job's words. It keeps your employers, dates, degrees, certifications and real roles, and it will not move you into a different profession or invent leadership or licensed duties. Read the draft before you approve it; what you send is your call.",
+    "Opt-in bold rewrite tailored to land the first interview: proposes job-specific claims including adjacent skills, frameworks, responsibilities, and inferred durations grounded in your timeline, marked clearly as unverified assumptions so you can edit or remove them in one pass. Your employers, dates, past titles, degrees, certifications, and Profile stay intact. Unlike Original, Light, and Tailored, Aggressive resumes require your approval of the exact draft before Apply can queue or send them.",
 };
 
 export const STRONG_REWRITE_WARNING =
-  "This choice can write lines that go past what you wrote, to get you the first interview: a close job title, role-adjacent tools, skills and adjustments when your saved experience makes them credible (including ones named only in the qualifications), and your real work in the job's words. It keeps your employers, dates, degrees, certifications and real roles, and it will not move you into a different profession or invent leadership or licensed duties. You can review or approve any tailored resume anytime, and the interview is where you prove each line. When Applying is set to Send for me, Nestor attaches the tailored resume automatically and shows whether it was marked approved.";
+  "Opt-in Aggressive mode proposes bold, job-specific claims to help you land the first interview: a close role title, adjacent skills and frameworks, supporting responsibilities, and inferred durations grounded in your timeline. Proposed claims are marked as unverified assumptions for one-pass review and are never saved to your Profile. It keeps your real employers, dates, past titles, degrees, certifications, and profession boundaries. Even when Applying is set to Send for me or queued in bulk, Nestor will not queue or send an Aggressive resume until you approve that exact draft; editing or rewriting clears approval until you confirm the updated draft.";

@@ -1,4 +1,5 @@
 import {
+  TRACKER_QUIET_DAYS,
   TRACKER_STATUS_LABEL,
   matchesAssistantListView,
   trackerFilterStatusValues,
@@ -45,7 +46,6 @@ import {
   countSelected,
   isSelected,
   isSelecting,
-  LIST_DETAIL_REGION_ID,
   LIST_ROW_SELECT_PAD_CLASS,
   ListDetailLayout,
   ListPane,
@@ -57,6 +57,7 @@ import {
   plural,
   stepSelectAll,
   toggleSelection,
+  useListDetailRegionId,
   useListKeys,
   useRowPress,
   useStoreList,
@@ -111,7 +112,7 @@ const COLUMN_LABEL: Record<Column, string> = {
 };
 const ALL_COLUMNS = Object.keys(COLUMN_LABEL) as Column[];
 const PREFS_KEY = "nestor.applications.view";
-const QUIET_DAYS = 14;
+const QUIET_DAYS = TRACKER_QUIET_DAYS;
 const FILTER_ID = "applications-filter";
 
 const EMPTY_COUNTS = Object.fromEntries(
@@ -168,7 +169,13 @@ export function ApplicationsScreen() {
   const showChange = useTrackerChangeToast();
   const [prefs, setPrefs] = useState<Prefs>(readPrefs);
   const [filter, setFilter] = useState<FilterState>(NO_FILTER);
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const [searchParams] = useSearchParams();
+  const { key: navigationKey } = useLocation();
+  const linked = Number(searchParams.get("jobId") ?? "");
+  const hasLinkedJob = Number.isInteger(linked) && linked > 0;
+  const [activeId, setActiveId] = useState<number | null>(() =>
+    hasLinkedJob ? linked : null,
+  );
   // On the board, details open only when a card is clicked.
   const [sheetOpen, setSheetOpen] = useState(false);
   // The list view's details, stacked beside a docked assistant, open as a
@@ -213,36 +220,90 @@ export function ApplicationsScreen() {
     window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   }, [prefs]);
 
+  const sideLoadedRef = useRef(false);
+  const sideDirtyRef = useRef(false);
+  const onShownSideChangeRef = useRef<(() => void) | null>(null);
+  const sideSeqRef = useRef(0);
   const loadSide = useCallback(() => {
-    void window.nestor.tracker
-      .run("list_views", {})
-      .then((result) => setViews(result.views));
-    void window.nestor.tracker
-      .run("list_tags", {})
-      .then((result) => setTags(result.tags));
-    void window.nestor.tracker
-      .run("list_applications", { due: true, limit: 1 })
-      .then((page) => setDueCount(page.total));
+    sideLoadedRef.current = true;
+    sideDirtyRef.current = false;
+    const seq = ++sideSeqRef.current;
+    void Promise.allSettled([
+      window.nestor.tracker.run("list_views", {}),
+      window.nestor.tracker.run("list_tags", {}),
+      window.nestor.tracker.run("list_applications", { due: true, limit: 1 }),
+    ]).then(([viewsResult, tagsResult, dueResult]) => {
+      if (seq !== sideSeqRef.current) return;
+      if (viewsResult.status === "fulfilled") {
+        const nextViews = viewsResult.value.views;
+        setViews((prev) =>
+          prev.length === nextViews.length &&
+          (prev.length === 0 ||
+            JSON.stringify(prev) === JSON.stringify(nextViews))
+            ? prev
+            : nextViews,
+        );
+      }
+      if (tagsResult.status === "fulfilled") {
+        const nextTags = tagsResult.value.tags;
+        setTags((prev) =>
+          prev.length === nextTags.length &&
+          prev.every(
+            (item, index) =>
+              item.tag === nextTags[index]?.tag &&
+              item.count === nextTags[index]?.count,
+          )
+            ? prev
+            : nextTags,
+        );
+      }
+      if (dueResult.status === "fulfilled") {
+        setDueCount(dueResult.value.total);
+      }
+    });
   }, []);
   useEffect(() => {
-    loadSide();
     return window.nestor.jobs.onChange((change) => {
       // Apply's queue and sends move the counts and follow-ups too.
-      if (change.cause === "tracker" || change.cause === "application")
-        loadSide();
+      if (change.cause !== "tracker" && change.cause !== "application") return;
+      if (onShownSideChangeRef.current) onShownSideChangeRef.current();
+      else sideDirtyRef.current = true;
     });
-  }, [loadSide]);
+  }, []);
+  // Wait for the primary list read before starting secondary chrome queries
+  // (saved views, tags, due count) so the cold visit prioritizes list + detail
+  // IPCs and finishes in a single batched side-data commit.
+  const primarySettled = !list.loading;
+  useEffectWhileKeptRouteShown(() => {
+    onShownSideChangeRef.current = loadSide;
+    if (primarySettled && (!sideLoadedRef.current || sideDirtyRef.current))
+      loadSide();
+    return () => {
+      onShownSideChangeRef.current = null;
+    };
+  }, [loadSide, primarySettled]);
 
   // `?jobId=` opens that application, for links from Home and the Assistant.
-  const [searchParams] = useSearchParams();
-  const { key: navigationKey } = useLocation();
-  const linked = Number(searchParams.get("jobId") ?? "");
   useEffect(() => {
-    if (!Number.isInteger(linked) || linked <= 0) return;
+    if (!hasLinkedJob) return;
     setActiveId(linked);
     setSheetOpen(true);
     listSheet.openIfStacked();
-  }, [linked, navigationKey, listSheet.openIfStacked]);
+  }, [hasLinkedJob, linked, navigationKey, listSheet.openIfStacked]);
+
+  // Commit the first rows with their active application so the cold visit
+  // never paints an intermediate "Pick an application" frame or delays
+  // `get_application` until a passive effect after mount.
+  if (
+    activeId === null &&
+    !hasLinkedJob &&
+    !list.loading &&
+    !list.error &&
+    list.filter === query &&
+    list.rows[0]
+  ) {
+    setActiveId(list.rows[0].id);
+  }
 
   // A link can open a job thousands of rows beyond the first page. Keep
   // that explicit target when its accompanying view finishes loading.
@@ -468,6 +529,19 @@ export function ApplicationsScreen() {
             row.status !== "not_sent",
         ));
 
+  const handleActivate = useCallback(
+    (id: number) => {
+      setActiveId(id);
+      listSheet.openIfStacked();
+    },
+    [listSheet.openIfStacked],
+  );
+  const handleListRetry = useCallback(() => {
+    void latest.current.list.refresh();
+  }, []);
+  const handleListLoadMore = useCallback(() => {
+    void latest.current.list.loadMore();
+  }, []);
   const handleQuickMarkNoReply = useCallback(
     (jobId: number) => {
       setMoving(true);
@@ -476,6 +550,43 @@ export function ApplicationsScreen() {
       );
     },
     [setStatus],
+  );
+  const renderSkeletonRow = useCallback(
+    (index: number) => (
+      <ApplicationRowSkeleton
+        columns={showColumns}
+        density={prefs.density}
+        index={index}
+      />
+    ),
+    [prefs.density, showColumns],
+  );
+  const renderRow = useCallback(
+    (row: TrackerRow, state: ListRowState) => (
+      <ApplicationRow
+        {...state}
+        columns={showColumns}
+        density={prefs.density}
+        onActivate={handleActivate}
+        onQuickMarkNoReply={
+          showQuickNoReply && row.status === "applied"
+            ? handleQuickMarkNoReply
+            : undefined
+        }
+        onToggle={toggle}
+        quickActionBusy={moving}
+        row={row}
+      />
+    ),
+    [
+      handleActivate,
+      handleQuickMarkNoReply,
+      moving,
+      prefs.density,
+      showColumns,
+      showQuickNoReply,
+      toggle,
+    ],
   );
 
   // Wraps cleanly instead of horizontally clipping Save view at 1440px / 125% zoom.
@@ -487,7 +598,7 @@ export function ApplicationsScreen() {
       onChange={(event) =>
         setFilter((f) => ({ ...f, text: event.target.value }))
       }
-      placeholder="Search company or role"
+      placeholder="Company or role"
       type="search"
       value={filter.text}
     />
@@ -746,7 +857,14 @@ export function ApplicationsScreen() {
     </div>
   );
 
-  const detail = <ApplicationDetail framed={false} jobId={activeId} />;
+  const detail = (
+    <ApplicationDetail
+      framed={false}
+      id="applications-board-detail"
+      jobId={activeId}
+      rows={list.rows}
+    />
+  );
   const emptyApplications = (
     <ListEmpty
       action={{
@@ -759,9 +877,11 @@ export function ApplicationsScreen() {
   );
   const listDetail = (
     <ApplicationDetail
+      firstRead={!list.countsKnown && list.loading}
       jobId={activeId}
       list={besideList(list)}
       onBack={listSheet.close}
+      rows={list.rows}
     />
   );
 
@@ -887,6 +1007,7 @@ export function ApplicationsScreen() {
             selectedIds: [...selection.ids],
             all: selection.all,
           }}
+          detailId="applications-list-detail"
           detail={listDetail}
           sheet={{
             open: listSheet.open && activeId !== null,
@@ -1041,42 +1162,20 @@ export function ApplicationsScreen() {
                   />
                 )
               }
+              estimatedRowHeight={prefs.density === "compact" ? 53 : 65}
               fillStacked
               hasMore={list.nextCursor !== null}
+              immediatePlaceholder={!list.countsKnown}
               label="Applications"
               loading={list.loading}
               error={list.error}
-              onRetry={() => void list.refresh()}
+              onRetry={handleListRetry}
               noun="application"
               windowed
-              onLoadMore={() => void list.loadMore()}
+              onLoadMore={handleListLoadMore}
               onSelectionChange={setSelection}
-              renderSkeletonRow={(index) => (
-                <ApplicationRowSkeleton
-                  columns={showColumns}
-                  density={prefs.density}
-                  index={index}
-                />
-              )}
-              renderRow={(row, state) => (
-                <ApplicationRow
-                  {...state}
-                  columns={showColumns}
-                  density={prefs.density}
-                  onActivate={(id) => {
-                    setActiveId(id);
-                    listSheet.openIfStacked();
-                  }}
-                  onQuickMarkNoReply={
-                    showQuickNoReply && row.status === "applied"
-                      ? handleQuickMarkNoReply
-                      : undefined
-                  }
-                  onToggle={toggle}
-                  quickActionBusy={moving}
-                  row={row}
-                />
-              )}
+              renderSkeletonRow={renderSkeletonRow}
+              renderRow={renderRow}
               rows={list.rows}
               selectedCount={selectedCount}
               selection={selection}
@@ -1327,6 +1426,7 @@ const ApplicationRow = memo(function ApplicationRow(
   },
 ) {
   const { row } = props;
+  const detailId = useListDetailRegionId();
   const shows = (column: Column) => props.columns.includes(column);
   const status = describeStatus(row);
   const tags = shows("tags") && row.tags.length > 0 ? row.tags.join(", ") : "";
@@ -1337,6 +1437,17 @@ const ApplicationRow = memo(function ApplicationRow(
   // Wide rows fill their third column with the next step: the scheduled
   // one, else what the stage waits on, so no row ends in empty width.
   const next = shows("next") ? describeNext(row) : null;
+  // A narrow list has no timing column, so the status column's second line
+  // carries the next step instead of "Since": when it is due, or how long
+  // a Quiet row has gone without news.
+  const narrowNext =
+    timing && next
+      ? row.nextAt
+        ? { text: describeDue(row.nextAt), title: row.nextTitle ?? "" }
+        : row.status === "applied" && next.act
+          ? { text: next.text, title: next.text }
+          : null
+      : null;
   const hasQuickNoReply = Boolean(props.onQuickMarkNoReply);
   return (
     <li
@@ -1352,7 +1463,7 @@ const ApplicationRow = memo(function ApplicationRow(
         onToggle={props.onToggle}
       />
       <SelectableRow
-        aria-controls={LIST_DETAIL_REGION_ID}
+        aria-controls={detailId}
         // Named from its data, the same at every width: the narrow row
         // folds its next step into the status column.
         aria-label={[
@@ -1396,24 +1507,20 @@ const ApplicationRow = memo(function ApplicationRow(
                 {status.label}
               </StatusBadge>
             ) : null}
-            {/* A narrow list has no timing column: the next step, when
-                there is one, takes the "Since" line's place. */}
-            {timing && shows("next") && row.nextAt ? (
+            {narrowNext ? (
               <span
                 className="max-w-full truncate font-medium @2xl/approw:hidden"
-                title={row.nextTitle ?? ""}
+                data-narrow-next
+                title={narrowNext.title}
               >
-                {describeDue(row.nextAt)}
+                {narrowNext.text}
               </span>
             ) : null}
             {shows("since") ? (
               <span
                 className={cn(
                   "text-foreground-soft",
-                  timing &&
-                    shows("next") &&
-                    row.nextAt &&
-                    "hidden @2xl/approw:inline",
+                  narrowNext && "hidden @2xl/approw:inline",
                 )}
               >
                 {describeSince(row)}
@@ -1460,7 +1567,7 @@ const ApplicationRow = memo(function ApplicationRow(
       </SelectableRow>
       {props.onQuickMarkNoReply ? (
         <div
-          className="absolute inset-y-0 right-2 z-10 flex items-center"
+          className="absolute inset-y-0 right-3 z-10 flex items-center"
           data-row-quick-action
         >
           <Button
@@ -1495,7 +1602,7 @@ const ApplicationRow = memo(function ApplicationRow(
  */
 function applicationRowGridClassName(stage: boolean, timing: boolean) {
   return cn(
-    "grid w-full items-center gap-3 rounded-none border-x-0 border-t-0 border-b border-b-(--surface-panel-border) pr-3 text-left text-sm focus-visible:z-10",
+    "grid w-full items-center gap-3 rounded-none border-x-0 border-t-0 border-b border-b-(--surface-panel-border) pr-4 text-left text-sm focus-visible:z-10",
     stage && timing
       ? "grid-cols-[minmax(8rem,1fr)_9.5rem] @2xl/approw:grid-cols-[minmax(10rem,1fr)_9.5rem_minmax(11rem,1fr)]"
       : stage
@@ -1606,7 +1713,7 @@ function useFirstApplicationStep(empty: boolean): {
     return {
       label: `See ${plural(stages.shortlisted, "shortlisted job")}`,
       detail:
-        "Once a resume is written, you can select Apply. Resume approval is optional.",
+        "Choose a job and select Apply. Resume approval is optional except for Aggressive drafts.",
       to: "/job-finder/review-queue",
     };
   if (stages && stages.found > 0)

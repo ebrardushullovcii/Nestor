@@ -2290,6 +2290,229 @@ test("the Speed level's limit sets how many waiting pages stay live", async () =
   ]);
 });
 
+function addWaitingForms(
+  state: ReturnType<typeof makeBrowser>["state"],
+  count: number,
+  prefix = "app",
+): string[] {
+  const owners: string[] = [];
+  for (let i = 1; i <= count; i += 1) {
+    const owner = `${prefix}-${i}`;
+    const tabId = `tab-${owner}`;
+    state.pageMap.set(tabId, { id: tabId, contents: makeContents(tabId) });
+    state.ownedTabs.set(owner, new Set([tabId]));
+    owners.push(owner);
+  }
+  return owners;
+}
+
+test("12 waiting forms enforce Maximum (10), Faster (6), and Standard (3) caps across extra jobs and preset drops", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 12);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(10);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  await browser.reduceWaitingFormMemory();
+  expect([...state.ownedTabs.keys()]).toEqual(owners.slice(2));
+  expect(reclaimed).toEqual(["app-1", "app-2"]);
+
+  // Extra 13th job under Maximum (10) reclaims app-3 and keeps 10 live.
+  const [extra] = addWaitingForms(state, 1, "extra");
+  browser.markPreparedForm(extra!);
+  await browser.reduceWaitingFormMemory();
+  expect(state.ownedTabs.size).toBe(10);
+  expect(reclaimed).toEqual(["app-1", "app-2", "app-3"]);
+
+  // Preset drop: Maximum (10) -> Faster (6).
+  browser.setLiveWaitingPageLimit(6);
+  await browser.reduceWaitingFormMemory();
+  expect(state.ownedTabs.size).toBe(6);
+  expect(reclaimed).toEqual([
+    "app-1",
+    "app-2",
+    "app-3",
+    "app-4",
+    "app-5",
+    "app-6",
+    "app-7",
+  ]);
+
+  // Preset drop: Faster (6) -> Standard (3).
+  browser.setLiveWaitingPageLimit(3);
+  await browser.reduceWaitingFormMemory();
+  expect(state.ownedTabs.size).toBe(3);
+  expect([...state.ownedTabs.keys()]).toEqual(["app-11", "app-12", "extra-1"]);
+});
+
+test("concurrent reduceWaitingFormMemory does not drop a preset reduction or newly settled form arriving mid-reclaim", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 11);
+  const firstGate = deferred();
+  let firstEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    firstEntered = resolve;
+  });
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer(async (owner, canDiscard) => {
+    if (!canDiscard()) return false;
+    if (owner === "app-1") {
+      firstEntered();
+      await firstGate.promise;
+    }
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return true;
+  });
+  browser.setLiveWaitingPageLimit(10);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  await entered;
+
+  // While app-1 is mid-reclaim, drop preset to Standard (3) and settle a 12th form.
+  browser.setLiveWaitingPageLimit(3);
+  const [twelfth] = addWaitingForms(state, 1, "late");
+  browser.markPreparedForm(twelfth!);
+  const callerAfterDrop = browser.reduceWaitingFormMemory();
+
+  firstGate.resolve();
+  await callerAfterDrop;
+
+  expect(state.ownedTabs.size).toBe(3);
+  expect([...state.ownedTabs.keys()]).toEqual(["app-10", "app-11", "late-1"]);
+  expect(reclaimed).toHaveLength(9);
+});
+
+test("5-second time-slice yield continues remaining reclaims on later slices and stops with no idle busy loop", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 12);
+    const reclaim = vi.fn(async (owner: string, canDiscard: () => boolean) => {
+      if (!canDiscard()) return false;
+      await new Promise((resolve) => setTimeout(resolve, 2_600));
+      browser.releaseOwnedTabs(owner);
+      return true;
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    browser.setLiveWaitingPageLimit(12);
+    for (const owner of owners) browser.markPreparedForm(owner);
+    expect(reclaim).not.toHaveBeenCalled();
+
+    // Drop to Standard (3): 9 forms * 2.6s = 23.4s across multiple 5s slices.
+    browser.setLiveWaitingPageLimit(3);
+    await vi.runAllTimersAsync();
+
+    expect(state.ownedTabs.size).toBe(3);
+    expect([...state.ownedTabs.keys()]).toEqual([
+      "app-10",
+      "app-11",
+      "app-12",
+    ]);
+    expect(reclaim).toHaveBeenCalledTimes(9);
+
+    // Idle time afterwards must not trigger any busy loop or extra reclaims.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reclaim).toHaveBeenCalledTimes(9);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("time-slice continuation under memory pressure is not throttled and stops once remaining forms are deferred", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 3);
+    const reclaim = vi.fn(async (owner: string, canDiscard: () => boolean) => {
+      if (!canDiscard()) return false;
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      if (owner === "app-1") {
+        browser.releaseOwnedTabs(owner);
+        return true;
+      }
+      return false;
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    browser.setLiveWaitingPageLimit(3);
+    for (const owner of owners) browser.markPreparedForm(owner);
+    const baseMemory = browser.getWaitingFormMemory();
+    vi.spyOn(browser, "getWaitingFormMemory").mockImplementation(() => ({
+      ...baseMemory,
+      totalBytes: baseMemory.budgetBytes + 1,
+      overBudget: true,
+    }));
+
+    const firstCall = browser.reduceWaitingFormMemory();
+    await vi.runAllTimersAsync();
+    await firstCall;
+
+    expect(reclaim.mock.calls.map(([owner]) => owner)).toEqual([
+      "app-1",
+      "app-2",
+      "app-3",
+    ]);
+    expect([...state.ownedTabs.keys()]).toEqual(["app-2", "app-3"]);
+
+    // Deferred forms do not spin an idle loop before the cleanup interval elapses.
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(reclaim).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closing browser cancels pending time-slice continuation cleanly", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 6);
+    const reclaim = vi.fn(async (owner: string, canDiscard: () => boolean) => {
+      if (!canDiscard()) return false;
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      browser.releaseOwnedTabs(owner);
+      return true;
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    browser.setLiveWaitingPageLimit(6);
+    for (const owner of owners) browser.markPreparedForm(owner);
+
+    browser.setLiveWaitingPageLimit(3);
+    // Let slice 1 finish app-1 (6s > 5s) and schedule continuation timer.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(reclaim).toHaveBeenCalledTimes(1);
+
+    await browser.close("requested");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reclaim).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("reclaimed forms whose native tabs close asynchronously are not double-reclaimed or over-evicted across follow-up passes", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 6);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    // Simulate Electron closing the native tab asynchronously on a later tick:
+    // ownedTabs still holds `owner` when reduceWaitingFormMemory continues.
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  await browser.reduceWaitingFormMemory();
+  // Follow-up pass before native `destroyed` fires must not double-reclaim or touch app-4..app-6.
+  await browser.reduceWaitingFormMemory();
+  expect(reclaimed).toEqual(["app-1", "app-2", "app-3"]);
+});
+
 test("only idle retained pages freeze; active source loading stays awake", async () => {
   const { browser, state, pages } = makeBrowser();
   state.ownedTabs.set("result", new Set(["prepared"]));
@@ -2577,4 +2800,148 @@ test("a native send notification during the runtime rename keeps its original at
   expect(state.personTabs.has("prepared")).toBe(true);
   expect(state.ownedTabs.get("old")).toEqual(new Set(["prepared"]));
   expect(rename).toHaveBeenCalledExactlyOnceWith("target_site", "next", "old");
+});
+
+test("native person-held form capture, guard handoff, debounced edit sync, and pre-close flush preserve edits without CDP", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state, pages } = makeBrowser();
+    state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+    state.heldTabs.set("prepared", ["application_4_attempt_1"]);
+    state.personInputTabs.add("prepared");
+    state.personInputAt.set("prepared", Date.now());
+    const contents = pages.get("prepared")!;
+    const rawValue = {
+      url: "https://jobs.example.test/apply/4",
+      structure: "{}",
+      fields: [],
+    };
+    contents.executeJavaScript.mockResolvedValue(rawValue as never);
+
+    // Native handoff opens prepare-only guard on all frames without reattaching CDP.
+    expect(browser.isApplicationPageHeldByPerson("application_4_attempt_1")).toBe(
+      true,
+    );
+    await expect(
+      browser.ensureApplicationPageOpenForPerson("application_4_attempt_1"),
+    ).resolves.toBe(true);
+    expect(
+      contents.mainFrame.framesInSubtree[0]!.executeJavaScript,
+    ).toHaveBeenCalled();
+
+    // Single-frame capture returns captured; multi-frame returns unsupported; loading returns unavailable.
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => ({})"),
+    ).resolves.toEqual({ status: "captured", value: rawValue });
+
+    contents.executeJavaScript.mockResolvedValueOnce(null as never);
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => null"),
+    ).resolves.toEqual({ status: "unsupported" });
+
+    contents.mainFrame.framesInSubtree.push({
+      url: "https://frame.example.test/",
+      executeJavaScript: vi.fn(() => Promise.resolve(undefined)),
+    });
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => ({})"),
+    ).resolves.toEqual({ status: "unsupported" });
+    contents.mainFrame.framesInSubtree.pop();
+
+    vi.spyOn(contents, "isLoading").mockReturnValueOnce(true);
+    await expect(
+      browser.captureNativePreparedForm("application_4_attempt_1", "() => ({})"),
+    ).resolves.toEqual({ status: "unavailable" });
+
+    // Shutdown/close flushes live person-held forms BEFORE clearing runtime recovery or closing pages.
+    const order: string[] = [];
+    const persister = vi.fn((owner: string) => {
+      expect(contents.isDestroyed()).toBe(false);
+      order.push(`flush:${owner}`);
+      return Promise.resolve();
+    });
+    browser.setPreparedFormPersister(persister);
+    browser.setApplicationTabsClosedHandler((owner) => {
+      if (owner === null) order.push("tabs_closed_null");
+    });
+    contents.close.mockImplementation(() => {
+      order.push("page_close");
+    });
+
+    // Debounced input sync fires after 300ms.
+    (
+      browser as unknown as { notePersonInput(tabId: string): void }
+    ).notePersonInput("prepared");
+    expect(persister).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(persister).toHaveBeenCalledTimes(1);
+    order.length = 0;
+
+    // Close flushes before clearing recovery or closing the page.
+    await browser.close("window_closed");
+    expect(order).toEqual([
+      "flush:application_4_attempt_1",
+      "tabs_closed_null",
+      "page_close",
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("close_tab flushes a person-held edited form before closing its native tab", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+  state.heldTabs.set("prepared", ["application_4_attempt_1"]);
+  state.personInputTabs.add("prepared");
+  state.personInputAt.set("prepared", Date.now());
+  const order: string[] = [];
+  browser.setPreparedFormPersister((owner) => {
+    expect(pages.get("prepared")!.isDestroyed()).toBe(false);
+    order.push(`flush:${owner}`);
+    return Promise.resolve();
+  });
+  pages.get("prepared")!.close.mockImplementation(() => {
+    order.push("close_page");
+  });
+
+  await browser.command({ type: "close_tab", tabId: "prepared" });
+  expect(order).toEqual(["flush:application_4_attempt_1", "close_page"]);
+});
+
+test("captureNativePreparedForm aborts on mid-read rename or send evidence, and noteBoundSend immediately triggers persister", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("old", new Set(["prepared"]));
+  state.heldTabs.set("prepared", ["old"]);
+  state.personInputTabs.add("prepared");
+  state.personInputAt.set("prepared", Date.now());
+  const contents = pages.get("prepared")!;
+  const rawValue = { url: "https://jobs.example.test/apply/4", structure: "{}", fields: [] };
+
+  // Mid-read ownership rename makes capture return unavailable.
+  contents.executeJavaScript.mockImplementationOnce((() => {
+    browser.transferOwnedTabs("old", "next");
+    return Promise.resolve(rawValue);
+  }) as never);
+  await expect(
+    browser.captureNativePreparedForm("old", "() => ({})"),
+  ).resolves.toEqual({ status: "unavailable" });
+
+  // Mid-read send evidence makes capture return unavailable and noteBoundSend triggers immediate sync.
+  const synced: string[] = [];
+  browser.setPreparedFormPersister((owner) => {
+    synced.push(owner);
+    return Promise.resolve();
+  });
+  const native = browser as unknown as { noteBoundSend(id: string): void };
+  contents.executeJavaScript.mockImplementationOnce((() => {
+    native.noteBoundSend("prepared");
+    return Promise.resolve(rawValue);
+  }) as never);
+  await expect(
+    browser.captureNativePreparedForm("next", "() => ({})"),
+  ).resolves.toEqual({ status: "unavailable" });
+  expect(browser.ownerHasSendEvidence("next")).toBe(true);
+  await Promise.resolve();
+  expect(synced).toEqual(["next"]);
 });

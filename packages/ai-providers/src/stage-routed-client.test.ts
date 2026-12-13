@@ -180,6 +180,8 @@ describe("dynamic stage-routed AI client", () => {
 
     const client = createDynamicStageRoutedJobFinderAiClient(() => config);
     expect(client.getStatus().model).toBe("deepseek-v4.1-flash");
+    expect(client.getStatus("apply").model).toBe("gpt-6.2-sol");
+    expect(client.getStatus("writing").model).toBe("deepseek-v4.1-flash");
 
     await client.chatWithTools!([{ role: "user", content: "scan" }], [], {
       reasoningTask: "search",

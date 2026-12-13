@@ -11,6 +11,7 @@ import {
   isResumeTemplateApplyEligible,
   type EmployerNeedsYouSummary,
   type ResumeTemplateDefinition,
+  type JobListQuery,
   type JobListQueryInput,
   type ShortlistedPage,
   type ResumeCommandName,
@@ -124,6 +125,109 @@ export function assistantJobListPage(
   };
 }
 
+const ASSISTANT_STAGE_NAMES: Record<JobListQuery["stage"], string> = {
+  found: "Find jobs",
+  hidden: "Find jobs (Hidden)",
+  shortlisted: "Shortlisted (To review and Approved)",
+  resume: "Shortlisted (Approved)",
+  applied: "Applications",
+};
+
+function describeJobQuery(query: JobListQuery): string {
+  const filters = [
+    query.text.trim() ? `text "${query.text.trim()}"` : null,
+    query.minFit !== null ? `fit ${query.minFit}+` : null,
+    query.searchId ? `search ${query.searchId}` : null,
+    query.sourceIds ? `${query.sourceIds.length} source ids` : null,
+    query.posted === undefined
+      ? null
+      : query.posted === "undated"
+        ? "no posted date"
+        : "since" in query.posted
+          ? `posted since ${query.posted.since}`
+          : `posted before ${query.posted.before}`,
+    query.review ? `review ${query.review}` : null,
+    query.shortlistStatus ? `status ${query.shortlistStatus}` : null,
+    query.workModes.length ? `work modes ${query.workModes.join("/")}` : null,
+  ].filter((part): part is string => part !== null);
+  const stage = ASSISTANT_STAGE_NAMES[query.stage];
+  return filters.length
+    ? `in ${stage} matching ${filters.join(", ")}`
+    : `in ${stage} (no other filter)`;
+}
+
+/**
+ * One list_jobs/list_shortlisted page for chat, with a receipt that names the
+ * query it answered, so an empty or past-the-end page reads as exactly that.
+ * Desktop and the eval world share it.
+ */
+export function assistantJobListResult(
+  store: JobStore,
+  input: JobListQueryInput,
+): {
+  page: JobListPage;
+  label: string;
+  summary: string;
+  data: AssistantJobListPage;
+} {
+  const query = JobListQuerySchema.parse(input);
+  const page = readAssistantJobs(store, query);
+  const data = assistantJobListPage(store, page);
+  const scope = describeJobQuery(query);
+  const total = `${page.total}${page.totalCapped ? "+" : ""}`;
+  const jobs = `${total} ${page.total === 1 && !page.totalCapped ? "job" : "jobs"}`;
+  const belowFloor =
+    query.minFit !== null && page.belowFloor
+      ? ` ${page.belowFloor}${page.belowFloorCapped ? "+" : ""} more scored below fit ${query.minFit}.`
+      : "";
+  const summary =
+    page.total === 0
+      ? `No jobs ${scope}.${belowFloor}`
+      : page.rows.length === 0
+        ? `No rows on this page: the cursor is past the last of the ${jobs} ${scope}.`
+        : `${jobs} ${scope}. This page has ${page.rows.length}${page.nextCursor ? "; pass nextCursor for more" : page.rows.length === page.total ? "" : ", the last page"}.${belowFloor}`;
+  const approvals =
+    page.rows.length && (query.stage === "shortlisted" || query.stage === "resume")
+      ? ` Resumes approved on this page: ${data.rows.filter((row) => row.resumeStatus === "approved").length} of ${page.rows.length}.`
+      : "";
+  return {
+    page,
+    label: `Jobs ${scope}${page.rows.length < page.total ? ` (one page: ${page.rows.length} of ${total})` : ""}`.slice(
+      0,
+      200,
+    ),
+    summary: `${summary}${approvals} Its counts are unfiltered stage totals.`,
+    data,
+  };
+}
+
+/**
+ * Why this job has no saved resume to export as a PDF, or null when it has
+ * one: the same precondition `ResumeService.exportPdf` holds, stated with the
+ * job's real state so the screen and chat both hear the actual reason.
+ */
+function resumeExportMissingReason({
+  job,
+  resume,
+}: Pick<ResumeCommandOutputs["get_resume"], "job" | "resume">):
+  | string
+  | null {
+  if (resume?.draft) return null;
+  const name = `${job.title} at ${job.company}`;
+  const nothing = "No PDF was exported and no file was written.";
+  if (!resume)
+    return `${name} has no saved resume. ${nothing}${
+      job.stage === "found" || job.stage === "hidden"
+        ? " The job is in Find jobs."
+        : ""
+    }`;
+  if (resume.state === "queued" || resume.state === "writing")
+    return `${name}'s resume is still being written, so there is no saved draft yet. ${nothing}`;
+  if (resume.state === "failed")
+    return `Writing ${name}'s resume failed, so there is no saved draft. ${nothing}`;
+  return `${name} uses the imported resume file as is (level ${resume.level}), so there is no written resume to export. ${nothing}`;
+}
+
 type Handlers = {
   [K in ResumeCommandName]: (
     input: z.output<(typeof RESUME_COMMANDS)[K]["input"]>,
@@ -164,11 +268,17 @@ export function createResumeCommandRunner(
       (await service()).undoLevel(jobId, changeId),
     rewrite_resume: async ({ jobId, expectedFailedAt }) =>
       (await service()).rewrite(jobId, expectedFailedAt),
-    approve_resume: async ({ jobId }) => (await service()).approve(jobId),
+    approve_resume: async ({ jobId, expectedUpdatedAt }) =>
+      (await service()).approve(jobId, expectedUpdatedAt),
     export_resume_pdf: async ({ jobId }) => {
+      // Only a saved draft can become a PDF; say so before any Save dialog
+      // opens, so nobody picks a location for a file that cannot be written.
+      const resumes = await service();
+      const missing = resumeExportMissingReason(resumes.get(jobId));
+      if (missing) throw new Error(missing);
       if (!exportPdf)
         throw new Error("PDF export needs the app's file chooser.");
-      return exportPdf(await service(), jobId);
+      return exportPdf(resumes, jobId);
     },
     undo_resume_change: async ({ jobId, changeId }) =>
       (await service()).undoChange(jobId, changeId),
@@ -232,6 +342,7 @@ export function createResumeCommandReads(
         ...page,
         statusCounts: resumes.statusCounts(query),
         readyResumeCount: resumes.countReady(query),
+        readyAggressiveResumeCount: resumes.countReadyAggressive(query),
         resumeRetryCounts: resumes.retryCounts(query),
         bulkApplyReadyCount: bulkReadyCompanies.length,
         bulkApplyReadyWithoutEmployerBlockersCount: unblockedBulkCount,

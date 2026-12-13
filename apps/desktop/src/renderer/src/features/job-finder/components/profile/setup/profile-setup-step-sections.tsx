@@ -3,6 +3,7 @@ import { fullCountryName } from "../../../lib/country-name";
 import { SetupSites } from "@renderer/features/job-lists/setup-sites";
 import { useId, useRef, type ReactNode } from "react";
 import { cn } from "@renderer/lib/cn";
+import { ProfileSetupImportErrorAlert } from "./profile-setup-import-error-alert";
 import { formatProfileSetupReviewValue } from "./profile-setup-screen-helpers";
 import {
   type CandidateProfile,
@@ -180,6 +181,8 @@ function describeImportedProfile(profile: CandidateProfile): string[] {
 
 export function ProfileSetupImportStep(props: {
   importDisabledReason?: string | null;
+  importError?: string | null;
+  onDismissImportError?: () => void;
   interruptedImportMessage?: string | null;
   interruptedImportFileName?: string | null;
   /** Imports that file again from the copy the stopped import saved. */
@@ -239,6 +242,22 @@ export function ProfileSetupImportStep(props: {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 pt-6">
+        {props.importError &&
+        !props.isImportResumePending &&
+        !(
+          props.interruptedImportMessage &&
+          props.importError.includes(props.interruptedImportMessage)
+        ) ? (
+          <ProfileSetupImportErrorAlert
+            keptResumeFileName={
+              props.profile.baseResume.extractionStatus === "ready"
+                ? props.profile.baseResume.fileName
+                : null
+            }
+            message={props.importError}
+            onDismiss={props.onDismissImportError}
+          />
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
             <p className="text-(length:--text-tiny) text-muted-foreground">
@@ -904,7 +923,10 @@ export function ProfileSetupTargetingStep(props: {
           }
         >
           <div className="grid gap-(--gap-content) pt-4 md:grid-cols-2 md:items-start">
-            <ProfilePayFields preferencesForm={props.preferencesForm} />
+            <ProfilePayFields
+              idPrefix="profile-setup-field-search-preferences"
+              preferencesForm={props.preferencesForm}
+            />
           </div>
         </Disclosure>
 

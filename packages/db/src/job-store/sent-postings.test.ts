@@ -1063,7 +1063,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
         sourceId: "remote",
         company: "MergeCo",
         title: "Backend Engineer II",
-        applyUrl: "https://jobs.ashby.test/mergeco/revised-role/application",
+        applyUrl:
+          "https://jobs.ashby.test/mergeco/11111111-1111-4111-8111-111111111111/application",
       }),
       posting({
         url: "https://www.nomads.test/jobs/same-post-mixed-1",
@@ -1075,7 +1076,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
         sourceId: "remote",
         company: "KeepCo",
         title: "Platform Engineer II",
-        applyUrl: "https://jobs.ashby.test/keepco/confirmed-role/application",
+        applyUrl:
+          "https://jobs.ashby.test/keepco/33333333-3333-4333-8333-333333333333/application",
       }),
     ],
   }).added as [number, number, number, number];
@@ -1086,7 +1088,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
     allowedJobIds: [revisedJob, mixedJob],
     applicationId: 201,
     keySuffix: "sp_rev",
-    destinationUrl: "https://jobs.ashby.test/mergeco/revised-role/application",
+    destinationUrl:
+      "https://jobs.ashby.test/mergeco/11111111-1111-4111-8111-111111111111/application",
     reviseTo: "not_submitted",
   });
   await commitGuardedSubmittedAndRevise({
@@ -1094,7 +1097,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
     jobId: mixedJob,
     applicationId: 202,
     keySuffix: "sp_mix_rev",
-    destinationUrl: "https://jobs.ashby.test/keepco/revised-other/application",
+    destinationUrl:
+      "https://jobs.ashby.test/keepco/22222222-2222-4222-8222-222222222222/application",
     reviseTo: "outcome_uncertain",
   });
   await commitGuardedSubmittedAndRevise({
@@ -1102,7 +1106,8 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
     jobId: mixedJob,
     applicationId: 202,
     keySuffix: "sp_mix_ok",
-    destinationUrl: "https://jobs.ashby.test/keepco/confirmed-role/application",
+    destinationUrl:
+      "https://jobs.ashby.test/keepco/33333333-3333-4333-8333-333333333333/application",
   });
 
   const report = mergeSamePostings(store.sql);

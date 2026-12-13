@@ -310,4 +310,44 @@ describe("SettingsApplyingWritingSection", () => {
       maxApplicationsPerEmployerPerWeek: null,
     });
   });
+
+  it("defaults Let Nestor represent me to off without discarding saved declarations, supports affirmative opt-in, and saves selected-job eligibility conflict choice", async () => {
+    const onUpdateAiBehavior = vi
+      .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()
+      .mockResolvedValue(true);
+    renderSection(onUpdateAiBehavior);
+
+    const representSwitch = screen.getByRole("switch", {
+      name: "Let Nestor represent me",
+    });
+    expect(representSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(
+      screen.getByText(/Declarations it may tick for you: 4 of 6 allowed/i),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("radio", { name: /^Ask me once/ }).getAttribute("aria-checked"),
+    ).toBe("true");
+
+    fireEvent.click(representSwitch);
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(1));
+    expect(
+      onUpdateAiBehavior.mock.calls[0]?.[0].aiBehavior?.applying,
+    ).toMatchObject({
+      representMe: true,
+      preApprovedDeclarations: [
+        "truthfulness_certification",
+        "privacy_notice_acknowledgement",
+        "terms_acceptance",
+        "background_check_consent",
+      ],
+    });
+
+    fireEvent.click(screen.getByRole("radio", { name: /^Always apply/ }));
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(2));
+    expect(
+      onUpdateAiBehavior.mock.calls[1]?.[0].aiBehavior?.applying,
+    ).toMatchObject({
+      eligibilityConflictBehavior: "always_apply",
+    });
+  });
 });

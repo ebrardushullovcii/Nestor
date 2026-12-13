@@ -1065,4 +1065,154 @@ describe("SQLite startup and read-time rebasing across all stored document colum
     expect(undoneLevel.pdfPath).toBe(deadOriginal);
     expect(undoneLevel.pdfSha256).toBe(rightSha);
   });
+
+  it("rebases companion docx.filePath in application_details and application_resume_archive and includes them in pdfPathsInUse and resumePathsByHash", () => {
+    const profileDir = createTempProfileDir();
+    const activePdfContent = "%PDF-1.4 active-pdf\n";
+    const activeDocxContent = "PK\x03\x04active-docx";
+    const archivedPdfContent = "%PDF-1.4 archived-pdf\n";
+    const archivedDocxContent = "PK\x03\x04archived-docx";
+    const activePdf = writeProfileFile(
+      profileDir,
+      "documents/resumes/applications/2001_u1/jamie-resume.pdf",
+      activePdfContent,
+    );
+    const activeDocx = writeProfileFile(
+      profileDir,
+      "documents/resumes/applications/2001_u2/jamie-resume.docx",
+      activeDocxContent,
+    );
+    const archivedPdf = writeProfileFile(
+      profileDir,
+      "documents/resumes/applications/2000_u1/jamie-v1.pdf",
+      archivedPdfContent,
+    );
+    const archivedDocx = writeProfileFile(
+      profileDir,
+      "documents/resumes/applications/2000_u2/jamie-v1.docx",
+      archivedDocxContent,
+    );
+    const activePdfSha = sha256(activePdfContent);
+    const activeDocxSha = sha256(activeDocxContent);
+    const archivedPdfSha = sha256(archivedPdfContent);
+    const archivedDocxSha = sha256(archivedDocxContent);
+
+    const dbPath = path.join(profileDir, "job-finder.sqlite");
+    const seed = openJobStore(dbPath);
+    stores.push(seed);
+    const [jobId] = seed.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Engineer",
+          company: "Acme",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://jobs.example.test/1",
+          applyUrl: null,
+          sourceId: "board",
+          sourceLabel: "Board",
+          sourceJobId: "1",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Build systems.",
+        },
+      ],
+    }).ids;
+    seed
+      .sql(
+        `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+         VALUES(10,?,'autonomous_submit','submitted',2,1,2)`,
+      )
+      .run(jobId!);
+    seed
+      .sql(
+        `INSERT INTO application_details(application_id,attempt,resume_artifact_json,profile_digest)
+         VALUES(10,2,?,'digest')`,
+      )
+      .run(
+        JSON.stringify({
+          id: "resume_1_active",
+          jobId: String(jobId!),
+          source: "tailored_export",
+          fileName: "jamie-resume.pdf",
+          filePath:
+            "C:\\Users\\jamie\\NestorLive\\documents\\resumes\\applications\\2001_u1\\jamie-resume.pdf",
+          sha256: activePdfSha,
+          docx: {
+            fileName: "jamie-resume.docx",
+            filePath:
+              "C:\\Users\\jamie\\NestorLive\\documents\\resumes\\applications\\2001_u2\\jamie-resume.docx",
+            sha256: activeDocxSha,
+          },
+          approvedAt: "2026-12-13T10:00:00.000Z",
+        }),
+      );
+    seed
+      .sql(
+        `INSERT INTO application_resume_archive(application_id,attempt,resume_artifact_json)
+         VALUES(10,1,?)`,
+      )
+      .run(
+        JSON.stringify({
+          id: "resume_1_archived",
+          jobId: String(jobId!),
+          source: "tailored_export",
+          fileName: "jamie-v1.pdf",
+          filePath:
+            "/Users/old-mac/NestorLive/documents/resumes/applications/2000_u1/jamie-v1.pdf",
+          sha256: archivedPdfSha,
+          docx: {
+            fileName: "jamie-v1.docx",
+            filePath:
+              "/Users/old-mac/NestorLive/documents/resumes/applications/2000_u2/jamie-v1.docx",
+            sha256: archivedDocxSha,
+          },
+          approvedAt: "2026-12-13T09:00:00.000Z",
+        }),
+      );
+    seed.close();
+    stores.pop();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    const applications = createApplicationStore(reopened);
+    const resumes = createResumeStore(reopened);
+
+    expect(applications.getResumeArtifact(10, 2)).toMatchObject({
+      filePath: activePdf,
+      docx: {
+        fileName: "jamie-resume.docx",
+        filePath: activeDocx,
+        sha256: activeDocxSha,
+      },
+    });
+    expect(applications.getResumeArtifact(10, 1)).toMatchObject({
+      filePath: archivedPdf,
+      docx: {
+        fileName: "jamie-v1.docx",
+        filePath: archivedDocx,
+        sha256: archivedDocxSha,
+      },
+    });
+
+    const pathsInUse = resumes.pdfPathsInUse();
+    expect(pathsInUse).toContain(activePdf);
+    expect(pathsInUse).toContain(activeDocx);
+    expect(pathsInUse).toContain(archivedPdf);
+    expect(pathsInUse).toContain(archivedDocx);
+
+    expect(applications.resumePathsByHash(jobId!, activeDocxSha)).toEqual([
+      activeDocx,
+    ]);
+    expect(applications.resumePathsByHash(jobId!, archivedDocxSha)).toEqual([
+      archivedDocx,
+    ]);
+  });
 });

@@ -387,12 +387,18 @@ function normalizeCompensationCompatibility(
           maximum: value.targetSalaryUsd,
           interval: "year" as const,
           currency: value.salaryCurrency,
-          currencyStatus: "inherited" as const,
+          currencyStatus: value.salaryCurrency
+            ? ("inherited" as const)
+            : ("needs_clarification" as const),
         }
       : value.compensation;
   const comparableAsUsd =
     compensation.currency === "USD" &&
     compensation.currencyStatus !== "needs_clarification";
+  const needsCurrencyClarification =
+    compensation.currencyStatus === "needs_clarification" &&
+    compensation.currency === null &&
+    (compensation.minimum !== null || compensation.maximum !== null);
 
   return {
     ...value,
@@ -402,7 +408,7 @@ function normalizeCompensationCompatibility(
             compensation.minimum,
             compensation.interval,
           )
-        : compensationWasProvided
+        : compensationWasProvided || needsCurrencyClarification
           ? null
           : value.minimumSalaryUsd,
     targetSalaryUsd:
@@ -411,12 +417,13 @@ function normalizeCompensationCompatibility(
             compensation.maximum,
             compensation.interval,
           )
-        : compensationWasProvided
+        : compensationWasProvided || needsCurrencyClarification
           ? null
           : value.targetSalaryUsd,
-    salaryCurrency: compensationWasProvided
-      ? compensation.currency
-      : (compensation.currency ?? value.salaryCurrency),
+    salaryCurrency:
+      compensationWasProvided || needsCurrencyClarification
+        ? compensation.currency
+        : (compensation.currency ?? value.salaryCurrency),
     compensation,
   };
 }
@@ -1180,6 +1187,8 @@ export const JobPostingSchema = z.object({
     .object({
       category: ListingRejectionCategorySchema,
       reason: NonEmptyStringSchema,
+      /** Optional typed subkind for `person_exclusion` so language conflicts stay distinct from duplicates and cooldowns without text sniffing. */
+      exclusionKind: z.enum(["duplicate", "cooldown", "language"]).optional(),
     })
     .nullable()
     .optional(),

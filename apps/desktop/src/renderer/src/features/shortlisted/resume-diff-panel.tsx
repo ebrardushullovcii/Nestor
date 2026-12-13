@@ -1,4 +1,9 @@
-import type { ResumeDraft, ResumeWriterReview } from "@nestor/contracts";
+import type {
+  CandidateProfile,
+  ResumeDraft,
+  ResumeLevel,
+  ResumeWriterReview,
+} from "@nestor/contracts";
 import { Pencil, RotateCcw, Sparkles, X } from "lucide-react";
 import {
   useMemo,
@@ -136,11 +141,31 @@ function WriterSources({
   const edited = line && line.writtenText !== text;
   return (
     <div className="grid min-w-0 gap-1 text-xs">
+      {line?.inferred ? (
+        <div
+          className="grid gap-0.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2 py-1 text-(--warning-text)"
+          data-proposed-assumption={fieldId}
+        >
+          <div className="flex flex-wrap items-center gap-1.5 font-medium">
+            <span>Proposed assumption</span>
+            {edited ? (
+              <span className="font-normal opacity-80">· Edited by you</span>
+            ) : null}
+          </div>
+          {line.assumption ? (
+            <p className="leading-relaxed opacity-90">{line.assumption}</p>
+          ) : (
+            <p className="leading-relaxed opacity-90">
+              Proposed beyond your saved Profile facts.
+            </p>
+          )}
+        </div>
+      ) : null}
       {line ? (
         <details className="rounded-(--radius-field) bg-muted/40 px-2 py-1.5">
           <summary className="cursor-pointer font-medium text-foreground-soft">
             {edited ? "Original writer sources" : "Writer sources"}
-            {line.inferred ? " · AI inference" : ""}
+            {line.inferred ? " · Proposed assumption" : ""}
           </summary>
           <div className="mt-2 grid gap-2">
             {edited && (
@@ -149,6 +174,11 @@ function WriterSources({
                 <p>{line.writtenText}</p>
               </div>
             )}
+            <p className="text-foreground-muted">
+              {line.inferred
+                ? "Draft-only proposal beyond explicitly recorded Profile facts."
+                : "Backed by explicitly recorded Profile facts."}
+            </p>
             {sources(line.jobRefs, "job")}
             {line.evidenceRefs.length ? (
               sources(line.evidenceRefs, "profile")
@@ -194,8 +224,257 @@ function revisionLabel(draft: ResumeDraft, fieldId: string) {
   return fieldId;
 }
 
+function isLanguageSkillsSection(
+  section: ResumeDraft["sections"][number],
+): boolean {
+  return (
+    section.kind === "skills" &&
+    (section.id === "section_languages" ||
+      section.label.trim().toLowerCase().includes("language"))
+  );
+}
+
+type ResolvedField =
+  | {
+      visible: true;
+      kind: "headline" | "summary" | "entry_summary" | "entry_bullet" | "skill";
+      text: string;
+      sectionId?: string;
+      entryId?: string;
+      bulletId?: string;
+    }
+  | { visible: false; kind: null; text: "" };
+
+function resolveCurrentField(
+  draft: ResumeDraft,
+  fieldId: string,
+): ResolvedField {
+  if (fieldId === "headline") {
+    const text = draft.identity?.headline?.trim() ?? "";
+    return text.length > 0
+      ? { visible: true, kind: "headline", text }
+      : { visible: false, kind: null, text: "" };
+  }
+  for (const section of draft.sections) {
+    if (fieldId === `${section.id}:text`) {
+      const text = section.text?.trim() ?? "";
+      return section.included && text.length > 0
+        ? { visible: true, kind: "summary", text, sectionId: section.id }
+        : { visible: false, kind: null, text: "" };
+    }
+    const sectionBullet = section.bullets.find(
+      (bullet) => bullet.id === fieldId,
+    );
+    if (sectionBullet) {
+      const isSkill =
+        (section.kind === "skills" || section.kind === "keywords") &&
+        !isLanguageSkillsSection(section);
+      return section.included && sectionBullet.included
+        ? {
+            visible: true,
+            kind: isSkill ? "skill" : "entry_bullet",
+            text: sectionBullet.text,
+            sectionId: section.id,
+            bulletId: sectionBullet.id,
+          }
+        : { visible: false, kind: null, text: "" };
+    }
+    for (const entry of section.entries) {
+      if (fieldId === `${entry.id}:summary`) {
+        const text = entry.summary?.trim() ?? "";
+        return section.included && entry.included && text.length > 0
+          ? {
+              visible: true,
+              kind: "entry_summary",
+              text,
+              sectionId: section.id,
+              entryId: entry.id,
+            }
+          : { visible: false, kind: null, text: "" };
+      }
+      const entryBullet = entry.bullets.find((bullet) => bullet.id === fieldId);
+      if (entryBullet) {
+        return section.included && entry.included && entryBullet.included
+          ? {
+              visible: true,
+              kind: "entry_bullet",
+              text: entryBullet.text,
+              sectionId: section.id,
+              entryId: entry.id,
+              bulletId: entryBullet.id,
+            }
+          : { visible: false, kind: null, text: "" };
+      }
+    }
+  }
+  return { visible: false, kind: null, text: "" };
+}
+
+function normalizeProposalCompare(value: string | null | undefined): string {
+  return (value ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function isCandidateProfile(
+  profile: ResumeBaseProfile,
+): profile is CandidateProfile {
+  return "experiences" in profile && Array.isArray(profile.experiences);
+}
+
+function resolveRecordedBaseText(
+  draft: ResumeDraft,
+  baseProfile: ResumeBaseProfile | null | undefined,
+  resolved: Extract<ResolvedField, { visible: true }>,
+): string | null {
+  const fromRef = (
+    refs: readonly { sourceId?: string | null; snippet?: string | null }[],
+    sourceId: string,
+  ) => refs.find((ref) => ref.sourceId === sourceId)?.snippet?.trim() || null;
+
+  if (resolved.kind === "headline") {
+    const stored = fromRef(
+      draft.sections.flatMap((section) => section.sourceRefs),
+      "tailor_base:headline",
+    );
+    if (stored) return stored;
+    if (!baseProfile) return null;
+    if (isCandidateProfile(baseProfile)) {
+      return (
+        baseProfile.headline?.trim() ||
+        baseProfile.experiences
+          .find((e) => !e.isDraft && e.isCurrent)
+          ?.title?.trim() ||
+        baseProfile.experiences.find((e) => !e.isDraft)?.title?.trim() ||
+        null
+      );
+    }
+    return baseProfile.fields.headline?.trim() || null;
+  }
+
+  if (resolved.kind === "summary" && resolved.sectionId) {
+    const section = draft.sections.find((s) => s.id === resolved.sectionId);
+    const stored = section
+      ? fromRef(section.sourceRefs, "tailor_base:summary")
+      : null;
+    if (stored) return stored;
+    if (!baseProfile) return null;
+    if (isCandidateProfile(baseProfile)) {
+      return (
+        baseProfile.summary?.trim() ||
+        baseProfile.professionalSummary?.fullSummary?.trim() ||
+        baseProfile.professionalSummary?.shortValueProposition?.trim() ||
+        null
+      );
+    }
+    return (
+      baseProfile.fields.summary?.trim() ||
+      baseProfile.fields["professionalSummary.fullSummary"]?.trim() ||
+      baseProfile.fields["professionalSummary.shortValueProposition"]?.trim() ||
+      null
+    );
+  }
+
+  if (
+    (resolved.kind === "entry_summary" || resolved.kind === "entry_bullet") &&
+    resolved.sectionId &&
+    resolved.entryId
+  ) {
+    const section = draft.sections.find((s) => s.id === resolved.sectionId);
+    const entry = section?.entries.find((e) => e.id === resolved.entryId);
+    if (!entry) return null;
+    if (resolved.kind === "entry_summary") {
+      const stored = fromRef(entry.sourceRefs, "tailor_base:entry_summary");
+      if (stored) return stored;
+      if (baseProfile && isCandidateProfile(baseProfile) && entry.profileRecordId) {
+        const match =
+          baseProfile.experiences.find((e) => e.id === entry.profileRecordId) ??
+          baseProfile.projects.find((p) => p.id === entry.profileRecordId);
+        return match?.summary?.trim() || null;
+      }
+      return null;
+    }
+    const bullet = entry.bullets.find((b) => b.id === resolved.bulletId);
+    if (!bullet) return null;
+    const stored = fromRef(bullet.sourceRefs, "tailor_base:bullet");
+    if (stored) return stored;
+    if (baseProfile && isCandidateProfile(baseProfile) && entry.profileRecordId) {
+      const exp = baseProfile.experiences.find(
+        (e) => e.id === entry.profileRecordId,
+      );
+      const prefix = `experience:${entry.profileRecordId}:achievement:`;
+      for (const ref of bullet.sourceRefs) {
+        if (ref.sourceId?.startsWith(prefix)) {
+          const idx = Number(ref.sourceId.slice(prefix.length));
+          if (
+            exp &&
+            Number.isInteger(idx) &&
+            idx >= 0 &&
+            idx < exp.achievements.length
+          ) {
+            return exp.achievements[idx]?.trim() || null;
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+interface ActiveProposalItem {
+  fieldId: string;
+  kind: Exclude<ResolvedField["kind"], null>;
+  label: string;
+  assumption: string | null;
+  text: string;
+  edited: boolean;
+  sectionId?: string;
+  entryId?: string;
+  bulletId?: string;
+  evidenceRefs: string[];
+  jobRefs: string[];
+}
+
+interface GroupedProposalNote {
+  key: string;
+  assumption: string | null;
+  items: ActiveProposalItem[];
+}
+
+function groupProposalsByNote(
+  items: readonly ActiveProposalItem[],
+): GroupedProposalNote[] {
+  const groups: GroupedProposalNote[] = [];
+  const byNote = new Map<string, GroupedProposalNote>();
+  for (const item of items) {
+    const trimmed = item.assumption?.trim() || null;
+    if (!trimmed) {
+      groups.push({ key: `single:${item.fieldId}`, assumption: null, items: [item] });
+      continue;
+    }
+    const noteKey = normalizeProposalCompare(trimmed);
+    const existing = byNote.get(noteKey);
+    if (existing) {
+      existing.items.push(item);
+    } else {
+      const group: GroupedProposalNote = {
+        key: `note:${noteKey}`,
+        assumption: trimmed,
+        items: [item],
+      };
+      byNote.set(noteKey, group);
+      groups.push(group);
+    }
+  }
+  return groups;
+}
+
 export function ResumeDiffPanel(props: {
   draft: ResumeDraft;
+  level?: ResumeLevel | null;
   baseProfile?: ResumeBaseProfile | null;
   disabled: boolean;
   regenerating: boolean;
@@ -205,12 +484,122 @@ export function ResumeDiffPanel(props: {
   ) => Promise<boolean | void> | boolean | void;
   className?: string;
 }) {
-  const { draft, baseProfile, disabled, regenerating, onChange } = props;
+  const { draft, level, baseProfile, disabled, regenerating, onChange } = props;
   const diff = useMemo(
     () => computeResumeBaseDiff(draft, baseProfile),
     [draft, baseProfile],
   );
   const revision = draft.writerReview?.lastRevision;
+  const hasTrackedReview = Boolean(
+    draft.writerReview && draft.writerReview.lines.length > 0,
+  );
+  const {
+    trackedProseProposals,
+    trackedSkillProposals,
+    recordedSkillKeys,
+  } = useMemo(() => {
+    const seen = new Set<string>();
+    const prose: ActiveProposalItem[] = [];
+    const skills: ActiveProposalItem[] = [];
+    const recordedSkills = new Set<string>();
+    for (const line of draft.writerReview?.lines ?? []) {
+      if (seen.has(line.fieldId)) continue;
+      seen.add(line.fieldId);
+      const current = resolveCurrentField(draft, line.fieldId);
+      if (!current.visible) continue;
+      if (!line.inferred) {
+        if (current.kind === "skill") {
+          recordedSkills.add(current.text.trim().toLowerCase());
+        }
+        continue;
+      }
+      if (current.kind !== "skill") {
+        const baseText = resolveRecordedBaseText(draft, baseProfile, current);
+        if (
+          baseText &&
+          normalizeProposalCompare(current.text) ===
+            normalizeProposalCompare(baseText)
+        ) {
+          continue;
+        }
+      }
+      const item: ActiveProposalItem = {
+        fieldId: line.fieldId,
+        kind: current.kind,
+        label:
+          current.kind === "skill"
+            ? `Skill · ${current.text}`
+            : revisionLabel(draft, line.fieldId),
+        assumption: line.assumption ?? null,
+        text: current.text,
+        edited: current.text !== line.writtenText,
+        ...(current.sectionId ? { sectionId: current.sectionId } : {}),
+        ...(current.entryId ? { entryId: current.entryId } : {}),
+        ...(current.bulletId ? { bulletId: current.bulletId } : {}),
+        evidenceRefs: line.evidenceRefs,
+        jobRefs: line.jobRefs,
+      };
+      if (current.kind === "skill") {
+        skills.push(item);
+      } else {
+        prose.push(item);
+      }
+    }
+    return {
+      trackedProseProposals: prose,
+      trackedSkillProposals: skills,
+      recordedSkillKeys: recordedSkills,
+    };
+  }, [draft, baseProfile]);
+  const trackedSkillKeys = useMemo(
+    () =>
+      new Set(
+        trackedSkillProposals.map((item) => item.text.trim().toLowerCase()),
+      ),
+    [trackedSkillProposals],
+  );
+  const untrackedAddedSkills = useMemo(() => {
+    if (level !== "aggressive") return [];
+    return (diff.skills?.addedSkills ?? []).filter((skill) => {
+      const key = skill.trim().toLowerCase();
+      return !trackedSkillKeys.has(key) && !recordedSkillKeys.has(key);
+    });
+  }, [diff.skills, level, recordedSkillKeys, trackedSkillKeys]);
+  const nonProposedAddedSkills = useMemo(() => {
+    if (level === "aggressive") return [];
+    return (diff.skills?.addedSkills ?? []).filter(
+      (skill) => !trackedSkillKeys.has(skill.trim().toLowerCase()),
+    );
+  }, [diff.skills, level, trackedSkillKeys]);
+  const groupedSummaryProposals = useMemo(
+    () =>
+      groupProposalsByNote([
+        ...trackedProseProposals,
+        ...trackedSkillProposals,
+      ]),
+    [trackedProseProposals, trackedSkillProposals],
+  );
+  const groupedTrackedSkillProposals = useMemo(
+    () => groupProposalsByNote(trackedSkillProposals),
+    [trackedSkillProposals],
+  );
+  const totalAssumptions =
+    groupedSummaryProposals.length + untrackedAddedSkills.length;
+  const showAssumptionsSummary =
+    level === "aggressive" ||
+    trackedProseProposals.length > 0 ||
+    trackedSkillProposals.length > 0;
+  const fallbackSkillsSectionId = useMemo(
+    () =>
+      diff.skills?.sectionId ??
+      draft.sections.find(
+        (section) =>
+          (section.kind === "skills" || section.kind === "keywords") &&
+          !isLanguageSkillsSection(section),
+      )?.id ??
+      null,
+    [diff.skills, draft.sections],
+  );
   // Titles, dates and other fields without a base comparison still have
   // citations. Show them with the revision, once per field.
   const comparedFields = new Set<string>();
@@ -220,6 +609,9 @@ export function ResumeDiffPanel(props: {
     if (group.summaryChange) comparedFields.add(`${group.entryId}:summary`);
     for (const bullet of group.bulletChanges)
       if (bullet.kind !== "hidden") comparedFields.add(bullet.bulletId);
+  }
+  for (const item of trackedSkillProposals) {
+    comparedFields.add(item.fieldId);
   }
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -274,6 +666,93 @@ export function ResumeDiffPanel(props: {
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs [overflow-wrap:anywhere]">
+        {showAssumptionsSummary ? (
+          <section
+            className="grid gap-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-2 text-(--warning-text)"
+            data-aggressive-assumptions-summary
+          >
+            {!hasTrackedReview && level === "aggressive" ? (
+              <div className="grid gap-0.5">
+                <span className="font-semibold">
+                  Aggressive draft — proposal notes unavailable
+                </span>
+                <p className="leading-relaxed opacity-90">
+                  This older draft has no saved per-claim proposal notes. Compare
+                  it with your Profile before approving, or rewrite it to see
+                  what the writer inferred.
+                </p>
+              </div>
+            ) : (
+              <div className="grid gap-0.5">
+                <span className="font-semibold">
+                  {totalAssumptions > 0
+                    ? `Proposed assumptions (${totalAssumptions.toLocaleString()})`
+                    : "Proposed assumptions (0)"}
+                </span>
+                <p className="leading-relaxed opacity-90">
+                  {totalAssumptions > 0
+                    ? "These suggestions are never saved to your Profile. Check each place they appear."
+                    : "The writer has no remaining suggestions to check. Review the draft before approving."}
+                </p>
+              </div>
+            )}
+            {groupedSummaryProposals.length > 0 ? (
+              <ul className="grid gap-1.5 border-t border-(--warning-border)/50 pt-1.5">
+                {groupedSummaryProposals.map((group) => (
+                  <li
+                    key={group.key}
+                    className="grid gap-1 rounded bg-background/60 px-2 py-1.5 text-foreground"
+                    data-shared-assumption-group={
+                      group.items.length > 1 ? "true" : undefined
+                    }
+                  >
+                    {group.assumption ? (
+                      <p className="font-medium leading-relaxed text-(--warning-text)">
+                        {group.assumption}
+                      </p>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-1 text-foreground-soft">
+                      {group.items.map((item, idx) => (
+                        <span
+                          key={item.fieldId}
+                          className="inline-flex items-center gap-1"
+                        >
+                          {idx > 0 ? (
+                            <span
+                              aria-hidden
+                              className="text-foreground-muted"
+                            >
+                              ·
+                            </span>
+                          ) : null}
+                          <span className="font-medium">{item.label}</span>
+                          {item.edited ? (
+                            <span className="font-normal text-foreground-muted">
+                              (edited)
+                            </span>
+                          ) : null}
+                        </span>
+                      ))}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {untrackedAddedSkills.length > 0 ? (
+              <div className="grid gap-0.5 border-t border-(--warning-border)/50 pt-1.5">
+                <span className="font-medium">
+                  Skills not in your Profile ({untrackedAddedSkills.length}):{" "}
+                  {untrackedAddedSkills.join(", ")}
+                </span>
+                <p className="opacity-90">
+                  Manage skill chips in Skills below; removing a skill chip does
+                  not rewrite prose elsewhere.
+                </p>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
         {diff.appliedNote ? (
           <div
             className="rounded-(--radius-field) border border-(--surface-panel-border) bg-muted/40 px-2.5 py-1.5 text-xs text-foreground-soft"
@@ -753,7 +1232,7 @@ export function ResumeDiffPanel(props: {
           </section>
         ) : null}
 
-        {diff.skills ? (
+        {diff.skills || trackedSkillProposals.length > 0 ? (
           <section
             className="grid gap-1.5 border-t border-(--surface-panel-border) pt-2.5 first:border-t-0 first:pt-0"
             data-diff-section="skills"
@@ -761,13 +1240,177 @@ export function ResumeDiffPanel(props: {
             <span className="text-xs font-medium text-foreground-muted">
               Skills
             </span>
-            {diff.skills.addedSkills.length > 0 ? (
+            {groupedTrackedSkillProposals.length > 0 ||
+            untrackedAddedSkills.length > 0 ? (
+              <div className="grid gap-1.5">
+                <div className="grid gap-0.5">
+                  <span className="text-xs font-medium text-(--warning-text)">
+                    Proposed skills (not in your Profile)
+                  </span>
+                  <p className="text-xs text-foreground-muted">
+                    Skills list only — removing a skill chip does not edit prose
+                    elsewhere.
+                  </p>
+                </div>
+                {groupedTrackedSkillProposals.map((group) => {
+                  const primaryItem = group.items[0]!;
+                  const sources = (ids: string[], kind: "job" | "profile") =>
+                    ids.map((id) => {
+                      const key = kind === "job" ? `job:${id}` : id;
+                      const source = draft.writerReview?.sources.find(
+                        (entry) =>
+                          entry.id === key &&
+                          (kind === "job" || !entry.id.startsWith("job:")),
+                      );
+                      return (
+                        <div key={key} className="grid gap-0.5">
+                          <span className="font-medium text-foreground-soft">
+                            {source?.label ??
+                              (kind === "job"
+                                ? "Listing reference unavailable"
+                                : "Source unavailable")}
+                          </span>
+                          <p className="whitespace-pre-wrap leading-relaxed text-foreground">
+                            {source?.text ?? id}
+                          </p>
+                        </div>
+                      );
+                    });
+                  const groupJobRefs = [
+                    ...new Set(group.items.flatMap((item) => item.jobRefs)),
+                  ];
+                  const groupEvidenceRefs = [
+                    ...new Set(
+                      group.items.flatMap((item) => item.evidenceRefs),
+                    ),
+                  ];
+                  return (
+                    <div
+                      key={group.key}
+                      className="grid gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2 py-1.5 text-xs text-(--warning-text)"
+                      data-proposed-assumption={primaryItem.fieldId}
+                      data-proposed-skill-group
+                    >
+                      <div className="flex flex-wrap gap-1">
+                        {group.items.map((item) => (
+                          <button
+                            aria-label={`Remove proposed skill ${item.text}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-(--warning-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+                            data-proposed-skill={item.fieldId}
+                            disabled={disabled}
+                            key={item.fieldId}
+                            onClick={() => {
+                              const sectionId =
+                                item.sectionId ?? fallbackSkillsSectionId;
+                              if (sectionId) {
+                                onChange(
+                                  removeSkillFromDraft(
+                                    draft,
+                                    sectionId,
+                                    item.text,
+                                  ),
+                                );
+                              }
+                            }}
+                            title="Remove from Skills list only"
+                            type="button"
+                          >
+                            <span>+ {item.text}</span>
+                            <X
+                              className="size-2.5 text-foreground-muted"
+                              aria-hidden
+                            />
+                          </button>
+                        ))}
+                      </div>
+                      <p className="leading-relaxed opacity-90">
+                        {group.assumption ??
+                          "Proposed beyond your saved Profile facts."}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-foreground">
+                        {groupJobRefs.length > 0 ||
+                        groupEvidenceRefs.length > 0 ? (
+                          <details className="w-full rounded-(--radius-field) bg-background/70 px-2 py-1">
+                            <summary className="cursor-pointer font-medium text-foreground-soft">
+                              Writer sources · Proposed skill
+                              {group.items.length > 1 ? "s" : ""}
+                            </summary>
+                            <div className="mt-1.5 grid gap-1.5">
+                              {sources(groupJobRefs, "job")}
+                              {groupEvidenceRefs.length > 0 ? (
+                                sources(groupEvidenceRefs, "profile")
+                              ) : (
+                                <p>No candidate source cited.</p>
+                              )}
+                            </div>
+                          </details>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={disabled || regenerating}
+                          onClick={() => {
+                            const names = group.items
+                              .map((item) => item.text)
+                              .join(", ");
+                            setNote(
+                              (current) =>
+                                `${current.trim() ? current.trim() + "\n" : ""}Revise skill proposal (${names}) — `,
+                            );
+                            noteInput.current?.focus();
+                          }}
+                          className="justify-self-start rounded py-0.5 text-(--warning-text) hover:underline disabled:opacity-50"
+                        >
+                          Request a revision
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {untrackedAddedSkills.length > 0 && fallbackSkillsSectionId ? (
+                  <div className="grid gap-1">
+                    {!hasTrackedReview ? (
+                      <p className="text-xs text-foreground-muted">
+                        Untracked additions (no saved writer note).
+                      </p>
+                    ) : null}
+                    <div className="flex flex-wrap gap-1">
+                      {untrackedAddedSkills.map((skill) => (
+                        <button
+                          aria-label={`Remove proposed skill ${skill}`}
+                          className="inline-flex items-center gap-1 rounded-full border border-(--warning-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+                          disabled={disabled}
+                          key={`added:${skill}`}
+                          onClick={() =>
+                            onChange(
+                              removeSkillFromDraft(
+                                draft,
+                                fallbackSkillsSectionId,
+                                skill,
+                              ),
+                            )
+                          }
+                          title="Remove from Skills list only"
+                          type="button"
+                        >
+                          <span>+ {skill}</span>
+                          <X
+                            className="size-2.5 text-foreground-muted"
+                            aria-hidden
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {nonProposedAddedSkills.length > 0 && diff.skills ? (
               <div className="grid gap-1">
                 <span className="text-xs text-foreground-muted">
                   Added to the skills list
                 </span>
                 <div className="flex flex-wrap gap-1">
-                  {diff.skills.addedSkills.map((skill) => (
+                  {nonProposedAddedSkills.map((skill) => (
                     <button
                       aria-label={`Remove skill ${skill}`}
                       className="inline-flex items-center gap-1 rounded-full border border-(--surface-panel-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
@@ -782,7 +1425,7 @@ export function ResumeDiffPanel(props: {
                           ),
                         )
                       }
-                      title="Remove from this resume"
+                      title="Remove from Skills list only"
                       type="button"
                     >
                       <span>+ {skill}</span>
@@ -795,7 +1438,7 @@ export function ResumeDiffPanel(props: {
                 </div>
               </div>
             ) : null}
-            {diff.skills.trimmedSkills.length > 0 ? (
+            {diff.skills && diff.skills.trimmedSkills.length > 0 ? (
               <div className="grid gap-1">
                 <span className="text-xs text-foreground-muted">
                   Trimmed from base
@@ -826,7 +1469,7 @@ export function ResumeDiffPanel(props: {
                 </div>
               </div>
             ) : null}
-            {diff.skills.reordered ? (
+            {diff.skills?.reordered ? (
               <p className="text-xs text-foreground-muted">
                 Leading with: {diff.skills.visibleSkills.slice(0, 5).join(", ")}
               </p>

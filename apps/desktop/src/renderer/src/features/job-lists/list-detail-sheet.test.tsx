@@ -9,10 +9,13 @@ import {
 } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  createKeptRouteVisibility,
+  KeptRouteVisibilityContext,
+} from "@renderer/features/job-finder/lib/kept-route-visibility";
 
 import {
   DetailSheetBack,
-  LIST_DETAIL_REGION_ID,
   ListDetailLayout,
   ListPane,
   ListRowFrame,
@@ -20,6 +23,7 @@ import {
   countSelected,
   toggleSelection,
   useDetailSheet,
+  useListDetailRegionId,
   useListKeys,
   type ListSelection,
 } from "./index";
@@ -39,6 +43,21 @@ html:not([data-assistant-sidebar="docked"]) [data-detail-sheet-back] { display: 
 
 /** Ends the slow detail read of a `<Screen slow />`. */
 let finishRead: () => void = () => undefined;
+
+function DetailRegion(props: {
+  label: string;
+  activeId: number | null;
+  onBack: () => void;
+}) {
+  const detailId = useListDetailRegionId();
+  return (
+    <section aria-label={`${props.label} details`} id={detailId}>
+      <DetailSheetBack onBack={props.onBack} />
+      <h2>Designer {props.activeId}</h2>
+      <button type="button">Open the listing</button>
+    </section>
+  );
+}
 
 function Screen(props: {
   label?: string;
@@ -80,15 +99,12 @@ function Screen(props: {
             ) : null}
           </section>
         ) : (
-          <section
-            aria-label={`${label} details`}
-            id={LIST_DETAIL_REGION_ID}
+          <DetailRegion
+            activeId={activeId}
             key="read"
-          >
-            <DetailSheetBack onBack={sheet.close} />
-            <h2>Designer {activeId}</h2>
-            <button type="button">Open the listing</button>
-          </section>
+            label={label}
+            onBack={sheet.close}
+          />
         )
       }
       list={
@@ -174,14 +190,28 @@ describe("details sheet", () => {
     );
   });
 
-  it("ends on Back when the details arrive after the sheet opened (no Back while loading)", async () => {
+  it.each(["page", "row"])("focuses Back when the details arrive with focus still on the %s", async (initial) => {
     render(<Screen slow="no-back" />);
-    fireEvent.click(rowButton("Designer 2"));
+    const row = rowButton("Designer 2");
+    if (initial === "row") row.focus();
+    fireEvent.click(row);
     act(() => finishRead());
     await act(() => Promise.resolve());
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Back to the list" }),
     );
+  });
+
+  it("leaves focus outside the sheet when the person moves on during loading", async () => {
+    render(<><button>Elsewhere</button><Screen slow="no-back" /></>);
+    const row = rowButton("Designer 2");
+    row.focus();
+    fireEvent.click(row);
+    const other = screen.getByRole("button", { name: "Elsewhere" });
+    other.focus();
+    act(() => finishRead());
+    await act(() => Promise.resolve());
+    expect(document.activeElement).toBe(other);
   });
 
   it("keeps focus on Back when the loading pane's Back gives way to the details' own", async () => {
@@ -259,9 +289,16 @@ describe("details sheet", () => {
       '[data-list-row-id="2"] [aria-controls]',
     );
     if (!row) throw new Error("no row");
+    const ids = [...document.querySelectorAll("[id]")].map((el) => el.id);
+    expect(new Set(ids).size).toBe(ids.length);
     fireEvent.click(row);
     expect(layoutOf(row).dataset.detailSheet).toBe("open");
     const details = screen.getByRole("region", { name: "Shortlisted details" });
+    // Both layouts keep distinct detail region ids so aria-controls resolves to
+    // the visible screen's own detail panel rather than the hidden one.
+    const controlId = row.getAttribute("aria-controls");
+    expect(controlId).toBeTruthy();
+    expect(document.getElementById(controlId!)).toBe(details);
     const listing = [...details.querySelectorAll("button")].find(
       (button) => button.textContent === "Open the listing",
     );
@@ -270,6 +307,67 @@ describe("details sheet", () => {
     fireEvent.keyDown(listing, { key: "Escape" });
     expect(layoutOf(row).dataset.detailSheet).toBe("closed");
     expect(document.activeElement).toBe(row);
+  });
+
+  it("ignores Escape and focus changes for a kept-route sheet hidden with content-visibility: hidden", () => {
+    const hiddenVisibility = createKeptRouteVisibility(false);
+    const view = render(
+      <>
+        <div data-kept-route="shown" data-testid="kept-wrapper">
+          <KeptRouteVisibilityContext.Provider value={hiddenVisibility}>
+            <Screen label="Kept shortlisted" startOpen />
+          </KeptRouteVisibilityContext.Provider>
+        </div>
+        <div data-kept-route="shown" data-testid="visible-wrapper">
+          <Screen label="Find jobs" />
+        </div>
+      </>,
+    );
+    const keptWrapper = screen.getByTestId("kept-wrapper");
+    const keptPanel = keptWrapper.querySelector<HTMLElement>(
+      "[data-detail-sheet-panel]",
+    )!;
+    // Mirror Chromium's content-visibility: hidden behavior where getClientRects()
+    // stays non-empty even though the route is hidden.
+    keptPanel.getClientRects = () =>
+      [{ height: 500, width: 800 }] as unknown as DOMRectList;
+
+    // Hide the first kept route while its sheet is open.
+    act(() => {
+      keptWrapper.setAttribute("data-kept-route", "hidden");
+      keptWrapper.inert = true;
+      hiddenVisibility.setHidden(true);
+    });
+    const keptLayout = keptWrapper.querySelector<HTMLElement>(
+      "[data-detail-sheet]",
+    )!;
+    expect(keptLayout.dataset.detailSheet).toBe("open");
+
+    // Tick a row on the visible Find jobs screen, then dispatch a loose Escape
+    // on document.body: Find jobs must leave select mode while the hidden kept
+    // sheet neither intercepts Escape nor closes itself.
+    const visibleWrapper = screen.getByTestId("visible-wrapper");
+    fireEvent.keyDown(document.body, { key: "x" });
+    expect(visibleWrapper.textContent).toContain("1 selected");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(visibleWrapper.textContent).not.toContain("1 selected");
+    expect(keptLayout.dataset.detailSheet).toBe("open");
+
+    // Returning to the kept route restores inert on its list and focuses its Back button.
+    act(() => {
+      keptWrapper.setAttribute("data-kept-route", "shown");
+      keptWrapper.inert = false;
+      hiddenVisibility.setHidden(false);
+    });
+    const keptList = keptWrapper.querySelector<HTMLElement>(
+      "[data-detail-sheet-list]",
+    )!;
+    const keptBack = keptWrapper.querySelector<HTMLElement>(
+      "[data-detail-sheet-back] button",
+    )!;
+    expect(keptList.inert).toBe(true);
+    expect(document.activeElement).toBe(keptBack);
+    view.unmount();
   });
 
   it("leaves Escape in a field to the field first", () => {

@@ -3,9 +3,12 @@ import {
   coverageHonest,
   gradeRanking,
   recordedReader,
+  runSearchRelevance,
   tokenCostSummary,
   turnKey,
+  type ModelTape,
 } from "./run";
+import type { LLMClient } from "@nestor/browser-agent";
 import type { LabelledListing, RecordedBoard } from "./corpus";
 import { loadCorpus } from "./corpus";
 import { readFile } from "node:fs/promises";
@@ -226,5 +229,195 @@ describe("manual search relevance eval measurements", () => {
     await expect(
       reader.readPage("https://example.com/jobs", options),
     ).resolves.toMatchObject({ html: '{"jobs":[]}' });
+  });
+  it("preserves identical job IDs and strict offline tape replay across varied concurrent page_read completion orders", async () => {
+    const makeHtml = (title: string) =>
+      `<main><h1>${title}</h1><p>${title} building React and TypeScript SaaS products. ${"Detailed responsibilities and scope. ".repeat(750)}</p></main>`;
+    const listings = [
+      { url: "https://example.test/jobs/alpha", title: "Senior Product Engineer Alpha" },
+      { url: "https://example.test/jobs/beta", title: "Staff Product Engineer Beta" },
+      { url: "https://example.test/jobs/gamma", title: "Frontend Product Engineer Gamma" },
+    ];
+    const board: RecordedBoard = {
+      source: { id: "synthetic", label: "Synthetic", url: "https://example.test/jobs" },
+      cards: listings.map((entry) => ({
+        url: entry.url,
+        title: entry.title,
+        text: `${entry.title}\nRemote - US`,
+        locationHint: "Remote - US",
+        sourceId: "synthetic",
+        sourceLabel: "Synthetic",
+        cardFingerprint: `fp:${entry.url}`,
+      })),
+      responses: [
+        {
+          url: "https://example.test/jobs",
+          finalUrl: "https://example.test/jobs",
+          method: "GET",
+          status: 200,
+          capturedAt: "2026-10-26T00:00:00Z",
+          html: `<main>${listings.map((entry) => `<article class="job"><h2><a href="${entry.url}">${entry.title}</a></h2><p>Remote - US</p></article>`).join("")}</main>`,
+        },
+        ...listings.map((entry) => ({
+          url: entry.url,
+          finalUrl: entry.url,
+          method: "GET",
+          status: 200,
+          capturedAt: "2026-10-26T00:00:00Z",
+          html: makeHtml(entry.title),
+        })),
+      ],
+    };
+    const labels: LabelledListing[] = listings.map((entry) => ({
+      board: "synthetic",
+      url: entry.url,
+      title: entry.title,
+      labels: {
+        volume: { relevant: true, reason: "Relevant broad match" },
+        close: { relevant: true, reason: "Relevant focused match" },
+      },
+    }));
+
+    const fitListingOrders: Array<Array<{ id: number; url: string }>> = [];
+    // Simulate a live run where concurrent page_read batches finish in reverse order (Gamma -> Beta -> Alpha).
+    const liveDelays: Record<string, number> = {
+      "Senior Product Engineer Alpha": 45,
+      "Staff Product Engineer Beta": 20,
+      "Frontend Product Engineer Gamma": 0,
+    };
+    const liveClient: LLMClient = {
+      chatWithTools: async (messages, _tools, options) => {
+        const stage = options?.reasoningTask ?? "unknown";
+        const payload = JSON.parse(String(messages[1]?.content ?? "{}")) as {
+          titles?: Array<[number, string]>;
+          listings?: Array<{ id: number; title: string; url?: string; listingUrl?: string }>;
+        };
+        if (stage === "listing_screen") {
+          return {
+            content: JSON.stringify({
+              keep: (payload.titles ?? []).map(([index]) => ({ index, verdict: 1 })),
+            }),
+            usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, reasoningTokens: 0 },
+          };
+        }
+        if (stage === "page_read") {
+          const firstTitle = payload.listings?.[0]?.title ?? "";
+          const delay = liveDelays[firstTitle] ?? 0;
+          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+          return {
+            content: JSON.stringify({
+              jobs: (payload.listings ?? []).map((item) => ({
+                id: item.id,
+                title: item.title,
+                company: "Synthetic Co",
+                location: "Remote - US",
+                workModes: ["remote"],
+                sourceJobId: null,
+                employmentType: "Full-time",
+                seniority: null,
+                salaryText: null,
+                canonicalUrl: item.url,
+                applyUrl: null,
+                closed: false,
+                isListing: true,
+                index: false,
+                fullListingRead: true,
+              })),
+            }),
+            usage: { inputTokens: 200, outputTokens: 60, cachedInputTokens: 0, reasoningTokens: 0 },
+          };
+        }
+        if (stage === "fit_batch") {
+          fitListingOrders.push(
+            (payload.listings ?? []).map((item) => ({
+              id: item.id,
+              url: item.listingUrl ?? "",
+            })),
+          );
+          return {
+            content: JSON.stringify({
+              fits: (payload.listings ?? []).map((item) => ({
+                id: item.id,
+                s: 88,
+                why: "Strong US remote React/TypeScript product match.",
+                w: "US remote; strong match",
+                r: { status: "strong", reason: "Matching product duties" },
+                p: { status: "aligned", reason: "US remote matches" },
+                c: { status: "strong", reason: "Direct experience" },
+                h: { status: "met", reason: "Requirements met" },
+                e: {
+                  status: "compatible",
+                  quote: "Remote - US",
+                  explanation: "Remote US role fits Chicago.",
+                  kind: "country_remote",
+                  countries: "US",
+                },
+                pay: {
+                  minimum: null,
+                  maximum: null,
+                  currency: null,
+                  interval: null,
+                  basis: null,
+                  quote: "",
+                },
+              })),
+            }),
+            usage: { inputTokens: 300, outputTokens: 90, cachedInputTokens: 0, reasoningTokens: 0 },
+          };
+        }
+        throw new Error(`Unexpected stage ${stage}`);
+      },
+    };
+
+    const tape: ModelTape = {
+      corpusDigest: "synthetic-digest",
+      assessmentDate: "2026-12-13",
+      route: { primaryModel: "synthetic-model" },
+      turns: [],
+    };
+    const liveReport = await runSearchRelevance({
+      boards: [board],
+      labels,
+      tape,
+      live: liveClient,
+      maxCalls: 20,
+    });
+    expect(liveReport.errors).toEqual([]);
+    expect(liveReport.freshCalls).toBe(7); // 2 screens + 3 page_reads (shared across personas) + 2 fits
+    // Both personas must receive jobs in canonical card order with identical IDs 1, 2, 3 despite reverse page_read completion.
+    const expectedOrder = listings.map((entry, index) => ({
+      id: index + 1,
+      url: entry.url,
+    }));
+    expect(fitListingOrders).toEqual([expectedOrder, expectedOrder]);
+
+    // Strict offline replay (0ms synchronous completion order) must match every recorded turn exactly.
+    const replayReport = await runSearchRelevance({
+      boards: [board],
+      labels,
+      tape,
+    });
+    expect(replayReport.errors).toEqual([]);
+    expect(replayReport.freshCalls).toBe(0);
+    expect(replayReport.replayedCalls).toBe(10); // 2 screens + 6 page_reads + 2 fits
+    expect(replayReport.personas.every((persona) => persona.found === 3)).toBe(true);
+
+    // Strict tape matching remains enforced: changing a recorded listing breaks the exact fit_batch key.
+    const alteredBoard: RecordedBoard = {
+      ...board,
+      responses: board.responses.map((entry) =>
+        entry.url === listings[0]!.url
+          ? { ...entry, html: `${entry.html}<p>Altered prompt requirement.</p>` }
+          : entry,
+      ),
+    };
+    const strictCheck = await runSearchRelevance({
+      boards: [alteredBoard],
+      labels,
+      tape,
+    });
+    expect(strictCheck.errors.some((message) => message.includes("No exact model recording"))).toBe(
+      true,
+    );
   });
 });

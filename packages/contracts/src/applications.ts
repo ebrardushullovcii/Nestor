@@ -19,8 +19,10 @@ import { ResumeLevelSchema, ResumePostingResultSchema } from "./resumes";
 import { IsoDateTimeSchema } from "./base";
 import { JobIdSchema, JobSelectionSchema } from "./jobs";
 import { ApplicationReviewCardSchema } from "./apply";
+import { ApplicationBlockerCodeSchema } from "./discovery";
 import {
   ApplyAlreadyAppliedSchema,
+  ApplySiteQuotaReachedSchema,
   ConsolidateQuestionIdsSchema,
   NeedsYouAnswerScopeSchema,
   NeedsYouFactLinksSchema,
@@ -60,7 +62,7 @@ export const ApplyJobsResultSchema = z.object({
   queued: z.number().int().nonnegative(),
   /** Already queued, sent, or otherwise protected from another attempt. */
   unchanged: z.number().int().nonnegative(),
-  /** Ids that are missing or whose resume is not ready yet (still writing or failed). */
+  /** Ids that are missing, still writing/failed, or Aggressive drafts awaiting approval. */
   notReady: z.number().int().nonnegative(),
 });
 export type ApplyJobsResult = z.infer<typeof ApplyJobsResultSchema>;
@@ -82,6 +84,10 @@ export const applicationWorkStates = [
 export const ApplicationWorkStateSchema = z.enum(applicationWorkStates);
 export type ApplicationWorkState = z.infer<typeof ApplicationWorkStateSchema>;
 
+/** Exact stop reason when an Aggressive resume requires personal approval before Apply can continue. */
+export const AGGRESSIVE_APPROVAL_REQUIRED_ERROR =
+  "Approve the current Aggressive resume draft before applying or sending.";
+
 const ApplyJobSkipSchema = z.object({
   jobId: JobIdSchema,
   title: z.string().nullable(),
@@ -91,6 +97,7 @@ const ApplyJobSkipSchema = z.object({
     "job_moved",
     "resume_waiting",
     "resume_failed",
+    "resume_approval_required",
     "application_exists",
     "employer_needs_you",
     "employer_pacing_limit",
@@ -121,6 +128,8 @@ export const ApplicationRowSchema = z.object({
   company: z.string(),
   location: z.string(),
   state: ApplicationWorkStateSchema,
+  /** The application keeps its questions or place in line until the person approves the draft. */
+  resumeApprovalRequired: z.boolean().optional(),
   /** Number of unresolved presses for this application in the review queue. */
   uncertainSendCount: z.number().int().positive().optional(),
   attempt: z.number().int().nonnegative(),
@@ -134,6 +143,29 @@ export const ApplicationTargetSchema = z
   .object({ id: ApplicationIdSchema })
   .strict();
 export type ApplicationTarget = z.infer<typeof ApplicationTargetSchema>;
+/**
+ * Who stopped Apply, as the caller of Stop knows it. A stop records the
+ * matching reason on its row; a stop without a known cause records none, so
+ * nothing is attributed that the caller did not say.
+ */
+export const ApplicationStopCauseSchema = z.enum([
+  "person",
+  "assistant",
+  "daily_run_stop",
+]);
+export type ApplicationStopCause = z.infer<typeof ApplicationStopCauseSchema>;
+/** A person's correction of a send record, distinct from a failed attempt. */
+export const APPLICATION_NOT_SENT_BY_PERSON =
+  "You reported that this application was not sent.";
+/** No reason was supplied. This is still eligible for the next bulk retry. */
+export const APPLY_ENDED_WITHOUT_REASON =
+  "Apply ended this run without sending, and the model gave no reason.";
+export const APPLICATION_STOP_REASONS = {
+  person: "You stopped Apply on this application.",
+  assistant: "The assistant stopped Apply on this application from chat.",
+  daily_run_stop:
+    "You stopped the daily run while this application was queued or in progress.",
+} as const satisfies Record<ApplicationStopCause, string>;
 export const ApplicationCommandResultSchema = z.boolean();
 export const OpenApplicationResultSchema = z.object({
   opened: z.boolean(),
@@ -153,6 +185,28 @@ export const ResolveUncertainSendInputSchema = z
   .strict();
 export type ResolveUncertainSendInput = z.infer<
   typeof ResolveUncertainSendInputSchema
+>;
+/**
+ * The person doubts a send recorded as confirmed. Reopening appends an
+ * uncertain revision of that send to the ledger; it never sends anything,
+ * and the original confirmation stays in the send history.
+ */
+export const ReopenConfirmedSendInputSchema = z
+  .object({
+    id: ApplicationIdSchema,
+    note: z.string().max(500).optional(),
+  })
+  .strict();
+export type ReopenConfirmedSendInput = z.infer<
+  typeof ReopenConfirmedSendInputSchema
+>;
+export const ReopenConfirmedSendResultSchema = z.object({
+  reopened: z.boolean(),
+  reason: z.enum(["not_confirmed", "no_ledger_record", "stale"]).optional(),
+  outcome: SubmissionOutcomeRecordSchema.optional(),
+});
+export type ReopenConfirmedSendResult = z.infer<
+  typeof ReopenConfirmedSendResultSchema
 >;
 /** Outcome of an AI verification-only check on an uncertain send (never re-submits). */
 export const CheckUncertainSendResultSchema = z.object({
@@ -188,6 +242,14 @@ export const SentResumeSchema = z.discriminatedUnion("provenance", [
     .object({
       ...sentResumeMetadata,
       provenance: z.literal("verified_sent_pdf"),
+      available: z.literal(true),
+      fileName: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      ...sentResumeMetadata,
+      provenance: z.literal("verified_sent_docx"),
       available: z.literal(true),
       fileName: z.string().min(1),
     })
@@ -249,8 +311,26 @@ export const ApplicationDetailsSchema = z.object({
   reviewCard: ApplicationReviewCardSchema.nullable(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
   otherSendReceipts: z.array(SubmissionOutcomeRecordSchema).optional(),
+  /**
+   * Every ledger record for this application, oldest first, when a later
+   * record revised an earlier one (a reopened confirmation and how it was
+   * settled). The original evidence stays readable here.
+   */
+  sendHistory: z.array(SubmissionOutcomeRecordSchema).optional(),
+  /**
+   * Ids of the sendHistory records the send ledger holds in effect now, one
+   * per send call. Records of the same call (same idempotencyKey) that are
+   * not listed were replaced by a later revision of that one send.
+   */
+  sendHistoryInEffect: z.array(z.string().min(1)).optional(),
   /** The employer site showed a prior submission for this posting. */
   alreadyApplied: ApplyAlreadyAppliedSchema.optional(),
+  /** Structured blocker code from the latest execution, when recorded. */
+  blockerCode: ApplicationBlockerCodeSchema.optional(),
+  /** Structured flag when the employer's site explicitly refused a request. */
+  requestRejected: z.literal(true).optional(),
+  /** Structured site/employer application quota refusal, when observed. */
+  siteQuotaReached: ApplySiteQuotaReachedSchema.optional(),
   /** Recorded form work from the earlier attempt that pressed an unconfirmed Send. */
   earlierSendForm: z
     .object({
@@ -590,6 +670,9 @@ export const NeedsYouDetailsSchema = z.object({
       company: true,
       location: true,
       state: true,
+    }).extend({
+      /** This application's own page check is requested and not yet claimed. */
+      checkPending: z.boolean().optional(),
     }),
   ),
   draft: WorkbenchDraftSchema.nullable(),
@@ -792,3 +875,30 @@ export const isStepHandoverPrompt = (prompt: string): boolean =>
   /^Press .+ on the site, then continue$/u.test(prompt);
 export const isUploadRepairPrompt = (prompt: string): boolean =>
   /— upload (?:failed|not confirmed)$/u.test(prompt);
+
+/** Structural key prefix for one-time confirmation on an explicitly selected job with a hard eligibility conflict. */
+export const ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX =
+  "eligibility_conflict_confirm:";
+export const ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER = "Apply anyway (this job)";
+export const ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER =
+  "Always apply to jobs I pick";
+export const ELIGIBILITY_CONFLICT_SKIP_ANSWER = "Skip this job";
+export const ELIGIBILITY_CONFLICT_CONFIRM_OPTIONS = [
+  ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER,
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
+] as const;
+export const eligibilityConflictConfirmKey = (applicationId: number): string =>
+  `${ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX}${applicationId}`;
+export const isEligibilityConflictConfirmKey = (key: string): boolean =>
+  key.startsWith(ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX);
+export function formatEligibilityConflictConfirmPrompt(conflict: {
+  requirement: string;
+  applicantFact?: string | null;
+}): string {
+  const requirement = conflict.requirement.trim();
+  const applicantFact = conflict.applicantFact?.trim();
+  return applicantFact
+    ? `This job states an eligibility requirement that conflicts with your profile: ${requirement} (your profile: ${applicantFact}). Apply anyway? Nestor will still answer the employer accurately using your real details.`
+    : `This job states an eligibility requirement that conflicts with your profile: ${requirement}. Apply anyway? Nestor will still answer the employer accurately using your real details.`;
+}

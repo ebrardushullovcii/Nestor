@@ -1,6 +1,5 @@
 import {
   getAiProviderPreset,
-  inferAiProviderPresetFromBaseUrl,
   type AiProviderControlState,
 } from "@nestor/contracts";
 import { ArrowUpRight } from "lucide-react";
@@ -8,7 +7,6 @@ import { useEffect, useState } from "react";
 import { cn } from "@renderer/lib/cn";
 
 export type AiConnectionStatusKind =
-  | "bundled_free"
   | "default_with_key"
   | "in_app"
   | "env"
@@ -25,54 +23,42 @@ export interface AiConnectionPresentation {
 
 /**
  * Summarizes the active AI configuration in plain language without probing the
- * network or reading secrets. Distinguishes the free bundled provider that
- * needs no API key, configured personal/app routes, and missing credentials.
+ * network or reading secrets. Even free models require a configured client.
  */
 export function describeAiConnectionState(
   state: AiProviderControlState,
+  surface: "home" | "setup" = "home",
 ): AiConnectionPresentation {
-  const { effective } = state;
+  const writing = surface === "setup" ? state.writing : undefined;
+  const effective = writing ?? state.effective;
   const providerLabel = getAiProviderPreset(effective.providerId).label;
   const model = effective.model.trim();
   const routeLabel = model ? `${providerLabel} (${model})` : providerLabel;
-  const isFreeBundledRoute =
-    effective.providerId === "opencode_go" &&
-    model.toLowerCase().endsWith("-free") &&
-    (!effective.baseUrl ||
-      inferAiProviderPresetFromBaseUrl(effective.baseUrl) === "opencode_go");
+  if (writing) {
+    return {
+      kind: writing.hasApiKey ? "in_app" : "missing_credentials",
+      tone: writing.hasApiKey ? "ready" : "warning",
+      summary: writing.hasApiKey
+        ? `Resume import uses ${routeLabel}.`
+        : `Resume import needs an API key for ${routeLabel}. Add a key or change the writing model.`,
+      actionLabel: "Settings > AI",
+    };
+  }
 
-  if (!effective.hasApiKey) {
-    if (isFreeBundledRoute) {
-      if (effective.source === "in_app") {
-        return {
-          kind: "bundled_free",
-          tone: "ready",
-          summary: `AI: ${routeLabel} — configured in Settings (free route, no API key needed).`,
-          actionLabel: "Settings > AI",
-        };
-      }
-      if (effective.source === "env") {
-        return {
-          kind: "bundled_free",
-          tone: "ready",
-          summary: `AI: ${routeLabel} — configured via .env.local (free route, no API key needed).`,
-          actionLabel: "Settings > AI",
-        };
-      }
+  if (!state.effective.hasApiKey) {
+    if (state.effective.source === "default") {
       return {
-        kind: "bundled_free",
-        tone: "ready",
-        summary: `AI: ${routeLabel} — free bundled provider, no API key needed.`,
+        kind: "missing_credentials",
+        tone: "warning",
+        summary: "AI needs setup. Choose a provider and add an API key.",
         actionLabel: "Settings > AI",
       };
     }
 
     const sourceNote =
-      effective.source === "in_app"
+      state.effective.source === "in_app"
         ? "configured in Settings"
-        : effective.source === "env"
-          ? "configured via .env.local"
-          : "selected";
+        : "configured via .env.local";
 
     if (!model && effective.providerId === "custom") {
       return {
@@ -91,9 +77,9 @@ export function describeAiConnectionState(
     };
   }
 
-  if (effective.source === "in_app") {
+  if (state.effective.source === "in_app") {
     const keyPhrase =
-      effective.keySource === "keychain"
+      state.effective.keySource === "keychain"
         ? "API key in OS keychain"
         : "API key from .env.local";
     return {
@@ -104,9 +90,9 @@ export function describeAiConnectionState(
     };
   }
 
-  if (effective.source === "env") {
+  if (state.effective.source === "env") {
     const keyPhrase =
-      effective.keySource === "keychain"
+      state.effective.keySource === "keychain"
         ? "API key in OS keychain"
         : "API key";
     return {
@@ -156,8 +142,8 @@ export function useAiConnectionState(): AiProviderControlState | null {
 
 /**
  * Contextual AI connection line for pre-work onboarding surfaces (Guided setup
- * and first-run Home). Plain line when ready (ADR 0042 / 0044); amber notice
- * when the configured provider is missing credentials, never gating work.
+ * and first-run Home). Settings owns the connection. Reserve a tinted alert
+ * for a specific operation the person actually tried (ADR 0042 / 0044).
  */
 export function AiConnectionStatus(props: {
   className?: string;
@@ -170,16 +156,14 @@ export function AiConnectionStatus(props: {
   const state = props.state !== undefined ? props.state : loaded;
   if (!state) return null;
 
-  const presentation = describeAiConnectionState(state);
+  const presentation = describeAiConnectionState(state, props.surface);
   const isWarning = presentation.tone === "warning";
 
   return (
     <div
       className={cn(
         "flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-(length:--text-small) leading-5",
-        isWarning
-          ? "rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-3.5 py-2.5 text-(--warning-text)"
-          : "text-foreground-soft",
+        isWarning ? "text-(--warning-text)" : "text-foreground-soft",
         props.className,
       )}
       data-ai-connection-status={presentation.kind}
@@ -198,12 +182,7 @@ export function AiConnectionStatus(props: {
         <span className="min-w-0">{presentation.summary}</span>
       </span>
       <button
-        className={cn(
-          "inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 text-(length:--text-small) font-medium transition-colors focus-ring",
-          isWarning
-            ? "border border-(--warning-border) bg-(--surface-panel) text-foreground hover:bg-secondary/60"
-            : "text-(--link) hover:text-(--link-hover)",
-        )}
+        className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 text-(length:--text-small) font-medium text-(--link) transition-colors hover:text-(--link-hover) focus-ring"
         data-ai-connection-settings
         onClick={props.onOpenSettings}
         type="button"

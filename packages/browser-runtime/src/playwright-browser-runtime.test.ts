@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   mkdir,
@@ -24,7 +25,7 @@ import {
   type PreparedFormSnapshot,
   type PreparedApplicationForm,
 } from "@nestor/contracts";
-import type { BrowserContext, Page } from "playwright";
+import type { Browser, BrowserContext, Page } from "playwright";
 import type { BrowserAgentRuntimeOptions } from "./playwright-browser-runtime";
 import type * as formRecovery from "./prepared-form-recovery";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
@@ -3615,6 +3616,681 @@ describe("managed context active service worker gate", () => {
       ).toBe(true);
       expect(harness.fakePage.close).toHaveBeenCalledTimes(1);
     } finally {
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("reviewed Ready form with verified attachment hibernates after handoff, reopens without extra model call, and preserves post-review edits", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-runtime-hibernate-reviewed-"),
+    );
+    const resumeBytes = Buffer.from("approved synthetic resume bytes", "utf8");
+    const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+    let currentSnapshot: PreparedFormSnapshot = {
+      url: "https://jobs.example.com/apply/reviewed",
+      structure: "b".repeat(64),
+      fields: [
+        {
+          type: "checkbox",
+          value: "yes",
+          checked: false,
+          selected: [],
+          files: [],
+          disabled: false,
+          readOnly: false,
+        },
+        {
+          type: "file",
+          value: "",
+          checked: false,
+          selected: [],
+          files: [
+            {
+              name: "alex-vanguard.pdf",
+              type: "application/pdf",
+              size: resumeBytes.byteLength,
+              sha256: resumeSha256,
+            },
+          ],
+          disabled: false,
+          readOnly: false,
+        },
+      ],
+    };
+    const restoredSnapshots: PreparedFormSnapshot[] = [];
+    const restoredFileChecksums: string[] = [];
+    let restoredPageFactory!: () => Page;
+    vi.doMock("./prepared-form-recovery", async (original) => ({
+      ...(await original<typeof formRecovery>()),
+      capturePreparedForm: () =>
+        Promise.resolve(structuredClone(currentSnapshot)),
+      restorePreparedForm: vi.fn(
+        async (input: {
+          snapshot: PreparedFormSnapshot;
+          files: readonly { name: string; load(): Promise<Uint8Array> }[];
+        }) => {
+          for (const field of input.snapshot.fields) {
+            for (const saved of field.files) {
+              const file = input.files.find(
+                (candidate) => candidate.name === saved.name,
+              );
+              if (!file) return null;
+              const bytes = await file.load();
+              const sha = createHash("sha256").update(bytes).digest("hex");
+              if (bytes.byteLength !== saved.size || sha !== saved.sha256)
+                return null;
+              restoredFileChecksums.push(sha);
+            }
+          }
+          restoredSnapshots.push(structuredClone(input.snapshot));
+          return restoredPageFactory();
+        },
+      ),
+    }));
+    vi.resetModules();
+    try {
+      const harness = createGateHarness({ activeServiceWorkers: () => [] });
+      Object.assign(harness.fakePage, {
+        evaluate: vi.fn().mockResolvedValue(false),
+        context: () => harness.fakeContext,
+      });
+      Object.assign(harness.secondaryPage, {
+        evaluate: vi.fn().mockResolvedValue(false),
+        context: () => harness.fakeContext,
+      });
+      let duplicateCloses = 0;
+      let reopenCount = 0;
+      const makeSyntheticRestoredPage = (): Page => {
+        const isDuplicate = reopenCount === 0 || reopenCount === 2;
+        reopenCount += 1;
+        if (isDuplicate) {
+          let closed = false;
+          return {
+            isClosed: () => closed,
+            close: vi.fn(() => {
+              closed = true;
+              duplicateCloses += 1;
+              return Promise.resolve();
+            }),
+            context: () => harness.fakeContext,
+          } as unknown as Page;
+        }
+        return harness.secondaryPage as unknown as Page;
+      };
+      restoredPageFactory = makeSyntheticRestoredPage;
+
+      const savedForms = new Map<string, PreparedApplicationForm>();
+      const save = vi.fn((form: PreparedApplicationForm) => {
+        savedForms.set(form.id, structuredClone(form));
+        return Promise.resolve();
+      });
+      const runtime = await createGatedRuntime({
+        userDataDir,
+        debugPort: await reserveFreePort(),
+        browser: harness.fakeBrowser,
+        preparedFormStore: {
+          get: vi.fn((key: string) =>
+            Promise.resolve(savedForms.get(key) ?? null),
+          ),
+          save,
+          delete: vi.fn((key: string) => {
+            savedForms.delete(key);
+            return Promise.resolve();
+          }),
+          loadAttachment: vi.fn(() => Promise.resolve(resumeBytes)),
+        },
+      });
+      const { approvedResumePath, prepareInput } = createPrepareInput({
+        userDataDir,
+      });
+      await writeFile(approvedResumePath, resumeBytes);
+      const stub = createStubFormPreparer();
+      const prepareCalls = vi.fn(
+        async (args: Parameters<typeof stub>[0]) => ({
+          ...(await stub(args)),
+          state: "ready" as const,
+        }),
+      );
+      await runtime.executeApplicationFlow("target_site", {
+        ...prepareInput,
+        resumeArtifact: {
+          ...prepareInput.resumeArtifact,
+          sha256: resumeSha256,
+        },
+        applicationPageBindingKey: "reviewed_ready",
+        restorableByRefill: true,
+        prepareApplicationForm: prepareCalls,
+      });
+
+      // Final Ready check ticks a post-review declaration, then hands page to person.
+      await runtime.withApplicationPageExecution!(
+        "target_site",
+        "reviewed_ready",
+        () => {
+          currentSnapshot = {
+            ...currentSnapshot,
+            fields: [
+              { ...currentSnapshot.fields[0]!, checked: true },
+              currentSnapshot.fields[1]!,
+            ],
+          };
+          return Promise.resolve("ready");
+        },
+      );
+      await runtime.handApplicationPageToPerson!(
+        "target_site",
+        "reviewed_ready",
+      );
+
+      // Hibernation must succeed despite saveReviewedPreparedForm having persisted the checkpoint.
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "reviewed_ready",
+          () => true,
+        ),
+      ).toBe(true);
+      expect(harness.fakePage.close).toHaveBeenCalledTimes(1);
+      expect(duplicateCloses).toBe(1);
+      expect(
+        runtime.forgetClosedApplicationPage!("target_site", "reviewed_ready"),
+      ).toBe(false);
+      expect(
+        await runtime.getApplicationPageState!("target_site", "reviewed_ready"),
+      ).toEqual({
+        resultId: "reviewed_ready",
+        state: "reopenable",
+        reason: null,
+      });
+      const stored = savedForms.get("reviewed_ready");
+      expect(stored?.snapshot?.fields[0]?.checked).toBe(true);
+      expect(stored?.attachments).toEqual([
+        {
+          kind: "resume_export",
+          id: "resume_export_visual_runtime",
+          name: "alex-vanguard.pdf",
+          sha256: resumeSha256,
+        },
+      ]);
+
+      // Reopen restores the exact post-review form and attachment with zero extra model calls.
+      expect(
+        await runtime.reopenApplicationPage!("target_site", "reviewed_ready"),
+      ).toEqual({ resultId: "reviewed_ready", state: "open", reason: null });
+      expect(prepareCalls).toHaveBeenCalledTimes(1);
+      expect(restoredSnapshots.at(-1)?.fields[0]?.checked).toBe(true);
+      expect(restoredFileChecksums.every((sha) => sha === resumeSha256)).toBe(
+        true,
+      );
+
+      // Reopened form stays live and can be hibernated again when it ages out.
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "reviewed_ready",
+          () => true,
+        ),
+      ).toBe(true);
+      expect(harness.secondaryPage.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("./prepared-form-recovery");
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("hibernateApplicationPageBinding keeps live page when post-review edits arrive during verification or reopen transiently fails", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-runtime-hibernate-edits-"),
+    );
+    let captureCount = 0;
+    let restoreMode: "edit_during_verify" | "transient_failure" =
+      "edit_during_verify";
+    const baseSnapshot: PreparedFormSnapshot = {
+      url: "https://jobs.example.com/apply/live-edit",
+      structure: "c".repeat(64),
+      fields: [
+        {
+          type: "text",
+          value: "Initial answer",
+          checked: false,
+          selected: [],
+          files: [],
+          disabled: false,
+          readOnly: false,
+        },
+      ],
+    };
+    const editedSnapshot: PreparedFormSnapshot = {
+      ...baseSnapshot,
+      fields: [{ ...baseSnapshot.fields[0]!, value: "Post-review edit" }],
+    };
+    vi.doMock("./prepared-form-recovery", async (original) => ({
+      ...(await original<typeof formRecovery>()),
+      capturePreparedForm: () => {
+        captureCount += 1;
+        // 1: initial executeApplicationFlow save
+        // 2: first hibernate initial capture
+        // 3: first hibernate readback after verify -> reflects post-review edit
+        return Promise.resolve(
+          structuredClone(captureCount >= 3 ? editedSnapshot : baseSnapshot),
+        );
+      },
+      restorePreparedForm: vi.fn(
+        (input: {
+          onFailure?: (
+            reason: "form_changed" | "attachment_unavailable" | "reopen_failed",
+          ) => void;
+        }) => {
+          if (restoreMode === "transient_failure") {
+            input.onFailure?.("reopen_failed");
+            return Promise.resolve(null);
+          }
+          return Promise.resolve({
+            isClosed: () => false,
+            close: vi.fn().mockResolvedValue(undefined),
+          } as unknown as Page);
+        },
+      ),
+    }));
+    vi.resetModules();
+    try {
+      const harness = createGateHarness({ activeServiceWorkers: () => [] });
+      Object.assign(harness.fakePage, {
+        evaluate: vi.fn().mockResolvedValue(false),
+        context: () => harness.fakeContext,
+      });
+      const runtime = await createGatedRuntime({
+        userDataDir,
+        debugPort: await reserveFreePort(),
+        browser: harness.fakeBrowser,
+      });
+      const { approvedResumePath, prepareInput } = createPrepareInput({
+        userDataDir,
+      });
+      await writeFile(approvedResumePath, "synthetic resume", "utf8");
+      const stub = createStubFormPreparer();
+      await runtime.executeApplicationFlow("target_site", {
+        ...prepareInput,
+        applicationPageBindingKey: "edited_ready",
+        restorableByRefill: true,
+        prepareApplicationForm: async (args) => ({
+          ...(await stub(args)),
+          state: "ready" as const,
+        }),
+      });
+      // Advance captureCount as if initial checkpoint already ran once.
+      captureCount = 1;
+
+      // Case 1: Live page changed during verification -> must NOT close for refill and lose the edit.
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "edited_ready",
+          () => true,
+        ),
+      ).toBe(false);
+      expect(harness.fakePage.close).not.toHaveBeenCalled();
+      expect(
+        await runtime.hasApplicationPageBinding!("target_site", "edited_ready"),
+      ).toBe(true);
+
+      // Case 2: Transient reopen_failed during verification -> keep live page instead of forcing AI refill.
+      restoreMode = "transient_failure";
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "edited_ready",
+          () => true,
+        ),
+      ).toBe(false);
+      expect(harness.fakePage.close).not.toHaveBeenCalled();
+      expect(
+        await runtime.hasApplicationPageBinding!("target_site", "edited_ready"),
+      ).toBe(true);
+    } finally {
+      vi.doUnmock("./prepared-form-recovery");
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("hibernateApplicationPageBinding aborts on mid-flight Send press or ownership rename, and manual close forgets live reviewed form", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-runtime-hibernate-races-"),
+    );
+    const snapshot: PreparedFormSnapshot = {
+      url: "https://jobs.example.com/apply/race",
+      structure: "d".repeat(64),
+      fields: [
+        {
+          type: "text",
+          value: "Answer",
+          checked: false,
+          selected: [],
+          files: [],
+          disabled: false,
+          readOnly: false,
+        },
+      ],
+    };
+    let onRestoreHook: (() => Promise<void> | void) | null = null;
+    vi.doMock("./prepared-form-recovery", async (original) => ({
+      ...(await original<typeof formRecovery>()),
+      capturePreparedForm: () => Promise.resolve(structuredClone(snapshot)),
+      restorePreparedForm: vi.fn(async () => {
+        await onRestoreHook?.();
+        return {
+          isClosed: () => false,
+          close: vi.fn().mockResolvedValue(undefined),
+        } as unknown as Page;
+      }),
+    }));
+    vi.resetModules();
+    try {
+      const harness = createGateHarness({ activeServiceWorkers: () => [] });
+      let sendPressed = false;
+      Object.assign(harness.fakePage, {
+        evaluate: vi.fn(() => Promise.resolve(sendPressed)),
+        context: () => harness.fakeContext,
+      });
+      const savedForms = new Map<string, PreparedApplicationForm>();
+      const runtime = await createGatedRuntime({
+        userDataDir,
+        debugPort: await reserveFreePort(),
+        browser: harness.fakeBrowser,
+        preparedFormStore: {
+          get: vi.fn((key: string) =>
+            Promise.resolve(savedForms.get(key) ?? null),
+          ),
+          save: vi.fn((form: PreparedApplicationForm) => {
+            savedForms.set(form.id, structuredClone(form));
+            return Promise.resolve();
+          }),
+          delete: vi.fn((key: string) => {
+            savedForms.delete(key);
+            return Promise.resolve();
+          }),
+          loadAttachment: vi.fn(),
+        },
+      });
+      const { approvedResumePath, prepareInput } = createPrepareInput({
+        userDataDir,
+      });
+      await writeFile(approvedResumePath, "synthetic resume", "utf8");
+      const stub = createStubFormPreparer();
+      await runtime.executeApplicationFlow("target_site", {
+        ...prepareInput,
+        applicationPageBindingKey: "race_ready",
+        restorableByRefill: true,
+        prepareApplicationForm: async (args) => ({
+          ...(await stub(args)),
+          state: "ready" as const,
+        }),
+      });
+      await runtime.handApplicationPageToPerson!("target_site", "race_ready");
+
+      // Subcase A: Person presses Send while restorePreparedForm verification is awaiting.
+      onRestoreHook = () => {
+        sendPressed = true;
+      };
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "race_ready",
+          () => true,
+        ),
+      ).toBe(false);
+      expect(harness.fakePage.close).not.toHaveBeenCalled();
+
+      // Subcase B: Ownership renames while restorePreparedForm verification is awaiting.
+      sendPressed = false;
+      onRestoreHook = async () => {
+        await runtime.renameApplicationPageBinding!(
+          "target_site",
+          "race_ready",
+          "race_renamed",
+        );
+      };
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "race_ready",
+          () => true,
+        ),
+      ).toBe(false);
+      expect(harness.fakePage.close).not.toHaveBeenCalled();
+      expect(
+        await runtime.getApplicationPageState!("target_site", "race_renamed"),
+      ).toEqual({ resultId: "race_renamed", state: "open", reason: null });
+
+      // Subcase C: Manual close of a live reviewed Ready form forgets its runtime binding.
+      expect(
+        runtime.forgetClosedApplicationPage!("target_site", "race_renamed"),
+      ).toBe(true);
+    } finally {
+      vi.doUnmock("./prepared-form-recovery");
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("native person-held handoff succeeds after CDP detach, persists supported edits, clears stale/sent snapshots, and respects rename/release/shutdown races", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-runtime-native-handoff-"),
+    );
+    const resumeBytes = Buffer.from("approved synthetic resume bytes", "utf8");
+    const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+    const makeSnapshot = (
+      coverLetter: string,
+      fileSha = resumeSha256,
+    ): PreparedFormSnapshot => ({
+      url: "https://jobs.example.com/apply/native",
+      structure: "d".repeat(64),
+      fields: [
+        {
+          type: "textarea",
+          value: coverLetter,
+          checked: false,
+          selected: [],
+          files: [],
+          disabled: false,
+          readOnly: false,
+        },
+        {
+          type: "file",
+          value: "",
+          checked: false,
+          selected: [],
+          files: [
+            {
+              name: "alex-vanguard.pdf",
+              type: "application/pdf",
+              size: resumeBytes.byteLength,
+              sha256: fileSha,
+            },
+          ],
+          disabled: false,
+          readOnly: false,
+        },
+      ],
+    });
+    const initialSnapshot = makeSnapshot("");
+    vi.doMock("./prepared-form-recovery", async (original) => ({
+      ...(await original<typeof formRecovery>()),
+      capturePreparedForm: () =>
+        Promise.resolve(structuredClone(initialSnapshot)),
+    }));
+    vi.resetModules();
+    try {
+      const harness = createGateHarness({ activeServiceWorkers: () => [] });
+      let pageClosed = false;
+      const closeHandlers: Array<() => void> = [];
+      for (const page of [harness.fakePage, harness.secondaryPage]) {
+        Object.assign(page, {
+          isClosed: () => pageClosed,
+          once: vi.fn((event: string, listener: () => void) => {
+            if (event === "close") closeHandlers.push(listener);
+          }),
+          evaluate: vi.fn().mockResolvedValue(false),
+          context: () => harness.fakeContext,
+        });
+      }
+
+      const savedForms = new Map<string, PreparedApplicationForm>();
+      let blockNextSave: (() => void) | null = null;
+      let saveStarted: (() => void) | null = null;
+      const save = vi.fn(async (form: PreparedApplicationForm) => {
+        if (blockNextSave) {
+          const release = new Promise<void>((resolve) => {
+            blockNextSave = resolve;
+          });
+          saveStarted?.();
+          saveStarted = null;
+          await release;
+        }
+        savedForms.set(form.id, structuredClone(form));
+      });
+
+      let nativeOwned = true;
+      let personHeld = false;
+      const { createBrowserAgentRuntime } = await import(
+        "./playwright-browser-runtime"
+      );
+      const runtime = createBrowserAgentRuntime({
+        userDataDir,
+        debugPort: await reserveFreePort(),
+        browserHost: {
+          connect: () =>
+            Promise.resolve(harness.fakeBrowser as unknown as Browser),
+          getOpenBrowser: () =>
+            Promise.resolve(harness.fakeBrowser as unknown as Browser),
+          ownedApplicationPage: () =>
+            Promise.resolve(nativeOwned ? { page: null } : null),
+          applicationPageWithPerson: () => personHeld,
+          close: () => Promise.resolve(),
+          assertAutomationSafe: () => undefined,
+        },
+        preparedFormStore: {
+          get: vi.fn((key: string) =>
+            Promise.resolve(savedForms.get(key) ?? null),
+          ),
+          save,
+          delete: vi.fn((key: string) => {
+            savedForms.delete(key);
+            return Promise.resolve();
+          }),
+          loadAttachment: vi.fn(() => Promise.resolve(resumeBytes)),
+        },
+      });
+      const { approvedResumePath, prepareInput } = createPrepareInput({
+        userDataDir,
+      });
+      await writeFile(approvedResumePath, resumeBytes);
+      const stub = createStubFormPreparer();
+      await runtime.executeApplicationFlow("target_site", {
+        ...prepareInput,
+        resumeArtifact: {
+          ...prepareInput.resumeArtifact,
+          sha256: resumeSha256,
+        },
+        applicationPageBindingKey: "native_ready",
+        restorableByRefill: true,
+        prepareApplicationForm: async (args) => ({
+          ...(await stub(args)),
+          state: "ready" as const,
+        }),
+      });
+
+      // Native input detaches CDP while the exact native tab stays live with the person.
+      personHeld = true;
+      pageClosed = true;
+      for (const listener of closeHandlers) listener();
+
+      // Second handoff must succeed without reattaching CDP or throwing.
+      await expect(
+        runtime.handApplicationPageToPerson!("target_site", "native_ready"),
+      ).resolves.toBeUndefined();
+
+      // Persist supported native edit and verify durable store holds it.
+      const editedSnapshot = makeSnapshot("WaitingPersonEditBeforeEviction42");
+      await runtime.persistNativePreparedForm!("target_site", "native_ready", {
+        status: "captured",
+        snapshot: editedSnapshot,
+      });
+      expect(
+        savedForms.get("native_ready")?.snapshot?.fields[0]?.value,
+      ).toBe("WaitingPersonEditBeforeEviction42");
+      expect(savedForms.get("native_ready")?.attachments).toHaveLength(1);
+
+      // Unknown attachment clears stale snapshot instead of keeping a mismatched one.
+      await runtime.persistNativePreparedForm!("target_site", "native_ready", {
+        status: "captured",
+        snapshot: makeSnapshot("WithUnknownFile", "f".repeat(64)),
+      });
+      expect(savedForms.get("native_ready")?.snapshot).toBeNull();
+      expect(savedForms.get("native_ready")?.reason).toBe(
+        "attachment_unavailable",
+      );
+
+      // Re-editing back to a valid supported form restores the durable snapshot.
+      await runtime.persistNativePreparedForm!("target_site", "native_ready", {
+        status: "captured",
+        snapshot: editedSnapshot,
+      });
+      expect(
+        savedForms.get("native_ready")?.snapshot?.fields[0]?.value,
+      ).toBe("WaitingPersonEditBeforeEviction42");
+
+      // Navigating to an unsupported form clears the stale snapshot.
+      await runtime.persistNativePreparedForm!("target_site", "native_ready", {
+        status: "unsupported",
+      });
+      expect(savedForms.get("native_ready")?.snapshot).toBeNull();
+      expect(savedForms.get("native_ready")?.reason).toBe("unsupported_form");
+
+      // Restore valid edit, then test rename race while a native save is in flight.
+      await runtime.persistNativePreparedForm!("target_site", "native_ready", {
+        status: "captured",
+        snapshot: editedSnapshot,
+      });
+      const renamedEdit = makeSnapshot("EditedRightBeforeRename");
+      const saveEntered = new Promise<void>((resolve) => {
+        saveStarted = resolve;
+      });
+      blockNextSave = () => {};
+      const inflightSave = runtime.persistNativePreparedForm!(
+        "target_site",
+        "native_ready",
+        { status: "captured", snapshot: renamedEdit },
+      );
+      await saveEntered;
+      const renamePromise = runtime.renameApplicationPageBinding!(
+        "target_site",
+        "native_ready",
+        "native_renamed",
+      );
+      const releaseBlockedSave = blockNextSave as () => void;
+      blockNextSave = null;
+      releaseBlockedSave();
+      await Promise.all([inflightSave, renamePromise]);
+      expect(savedForms.has("native_ready")).toBe(false);
+      expect(
+        savedForms.get("native_renamed")?.snapshot?.fields[0]?.value,
+      ).toBe("EditedRightBeforeRename");
+
+      // Send clears the saved snapshot so no post-send replay is possible.
+      await runtime.persistNativePreparedForm!(
+        "target_site",
+        "native_renamed",
+        { status: "sent" },
+      );
+      expect(savedForms.has("native_renamed")).toBe(false);
+
+      // Once native tab is gone, handApplicationPageToPerson fails closed again.
+      nativeOwned = false;
+      await expect(
+        runtime.handApplicationPageToPerson!("target_site", "native_renamed"),
+      ).rejects.toThrow("The exact prepared application page is no longer open.");
+    } finally {
+      vi.doUnmock("./prepared-form-recovery");
       await rm(userDataDir, { recursive: true, force: true });
     }
   });

@@ -20,6 +20,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { useStoreList } from "@renderer/features/job-lists";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { cn } from "@renderer/lib/cn";
 
 import { useSetStatus } from "./application-detail";
@@ -278,12 +279,14 @@ function BoardColumn(props: {
   const list = useStoreList<TrackerRow, TrackerStatusCounts>({
     key: JSON.stringify([group.id, props.filter]),
     refreshOn: affectsTracker,
+    // A page at a time, the first included; a refresh rereads what is shown.
+    pageSize: CARD_PAGE,
     load: ({ cursor, limit }) =>
       window.nestor.tracker.run("list_applications", {
         ...props.filter,
         statuses: [...group.statuses],
         cursor,
-        limit: Math.min(limit, CARD_PAGE),
+        limit,
       }),
   });
   const { loadMore } = list;
@@ -383,6 +386,7 @@ function BoardCard(props: {
         props.active &&
           "border-(--row-selected-bar) ring-1 ring-(--row-selected-bar)",
       )}
+      data-board-card-id={row.id}
       draggable={movable}
       onClick={() => props.onActivate(row.id)}
       onDragStart={(event) => {
@@ -429,10 +433,16 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
+/** Shown and not inside a kept route that is hidden. */
+function onScreen(node: Element): boolean {
+  return !node.closest('[data-kept-route="hidden"]');
+}
+
 /**
  * The open card's details, as a sheet over the right of the board, so the
  * board keeps the whole width. Escape or the close button puts it away; in a
- * field, Escape leaves the field first.
+ * field, Escape leaves the field first (to the close button), so a second
+ * Escape closes. Focus goes back to the card, in its new column if it moved.
  */
 export function BoardDetailSheet(props: {
   onClose: () => void;
@@ -441,21 +451,51 @@ export function BoardDetailSheet(props: {
   const onClose = useRef(props.onClose);
   const closeButton = useRef<HTMLButtonElement>(null);
   onClose.current = props.onClose;
-  useEffect(() => {
+  useEffectWhileKeptRouteShown(() => {
     const opener = document.activeElement;
+    const openerCard =
+      opener instanceof HTMLElement ? opener.dataset.boardCardId : undefined;
     closeButton.current?.focus({ preventScroll: true });
+    const modalOpen = () =>
+      [...document.querySelectorAll('[aria-modal="true"]')].some(onScreen);
     // Capture, so the list's own Escape (clear the ticks) waits its turn.
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (isTyping(event.target)) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (modalOpen()) return;
       event.preventDefault();
       onClose.current();
     };
+    // In a field, after the field's own handlers had their turn (an editor's
+    // Escape cancels it): leave the field for the close button.
+    const onFieldKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const field = event.target;
+      if (!isTyping(field) || !(field instanceof HTMLElement)) return;
+      const button = closeButton.current;
+      if (!button || !button.closest('[role="dialog"]')?.contains(field))
+        return;
+      if (modalOpen()) return;
+      event.preventDefault();
+      button.focus({ preventScroll: true });
+    };
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onFieldKey);
     return () => {
       window.removeEventListener("keydown", onKey, true);
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      window.removeEventListener("keydown", onFieldKey);
+      // A move to another stage redraws the card in that column.
+      const card =
+        opener instanceof HTMLElement && opener.isConnected
+          ? opener
+          : openerCard
+            ? [
+                ...document.querySelectorAll<HTMLElement>(
+                  `[data-board-card-id="${Number(openerCard)}"]`,
+                ),
+              ].find(onScreen)
+            : undefined;
+      if (card && onScreen(card)) card.focus();
     };
   }, []);
   return (

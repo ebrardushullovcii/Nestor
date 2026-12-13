@@ -1,4 +1,5 @@
 import {
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
   JobSearchSettingsSchema,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   type JobSearchSettings,
@@ -26,7 +27,10 @@ import {
 import { describeAge, plural } from "@renderer/features/job-lists";
 import { FitText } from "@renderer/components/ui/fit-text";
 import { cn } from "@renderer/lib/cn";
-import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import {
+  JOB_FINDER_ROUTE_PATHS,
+  JOB_FINDER_SETTINGS_AI_HREF,
+} from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { stoppedSearch } from "./paused-search";
 import { SitePicker } from "./site-picker";
 import { SiteResults, useKeepReading } from "./site-results";
@@ -105,6 +109,9 @@ function runningLine(status: JobSearchStatus): {
       percent: null,
     };
   const checkingFit = sitesSettled(search);
+  const fitRemaining = status.fitChecking ?? 0;
+  const fitActive = status.progress?.fitActive ?? 0;
+  const fitQueued = status.progress?.fitQueued ?? 0;
   const needsYou = status.progress?.needsYou ?? 0;
   const failed = status.progress?.failed ?? 0;
   const unfinished = failed + (status.progress?.partial ?? 0);
@@ -121,21 +128,30 @@ function runningLine(status: JobSearchStatus): {
       : []),
     plural(search.added, "new job"),
     ...(search.scored > 0 ? [`${search.scored.toLocaleString()} scored`] : []),
+    ...(checkingFit && fitRemaining > 0
+      ? [`${fitRemaining.toLocaleString()} remaining`]
+      : []),
     ...(failed > 0 ? [`${plural(failed, "site")} could not be read`] : []),
     ...(needsYou > 0
       ? [`${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you`]
       : []),
   ];
+  const detail =
+    working.length > 0
+      ? `Now: ${working.map((s) => (s.message ? `${s.label}: ${s.message}` : s.label)).join(" · ")}`
+      : checkingFit && fitActive > 0
+        ? `Scoring ${plural(fitActive, "job")} now${fitQueued > 0 ? ` · ${fitQueued.toLocaleString()} queued` : ""}`
+        : undefined;
+  const percent =
+    !checkingFit && search.sourcesTotal > 0
+      ? (search.sourcesDone / search.sourcesTotal) * 100
+      : checkingFit && search.scored > 0 && fitRemaining > 0
+        ? Math.min(99, (search.scored / (search.scored + fitRemaining)) * 100)
+        : null;
   return {
     text: parts.join(" · "),
-    detail:
-      working.length > 0
-        ? `Now: ${working.map((s) => (s.message ? `${s.label}: ${s.message}` : s.label)).join(" · ")}`
-        : undefined,
-    percent:
-      !checkingFit && search.sourcesTotal > 0
-        ? (search.sourcesDone / search.sourcesTotal) * 100
-        : null,
+    detail,
+    percent,
   };
 }
 
@@ -173,7 +189,7 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
       ? `Could not read ${plural(failed, "site")}.`
       : needsYou
         ? `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`
-        : "More to read.";
+        : `${plural(partial!, "site")} more to read.`;
     return [...new Set([full, short, "Search incomplete."])];
   }
   const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
@@ -189,7 +205,8 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
   const needsYou = status.progress?.needsYou ?? 0;
   const pending = stoppedSearch(status);
   const stopped = search.state === "stopped";
-  const partial = (status.progress?.partial ?? 0) > 0;
+  const partialCount = status.progress?.partial ?? 0;
+  const partial = partialCount > 0;
   const problems = [
     ...(failed > 0
       ? [
@@ -209,6 +226,8 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
   }
   if (problems) facts.push(problems);
   if (pending) facts.push(`${plural(pending.unfinished, "site")} unfinished`);
+  if (partial && facts.length > 0)
+    facts.push(`${plural(partialCount, "site")} more to read`);
   if (search.state === "failed" && !problems) {
     facts.push(
       `stopped with a problem${search.error ? `: ${search.error}` : ""}`,
@@ -245,6 +264,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
   onStart: (settings: JobSearchSettings) => void;
   onRetry?: (() => void) | undefined;
   onStop: () => void;
+  onRescoreMissingStale?: (() => void) | undefined;
   /** Turned-on sites, once known; 0 makes "Add a job site" the way on. */
   siteTotal?: number | null;
   onSiteTotal?: (total: number) => void;
@@ -274,10 +294,22 @@ export const SearchPanel = memo(function SearchPanel(props: {
   ) => setSettings((current) => ({ ...current, [key]: value }));
 
   const running = props.status.search?.state === "running";
+  const standaloneFitting = !running && props.status.fitRunning === true;
   // A search launched from an Assistant card can have a different site
   // selection. Show what is running without replacing the person's draft.
   const settings = running && last ? last : draft;
   const progress = running ? runningLine(props.status) : null;
+  const standalonePercent =
+    standaloneFitting &&
+    (props.status.fitPassScored ?? 0) > 0 &&
+    (props.status.fitChecking ?? 0) > 0
+      ? Math.min(
+          99,
+          (props.status.fitPassScored! /
+            (props.status.fitPassScored! + props.status.fitChecking!)) *
+            100,
+        )
+      : null;
 
   return (
     <section
@@ -429,6 +461,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
               className="order-8 min-w-0 basis-full @3xl/search:order-6"
               error={props.error}
               noSites={noSites}
+              onRescoreMissingStale={props.onRescoreMissingStale}
               status={props.status}
             />
           </>
@@ -440,6 +473,13 @@ export const SearchPanel = memo(function SearchPanel(props: {
           className="absolute inset-x-0 bottom-0 h-0.5 bg-(--surface-progress-track)"
           indeterminate={progress.percent === null}
           percent={progress.percent}
+        />
+      ) : standaloneFitting ? (
+        <ProgressBar
+          ariaLabel="Fit scoring progress"
+          className="absolute inset-x-0 bottom-0 h-0.5 bg-(--surface-progress-track)"
+          indeterminate={standalonePercent === null}
+          percent={standalonePercent}
         />
       ) : null}
     </section>
@@ -455,31 +495,61 @@ export function SearchStatus(props: {
   status: JobSearchStatus;
   error: string | null;
   noSites: boolean;
+  onRescoreMissingStale?: (() => void) | undefined;
   className?: string;
 }) {
   const more = useKeepReading();
+  const navigate = useNavigate();
   const [fitPending, setFitPending] = useState(false);
   const [fitError, setFitError] = useState<string | null>(null);
   const partial = props.status.progress?.partial ?? 0;
   const running = props.status.search?.state === "running";
   const stoppedWithSites = stoppedSearch(props.status) !== null;
   const remaining = props.status.fitChecking ?? 0;
+  const rechecking = props.status.fitRechecking ?? 0;
+  const deferred = props.status.fitDeferred ?? 0;
+  const waitingOnApply = props.status.fitWaitingOnApply === true;
+  const passScored = props.status.fitPassScored ?? 0;
+  const fitActive = props.status.progress?.fitActive ?? 0;
   const fitting = props.status.fitRunning === true;
   const progress = running ? runningLine(props.status) : null;
   const scoreRetry =
     !running && !fitting && remaining > 0 && Boolean(props.status.fitError);
+  const needsSetup =
+    scoreRetry && props.status.fitError === AI_MODEL_NOT_CONFIGURED_MESSAGE;
+  const scorePending =
+    !running &&
+    !fitting &&
+    remaining > 0 &&
+    !props.status.fitError &&
+    !waitingOnApply;
+  const scoreDeferred =
+    !running && !fitting && remaining === 0 && deferred > 0;
   const fitAction = (command: "retry_fit" | "stop_search") => {
     setFitPending(true);
     setFitError(null);
     void window.nestor.jobs
       .run(command, {})
-      .catch(() => {
+      .catch((reason: unknown) => {
+        const cleaned =
+          reason instanceof Error
+            ? reason.message.replace(
+                /^Error invoking remote method '[^']+': (Error: )?/u,
+                "",
+              )
+            : "";
         setFitError(
-          "Could not continue fit scoring. Your saved jobs are kept.",
+          cleaned ||
+            (command === "stop_search"
+              ? "Could not stop fit scoring. Your saved jobs are kept."
+              : "Could not continue fit scoring. Your saved jobs are kept."),
         );
       })
       .finally(() => setFitPending(false));
   };
+  useEffect(() => {
+    if (running || fitting) setFitError(null);
+  }, [running, fitting]);
   const failed = (props.status.progress?.failed ?? 0) > 0;
   // A settled site can still have unread postings. The same command queues
   // them on the running search while its saved jobs are being scored.
@@ -488,11 +558,22 @@ export function SearchStatus(props: {
     (!running || (!props.status.parked && sitesSettled(props.status.search!)));
   const actionError =
     props.error ?? fitError ?? (canContinue ? more.error : null);
-  const extra = `${
-    scoreRetry
-      ? ` Fit scoring did not finish. ${plural(remaining, "saved job")} ${remaining === 1 ? "needs" : "need"} a fit score. Retry fit continues from saved listings.`
-      : ""
-  }${
+  const fitNote = needsSetup
+    ? ` Set up AI to score ${plural(remaining, "saved job")}.`
+    : scoreRetry
+    ? ` Fit scoring did not finish. ${plural(remaining, "saved job")} ${remaining === 1 ? "needs" : "need"} a fit score. Retry fit continues from saved listings.`
+    : !running && !fitting && remaining > 0 && waitingOnApply
+      ? ` ${plural(remaining, "saved job")} waiting for fit while Apply finishes.`
+      : scorePending
+        ? `${
+            rechecking >= remaining
+              ? ` ${plural(remaining, "saved job")} ${remaining === 1 ? "has" : "have"} a pending fit update`
+              : ` ${plural(remaining, "saved job")} ${remaining === 1 ? "still needs" : "still need"} a fit score`
+          }${deferred > 0 ? ` (${deferred.toLocaleString()} more with an earlier score)` : ""}.`
+        : scoreDeferred
+          ? ` ${plural(deferred, "saved job")} ${deferred === 1 ? "has" : "have"} an earlier fit score.`
+          : "";
+  const extra = `${fitNote}${
     partial > 0
       ? props.status.search?.settings.depth === "quick"
         ? ` Quick didn’t finish reading ${plural(partial, "site")}.`
@@ -502,15 +583,30 @@ export function SearchStatus(props: {
   const lines = lastSearchLines(props.status);
   const idle =
     lines.length > 0
-      ? [`${lines[0]}${extra}`, ...lines]
-      : props.noSites
-        ? // The card's Add a job site and the list below say it once.
-          []
-        : [
-            "No search yet. Choose your sites and press Search.",
-            "No search yet.",
-          ];
+      ? [
+          `${lines[0]}${extra}`,
+          ...(needsSetup ? [fitNote.trim()] : []),
+          ...lines,
+        ]
+      : fitNote.trim()
+        ? [fitNote.trim()]
+        : props.noSites
+          ? // The card's Add a job site and the list below say it once.
+            []
+          : [
+              "No search yet. Choose your sites and press Search.",
+              "No search yet.",
+            ];
   const progressParts = progress?.text.split(" · ") ?? [];
+  const standaloneStatus = props.status.progress?.providerWaiting
+    ? "Waiting for the AI provider"
+    : remaining > 0
+      ? passScored > 0
+        ? `Checking fit for ${plural(remaining, "saved job")} (${passScored.toLocaleString()} scored)…`
+        : fitActive > 0
+          ? `Checking fit for ${plural(remaining, "saved job")} (${fitActive.toLocaleString()} in progress)…`
+          : `Checking fit for ${plural(remaining, "saved job")}…`
+      : "Updating saved matches…";
   return (
     <div
       className={cn("flex min-h-8 min-w-0 items-center gap-2", props.className)}
@@ -528,11 +624,7 @@ export function SearchStatus(props: {
         </p>
       ) : !running && fitting ? (
         <p role="status" className="min-w-0 flex-1 text-(length:--text-small)">
-          {props.status.progress?.providerWaiting
-            ? "Waiting for the AI provider"
-            : remaining > 0
-              ? `Checking fit for ${plural(remaining, "saved job")}…`
-              : "Updating saved matches…"}
+          {standaloneStatus}
         </p>
       ) : progress ? (
         <FitText
@@ -559,6 +651,18 @@ export function SearchStatus(props: {
           )}
         />
       )}
+      {needsSetup ? (
+        <Button
+          className="shrink-0"
+          type="button"
+          size="toolbar"
+          variant="outline"
+          onClick={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
+          title={AI_MODEL_NOT_CONFIGURED_MESSAGE}
+        >
+          Set up AI
+        </Button>
+      ) : null}
       {scoreRetry ? (
         <Button
           className="shrink-0"
@@ -573,6 +677,29 @@ export function SearchStatus(props: {
           }
         >
           Retry fit
+        </Button>
+      ) : scorePending ? (
+        <Button
+          className="shrink-0"
+          disabled={fitPending}
+          size="toolbar"
+          type="button"
+          variant="outline"
+          onClick={() => fitAction("retry_fit")}
+          title="Score pending saved listings without reading job sites again"
+        >
+          Judge fit ({remaining.toLocaleString()})
+        </Button>
+      ) : scoreDeferred && props.onRescoreMissingStale ? (
+        <Button
+          className="shrink-0"
+          size="toolbar"
+          type="button"
+          variant="outline"
+          onClick={props.onRescoreMissingStale}
+          title="Preview and update only open Found jobs with missing or earlier scores"
+        >
+          Update {deferred.toLocaleString()} stale
         </Button>
       ) : !running && fitting ? (
         <Button

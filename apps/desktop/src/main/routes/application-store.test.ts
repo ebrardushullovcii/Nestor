@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   SubmissionIdempotencyRecordSchema,
   SubmissionOutcomeRecordSchema,
+  type SubmissionOutcomeRecord,
   type SubmissionOutcomeResolutionInput,
 } from "@nestor/contracts";
 
@@ -41,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   getSubmissionIdempotencyRecord: vi.fn(),
   resolveSubmissionOutcome:
     vi.fn<(input: SubmissionOutcomeResolutionInput) => Promise<unknown>>(),
+  reviseKeylessSubmissionOutcome: vi.fn(),
   releaseOwnedTabs: vi.fn(),
 }));
 vi.mock("electron", () => ({
@@ -85,6 +87,7 @@ vi.mock("../services/send-guards", () => ({
     listSubmissionOutcomeRecords: mocks.listSubmissionOutcomeRecords,
     getSubmissionIdempotencyRecord: mocks.getSubmissionIdempotencyRecord,
     resolveSubmissionOutcome: mocks.resolveSubmissionOutcome,
+    reviseKeylessSubmissionOutcome: mocks.reviseKeylessSubmissionOutcome,
   }),
 }));
 vi.mock("../services/job-finder/test-api", () => ({
@@ -198,6 +201,23 @@ describe("application commands in main", () => {
       onTestFinished(() => rm(directory, { recursive: true, force: true }));
       const filePath = path.join(directory, name);
       const bytes = Buffer.from("%PDF-1.4\n" + content);
+      await writeFile(filePath, bytes);
+      return {
+        filePath,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+    }
+
+    async function writeDocx(name: string, content: string) {
+      const directory = await mkdtemp(
+        path.join(tmpdir(), "nestor-sent-docx-"),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const filePath = path.join(directory, name);
+      const bytes = Buffer.concat([
+        Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+        Buffer.from(content, "utf8"),
+      ]);
       await writeFile(filePath, bytes);
       return {
         filePath,
@@ -791,6 +811,569 @@ describe("application commands in main", () => {
         expect(mocks.openPath).not.toHaveBeenCalled();
       },
     );
+
+    it("verifies a sent Word resume alongside an unrelated cover letter PDF without feeding Word bytes to PDF preview", async () => {
+      const pdf = await writePdf("jamie-resume.pdf", "approved pdf");
+      const docx = await writeDocx("jamie-resume.docx", "approved word");
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "resume_1",
+        fileName: "jamie-resume.pdf",
+        filePath: pdf.filePath,
+        sha256: pdf.sha256,
+        level: "aggressive",
+        textContent: "Approved resume text",
+        docx: {
+          fileName: "jamie-resume.docx",
+          filePath: docx.filePath,
+          sha256: docx.sha256,
+        },
+      });
+      mocks.getSendResumeHash.mockReturnValue(pdf.sha256);
+      mocks.resumePathsByHash.mockReturnValue([pdf.filePath]);
+      recordFiles([
+        {
+          label: "Your CV",
+          field: "Resume (DOCX only)",
+          documentId: "document_asset_resume_1_docx",
+          fileName: "jamie-resume.docx",
+          savedSha256: docx.sha256,
+          uploadedAt: at,
+        },
+        {
+          label: "Cover Letter",
+          field: "Cover Letter",
+          documentId: "document_cover_letter_1",
+          fileName: "jamie-cover-letter.pdf",
+          savedSha256: "f".repeat(64),
+          uploadedAt: at,
+        },
+      ]);
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        sentResume: {
+          provenance: "verified_sent_docx",
+          fileName: "jamie-resume.docx",
+          available: true,
+          level: "aggressive",
+          textContent: "Approved resume text",
+        },
+        resumeFilePath: null,
+      });
+      await expect(
+        executeApplicationStoreCommand("preview-application-resume", target),
+      ).resolves.toBeNull();
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("opened");
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
+        await realpath(docx.filePath),
+      );
+      await expect(
+        executeApplicationStoreCommand("reveal-application-resume", target),
+      ).resolves.toBe("revealed");
+      expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(
+        await realpath(docx.filePath),
+      );
+
+      // Replacing the Word file with PDF bytes renamed to .docx fails byte & header checks
+      // and never falls back to the sibling PDF artifact.
+      await writeFile(docx.filePath, Buffer.from("%PDF-1.4\nnot a docx"));
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("unavailable");
+      await expect(
+        executeApplicationStoreCommand("reveal-application-resume", target),
+      ).resolves.toBe("unavailable");
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        sentResume: {
+          provenance: "unavailable",
+          fileName: "jamie-resume.docx",
+          available: false,
+          level: "aggressive",
+          textContent: "Approved resume text",
+        },
+      });
+      expect(mocks.openPath).toHaveBeenCalledOnce();
+      expect(mocks.showItemInFolder).toHaveBeenCalledOnce();
+    });
+
+    it("refuses to point a historical Word upload without archived docx metadata at the sibling PDF", async () => {
+      const pdf = await writePdf("jamie-resume.pdf", "approved pdf");
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "resume_legacy",
+        fileName: "jamie-resume.pdf",
+        filePath: pdf.filePath,
+        sha256: pdf.sha256,
+        level: "aggressive",
+        textContent: "PDF text should not be claimed for missing Word upload",
+      });
+      mocks.getSendResumeHash.mockReturnValue(pdf.sha256);
+      mocks.resumePathsByHash.mockReturnValue([pdf.filePath]);
+      recordFiles([
+        {
+          label: "Your CV",
+          field: "Resume (DOCX only)",
+          documentId: "document_asset_resume_legacy_docx",
+          fileName: "jamie-resume.docx",
+          savedSha256: "e".repeat(64),
+          uploadedAt: at,
+        },
+        {
+          label: "Cover Letter",
+          field: "Cover Letter",
+          documentId: "document_cover_letter_1",
+          fileName: "jamie-cover-letter.pdf",
+          savedSha256: "f".repeat(64),
+          uploadedAt: at,
+        },
+      ]);
+
+      await expect(
+        readApplicationRecord(getApplicationStore(), target.id),
+      ).resolves.toMatchObject({
+        filePath: null,
+        pdfBytes: null,
+        details: {
+          sentResume: {
+            provenance: "unavailable",
+            available: false,
+            fileName: "jamie-resume.docx",
+            level: null,
+            textContent: null,
+          },
+        },
+      });
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("unavailable");
+      expect(mocks.openPath).not.toHaveBeenCalled();
+    });
+
+    it("verifies a retained earlier-attempt Word upload by archived identity and digest", async () => {
+      const earlierPdf = await writePdf("resume.pdf", "earlier pdf");
+      const earlierDocx = await writeDocx("resume.docx", "earlier word");
+      const laterPdf = await writePdf("resume.pdf", "later pdf");
+      const laterDocx = await writeDocx("resume.docx", "later word");
+      const earlierArtifact = {
+        id: "earlier",
+        fileName: "resume.pdf",
+        filePath: earlierPdf.filePath,
+        sha256: earlierPdf.sha256,
+        level: "tailored",
+        textContent: "Earlier Word resume text",
+        docx: {
+          fileName: "resume.docx",
+          filePath: earlierDocx.filePath,
+          sha256: earlierDocx.sha256,
+        },
+      };
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "later",
+        fileName: "resume.pdf",
+        filePath: laterPdf.filePath,
+        sha256: laterPdf.sha256,
+        level: "aggressive",
+        textContent: "Later preparation text",
+        docx: {
+          fileName: "resume.docx",
+          filePath: laterDocx.filePath,
+          sha256: laterDocx.sha256,
+        },
+      });
+      // The archive accepts either child or parent digest for this version.
+      mocks.findResumeArtifact.mockImplementation(
+        (_id: number, artifactId: string, _attempt: number, digest?: string) => {
+          if (artifactId !== "earlier") return null;
+          if (digest !== undefined && digest !== earlierPdf.sha256 && digest !== earlierDocx.sha256) return null;
+          return earlierArtifact;
+        },
+      );
+      mocks.getSendResumeHash.mockReturnValue(laterPdf.sha256);
+      recordFiles([
+        {
+          label: "Your CV",
+          field: "Resume",
+          fileName: "unconfirmed.docx",
+          retained: true,
+        },
+        {
+          label: "Your CV",
+          field: "Resume",
+          documentId: "document_asset_earlier_docx",
+          fileName: "resume.docx",
+          retained: true,
+          savedSha256: earlierDocx.sha256,
+        },
+      ]);
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        sentResume: {
+          provenance: "verified_sent_docx",
+          fileName: "resume.docx",
+          available: true,
+          level: "tailored",
+          textContent: "Earlier Word resume text",
+        },
+      });
+      await expect(
+        executeApplicationStoreCommand("preview-application-resume", target),
+      ).resolves.toBeNull();
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("opened");
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
+        await realpath(earlierDocx.filePath),
+      );
+    });
+
+    it.each([undefined, "document_asset_earlier_docx"])(
+      "keeps a preparation PDF and Word copy out of a retained Word upload without a digest (%s)",
+      async (documentId) => {
+        const pdf = await writePdf("resume.pdf", "prepared pdf");
+        const docx = await writeDocx("resume.docx", "prepared word");
+        mocks.getResumeArtifact.mockReturnValue({
+          id: "earlier",
+          fileName: "resume.pdf",
+          filePath: pdf.filePath,
+          sha256: pdf.sha256,
+          level: "aggressive",
+          textContent: "Prepared text",
+          docx: {
+            fileName: "resume.docx",
+            filePath: docx.filePath,
+            sha256: docx.sha256,
+          },
+        });
+        mocks.getSendResumeHash.mockReturnValue(docx.sha256);
+        mocks.resumePathsByHash.mockReturnValue([docx.filePath, pdf.filePath]);
+        mocks.resumePdfAssetsThrough.mockReturnValue([pdf]);
+        recordFiles([
+          {
+            label: "Your CV",
+            field: "Resume",
+            fileName: "employer-stored-old-cv.docx",
+            documentId,
+            retained: true,
+          },
+        ]);
+
+        await expect(
+          readApplicationRecord(getApplicationStore(), target.id),
+        ).resolves.toMatchObject({
+          filePath: null,
+          pdfBytes: null,
+          details: {
+            sentResume: {
+              provenance: "unavailable",
+              available: false,
+              fileName: "employer-stored-old-cv.docx",
+              level: null,
+              textContent: null,
+            },
+          },
+        });
+        expect(mocks.findResumeArtifact).not.toHaveBeenCalled();
+        expect(mocks.resumePathsByHash).not.toHaveBeenCalled();
+        expect(mocks.resumePdfAssetsThrough).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not attribute stale artifact words or files when a Word upload digest differs from artifact.docx", async () => {
+      const pdf = await writePdf("resume.pdf", "v1 pdf");
+      const v1Docx = await writeDocx("resume.docx", "v1 word");
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "resume_1",
+        fileName: "resume.pdf",
+        filePath: pdf.filePath,
+        sha256: pdf.sha256,
+        level: "tailored",
+        textContent: "V1 approved words",
+        docx: {
+          fileName: "resume.docx",
+          filePath: v1Docx.filePath,
+          sha256: v1Docx.sha256,
+        },
+      });
+      mocks.getSendResumeHash.mockReturnValue(pdf.sha256);
+      recordFiles([
+        {
+          label: "Your CV",
+          field: "Resume",
+          documentId: "document_asset_resume_1_docx",
+          fileName: "resume.docx",
+          savedSha256: "9".repeat(64),
+          uploadedAt: at,
+        },
+      ]);
+
+      await expect(
+        readApplicationRecord(getApplicationStore(), target.id),
+      ).resolves.toMatchObject({
+        filePath: null,
+        pdfBytes: null,
+        details: {
+          sentResume: {
+            provenance: "unavailable",
+            available: false,
+            fileName: "resume.docx",
+            level: null,
+            textContent: null,
+          },
+        },
+      });
+    });
+
+    it("never verifies a filename-only Word attachment and marks the archive unconfirmed", async () => {
+      const pdf = await writePdf("resume.pdf", "preflight pdf");
+      const docx = await writeDocx("resume.docx", "preflight word");
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "resume_1",
+        fileName: "resume.pdf",
+        filePath: pdf.filePath,
+        sha256: pdf.sha256,
+        level: "light",
+        textContent: "Light words",
+        docx: {
+          fileName: "resume.docx",
+          filePath: docx.filePath,
+          sha256: docx.sha256,
+        },
+      });
+      mocks.getSendResumeHash.mockReturnValue(pdf.sha256);
+      mocks.resumePathsByHash.mockReturnValue([pdf.filePath]);
+      recordFiles([
+        {
+          label: "Your CV",
+          field: "Upload",
+          fileName: "resume.docx",
+        },
+      ]);
+
+      await expect(
+        readApplicationRecord(getApplicationStore(), target.id),
+      ).resolves.toMatchObject({
+        details: {
+          sentResume: {
+            provenance: "archived_attachment_unconfirmed",
+            fileName: "resume.pdf",
+            available: true,
+            matchesPreflightHash: true,
+          },
+        },
+      });
+    });
+
+    it("prefers a newer Word resume upload over an earlier PDF when both appear on a card", async () => {
+      const pdf = await writePdf("resume.pdf", "step 1 pdf");
+      const docx = await writeDocx("resume.docx", "step 2 word");
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "resume_402",
+        fileName: "resume.pdf",
+        filePath: pdf.filePath,
+        sha256: pdf.sha256,
+        level: "aggressive",
+        textContent: "Approved words",
+        docx: {
+          fileName: "resume.docx",
+          filePath: docx.filePath,
+          sha256: docx.sha256,
+        },
+      });
+      recordFiles([
+        {
+          label: "Your CV",
+          field: "Step 1 Resume",
+          documentId: "document_resume_resume_402",
+          fileName: "resume.pdf",
+          savedSha256: pdf.sha256,
+          uploadedAt: "2026-11-28T17:50:00.000Z",
+        },
+        {
+          label: "Your CV",
+          field: "Step 2 Word Resume",
+          documentId: "document_asset_resume_402_docx",
+          fileName: "resume.docx",
+          savedSha256: docx.sha256,
+          uploadedAt: "2026-11-28T17:55:00.000Z",
+        },
+      ]);
+
+      await expect(
+        readApplicationRecord(getApplicationStore(), target.id),
+      ).resolves.toMatchObject({
+        filePath: await realpath(docx.filePath),
+        pdfBytes: null,
+        details: {
+          sentResume: {
+            provenance: "verified_sent_docx",
+            fileName: "resume.docx",
+            available: true,
+            level: "aggressive",
+          },
+        },
+      });
+    });
+
+    it("resolves a preflight-matched archived Word file without a review card and returns null for PDF preview", async () => {
+      const pdf = await writePdf("resume.pdf", "pdf copy");
+      const docx = await writeDocx("resume.docx", "preflight word archive");
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "resume_1",
+        fileName: "resume.pdf",
+        filePath: pdf.filePath,
+        sha256: pdf.sha256,
+        level: "tailored",
+        textContent: "Tailored words",
+        docx: {
+          fileName: "resume.docx",
+          filePath: docx.filePath,
+          sha256: docx.sha256,
+        },
+      });
+      mocks.getSendResumeHash.mockReturnValue(docx.sha256);
+      mocks.resumePathsByHash.mockReturnValue([docx.filePath]);
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        reviewCard: null,
+        sentResume: {
+          provenance: "archived_no_pdf_upload_recorded",
+          fileName: "resume.docx",
+          available: true,
+          matchesPreflightHash: true,
+          level: "tailored",
+          textContent: "Tailored words",
+        },
+      });
+      await expect(
+        executeApplicationStoreCommand("preview-application-resume", target),
+      ).resolves.toBeNull();
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("opened");
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
+        await realpath(docx.filePath),
+      );
+    });
+
+    it("links a prepared form's Word resume by uploaded bytes or catalog id, never filename alone or cross-format", async () => {
+      mocks.getApplication.mockReturnValue({
+        id: 5,
+        jobId: 11,
+        mode: "autonomous_submit",
+        title: "Designer",
+        company: "Replica",
+        location: "Remote",
+        state: "needs_you",
+        attempt: 2,
+        updatedAt: at,
+        queuedAt: at,
+        submittedAt: null,
+        error: null,
+      });
+      const pdfSha = "a".repeat(64);
+      const docxSha = "c".repeat(64);
+      const docxId = "document_asset_current_docx";
+      const docxAttachment = {
+        label: "Your CV",
+        field: "Upload Word CV",
+        fileName: "resume.docx",
+      };
+      const attachments = [
+        docxAttachment,
+        { ...docxAttachment, documentId: docxId, savedSha256: "b".repeat(64) },
+        { ...docxAttachment, documentId: docxId, retained: true },
+        { ...docxAttachment, documentId: docxId },
+        { ...docxAttachment, savedSha256: docxSha, retained: true },
+        {
+          ...docxAttachment,
+          documentId: "document_cover_letter_1",
+          fileName: "cover-letter.docx",
+        },
+      ];
+      mocks.getSubmissionReceipt.mockReturnValue(null);
+      mocks.getWork.mockReturnValue({
+        attempt: 2,
+        execution: {},
+        reviewCard: { siteLabel: "Replica", preparedAt: at, attachments },
+      });
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "current",
+        fileName: "resume.pdf",
+        filePath: "/replica/resume.pdf",
+        sha256: pdfSha,
+        docx: {
+          fileName: "resume.docx",
+          filePath: "/replica/resume.docx",
+          sha256: docxSha,
+        },
+      });
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        resumeFileName: "resume.docx",
+        resumeFilePath: "/replica/resume.docx",
+        resumeAttachmentIndexes: [3, 4],
+      });
+    });
+
+    it("records an earlier Word resume upload beneath archived_no_pdf_upload_recorded", async () => {
+      const archive = await writePdf("current.pdf", "current archive");
+      mocks.getSendResumeHash.mockReturnValue(archive.sha256);
+      mocks.resumePathsByHash.mockReturnValue([archive.filePath]);
+      const savedReceipt = SubmissionOutcomeRecordSchema.parse(
+        mocks.getSubmissionReceipt(),
+      );
+      mocks.getSubmissionReceipt.mockReturnValue({
+        ...savedReceipt,
+        resultId: "application_5_attempt_2",
+      });
+      mocks.getAttemptProgress.mockReturnValue({
+        sends: [
+          {
+            sendCallId: "press",
+            review: { siteLabel: "Replica", preparedAt: at, attachments: [] },
+          },
+        ],
+      });
+      mocks.earlierAttemptProgress.mockReturnValue([
+        {
+          attempt: 1,
+          sends: [
+            {
+              sendCallId: "previous",
+              review: {
+                siteLabel: "Replica",
+                preparedAt: at,
+                attachments: [
+                  {
+                    label: "Your CV",
+                    field: "Upload",
+                    documentId: "document_asset_resume_1_docx",
+                    fileName: "earlier.docx",
+                    savedSha256: "d".repeat(64),
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ]);
+
+      const result = await readApplicationRecord(getApplicationStore(), 5);
+      expect(result?.details.earlierPdfUpload).toEqual({
+        attempt: 1,
+        recordedAt: at,
+        fileName: "earlier.docx",
+      });
+    });
   });
 
   it("the Ready Send command calls only the existing ledgered send path", async () => {
@@ -1197,6 +1780,20 @@ describe("application commands in main", () => {
     ).rejects.toMatchObject({ name: "ZodError" });
   });
 
+  it("says who stopped: the screen's Stop is the person's, a tool call is the assistant's", async () => {
+    mocks.stopApplication.mockResolvedValue(true);
+    await executeApplicationStoreCommand("stop-application", { id: 3 });
+    await executeApplicationStoreCommand(
+      "stop-application",
+      { id: 4 },
+      { conversationId: "conversation", mode: "autonomous_submit" },
+    );
+    expect(mocks.stopApplication.mock.calls).toEqual([
+      [3, "person"],
+      [4, "assistant"],
+    ]);
+  });
+
   it.each([false, true])(
     "report-application-send settles EVERY unsettled outcome_uncertain key on a two-key application (sent=%s)",
     async (sent) => {
@@ -1317,6 +1914,21 @@ describe("application commands in main", () => {
         ["send_1", "not_submitted"],
         ["send_2", sent ? "submitted" : "not_submitted"],
       ]);
+      // The records say only what the person chose, never where they
+      // checked (they were not asked whether it was the site or email).
+      const summaries = mocks.resolveSubmissionOutcome.mock.calls.map(
+        ([input]: [SubmissionOutcomeResolutionInput]) =>
+          input.outcome.evidence.map((entry) => entry.summary).join(" "),
+      );
+      expect(summaries).toEqual(
+        expect.arrayContaining([
+          sent
+            ? "You reported that this application was sent."
+            : "You reported that this application was not sent.",
+        ]),
+      );
+      for (const summary of summaries)
+        expect(summary).not.toMatch(/employer site|email|verified/iu);
     },
   );
 
@@ -1732,5 +2344,222 @@ describe("application commands in main", () => {
       3,
       alreadySubmitted,
     );
+  });
+});
+
+it("reopen-confirmed-send appends an uncertain revision of the confirmed call and never sends", async () => {
+  const at = "2026-12-05T10:00:00.000Z";
+  const confirmed = SubmissionOutcomeRecordSchema.parse({
+    id: "confirmed_7",
+    preflightId: "pre_7",
+    idempotencyKey: "send_7",
+    authorityEnvelopeId: "application_7",
+    authorityRevision: 1,
+    runId: "application_run_7",
+    jobId: "70",
+    resultId: "application_7_attempt_1",
+    applicationRecordId: "application_7",
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_7",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: { origin: "https://replica.test", safePath: "/jobs/7" },
+        artifactRefId: null,
+        summary: "Application scheduled. Undo · 5:00",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  mocks.getApplication.mockReturnValue({
+    id: 7,
+    jobId: 70,
+    state: "submitted",
+    attempt: 1,
+  });
+  mocks.getSubmissionReceipt.mockReturnValue(confirmed);
+  mocks.getSubmissionIdempotencyRecord.mockResolvedValue({
+    idempotencyKey: "send_7",
+    outcomeId: "confirmed_7",
+    revision: 1,
+  });
+  mocks.resolveSubmissionOutcome.mockImplementation((input) =>
+    Promise.resolve({ status: "recorded", outcome: input.outcome }),
+  );
+  const result = (await executeApplicationStoreCommand(
+    "reopen-confirmed-send",
+    { id: 7, note: "Only said scheduled" },
+  )) as { reopened: boolean; outcome?: { outcome: string } };
+  expect(result).toMatchObject({
+    reopened: true,
+    outcome: { outcome: "outcome_uncertain" },
+  });
+  const [call] = mocks.resolveSubmissionOutcome.mock.calls[0]!;
+  expect(call).toMatchObject({
+    expectedOutcomeId: "confirmed_7",
+    expectedIdempotencyRevision: 1,
+    outcome: {
+      idempotencyKey: "send_7",
+      outcome: "outcome_uncertain",
+      verifiedAt: null,
+      browserAction: { reason: "reopened_for_check" },
+    },
+  });
+  expect(call.outcome.evidence[0]!.summary).toContain("Only said scheduled");
+  expect(mocks.sendPrepared).not.toHaveBeenCalled();
+  expect(mocks.reportSendByPerson).not.toHaveBeenCalled();
+
+  // An unconfirmed row is not reopened.
+  mocks.getApplication.mockReturnValue({
+    id: 7,
+    jobId: 70,
+    state: "uncertain",
+    attempt: 1,
+  });
+  expect(
+    await executeApplicationStoreCommand("reopen-confirmed-send", { id: 7 }),
+  ).toEqual({ reopened: false, reason: "not_confirmed" });
+  expect(mocks.resolveSubmissionOutcome).toHaveBeenCalledTimes(1);
+});
+
+it("reopen-confirmed-send and resolve-uncertain-send handle a legacy row-only confirmation with zero send_keys", async () => {
+  const at = "2026-12-05T10:01:00.000Z";
+  const legacyConfirmed = SubmissionOutcomeRecordSchema.parse({
+    id: "legacy_manual_15",
+    preflightId: "person_application_15_attempt_1",
+    idempotencyKey: "person_application_15_attempt_1",
+    authorityEnvelopeId: "application_15",
+    authorityRevision: 1,
+    runId: "application_run_15",
+    jobId: "150",
+    resultId: "application_15_attempt_1",
+    applicationRecordId: "application_15",
+    outcome: "submitted",
+    attemptedAt: "2026-12-05T10:00:00.000Z",
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_legacy_15",
+        kind: "operator_confirmation",
+        observedAt: at,
+        destination: { origin: "https://replica.test", safePath: "/jobs/15" },
+        artifactRefId: null,
+        summary: "The applicant confirmed this application on the employer site.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  mocks.getApplication.mockReturnValue({
+    id: 15,
+    jobId: 150,
+    state: "submitted",
+    attempt: 1,
+  });
+  mocks.getSubmissionReceipt.mockReturnValue(legacyConfirmed);
+  mocks.getSubmissionIdempotencyRecord.mockResolvedValue(null);
+  mocks.reviseKeylessSubmissionOutcome.mockImplementation(
+    (input: { previousOutcome: unknown; outcome: unknown }) =>
+      Promise.resolve({
+        status: "recorded",
+        previousOutcome: input.previousOutcome,
+        outcome: input.outcome,
+      }),
+  );
+
+  const reopened = (await executeApplicationStoreCommand(
+    "reopen-confirmed-send",
+    { id: 15 },
+  )) as { reopened: boolean; outcome?: SubmissionOutcomeRecord };
+  expect(reopened).toMatchObject({
+    reopened: true,
+    outcome: {
+      outcome: "outcome_uncertain",
+      browserAction: { reason: "reopened_for_check" },
+    },
+  });
+  expect(reopened.outcome?.evidence[0]?.summary).toBe(
+    "The person reopened this send for checking.",
+  );
+  expect(reopened.outcome?.evidence[0]?.summary).not.toMatch(
+    /\d{4}-\d{2}-\d{2}T/u,
+  );
+  expect(mocks.reviseKeylessSubmissionOutcome).toHaveBeenCalledTimes(1);
+  expect(mocks.resolveSubmissionOutcome).not.toHaveBeenCalled();
+
+  // Settling the reopened legacy row routes through reviseKeylessSubmissionOutcome without touching ApplicationService.
+  const reopenedOutcome = reopened.outcome!;
+  mocks.getApplication.mockReturnValue({
+    id: 15,
+    jobId: 150,
+    state: "uncertain",
+    attempt: 1,
+  });
+  mocks.getSubmissionReceipt.mockReturnValue(reopenedOutcome);
+  mocks.getSubmissionOutcomeRecord.mockResolvedValue(reopenedOutcome);
+  mocks.listSubmissionOutcomeRecords.mockResolvedValue([
+    legacyConfirmed,
+    reopenedOutcome,
+  ]);
+  mocks.canResolveUncertainSend.mockReturnValue(true);
+  mocks.resolveUncertainSend.mockReturnValue(true);
+
+  await expect(
+    executeApplicationStoreCommand("resolve-uncertain-send", {
+      id: 15,
+      sent: false,
+    }),
+  ).resolves.toBe(true);
+  expect(mocks.reviseKeylessSubmissionOutcome).toHaveBeenCalledTimes(2);
+  expect(mocks.reportSendByPerson).not.toHaveBeenCalled();
+  expect(mocks.sendPrepared).not.toHaveBeenCalled();
+});
+
+it("exposes structured refusal and blocker fields on ApplicationDetails without inventing from text", async () => {
+  mocks.getApplication.mockReturnValue({
+    id: 22,
+    jobId: 220,
+    mode: "autonomous_submit",
+    title: "Staff Engineer",
+    company: "Refusal Co",
+    location: "Remote",
+    state: "failed",
+    attempt: 1,
+    queuedAt: "2026-12-05T10:00:00.000Z",
+    updatedAt: "2026-12-05T10:01:00.000Z",
+    submittedAt: null,
+    error: "HTTP 403",
+  });
+  mocks.getWork.mockReturnValue({
+    attempt: 1,
+    reviewCard: null,
+    execution: {
+      summary: "Site refused submission.",
+      detail: "HTTP 403",
+      requestRejected: true,
+      blocker: { code: "browser_blocked", detail: "Blocked" },
+      siteQuotaReached: {
+        origin: "https://refusal.test",
+        quote: "Weekly application limit reached",
+        scope: "employer",
+        employer: "Refusal Co",
+      },
+    },
+  });
+  mocks.getSubmissionReceipt.mockReturnValue(null);
+  const details = await executeApplicationStoreCommand(
+    "get-application-details",
+    { id: 22 },
+  );
+  expect(details).toMatchObject({
+    blockerCode: "browser_blocked",
+    requestRejected: true,
+    siteQuotaReached: {
+      origin: "https://refusal.test",
+      quote: "Weekly application limit reached",
+      scope: "employer",
+    },
   });
 });

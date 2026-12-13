@@ -63,6 +63,7 @@ import {
   formatRetryAfterDuration,
   isAccountQuotaRefusal,
   isLongRetryAfterAccountPause,
+  modelCredentialId,
   nextAiProviderRequestSeq,
   aiKeyOwnerOf,
   noteAiProviderAccessFailure,
@@ -1140,7 +1141,7 @@ function providerRoute(
   }
   const key = JSON.stringify([
     isOpenCodeBaseUrl(input.url) ? originOf(input.url) : input.url,
-    credentialKey(input.url, input.headers),
+    modelCredentialId(input.url, input.headers),
     input.body.model,
   ]);
   let route = routes.get(key);
@@ -1212,20 +1213,6 @@ function originOf(url: string): string {
   }
 }
 
-function credentialKey(url: string, headers: Record<string, string>): string {
-  let origin = url;
-  try {
-    origin = new URL(url).origin;
-  } catch {
-    // An unparsable URL keys on itself.
-  }
-  const authorization = Object.entries(headers)
-    .filter(([name]) => /^(authorization|x-api-key|api-key)$/i.test(name))
-    .map(([, value]) => value)
-    .join("|");
-  return `${origin}|${authorization}`;
-}
-
 export { resetModelCredentialRejections } from "./ai-provider-access-state";
 
 /**
@@ -1237,7 +1224,7 @@ export async function performModelRequest(
   input: PerformModelRequestInput,
 ): Promise<ChatCompletionsPayload> {
   const fetchImpl = input.fetchImpl ?? fetch;
-  const credentials = credentialKey(input.url, input.headers);
+  const credentials = modelCredentialId(input.url, input.headers);
   const rejection = cachedAiProviderRejection(credentials, fetchImpl);
   const keyOwner = aiKeyOwnerOf(input.headers);
   if (rejection) {
@@ -1278,6 +1265,7 @@ export async function performModelRequest(
         retryAt += MODEL_AUTH_FAILURE_PAUSE_MS;
       noteAiProviderAccessFailure({
         credentials,
+        startedSeq,
         fetchImpl,
         provider: originOf(input.url),
         status: error.status,

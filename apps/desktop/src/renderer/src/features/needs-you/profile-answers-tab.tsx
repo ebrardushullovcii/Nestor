@@ -186,7 +186,7 @@ export function ProfileAnswersTab() {
           ids: ids === "all" ? await siteScopedIds(text) : ids,
         }),
       (result) =>
-        `Using ${result.promoted === 1 ? "this answer" : `${result.promoted.toLocaleString()} answers`} on every site.${result.queued ? ` ${result.queued.toLocaleString()} ${result.queued === 1 ? "application continues" : "applications continue"}.` : ""}`,
+        `Using ${result.promoted === 1 ? "this answer" : `${result.promoted.toLocaleString()} answers`} on every site.${result.queued ? ` ${result.queued.toLocaleString()} ${result.queued === 1 ? "application queued" : "applications queued"}.` : ""}`,
     ).finally(() => setBusy(false));
   };
 

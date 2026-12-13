@@ -28,6 +28,7 @@ import {
   createApplicationService,
 } from "./application-service";
 import { settleAllUnsettledApplicationSends } from "./uncertain-send-settlement";
+import { reopenConfirmedSend } from "./reopen-confirmed-send";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -990,4 +991,140 @@ it("P0/P1 settlement safety: preserves waiting OTP keys and per-key destinations
   expect(
     SubmissionIdempotencyRecordSchema.parse(danglingKeyRecord).outcomeId,
   ).toBe("missing_outcome_id");
+});
+
+it("reopenConfirmedSend and settleAllUnsettledApplicationSends handle legacy row-only manual confirmations with zero send_keys or raw ISO dates", async () => {
+  const env = await setupUnmockedEnv({
+    rawPage: makeRawPage(),
+    aiClient: scriptedAiClient([]),
+    jobCount: 2,
+  });
+  env.applications.applyJobs({ selection: { ids: env.ids } });
+  const [rowYes, rowNo] = env.applications.forJobs(env.ids);
+  const dec5 = "2026-12-05T10:01:00.000Z";
+  const dec13Reopen = new Date("2026-12-13T17:00:00.000Z");
+  const dec13Check = "2026-12-13T17:05:00.000Z";
+
+  for (const row of [rowYes!, rowNo!]) {
+    const key = `person_application_${row.id}_attempt_1`;
+    const legacyReceipt = SubmissionOutcomeRecordSchema.parse({
+      id: `legacy_row_only_${row.id}`,
+      preflightId: key,
+      idempotencyKey: key,
+      authorityEnvelopeId: `application_${row.id}`,
+      authorityRevision: 1,
+      runId: `application_run_${row.id}`,
+      jobId: String(row.jobId),
+      resultId: `application_${row.id}_attempt_1`,
+      applicationRecordId: `application_${row.id}`,
+      outcome: "submitted",
+      attemptedAt: "2026-12-05T10:00:00.000Z",
+      verifiedAt: dec5,
+      evidence: [
+        {
+          id: `ev_legacy_${row.id}`,
+          kind: "operator_confirmation",
+          observedAt: dec5,
+          destination: { origin: "https://replica.test", safePath: "/apply" },
+          artifactRefId: null,
+          summary:
+            "The applicant confirmed this application on the employer site.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    env.jobs
+      .sql(
+        `UPDATE applications SET attempt = 1, state = 'submitted', submitted_at = ?,
+          submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?`,
+      )
+      .run(
+        Date.parse(dec5),
+        legacyReceipt.id,
+        JSON.stringify(legacyReceipt),
+        row.id,
+      );
+  }
+
+  // Reopen both legacy rows: succeeds without creating send_keys or send_markers, and omits raw ISO dates in summary.
+  const reopenedYes = await reopenConfirmedSend({
+    applications: env.applications,
+    repository: env.guards,
+    id: rowYes!.id,
+    note: "Double-checking inbox",
+    now: () => dec13Reopen,
+  });
+  expect(reopenedYes).toMatchObject({
+    reopened: true,
+    outcome: { outcome: "outcome_uncertain" },
+  });
+  expect(reopenedYes.outcome?.evidence[0]?.summary).toBe(
+    "The person reopened this send for checking: Double-checking inbox",
+  );
+  expect(reopenedYes.outcome?.evidence[0]?.summary).not.toMatch(
+    /\d{4}-\d{2}-\d{2}T/u,
+  );
+  // Reopening a second time returns not_confirmed.
+  expect(
+    await reopenConfirmedSend({
+      applications: env.applications,
+      repository: env.guards,
+      id: rowYes!.id,
+      now: () => dec13Reopen,
+    }),
+  ).toEqual({ reopened: false, reason: "not_confirmed" });
+
+  const reopenedNo = await reopenConfirmedSend({
+    applications: env.applications,
+    repository: env.guards,
+    id: rowNo!.id,
+    now: () => dec13Reopen,
+  });
+  expect(reopenedNo.reopened).toBe(true);
+  expect(reopenedNo.outcome?.evidence[0]?.summary).toBe(
+    "The person reopened this send for checking.",
+  );
+
+  // Settle both ways via settleAllUnsettledApplicationSends.
+  const settledYes = await settleAllUnsettledApplicationSends({
+    repository: env.guards,
+    jobId: String(rowYes!.jobId),
+    applicationRecordId: `application_${rowYes!.id}`,
+    resolution: "submitted",
+    evidenceKind: "operator_confirmation",
+    summary: "User verified submission on the employer site.",
+    destination: { origin: "https://replica.test", safePath: "/apply" },
+    now: dec13Check,
+  });
+  expect(settledYes.allSettled).toBe(true);
+  expect(env.applications.getApplication(rowYes!.id)).toMatchObject({
+    state: "submitted",
+    submittedAt: dec5,
+  });
+  expect(
+    env.applications.getSendHistory(rowYes!.id).map((r) => r.outcome),
+  ).toEqual(["submitted", "outcome_uncertain", "submitted"]);
+
+  const settledNo = await settleAllUnsettledApplicationSends({
+    repository: env.guards,
+    jobId: String(rowNo!.jobId),
+    applicationRecordId: `application_${rowNo!.id}`,
+    resolution: "not_submitted",
+    evidenceKind: "operator_confirmation",
+    summary: "User verified not submitted on the employer site.",
+    destination: { origin: "https://replica.test", safePath: "/apply" },
+    now: dec13Check,
+  });
+  expect(settledNo.allSettled).toBe(true);
+  expect(env.applications.getApplication(rowNo!.id)?.submittedAt).toBeNull();
+  expect(
+    env.applications.getSendHistory(rowNo!.id).map((r) => r.outcome),
+  ).toEqual(["submitted", "outcome_uncertain", "not_submitted"]);
+
+  expect(env.jobs.sql("SELECT COUNT(*) AS n FROM send_keys").get()).toEqual({
+    n: 0,
+  });
+  expect(env.jobs.sql("SELECT COUNT(*) AS n FROM send_markers").get()).toEqual({
+    n: 0,
+  });
 });

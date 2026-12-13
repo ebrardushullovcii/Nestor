@@ -23,6 +23,7 @@ import {
   isNonApplicationFormNoiseAnswer,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   normalizeFormQuestionPrompt,
+  resumeDocumentReference,
   sanitizeReviewGroundingEntries,
   sanitizeReviewUserLabel,
 } from "@nestor/contracts";
@@ -194,10 +195,19 @@ function toApplyAuthority(
     (executionInput.mode === "submit_when_ready" && submitAuthorized
       ? "autonomous_submit"
       : "prepare_only");
+  const applying = AiBehaviorPreferenceSchema.parse(
+    executionInput.settings.aiBehavior ?? {},
+  ).applying;
   return {
     mode,
     // Legacy metadata: mode is supplied as an instruction to the model.
     submitAuthorized: mode === "autonomous_submit" && submitAuthorized,
+    representMe: executionInput.representMe ?? applying.representMe,
+    eligibilityConflictPolicy:
+      executionInput.eligibilityConflictPolicy ??
+      applying.eligibilityConflictBehavior,
+    eligibilityConflictConfirmed:
+      executionInput.eligibilityConflictConfirmed === true,
     // The saved permission's list plus the routine declarations the person
     // allows in Settings (ADR 0027). Without the second, every "I certify"
     // box stopped the run, because nothing in the product ever wrote the
@@ -205,9 +215,7 @@ function toApplyAuthority(
     preApprovedAttestationKinds: [
       ...new Set([
         ...(executionInput.preApprovedAttestationKinds ?? []),
-        ...AiBehaviorPreferenceSchema.parse(
-          executionInput.settings.aiBehavior ?? {},
-        ).applying.preApprovedDeclarations,
+        ...applying.preApprovedDeclarations,
       ]),
     ],
     salaryDisclosure: executionInput.salaryDisclosure ?? "pause_for_user",
@@ -263,6 +271,9 @@ export function toApplyDocuments(
 ): ApplyDocument[] {
   const resume: ApplyDocument = {
     id: `document_resume_${executionInput.resumeArtifact.id}`,
+    ...(executionInput.resumeArtifact.sha256
+      ? { sha256: executionInput.resumeArtifact.sha256 }
+      : {}),
     fileName: executionInput.resumeArtifact.fileName,
     mimeType: resolveApplicationDocumentMimeType(
       executionInput.resumeArtifact.fileName,
@@ -279,6 +290,9 @@ export function toApplyDocuments(
   const attachments = (executionInput.applicationAttachments ?? []).map(
     (attachment): ApplyDocument => ({
       id: `document_asset_${attachment.assetId}`,
+      ...(attachment.assetId === `${executionInput.resumeArtifact.id}_docx` && attachment.sha256
+        ? { sha256: attachment.sha256 }
+        : {}),
       fileName: attachment.fileName,
       mimeType: attachment.mime,
       label: attachment.prompt,
@@ -936,7 +950,9 @@ export async function runAgentApplicationPreparation(
   // A deliberately declined blank application (no filled answers, no uploaded
   // attachments, no cover letter, no send decision, no Needs You questions or
   // blocker) must never be reported as "ready" to send.
+  const confirmingEligibility = Boolean(result.eligibilityConflictConfirmation);
   const declinedBlank =
+    !confirmingEligibility &&
     result.readyToSend === null &&
     !hasFilledFormWork &&
     questions.length === 0 &&
@@ -949,17 +965,27 @@ export async function runAgentApplicationPreparation(
       authorityMode === "autonomous_submit" ||
       Boolean(result.employerPageLocation) ||
       Boolean(result.siteQuotaReached));
+  const quotaStopped =
+    Boolean(result.siteQuotaReached) &&
+    !confirmingEligibility &&
+    result.readyToSend === null &&
+    questions.length === 0 &&
+    blocker === null &&
+    !["submitted", "uncertain", "closed"].includes(result.outcome);
   const declined =
-    (result.outcome === "declined" &&
+    !confirmingEligibility &&
+    ((result.outcome === "declined" &&
       result.readyToSend === null &&
       questions.length === 0 &&
       blocker === null) ||
-    declinedBlank;
+      declinedBlank ||
+      quotaStopped);
   // A form worked to the end with nothing left for the person is ready for
   // them to read over and send. Recording it as "paused" put every finished
   // application in the Waiting-on-you count beside the ones that were stuck.
-  const attemptState: ApplyExecutionResult["state"] =
-    result.outcome === "skipped" || declined
+  const attemptState: ApplyExecutionResult["state"] = confirmingEligibility
+    ? "paused"
+    : result.outcome === "skipped" || declined
       ? "cancelled"
       : blocker?.code === "application_closed"
         ? "failed"
@@ -976,22 +1002,33 @@ export async function runAgentApplicationPreparation(
     state: attemptState,
     summary: result.alreadyApplied
       ? "Already applied"
-      : declined && result.outcome !== "skipped"
-        ? "Application not sent"
-        : summaryFor(result),
+      : confirmingEligibility
+        ? "Confirm applying despite eligibility requirement"
+        : quotaStopped
+          ? "Paused by application quota"
+          : declined && result.outcome !== "skipped"
+            ? "Application not sent"
+            : summaryFor(result),
     detail: result.alreadyApplied?.evidence ?? result.reason,
     questions,
     blocker,
     checkpoints: toCheckpoints(result, executionInput.job.id, startedAt),
-    checkpointLabel:
-      declined && result.outcome !== "skipped"
-        ? "Application not sent"
-        : summaryFor(result),
+    checkpointLabel: confirmingEligibility
+      ? "Confirm applying despite eligibility requirement"
+      : quotaStopped
+        ? "Paused by application quota"
+        : declined && result.outcome !== "skipped"
+          ? "Application not sent"
+          : summaryFor(result),
     checkpointDetail: result.reason,
     checkpointUrls: [targetUrl, ...(result.finalUrl ? [result.finalUrl] : [])],
     lastUrl: result.finalUrl,
     now: now().toISOString(),
-    nextActionLabel: declined ? "Not sent" : nextActionFor(result),
+    nextActionLabel: confirmingEligibility
+      ? "Confirm in Needs you"
+      : declined
+        ? "Not sent"
+        : nextActionFor(result),
     externalWrites: toExternalWrites(result),
     modelUse: toModelUse(result, input, startedAt),
   });
@@ -1019,6 +1056,12 @@ export async function runAgentApplicationPreparation(
         : {}),
     ...(result.siteQuotaReached
       ? { siteQuotaReached: result.siteQuotaReached }
+      : {}),
+    ...(result.eligibilityConflictConfirmation
+      ? {
+          eligibilityConflictConfirmation:
+            result.eligibilityConflictConfirmation,
+        }
       : {}),
   };
 }
@@ -1790,6 +1833,16 @@ export function mergeApplyReviewCards(
     (attachment) => {
       const { fieldKey } = attachment;
       if (!unobservedStep(fieldKey)) return false;
+      // A later step can replace the résumé with another format in a
+      // differently named field. Do not resurrect the earlier version.
+      if (
+        resumeDocumentReference(attachment.documentId) &&
+        current.attachments.some(
+          (entry) =>
+            !entry.retained && resumeDocumentReference(entry.documentId),
+        )
+      )
+        return false;
       if (reviewStepKey(fieldKey) !== null) {
         const key = attachmentKey(previous, attachment);
         return (

@@ -14,28 +14,36 @@ import {
 const paragraph = (label: string) =>
   `${label}: the synthetic team builds and runs the order service that venues use during every shift of the day.`;
 
-test("shared fit paragraphs keep exact per-listing text and order", () => {
-  const repeated = `${paragraph("Shared café 🍋")}\n\n`;
+test("shared fit paragraphs keep exact per-listing text and order, while keeping short eligibility lines inline", () => {
+  const repeated = `${paragraph("Shared café 🍋")} ${paragraph("Company boilerplate")}\n\n`;
+  const shortEligibility =
+    "This is a full-time remote opportunity. We are considering candidates from US and Canada only (EST time zone).\n\n";
   const single = paragraph("Unique");
   const bodies = [
-    `${repeated}Own duties A\n\n${repeated}Schedule A`,
-    `Own duties B\n\n${repeated}Schedule B`,
+    `${repeated}${shortEligibility}Own duties A\n\n${repeated}Schedule A`,
+    `${shortEligibility}Own duties B\n\n${repeated}Schedule B`,
     single,
   ];
   const { descriptionBlocks, listings } = shareDescriptionBlocks(
     bodies.map((description, id) => ({ id, description })),
   );
-  expect(descriptionBlocks).toEqual([repeated]);
+  expect(descriptionBlocks).toEqual({ "0": repeated });
   expect(listings).toEqual([
-    { id: 0, description: [0, "Own duties A\n\n", 0, "Schedule A"] },
-    { id: 1, description: ["Own duties B\n\n", 0, "Schedule B"] },
+    {
+      id: 0,
+      description: [0, `${shortEligibility}Own duties A\n\n`, 0, "Schedule A"],
+    },
+    {
+      id: 1,
+      description: [`${shortEligibility}Own duties B\n\n`, 0, "Schedule B"],
+    },
     { id: 2, description: single },
   ]);
   for (const { id, description } of listings) {
     const expanded = Array.isArray(description)
       ? description
           .map((part) =>
-            typeof part === "number" ? descriptionBlocks?.[part] : part,
+            typeof part === "number" ? descriptionBlocks?.[String(part)] : part,
           )
           .join("")
       : description;

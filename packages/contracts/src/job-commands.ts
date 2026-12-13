@@ -241,7 +241,7 @@ export const JOB_COMMANDS = {
   rescore_saved_preview: {
     effect: "read",
     description:
-      "Counts non-closed saved jobs in the chosen scope (found, or found_and_hidden) and estimates fit batches, token usage, list cost, and OpenCode Go allowance before starting an explicit re-score.",
+      "Counts non-closed saved jobs in the chosen scope (missing_and_stale, found, or found_and_hidden) and estimates fit batches, token usage, list cost, and OpenCode Go allowance before starting an explicit re-score.",
     input: RescoreSavedInputSchema,
   },
   fit_history: {
@@ -265,13 +265,13 @@ export const JOB_COMMANDS = {
   rescore_saved_jobs: {
     effect: "external",
     description:
-      "Queues non-closed saved jobs in the chosen scope (found, or found_and_hidden) for an explicit fit re-score while keeping existing rankings visible until each new judgment arrives. Never includes applied or closed listings. Returns queued count and current status.",
+      "Queues non-closed saved jobs in the chosen scope (missing_and_stale, found, or found_and_hidden) for fit scoring while keeping existing rankings visible until each new judgment arrives. Never includes applied or closed listings. Returns queued count and current status.",
     input: RescoreSavedInputSchema,
   },
   daily_run_report: {
     effect: "read",
     description:
-      "Read a Daily run. Use previousCycleId or nextCycleId for another run. search.added counts newly saved jobs. Daily may shortlist older jobs too. preparation explains shortlisted jobs that did not reach Apply. Page its jobs with preparationOffset. 'current' is the latest evidence, not a recorded cause. missing counts jobs without details. appliedCount means queued. needsYouCount includes blocked and uncertain applications at the time. Page applications with offset. Check current for later outcomes. sentAfterRun is included in current.submitted. attention counts distinct open tasks across all pages, shared across forms. Parked forms have only parked steps. Counts do not measure interventions. Use cycle.searchId with list_search_sources for sites.",
+      "Read Daily runs via previousCycleId/nextCycleId. search.added counts new jobs, shortlists can include older ones. preparation (preparationOffset) explains jobs before Apply, missing lacks details. appliedCount means queued. needsYouCount included blocked and uncertain. Page applications via offset. current shows latest outcomes. current.submitted includes cycle.sentCount, confirmedAfterRun (sent during, confirmed later) and sentAfterRun (sent later). Count sends on the send day. attention counts distinct open tasks across pages, shared across forms. Parked means only parked steps. Use cycle.searchId with list_search_sources.",
     input: z
       .object({
         cycleId: z.string().min(1).optional(),
@@ -389,9 +389,21 @@ export type JobCommandOutput<K extends JobCommandName> = JobCommandOutputs[K];
 export {
   JOBS_CHANGED_CHANNEL,
   JOBS_RUN_CHANNEL,
+  JOBS_SEARCH_PALETTE_CHANNEL,
   JOBS_SEARCH_STATUS_CHANNEL,
   JOBS_SUBSCRIBE_CHANNEL,
 } from "./ipc-channels";
+
+/** One lightweight saved-job match returned to the workspace search palette. */
+export interface PaletteJobMatch {
+  id: number;
+  stage: JobStage;
+  title: string;
+  company: string;
+  location: string;
+  /** Active application state for `resume`-stage rows (`queued` | `running` | `needs_you` | `ready`), if any. */
+  applicationState: "queued" | "running" | "needs_you" | "ready" | null;
+}
 
 /** The renderer's typed bridge to the job commands. */
 export interface DesktopJobsBridge {
@@ -399,6 +411,10 @@ export interface DesktopJobsBridge {
     name: K,
     input: JobCommandInput<K>,
   ): Promise<JobCommandOutput<K>>;
+  searchPalette?(input: {
+    text: string;
+    perStage?: number;
+  }): Promise<PaletteJobMatch[]>;
   onChange(listener: (change: JobChange) => void): () => void;
   onSearchStatus(listener: (status: JobSearchStatus) => void): () => void;
 }

@@ -1,9 +1,8 @@
+import { normalizeEmployerKey } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
 export const STOPPED_WITHOUT_RECORDED_REASON =
   "Stopped before submitting (reason not recorded in earlier build).";
-export const APPLICATION_NOT_SENT_BY_PERSON =
-  "You reported that this application was not sent.";
 
 const NEEDS_YOU_TABLE = `CREATE TABLE IF NOT EXISTS needs_you (
   ask_reason_json TEXT,
@@ -69,6 +68,86 @@ export function migrateNeedsYouKinds(db: DatabaseSync): void {
   `);
 }
 
+const SITE_QUOTA_COOLDOWNS_TABLE = `CREATE TABLE IF NOT EXISTS site_quota_cooldowns (
+  origin TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('platform', 'employer', 'unknown')),
+  reset_hint TEXT,
+  recorded_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  source_application_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
+  employer_key TEXT NOT NULL DEFAULT '',
+  employer TEXT,
+  reset_kind TEXT NOT NULL DEFAULT 'unknown' CHECK (reset_kind IN ('observed_reset', 'rolling_window', 'unknown')),
+  reset_at INTEGER,
+  window_hours INTEGER
+);`;
+
+/**
+ * Migrates legacy origin-keyed `site_quota_cooldowns` rows (`scope IN ('account','site')`)
+ * to the employer-aware schema. Legacy rows had no employer scope, so they migrate as
+ * `scope = 'unknown'` with `employer`/`employer_key` backfilled from `source_application_id`
+ * when available — ensuring pre-upgrade cooldowns never freeze unrelated employers on
+ * multi-tenant hosts.
+ */
+export function migrateSiteQuotaCooldowns(db: DatabaseSync): void {
+  const table = db
+    .prepare(
+      "SELECT sql FROM sqlite_schema WHERE type='table' AND name='site_quota_cooldowns'",
+    )
+    .get() as { sql: string } | undefined;
+  if (!table || table.sql.includes("'platform'")) return;
+  const legacyRows = db
+    .prepare(
+      `SELECT q.origin, q.quote, q.reset_hint, q.recorded_at, q.expires_at,
+              q.source_application_id, j.company AS source_company
+       FROM site_quota_cooldowns q
+       LEFT JOIN applications a ON a.id = q.source_application_id
+       LEFT JOIN jobs j ON j.id = a.job_id`,
+    )
+    .all() as Array<{
+    origin: string;
+    quote: string;
+    reset_hint: string | null;
+    recorded_at: number;
+    expires_at: number;
+    source_application_id: number | null;
+    source_company: string | null;
+  }>;
+  db.exec(
+    SITE_QUOTA_COOLDOWNS_TABLE.replace(
+      "IF NOT EXISTS site_quota_cooldowns",
+      "site_quota_cooldowns_scoped",
+    ),
+  );
+  const insert = db.prepare(
+    `INSERT INTO site_quota_cooldowns_scoped (
+       origin, quote, scope, reset_hint, recorded_at, expires_at,
+       source_application_id, employer_key, employer, reset_kind, reset_at, window_hours
+     ) VALUES (?, ?, 'unknown', ?, ?, ?, ?, ?, ?, 'unknown', NULL, NULL)`,
+  );
+  for (const row of legacyRows) {
+    const employerName = row.source_company?.trim() || null;
+    const employerKey = employerName ? normalizeEmployerKey(employerName) : "";
+    insert.run(
+      row.origin,
+      row.quote,
+      row.reset_hint,
+      row.recorded_at,
+      row.expires_at,
+      row.source_application_id,
+      employerKey,
+      employerKey ? employerName : null,
+    );
+  }
+  db.exec(`
+    PRAGMA legacy_alter_table = ON;
+    DROP TABLE site_quota_cooldowns;
+    ALTER TABLE site_quota_cooldowns_scoped RENAME TO site_quota_cooldowns;
+    PRAGMA legacy_alter_table = OFF;
+  `);
+}
+
 export const APPLICATION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS applications (
   posting_closed INTEGER NOT NULL DEFAULT 0,
@@ -97,6 +176,10 @@ CREATE TABLE IF NOT EXISTS applications (
   send_request TEXT,
   facts_revision INTEGER NOT NULL DEFAULT 0,
   answer_recheck_at INTEGER,
+  -- The facts revision the model last reviewed for this waiting form, and the
+  -- revision whose review reopened it (Undo withdraws only that reopening).
+  facts_triaged INTEGER NOT NULL DEFAULT 0,
+  answer_recheck_revision INTEGER,
   prior_verdict_json TEXT,
   -- 1 when queued as part of a bulk/filter wave (vs an explicit single-job Apply/Retry).
   queued_in_bulk INTEGER NOT NULL DEFAULT 0,
@@ -105,7 +188,9 @@ CREATE TABLE IF NOT EXISTS applications (
   -- 1 when queued directly from an untouched Daily run shortlist.
   daily_run_owned INTEGER NOT NULL DEFAULT 0,
   -- 1 when an untouched application was paused before attempting due to a site quota cooldown.
-  site_quota_paused INTEGER NOT NULL DEFAULT 0
+  site_quota_paused INTEGER NOT NULL DEFAULT 0,
+  -- 1 when the person confirmed applying to this specific explicitly selected job despite a hard eligibility conflict.
+  eligibility_conflict_confirmed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);
@@ -119,6 +204,15 @@ CREATE TABLE IF NOT EXISTS application_facts_revision (
 );
 -- Existing parked applications get one pass with the facts already on disk.
 INSERT OR IGNORE INTO application_facts_revision VALUES (1, 1, 0);
+
+-- The person's facts and applying permissions at each revision a waiting form
+-- read, so a later review is told exactly what changed since that form last read them.
+CREATE TABLE IF NOT EXISTS application_facts_snapshot (
+  revision INTEGER PRIMARY KEY,
+  profile_json TEXT NOT NULL,
+  answers_json TEXT NOT NULL,
+  permissions_json TEXT
+);
 
 -- Sidebar instructions are rechecked before work and sending, never model text.
 CREATE TABLE IF NOT EXISTS application_instructions (
@@ -159,16 +253,10 @@ CREATE TABLE IF NOT EXISTS application_origins (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS application_origins_by_site ON application_origins(origin, application_id);
 
--- Durable site-level application quota cooldowns (e.g. account weekly caps).
-CREATE TABLE IF NOT EXISTS site_quota_cooldowns (
-  origin TEXT PRIMARY KEY,
-  quote TEXT NOT NULL,
-  scope TEXT NOT NULL CHECK (scope IN ('account', 'site')),
-  reset_hint TEXT,
-  recorded_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  source_application_id INTEGER REFERENCES applications(id) ON DELETE SET NULL
-) WITHOUT ROWID;
+-- Durable site- or employer-scoped application quota cooldowns (e.g. platform weekly caps or employer 90-day caps).
+${SITE_QUOTA_COOLDOWNS_TABLE}
+CREATE UNIQUE INDEX IF NOT EXISTS site_quota_cooldowns_key
+  ON site_quota_cooldowns(origin, scope, employer_key);
 CREATE INDEX IF NOT EXISTS site_quota_cooldowns_by_expiry ON site_quota_cooldowns(expires_at);
 
 ${NEEDS_YOU_TABLE}

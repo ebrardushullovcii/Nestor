@@ -1,6 +1,6 @@
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { attachFile } from "./file-attachment";
+import { attachFile, readUploadTargetSnapshot } from "./file-attachment";
 
 let browser: Browser;
 const pdf = {
@@ -376,4 +376,124 @@ test("drop onto input already holding the same file reports fileStateChanged: fa
     fileStateChanged: false,
   });
   await page.close();
+});
+
+test("readUploadTargetSnapshot uses a single non-waiting read and never stalls if the input detaches between checks", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div>
+        <label for="resume">Attach</label>
+        <input id="resume" type="file" accept=".pdf">
+      </div>
+    `);
+    const baseLocator = page.locator("#resume");
+    // Simulate a Greenhouse-style async handler detaching #resume right after a
+    // count() check: a two-step count() -> evaluate() implementation stalls on
+    // Playwright's default locator auto-wait, whereas evaluateAll() reads atomically.
+    const racyLocator = new Proxy(baseLocator, {
+      get(target, prop, receiver) {
+        if (prop === "count") {
+          return async () => {
+            const count = await target.count();
+            await page.evaluate(() =>
+              document.getElementById("resume")?.remove(),
+            );
+            return count;
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function"
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+
+    const beforeRemove = await readUploadTargetSnapshot(racyLocator, pdf.name);
+    expect(beforeRemove.boxText).toContain("Attach");
+
+    await page.evaluate(() => document.getElementById("resume")?.remove());
+    const afterRemove = await readUploadTargetSnapshot(baseLocator, pdf.name);
+    expect(afterRemove).toEqual({ boxText: null, documentFileMentions: 0 });
+  } finally {
+    await page.close();
+  }
+});
+
+test("drop onto a custom dropzone that unmounts itself on drop finishes immediately without auto-waiting", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div id="zone" data-dropzone>Drop Resume Here</div>
+      <p id="status"></p>
+      <script>
+        const zone = document.getElementById('zone');
+        zone.addEventListener('dragover', (event) => event.preventDefault());
+        zone.addEventListener('drop', (event) => {
+          event.preventDefault();
+          document.getElementById('status').textContent = event.dataTransfer?.files?.[0]?.name ?? '';
+          zone.remove();
+        });
+      </script>
+    `);
+    const outcome = await attachFile(page, page.locator("#zone"), {
+      ...pdf,
+      method: "drop",
+    });
+    expect(outcome).toMatchObject({
+      methodUsed: "drop",
+      dropDefaultPrevented: true,
+      heldInInput: false,
+      targetDisconnected: true,
+    });
+    expect(await page.locator("#status").textContent()).toBe(pdf.name);
+  } finally {
+    await page.close();
+  }
+});
+
+test("drop onto a native input whose handler removes the input finishes immediately without auto-waiting", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div id="zone" data-dropzone>
+        <input id="resume" type="file" accept=".pdf">
+      </div>
+      <p id="status"></p>
+      <script>
+        const zone = document.getElementById('zone');
+        zone.addEventListener('dragover', (event) => event.preventDefault());
+        zone.addEventListener('drop', (event) => {
+          event.preventDefault();
+          document.getElementById('status').textContent = event.dataTransfer?.files?.[0]?.name ?? '';
+          document.getElementById('resume')?.remove();
+        });
+      </script>
+    `);
+    const outcome = await attachFile(page, page.locator("#resume"), {
+      ...pdf,
+      method: "drop",
+    });
+    expect(outcome).toMatchObject({
+      methodUsed: "drop",
+      dropDefaultPrevented: true,
+      heldInInput: false,
+      targetDisconnected: true,
+    });
+    expect(await page.locator("#status").textContent()).toBe(pdf.name);
+  } finally {
+    await page.close();
+  }
+});
+
+test("attachFile rejects immediately when the target locator is already absent", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<form><p>No file input</p></form>`);
+    await expect(
+      attachFile(page, page.locator("#missing-resume"), pdf),
+    ).rejects.toThrow("Stale control; observe again.");
+  } finally {
+    await page.close();
+  }
 });

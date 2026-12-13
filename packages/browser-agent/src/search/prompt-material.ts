@@ -139,11 +139,16 @@ export function shareDescriptionEndings<
   return { descriptionEndings, listings: encoded };
 }
 
-/** Represent repeated paragraphs by their exact text and ordered references. */
+/**
+ * Represent long repeated boilerplate paragraphs by an explicitly keyed map
+ * and numeric references. Short paragraphs (such as location, time-zone, or
+ * role-requirement lines) stay inline with each listing so critical per-job
+ * facts cannot be separated or misindexed across a multi-job batch.
+ */
 export function shareDescriptionBlocks<T extends { description: string }>(
   listings: readonly T[],
 ): {
-  descriptionBlocks?: string[];
+  descriptionBlocks?: Record<string, string>;
   listings: ReadonlyArray<
     Omit<T, "description"> & {
       description: string | Array<string | number>;
@@ -159,18 +164,21 @@ export function shareDescriptionBlocks<T extends { description: string }>(
     for (const paragraph of new Set(page))
       counts.set(paragraph, (counts.get(paragraph) ?? 0) + 1);
 
-  const descriptionBlocks: string[] = [];
+  const descriptionBlocks: Record<string, string> = {};
+  let blockCount = 0;
   const references = new Map<string, number>();
   for (const [paragraph, count] of counts) {
-    if (count < 2) continue;
-    const index = descriptionBlocks.length;
+    if (count < 2 || paragraph.trim().length < BLOCK_MIN_CHARS) continue;
+    const index = blockCount;
     const repeatedChars = (count - 1) * JSON.stringify(paragraph).length;
-    const referenceChars = count * (String(index).length + 5);
+    const referenceChars =
+      count * (String(index).length + 5) + String(index).length + 4;
     if (repeatedChars <= referenceChars) continue;
     references.set(paragraph, index);
-    descriptionBlocks.push(paragraph);
+    descriptionBlocks[String(index)] = paragraph;
+    blockCount++;
   }
-  if (descriptionBlocks.length === 0) return { listings };
+  if (blockCount === 0) return { listings };
 
   const encoded = paragraphs.map((page) => {
     if (page.length === 1) return page[0];

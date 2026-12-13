@@ -148,7 +148,9 @@ export function hasPostingIdentifierSegment(segment: string): boolean {
   if (UUID_SEGMENT.test(segment)) return true;
   if (/^\d+$/u.test(segment)) return true;
   if (/^[a-z0-9][a-z0-9_-]*$/iu.test(segment) && /\d/u.test(segment)) {
-    if (/^v\d{1,2}$/iu.test(segment)) return false;
+    if (/^(?:v\d{1,2}|step[_-]?\d+|page[_-]?\d+)$/iu.test(segment)) {
+      return false;
+    }
     return true;
   }
   return false;
@@ -202,6 +204,27 @@ function siteOf(url: string): string {
     const parsed = new URL(url);
     const first = parsed.pathname.split("/").find(Boolean) ?? "";
     return `${parsed.host.toLowerCase()}/${first.toLowerCase()}`;
+  } catch {
+    return url.toLowerCase();
+  }
+}
+
+const LOCALE_SEGMENT_RE = /^[a-z]{2}(?:-[a-z]{2})?$/iu;
+
+/**
+ * Host and tenant segment ignoring an optional leading locale segment
+ * (e.g. `/en-US/WP_Engine/...` and `/WP_Engine/...` share tenant site
+ * `<host>/wp_engine`).
+ */
+function tenantSiteOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    const tenant =
+      segments.length >= 2 && LOCALE_SEGMENT_RE.test(segments[0]!)
+        ? segments[1]!
+        : (segments[0] ?? "");
+    return `${parsed.host.toLowerCase()}/${tenant.toLowerCase()}`;
   } catch {
     return url.toLowerCase();
   }
@@ -298,6 +321,14 @@ function isNonPostingApplyParsed(parsed: URL): boolean {
   }
   const host = parsed.hostname.toLowerCase();
   const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
+  // A generic wizard step has no requisition of its own. A step inside a
+  // specific posting still belongs to that posting.
+  if (
+    /^step[_-]?\d+$/iu.test(segments.at(-1) ?? "") &&
+    !segments.some(hasPostingIdentifierSegment)
+  ) {
+    return true;
+  }
   if (segments.some((segment) => NON_POSTING_ERROR_SEGMENTS.has(segment))) {
     return true;
   }
@@ -339,7 +370,7 @@ function isNonPostingApplyParsed(parsed: URL): boolean {
       const key = rawKey.toLowerCase();
       const val = rawVal.trim().toLowerCase();
       if (
-        (key === "not_found" || key === "notfound") &&
+        (key === "not_found" || key === "notfound" || key === "error") &&
         (val === "true" || val === "1")
       ) {
         return true;
@@ -422,8 +453,16 @@ function isSpecificCleanedUrl(parsed: URL): boolean {
       (key) => key.toLowerCase() !== "campaign",
     );
   const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
+  // A bare /apply/<label> (a region, department or other grouping)
+  // can host many openings. Keep the URL for navigation without using
+  // the label as a posting ID.
+  const sharedApplyPath =
+    segments.length === 2 &&
+    segments[0] === "apply" &&
+    !hasPostingIdentifierSegment(segments[1]!);
   const hasSpecificPath =
     segments.length >= 2 &&
+    !sharedApplyPath &&
     !segments.every((segment) => GENERIC_PORTAL_PATH_SEGMENTS.has(segment));
   return hasSpecificParam || hasSpecificPath;
 }
@@ -670,33 +709,143 @@ export function sendRevealsPosting(
   return !rows.some(({ apply_url }) => normalizeUrl(apply_url) === target);
 }
 
-/** A form can serve several roles. Different titles across feeds need an
- * independent link: the listing itself, a common requisition identifier in
- * both listing paths, or a recorded send to the employer's posting. */
+const POSTING_CONTAINER_SEGMENTS = new Set([
+  "job",
+  "jobs",
+  "posting",
+  "postings",
+  "position",
+  "positions",
+  "opening",
+  "openings",
+  "vacancy",
+  "vacancies",
+  "requisition",
+  "requisitions",
+  "req",
+  "reqs",
+  "role",
+  "roles",
+  "p",
+  "j",
+  "o",
+  "v",
+]);
+
+const UNIQUE_POSTING_ID_PARAMS = new Set([
+  "ashby_jid",
+  "gh_jid",
+  "jid",
+  "job_id",
+  "jobid",
+  "opening_id",
+  "openingid",
+  "opportunity_id",
+  "opportunityid",
+  "position_id",
+  "positionid",
+  "posting_id",
+  "postingid",
+  "req_id",
+  "reqid",
+  "requisition_id",
+  "requisitionid",
+  "signup_job_id",
+  "vacancy_id",
+  "vacancyid",
+]);
+
+const EXPLICIT_REQUISITION_CODE_RE =
+  /(?:^|[_-])(?:jr|req|job)[_-]?\d{2,}(?:-\d+)?$|^r[_-]?\d{3,}(?:-\d+)?$|_[a-z]{1,4}\d{4,}(?:-\d+)?$/iu;
+
+function isStrongPostingIdSegment(segment: string): boolean {
+  if (UUID_SEGMENT.test(segment)) return true;
+  if (/^\d{3,}$/u.test(segment)) return true;
+  if (/^\d{4,}-/u.test(segment)) return true;
+  const hexLead = /^([0-9a-f]{8,})(?:-|$)/iu.exec(segment)?.[1];
+  if (
+    hexLead &&
+    (hexLead.length >= 10 || (/[a-f]/iu.test(hexLead) && /\d/u.test(hexLead)))
+  ) {
+    return true;
+  }
+  if (EXPLICIT_REQUISITION_CODE_RE.test(segment)) return true;
+  return false;
+}
+
+/**
+ * True when a normalized destination URL structurally carries a unique
+ * requisition/posting identifier (UUID leaf, posting container + strong ID
+ * leaf such as `/jobs/7776635`, `/p/<hex-id>-slug`, Workday `_JR102884`, or an
+ * explicit unique posting-ID query parameter). Shared or regional portals such
+ * as `/apply/europe` or `/intake/shared-42` return false.
+ */
+export function hasUniquePostingTarget(target: string): boolean {
+  const parsed = URL.parse(`https://${target}`);
+  if (!parsed || isNonPostingApplyParsed(parsed)) return false;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  const leaf = segments.at(-1);
+  if (leaf && segments.length >= 2) {
+    if (UUID_SEGMENT.test(leaf)) return true;
+    if (EXPLICIT_REQUISITION_CODE_RE.test(leaf)) return true;
+    if (isStrongPostingIdSegment(leaf)) {
+      const parent = segments.at(-2)?.toLowerCase();
+      const grandParent = segments.at(-3)?.toLowerCase();
+      if (
+        (parent && POSTING_CONTAINER_SEGMENTS.has(parent)) ||
+        (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
+      ) {
+        return true;
+      }
+    }
+  }
+  if (parsed.search) {
+    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+      if (!UNIQUE_POSTING_ID_PARAMS.has(rawKey.toLowerCase())) continue;
+      const value = rawValue.trim();
+      if (value && isStrongPostingIdSegment(value)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Decides whether two listings sharing normalized apply target `target` are the
+ * same underlying posting.
+ *
+ * - An exact unique ATS posting target (UUID, `/jobs/<id>`, `/p/<hex-id>`,
+ *   Workday req code, or unique posting-ID query param) identifies one opening
+ *   even when boards use different titles or agency/client alias names.
+ * - An ambiguous/shared destination without a unique posting ID (such as a
+ *   regional `/apply/europe` or `/intake/shared-42` form) NEVER collapses
+ *   different titles or employers, even when `recorded` is true.
+ */
 export function sameApplyPosting(
   left: ListingIdentity,
   right: ListingIdentity,
   target: string,
   recorded = false,
 ): boolean {
+  // Even a recorded send must never collapse different titles on an ambiguous
+  // non-ID destination; keep parameter in signature for callers and tests.
+  void recorded;
+  if (hasUniquePostingTarget(target)) {
+    if (normalizeUrl(left.url) === target || normalizeUrl(right.url) === target)
+      return true;
+    if (boardOf(left.url) !== boardOf(right.url)) return true;
+    return (
+      compatibleApplyTargetEmployer(left.company, right.company) &&
+      normalizeText(left.title) === normalizeText(right.title)
+    );
+  }
   if (!compatibleApplyTargetEmployer(left.company, right.company)) return false;
   if (normalizeText(left.title) === normalizeText(right.title)) return true;
-  if (normalizeUrl(left.url) === target || normalizeUrl(right.url) === target)
-    return true;
-  if (boardOf(left.url) === boardOf(right.url)) return false;
-  const destination = `https://${target}`;
   if (
-    recorded &&
-    isEmployerOrAtsListingUrl(destination, left.company) &&
-    isEmployerOrAtsListingUrl(destination, right.company)
+    isSpecificApplyUrl(`https://${target}`) &&
+    (normalizeUrl(left.url) === target || normalizeUrl(right.url) === target)
   )
     return true;
-  const id = URL.parse(destination)?.pathname.split("/").at(-1);
-  if (!id || !hasPostingIdentifierSegment(id)) return false;
-  return [left, right].every(({ url }) => {
-    const leaf = URL.parse(url)?.pathname.split("/").filter(Boolean).at(-1);
-    return leaf === id || leaf?.split("-").includes(id);
-  });
+  return false;
 }
 
 // Only a unique destination can double as a known URL. Once shared, keep
@@ -880,6 +1029,7 @@ export function offBoardPortalPostingKey(
 interface CompanyUrlTokens {
   compact: string;
   firstWord: string;
+  firstTwoWords: string;
 }
 
 function companyUrlTokens(company: string): CompanyUrlTokens | null {
@@ -887,8 +1037,11 @@ function companyUrlTokens(company: string): CompanyUrlTokens | null {
   if (!normalized || UNSTATED.has(normalized)) return null;
   const compact = normalized.replace(/[^\p{L}\p{N}]/gu, "");
   if (compact.length < 3) return null;
-  const firstWord = normalized.split(" ")[0] ?? "";
-  return { compact, firstWord };
+  const words = normalized.split(" ").filter(Boolean);
+  const firstWord = words[0] ?? "";
+  const firstTwoWords =
+    words.length >= 2 ? `${words[0]}${words[1]}` : "";
+  return { compact, firstWord, firstTwoWords };
 }
 
 function matchesCompanyUrlParsed(
@@ -900,7 +1053,12 @@ function matchesCompanyUrlParsed(
     .replace(/^www\./u, "")
     .split(".")
     .map((label) => label.replace(/[^\p{L}\p{N}]/gu, ""));
-  const firstSegment = (parsed.pathname.split("/").find(Boolean) ?? "")
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  const rawFirst =
+    segments.length >= 2 && LOCALE_SEGMENT_RE.test(segments[0]!)
+      ? segments[1]!
+      : (segments[0] ?? "");
+  const firstSegment = rawFirst
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, "");
   const matchesToken = (token: string) =>
@@ -909,6 +1067,7 @@ function matchesCompanyUrlParsed(
       (firstSegment.length >= 3 && firstSegment.includes(token)));
   return (
     matchesToken(tokens.compact) ||
+    (tokens.firstTwoWords.length >= 4 && matchesToken(tokens.firstTwoWords)) ||
     (tokens.firstWord.length >= 4 && matchesToken(tokens.firstWord))
   );
 }
@@ -1087,11 +1246,13 @@ export function findSentJobsByRecordedUrl(
   // Read the employer here because a merge can change it between targets.
   const ids = sentJobIdsForUrl(sql, targetNormUrl);
   if (!ids) return [];
+  const uniqueTarget = hasUniquePostingTarget(targetNormUrl);
   const jobLookup = sql("SELECT company FROM jobs WHERE id = ?");
   return [...ids]
     .filter((id) => {
       const job = jobLookup.get(id) as { company: string } | undefined;
-      return job && compatibleApplyTargetEmployer(job.company, company);
+      if (!job) return false;
+      return uniqueTarget || compatibleApplyTargetEmployer(job.company, company);
     })
     .sort((a, b) => a - b);
 }
@@ -1440,22 +1601,57 @@ function hasSetIntersection(
 }
 
 // A target on the other side can identify an ATS tenant even when its
-// name differs from the employer. Compare the complete normalized posting,
-// never just the tenant or host.
+// name differs from the employer or one URL carries a locale prefix. Compare
+// the complete normalized posting, never just the tenant or host.
 function postingUrls(own: PostingFacts, other: PostingFacts): Set<string> {
   const urls = new Set([...own.targets, ...own.employerListings]);
   for (const target of other.targets) {
+    const targetSite = siteOf(`https://${target}`);
+    const targetTenant = tenantSiteOf(`https://${target}`);
     for (const listing of own.listings) {
-      if (siteOf(`https://${target}`) === siteOf(`https://${listing}`))
+      const listingSite = siteOf(`https://${listing}`);
+      if (
+        targetSite === listingSite ||
+        targetTenant === tenantSiteOf(`https://${listing}`)
+      ) {
         urls.add(listing);
+      }
     }
   }
   return urls;
 }
 
+function distinctSameTenantUniqueListings(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  const rightByTenant = new Map<string, Set<string>>();
+  for (const url of right) {
+    if (!hasUniquePostingTarget(url)) continue;
+    const tenant = tenantSiteOf(`https://${url}`);
+    let set = rightByTenant.get(tenant);
+    if (!set) {
+      set = new Set();
+      rightByTenant.set(tenant, set);
+    }
+    set.add(url);
+  }
+  if (!rightByTenant.size) return false;
+  for (const url of left) {
+    if (!hasUniquePostingTarget(url)) continue;
+    const tenant = tenantSiteOf(`https://${url}`);
+    const otherUrls = rightByTenant.get(tenant);
+    if (!otherUrls) continue;
+    if (!otherUrls.has(url)) return true;
+  }
+  return false;
+}
+
 // Neither matching place nor a unique role can override different postings.
 function compatiblePostings(left: PostingFacts, right: PostingFacts): boolean {
   if (sourceIdsConflict(left.sourceIds, right.sourceIds)) return false;
+  if (distinctSameTenantUniqueListings(left.listings, right.listings))
+    return false;
   const a = postingUrls(left, right);
   const b = postingUrls(right, left);
   if (
@@ -1846,15 +2042,12 @@ export function writeFoundJobs(
       const incoming = incomingFacts();
       if (keys.facts) {
         const candidate = findKey.get(keys.facts) as KeyMatch | undefined;
-        if (
-          candidate &&
-          !sameSite.get(candidate.job_id, keys.site) &&
-          compatiblePostings(
-            incoming,
-            postingFactsForMatch(sql, candidate.job_id),
-          )
-        )
-          match = candidate;
+        if (candidate && !sameSite.get(candidate.job_id, keys.site)) {
+          const savedFacts = postingFactsForMatch(sql, candidate.job_id);
+          // Two sources can share a parent domain. Use the posting and
+          // tenant IDs to separate their openings, not the domain alone.
+          if (compatiblePostings(incoming, savedFacts)) match = candidate;
+        }
       }
       if (!match && keys.role) {
         const candidates = samePostingCandidates(sql, keys.role, incoming);

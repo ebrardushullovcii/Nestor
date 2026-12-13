@@ -8,7 +8,13 @@ import type {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { AskAssistantButton } from "@renderer/features/job-finder/assistant/ask-assistant-button";
-import { isStepHandoverPrompt, isUploadRepairPrompt } from "@nestor/contracts";
+import {
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
+  isEligibilityConflictConfirmKey,
+  isStepHandoverPrompt,
+  isUploadRepairPrompt,
+} from "@nestor/contracts";
 import {
   FILTER_CHIP_ACTIVE_CLASS,
   FILTER_CHIP_CLASS,
@@ -208,10 +214,10 @@ export function TriageWorkbench(props: {
           [
             result.savedToProfile ? "Saved to Profile." : "Saved.",
             result.queued
-              ? `${plural(result.queued, "application continues", "applications continue")}.`
+              ? `${plural(result.queued, "application queued", "applications queued")}.`
               : "",
             result.rechecking
-              ? `Nestor will check ${plural(result.rechecking, "linked application", "linked applications")} with this answer.`
+              ? `Nestor will check ${plural(result.rechecking, "waiting application", "waiting applications")} with your answers.`
               : result.leftOpen.length
                 ? `${plural(result.leftOpen.length, "item remains", "items remain")} open.`
                 : "",
@@ -253,9 +259,15 @@ export function TriageWorkbench(props: {
             applicationIds,
           }),
         (result) =>
-          result.queued
-            ? `Saved. ${plural(result.queued, "application continues", "applications continue")}.`
-            : "Saved.",
+          isEligibilityConflictConfirmKey(item.task.key)
+            ? answer === ELIGIBILITY_CONFLICT_SKIP_ANSWER
+              ? "Skipped this job."
+              : answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+                ? "Confirmed for this job and future jobs you pick."
+                : "Confirmed for this job."
+            : result.queued
+              ? `Saved. ${plural(result.queued, "application queued", "applications queued")}.`
+              : "Saved.",
       );
       if (done) {
         const selectedRoles = new Set(applicationIds);
@@ -305,7 +317,8 @@ export function TriageWorkbench(props: {
           !draft?.answer.trim() &&
           task.input !== "file" &&
           !isStepHandoverPrompt(task.prompt) &&
-          !isUploadRepairPrompt(task.prompt),
+          !isUploadRepairPrompt(task.prompt) &&
+          !isEligibilityConflictConfirmKey(task.key),
       )
       .map((item) => item.task.id),
   ].filter((id) => !chosen.length || selected.has(id));

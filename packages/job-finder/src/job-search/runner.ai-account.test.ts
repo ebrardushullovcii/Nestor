@@ -1,6 +1,8 @@
 import {
   AI_ACCESS_MESSAGES,
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
   AI_SERVICE_PAUSED_MESSAGE,
+  AiProviderNotConfiguredError,
   markAiKeyAsNestors,
   aiAccessBlocks,
   checkAiAccessAgain,
@@ -23,6 +25,7 @@ import {
 import {
   createSearchSourcesStore,
   openJobStore,
+  readPersistedJobSearchStatus,
   type JobStore,
 } from "@nestor/db/job-store";
 import { afterEach, expect, test, vi } from "vitest";
@@ -619,6 +622,41 @@ test("an explicit Fit retry releases a rejected request after the input is fixed
   expect(await runner.scoreUnscored()).toBe(0);
   expect(await runner.scoreUnscored(true)).toBe(1);
   expect(store.unscoredJobIds(1)).toEqual([]);
+});
+
+test("completed sources stay done when scoring saved jobs has no model, including across restart", async () => {
+  const access = scriptedAccess();
+  const { store, runner, engine, createRunner } = setup(access.watch);
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("saved", 1))] });
+  engine.collectSource.mockResolvedValue({
+    cards: [],
+    pagesRead: 1,
+    complete: true,
+    notes: [],
+  });
+  const score = engine.fitJobs.getMockImplementation()!;
+  engine.fitJobs.mockRejectedValue(new AiProviderNotConfiguredError());
+  const { id } = await runner.start({ postedWithin: "any" });
+  await settledStatus(runner, (s) => s.search?.state !== "running");
+  const expected = {
+    search: { id, state: "done", sourcesTotal: 1, sourcesDone: 1 },
+    fitChecking: 1,
+    fitError: AI_MODEL_NOT_CONFIGURED_MESSAGE,
+  };
+  expect(runner.status()).toMatchObject(expected);
+  expect(createSearchSourcesStore(store).unfinishedIds(id)).toEqual([]);
+  runner.suspend();
+  expect(readPersistedJobSearchStatus(store)).toMatchObject(expected);
+  const reopened = createRunner();
+  expect(reopened.status()).toMatchObject(expected);
+  engine.fitJobs.mockImplementation(score);
+  expect(await reopened.scoreUnscored(true)).toBe(1);
+  expect(reopened.status()).toMatchObject({
+    search: { id, state: "done" },
+    fitChecking: 0,
+    fitError: null,
+  });
+  expect(engine.collectSource).toHaveBeenCalledTimes(1);
 });
 
 test("a source's provider refusal cancels the pending Fit continuation", async () => {

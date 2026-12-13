@@ -13,7 +13,7 @@ import {
   type ResumeImportRun,
   type ResumeTimelineRepairAction,
 } from "@nestor/contracts";
-import { ChevronDown, ChevronUp, RefreshCw, Upload } from "lucide-react";
+import { ChevronDown, ChevronUp, RefreshCw, Upload, X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import {
   formatDateOnly,
@@ -102,6 +102,8 @@ interface ProfileResumePanelProps {
    */
   onToggleDetails?: () => void;
   importDisabledReason?: string | null;
+  importError?: string | null;
+  onDismissImportError?: () => void;
   isProfileReady?: boolean;
   isAnalyzeProfilePending: boolean;
   isImportResumePending: boolean;
@@ -336,6 +338,8 @@ export function ProfileResumePanel({
   compact = false,
   onToggleDetails,
   importDisabledReason,
+  importError,
+  onDismissImportError,
   isProfileReady = false,
   isAnalyzeProfilePending,
   isImportResumePending,
@@ -485,6 +489,8 @@ export function ProfileResumePanel({
   const resumeStatusTone = resumeStripStatus.tone;
   // An import cut off by the app closing: its file is kept, so importing it
   // again is one press instead of finding the file in a picker.
+  const visibleImportError =
+    !isImportResumePending && importError?.trim() ? importError.trim() : null;
   const interruptedImport =
     isInterruptedResumeImportRun(latestResumeImportRun ?? null) &&
     !isImportResumePending;
@@ -626,6 +632,26 @@ export function ProfileResumePanel({
             </Button>
           ) : null}
         </div>
+        {visibleImportError ? (
+          <div
+            className="flex w-full flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-sm leading-6 text-(--warning-text)"
+            data-profile-resume-import-error
+            role="alert"
+          >
+            <p className="min-w-0 flex-1 basis-80">{visibleImportError}</p>
+            {onDismissImportError ? (
+              <Button
+                aria-label="Dismiss import error"
+                onClick={onDismissImportError}
+                size="icon-sm"
+                type="button"
+                variant="ghost"
+              >
+                <X className="size-4" />
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </section>
     );
   }
@@ -797,6 +823,26 @@ export function ProfileResumePanel({
               <p className="text-sm leading-6 text-foreground-soft">
                 {importDisabledReason}
               </p>
+            ) : null}
+            {visibleImportError ? (
+              <div
+                className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-4 py-3 text-sm leading-6 text-(--warning-text)"
+                data-profile-resume-import-error
+                role="alert"
+              >
+                <p className="min-w-0 flex-1 basis-80">{visibleImportError}</p>
+                {onDismissImportError ? (
+                  <Button
+                    aria-label="Dismiss import error"
+                    onClick={onDismissImportError}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <X className="size-4" />
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
             {originalFileNeedsReimport ? (
               <div

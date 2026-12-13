@@ -69,17 +69,42 @@ export function BrowserPasswordOffer({
   );
 }
 
+function passwordImportOutcomeHeading(
+  result: BrowserPasswordImportResult,
+): string {
+  if (result.status === "imported") {
+    return result.added + result.updated > 0
+      ? "Password import succeeded"
+      : "No new passwords needed";
+  }
+  if (result.status === "cancelled") return "Password import cancelled";
+  if (result.status === "unsupported")
+    return "Direct password import unavailable";
+  return "Password import didn’t finish";
+}
+
 function PasswordImportReceipt({
   result,
 }: {
   result: BrowserPasswordImportResult;
 }) {
   const { counts, message } = result;
+  const heading = passwordImportOutcomeHeading(result);
+  const ok = result.status === "imported";
   if (!counts)
     return (
-      <p className="browser-import-result" role="status">
-        {message}
-      </p>
+      <div
+        className={`browser-import-result ${ok ? "is-ok" : ""}`}
+        data-browser-password-import-outcome={result.status}
+        role="status"
+      >
+        <div className="browser-import-result-body">
+          <p className="browser-import-outcome-title">
+            <strong>{heading}</strong>
+          </p>
+          <p>{message}</p>
+        </div>
+      </div>
     );
   const lines = [
     [counts.added, "Added"],
@@ -99,8 +124,15 @@ function PasswordImportReceipt({
     ).filter(([count]) => count > 0),
   ] as const;
   return (
-    <div className="browser-import-result" role="status">
+    <div
+      className={`browser-import-result ${ok ? "is-ok" : ""}`}
+      data-browser-password-import-outcome={result.status}
+      role="status"
+    >
       <div className="browser-import-result-body">
+        <p className="browser-import-outcome-title">
+          <strong>{heading}</strong>
+        </p>
         <div className="browser-import-counts browser-password-import-counts">
           <ul aria-label="Password import counts">
             {lines.map(([count, label]) => (
@@ -188,8 +220,8 @@ export function BrowserPasswordPanel({
       closeLabel="Close passwords"
       title="Saved passwords"
       description={tabId
-        ? "Encrypted on this device. Fill a saved login here, or let the agent use it when Sign in is enabled. Type missing logins on the site."
-        : "Logins are encrypted on this device. Open a site in Nestor to fill a saved login."}
+        ? "Encrypted on this device and kept even if you close the Job Finder browser. Separate from cookie import. Fill a saved login here, or let the agent use it when Sign in is enabled."
+        : "Encrypted on this device and kept even if you close the Job Finder browser. Separate from cookie import. Open a site in Nestor to fill a saved login."}
     >
       <div className="mx-1 grid min-w-0 gap-3">
         {listed?.message && (

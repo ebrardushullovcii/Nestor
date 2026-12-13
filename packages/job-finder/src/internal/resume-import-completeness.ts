@@ -7,12 +7,12 @@ import type {
 
 /** Fill gaps with quoted resume facts as proposals; never save inferred goals. */
 const EXPERIENCE_HEADING =
-  /^(?:(?:work|professional|relevant|employment|career|industry)\s+)?(?:experience|history|background)$/iu;
+  /^(?:(?:(?:work|professional|relevant|employment|career|industry)\s+)?(?:experience|history|background)|(?:internships?|intern)\s+experience|internships?)$/iu;
 const OTHER_SECTION_HEADING =
   /^(?:summary|profile|skills?|education|certifications?|projects?|languages?|awards?|publications?|references|interests?)\b/iu;
 const ROLE_HEADER = /^(.{2,80}?)\s+[-–—]\s+(.{2,80})$/u;
 const DATE_RANGE =
-  /^((?:[A-Za-z]+\s+)?\d{4}|\d{1,2}\/\d{4})\s*[-–—]\s*((?:[A-Za-z]+\s+)?\d{4}|\d{1,2}\/\d{4}|present|current)$/iu;
+  /^((?:[A-Za-z]+\.?\s+)?\d{4}|\d{1,2}[/.]\d{4}|\d{4}[-/]\d{2})(?:\s*[-–—]\s*|\s+to\s+)((?:[A-Za-z]+\.?\s+)?\d{4}|\d{1,2}[/.]\d{4}|\d{4}[-/]\d{2}|present|current|ongoing|now)$/iu;
 const MONTHS: Record<string, string> = {
   jan: "01",
   january: "01",

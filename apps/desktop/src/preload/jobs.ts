@@ -1,12 +1,14 @@
 import {
   JOBS_CHANGED_CHANNEL,
   JOBS_RUN_CHANNEL,
+  JOBS_SEARCH_PALETTE_CHANNEL,
   JOBS_SEARCH_STATUS_CHANNEL,
   JOBS_SUBSCRIBE_CHANNEL,
   type DesktopJobsBridge,
   type JobChange,
   type JobCommandOutput,
   type JobSearchStatus,
+  type PaletteJobMatch,
 } from "@nestor/contracts";
 
 type Listener = (event: unknown, payload: unknown) => void;
@@ -73,6 +75,10 @@ export function createJobsBridge(ipc: {
     run: (name, input) =>
       ipc.invoke(JOBS_RUN_CHANNEL, { name, input }) as Promise<
         JobCommandOutput<typeof name>
+      >,
+    searchPalette: (input) =>
+      ipc.invoke(JOBS_SEARCH_PALETTE_CHANNEL, input) as Promise<
+        PaletteJobMatch[]
       >,
     onChange: (listener) => listen<JobChange>(JOBS_CHANGED_CHANNEL, listener),
     onSearchStatus: (listener) =>

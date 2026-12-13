@@ -18,6 +18,8 @@ import type {
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
+  ReopenConfirmedSendInput,
+  ReopenConfirmedSendResult,
   CheckUncertainSendResult,
   ApplicationsForJobsInput,
   ApplyJobsInput,
@@ -500,6 +502,11 @@ const desktopApi = {
         "job-finder:resolve-uncertain-send",
         input,
       ) as Promise<boolean>,
+    reopenConfirmedSend: (input: ReopenConfirmedSendInput) =>
+      ipcRenderer.invoke(
+        "job-finder:reopen-confirmed-send",
+        input,
+      ) as Promise<ReopenConfirmedSendResult>,
     checkUncertainSend: (input: ApplicationTarget) =>
       ipcRenderer.invoke(
         "job-finder:check-uncertain-send",

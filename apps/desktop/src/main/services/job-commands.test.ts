@@ -1,6 +1,13 @@
 import { setImmediate } from "node:timers/promises";
-import { SelectedFitPreviewResultSchema } from "@nestor/contracts";
-import { openJobStore, type JobStore } from "@nestor/db/job-store";
+import {
+  JobSearchSettingsSchema,
+  SelectedFitPreviewResultSchema,
+} from "@nestor/contracts";
+import {
+  createSearchSourcesStore,
+  openJobStore,
+  type JobStore,
+} from "@nestor/db/job-store";
 import type { IpcMain } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as JobCommands from "./job-commands";
@@ -211,4 +218,45 @@ it("never resurrects a fit_batch runner from store changes or startup scoring af
   expect(lateFactory).not.toHaveBeenCalled();
   expect(service.scoreUnscored).toHaveBeenCalledTimes(1);
   expect(service.scheduleProfileFit).not.toHaveBeenCalled();
+});
+
+it("reads persisted partial sites and pending/deferred fit counts on cold search_status without booting the search runner", async () => {
+  const factory = vi.fn(() => Promise.resolve(searchService()));
+  commands.setJobSearchServiceFactory(factory);
+
+  const search = store.searches.start(JobSearchSettingsSchema.parse({}), 3);
+  createSearchSourcesStore(store).put(search.id, {
+    sourceId: "1",
+    label: "Board 1",
+    url: "https://board-1.example.test/jobs",
+    state: "partial",
+    lane: "http",
+    phase: null,
+    cards: 20,
+    related: 4,
+    unrelated: 16,
+    seen: 0,
+    failedReads: 0,
+    found: 4,
+    added: 4,
+    hidden: 0,
+    message: "Quick stopped early.",
+  });
+  store.searches.finish(search.id, "done", null);
+  store.db.exec(`
+    INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url, fit_score, fit_stale)
+      VALUES (1,'found',1,'Eng 1','Acme','Remote',1,1,'Board','https://example.test/1',-1,0),
+             (2,'found',1,'Eng 2','Acme','Remote',1,1,'Board','https://example.test/2',75,4);
+    INSERT INTO job_details (job_id, description) VALUES (1,'Body 1'), (2,'Body 2');
+  `);
+
+  const cold = await commands.runJobCommand("search_status", {});
+  expect(cold).toMatchObject({
+    fitRunning: false,
+    fitChecking: 1,
+    fitRechecking: 0,
+    fitDeferred: 1,
+    progress: { partial: 1, failed: 0 },
+  });
+  expect(factory).not.toHaveBeenCalled();
 });

@@ -199,6 +199,7 @@ export function ProfileJobSourcesTab(
       ) : null}
       <div className="h-[min(680px,72vh)] min-h-96">
         <ListDetailLayout
+          detailId="profile-sites-list-detail"
           list={
             <ListPane
               label="Job sites"
@@ -207,6 +208,9 @@ export function ProfileJobSourcesTab(
               total={list.total}
               totalCapped={false}
               loading={list.loading}
+              // The tab's first read paints placeholder rows at once; a new
+              // search or filter keeps the short wait.
+              immediatePlaceholder={!list.loaded}
               hasMore={false}
               onLoadMore={() => {}}
               activeId={activeId}

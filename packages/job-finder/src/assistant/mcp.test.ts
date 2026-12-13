@@ -281,18 +281,30 @@ it("presents proposed answers against live question and role pairs without writi
 });
 
 it.each([
-  ["needs_you", true, "queued"],
-  ["running", false, "checking"],
-  ["failed", false, "failed"],
-  ["needs_you", false, "open"],
+  ["needs_you", true, "queued", [2]],
+  ["running", false, "checking", [2]],
+  ["failed", false, "failed", []],
+  ["needs_you", false, "open", []],
 ] as const)(
   "describes a %s browser step with pending=%s without asking for another check",
-  async (state, checkPending, status) => {
+  async (state, checkPending, status, following) => {
     const run = vi.fn((name: string) =>
       Promise.resolve(
         name === "check_need"
           ? false
-          : { checkPending, applications: [{ id: 2, state }] },
+          : {
+              checkPending,
+              applications: [
+                {
+                  id: 2,
+                  jobId: 5,
+                  title: "Designer",
+                  company: "Synthetic",
+                  state,
+                  ...(checkPending ? { checkPending } : {}),
+                },
+              ],
+            },
       ),
     );
     const ctx = context();
@@ -305,8 +317,21 @@ it.each([
         .find((t) => t.name === "check_need")!
         .execute({ id: 4 }, ctx);
       expect(run).toHaveBeenLastCalledWith("get_need", { id: 4 });
-      expect(result.data).toMatchObject({ status });
+      expect(result.data).toMatchObject({ status, following });
       expect(result.summary).not.toContain("then check again");
+      // The chat follows exactly the run that reads this page and hears its
+      // result when it ends; a step with no check under way is not followed.
+      const { watchRun } = ctx.session as unknown as {
+        watchRun: ReturnType<typeof vi.fn>;
+      };
+      if (following.length) {
+        expect(watchRun).toHaveBeenCalledExactlyOnceWith(
+          { kind: "apply_run", id: "2", jobIds: ["5"] },
+          expect.stringContaining("Needs you step 4 (Designer at Synthetic)"),
+          { follow: true },
+        );
+        expect(result.summary).toContain("until then the step is not done");
+      } else expect(watchRun).not.toHaveBeenCalled();
     } finally {
       await mcp.close();
     }
@@ -315,7 +340,11 @@ it.each([
 
 function context(): AssistantToolContext {
   return {
-    session: { assertCurrent: vi.fn(), signal: new AbortController().signal },
+    session: {
+      assertCurrent: vi.fn(),
+      signal: new AbortController().signal,
+      watchRun: vi.fn(() => Promise.resolve()),
+    },
   } as unknown as AssistantToolContext;
 }
 
@@ -845,5 +874,38 @@ it("assistant facts keep the real send setting and omit conflicting retired pref
     expect(JSON.stringify(reply)).not.toContain("approvalMode");
   } finally {
     await mcp.close();
+  }
+});
+
+it("states per-kind Needs you totals and plainly says when no browser step is waiting", async () => {
+  const store = openJobStore(":memory:");
+  try {
+    const run = createNeedsYouCommandRunner(
+      () => createApplicationStore(store),
+      {
+        open: () => Promise.resolve(false),
+        check: () => Promise.resolve(false),
+        retry: () => Promise.resolve(),
+      },
+    );
+    const ctx = context();
+    const mcp = await connectAssistantMcp(needsYouCommandTools(run), ctx);
+    try {
+      const tool = (name: string) =>
+        mcp.tools.find((entry) => entry.name === name)!;
+      const listed = await tool("list_needs_you").execute({}, ctx);
+      expect(listed.summary).toContain(
+        "by kind 0 questions, 0 sign-in, 0 CAPTCHA, 0 MFA and 0 other page steps",
+      );
+      expect(listed.summary).toContain(
+        "Nothing is waiting on the person: no question, browser step",
+      );
+      const missing = await tool("get_need").execute({ id: 1 }, ctx);
+      expect(missing.summary).toContain("No open Needs you item has id 1");
+    } finally {
+      await mcp.close();
+    }
+  } finally {
+    store.close();
   }
 });

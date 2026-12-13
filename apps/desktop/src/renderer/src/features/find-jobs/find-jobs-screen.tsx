@@ -10,7 +10,7 @@ import {
   type SavedJobReview,
   type TriageStage,
 } from "@nestor/contracts";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
 
@@ -39,6 +39,7 @@ import {
   isSelecting,
   isStackedLayout,
   plural,
+  prefetchJobDetails,
   stepSelectAll,
   toSelectionInput,
   toggleSelection,
@@ -231,17 +232,20 @@ export function FindJobsScreen() {
     if (scoped)
       void navigate(JOB_FINDER_ROUTE_PATHS.discovery, { replace: true });
   }, [navigate, scoped]);
-  const changeReview = (next: SavedJobReview | undefined) => {
-    if (scoped && next) {
-      setSourceView((view) => ({ ...view, review: next }));
-      return;
-    }
-    if (scoped) {
-      setStage("found");
-      leaveSources();
-    }
-    setReview(next);
-  };
+  const changeReview = useCallback(
+    (next: SavedJobReview | undefined) => {
+      if (scoped && next) {
+        setSourceView((view) => ({ ...view, review: next }));
+        return;
+      }
+      if (scoped) {
+        setStage("found");
+        leaveSources();
+      }
+      setReview(next);
+    },
+    [leaveSources, scoped],
+  );
   const lastPicky = status.search?.settings.picky ?? "balanced";
   const [{ fitFloor, floorTouched }, setFloorChoice] =
     useState<FloorChoice>(readFloor);
@@ -304,7 +308,24 @@ export function FindJobsScreen() {
     ...(sourceIds ? { sourceIds } : {}),
     minFit: stage === "found" ? floor : null,
   };
-  const list = useJobList({ ...filter, sort, ...(firstJobId ? { firstJobId } : {}) });
+  const sourceIdsKey = sourceIds?.join("\0") ?? "";
+  const filterKey = useMemo(
+    () => JSON.stringify(filter),
+    [stage, text, posted, searchId, review, sourceIdsKey, floor],
+  );
+  // The saved search supplies the initial fit filter. Querying with a guess
+  // first can show the wrong jobs, then clear the whole list for a second read.
+  const list = useJobList(
+    { ...filter, sort, ...(firstJobId ? { firstJobId } : {}) },
+    {
+      waitingForFilter:
+        stage === "found" &&
+        !review &&
+        !floorTouched &&
+        !status.loaded &&
+        !status.readFailed,
+    },
+  );
   const {
     selectedCount,
     counting,
@@ -312,7 +333,7 @@ export function FindJobsScreen() {
     totalCapped,
   } = useSelectAllCount({
     // A running search moves the count; read it again as the tab grows.
-    key: JSON.stringify([filter, list.counts[stage]]),
+    key: `${filterKey}:${list.counts[stage]}`,
     selection,
     total: list.total,
     totalCapped: list.totalCapped,
@@ -337,7 +358,9 @@ export function FindJobsScreen() {
     list.rows[0]
   )
     setActiveId(list.rows[0].id);
-  const reportFitView = useCallback((ids: number[]) => {
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const reportFitViewNow = useCallback((ids: number[]) => {
     const key = ids.join(",");
     if (key === lastFitView.current) return;
     lastFitView.current = key;
@@ -345,26 +368,81 @@ export function FindJobsScreen() {
       if (key === lastFitView.current) lastFitView.current = "";
     });
   }, []);
+  const pendingFitView = useRef<{
+    ids: number[];
+    frame: number | undefined;
+    timer: number | undefined;
+  } | null>(null);
+  const cancelScheduledFitView = useCallback(() => {
+    const scheduled = pendingFitView.current;
+    if (!scheduled) return;
+    pendingFitView.current = null;
+    if (scheduled.frame !== undefined)
+      window.cancelAnimationFrame(scheduled.frame);
+    if (scheduled.timer !== undefined) window.clearTimeout(scheduled.timer);
+  }, []);
+  const reportFitView = useCallback(
+    (ids: number[], immediate = false) => {
+      cancelScheduledFitView();
+      if (immediate || ids.length === 0) {
+        reportFitViewNow(ids);
+        return;
+      }
+      const pending: {
+        ids: number[];
+        frame: number | undefined;
+        timer: number | undefined;
+      } = {
+        ids,
+        frame: undefined,
+        timer: undefined,
+      };
+      pendingFitView.current = pending;
+      const flush = () => {
+        if (pendingFitView.current !== pending) return;
+        pendingFitView.current = null;
+        if (!visibility.isHidden()) reportFitViewNow(pending.ids);
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        pending.frame = window.requestAnimationFrame(() => {
+          pending.frame = undefined;
+          pending.timer = window.setTimeout(flush, 0);
+        });
+      } else {
+        pending.timer = window.setTimeout(flush, 0);
+      }
+    },
+    [cancelScheduledFitView, reportFitViewNow, visibility],
+  );
   const prioritizeVisible = useCallback(
-    (rows: readonly JobRow[]) => {
+    (rows: readonly JobRow[], defer = false) => {
       if (review || previousReview.current || list.loading) {
         visibleRows.current = [];
-        reportFitView([]);
+        reportFitView([], true);
         return;
       }
       visibleRows.current = rows;
       if (visibility.isHidden()) return;
+      const currentActiveId = activeIdRef.current;
       const ids = rows
-        .filter((row) => row.id !== activeId)
+        .filter((row) => row.id !== currentActiveId)
         .map((row) => row.id);
-      if (activeId !== null) ids.unshift(activeId);
-      reportFitView(ids.slice(0, PRIORITIZE_FIT_WINDOW));
+      if (currentActiveId !== null) ids.unshift(currentActiveId);
+      reportFitView(ids.slice(0, PRIORITIZE_FIT_WINDOW), !defer);
     },
-    [activeId, list.loading, reportFitView, review, visibility],
+    [list.loading, reportFitView, review, visibility],
   );
+  const handleVisibleRows = useCallback(
+    (rows: readonly JobRow[]) => prioritizeVisible(rows, false),
+    [prioritizeVisible],
+  );
+  useEffect(() => {
+    if (visibleRows.current.length > 0)
+      prioritizeVisible(visibleRows.current, true);
+  }, [activeId, prioritizeVisible]);
   useEffectWhileKeptRouteShown(() => {
-    prioritizeVisible(visibleRows.current);
-    return () => reportFitView([]);
+    prioritizeVisible(visibleRows.current, false);
+    return () => reportFitView([], true);
   }, [reportFitView]);
   const actions = TRIAGE_ACTIONS[stage];
 
@@ -405,6 +483,40 @@ export function FindJobsScreen() {
       list.rows[Math.min(at, list.rows.length - 1)];
     setActiveId(next?.id ?? null);
   }, [activeId, list.loading, list.rows, review]);
+
+  // Prefetch adjacent job details after the active frame paints so keyboard
+  // triage (`j`/`k` and next-after-hide/shortlist) hits the cache on frame 0
+  // without prefetch IPCs competing with the current keystroke's paint.
+  useEffect(() => {
+    if (list.loading || activeId === null || list.rows.length === 0) return;
+    if (visibility.isHidden()) return;
+    const index = list.rows.findIndex((row) => row.id === activeId);
+    if (index < 0) return;
+    const targets = [
+      list.rows[index + 1]?.id,
+      list.rows[index + 2]?.id,
+      list.rows[index + 3]?.id,
+      list.rows[index - 1]?.id,
+      list.rows[index - 2]?.id,
+    ];
+    let timer: number | undefined;
+    const run = () => {
+      if (!visibility.isHidden()) prefetchJobDetails(targets);
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      const frame = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(run, 0);
+      });
+      return () => {
+        window.cancelAnimationFrame(frame);
+        if (timer !== undefined) window.clearTimeout(timer);
+      };
+    }
+    timer = window.setTimeout(run, 0);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeId, list.loading, list.rows, visibility]);
   useAssistantListView(scoped ? null : searchParams.get("jobs"), {
     requestId: navigationKey,
     setSelection,
@@ -434,12 +546,20 @@ export function FindJobsScreen() {
   });
 
   // `?job=<id>` opens that job in its tab, so a link or the Assistant can
-  // point at one job.
+  // point at one job. Track each navigation key once so hiding and returning
+  // to the same history entry never overrides a row picked since arrival,
+  // while a fresh link to the same URL still applies.
+  const handledLinkedJobKey = useRef<string | null>(null);
   useEffectWhileKeptRouteShown(() => {
     if (!Number.isSafeInteger(linkedJob) || linkedJob <= 0) return;
+    const requestKey = `${navigationKey}:${linkedJob}`;
+    if (handledLinkedJobKey.current === requestKey) return;
+    handledLinkedJobKey.current = requestKey;
     let live = true;
+    let settled = false;
     void window.nestor.jobs.run("get_job", { id: linkedJob }).then((job) => {
       if (!live) return;
+      settled = true;
       if (!job) {
         showToast({ title: "That saved job is no longer available.", tone: "warning" });
         return;
@@ -456,10 +576,16 @@ export function FindJobsScreen() {
       setStage(job.stage);
       setNormalText("");
     }).catch((error: unknown) => {
-      if (live) showToast({ title: describe(error), tone: "warning" });
+      if (live) {
+        settled = true;
+        showToast({ title: describe(error), tone: "warning" });
+      }
     });
     return () => {
       live = false;
+      if (!settled && handledLinkedJobKey.current === requestKey) {
+        handledLinkedJobKey.current = null;
+      }
     };
   }, [linkedJob, navigationKey, clearDates, navigate, showToast]);
 
@@ -645,7 +771,18 @@ export function FindJobsScreen() {
     [startSearch],
   );
   const stopSearch = useCallback(() => {
-    void window.nestor.jobs.run("stop_search", {});
+    void window.nestor.jobs.run("stop_search", {}).catch((error: unknown) => {
+      setSearchError(describe(error));
+    });
+  }, []);
+  const openMissingStaleRescore = useCallback(() => {
+    previewSelected.current?.({ scope: "missing_and_stale" });
+  }, []);
+  const resumePendingFit = useCallback(() => {
+    setSearchError(null);
+    void window.nestor.jobs.run("retry_fit", {}).catch((error: unknown) => {
+      setSearchError(describe(error));
+    });
   }, []);
 
   // Finishing guided setup starts the first search, if none has run.
@@ -682,6 +819,13 @@ export function FindJobsScreen() {
     );
   }, []);
 
+  const listKeyActions = useMemo(
+    () =>
+      Object.fromEntries(
+        actions.map((action) => [action.key, () => void move(action)]),
+      ),
+    [actions, move],
+  );
   useListKeys({
     rows: list.rows,
     activeId,
@@ -703,14 +847,15 @@ export function FindJobsScreen() {
       void window.nestor.jobs.run("get_job", { id }).then((job) => {
         if (job) openUrlInJobFinderBrowser(job.url);
       }),
-    actions: Object.fromEntries(
-      actions.map((action) => [action.key, () => void move(action)]),
-    ),
+    actions: listKeyActions,
     loadMore: () => void list.loadMore(),
     filterSelector: FIND_JOBS_FILTER_SELECTOR,
   });
 
   const counts = list.counts;
+  // The screen's first read, before any count is known. Its placeholders
+  // paint at once; later tab and filter switches keep the short wait.
+  const firstRead = !list.countsKnown;
   const running = status.search?.state === "running";
   // A search paused on an AI refusal brings no rows until it carries on:
   // the list says why and what happens next instead of skeleton rows.
@@ -719,26 +864,6 @@ export function FindJobsScreen() {
   // list shows skeleton rows rather than an empty message.
   const firstRowsComing =
     stage === "found" && running && !paused && counts.found === 0;
-  const tabOptions: SegmentedControlOption<TriageStage>[] = TABS.map((tab) => {
-    // "Found 0" is not true while a first search brings rows in: the count
-    // is not known yet, and says so with the same "–" as an unread count.
-    const known = list.countsKnown && !(tab === "found" && firstRowsComing);
-    return {
-      value: tab,
-      label: (
-        <span className="flex items-center gap-1.5">
-          {STAGE_LABEL[tab]}
-          <CountFigure
-            className="text-foreground-muted"
-            count={counts[tab]}
-            known={known}
-            slot={`find-jobs:${tab}`}
-          />
-        </span>
-      ),
-      ariaLabel: `${STAGE_LABEL[tab]}, ${countWords(counts[tab], known)}`,
-    };
-  });
 
   const emptyFit =
     stage === "found" &&
@@ -765,161 +890,212 @@ export function FindJobsScreen() {
     sortedJobs === 0 &&
     (!running || paused !== null) &&
     !text.trim();
-  const emptyMessage =
-    dateFiltered && counts.found > 0
-      ? [
-          "No jobs match these filters",
-          "Keep your other filters and include jobs from all dates and searches.",
-        ]
-    : scoped && review === "all" && !text.trim()
-      ? [
-          "No saved jobs from these sites in Found",
-          "This view includes all dates. Shortlisted and hidden jobs stay in their tabs.",
-        ]
-      : review && !text.trim() && counts.found > 0
-        ? review === "new_good"
+  const showEmptyState =
+    list.rows.length === 0 && !list.loading && !firstRowsComing;
+  const empty = useMemo(() => {
+    if (!showEmptyState) return null;
+    const emptyMessage =
+      dateFiltered && counts.found > 0
+        ? [
+            "No jobs match these filters",
+            "Keep your other filters and include jobs from all dates and searches.",
+          ]
+        : scoped && review === "all" && !text.trim()
           ? [
-              "No newly good fits yet",
-              `Jobs appear here when their score rises from below ${JOB_FIT_BANDS.good} to Good fit or better.`,
+              "No saved jobs from these sites in Found",
+              "This view includes all dates. Shortlisted and hidden jobs stay in their tabs.",
             ]
-          : review === "unconfirmed"
-            ? [
-                "No open eligibility questions in these results",
-                "This view shows jobs whose latest saved assessment leaves a location or work requirement unclear.",
-              ]
-            : [
-                "No fit changes yet",
-                "Select jobs in All fits and re-score them to compare their scores and reasons.",
-              ]
-        : stage === "found" && counts.found === 0
-          ? paused
-            ? [`Search paused: ${paused.reason}`, paused.next]
-            : (status.progress?.failed ?? 0) > 0 ||
-                (status.search?.state === "failed" &&
-                  !status.progress?.needsYou)
+          : review && !text.trim() && counts.found > 0
+            ? review === "new_good"
               ? [
-                  "Some sites could not be read",
-                  "Open What each site found above to see why, fix their URLs or search again.",
+                  "No newly good fits yet",
+                  `Jobs appear here when their score rises from below ${JOB_FIT_BANDS.good} to Good fit or better.`,
                 ]
-              : (status.progress?.needsYou ?? 0) > 0
+              : review === "unconfirmed"
                 ? [
-                    "Some sites need you",
-                    "Open Needs you to sign in, then retry those sites.",
+                    "No open eligibility questions in these results",
+                    "This view shows jobs whose latest saved assessment leaves a location or work requirement unclear.",
                   ]
-                : sortedJobs > 0
+                : [
+                    "No fit changes yet",
+                    "Select jobs in All fits and re-score them to compare their scores and reasons.",
+                  ]
+            : stage === "found" && counts.found === 0
+              ? paused
+                ? [`Search paused: ${paused.reason}`, paused.next]
+                : (status.progress?.failed ?? 0) > 0 ||
+                    (status.search?.state === "failed" &&
+                      !status.progress?.needsYou)
                   ? [
-                      "All caught up",
-                      "There are no jobs left to sort in Found.",
+                      "Some sites could not be read",
+                      "Open What each site found above to see why, fix their URLs or search again.",
                     ]
-                  : siteTotal === 0
+                  : (status.progress?.needsYou ?? 0) > 0
                     ? [
-                        "Add a job site first",
-                        "Add a careers page or job board above, or ask the Assistant to find sites for your profile.",
+                        "Some sites need you",
+                        "Open Needs you to sign in, then retry those sites.",
                       ]
-                    : [
-                        "No jobs yet",
-                        "Pick how to search above and press Search.",
-                      ]
-          : filtered && list.total === 0
-            ? [
-                text.trim() === "" && stage === "found" && floor !== null
-                  ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
-                  : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
-                emptyFit ? fitReason.detail : null,
-              ]
-            : [
-                stage === "shortlisted"
-                  ? "Nothing shortlisted"
-                  : "Nothing hidden",
-                stage === "shortlisted"
-                  ? "Press S on a job in Found."
-                  : "Jobs you hide, and ones a search skipped, show up here.",
-              ];
-  const empty = (
-    <div className="grid justify-items-center gap-3 text-center text-(length:--text-description) text-foreground-soft">
-      <p className="font-medium text-foreground">{emptyMessage[0]}</p>
-      {emptyMessage[1] ? <p>{emptyMessage[1]}</p> : null}
-      <div className="flex flex-wrap justify-center gap-2">
-        {stage === "found" && counts.found === 0 && paused?.accountStep ? (
-          <Button
-            onClick={() => void navigate("/job-finder/actions")}
-            size="sm"
-            type="button"
-          >
-            Open Needs you
-          </Button>
-        ) : null}
-        {emptyFit && fitReason.unconfirmed ? (
-          <Button
-            onClick={() => {
-              setReviewText("");
-              changeReview("unconfirmed");
-            }}
-            size="sm"
-            type="button"
-          >
-            Review unclear eligibility
-          </Button>
-        ) : null}
-        {emptyFit && fitReason.eligibility ? (
-          <Button
-            onClick={() => {
-              void navigate(
-                "/job-finder/profile?section=preferences&focus=work-eligibility",
-              );
-            }}
-            size="sm"
-            type="button"
-          >
-            Check where you can work
-          </Button>
-        ) : null}
-        {stage === "found" &&
-        !review &&
-        !text.trim() &&
-        !running &&
-        !paused &&
-        (emptyFit || counts.found === 0) ? (
-          <AskAssistantButton
-            label="Find sites with Assistant"
-            prompt="Find job sites for my target roles and the places I can actually work. Use my profile, existing sites and search results to identify gaps. Check current openings and hiring locations on employer pages and relevant boards. Show me verified new options and why they fit before adding any."
-          />
-        ) : null}
-        {dateFiltered && counts.found > 0 ? (
-          <Button onClick={clearDates} size="sm" type="button" variant="outline">
-            Clear date filters
-          </Button>
-        ) : text.trim() !== "" && list.total === 0 ? (
-          <Button
-            onClick={() => setText("")}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Clear filter
-          </Button>
-        ) : review && review !== "all" && counts.found > 0 ? (
-          <Button
-            onClick={() => changeReview("all")}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Review all fits
-          </Button>
-        ) : filtered && list.total === 0 && counts[stage] > 0 ? (
-          <Button
-            onClick={() => chooseFloor(null)}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Show all {counts[stage].toLocaleString()}
-          </Button>
-        ) : null}
+                    : sortedJobs > 0
+                      ? [
+                          "All caught up",
+                          "There are no jobs left to sort in Found.",
+                        ]
+                      : siteTotal === 0
+                        ? [
+                            "Add a job site first",
+                            "Add a careers page or job board above, or ask the Assistant to find sites for your profile.",
+                          ]
+                        : [
+                            "No jobs yet",
+                            "Pick how to search above and press Search.",
+                          ]
+              : filtered && list.total === 0
+                ? [
+                    text.trim() === "" && stage === "found" && floor !== null
+                      ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
+                      : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
+                    emptyFit ? fitReason.detail : null,
+                  ]
+                : [
+                    stage === "shortlisted"
+                      ? "Nothing shortlisted"
+                      : "Nothing hidden",
+                    stage === "shortlisted"
+                      ? "Press S on a job in Found."
+                      : "Jobs you hide, and ones a search skipped, show up here.",
+                  ];
+    return (
+      <div className="grid justify-items-center gap-3 text-center text-(length:--text-description) text-foreground-soft">
+        <p className="font-medium text-foreground">{emptyMessage[0]}</p>
+        {emptyMessage[1] ? <p>{emptyMessage[1]}</p> : null}
+        <div className="flex flex-wrap justify-center gap-2">
+          {stage === "found" && counts.found === 0 && paused?.accountStep ? (
+            <Button
+              onClick={() => void navigate("/job-finder/actions")}
+              size="sm"
+              type="button"
+            >
+              Open Needs you
+            </Button>
+          ) : null}
+          {emptyFit &&
+          !running &&
+          status.fitRunning === false &&
+          (status.fitChecking ?? 0) > 0 &&
+          !status.fitWaitingOnApply ? (
+            <Button onClick={resumePendingFit} size="sm" type="button">
+              Judge fit ({(status.fitChecking ?? 0).toLocaleString()})
+            </Button>
+          ) : null}
+          {emptyFit && fitReason.unconfirmed ? (
+            <Button
+              onClick={() => {
+                setReviewText("");
+                changeReview("unconfirmed");
+              }}
+              size="sm"
+              type="button"
+            >
+              Review unclear eligibility
+            </Button>
+          ) : null}
+          {emptyFit && fitReason.eligibility ? (
+            <Button
+              onClick={() => {
+                void navigate(
+                  "/job-finder/profile?section=preferences&focus=work-eligibility",
+                );
+              }}
+              size="sm"
+              type="button"
+            >
+              Check where you can work
+            </Button>
+          ) : null}
+          {stage === "found" &&
+          !review &&
+          !text.trim() &&
+          !running &&
+          !paused &&
+          (emptyFit || counts.found === 0) ? (
+            <AskAssistantButton
+              label="Find sites with Assistant"
+              prompt="Find job sites for my target roles and the places I can actually work. Use my profile, existing sites and search results to identify gaps. Check current openings and hiring locations on employer pages and relevant boards. Show me verified new options and why they fit before adding any."
+            />
+          ) : null}
+          {dateFiltered && counts.found > 0 ? (
+            <Button
+              onClick={clearDates}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Clear date filters
+            </Button>
+          ) : text.trim() !== "" && list.total === 0 ? (
+            <Button
+              onClick={() => setText("")}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Clear filter
+            </Button>
+          ) : review && review !== "all" && counts.found > 0 ? (
+            <Button
+              onClick={() => changeReview("all")}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Review all fits
+            </Button>
+          ) : filtered && list.total === 0 && counts[stage] > 0 ? (
+            <Button
+              onClick={() => chooseFloor(null)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Show all {counts[stage].toLocaleString()}
+            </Button>
+          ) : null}
+        </div>
       </div>
-    </div>
-  );
+    );
+  }, [
+    changeReview,
+    chooseFloor,
+    clearDates,
+    counts.found,
+    counts[stage],
+    dateFiltered,
+    emptyFit,
+    filtered,
+    fitReason.detail,
+    fitReason.eligibility,
+    fitReason.unconfirmed,
+    floor,
+    list.total,
+    navigate,
+    paused,
+    resumePendingFit,
+    review,
+    running,
+    scoped,
+    setText,
+    showEmptyState,
+    siteTotal,
+    sortedJobs,
+    stage,
+    status.fitChecking,
+    status.fitRunning,
+    status.fitWaitingOnApply,
+    status.progress?.failed,
+    status.progress?.needsYou,
+    status.search?.state,
+    text,
+  ]);
 
   // The list's scope in plain words, on the row under its tools:
   // "5 of 11 jobs · 6 below good fit · Show all".
@@ -935,7 +1111,7 @@ export function FindJobsScreen() {
   // below · 4 not scored", never "13 of 27 · 9 below · 4" adding to 26),
   // until the counts agree again.
   const nowScope = {
-    filters: JSON.stringify(filter),
+    filters: filterKey,
     matching,
     found: counts.found,
     below: list.belowFloor ?? 0,
@@ -951,201 +1127,321 @@ export function FindJobsScreen() {
       : nowScope;
   useEffect(() => {
     scopeSeen.current = scope;
-  });
-  const unscored = scope.unscored;
-  const matchingText = `${scope.matching.toLocaleString()}${totalCapped ? "+" : ""}`;
-  const floorScope =
-    stage === "found" && floor !== null
-      ? {
-          below: scope.below,
-          belowText: `${scope.below.toLocaleString()}${list.belowFloorCapped ? "+" : ""}`,
-          // "of all found" only without a text filter, which counts apart.
-          ofAll: !dateFiltered && !text.trim() && scope.found > scope.matching,
-          unscored,
-        }
-      : null;
-  const checkingFit = (status.fitChecking ?? 0) - (status.fitRechecking ?? 0);
-  const recheckingFit = status.fitRechecking ?? 0;
-  const scopeText = floorScope?.ofAll
-    ? `${matchingText} of ${scope.found.toLocaleString()} jobs`
-    : `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
-  const belowText =
-    floorScope && floorScope.below > 0 && floor !== null
-      ? ` · ${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}`
-      : "";
-  const eligibilityReview =
-    review === "new_good" && !list.loading && !list.error
-      ? list.rows.filter((row) => row.eligibilityUnconfirmed)
-      : [];
-  const summary = (
-    <>
-      <span className="tabular-nums" data-list-scope>
-        {floorScope && floorScope.unscored > 0 ? (
-          <>
-            <span className="hidden @lg/listbar:inline">
-              {`${scopeText}${belowText} · ${floorScope.unscored.toLocaleString()} not scored yet`}
-            </span>
-            {/* A narrow list says every part in short, so the parts still add
-              up to the total ("14 of 27 · 9 below · 4 unscored"). */}
-            <span className="@lg/listbar:hidden">
-              {`${floorScope.ofAll ? `${matchingText} of ${scope.found.toLocaleString()}` : scopeText}${
-                floorScope.below > 0 && floor !== null
-                  ? ` · ${floorScope.belowText} below`
-                  : ""
-              } · ${floorScope.unscored.toLocaleString()} unscored`}
-            </span>
-          </>
-        ) : (
-          `${scopeText}${belowText}`
-        )}
-        {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
+  }, [
+    scope.filters,
+    scope.matching,
+    scope.found,
+    scope.below,
+    scope.unscored,
+  ]);
+  const summary = useMemo(() => {
+    const unscored = scope.unscored;
+    const matchingText = `${scope.matching.toLocaleString()}${totalCapped ? "+" : ""}`;
+    const floorScope =
+      stage === "found" && floor !== null
+        ? {
+            below: scope.below,
+            belowText: `${scope.below.toLocaleString()}${list.belowFloorCapped ? "+" : ""}`,
+            // "of all found" only without a text filter, which counts apart.
+            ofAll: !dateFiltered && !text.trim() && scope.found > scope.matching,
+            unscored,
+          }
+        : null;
+    const checkingFit =
+      (status.fitChecking ?? 0) - (status.fitRechecking ?? 0);
+    const recheckingFit = status.fitRechecking ?? 0;
+    const scopeText = floorScope?.ofAll
+      ? `${matchingText} of ${scope.found.toLocaleString()} jobs`
+      : `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
+    const belowText =
+      floorScope && floorScope.below > 0 && floor !== null
+        ? ` · ${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}`
+        : "";
+    const eligibilityReview =
+      review === "new_good" && !list.loading && !list.error
+        ? list.rows.filter((row) => row.eligibilityUnconfirmed)
+        : [];
+    return (
+      <>
+        <span className="tabular-nums" data-list-scope>
+          {floorScope && floorScope.unscored > 0 ? (
+            <>
+              <span className="hidden @lg/listbar:inline">
+                {`${scopeText}${belowText} · ${floorScope.unscored.toLocaleString()} not scored yet`}
+              </span>
+              {/* A narrow list says every part in short, so the parts still add
+                up to the total ("14 of 27 · 9 below · 4 unscored"). */}
+              <span className="@lg/listbar:hidden">
+                {`${floorScope.ofAll ? `${matchingText} of ${scope.found.toLocaleString()}` : scopeText}${
+                  floorScope.below > 0 && floor !== null
+                    ? ` · ${floorScope.belowText} below`
+                    : ""
+                } · ${floorScope.unscored.toLocaleString()} unscored`}
+              </span>
+            </>
+          ) : (
+            `${scopeText}${belowText}`
+          )}
+          {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
+            <>
+              {" · "}
+              <button
+                // A link in a 20px line: its own box is 24px tall (2px above
+                // and below the text), and the negative margin keeps the line
+                // at 20px; the summary wrapper's padding keeps the box unclipped.
+                className="inline-block shrink-0 whitespace-nowrap -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+                onClick={() => chooseFloor(null)}
+                type="button"
+              >
+                Show all
+              </button>
+            </>
+          ) : null}
+          {status.fitRunning === false && checkingFit + recheckingFit > 0 ? (
+            <>
+              {" · "}
+              <span className="inline-block" role="status">
+                {status.fitWaitingOnApply
+                  ? `${plural(checkingFit + recheckingFit, "job")} waiting for fit (Apply active)`
+                  : `${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`}
+              </span>
+            </>
+          ) : checkingFit > 0 && recheckingFit > 0 ? (
+            <>
+              {" · "}
+              <span className="inline-block" role="status">
+                {`Checking fit for ${checkingFit.toLocaleString()} new and ${recheckingFit.toLocaleString()} earlier…`}
+              </span>
+            </>
+          ) : recheckingFit > 0 ? (
+            <>
+              {" · "}
+              <span className="inline-block" role="status">
+                {`Re-checking fit for ${plural(recheckingFit, "job")}`}
+              </span>
+            </>
+          ) : checkingFit > 0 ? (
+            <>
+              {" · "}
+              <span className="inline-block" role="status">
+                {`Checking fit for ${checkingFit.toLocaleString()} more…`}
+              </span>
+            </>
+          ) : null}
+        </span>
+        {showDates && status.search && counts.found > 0 ? (
           <>
             {" · "}
             <button
-              // A link in a 20px line: its own box is 24px tall (2px above
-              // and below the text), and the negative margin keeps the line
-              // at 20px; the summary wrapper's padding keeps the box unclipped.
-              className="inline-block shrink-0 whitespace-nowrap -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
-              onClick={() => chooseFloor(null)}
+              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+              data-find-jobs-latest
+              onClick={() => setLatestOnly((value) => !value)}
+              aria-pressed={latestOnly}
+              title="Filter by when Nestor first found the job, regardless of when the employer posted it"
               type="button"
             >
-              Show all
+              {latestOnly ? "Latest search only · Clear" : "New in latest search"}
             </button>
           </>
         ) : null}
-        {status.fitRunning === false && checkingFit + recheckingFit > 0 ? (
+        {review ? (
+          <span>
+            {" "}
+            ·{" "}
+            {review === "new_good"
+              ? `Rose to ${JOB_FIT_BANDS.good}+`
+              : review === "changes"
+                ? "Score or reasons changed"
+                : review === "unconfirmed"
+                  ? "Eligibility unclear at any score"
+                  : "All scores"}{" "}
+            · Browsing uses no AI
+            {eligibilityReview.length > 0 ? (
+              <span
+                className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1"
+                data-review-eligibility
+              >
+                <span>
+                  {eligibilityReview.length.toLocaleString()} with unclear
+                  eligibility
+                  {list.nextCursor ||
+                  list.totalCapped ||
+                  list.total > list.rows.length
+                    ? ` among ${list.rows.length.toLocaleString()} loaded`
+                    : ""}
+                </span>
+                <AskAssistantButton
+                  label={`Check ${plural(eligibilityReview.length, "job")} with Assistant`}
+                  mentions={eligibilityReview.map(
+                    ({ id, title, company, location }) => ({
+                      kind: "job",
+                      id: String(id),
+                      label: [company, title, location]
+                        .filter(Boolean)
+                        .join(" · ")
+                        .slice(0, 300),
+                    }),
+                  )}
+                  prompt="Can I work in each of the jobs attached to this message? Compare my location, relocation choices and work permission with current employer evidence, including hiring regions, time zones and onsite requirements. Distinguish confirmed matches, conflicts and anything still unclear. Give the reason and source for each role. Keep this research read-only."
+                />
+              </span>
+            ) : null}
+          </span>
+        ) : stage === "found" && counts.found > 0 ? (
           <>
             {" · "}
-            <span className="inline-block" role="status">
-              {`${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`}
-            </span>
-          </>
-        ) : recheckingFit > 0 ? (
-          <>
-            {" · "}
-            <span className="inline-block" role="status">
-              {`Re-checking fit for ${plural(recheckingFit, "job")}`}
-            </span>
-          </>
-        ) : checkingFit > 0 ? (
-          <>
-            {" · "}
-            <span className="inline-block" role="status">
-              {`Checking fit for ${checkingFit.toLocaleString()} more…`}
-            </span>
+            <button
+              className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+              onClick={() => {
+                setReviewText(normalText);
+                setReview("all");
+              }}
+              title="Search every fit level, full descriptions and past fit reasons without using AI"
+              type="button"
+            >
+              Review saved jobs
+            </button>
           </>
         ) : null}
-      </span>
-      {showDates && status.search && counts.found > 0 ? (
-        <>
-          {" · "}
-          <button
-            className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
-            data-find-jobs-latest
-            onClick={() => setLatestOnly((value) => !value)}
-            aria-pressed={latestOnly}
-            title="Filter by when Nestor first found the job, regardless of when the employer posted it"
-            type="button"
-          >
-            {latestOnly ? "Latest search only · Clear" : "New in latest search"}
-          </button>
-        </>
-      ) : null}
-      {review ? (
-        <span>
-          {" "}
-          ·{" "}
-          {review === "new_good"
-            ? `Rose to ${JOB_FIT_BANDS.good}+`
-            : review === "changes"
-              ? "Score or reasons changed"
-              : review === "unconfirmed"
-                ? "Eligibility unclear at any score"
-                : "All scores"}{" "}
-          · Browsing uses no AI
-          {eligibilityReview.length > 0 ? (
-            <span
-              className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1"
-              data-review-eligibility
-            >
-              <span>
-                {eligibilityReview.length.toLocaleString()} with unclear
-                eligibility
-                {list.nextCursor ||
-                list.totalCapped ||
-                list.total > list.rows.length
-                  ? ` among ${list.rows.length.toLocaleString()} loaded`
-                  : ""}
-              </span>
-              <AskAssistantButton
-                label={`Check ${plural(eligibilityReview.length, "job")} with Assistant`}
-                mentions={eligibilityReview.map(
-                  ({ id, title, company, location }) => ({
-                    kind: "job",
-                    id: String(id),
-                    label: [company, title, location]
-                      .filter(Boolean)
-                      .join(" · ")
-                      .slice(0, 300),
-                  }),
-                )}
-                prompt="Can I work in each of the jobs attached to this message? Compare my location, relocation choices and work permission with current employer evidence, including hiring regions, time zones and onsite requirements. Distinguish confirmed matches, conflicts and anything still unclear. Give the reason and source for each role. Keep this research read-only."
-              />
-            </span>
-          ) : null}
-        </span>
-      ) : stage === "found" && counts.found > 0 ? (
-        <>
-          {" · "}
-          <button
-            className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
-            onClick={() => {
-              setReviewText(normalText);
-              setReview("all");
-            }}
-            title="Search every fit level, full descriptions and past fit reasons without using AI"
-            type="button"
-          >
-            Review saved jobs
-          </button>
-        </>
-      ) : null}
-    </>
-  );
+      </>
+    );
+  }, [
+    chooseFloor,
+    counts.found,
+    dateFiltered,
+    floor,
+    latestOnly,
+    list.belowFloorCapped,
+    list.error,
+    list.loading,
+    list.nextCursor,
+    list.rows,
+    list.total,
+    list.totalCapped,
+    normalText,
+    review,
+    scope.below,
+    scope.found,
+    scope.matching,
+    scope.unscored,
+    showDates,
+    stage,
+    status.fitChecking,
+    status.fitRechecking,
+    status.fitRunning,
+    status.fitWaitingOnApply,
+    status.search,
+    text,
+    totalCapped,
+  ]);
   const countText = `${selectedCount.toLocaleString()}${totalCapped && selection.all ? "+" : ""}`;
 
-  return (
-    <div
-      // The same stable scrollbar lane as every other route, so the page's
-      // right edge does not jump between routes.
-      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
-      ref={screenRef}
-    >
+  const handleSelectedQueued = useCallback(() => setSelection(NO_SELECTION), []);
+  const handleOpenAiSettings = useCallback(
+    () => void navigate("/job-finder/settings#settings-ai-behavior"),
+    [navigate],
+  );
+  const handleRetrySearch = useCallback(() => {
+    void retrySearch();
+  }, [retrySearch]);
+  const handleStageChange = useCallback(
+    (value: TriageStage) => {
+      leaveSources();
+      setReview(undefined);
+      setStage(value);
+    },
+    [leaveSources],
+  );
+  const handleDetailRescore = useCallback((id: number) => {
+    previewSelected.current?.({ ids: [id] });
+  }, []);
+  const handleDetailMove = useCallback(
+    (to: TriageStage) => {
+      const action = TRIAGE_ACTIONS[latest.current.stage].find(
+        (item) => item.to === to,
+      );
+      if (action) void move(action, true);
+    },
+    [move],
+  );
+  const handleListRetry = useCallback(() => {
+    void latest.current.list.refresh();
+  }, []);
+  const handleListLoadMore = useCallback(() => {
+    void latest.current.list.loadMore();
+  }, []);
+  const renderSkeletonRow = useCallback(
+    (index: number) => <ListRowSkeleton index={index} lines={2} />,
+    [],
+  );
+  const renderRow = useCallback(
+    (row: JobRow, state: Parameters<typeof FindJobsRow>[0] extends infer P ? Omit<P, "row" | "onActivate" | "onToggle"> : never) => (
+      <FindJobsRow
+        {...state}
+        onActivate={activate}
+        onToggle={toggle}
+        row={row}
+      />
+    ),
+    [activate, toggle],
+  );
+
+  // Isolate upper screen chrome and toolbar from `activeId` changes so `j`/`k`
+  // selection moves do not re-render PageHeader, SearchPanel, tabs or toolbar.
+  const hasAnyFoundOrHidden = counts.found + counts.hidden > 0;
+  // Until the first read says whether any job is saved, the two actions
+  // that need one hold their place, so Daily run does not jump sideways
+  // when they arrive. A failed read drops them, as before.
+  const actionsPending = firstRead && list.loading;
+  const pageHeader = useMemo(
+    () => (
       <PageHeader
         actions={
           <>
-            {list.countsKnown && counts.found + counts.hidden > 0 && (
-              <SourceLeadsButton />
-            )}
+            {actionsPending ? (
+              <span
+                aria-hidden="true"
+                className="skeleton block h-8 w-36 shrink-0 rounded-(--radius-button)"
+                data-header-action-placeholder
+              />
+            ) : null}
+            {list.countsKnown && hasAnyFoundOrHidden && <SourceLeadsButton />}
             <DailyRunControl />
             <RescoreSavedJobs
               ref={previewSelected}
-              onSelectedQueued={() => setSelection(NO_SELECTION)}
-              onOpenAiSettings={() =>
-                void navigate("/job-finder/settings#settings-ai-behavior")
-              }
-              available={
-                !review && list.countsKnown && counts.found + counts.hidden > 0
-              }
+              onSelectedQueued={handleSelectedQueued}
+              onOpenAiSettings={handleOpenAiSettings}
+              available={!review && list.countsKnown && hasAnyFoundOrHidden}
             />
+            {actionsPending && !review ? (
+              <span
+                aria-hidden="true"
+                className="skeleton block h-8 w-44 shrink-0 rounded-(--radius-button)"
+                data-header-action-placeholder
+              />
+            ) : null}
           </>
         }
         description="Search your job sites, then shortlist the jobs worth a resume."
         title="Find jobs"
       />
+    ),
+    [
+      actionsPending,
+      handleOpenAiSettings,
+      handleSelectedQueued,
+      hasAnyFoundOrHidden,
+      list.countsKnown,
+      review,
+    ],
+  );
+  const pausedRetry = paused?.retry ?? false;
+  const searchPanel = useMemo(
+    () => (
       <SearchPanel
         error={searchError}
-        onRetry={paused?.retry ? () => void retrySearch() : undefined}
+        onRescoreMissingStale={openMissingStaleRescore}
+        onRetry={pausedRetry ? handleRetrySearch : undefined}
         onStart={submitSearch}
         onSiteTotal={setSiteTotal}
         onStop={stopSearch}
@@ -1154,19 +1450,51 @@ export function FindJobsScreen() {
         status={status}
         statusApart={statusBesideTabs}
       />
-      {/* Wide, the search's status line sits beside the tabs, in the room
-          they leave, so the search card is one row and the list gets the
-          height of a row more. */}
+    ),
+    [
+      handleRetrySearch,
+      openMissingStaleRescore,
+      pausedRetry,
+      searchError,
+      siteTotal,
+      starting,
+      status,
+      statusBesideTabs,
+      stopSearch,
+      submitSearch,
+    ],
+  );
+  const tabsRow = useMemo(() => {
+    const tabOptions: SegmentedControlOption<TriageStage>[] = TABS.map(
+      (tab) => {
+        // "Found 0" is not true while a first search brings rows in: the count
+        // is not known yet, and says so with the same "–" as an unread count.
+        const known =
+          list.countsKnown && !(tab === "found" && firstRowsComing);
+        return {
+          value: tab,
+          label: (
+            <span className="flex items-center gap-1.5">
+              {STAGE_LABEL[tab]}
+              <CountFigure
+                className="text-foreground-muted"
+                count={counts[tab]}
+                known={known}
+                slot={`find-jobs:${tab}`}
+              />
+            </span>
+          ),
+          ariaLabel: `${STAGE_LABEL[tab]}, ${countWords(counts[tab], known)}`,
+        };
+      },
+    );
+    return (
       <div className="flex min-w-0 items-end gap-4">
         <SegmentedControl
           className="shrink-0"
           label="Which jobs"
           variant="tabs"
-          onValueChange={(value) => {
-            leaveSources();
-            setReview(undefined);
-            setStage(value);
-          }}
+          onValueChange={handleStageChange}
           options={tabOptions}
           value={stage}
         />
@@ -1175,165 +1503,223 @@ export function FindJobsScreen() {
             className="mb-0.5 flex-1"
             error={searchError}
             noSites={siteTotal === 0}
+            onRescoreMissingStale={openMissingStaleRescore}
             status={status}
           />
         ) : null}
       </div>
+    );
+  }, [
+    counts.found,
+    counts.shortlisted,
+    counts.hidden,
+    firstRowsComing,
+    handleStageChange,
+    list.countsKnown,
+    openMissingStaleRescore,
+    searchError,
+    siteTotal,
+    stage,
+    status,
+    statusBesideTabs,
+  ]);
+  const listDetailState = useMemo(
+    () => ({
+      stage,
+      text,
+      minFit: floor,
+      sort,
+      selectedIds: [...selection.ids],
+      all: selection.all,
+    }),
+    [floor, selection.all, selection.ids, sort, stage, text],
+  );
+  const listBeside = besideList(list);
+  const listSheetOpen = sheetOpen && activeId !== null;
+  const listDetailSheet = useMemo(
+    () => ({ open: listSheetOpen, onClose: closeSheet }),
+    [listSheetOpen, closeSheet],
+  );
+  const bulkActions = useMemo(() => {
+    if (selectedCount === 0) return null;
+    return (
+      <>
+        {review ? (
+          <Button
+            aria-label={`Re-score ${countText} selected ${selectedCount === 1 ? "job" : "jobs"}`}
+            disabled={counting}
+            onClick={() => {
+              const input = toSelectionInput(
+                latest.current.selection,
+                latest.current.filter,
+              );
+              if (input)
+                previewSelected.current?.(
+                  "ids" in input
+                    ? input
+                    : {
+                        ...input,
+                        filter: { ...input.filter, stage: "found" },
+                      },
+                );
+            }}
+            size="toolbar"
+            type="button"
+          >
+            Re-score {countText}
+          </Button>
+        ) : null}
+        {actions.map((action, index) => (
+          <Button
+            aria-label={
+              counting
+                ? undefined
+                : `${action.bulk(countText)} ${selectedCount === 1 ? "job" : "jobs"}`
+            }
+            disabled={counting}
+            key={action.to}
+            onClick={() => void move(action)}
+            size="toolbar"
+            title={`${action.verb} · ${action.key.toUpperCase()}`}
+            type="button"
+            variant={!review && index === 0 ? "primary" : "outline"}
+          >
+            {/* Named by scope, so it never reads as the open job's own
+            move: "Shortlist 3", not a second "Shortlist". */}
+            {counting ? action.verb : action.bulk(countText)}
+          </Button>
+        ))}
+      </>
+    );
+  }, [actions, countText, counting, move, review, selectedCount]);
+  const listToolbar = useMemo(
+    () =>
+      !review &&
+      list.countsKnown &&
+      counts[stage] === 0 &&
+      !text.trim() ? null : (
+        <FindJobsToolbar
+          review={review}
+          postingDate={
+            showDates
+              ? {
+                  choice: postingDate.choice,
+                  onChange: (choice) =>
+                    setPostingDate({ choice, filter: postingWindow(choice) }),
+                }
+              : undefined
+          }
+          onReview={changeReview}
+          sourceScope={
+            sourceIds
+              ? {
+                  labels: searchParams.getAll("sourceLabel"),
+                  clear: () => {
+                    setStage("found");
+                    setReview(review);
+                    setReviewText(text);
+                    leaveSources();
+                  },
+                }
+              : undefined
+          }
+          fitFloor={stage === "found" && !review ? { floor } : null}
+          onSort={(next) => {
+            setSelection(clearSelected);
+            setLinkedRow(null);
+            setSortByStage((current) => ({
+              ...current,
+              [stage]: next,
+            }));
+          }}
+          onFloor={chooseFloor}
+          onText={setText}
+          sort={sort}
+          sorts={SORTS[stage]}
+          text={text}
+        />
+      ),
+    [
+      changeReview,
+      chooseFloor,
+      counts[stage],
+      floor,
+      leaveSources,
+      list.countsKnown,
+      postingDate.choice,
+      review,
+      searchParams,
+      setText,
+      showDates,
+      sort,
+      sourceIdsKey,
+      stage,
+      text,
+    ],
+  );
+
+  return (
+    <div
+      // The same stable scrollbar lane as every other route, so the page's
+      // right edge does not jump between routes.
+      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pt-3 [scrollbar-gutter:stable]"
+      ref={screenRef}
+    >
+      {pageHeader}
+      {searchPanel}
+      {/* Wide, the search's status line sits beside the tabs, in the room
+          they leave, so the search card is one row and the list gets the
+          height of a row more. */}
+      {tabsRow}
       <ListDetailLayout
+        detailId="find-jobs-list-detail"
         {...(noJobsYet
           ? { columnsClassName: "split:grid-cols-[minmax(0,1fr)]" }
           : {})}
-        sheet={{ open: sheetOpen && activeId !== null, onClose: closeSheet }}
-        state={{
-          stage,
-          text,
-          minFit: floor,
-          sort,
-          selectedIds: [...selection.ids],
-          all: selection.all,
-        }}
+        sheet={listDetailSheet}
+        state={listDetailState}
         detail={
           noJobsYet ? null : (
             <JobDetailPane
               sourceIds={sourceIds}
               reviewText={review ? text : undefined}
-              onRescore={(id) => previewSelected.current?.({ ids: [id] })}
+              onRescore={handleDetailRescore}
               actions={actions}
               jobId={activeId}
               bulkActive={selectedCount > 0}
-              list={besideList(list)}
+              list={listBeside}
               listLoading={list.loading || firstRowsComing}
+              firstRead={firstRead}
               onBack={closeSheet}
-              onMove={(to) => {
-                const action = actions.find((a) => a.to === to);
-                if (action) void move(action, true);
-              }}
+              onMove={handleDetailMove}
               stage={stage}
             />
           )
         }
         list={
           <ListPane
-            onVisibleRows={prioritizeVisible}
+            immediatePlaceholder={firstRead}
+            onVisibleRows={handleVisibleRows}
             activeId={activeId}
             counting={counting}
-            bulkActions={
-              <>
-                {review ? (
-                  <Button
-                    aria-label={`Re-score ${countText} selected ${selectedCount === 1 ? "job" : "jobs"}`}
-                    disabled={counting}
-                    onClick={() => {
-                      const input = toSelectionInput(selection, filter);
-                      if (input)
-                        previewSelected.current?.(
-                          "ids" in input
-                            ? input
-                            : {
-                                ...input,
-                                filter: { ...input.filter, stage: "found" },
-                              },
-                        );
-                    }}
-                    size="toolbar"
-                    type="button"
-                  >
-                    Re-score {countText}
-                  </Button>
-                ) : null}
-                {actions.map((action, index) => (
-                  <Button
-                    aria-label={
-                      counting
-                        ? undefined
-                        : `${action.bulk(countText)} ${selectedCount === 1 ? "job" : "jobs"}`
-                    }
-                    disabled={counting}
-                    key={action.to}
-                    onClick={() => void move(action)}
-                    size="toolbar"
-                    title={`${action.verb} · ${action.key.toUpperCase()}`}
-                    type="button"
-                    variant={!review && index === 0 ? "primary" : "outline"}
-                  >
-                    {/* Named by scope, so it never reads as the open job's own
-                    move: "Shortlist 3", not a second "Shortlist". */}
-                    {counting ? action.verb : action.bulk(countText)}
-                  </Button>
-                ))}
-              </>
-            }
+            bulkActions={bulkActions}
             empty={empty}
             fillStacked
             hasMore={list.nextCursor !== null}
             label={`${STAGE_LABEL[stage]} jobs`}
             loading={list.loading}
             error={list.error}
-            onRetry={() => void list.refresh()}
-            onLoadMore={() => void list.loadMore()}
+            onRetry={handleListRetry}
+            onLoadMore={handleListLoadMore}
             onSelectionChange={setSelection}
             pending={firstRowsComing}
-            renderSkeletonRow={(index) => (
-              <ListRowSkeleton index={index} lines={2} />
-            )}
-            renderRow={(row, state) => (
-              <FindJobsRow
-                {...state}
-                onActivate={activate}
-                onToggle={toggle}
-                row={row}
-              />
-            )}
+            renderSkeletonRow={renderSkeletonRow}
+            renderRow={renderRow}
             rows={list.rows}
             selectedCount={selectedCount}
             selection={selection}
             summary={summary}
-            toolbar={
-              // No job in this tab at all (a first run, an empty Hidden):
-              // nothing to filter, sort or set a fit for, so no controls
-              // over the empty message. A filter typed earlier keeps its
-              // field so it can be cleared.
-              !review &&
-              list.countsKnown &&
-              counts[stage] === 0 &&
-              !text.trim() ? null : (
-                <FindJobsToolbar
-                  review={review}
-                  postingDate={showDates ? {
-                    choice: postingDate.choice,
-                    onChange: (choice) => setPostingDate({ choice, filter: postingWindow(choice) }),
-                  } : undefined}
-                  onReview={changeReview}
-                  sourceScope={
-                    sourceIds
-                      ? {
-                          labels: searchParams.getAll("sourceLabel"),
-                          clear: () => {
-                            setStage("found");
-                            setReview(review);
-                            setReviewText(text);
-                            leaveSources();
-                          },
-                        }
-                      : undefined
-                  }
-                  fitFloor={stage === "found" && !review ? { floor } : null}
-                  onSort={(next) => {
-                    setSelection(clearSelected);
-                    setLinkedRow(null);
-                    setSortByStage((current) => ({
-                      ...current,
-                      [stage]: next,
-                    }));
-                  }}
-                  onFloor={chooseFloor}
-                  onText={setText}
-                  sort={sort}
-                  sorts={SORTS[stage]}
-                  text={text}
-                />
-              )
-            }
+            toolbar={listToolbar}
             total={matching}
             totalCapped={totalCapped}
             windowed

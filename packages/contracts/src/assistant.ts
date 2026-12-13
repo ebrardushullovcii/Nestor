@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { JobIdSchema } from "./jobs";
 import { WaitingQuestionSchema } from "./needs-you-commands";
 import { IsoDateTimeSchema, NonEmptyStringSchema } from "./base";
 import {
@@ -582,6 +583,22 @@ export const AssistantOperationSchema = z
           "source_check",
         ]),
         id: IdSchema,
+        /**
+         * The chat only follows this run (the person started it elsewhere):
+         * Stop or deleting the chat ends the follow-up, never the run. Absent
+         * means the chat started the run and Stop cancels it.
+         */
+        followOnly: z.literal(true).optional(),
+        /**
+         * A hash of the person-owned step last reported in the chat, so a
+         * restart neither repeats it nor drops one never reported. Null: none
+         * reported yet. Absent: saved before this was recorded.
+         */
+        reportedHandoff: z
+          .object({ key: z.string().max(200) })
+          .strict()
+          .nullable()
+          .optional(),
       })
       .strict()
       .nullable()
@@ -1066,6 +1083,11 @@ export const AssistantNavigationDisplaySchema = z
   .object({
     displayedRoute: z.string().max(4000).nullable(),
     section: z.string().max(80).nullable(),
+    /** A sample of named job rows on the destination, never the full count or a selection. */
+    rowPreview: z
+      .array(z.object({ jobId: JobIdSchema, label: z.string().max(300) }))
+      .max(6)
+      .optional(),
     overlay: z.enum(["none", "browser", "dialog", "chat"]),
     status: z.enum(["displayed", "blocked"]),
     reason: z.string().nullable(),

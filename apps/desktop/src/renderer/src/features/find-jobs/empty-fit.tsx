@@ -47,11 +47,15 @@ export function emptyFitReason(
     .map(([kind, count]) => `${labels[kind]} (${count.toLocaleString()})`)
     .join(" · ");
   const total = summary?.total ?? 0;
+  const checking = summary?.checking ?? 0;
+  const scoredDetail = total
+    ? `${total.toLocaleString()} saved ${total === 1 ? "job scores" : "jobs score"} below ${floor}.${reasons ? " " + reasons.charAt(0).toUpperCase() + reasons.slice(1) : ""}${checking > 0 ? ` · ${checking.toLocaleString()} still unscored` : ""}`
+    : checking > 0
+      ? `${checking.toLocaleString()} saved ${checking === 1 ? "job hasn’t" : "jobs haven’t"} been scored yet.`
+      : null;
   return {
     eligibility: counts.has("eligibility"),
     unconfirmed: counts.has("eligibility_unconfirmed"),
-    detail: total
-      ? `${total.toLocaleString()} saved ${total === 1 ? "job scores" : "jobs score"} below ${floor}.${reasons ? " " + reasons.charAt(0).toUpperCase() + reasons.slice(1) : ""}`
-      : null,
+    detail: scoredDetail,
   };
 }

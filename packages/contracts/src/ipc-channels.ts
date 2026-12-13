@@ -6,6 +6,7 @@ export const LAUNCH_CONTEXT_CHANNEL = "launch:context";
 export const HOME_SUMMARY_CHANNEL = "home:summary";
 
 export const JOBS_RUN_CHANNEL = "jobs:run";
+export const JOBS_SEARCH_PALETTE_CHANNEL = "jobs:search-palette";
 export const JOBS_CHANGED_CHANNEL = "jobs:changed";
 export const JOBS_SEARCH_STATUS_CHANNEL = "jobs:search-status";
 /** A window asks once to hear changes and search progress. */

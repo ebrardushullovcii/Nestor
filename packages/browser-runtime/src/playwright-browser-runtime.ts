@@ -76,6 +76,7 @@ import {
 import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,
+  NativePreparedFormSyncInput,
   PreparedApplicationFormStore,
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
@@ -1510,27 +1511,159 @@ export function createBrowserAgentRuntime(
   >();
   const recoveryUnavailable = new Set<string>();
   const recoveringForms = new Map<string, Promise<void>>();
+  const hibernatingForms = new Set<string>();
+  const formSaveChains = new Map<string, Promise<void>>();
+
+  function runFormSave(
+    key: string,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const previous = formSaveChains.get(key) ?? Promise.resolve();
+    const next = previous
+      .catch(() => undefined)
+      .then(work)
+      .finally(() => {
+        if (formSaveChains.get(key) === next) formSaveChains.delete(key);
+      });
+    formSaveChains.set(key, next);
+    return next;
+  }
 
   async function saveReviewedPreparedForm(
     key: string,
     page: Page,
   ): Promise<void> {
-    const recovery = formRecovery.get(key);
-    if (!preparedFormStore || !recovery?.saved || page.isClosed()) return;
-    const snapshot = await capturePreparedForm(page).catch(() => null);
-    const attachments =
-      snapshot &&
-      describePreparedFormAttachments(snapshot, recovery.attachments);
-    if (!snapshot || !attachments) return;
-    recovery.snapshot = snapshot;
-    recovery.saved = {
-      ...recovery.saved,
-      snapshot,
-      attachments,
-      reason: null,
-      savedAt: new Date().toISOString(),
-    };
-    await preparedFormStore.save(recovery.saved);
+    await runFormSave(key, async () => {
+      const recovery = formRecovery.get(key);
+      if (
+        !preparedFormStore ||
+        !recovery?.saved ||
+        recovery.saved.id !== key ||
+        page.isClosed()
+      )
+        return;
+      let snapshot: PreparedFormSnapshot | null;
+      try {
+        snapshot = await capturePreparedForm(page);
+      } catch {
+        return;
+      }
+      const attachments =
+        snapshot &&
+        describePreparedFormAttachments(snapshot, recovery.attachments);
+      if (
+        formRecovery.get(key) !== recovery ||
+        recovery.saved.id !== key ||
+        preparedApplicationPages.get(key) !== page ||
+        page.isClosed()
+      )
+        return;
+      if (!snapshot || !attachments) {
+        if (recovery.saved.snapshot !== null) {
+          recovery.saved = {
+            ...recovery.saved,
+            snapshot: null,
+            attachments: [],
+            reason: snapshot ? "attachment_unavailable" : "unsupported_form",
+            savedAt: new Date().toISOString(),
+          };
+          await preparedFormStore.save(recovery.saved);
+        }
+        return;
+      }
+      // Keep recovery.snapshot unset while the page remains live; it marks an
+      // evicted or cold-loaded form that must be restored before reuse.
+      recovery.saved = {
+        ...recovery.saved,
+        snapshot,
+        attachments,
+        reason: null,
+        savedAt: new Date().toISOString(),
+      };
+      await preparedFormStore.save(recovery.saved);
+    });
+  }
+
+  async function persistNativePreparedForm(
+    key: string,
+    input: NativePreparedFormSyncInput,
+  ): Promise<void> {
+    await runFormSave(key, async () => {
+      if (input.status === "sent") {
+        formRecovery.delete(key);
+        recoveryUnavailable.delete(key);
+        await preparedFormStore?.delete(key);
+        return;
+      }
+      const recovery = formRecovery.get(key);
+      if (!preparedFormStore || !recovery?.saved || recovery.saved.id !== key)
+        return;
+      // Do not overwrite from a native read while automation holds a live CDP
+      // Page, or while the form is evicted, hibernating, or recovering.
+      const livePage = preparedApplicationPages.get(key);
+      if (
+        (livePage && !livePage.isClosed()) ||
+        recovery.snapshot ||
+        hibernatingForms.has(key) ||
+        recoveringForms.has(key)
+      )
+        return;
+      if (input.status === "unsupported") {
+        if (recovery.saved.snapshot !== null) {
+          recovery.saved = {
+            ...recovery.saved,
+            snapshot: null,
+            attachments: [],
+            reason: "unsupported_form",
+            savedAt: new Date().toISOString(),
+          };
+          await preparedFormStore.save(recovery.saved);
+        }
+        return;
+      }
+      const attachments = describePreparedFormAttachments(
+        input.snapshot,
+        recovery.attachments,
+      );
+      if (
+        formRecovery.get(key) !== recovery ||
+        recovery.saved.id !== key ||
+        recovery.snapshot
+      )
+        return;
+      if (!attachments) {
+        if (recovery.saved.snapshot !== null) {
+          recovery.saved = {
+            ...recovery.saved,
+            snapshot: null,
+            attachments: [],
+            reason: "attachment_unavailable",
+            savedAt: new Date().toISOString(),
+          };
+          await preparedFormStore.save(recovery.saved);
+        }
+        return;
+      }
+      if (
+        recovery.saved.snapshot &&
+        recovery.saved.reason === null &&
+        JSON.stringify(recovery.saved.snapshot) ===
+          JSON.stringify(input.snapshot) &&
+        JSON.stringify(recovery.saved.attachments) ===
+          JSON.stringify(attachments)
+      )
+        return;
+      // Keep recovery.snapshot unset while the page remains live; it marks an
+      // evicted or cold-loaded form that must be restored before reuse.
+      recovery.saved = {
+        ...recovery.saved,
+        snapshot: input.snapshot,
+        attachments,
+        reason: null,
+        savedAt: new Date().toISOString(),
+      };
+      await preparedFormStore.save(recovery.saved);
+    });
   }
 
   async function loadSavedForm(
@@ -1753,11 +1886,6 @@ export function createBrowserAgentRuntime(
     nextKey: string,
   ): Promise<void> {
     if (previousKey === nextKey) return;
-    const saved = await preparedFormStore?.get(previousKey);
-    if (saved) {
-      await preparedFormStore!.save({ ...saved, id: nextKey });
-      await preparedFormStore!.delete(previousKey);
-    }
     const recovery = formRecovery.get(previousKey);
     formRecovery.delete(previousKey);
     if (recovery) {
@@ -1776,17 +1904,24 @@ export function createBrowserAgentRuntime(
       bindPreparedApplicationPage(nextKey, page);
       await markPreparedPage(nextKey, page);
     }
+    await formSaveChains.get(previousKey)?.catch(() => undefined);
+    const saved = await preparedFormStore?.get(previousKey);
+    if (saved) {
+      await preparedFormStore!.save({ ...saved, id: nextKey });
+      await preparedFormStore!.delete(previousKey);
+    }
   }
 
   /** Forgets a finished application's page and closes its exact retained tab. */
   async function releaseApplicationPage(key: string): Promise<void> {
     takeExecutionHandoff(key)?.release();
-    await preparedFormStore?.delete(key);
-    // Completing an evicted application must not reopen it just to close it.
-    if (!formRecovery.get(key)?.snapshot)
-      await rebindPreparedApplicationPage(key);
+    const hadSnapshot = Boolean(formRecovery.get(key)?.snapshot);
     formRecovery.delete(key);
     recoveryUnavailable.delete(key);
+    await formSaveChains.get(key)?.catch(() => undefined);
+    await preparedFormStore?.delete(key);
+    // Completing an evicted application must not reopen it just to close it.
+    if (!hadSnapshot) await rebindPreparedApplicationPage(key);
     const page = preparedApplicationPages.get(key);
     preparedApplicationPages.delete(key);
     markedPreparedApplicationKeys.delete(key);
@@ -2826,48 +2961,70 @@ export function createBrowserAgentRuntime(
       return true;
     },
     async hibernateApplicationPageBinding(_source, key, canDiscard) {
+      if (hibernatingForms.has(key)) return false;
       const recovery = formRecovery.get(key);
       const page = preparedApplicationPages.get(key);
+      const pageIsFree = () =>
+        formRecovery.get(key) === recovery &&
+        preparedApplicationPages.get(key) === page &&
+        !recovery?.snapshot &&
+        canDiscard() &&
+        (!recovery?.canReclaim || recovery.canReclaim()) &&
+        Boolean(page) &&
+        !page!.isClosed() &&
+        !pagesInUse.has(page!);
+      const pageStillFreeToClose = async (): Promise<boolean> => {
+        if (!pageIsFree()) return false;
+        // A Ready form is handed to the person for their own Send as soon as
+        // it is filled, which alone does not keep its page: Open hands it
+        // over again. The person on the page keeps it (canDiscard), and so
+        // does a Send they pressed, until Job Finder has read what it did.
+        if (preparedPagesWithPerson.has(key) && (await sendPressedOn(page!)))
+          return false;
+        return pageIsFree();
+      };
       if (
         !recovery ||
         recovery.snapshot ||
         (recoveryUnavailable.has(key) && !recovery.refillable) ||
         !page ||
-        page.isClosed() ||
-        pagesInUse.has(page) ||
-        !canDiscard() ||
-        (recovery.canReclaim && !recovery.canReclaim()) ||
-        // A Ready form is handed to the person for their own Send as soon as
-        // it is filled, which alone does not keep its page: Open hands it
-        // over again. The person on the page keeps it (canDiscard), and so
-        // does a Send they pressed, until Job Finder has read what it did.
-        (preparedPagesWithPerson.has(key) && (await sendPressedOn(page)))
+        !(await pageStillFreeToClose())
       )
         return false;
-      // A form the caller can refill (Ready or Needs you, filled or not)
-      // loses nothing when its page closes: Open or a continue fills it again
-      // from what the caller kept. Used whenever the exact snapshot below
-      // cannot be made or checked; only a page nobody is using right now.
-      const closeForRefill = async (): Promise<boolean> => {
-        if (
-          !recovery.refillable ||
-          !canDiscard() ||
-          (recovery.canReclaim && !recovery.canReclaim()) ||
-          page.isClosed() ||
-          pagesInUse.has(page)
-        )
-          return false;
-        formRecovery.delete(key);
-        recoveryUnavailable.delete(key);
-        preparedPagesWithPerson.delete(key);
-        preparedApplicationPages.delete(key);
-        markedPreparedApplicationKeys.delete(key);
-        await page.close({ runBeforeUnload: false });
-        return true;
-      };
-      if (recoveryUnavailable.has(key)) return closeForRefill();
+      hibernatingForms.add(key);
       let duplicate: Page | null = null;
       try {
+        // A form the caller can refill (Ready or Needs you, filled or not)
+        // loses nothing when its page closes: Open or a continue fills it again
+        // from what the caller kept. Used whenever the exact snapshot below
+        // cannot be made or checked; only a page nobody is using right now.
+        const closeForRefill = async (
+          invalidReason:
+            | "form_changed"
+            | "unsupported_form" = "unsupported_form",
+        ): Promise<boolean> => {
+          if (!recovery.refillable || !(await pageStillFreeToClose()))
+            return false;
+          if (recovery.saved?.snapshot && preparedFormStore) {
+            recovery.saved = {
+              ...recovery.saved,
+              snapshot: null,
+              attachments: [],
+              reason: invalidReason,
+              savedAt: new Date().toISOString(),
+            };
+            await preparedFormStore.save(recovery.saved);
+            if (!(await pageStillFreeToClose())) return false;
+          }
+          formRecovery.delete(key);
+          recoveryUnavailable.delete(key);
+          preparedPagesWithPerson.delete(key);
+          preparedApplicationPages.delete(key);
+          markedPreparedApplicationKeys.delete(key);
+          await page.close({ runBeforeUnload: false });
+          return true;
+        };
+        if (recoveryUnavailable.has(key)) return await closeForRefill();
         const snapshot = await capturePreparedForm(page).catch(() => null);
         // A form saved for restarts must carry its files' identities, or it
         // would come back unable to attach them; keep the live page instead.
@@ -2890,28 +3047,34 @@ export function createBrowserAgentRuntime(
           recoveryUnavailable.add(key);
           return false;
         }
+        const restoreOutcome: {
+          failure: "form_changed" | "attachment_unavailable" | "reopen_failed";
+        } = { failure: "reopen_failed" };
         duplicate = await restorePreparedForm({
           context: page.context(),
           snapshot,
           files: recovery.files,
           guard: recovery.guard,
+          onFailure: (reason) => {
+            restoreOutcome.failure = reason;
+          },
         });
         if (!duplicate) {
-          // A temporary navigation or capacity failure does not establish
-          // that this form can never be restored exactly; a refill still can.
-          return closeForRefill();
+          // A temporary navigation/capacity failure or missing attachment file
+          // keeps the live page instead of discarding exact recovery for an AI refill.
+          if (restoreOutcome.failure === "form_changed")
+            return await closeForRefill("form_changed");
+          return false;
         }
-        const pageIsFree = () =>
-          canDiscard() &&
-          (!recovery.canReclaim || recovery.canReclaim()) &&
-          !page.isClosed() &&
-          !pagesInUse.has(page);
         if (!pageIsFree()) return false;
         if (
           JSON.stringify(await capturePreparedForm(page).catch(() => null)) !==
           JSON.stringify(snapshot)
-        )
-          return closeForRefill();
+        ) {
+          // The live page changed while verifying (for example, post-review
+          // edits). Keep it live so nothing is lost; a later pass can capture it.
+          return false;
+        }
         if (recovery.saved && preparedFormStore) {
           recovery.saved = {
             ...recovery.saved,
@@ -2922,15 +3085,16 @@ export function createBrowserAgentRuntime(
           };
           await preparedFormStore.save(recovery.saved);
         }
-        // The readback and save awaited: a Send or the person may have taken
-        // the page since. Close it only if it is still free right now.
-        if (!pageIsFree()) return false;
+        // The readback and save awaited: a Send, ownership move, or the person
+        // may have taken the page since. Close it only if it is still free right now.
+        if (!(await pageStillFreeToClose())) return false;
         recovery.snapshot = snapshot;
         preparedApplicationPages.delete(key);
         preparedPagesWithPerson.delete(key);
         await page.close({ runBeforeUnload: false });
         return true;
       } finally {
+        hibernatingForms.delete(key);
         await duplicate
           ?.close({ runBeforeUnload: false })
           .catch(() => undefined);
@@ -3071,15 +3235,39 @@ export function createBrowserAgentRuntime(
     },
     async handApplicationPageToPerson(_source, pageBindingKey) {
       await rebindPreparedApplicationPage(pageBindingKey);
+      const live = preparedApplicationPages.get(pageBindingKey);
+      if (
+        (!live || live.isClosed()) &&
+        options.browserHost?.applicationPageWithPerson?.(pageBindingKey)
+      ) {
+        const owned = await options.browserHost
+          .ownedApplicationPage?.(pageBindingKey)
+          .catch(() => null);
+        if (owned && !owned.page) {
+          preparedPagesWithPerson.add(pageBindingKey);
+          return;
+        }
+      }
       const page = selectPreparedApplicationPage(
         preparedApplicationPages,
         pageBindingKey,
       );
       if (hasActiveAccountWindow(page))
         return { ok: false, error: ACCOUNT_WINDOW_OPEN_MESSAGE };
-      await saveReviewedPreparedForm(pageBindingKey, page);
-      await openPrepareOnlyFinalActionWindow(page, PERSON_HANDOFF_WINDOW_MS);
+      const releasePageUse = usePage(page);
+      try {
+        await saveReviewedPreparedForm(pageBindingKey, page);
+        await openPrepareOnlyFinalActionWindow(page, PERSON_HANDOFF_WINDOW_MS);
+        preparedPagesWithPerson.add(pageBindingKey);
+      } finally {
+        releasePageUse();
+      }
+    },
+    noteApplicationPageWithPerson(_source, pageBindingKey) {
       preparedPagesWithPerson.add(pageBindingKey);
+    },
+    persistNativePreparedForm(_source, pageBindingKey, input) {
+      return persistNativePreparedForm(pageBindingKey, input);
     },
     async readApplicationPageWithPerson(_source, pageBindingKey) {
       if (!preparedPagesWithPerson.has(pageBindingKey)) return null;

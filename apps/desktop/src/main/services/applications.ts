@@ -1,3 +1,4 @@
+import { net } from "electron";
 import type { JobFinderRepository } from "@nestor/db";
 import {
   createApplicationService,
@@ -71,6 +72,9 @@ export async function startApplicationService(
     } : {}),
     jobs: getJobStore(),
     applications,
+    // Chromium's own network reading: the same one that fails a page load
+    // with ERR_INTERNET_DISCONNECTED. Work waits for it and resumes after.
+    connectivity: { isOnline: () => net.isOnline() },
     authorityRepository: guards,
     candidateAssets: getCandidateAssetLibrary(),
     readInputs: async () => {

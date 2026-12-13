@@ -5,6 +5,8 @@ import {
   type JobListingFacts,
   type JobStage,
   type ResumeDraft,
+  type ResumeFailure,
+  ResumeFailureSchema,
   type ResumeLevel,
   type ResumeState,
   type ResumeStatus,
@@ -48,6 +50,7 @@ export {
 };
 
 export {
+  DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
   HAS_APPLY_READY_RESUME,
   HAS_WRITTEN_READY_RESUME,
   HAS_READY_RESUME,
@@ -89,10 +92,23 @@ export interface ResumeWriteLease {
   level: ResumeLevel;
   updatedAt: string;
   token?: string;
+  /** True when Stage 1 live posting verification already completed for this write attempt. */
+  listingVerified?: boolean;
 }
 
 const iso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();
+
+const VERIFIED_LISTING_JSON = JSON.stringify({ verifiedListing: true });
+
+function parsePostingResultColumn(json: string | null): unknown {
+  if (json === null) return null;
+  try {
+    return JSON.parse(json) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 /** Only pre-migration rows use the old format. New writer errors stay
  * errors even if they happen to quote the reader's message verbatim. */
@@ -102,7 +118,42 @@ export function readResumePostingResult(
 ): ResumePostingResult | undefined {
   if (json === null)
     return error ? legacyResumePostingResult(error) : undefined;
-  return (JSON.parse(json) as ResumePostingResult | null) ?? undefined;
+  const parsed = parsePostingResultColumn(json);
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    "category" in parsed &&
+    typeof (parsed as { category?: unknown }).category === "string"
+  ) {
+    return parsed as ResumePostingResult;
+  }
+  return undefined;
+}
+
+/** Structured failure metadata recorded at the moment verification or writing stopped. */
+export function readResumeFailure(json: string | null): ResumeFailure | undefined {
+  const parsed = parsePostingResultColumn(json);
+  if (!parsed || typeof parsed !== "object" || !("failure" in parsed))
+    return undefined;
+  const result = ResumeFailureSchema.safeParse(
+    (parsed as { failure?: unknown }).failure,
+  );
+  return result.success ? result.data : undefined;
+}
+
+/** True when Stage 1 posting verification already succeeded for this queued/in-flight/failed write. */
+export function hasVerifiedListingMarker(json: string | null): boolean {
+  const parsed = parsePostingResultColumn(json);
+  if (!parsed || typeof parsed !== "object") return false;
+  const record = parsed as {
+    verifiedListing?: unknown;
+    failure?: { stage?: unknown; verifiedListing?: unknown } | null;
+  };
+  return (
+    record.verifiedListing === true ||
+    record.failure?.stage === "write" ||
+    record.failure?.verifiedListing === true
+  );
 }
 
 // Older transient reads were saved with the writer's prefix. Only the
@@ -110,10 +161,17 @@ export function readResumePostingResult(
 const legacyWriterPrefix = "The resume could not be written: ";
 
 export function resumeStatusDetail(
-  row: Pick<ResumeRow, "state" | "error" | "updated_at" | "recoverable_read" | "posting_result_json">,
-): Pick<ResumeStatus, "failedAt" | "error" | "recoverableRead" | "postingResult"> {
+  row: Pick<
+    ResumeRow,
+    "state" | "error" | "updated_at" | "recoverable_read" | "posting_result_json"
+  >,
+): Pick<
+  ResumeStatus,
+  "failedAt" | "error" | "recoverableRead" | "postingResult" | "failure"
+> {
   if (row.state !== "failed") return { error: row.error };
   const failedAt = new Date(row.updated_at).toISOString();
+  const failure = readResumeFailure(row.posting_result_json);
   if (row.recoverable_read === 1) {
     const reason = row.error?.startsWith(legacyWriterPrefix)
       ? row.error.slice(legacyWriterPrefix.length)
@@ -122,6 +180,7 @@ export function resumeStatusDetail(
       failedAt,
       recoverableRead: true,
       error: reason?.trim() || "The posting could not be verified.",
+      ...(failure ? { failure } : {}),
     };
   }
   const postingResult = readResumePostingResult(
@@ -132,6 +191,7 @@ export function resumeStatusDetail(
     failedAt,
     error: row.error,
     ...(postingResult ? { postingResult } : {}),
+    ...(!postingResult && failure ? { failure } : {}),
   };
 }
 
@@ -172,6 +232,8 @@ export interface ResumeStore {
   statuses(ids: readonly number[]): Map<number, ResumeStatus>;
   /** Ready resumes matching the whole filter, including beyond the loaded page. */
   countReady(filter: JobFilter, bulk?: boolean): number;
+  /** Ready Aggressive resumes matching the exact filter (require individual review). */
+  countReadyAggressive(filter: JobFilter): number;
   statusCounts(filter: JobFilter): Partial<Record<ShortlistStatus, number>>;
   retryCounts(filter: JobFilter): { failures: number; postings: number };
   /** Jobs eligible for bulk Apply across the whole filter, with company names. */
@@ -201,6 +263,10 @@ export interface ResumeStore {
   ): (ResumeWriteLease & { token: string }) | null;
   /** Releases an in-process active write lease without changing the DB row. */
   releaseWriteLease(jobId: number, lease: ResumeWriteLease): void;
+  /** Records that Stage 1 live posting verification completed for this active write lease. */
+  markListingVerified(jobId: number, lease?: ResumeWriteLease): boolean;
+  /** True when Stage 1 live posting verification already completed for this job's pending/failed write. */
+  isListingVerified(jobId: number): boolean;
   /** Keeps a finished write, unless the job left Shortlisted or the lease was superseded. */
   finishWriting(
     jobId: number,
@@ -214,12 +280,20 @@ export interface ResumeStore {
     options?: {
       recoverableRead?: boolean;
       postingResult?: ResumePostingResult;
+      failure?: ResumeFailure;
     },
   ): void;
   /** Shortlisted jobs whose resume failed, oldest failure first, with why. */
-  listFailed(): { jobId: number; error: string | null }[];
+  listFailed(): {
+    jobId: number;
+    error: string | null;
+    failure?: ResumeFailure;
+  }[];
   /** Puts a failed write back in the queue at its own level. True when it was failed. */
-  requeueFailed(jobId: number): boolean;
+  requeueFailed(
+    jobId: number,
+    options?: { recheckPosting?: boolean },
+  ): boolean;
   setProviderWaiting(jobId: number, waiting: boolean): void;
   /**
    * Puts a stopped write back in the queue: one job's (optionally guarded by
@@ -415,10 +489,20 @@ export function createResumeStore(store: JobStore): ResumeStore {
            WHERE json_extract(r.previous_json, '$.pdfPath') IS NOT NULL
          UNION SELECT json_extract(resume_artifact_json, '$.filePath'), json_extract(resume_artifact_json, '$.sha256')
            FROM application_details
-           WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
+           WHERE json_valid(resume_artifact_json)
+             AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
          UNION SELECT json_extract(resume_artifact_json, '$.filePath'), json_extract(resume_artifact_json, '$.sha256')
            FROM application_resume_archive
-           WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
+           WHERE json_valid(resume_artifact_json)
+             AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
+         UNION SELECT json_extract(resume_artifact_json, '$.docx.filePath'), json_extract(resume_artifact_json, '$.docx.sha256')
+           FROM application_details
+           WHERE json_valid(resume_artifact_json)
+             AND json_extract(resume_artifact_json, '$.docx.filePath') IS NOT NULL
+         UNION SELECT json_extract(resume_artifact_json, '$.docx.filePath'), json_extract(resume_artifact_json, '$.docx.sha256')
+           FROM application_resume_archive
+           WHERE json_valid(resume_artifact_json)
+             AND json_extract(resume_artifact_json, '$.docx.filePath') IS NOT NULL`,
       ).all() as { path: string; sha256: string | null }[];
       return [
         ...new Set(
@@ -535,6 +619,23 @@ export function createResumeStore(store: JobStore): ResumeStore {
       ).n;
     },
 
+    countReadyAggressive(filter) {
+      const { where, params } = toFilterSql(filter);
+      return (
+        sql(
+          `SELECT count(*) AS n FROM jobs j
+           WHERE ${where}
+             AND j.stage IN ('shortlisted', 'resume')
+             AND EXISTS (
+               SELECT 1 FROM resumes r
+               WHERE r.job_id = j.id
+                 AND r.state = 'ready'
+                 AND r.level = 'aggressive'
+             )`,
+        ).get(...params) as { n: number }
+      ).n;
+    },
+
     listBulkApplyReadyCompanies(filter) {
       const { where, params } = toFilterSql(filter);
       return sql(
@@ -616,11 +717,19 @@ export function createResumeStore(store: JobStore): ResumeStore {
         // An Undo or a finished write since this was queued wins.
         if (row && row.state !== "queued") return null;
         const writing = row?.level ?? level;
+        const listingVerified = hasVerifiedListingMarker(
+          row?.posting_result_json ?? null,
+        );
         const now = nextStamp(row?.updated_at);
         sql(
-          `INSERT INTO resumes (job_id, level, state, updated_at, recoverable_read) VALUES (?, ?, 'writing', ?, 0)
-           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, posting_result_json = NULL, recoverable_read = 0, updated_at = excluded.updated_at`,
-        ).run(jobId, writing, now);
+          `INSERT INTO resumes (job_id, level, state, updated_at, posting_result_json, recoverable_read) VALUES (?, ?, 'writing', ?, ?, 0)
+           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, posting_result_json = excluded.posting_result_json, recoverable_read = 0, updated_at = excluded.updated_at`,
+        ).run(
+          jobId,
+          writing,
+          now,
+          listingVerified ? VERIFIED_LISTING_JSON : null,
+        );
         changed(jobId);
         return writing;
       });
@@ -633,24 +742,49 @@ export function createResumeStore(store: JobStore): ResumeStore {
         // An Undo or a finished write since this was queued wins.
         if (row && row.state !== "queued") return null;
         const writing = row?.level ?? level;
+        const listingVerified = hasVerifiedListingMarker(
+          row?.posting_result_json ?? null,
+        );
         const now = nextStamp(row?.updated_at);
         const token = randomUUID();
         sql(
-          `INSERT INTO resumes (job_id, level, state, updated_at, recoverable_read) VALUES (?, ?, 'writing', ?, 0)
-           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, posting_result_json = NULL, recoverable_read = 0, updated_at = excluded.updated_at`,
-        ).run(jobId, writing, now);
+          `INSERT INTO resumes (job_id, level, state, updated_at, posting_result_json, recoverable_read) VALUES (?, ?, 'writing', ?, ?, 0)
+           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, posting_result_json = excluded.posting_result_json, recoverable_read = 0, updated_at = excluded.updated_at`,
+        ).run(
+          jobId,
+          writing,
+          now,
+          listingVerified ? VERIFIED_LISTING_JSON : null,
+        );
         activeLeases.set(jobId, token);
         changed(jobId);
         return {
           level: writing,
           updatedAt: new Date(now).toISOString(),
           token,
+          listingVerified,
         };
       });
     },
 
     releaseWriteLease(jobId, lease) {
       clearLease(jobId, lease);
+    },
+
+    markListingVerified(jobId, lease) {
+      return store.transaction(() => {
+        const row = read(jobId);
+        if (!leaseMatchesRow(row, lease)) return false;
+        const result = sql(
+          `UPDATE resumes SET posting_result_json = ?
+           WHERE job_id = ? AND state = 'writing'`,
+        ).run(VERIFIED_LISTING_JSON, jobId);
+        return Number(result.changes) > 0;
+      });
+    },
+
+    isListingVerified(jobId) {
+      return hasVerifiedListingMarker(read(jobId)?.posting_result_json ?? null);
     },
 
     finishWriting(jobId, draft, lease) {
@@ -662,7 +796,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         }
         const now = nextStamp(row!.updated_at);
         sql(
-          `UPDATE resumes SET state = 'ready', error = NULL, posting_result_json = NULL, recoverable_read = 0, draft_json = ?, updated_at = ?
+          `UPDATE resumes SET state = 'ready', error = NULL, posting_result_json = NULL, recoverable_read = 0, draft_json = ?, approved_at = NULL, pdf_path = NULL, updated_at = ?
            WHERE job_id = ?`,
         ).run(
           draft ? compactStoredResumeDraftJson(sql, draft) : null,
@@ -691,13 +825,24 @@ export function createResumeStore(store: JobStore): ResumeStore {
         }
         const now = nextStamp(row!.updated_at);
         const recoverable = options?.recoverableRead ? 1 : 0;
+        const storedMetadata = options?.postingResult
+          ? options.postingResult
+          : options?.failure
+            ? {
+                failure: options.failure,
+                ...(options.failure.stage === "write" ||
+                options.failure.verifiedListing
+                  ? { verifiedListing: true }
+                  : {}),
+              }
+            : null;
         const result = sql(
           `UPDATE resumes SET state = 'failed', error = ?, posting_result_json = ?, recoverable_read = ?, updated_at = ?
            WHERE job_id = ? AND state = 'writing'
              AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = resumes.job_id AND j.stage <> 'applied')`,
         ).run(
           error,
-          JSON.stringify(options?.postingResult ?? null),
+          JSON.stringify(storedMetadata),
           recoverable,
           now,
           jobId,
@@ -710,21 +855,35 @@ export function createResumeStore(store: JobStore): ResumeStore {
     listFailed() {
       return (
         sql(
-          `SELECT r.job_id, r.error FROM resumes r JOIN jobs j ON j.id = r.job_id
+          `SELECT r.job_id, r.error, r.posting_result_json FROM resumes r JOIN jobs j ON j.id = r.job_id
            WHERE r.state = 'failed' AND j.stage = 'shortlisted'
            ORDER BY r.updated_at, r.job_id`,
-        ).all() as { job_id: number; error: string | null }[]
-      ).map((row) => ({ jobId: row.job_id, error: row.error }));
+        ).all() as {
+          job_id: number;
+          error: string | null;
+          posting_result_json: string | null;
+        }[]
+      ).map((row) => {
+        const failure = readResumeFailure(row.posting_result_json);
+        return {
+          jobId: row.job_id,
+          error: row.error,
+          ...(failure ? { failure } : {}),
+        };
+      });
     },
 
-    requeueFailed(jobId) {
+    requeueFailed(jobId, options) {
       return store.transaction(() => {
         const row = read(jobId);
         const now = nextStamp(row?.updated_at);
+        const keepVerified =
+          !options?.recheckPosting &&
+          hasVerifiedListingMarker(row?.posting_result_json ?? null);
         const result = sql(
-          `UPDATE resumes SET state = 'queued', error = NULL, posting_result_json = NULL, recoverable_read = 0, updated_at = ?
+          `UPDATE resumes SET state = 'queued', error = NULL, posting_result_json = ?, recoverable_read = 0, updated_at = ?
            WHERE job_id = ? AND state = 'failed'`,
-        ).run(now, jobId);
+        ).run(keepVerified ? VERIFIED_LISTING_JSON : null, now, jobId);
         if (Number(result.changes) === 0) return false;
         changed(jobId);
         return true;
@@ -901,29 +1060,58 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const row = read(jobId);
         const now = nextStamp(row?.updated_at);
         const stages = unapprove(jobId, now);
-        const previous: PreviousResume | null = row
-          ? {
-              changeId: randomUUID(),
-              level: row.level,
-              draft: row.draft_json
-                ? compactDraftObjectForStorage(sql, JSON.parse(row.draft_json))
-                    .value
-                : null,
-              approvedAt: row.approved_at,
-              pdfPath: row.pdf_path,
-              pdfSha256: row.pdf_sha256,
-              afterStage: stageStamp(jobId)!.stage,
-              afterStageAt: stageStamp(jobId)!.stage_at,
-              afterMoveId: moveMarker(jobId),
-            }
-          : null;
+        const afterStage = stageStamp(jobId)!.stage;
+        const afterStageAt = stageStamp(jobId)!.stage_at;
+        const afterMoveId = moveMarker(jobId);
+        // Only a completed `ready` resume can become a new restore point. If the
+        // current row is queued, writing, or failed, keep any earlier ready
+        // snapshot intact (with a fresh changeId so older undo tokens stay bound
+        // to their exact change) and never fabricate a ready snapshot from an
+        // unwritten/failed row.
+        let previous: PreviousResume | null = null;
+        if (row?.state === "ready") {
+          previous = {
+            changeId: randomUUID(),
+            level: row.level,
+            draft: row.draft_json
+              ? compactDraftObjectForStorage(sql, JSON.parse(row.draft_json))
+                  .value
+              : null,
+            approvedAt: row.approved_at,
+            pdfPath: row.pdf_path,
+            pdfSha256: row.pdf_sha256,
+            afterStage,
+            afterStageAt,
+            afterMoveId,
+          };
+        } else if (row?.previous_json) {
+          const existing = JSON.parse(row.previous_json) as PreviousResume;
+          previous = {
+            ...existing,
+            changeId: randomUUID(),
+            afterStage,
+            afterStageAt,
+            afterMoveId,
+          };
+        }
+        const keepVerified =
+          level !== "original" &&
+          row !== undefined &&
+          row.state !== "ready" &&
+          hasVerifiedListingMarker(row.posting_result_json);
         sql(
-          `INSERT INTO resumes (job_id, level, state, updated_at, previous_json, recoverable_read)
-           VALUES (?, ?, 'queued', ?, ?, 0)
+          `INSERT INTO resumes (job_id, level, state, updated_at, posting_result_json, previous_json, recoverable_read)
+           VALUES (?, ?, 'queued', ?, ?, ?, 0)
            ON CONFLICT (job_id) DO UPDATE SET level = excluded.level, state = 'queued',
-             error = NULL, posting_result_json = NULL, recoverable_read = 0, updated_at = excluded.updated_at, previous_json = excluded.previous_json,
+             error = NULL, posting_result_json = excluded.posting_result_json, recoverable_read = 0, updated_at = excluded.updated_at, previous_json = excluded.previous_json,
              approved_at = NULL, pdf_path = NULL`,
-        ).run(jobId, level, now, previous ? JSON.stringify(previous) : null);
+        ).run(
+          jobId,
+          level,
+          now,
+          keepVerified ? VERIFIED_LISTING_JSON : null,
+          previous ? JSON.stringify(previous) : null,
+        );
         // A person's rewrite takes this draft out of unattended Daily work.
         sql("DELETE FROM daily_run_shortlist WHERE job_id = ?").run(jobId);
         sql(

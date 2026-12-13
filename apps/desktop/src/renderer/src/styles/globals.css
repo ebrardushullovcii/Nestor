@@ -1255,12 +1255,12 @@
 /* Scroll areas keep their scrollbar's room whether or not they scroll, so
    content never jumps sideways when a list grows past the fold. One rule for
    every vertical scroll region (panes, panels, dialogs, the board's columns,
-   the resume window), not a list of opted-in ones. Option lists, menus and
-   the side navigation (`data-scroll-gutter="none"`) are exempt: their highlighted row runs edge to edge
-   (the menu's labels keep their width), and a field's own text box keeps
-   its padding. */
-[data-locked-pane-scroll-region],
-[data-locked-screen-scroll-area],
+   the resume window), not a list of opted-in ones. Option lists, menus, the
+   side navigation and shared Job Finder list panes (`data-scroll-gutter="none"`)
+   are exempt: their highlighted rows run edge to edge, and a field's own text
+   box keeps its padding. */
+[data-locked-pane-scroll-region]:not([data-scroll-gutter="none"]),
+[data-locked-screen-scroll-area]:not([data-scroll-gutter="none"]),
 :where(.overflow-auto, .overflow-y-auto, .overflow-y-scroll):not(
   textarea,
   [data-scroll-gutter="none"],
@@ -1268,6 +1268,96 @@
   [role="menu"]
 ) {
   scrollbar-gutter: stable;
+}
+
+/* Shared Job Finder list panes (`ListPane`): keep native scrolling while
+   suppressing the classic layout-consuming scrollbar gutter so row fills,
+   dividers and column headers extend cleanly to the panel's right edge on
+   both short and long lists across overlay and non-overlay platforms.
+   `ListScrollbar` renders the matching overlay thumb in the rightmost 8px
+   padding lane whenever the list overflows. */
+[data-list-scroll-region]::-webkit-scrollbar {
+  display: none;
+}
+
+/* Inset the 2px keyboard focus ring on full-bleed list rows so all four edges
+   remain crisp inside the panel's `overflow-hidden` clip. */
+[data-list-scroll-region] [data-slot="selectable-row"]:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Suppress the duplicate trailing 1px hairline when the last row sits flush
+   against the panel's bottom border, keeping the exact 1px border box so row
+   height and virtualizer metrics never shift. */
+[data-list-scroll-frame][data-scrollable="true"]
+  [data-list-flush-end]
+  > [data-list-last-row]
+  > [data-slot="selectable-row"] {
+  border-bottom-color: transparent;
+}
+
+@container app (width >= 80rem) {
+  [data-fit-content]
+    [data-list-flush-end]
+    > [data-list-last-row]
+    > [data-slot="selectable-row"] {
+    border-bottom-color: transparent;
+  }
+}
+
+@container app (64rem <= width < 80rem) {
+  :root:not([data-assistant-sidebar="docked"])
+    [data-fit-content]
+    [data-list-flush-end]
+    > [data-list-last-row]
+    > [data-slot="selectable-row"] {
+    border-bottom-color: transparent;
+  }
+}
+
+[data-list-scrollbar] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  z-index: 20;
+  width: 8px;
+  touch-action: none;
+  user-select: none;
+}
+
+[data-list-scrollbar][data-scrollable="false"] {
+  display: none;
+}
+
+[data-list-scrollbar-thumb] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  background-color: transparent;
+  background-clip: padding-box;
+  transition: background-color var(--duration-base) var(--ease-standard);
+}
+
+[data-list-scroll-frame]:is(:hover, :focus-within)
+  > [data-list-scrollbar]
+  [data-list-scrollbar-thumb],
+[data-list-scroll-region]:is(
+    [data-scroll-hover],
+    [data-scroll-focus],
+    [data-scrolling]
+  )
+  + [data-list-scrollbar]
+  [data-list-scrollbar-thumb],
+[data-list-scrollbar][data-dragging="true"] [data-list-scrollbar-thumb] {
+  background-color: var(--scrollbar-thumb);
+}
+
+[data-list-scrollbar] [data-list-scrollbar-thumb]:hover,
+[data-list-scrollbar][data-dragging="true"] [data-list-scrollbar-thumb] {
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 /* The assistant transcript, scrolled away from its start, slides under an
@@ -1383,6 +1473,14 @@
   animation: button-pending-rail-slide 1.05s linear infinite;
 }
 
+/* Find jobs and Shortlisted keep their layout and scroll position between
+   visits. Their work continues, but only the visible screen needs motion. */
+[data-kept-route="hidden"] .progress-indeterminate,
+[data-kept-route="hidden"] .skeleton::after,
+[data-kept-route="hidden"] .button-pending-rail {
+  animation: none;
+}
+
 /* The Resume Studio Assistant folds into, and unfolds out of, its own
    bottom-right corner. The reduced-motion block below zeroes it. */
 @keyframes guided-edits-panel-enter {
@@ -1403,8 +1501,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-row-entering] {
-    animation-delay: 0s !important;
+  [data-row-entering],
+  [data-row-moving],
+  [data-exiting] {
+    animation: none !important;
+  }
+
+  [data-exiting] {
+    display: none;
   }
 
   *,

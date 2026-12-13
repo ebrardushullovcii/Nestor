@@ -58,6 +58,7 @@ import {
 import {
   clickPresent,
   evaluatePresent,
+  inspectPresentClickTarget,
   presentControl,
   setPresentToggle,
 } from "./present-control";
@@ -438,7 +439,7 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
               label:
                 element.getAttribute("aria-label")?.trim() ||
                 input?.value.trim() ||
-                html.innerText.trim(),
+                (html.innerText ?? html.textContent ?? "").trim(),
               visible:
                 style.display !== "none" &&
                 style.visibility !== "hidden" &&
@@ -458,10 +459,14 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
                         window.location.protocol === "https:"
                           ? `${window.location.origin}${window.location.pathname}${window.location.search}`
                           : window.location.href;
-                      return new URL(
-                        declared || fallback,
-                        document.baseURI,
-                      ).toString();
+                      try {
+                        return new URL(
+                          declared || fallback,
+                          document.baseURI,
+                        ).toString();
+                      } catch {
+                        return form.action || fallback;
+                      }
                     })(),
                     formMethod: (
                       (actionElement?.hasAttribute("formmethod")
@@ -478,6 +483,8 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
           }),
         `f${frameIndex}`,
       ),
+      // Links and other pressables are read as the top page reads them: one
+      // that cannot be read leaves the frame's fields and buttons in place.
       snapshot
         .locator(APPLY_LINK_SELECTOR, "l")
         .evaluateAll((elements, prefix): RawApplyLink[] => {
@@ -492,7 +499,7 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
               index,
               label:
                 element.getAttribute("aria-label")?.trim() ||
-                html.innerText.trim() ||
+                (html.innerText ?? html.textContent ?? "").trim() ||
                 element.getAttribute("title")?.trim() ||
                 "",
               href: anchor?.href || element.getAttribute("href") || "",
@@ -505,56 +512,61 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
               topOffset: Math.round(rect.top + window.scrollY),
             };
           });
-        }, `f${frameIndex}`),
-      snapshot.locator(APPLY_CLICKABLE_SELECTOR, "e").evaluateAll(
-        (elements, [prefix, owned]): RawApplyClickable[] => {
-          return elements.flatMap((element, index) => {
-            // A button already has its own ref, with its form's action:
-            // neither it nor anything inside it (a label span, an icon),
-            // across shadow roots, is a second name to press it under.
-            for (
-              let node: Element | null = element;
-              node;
-              node =
-                node.parentElement ??
-                (node.getRootNode() instanceof ShadowRoot
-                  ? (node.getRootNode() as ShadowRoot).host
-                  : null)
-            )
-              if (node.matches(owned)) return [];
-            const html = element as HTMLElement;
-            const style = window.getComputedStyle(html);
-            const label =
-              element.getAttribute("aria-label")?.trim() ||
-              html.innerText.trim() ||
-              element.getAttribute("title")?.trim() ||
-              "";
-            if (!label) return [];
-            return [
-              {
-                ref: `${prefix}e${index}`,
-                index,
-                label,
-                role: element.getAttribute("role")?.toLowerCase() ?? "",
-                tagName: element.tagName.toLowerCase(),
-                disabled:
-                  (element instanceof HTMLButtonElement && element.disabled) ||
-                  element.getAttribute("aria-disabled") === "true",
-                visible:
-                  style.display !== "none" &&
-                  style.visibility !== "hidden" &&
-                  style.opacity !== "0" &&
-                  html.getClientRects().length > 0,
-                topOffset: 0,
-              },
-            ];
-          });
-        },
-        [
-          `f${frameIndex}`,
-          `${APPLY_ACTION_SELECTOR}, ${APPLY_LISTBOX_TRIGGER_SELECTOR}`,
-        ] as const,
-      ),
+        }, `f${frameIndex}`)
+        .catch(() => [] as RawApplyLink[]),
+      snapshot
+        .locator(APPLY_CLICKABLE_SELECTOR, "e")
+        .evaluateAll(
+          (elements, [prefix, owned]): RawApplyClickable[] => {
+            return elements.flatMap((element, index) => {
+              // A button already has its own ref, with its form's action:
+              // neither it nor anything inside it (a label span, an icon),
+              // across shadow roots, is a second name to press it under.
+              for (
+                let node: Element | null = element;
+                node;
+                node =
+                  node.parentElement ??
+                  (node.getRootNode() instanceof ShadowRoot
+                    ? (node.getRootNode() as ShadowRoot).host
+                    : null)
+              )
+                if (node.matches(owned)) return [];
+              const html = element as HTMLElement;
+              const style = window.getComputedStyle(html);
+              const label =
+                element.getAttribute("aria-label")?.trim() ||
+                (html.innerText ?? html.textContent ?? "").trim() ||
+                element.getAttribute("title")?.trim() ||
+                "";
+              if (!label) return [];
+              return [
+                {
+                  ref: `${prefix}e${index}`,
+                  index,
+                  label,
+                  role: element.getAttribute("role")?.toLowerCase() ?? "",
+                  tagName: element.tagName.toLowerCase(),
+                  disabled:
+                    (element instanceof HTMLButtonElement &&
+                      element.disabled) ||
+                    element.getAttribute("aria-disabled") === "true",
+                  visible:
+                    style.display !== "none" &&
+                    style.visibility !== "hidden" &&
+                    style.opacity !== "0" &&
+                    html.getClientRects().length > 0,
+                  topOffset: 0,
+                },
+              ];
+            });
+          },
+          [
+            `f${frameIndex}`,
+            `${APPLY_ACTION_SELECTOR}, ${APPLY_LISTBOX_TRIGGER_SELECTOR}`,
+          ] as const,
+        )
+        .catch(() => [] as RawApplyClickable[]),
       // Where each sits is extra: a frame that will not say still reads.
       frame
         .locator(APPLY_ACTION_SELECTOR)
@@ -627,14 +639,24 @@ export async function readApplyStepLabel(
           (candidate) => candidate === current || candidate.contains(current),
         );
         if (index >= 0 && steps.length >= 2) {
-          const label = (current as HTMLElement).innerText.trim();
+          const label = (
+            (current as HTMLElement).innerText ??
+            current.textContent ??
+            ""
+          ).trim();
           return `Step ${index + 1} of ${steps.length}${label ? `: ${label}` : ""}`;
         }
       }
       const progress = elements.find((element) =>
         element.matches("[role='progressbar'], [aria-label*='step' i]"),
       );
-      return progress ? (progress as HTMLElement).innerText.trim() : null;
+      return progress
+        ? (
+            (progress as HTMLElement).innerText ??
+            progress.textContent ??
+            ""
+          ).trim()
+        : null;
     })
     .catch(() => null);
 }
@@ -2630,7 +2652,7 @@ export function collectApplyDocumentSnapshot(
         label:
           element.getAttribute("aria-label")?.trim() ||
           input?.value.trim() ||
-          html.innerText.trim(),
+          (html.innerText ?? html.textContent ?? "").trim(),
         visible: isElementVisible(element),
         disabled:
           Boolean(input?.disabled ?? button?.disabled) ||
@@ -2647,10 +2669,14 @@ export function collectApplyDocumentSnapshot(
                   window.location.protocol === "https:"
                     ? `${window.location.origin}${window.location.pathname}${window.location.search}`
                     : window.location.href;
-                return new URL(
-                  declared || fallback,
-                  document.baseURI,
-                ).toString();
+                try {
+                  return new URL(
+                    declared || fallback,
+                    document.baseURI,
+                  ).toString();
+                } catch {
+                  return form.action || fallback;
+                }
               })(),
               formMethod: (
                 (actionElement?.hasAttribute("formmethod")
@@ -2676,7 +2702,7 @@ export function collectApplyDocumentSnapshot(
             index,
             label:
               element.getAttribute("aria-label")?.trim() ||
-              html.innerText.trim() ||
+              (html.innerText ?? html.textContent ?? "").trim() ||
               element.getAttribute("title")?.trim() ||
               "",
             // `href` on the element is already resolved against the page for
@@ -2744,7 +2770,7 @@ export function collectApplyDocumentSnapshot(
           const rect = html.getBoundingClientRect();
           const label =
             element.getAttribute("aria-label")?.trim() ||
-            html.innerText.trim() ||
+            (html.innerText ?? html.textContent ?? "").trim() ||
             renderedText(html.shadowRoot ?? html)
               .replace(/\s+/gu, " ")
               .trim() ||
@@ -3365,53 +3391,26 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       if (!locator)
         return { ok: false, error: `No action named ${ref} on this page.` };
       try {
-        return await evaluatePresent(
+        const interaction = await evaluatePresent(
           locator,
-          (element): ApplyWriteResult => {
-            if (
-              !(element instanceof HTMLElement) ||
-              element.matches(":disabled, [aria-disabled='true']")
-            )
-              return {
-                ok: false,
-                error: "The intended button is disabled or unavailable.",
-              };
-            element.scrollIntoView({
-              block: "center",
-              inline: "center",
-              behavior: "instant",
-            });
-            const rect = element.getBoundingClientRect();
-            const root = element.getRootNode();
-            const hit = (
-              root instanceof ShadowRoot ? root : document
-            ).elementFromPoint(
-              rect.x + rect.width / 2,
-              rect.y + rect.height / 2,
-            );
-            if (
-              rect.width > 0 &&
-              rect.height > 0 &&
-              hit &&
-              (hit === element || element.contains(hit))
-            )
-              return {
-                ok: true,
-                observedValue: "The intended button is reachable.",
-              };
-            const covering =
-              hit?.closest("[role='dialog'], [role='alertdialog'], aside") ??
-              hit;
-            const text = (covering?.textContent ?? "")
-              .replace(/\s+/gu, " ")
-              .trim();
-            return {
-              ok: false,
-              error: `The intended button is covered or outside the visible page.${text ? ` In front of it: ${text}` : ""}`,
-            };
-          },
+          readPressability,
           undefined,
         );
+        if (interaction.disabled || interaction.inert)
+          return {
+            ok: false,
+            error: "The intended button is disabled or unavailable.",
+          };
+        const inspected = await inspectPresentClickTarget(locator);
+        if (inspected.reachable)
+          return {
+            ok: true,
+            observedValue: "The intended button is reachable.",
+          };
+        return {
+          ok: false,
+          error: `The intended button is covered or outside the visible page.${inspected.blocker ? ` In front of it: ${inspected.blocker}` : ""}`,
+        };
       } catch (error) {
         return {
           ok: false,

@@ -418,22 +418,35 @@ function extractJobPostingFromJsonLd(
   }
 
   // A related vacancy can have the same title and a longer description.
-  // Use the landed URL when the publisher identifies this exact record.
+  // Use the landed URL when the publisher identifies this exact record, and
+  // never attribute another vacancy's JSON-LD record (different URL and
+  // non-matching title) to this posting.
   const pageKey = postingUrlKey(input.url);
   const ranked = nodes
-    .map((node) => ({
-      node,
-      samePage:
-        typeof node.url === "string" &&
-        Boolean(node.url.trim()) &&
-        postingUrlKey(URL.parse(node.url, input.url)?.href ?? node.url) ===
-          pageKey,
-      score: scoreTitleMatch(readString(node.title), input.expectedTitle),
-      descriptionLength: (readString(node.description) ?? "").length,
-    }))
+    .map((node) => {
+      const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
+      const resolvedUrl = rawUrl
+        ? (URL.parse(rawUrl, input.url)?.href ?? rawUrl)
+        : "";
+      const samePage =
+        Boolean(resolvedUrl) && postingUrlKey(resolvedUrl) === pageKey;
+      const differentPage = Boolean(resolvedUrl) && !samePage;
+      return {
+        node,
+        samePage,
+        differentPage,
+        score: scoreTitleMatch(readString(node.title), input.expectedTitle),
+        descriptionLength: (readString(node.description) ?? "").length,
+      };
+    })
+    .filter(
+      (entry) =>
+        !input.expectedTitle || !entry.differentPage || entry.score > 0,
+    )
     .sort(
       (left, right) =>
         Number(right.samePage) - Number(left.samePage) ||
+        Number(left.differentPage) - Number(right.differentPage) ||
         right.score - left.score ||
         right.descriptionLength - left.descriptionLength,
     );

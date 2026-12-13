@@ -12,6 +12,7 @@ import {
 import {
   createFreshStartCandidateProfile,
   DEFAULT_DAILY_RUN_TIME_LOCAL,
+  JobDiscoveryTargetSchema,
   JobSearchSettingsSchema,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   SubmissionOutcomeRecordSchema,
@@ -29,6 +30,7 @@ import {
   createPreferencesStore,
   createResumeStore,
   openJobStore,
+  readPersistedJobSearchStatus,
   type JobStore,
 } from "@nestor/db/job-store";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -3415,5 +3417,755 @@ describe("retired AI model", () => {
     await fitTurn().catch(() => undefined);
     await fitTurn().catch(() => undefined);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Daily scheduler interruption recovery (sleep power loss & persisted running searches)", () => {
+  it("clears stale scheduler-owned sleep pause on restart after power loss, wakes original queued applications, and runs catch-up and future slots", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-sleep-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+
+    let clockMs = new Date(2026, 11, 14, 9, 0, 0, 0).getTime();
+    const s1 = openJobStore(dbPath);
+    addEnabledSite(s1);
+    createPreferencesStore(s1).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+    const [j1, j2, j3] = seedDailyJobs(s1, [95, 92, 90]) as [
+      number,
+      number,
+      number,
+    ];
+
+    const pm1 = createFakePowerMonitor();
+    const apps1 = createApplicationStore(s1);
+    const sched1 = createDailyRunScheduler({
+      store: s1,
+      applications: apps1,
+      now: () => clockMs,
+      powerMonitor: pm1.port,
+      search: emptySearch(s1),
+    });
+    sched1.start();
+    sched1.update({
+      enabled: true,
+      timeLocal: "09:00",
+      dailySendCap: 3,
+      minFit: 70,
+    });
+    await sched1.action({ action: "run_now" });
+    await vi.waitFor(() =>
+      expect(sched1.getState().activeCycle?.phase).toBe("applying"),
+    );
+    expect(apps1.forJobs([j1, j2, j3]).map((r) => r.state)).toEqual([
+      "queued",
+      "queued",
+      "queued",
+    ]);
+
+    // Computer sleeps while applying -> writes scheduler-owned sleep pause.
+    pm1.emitSuspend();
+    await vi.waitFor(() => {
+      const control = createActivityControlStore(s1).read();
+      expect(control.paused).toBe(true);
+      expect(control.reason).toBe("Paused while computer slept.");
+      expect(control.pauseBehavior).toBe("finish_current");
+    });
+
+    // Simulate abrupt power loss: close SQLite WITHOUT sched1.dispose()!
+    s1.close();
+
+    // Next day at 10:00 (missed 09:00 slot -> catch-up due).
+    clockMs = new Date(2026, 11, 15, 10, 0, 0, 0).getTime();
+    const s2 = openJobStore(dbPath);
+    stores.push(s2);
+    const timers2 = createFakeTimerHarness();
+    const wakeApplications = vi.fn();
+    const search2 = createFakeSearch(s2, (id, _settings, emit) => {
+      emit({
+        search: s2.searches.finish(id, "done", null),
+        sources: [],
+        progress: null,
+        sourceRevision: 1,
+      });
+    });
+    const sched2 = createDailyRunScheduler({
+      store: s2,
+      now: () => clockMs,
+      setTimer: timers2.setTimer,
+      clearTimer: timers2.clearTimer,
+      search: search2.port,
+      wakeApplications,
+    });
+    schedulers.push(sched2);
+    sched2.start();
+
+    // Stale sleep pause is cleared synchronously and queued apps are woken.
+    expect(createActivityControlStore(s2).read()).toMatchObject({
+      paused: false,
+      reason: null,
+    });
+    expect(wakeApplications).toHaveBeenCalledTimes(1);
+
+    // Day 2 catch-up cycle runs instead of silently skipping.
+    await vi.waitFor(() => expect(search2.startedCalls).toHaveLength(1));
+    await sched2.whenIdle();
+    expect(
+      (
+        s2.sql("SELECT COUNT(*) AS n FROM daily_run_cycles").get() as {
+          n: number;
+        }
+      ).n,
+    ).toBe(2);
+    // Original queued applications were preserved and never duplicated.
+    expect(createApplicationStore(s2).forJobs([j1, j2, j3])).toHaveLength(3);
+
+    // Day 3 scheduled slot at 09:00 also fires cleanly.
+    clockMs = new Date(2026, 11, 16, 9, 0, 0, 0).getTime();
+    timers2.fireAll();
+    await vi.waitFor(() => expect(search2.startedCalls).toHaveLength(2));
+    await sched2.whenIdle();
+    expect(
+      (
+        s2.sql("SELECT COUNT(*) AS n FROM daily_run_cycles").get() as {
+          n: number;
+        }
+      ).n,
+    ).toBe(3);
+  });
+
+  it("clears stale sleep pause and wakes queued work on same-day restart without launching an early cycle", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+
+    const morningMs = new Date(2026, 11, 14, 9, 5, 0, 0).getTime();
+    const tomorrowSlotMs = new Date(2026, 11, 15, 9, 0, 0, 0).getTime();
+    const daily = createDailyRunStore(store);
+    daily.saveSchedule({ enabled: true, timeLocal: "09:00", nextRunAtMs: tomorrowSlotMs });
+    daily.startCycle({ trigger: "scheduled", startedAtMs: morningMs - 60_000 });
+    createActivityControlStore(store).save({
+      paused: true,
+      pausedAt: new Date(morningMs - 30_000).toISOString(),
+      reason: "Paused while computer slept.",
+      pauseBehavior: "finish_current",
+    });
+
+    const wakeApplications = vi.fn();
+    const search = createFakeSearch(store, () => {});
+    const scheduler = createDailyRunScheduler({
+      store,
+      now: () => morningMs,
+      search: search.port,
+      wakeApplications,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    expect(createActivityControlStore(store).read().paused).toBe(false);
+    expect(wakeApplications).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(search.startedCalls).toHaveLength(0);
+    expect(scheduler.getState().activeCycle).toBeNull();
+  });
+
+  it("preserves intentional user pauses (global Home pause and manual Daily pause after sleep) across power loss", async () => {
+    // 1. Intentional global pause before power loss stays paused.
+    const store1 = openJobStore(":memory:");
+    stores.push(store1);
+    addEnabledSite(store1);
+    const nowMs = new Date(2026, 11, 15, 10, 0, 0, 0).getTime();
+    createDailyRunStore(store1).saveSchedule({
+      enabled: true,
+      timeLocal: "09:00",
+      nextRunAtMs: nowMs - 60_000,
+    });
+    createActivityControlStore(store1).save({
+      paused: true,
+      pausedAt: new Date(nowMs - 120_000).toISOString(),
+      reason: "Paused from Home",
+    });
+    const wake1 = vi.fn();
+    const search1 = createFakeSearch(store1, () => {});
+    const sched1 = createDailyRunScheduler({
+      store: store1,
+      now: () => nowMs,
+      search: search1.port,
+      wakeApplications: wake1,
+    });
+    schedulers.push(sched1);
+    sched1.start();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(createActivityControlStore(store1).read()).toMatchObject({
+      paused: true,
+      reason: "Paused from Home",
+    });
+    expect(wake1).not.toHaveBeenCalled();
+    expect(search1.startedCalls).toHaveLength(0);
+
+    // 2. Sleep during applying, then user manually clicks Daily Pause ->
+    // relabels activityControl to "Paused by you." so power loss preserves it.
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-manual-pause-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const s2a = openJobStore(dbPath);
+    addEnabledSite(s2a);
+    createPreferencesStore(s2a).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+    const [jobId] = seedDailyJobs(s2a, [95]) as [number];
+    expect(jobId).toBeGreaterThan(0);
+    const pm = createFakePowerMonitor();
+    const sched2a = createDailyRunScheduler({
+      store: s2a,
+      powerMonitor: pm.port,
+      search: emptySearch(s2a),
+    });
+    sched2a.start();
+    await sched2a.action({ action: "run_now" });
+    await vi.waitFor(() =>
+      expect(sched2a.getState().activeCycle?.phase).toBe("applying"),
+    );
+    pm.emitSuspend();
+    await vi.waitFor(() =>
+      expect(createActivityControlStore(s2a).read().reason).toBe(
+        "Paused while computer slept.",
+      ),
+    );
+    await sched2a.action({ action: "pause" });
+    expect(createActivityControlStore(s2a).read()).toMatchObject({
+      paused: true,
+      reason: "Paused by you.",
+      pauseBehavior: "finish_current",
+    });
+    // Power loss without dispose(): manual pause stays intact on restart.
+    s2a.close();
+
+    const s2b = openJobStore(dbPath);
+    stores.push(s2b);
+    const wake2b = vi.fn();
+    const sched2b = createDailyRunScheduler({
+      store: s2b,
+      search: emptySearch(s2b),
+      wakeApplications: wake2b,
+    });
+    schedulers.push(sched2b);
+    sched2b.start();
+    expect(createActivityControlStore(s2b).read()).toMatchObject({
+      paused: true,
+      reason: "Paused by you.",
+    });
+    expect(wake2b).not.toHaveBeenCalled();
+  });
+
+  it("releases a late-resolving async suspend pause if resume happens while setActivityControl is in flight", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+    const [jobId] = seedDailyJobs(store, [94]) as [number];
+    expect(jobId).toBeGreaterThan(0);
+
+    const pm = createFakePowerMonitor();
+    const controlStore = createActivityControlStore(store);
+    let releaseSuspendWrite!: () => void;
+    let firstPauseHeld = false;
+    const wakeApplications = vi.fn();
+
+    const scheduler = createDailyRunScheduler({
+      store,
+      powerMonitor: pm.port,
+      search: emptySearch(store),
+      wakeApplications,
+      setActivityControl: async (input) => {
+        if (input.paused && !firstPauseHeld) {
+          firstPauseHeld = true;
+          await new Promise<void>((resolve) => {
+            releaseSuspendWrite = resolve;
+          });
+        }
+        controlStore.save({
+          paused: input.paused,
+          pausedAt: input.paused ? new Date().toISOString() : null,
+          reason: input.paused ? (input.reason ?? null) : null,
+          ...(input.paused
+            ? { pauseBehavior: input.pauseBehavior ?? "finish_current" }
+            : {}),
+        });
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() =>
+      expect(scheduler.getState().activeCycle?.phase).toBe("applying"),
+    );
+
+    // Suspend starts async setActivityControl, then resume fires before it resolves.
+    pm.emitSuspend();
+    await vi.waitFor(() => expect(firstPauseHeld).toBe(true));
+    pm.emitResume();
+    await vi.waitFor(() => expect(scheduler.getState().paused).toBe(false));
+
+    // Late write resolves now -> must immediately undo itself and wake apps.
+    releaseSuspendWrite();
+    await vi.waitFor(() => expect(controlStore.read().paused).toBe(false));
+    expect(wakeApplications).toHaveBeenCalled();
+  });
+
+  it("does not stall on a cold persisted running search and boots/resumes it without launching a redundant second search", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+
+    // Leave a crashed `running` search row in SQLite with Daily's exact settings.
+    const crashedSearch = store.searches.start(
+      {
+        depth: "quick",
+        postedWithin: "month",
+        sites: { all: true, except: [] },
+        picky: "balanced",
+        note: "",
+      },
+      1,
+    );
+
+    // Case 4a: Cold desktop state before searchService boots (`readPersistedJobSearchStatus`).
+    let coldStartCalls = 0;
+    const coldScheduler = createDailyRunScheduler({
+      store,
+      search: {
+        start: async () => {
+          coldStartCalls += 1;
+          return readPersistedJobSearchStatus(store);
+        },
+        stop: () => {},
+        getStatus: () => readPersistedJobSearchStatus(store),
+        onStatus: () => () => {},
+        refreshDailyFits: async () => store.fitRevision(),
+      },
+    });
+    coldScheduler.start();
+    await coldScheduler.action({ action: "run_now" });
+    await vi.waitFor(() => expect(coldStartCalls).toBe(1));
+    coldScheduler.dispose();
+
+    // Case 4a -> real runner boot on start(): runner resumes `crashedSearch`
+    // and Daily uses its results with zero redundant second search.
+    const jobs = [makeFoundJob(401, "ColdResumeCo")];
+    const engine: JobSearchEngine = {
+      async collectSource({ target, onCards }) {
+        const cards = jobs.map((j) => ({
+          url: j.url,
+          title: j.title,
+          text: `${j.title} — ${j.company}`,
+          cardFingerprint: `${j.title}|${j.company}|${j.url}`,
+          companyHint: j.company,
+          sourceId: target.id,
+          sourceLabel: target.label,
+        }));
+        if (onCards) await onCards(cards);
+        return { lane: "http", cards, pagesRead: 1, complete: true, notes: [] };
+      },
+      async screenCards({ cards, knownUrls, onRelated, onSeen }) {
+        const known = new Set(knownUrls(cards.map((c) => c.url)));
+        const related = cards.filter((c) => !known.has(c.url));
+        const seen = related.map((c) => ({
+          url: c.url,
+          cardFingerprint: c.cardFingerprint,
+          roleGoalsKey: "test",
+          verdict: "related" as const,
+        }));
+        if (onSeen && seen.length) await onSeen(seen);
+        if (onRelated && related.length) await onRelated(related);
+        return { related, seen, skipped: cards.length - related.length };
+      },
+      async readListings({ cards, onRead }) {
+        const byUrl = new Map(jobs.map((j) => [j.url, j]));
+        const found = cards
+          .map((c) => byUrl.get(c.url))
+          .filter((j): j is FoundJob => Boolean(j));
+        const result = { jobs: found, failures: [] };
+        if (onRead) await onRead(cards, result);
+        return result;
+      },
+      async fitJobs({ jobs: fitList, onBatch }) {
+        const updates = fitList.map((j) => ({
+          id: j.id,
+          score: 91,
+          summary: "Strong fit",
+          reasons: ["Match"],
+          gaps: [],
+          scoredAt: new Date().toISOString(),
+        }));
+        if (onBatch && updates.length) await onBatch(updates);
+        return updates;
+      },
+    };
+    const statusListeners = new Set<(status: JobSearchStatus) => void>();
+    let liveRunner: ReturnType<typeof createJobSearchRunner> | null = null;
+    const ensureRunner = () => {
+      if (liveRunner) return liveRunner;
+      liveRunner = createJobSearchRunner({
+        store,
+        engine,
+        readContext: async () => ({
+          profile: createSeed().profile,
+          searchPreferences: createSeed().searchPreferences,
+          sources: createJobSitesStore(store)
+            .enabled()
+            .map((s) =>
+              JobDiscoveryTargetSchema.parse({
+                id: String(s.id),
+                label: s.label,
+                startingUrl: s.url,
+                enabled: true,
+              }),
+            ),
+          sourceInstructionArtifacts: [],
+          countryOptionFallbacks: [],
+          savedAnswers: [],
+        }),
+      });
+      liveRunner.onStatus((status) => {
+        for (const listener of statusListeners) listener(status);
+      });
+      return liveRunner;
+    };
+    const applications = createApplicationStore(store);
+    const appliedIds: number[] = [];
+    const coldToLiveScheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: {
+        start: async (settings) => {
+          const r = ensureRunner();
+          await r.start(settings);
+          return r.status();
+        },
+        stop: () => liveRunner?.stop(),
+        getStatus: () =>
+          liveRunner ? liveRunner.status() : readPersistedJobSearchStatus(store),
+        onStatus: (listener) => {
+          statusListeners.add(listener);
+          return () => statusListeners.delete(listener);
+        },
+        refreshDailyFits: (sig) => ensureRunner().refreshDailyFits(sig),
+      },
+      applyJobs: (input, mode) => {
+        if ("ids" in input.selection) appliedIds.push(...input.selection.ids);
+        const result = applications.applyJobs(input, mode);
+        queueMicrotask(() => {
+          for (const id of result.queuedJobIds ?? []) {
+            store
+              .sql(
+                "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+              )
+              .run(Date.now(), id);
+          }
+          store.notify({
+            cause: "application",
+            stages: ["applied"],
+            ids: result.queuedJobIds ?? null,
+            searchId: null,
+          });
+        });
+        return result;
+      },
+    });
+    schedulers.push(coldToLiveScheduler, {
+      dispose: () => liveRunner?.suspend(),
+    });
+    coldToLiveScheduler.start();
+    await coldToLiveScheduler.action({ action: "run_now" });
+    await coldToLiveScheduler.whenIdle();
+
+    const searchRows = store
+      .sql("SELECT id, state, found, added FROM searches")
+      .all() as Array<{ id: string; state: string; found: number; added: number }>;
+    expect(searchRows).toEqual([
+      { id: crashedSearch.id, state: "done", found: 1, added: 1 },
+    ]);
+    expect(appliedIds).toHaveLength(1);
+    expect(coldToLiveScheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      searchId: crashedSearch.id,
+      foundCount: 1,
+      appliedCount: 1,
+    });
+  });
+
+  it("adopts an already-booted runner resuming a matching running search without starting a second search", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+
+    const crashedSearch = store.searches.start(
+      {
+        depth: "quick",
+        postedWithin: "month",
+        sites: { all: true, except: [] },
+        picky: "balanced",
+        note: "",
+      },
+      1,
+    );
+
+    const jobs = [makeFoundJob(402, "WarmResumeCo")];
+    const engine: JobSearchEngine = {
+      async collectSource({ target, onCards }) {
+        const cards = jobs.map((j) => ({
+          url: j.url,
+          title: j.title,
+          text: `${j.title} — ${j.company}`,
+          cardFingerprint: `${j.title}|${j.company}|${j.url}`,
+          companyHint: j.company,
+          sourceId: target.id,
+          sourceLabel: target.label,
+        }));
+        if (onCards) await onCards(cards);
+        return { lane: "http", cards, pagesRead: 1, complete: true, notes: [] };
+      },
+      async screenCards({ cards, knownUrls, onRelated, onSeen }) {
+        const known = new Set(knownUrls(cards.map((c) => c.url)));
+        const related = cards.filter((c) => !known.has(c.url));
+        const seen = related.map((c) => ({
+          url: c.url,
+          cardFingerprint: c.cardFingerprint,
+          roleGoalsKey: "test",
+          verdict: "related" as const,
+        }));
+        if (onSeen && seen.length) await onSeen(seen);
+        if (onRelated && related.length) await onRelated(related);
+        return { related, seen, skipped: cards.length - related.length };
+      },
+      async readListings({ cards, onRead }) {
+        const byUrl = new Map(jobs.map((j) => [j.url, j]));
+        const found = cards
+          .map((c) => byUrl.get(c.url))
+          .filter((j): j is FoundJob => Boolean(j));
+        const result = { jobs: found, failures: [] };
+        if (onRead) await onRead(cards, result);
+        return result;
+      },
+      async fitJobs({ jobs: fitList, onBatch }) {
+        const updates = fitList.map((j) => ({
+          id: j.id,
+          score: 92,
+          summary: "Strong fit",
+          reasons: ["Match"],
+          gaps: [],
+          scoredAt: new Date().toISOString(),
+        }));
+        if (onBatch && updates.length) await onBatch(updates);
+        return updates;
+      },
+    };
+
+    // Runner is already booted (like Probe 4b) and immediately resumes crashedSearch.
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: async () => ({
+        profile: createSeed().profile,
+        searchPreferences: createSeed().searchPreferences,
+        sources: createJobSitesStore(store)
+          .enabled()
+          .map((s) =>
+            JobDiscoveryTargetSchema.parse({
+              id: String(s.id),
+              label: s.label,
+              startingUrl: s.url,
+              enabled: true,
+            }),
+          ),
+        sourceInstructionArtifacts: [],
+        countryOptionFallbacks: [],
+        savedAnswers: [],
+      }),
+    });
+    const startSpy = vi.fn(async (settings: Parameters<typeof runner.start>[0]) => {
+      await runner.start(settings);
+      return runner.status();
+    });
+    const applications = createApplicationStore(store);
+    const appliedIds: number[] = [];
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: {
+        start: startSpy,
+        stop: () => runner.stop(),
+        getStatus: () => runner.status(),
+        onStatus: (l) => runner.onStatus(l),
+        refreshDailyFits: (sig) => runner.refreshDailyFits(sig),
+      },
+      applyJobs: (input, mode) => {
+        if ("ids" in input.selection) appliedIds.push(...input.selection.ids);
+        const result = applications.applyJobs(input, mode);
+        queueMicrotask(() => {
+          for (const id of result.queuedJobIds ?? []) {
+            store
+              .sql(
+                "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+              )
+              .run(Date.now(), id);
+          }
+          store.notify({
+            cause: "application",
+            stages: ["applied"],
+            ids: result.queuedJobIds ?? null,
+            searchId: null,
+          });
+        });
+        return result;
+      },
+    });
+    schedulers.push(scheduler, { dispose: () => runner.suspend() });
+    scheduler.start();
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+
+    expect(startSpy).not.toHaveBeenCalled();
+    const searchRows = store
+      .sql("SELECT id, state, found, added FROM searches")
+      .all() as Array<{ id: string; state: string; found: number; added: number }>;
+    expect(searchRows).toEqual([
+      { id: crashedSearch.id, state: "done", found: 1, added: 1 },
+    ]);
+    expect(appliedIds).toHaveLength(1);
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      searchId: crashedSearch.id,
+      foundCount: 1,
+      appliedCount: 1,
+    });
+  });
+
+  it("boots a cold persisted non-matching search, waits for it to finish, and then runs Daily's own search", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+
+    // Persisted crashed manual search with a custom note (does NOT match Daily's settings).
+    const crashedManual = store.searches.start(
+      {
+        depth: "thorough",
+        postedWithin: "month",
+        sites: { all: true, except: [] },
+        picky: "balanced",
+        note: "rust systems only",
+      },
+      1,
+    );
+
+    const statusListeners = new Set<(status: JobSearchStatus) => void>();
+    let booted = false;
+    let currentSearch = crashedManual;
+    let startCalls = 0;
+    let dailySearchId: string | null = null;
+    const emit = (status: JobSearchStatus) => {
+      for (const listener of statusListeners) listener(status);
+    };
+
+    const scheduler = createDailyRunScheduler({
+      store,
+      search: {
+        start: async (settings) => {
+          startCalls += 1;
+          if (!booted) {
+            // First start() boots the runner, which resumes crashedManual first.
+            booted = true;
+            const liveStatus: JobSearchStatus = {
+              fitRunning: true,
+              search: currentSearch,
+              sources: [],
+              progress: null,
+              sourceRevision: 1,
+            };
+            queueMicrotask(() => {
+              currentSearch = store.searches.finish(
+                crashedManual.id,
+                "done",
+                null,
+              )!;
+              emit({
+                fitRunning: false,
+                search: currentSearch,
+                sources: [],
+                progress: null,
+                sourceRevision: 2,
+              });
+            });
+            return liveStatus;
+          }
+          // Second start() runs Daily's own search.
+          const record = store.searches.start(settings, 1);
+          dailySearchId = record.id;
+          currentSearch = store.searches.finish(record.id, "done", null)!;
+          const doneStatus: JobSearchStatus = {
+            fitRunning: false,
+            search: currentSearch,
+            sources: [],
+            progress: null,
+            sourceRevision: 3,
+          };
+          emit(doneStatus);
+          return doneStatus;
+        },
+        stop: () => {},
+        getStatus: () =>
+          booted
+            ? {
+                fitRunning: currentSearch.state === "running",
+                search: currentSearch,
+                sources: [],
+                progress: null,
+                sourceRevision: currentSearch.state === "running" ? 1 : 2,
+              }
+            : readPersistedJobSearchStatus(store),
+        onStatus: (listener) => {
+          statusListeners.add(listener);
+          return () => statusListeners.delete(listener);
+        },
+        refreshDailyFits: async () => store.fitRevision(),
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+
+    expect(startCalls).toBe(2);
+    expect(dailySearchId).not.toBeNull();
+    expect(dailySearchId).not.toBe(crashedManual.id);
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      searchId: dailySearchId,
+    });
   });
 });

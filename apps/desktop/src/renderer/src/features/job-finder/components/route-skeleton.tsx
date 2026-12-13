@@ -185,7 +185,12 @@ function TwoPanes(props: { paper?: boolean; rowLines?: 2 | 3 }) {
   );
 }
 
-/** Form sections, for Profile and Settings: a heading and label/field rows. */
+/**
+ * Form sections, for Profile and Settings: a heading and label/field rows.
+ * Painted on the first frame: this is the whole body of a first visit, and
+ * held back it left the page header over an empty screen while the profile
+ * was read.
+ */
 export function FormSectionsSkeleton(props: { tabs: number }) {
   return (
     <div

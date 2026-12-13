@@ -161,13 +161,21 @@ export function ProfileBasicsFields(props: {
             it.
           </ProfileFieldHint>
         ) : null}
-        <div className="grid gap-(--gap-content) md:grid-cols-2">
+        <div className="grid gap-(--gap-content) md:grid-cols-3">
           <Field>
             <FieldLabel htmlFor={fieldId("first-name")}>First name</FieldLabel>
             <ProfileInput
               id={fieldId("first-name")}
               placeholder="Your first name"
               {...register("identity.firstName")}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={fieldId("middle-name")}>Middle name</FieldLabel>
+            <ProfileInput
+              id={fieldId("middle-name")}
+              placeholder="Optional"
+              {...register("identity.middleName")}
             />
           </Field>
           <Field>
@@ -178,6 +186,8 @@ export function ProfileBasicsFields(props: {
               {...register("identity.lastName")}
             />
           </Field>
+        </div>
+        <div className="grid gap-(--gap-content) md:grid-cols-3">
           <Field>
             <FieldLabel htmlFor={fieldId("preferred-name")}>
               Preferred full name

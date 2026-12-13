@@ -1,9 +1,17 @@
 import type { ApplicationWorkState } from "./applications";
 import type { JobStage, TriageStage } from "./jobs";
-import type { ResumeState } from "./resumes";
+import type {
+  ResumeFailure,
+  ResumePostingResult,
+  ResumeState,
+} from "./resumes";
 
 export const NESTOR_REQUEST_REJECTED_MESSAGE =
   "Nestor sent an invalid request to the AI provider. Your work is queued and will be retried when Nestor restarts.";
+
+/** Persisted when a model-only operation needs AI setup on this device. */
+export const AI_MODEL_NOT_CONFIGURED_MESSAGE =
+  "No AI model is configured. Choose a provider and enter its API key in Settings > AI.";
 
 /**
  * What Job Finder is doing and what it just finished, read from the job
@@ -31,6 +39,12 @@ export interface ActivityResume {
   state: ResumeState;
   at: string;
   error: string | null;
+  /** Structured posting/failure metadata matching Shortlisted when `state === "failed"`. */
+  recoverableRead?: boolean;
+  postingResult?: ResumePostingResult;
+  failure?: ResumeFailure;
+  /** True when an Aggressive draft is ready and requires personal approval before applying. */
+  needsApproval?: boolean;
 }
 
 export interface ActivityApplication {

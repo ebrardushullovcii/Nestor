@@ -99,7 +99,7 @@ describe("ai provider config and fallback behavior", () => {
       }),
     );
 
-    expect(client.getStatus().kind).toBe("deterministic");
+    expect(client.getStatus()).toMatchObject({kind: "deterministic", ready: false});
   });
 
   test("reports every model stage and the Assistant as an outage when no model is configured", async () => {

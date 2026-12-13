@@ -252,7 +252,7 @@ export function collectCustomComboboxStates(
       );
     let selectedOptionLabel =
       (compositeVisible || Boolean(singleFieldBox)) && valueCandidate
-        ? valueCandidate.innerText.trim()
+        ? (valueCandidate.innerText ?? valueCandidate.textContent ?? "").trim()
         : "";
     if (selectedOptionLabel && valueCandidate) {
       // A collapsed phone picker can show a country flag and code while its

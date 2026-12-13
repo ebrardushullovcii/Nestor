@@ -21,7 +21,7 @@ export interface AiAccessWatch {
   /** Every refused call, before its caller hears it. */
   onRefused(listener: (block: AiAccessBlock) => void): () => void;
   /** Return true when the check started one item of waiting work again. */
-  onRecheck(recheck: () => boolean): () => void;
+  onRecheck: typeof onAiAccessRecheck;
   /** The person started work again: its calls reach the service now. */
   letCallsThrough(): void;
   /** Optional explicit recheck trigger for paused callers resuming manually. */

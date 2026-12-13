@@ -86,6 +86,13 @@ const SEARCHED_STAGES: readonly JobStage[] = [
   "hidden",
 ];
 
+const APPLICATION_STATE_LABEL: Readonly<Record<string, string>> = {
+  queued: "Applying",
+  running: "Applying",
+  needs_you: "Needs you",
+  ready: "Ready to send",
+};
+
 /**
  * The saved jobs whose title, company or place match `query`, read from the
  * job store a few per stage, best fit first. Applied jobs are applications.
@@ -98,10 +105,49 @@ export async function searchSavedJobs(
   entries: readonly JobFinderGlobalSearchEntry[];
   incomplete: boolean;
   failed: boolean;
+  /** A stage filled its `perStage` rows, so it may hold more matches. */
+  limited: boolean;
 }> {
   // The store's text filter needs a word; without one it would list any job.
   if (!/[\p{L}\p{N}]/u.test(query))
-    return { entries: [], incomplete: false, failed: false };
+    return { entries: [], incomplete: false, failed: false, limited: false };
+  // Fast single-IPC path: one materialized FTS5 lookup in SQLite covering all
+  // stages and active application states in one round-trip.
+  if (typeof window.nestor?.jobs?.searchPalette === "function") {
+    try {
+      const rows = await window.nestor.jobs.searchPalette({
+        text: query,
+        perStage,
+      });
+      const entries: JobFinderGlobalSearchEntry[] = rows.map((row) => ({
+        href: savedJobHref(row.id, row.stage),
+        id: `job:${row.id}`,
+        kind: row.stage === "applied" ? "application" : "job",
+        metadata: [],
+        subtitle: [
+          row.company,
+          row.location,
+          (row.applicationState
+            ? APPLICATION_STATE_LABEL[row.applicationState]
+            : undefined) ?? STAGE_LABEL[row.stage],
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        title: row.title,
+      }));
+      const perStageRows = new Map<string, number>();
+      for (const row of rows)
+        perStageRows.set(row.stage, (perStageRows.get(row.stage) ?? 0) + 1);
+      return {
+        entries,
+        incomplete: false,
+        failed: false,
+        limited: [...perStageRows.values()].some((count) => count >= perStage),
+      };
+    } catch {
+      return { entries: [], incomplete: true, failed: true, limited: false };
+    }
+  }
   const pages = await Promise.allSettled(
     SEARCHED_STAGES.map((stage) =>
       window.nestor.jobs.run("list_jobs", {
@@ -165,5 +211,9 @@ export async function searchSavedJobs(
     entries,
     incomplete: rejected > 0,
     failed: rejected === pages.length,
+    limited: pages.some(
+      (page) =>
+        page.status === "fulfilled" && page.value.rows.length >= perStage,
+    ),
   };
 }

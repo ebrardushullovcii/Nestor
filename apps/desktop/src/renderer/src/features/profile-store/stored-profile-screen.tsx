@@ -154,6 +154,11 @@ export function StoredProfileScreen() {
   const ownWrites = useRef(
     new Map<string, { before: unknown; after: unknown }>(),
   );
+  // Once edits have landed and the form is clean, drop earlier own-write
+  // expectations so a later conflicting edit is never silently masked.
+  useEffect(() => {
+    if (!dirty && !store.saving) ownWrites.current.clear();
+  }, [dirty, store.saving]);
   const experiences = useProfileRecordPage(
       "experiences",
       section === "experience",
@@ -228,6 +233,27 @@ export function StoredProfileScreen() {
     () => leaveSave.current?.() ?? Promise.resolve(false),
     [],
   );
+  const leaveDiscard = useRef<(() => void) | null>(null);
+  const onLeaveDiscardChange = useCallback((discard: (() => void) | null) => {
+    leaveDiscard.current = discard;
+  }, []);
+  const discardBeforeLeaving = useCallback(() => {
+    leaveDiscard.current?.();
+  }, []);
+  const runAfterPendingEdits = async (runAction: () => Promise<unknown>) => {
+    if (blockLeave) {
+      setMessage(IMPORT_GUARD);
+      return;
+    }
+    if (dirty || store.saving) {
+      const ok = await saveBeforeLeaving();
+      if (!ok) {
+        setMessage(IMPORT_GUARD);
+        return;
+      }
+    }
+    await runAction();
+  };
   function changePage(collection: ProfileRecordCollection, change: () => void) {
     setSaved((previous) => ({
       upsert: previous.upsert.filter((row) => row.collection !== collection),
@@ -317,6 +343,12 @@ export function StoredProfileScreen() {
       if (previous && same(row.value, previous.before))
         row.value = previous.after as typeof row.value;
     }
+    if (patch.expectedWorkPermissions !== undefined) {
+      const previous = ownWrites.current.get("profile.workPermissions");
+      if (previous && same(patch.expectedWorkPermissions, previous.before))
+        patch.expectedWorkPermissions =
+          previous.after as typeof patch.expectedWorkPermissions;
+    }
     return patch;
   }
   function draftFor(patch: ProfileEditBatch) {
@@ -369,6 +401,8 @@ export function StoredProfileScreen() {
         )}
       </LockedScreenLayout>
     );
+  const importPending =
+    workflow.isPending("import") || workflow.state.resumeImportActive;
   const pages =
     section === "experience"
       ? [{ name: "Work history", page: experiences }]
@@ -535,30 +569,35 @@ export function StoredProfileScreen() {
       <RecoveredProfileDraft onRestored={store.refresh} />
       <ProfileLeaveGuard
         dirty={blockLeave}
+        onDiscard={discardBeforeLeaving}
         onSave={saveBeforeLeaving}
         saving={store.saving ? "Profile" : null}
       />
       <ProfileScreen
         onProfileSurfaceDraftEdited={onDraftEdited}
         actionState={{ message: workflow.message }}
+        importError={workflow.importError}
+        onDismissImportError={workflow.clearImportError}
         importResumeGuardMessage={blockLeave ? IMPORT_GUARD : null}
         onApplyProfileSetupReviewAction={(reviewItemId, action, options) =>
           void workflow.applyReviewAction(reviewItemId, action, options)
         }
-        onAnalyzeProfileFromResume={() => {
-          if (blockLeave) setMessage(IMPORT_GUARD);
-          else void workflow.analyzeResume();
-        }}
+        onAnalyzeProfileFromResume={() =>
+          void runAfterPendingEdits(() => workflow.analyzeResume())
+        }
         onApplyResumeTimelineRepairAction={workflow.applyTimelineRepair}
-        onImportResume={() => {
-          if (blockLeave) setMessage(IMPORT_GUARD);
-          else void workflow.importResume();
-        }}
+        onImportResume={() =>
+          void runAfterPendingEdits(() => workflow.importResume())
+        }
         onRetryInterruptedImport={() =>
-          void workflow.importResume({ retryInterrupted: true })
+          void runAfterPendingEdits(() =>
+            workflow.importResume({ retryInterrupted: true }),
+          )
         }
         onResumeProfileSetup={(step) =>
-          void resumeGuidedSetup(workflow, navigate, location.pathname, step)
+          void resumeGuidedSetup(workflow, navigate, location.pathname, step, {
+            importPending,
+          })
         }
         onRunSourceDebug={(targetId) => void workflow.checkSite(targetId)}
         onSaveSourceInstructionArtifact={(targetId, artifact) =>
@@ -587,7 +626,9 @@ export function StoredProfileScreen() {
                   <p key={name}>
                     {page.error ?? `Loading ${name.toLowerCase()}…`}
                     {page.error ? (
-                      <Button onClick={page.refresh}>Try again</Button>
+                      <Button onClick={() => void page.refresh()}>
+                        Try again
+                      </Button>
                     ) : null}
                   </p>
                 ))}
@@ -596,8 +637,7 @@ export function StoredProfileScreen() {
         }
         pendingActions={{
           analyzeProfile: workflow.isPending("analyze"),
-          importResume:
-            workflow.isPending("import") || workflow.state.resumeImportActive,
+          importResume: importPending,
           profileCopilotBusy: false,
           profileMutation: store.saving,
           profileSetup: workflow.isPending("setup"),
@@ -607,6 +647,7 @@ export function StoredProfileScreen() {
         }}
         onProfileSurfaceDirtyChange={onDirtyChange}
         onLeaveSaveChange={onLeaveSaveChange}
+        onLeaveDiscardChange={onLeaveDiscardChange}
         resumeApplicationMode={settings.settings?.resumeApplicationMode}
         onUpdateResumeApproach={async (approach) => {
           const ok = await settings.updateResumeApproach(approach);
@@ -657,6 +698,42 @@ export function StoredProfileScreen() {
                       value.record.id === row.id,
                   ) ?? null,
               });
+            if (patch.workPermissions !== undefined)
+              ownWrites.current.set("profile.workPermissions", {
+                before: patch.expectedWorkPermissions,
+                after: patch.workPermissions,
+              });
+            const pageByCollection = {
+              experiences,
+              education,
+              certifications,
+              links,
+              projects,
+              spokenLanguages: languages,
+              proofBank: proof,
+            } satisfies Record<
+              ProfileRecordCollection,
+              ReturnType<typeof useProfileRecordPage>
+            >;
+            const touchedCollections = new Set<ProfileRecordCollection>([
+              ...patch.upsert.map((row) => row.collection),
+              ...patch.remove.map((row) => row.collection),
+            ]);
+            const refreshedByCollection = new Map<
+              ProfileRecordCollection,
+              Set<string>
+            >();
+            await Promise.all(
+              [...touchedCollections].map(async (collection) => {
+                const refreshed = await pageByCollection[collection].refresh();
+                if (refreshed) {
+                  refreshedByCollection.set(
+                    collection,
+                    new Set(refreshed.rows.map((row) => row.record.id)),
+                  );
+                }
+              }),
+            );
             setSaved((previous) => {
               const key = (row: {
                 collection: ProfileRecordCollection;
@@ -666,14 +743,31 @@ export function StoredProfileScreen() {
               const changed = new Set(
                 [...patch.upsert, ...patch.remove].map(key),
               );
+              const remainingUpserts = patch.upsert.filter((row) => {
+                const refreshedIds = refreshedByCollection.get(row.collection);
+                return !refreshedIds || !refreshedIds.has(row.record.id);
+              });
+              const remainingRemoves = patch.remove.filter(
+                (row) => !refreshedByCollection.has(row.collection),
+              );
               return {
                 upsert: [
-                  ...previous.upsert.filter((row) => !changed.has(key(row))),
-                  ...patch.upsert,
+                  ...previous.upsert.filter((row) => {
+                    if (changed.has(key(row))) return false;
+                    const refreshedIds = refreshedByCollection.get(
+                      row.collection,
+                    );
+                    return !refreshedIds || !refreshedIds.has(row.record.id);
+                  }),
+                  ...remainingUpserts,
                 ],
                 remove: [
-                  ...previous.remove.filter((row) => !changed.has(key(row))),
-                  ...patch.remove,
+                  ...previous.remove.filter(
+                    (row) =>
+                      !changed.has(key(row)) &&
+                      !refreshedByCollection.has(row.collection),
+                  ),
+                  ...remainingRemoves,
                 ],
               };
             });

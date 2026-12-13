@@ -49,6 +49,8 @@ export const NeedsYouTriageItemSchema = z.object({
   antiBot: z.boolean(),
   /** State of the check for this step, even if its browser tab has closed. */
   accessCheck: z.enum(["queued", "checking"]).optional(),
+  /** A question every waiting form will read again with newer answers. */
+  rechecking: z.literal(true).optional(),
   /** A check failed inside Apply. It is not a request to repeat the page step. */
   failedChecks: z
     .array(
@@ -77,7 +79,17 @@ export const NeedsYouAnswerGroupSchema = z.object({
   applications: z.array(WaitingApplicationSchema),
   /** What the scope pill starts on. */
   suggestedScope: NeedsYouAnswerScopeSchema,
+  /**
+   * With the employer scope, the roles it starts on: the waiting roles at the
+   * employer whose form asked first. Other employers are chosen by the person.
+   */
+  suggestedApplicationIds: z.array(z.number().int().positive()).optional(),
   profileTarget: ProfileAnswerTargetSchema.optional(),
+  /**
+   * Every waiting form will read the person's newer answers again before
+   * this needs them: its model decides whether those answers cover it.
+   */
+  rechecking: z.literal(true).optional(),
   closed: z.boolean(),
   oldestOpenedAt: IsoDateTimeSchema,
 });
@@ -184,6 +196,10 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
     output: UndoSchema.extend({
       resolved: z.number().int().nonnegative(),
       queued: z.number().int().nonnegative(),
+      /**
+       * Waiting applications that will read the answers again (a global
+       * answer reaches every waiting form; a scoped one only the chosen roles).
+       */
       rechecking: z.number().int().nonnegative(),
       /** Items the answer does not fit (another site's options); still open. */
       leftOpen: z.array(z.number().int().positive()),

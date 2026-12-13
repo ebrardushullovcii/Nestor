@@ -1123,3 +1123,381 @@ test("waiting-form page pressure blocks reclamation for unrecoverable paused or 
   );
   expect(hibernate).toHaveBeenCalledTimes(1);
 });
+
+test("prepared-form reclaimer rechecks live ownership/check changes mid-flight and focusApplicationPageBinding registers cold-reopened sources", async () => {
+  const base = createStubBrowserSessionRuntime({ sessions: [], catalog: [] });
+  let registeredReclaimer:
+    | ((owner: string, canDiscard: () => boolean) => Promise<boolean>)
+    | null = null;
+  let midFlightHook: (() => Promise<void> | void) | null = null;
+  const hibernate = vi.fn(
+    async (
+      _source: string,
+      _owner: string,
+      canDiscard: () => boolean,
+    ): Promise<boolean> => {
+      await midFlightHook?.();
+      return canDiscard();
+    },
+  );
+  const ownedTabs = new Map<string, string[]>();
+  const browser = {
+    setPreparedFormReclaimer: vi.fn(
+      (fn: (owner: string, canDiscard: () => boolean) => Promise<boolean>) => {
+        registeredReclaimer = fn;
+      },
+    ),
+    setApplicationTabsClosedHandler: vi.fn(),
+    getApplicationTabIds: vi.fn((key: string) => ownedTabs.get(key) ?? []),
+    showTab: vi.fn(() => true),
+    focusRetainedApplicationPage: vi.fn(() => true),
+    releaseOwnedTabs: vi.fn((key: string) => {
+      ownedTabs.delete(key);
+    }),
+    runAutomation: async (
+      _label: string,
+      _signal: AbortSignal | undefined,
+      work: (
+        signal: AbortSignal,
+        update: () => void,
+        claim: () => void,
+        tabs: () => Promise<string[]>,
+      ) => Promise<unknown>,
+    ) =>
+      work(new AbortController().signal, vi.fn(), vi.fn(), () =>
+        Promise.resolve(["tab-1"]),
+      ),
+    setApplicationTabLabel: vi.fn(),
+    markFinishedTabs: vi.fn(),
+    markPreparedForm: vi.fn(() => true),
+    requestAttention: vi.fn(),
+  } as unknown as EmbeddedBrowser;
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...base,
+      executeApplicationFlow: vi.fn(() =>
+        Promise.resolve({
+          state: "ready",
+          outcome: null,
+          blocker: null,
+        } as never),
+      ),
+      focusApplicationPageBinding: vi.fn((_source, key: string) => {
+        ownedTabs.set(key, [`tab-${key}`]);
+        return Promise.resolve(true);
+      }),
+      hibernateApplicationPageBinding: hibernate,
+    },
+    browser,
+  );
+
+  // Cold-reopen via focusApplicationPageBinding must register its source for later reclamation.
+  expect(
+    await wrapped.focusApplicationPageBinding!("target_site", "cold_reopened"),
+  ).toBe(true);
+  expect(await registeredReclaimer!("cold_reopened", () => true)).toBe(true);
+
+  // If a newer executeApplicationFlow updates the reclaim check mid-flight to false, canDiscard must observe it.
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "race_owner",
+    job: { title: "Eng", company: "Acme", location: "Remote" },
+    restorableByRefill: true,
+    canReclaimWaitingPage: () => true,
+  } as never);
+  midFlightHook = async () => {
+    await wrapped.executeApplicationFlow("target_site", {
+      applicationPageBindingKey: "race_owner",
+      job: { title: "Eng", company: "Acme", location: "Remote" },
+      restorableByRefill: true,
+      canReclaimWaitingPage: () => false,
+    } as never);
+  };
+  expect(await registeredReclaimer!("race_owner", () => true)).toBe(false);
+});
+
+test("handApplicationPageToPerson preserves a person-held native tab without CDP reattach and persists edits, clears unsupported/sent snapshots, and serializes overlapping syncs", async () => {
+  const base = createStubBrowserSessionRuntime({ sessions: [], catalog: [] });
+  let persister: ((owner: string) => Promise<void>) | null = null;
+  let held = true;
+  let sent = false;
+  const runtimeHandToPerson = vi.fn(() =>
+    Promise.reject(
+      new Error("The exact prepared application page is no longer open."),
+    ),
+  );
+  const noteApplicationPageWithPerson = vi.fn();
+  const persistNativePreparedForm = vi.fn<
+    NonNullable<BrowserSessionRuntime["persistNativePreparedForm"]>
+  >(() => Promise.resolve());
+  const ensureApplicationPageOpenForPerson = vi.fn(() => Promise.resolve(true));
+
+  const rawCapture = (coverLetter: string) => ({
+    url: "https://jobs.example.test/apply/4",
+    structure: JSON.stringify({ shape: [], hidden: [], title: "Apply", steps: [] }),
+    fields: [
+      {
+        type: "textarea",
+        value: coverLetter,
+        checked: false,
+        selected: [],
+        files: [],
+        disabled: false,
+        readOnly: false,
+      },
+    ],
+  });
+
+  let releaseFirstCapture: (() => void) | null = null;
+  let captureCount = 0;
+  const captureNativePreparedForm = vi.fn(async () => {
+    captureCount += 1;
+    if (captureCount === 1) {
+      return {
+        status: "captured" as const,
+        value: rawCapture("WaitingPersonEditBeforeEviction42"),
+      };
+    }
+    if (captureCount === 2) {
+      await new Promise<void>((resolve) => {
+        releaseFirstCapture = resolve;
+      });
+      return {
+        status: "captured" as const,
+        value: rawCapture("FirstDraft"),
+      };
+    }
+    if (captureCount === 3) {
+      return {
+        status: "captured" as const,
+        value: rawCapture("LatestDraft"),
+      };
+    }
+    if (captureCount === 4) {
+      return { status: "unsupported" as const };
+    }
+    return { status: "unavailable" as const };
+  });
+
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...base,
+      handApplicationPageToPerson: runtimeHandToPerson,
+      noteApplicationPageWithPerson,
+      persistNativePreparedForm,
+    },
+    {
+      setPreparedFormPersister: (fn: (owner: string) => Promise<void>) => {
+        persister = fn;
+      },
+      getApplicationTabIds: (key: string) =>
+        key === "application_4_attempt_1" && held ? ["tab-4"] : [],
+      isApplicationPageHeldByPerson: (key: string) =>
+        key === "application_4_attempt_1" && held,
+      ensureApplicationPageOpenForPerson,
+      ownerHasSendEvidence: () => sent,
+      captureNativePreparedForm,
+    } as unknown as EmbeddedBrowser,
+  );
+
+  // Second Open on a person-held tab succeeds natively and persists the edit.
+  await expect(
+    wrapped.handApplicationPageToPerson!(
+      "target_site",
+      "application_4_attempt_1",
+    ),
+  ).resolves.toBeUndefined();
+  expect(runtimeHandToPerson).not.toHaveBeenCalled();
+  expect(ensureApplicationPageOpenForPerson).toHaveBeenCalledWith(
+    "application_4_attempt_1",
+  );
+  expect(noteApplicationPageWithPerson).toHaveBeenCalledWith(
+    "target_site",
+    "application_4_attempt_1",
+  );
+  expect(persistNativePreparedForm).toHaveBeenCalledTimes(1);
+  expect(persistNativePreparedForm.mock.calls[0]?.[2]).toMatchObject({
+    status: "captured",
+    snapshot: {
+      url: "https://jobs.example.test/apply/4",
+      fields: [{ value: "WaitingPersonEditBeforeEviction42" }],
+    },
+  });
+
+  // Overlapping syncs coalesce and always persist the latest DOM state last.
+  const firstSync = persister!("application_4_attempt_1");
+  const secondSync = persister!("application_4_attempt_1");
+  releaseFirstCapture!();
+  await Promise.all([firstSync, secondSync]);
+  expect(persistNativePreparedForm).toHaveBeenCalledTimes(3);
+  expect(persistNativePreparedForm.mock.calls[1]?.[2]).toMatchObject({
+    status: "captured",
+    snapshot: { fields: [{ value: "FirstDraft" }] },
+  });
+  expect(persistNativePreparedForm.mock.calls[2]?.[2]).toMatchObject({
+    status: "captured",
+    snapshot: { fields: [{ value: "LatestDraft" }] },
+  });
+
+  // Unsupported page clears stale snapshot; unavailable read leaves snapshot untouched.
+  await persister!("application_4_attempt_1");
+  expect(persistNativePreparedForm).toHaveBeenCalledTimes(4);
+  expect(persistNativePreparedForm.mock.calls[3]?.[2]).toEqual({
+    status: "unsupported",
+  });
+  await persister!("application_4_attempt_1");
+  expect(persistNativePreparedForm).toHaveBeenCalledTimes(4);
+
+  // Send evidence clears snapshot and prevents further capture.
+  sent = true;
+  await persister!("application_4_attempt_1");
+  expect(persistNativePreparedForm).toHaveBeenCalledTimes(5);
+  expect(persistNativePreparedForm.mock.calls[4]?.[2]).toEqual({
+    status: "sent",
+  });
+
+  // Missing tab falls through to runtime and throws.
+  held = false;
+  await expect(
+    wrapped.handApplicationPageToPerson!(
+      "target_site",
+      "application_4_attempt_1",
+    ),
+  ).rejects.toThrow("The exact prepared application page is no longer open.");
+
+  // Mid-handoff detach race: native input detaches CDP during runtime.handApplicationPageToPerson.
+  let detachedMidCall = false;
+  const raceNote = vi.fn();
+  const racePersist = vi.fn(() => Promise.resolve());
+  const raceWrapped = withEmbeddedBrowserActivity(
+    {
+      ...base,
+      handApplicationPageToPerson: vi.fn(() => {
+        detachedMidCall = true;
+        return Promise.reject(
+          new Error("The prepared application page was closed."),
+        );
+      }),
+      noteApplicationPageWithPerson: raceNote,
+      persistNativePreparedForm: racePersist,
+    },
+    {
+      setPreparedFormPersister: vi.fn(),
+      getApplicationTabIds: () => ["tab-race"],
+      isApplicationPageHeldByPerson: () => detachedMidCall,
+      ensureApplicationPageOpenForPerson: vi.fn(() => Promise.resolve(true)),
+      ownerHasSendEvidence: () => false,
+      captureNativePreparedForm: vi.fn(() =>
+        Promise.resolve({
+          status: "captured" as const,
+          value: rawCapture("DetachedMidHandoff"),
+        }),
+      ),
+    } as unknown as EmbeddedBrowser,
+  );
+  await expect(
+    raceWrapped.handApplicationPageToPerson!("target_site", "race_4"),
+  ).resolves.toBeUndefined();
+  expect(raceNote).toHaveBeenCalledWith("target_site", "race_4");
+  expect(racePersist).toHaveBeenCalledWith(
+    "target_site",
+    "race_4",
+    expect.objectContaining({
+      status: "captured",
+      snapshot: expect.objectContaining({
+        fields: [
+          expect.objectContaining({ value: "DetachedMidHandoff" }) as unknown,
+        ],
+      }) as unknown,
+    }),
+  );
+});
+
+test("reopenApplicationPage displays the exact restored native binding before reporting open and fails closed if display fails", async () => {
+  const base = createStubBrowserSessionRuntime({ sessions: [], catalog: [] });
+  const ownedTabs = new Map<string, string[]>();
+  let allowShow = true;
+  const shownTabs: string[] = [];
+  const events: string[] = [];
+  const releaseOwnedTabs = vi.fn((key: string) => {
+    ownedTabs.delete(key);
+  });
+  const forgetClosedApplicationPage = vi.fn(() => true);
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...base,
+      forgetClosedApplicationPage,
+      getApplicationPageState: vi.fn((_source, key: string) =>
+        Promise.resolve({
+          resultId: key,
+          state: "reopenable" as const,
+          reason: null,
+        }),
+      ),
+      reopenApplicationPage: vi.fn<
+        NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>
+      >((_source, key, onProgress) => {
+        onProgress?.({ resultId: key, phase: "refilling" });
+        events.push("refilled");
+        ownedTabs.set(key, [`tab-${key}`]);
+        onProgress?.({ resultId: key, phase: "ready" });
+        return Promise.resolve({
+          resultId: key,
+          state: "open" as const,
+          reason: null,
+        });
+      }),
+    },
+    {
+      setApplicationTabsClosedHandler: vi.fn(),
+      getApplicationTabIds: (key: string) => ownedTabs.get(key) ?? [],
+      showTab: vi.fn((tabId: string) => {
+        events.push(`show:${tabId}`);
+        if (!allowShow) return false;
+        shownTabs.push(tabId);
+        return true;
+      }),
+      focusRetainedApplicationPage: vi.fn(() => false),
+      releaseOwnedTabs,
+    } as unknown as EmbeddedBrowser,
+  );
+
+  // Success path: restores, shows the exact native binding, then emits ready.
+  const progressEvents: string[] = [];
+  const opened = await wrapped.reopenApplicationPage!(
+    "target_site",
+    "cold_8",
+    (progress) => {
+      events.push(`progress:${progress.phase}`);
+      progressEvents.push(progress.phase);
+    },
+  );
+  expect(opened).toEqual({ resultId: "cold_8", state: "open", reason: null });
+  expect(shownTabs).toEqual(["tab-cold_8"]);
+  expect(events).toEqual([
+    "progress:refilling",
+    "refilled",
+    "show:tab-cold_8",
+    "progress:ready",
+  ]);
+
+  // Failure path: if showBoundPage fails, never report open or ready; keep snapshot reopenable.
+  ownedTabs.clear();
+  allowShow = false;
+  progressEvents.length = 0;
+  const failed = await wrapped.reopenApplicationPage!(
+    "target_site",
+    "cold_9",
+    (progress) => progressEvents.push(progress.phase),
+  );
+  expect(failed).toEqual({
+    resultId: "cold_9",
+    state: "reopenable",
+    reason: "reopen_failed",
+  });
+  expect(progressEvents).toEqual(["refilling", "failed"]);
+  expect(forgetClosedApplicationPage).toHaveBeenCalledWith(
+    "target_site",
+    "cold_9",
+  );
+  expect(releaseOwnedTabs).toHaveBeenCalledWith("cold_9");
+});

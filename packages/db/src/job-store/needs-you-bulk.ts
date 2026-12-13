@@ -9,11 +9,14 @@
  * person's; nothing here judges them.
  */
 import {
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
   NEEDS_YOU_TRIAGE_COMMANDS,
   PROFILE_ANSWER_TARGETS,
   ProfileAnswerTargetSchema,
   WorkbenchDraftSchema,
   cleanFormQuestionPrompt,
+  isEligibilityConflictConfirmKey,
   isRoleAnswerDraft,
   isStepHandoverPrompt,
   isUploadRepairPrompt,
@@ -38,6 +41,12 @@ import {
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 
+import {
+  advanceApplicationFacts,
+  applicationsDueForRecheck,
+  ensureFactsSnapshot,
+  withdrawFactsRecheck,
+} from "./answer-recheck";
 import { invalidateEmployerFits } from "./confirmed-submission-details";
 import { normalizeEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
@@ -83,14 +92,17 @@ function effectiveCountryScope(task: Task, parsed: NeedsYouTask): string {
 
 type Row = Record<string, SQLInputValue>;
 type UndoTable =
+  | "application_facts_revision"
   | "needs_you"
   | "applications"
   | "application_needs_you"
   | "needs_you_drafts"
   | "form_answers"
   | "profile"
-  | "profile_items";
+  | "profile_items"
+  | "profile_settings";
 const KEYS: Record<UndoTable, readonly string[]> = {
+  application_facts_revision: ["id"],
   needs_you: ["id"],
   applications: ["id"],
   application_needs_you: ["application_id", "field_key"],
@@ -98,15 +110,19 @@ const KEYS: Record<UndoTable, readonly string[]> = {
   form_answers: ["id"],
   profile: ["id"],
   profile_items: ["id"],
+  profile_settings: ["id"],
 };
 const RESTORE_ORDER: Record<UndoTable, number> = {
   profile: 0,
   profile_items: 0,
+  profile_settings: 0,
   form_answers: 0,
   applications: 1,
   application_needs_you: 2,
   needs_you_drafts: 3,
   needs_you: 4,
+  // Once the applications it marks are back as the action found them.
+  application_facts_revision: 5,
 };
 interface UndoItem {
   table: UndoTable;
@@ -131,6 +147,23 @@ function createJournal(store: JobStore) {
     ) as Row | undefined) ?? null;
   const same = (a: Row | null, b: Row | null) =>
     JSON.stringify(a) === JSON.stringify(b);
+  // The model's review of waiting forms records its own bookkeeping on an
+  // application after an answer. That is not later work Undo must protect:
+  // withdrawing the answer also withdraws the reopenings its review made.
+  const unchanged = (item: UndoItem) => {
+    const now = read(item.table, item.key);
+    if (item.table !== "applications" || !now || !item.after)
+      return same(now, item.after);
+    const reviewed = now.answer_recheck_revision != null;
+    const strip = (row: Row) => {
+      const copy: Row = { ...row };
+      delete copy.facts_triaged;
+      delete copy.answer_recheck_revision;
+      if (reviewed) delete copy.answer_recheck_at;
+      return copy;
+    };
+    return same(strip(now), strip(item.after));
+  };
   return {
     begin() {
       const items = new Map<string, Omit<UndoItem, "after">>();
@@ -204,7 +237,7 @@ function createJournal(store: JobStore) {
         saved?.action === "scoped_answer" &&
         items.some(
           (item) =>
-            !same(read(item.table, item.key), item.after) ||
+            (item.table !== "application_facts_revision" && !unchanged(item)) ||
             (item.before &&
               item.table === "needs_you" &&
               item.before.resolved_at === null &&
@@ -226,7 +259,17 @@ function createJournal(store: JobStore) {
       );
       for (const item of ordered) {
         if (same(item.before, item.after)) continue;
-        if (!same(read(item.table, item.key), item.after)) {
+        if (item.table === "application_facts_revision") {
+          // Withdrawing an answer changes the facts again; the revision only
+          // moves forward. Reopenings made for it are withdrawn from forms
+          // that have not read it; each form's next review compares the
+          // facts it last read with the restored ones.
+          if (item.after)
+            withdrawFactsRecheck(store, Number(item.after.revision));
+          tables.add(item.table);
+          continue;
+        }
+        if (!unchanged(item)) {
           skipped++;
           continue;
         }
@@ -371,9 +414,12 @@ function rankCompanies(links: readonly Link[]): string[] {
     .map(([company]) => company);
 }
 
-/** The per-application items: a form's own button or a refused upload. */
+/** The per-application items: a form's own button, a refused upload, or a one-time eligibility confirmation. */
 const perApplicationPrompt = (prompt: string) =>
   isStepHandoverPrompt(prompt) || isUploadRepairPrompt(prompt);
+const perApplicationTask = (task: Pick<Task, "prompt" | "answer_key">) =>
+  perApplicationPrompt(task.prompt) ||
+  isEligibilityConflictConfirmKey(task.answer_key);
 
 export interface NeedsYouBulkDeps {
   changed: () => void;
@@ -457,7 +503,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       "SELECT * FROM needs_you WHERE kind='question' AND resolved_at IS NULL AND parked_at IS NULL AND input<>'file'",
     ).all() as Task[]) {
       if (selected && !selected.has(row.id)) continue;
-      if (perApplicationPrompt(row.prompt)) continue;
+      if (perApplicationTask(row)) continue;
       tasks.set(row.id, row);
     }
     if (!tasks.size) return [];
@@ -534,6 +580,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         .map((row) => [Number(row.task_id), readNeedsYouDraft(row)] as const),
     );
     const links = openLinks();
+    // Forms that will read the person's facts again before asking them.
+    const due = applicationsDueForRecheck(store);
     const linksByTask = new Map<number, Link[]>();
     const openByApplication = new Map<number, Set<number>>();
     for (const link of links) {
@@ -591,13 +639,20 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
               )
             ? "queued"
             : undefined;
+      const waitingIds = new Set(live.map((link) => link.application_id));
+      const rechecking =
+        task.kind === "question" &&
+        task.input !== "file" &&
+        waitingIds.size > 0 &&
+        [...waitingIds].every((id) => due.has(id));
       return {
         task: deps.toTask(task),
         ...(drafts.has(task.id) ? { draft: drafts.get(task.id) } : {}),
         ...(accessCheck ? { accessCheck } : {}),
+        ...(rechecking ? { rechecking: true as const } : {}),
         ...(failedChecks.length ? { failedChecks } : {}),
         bucket,
-        waiting: new Set(live.map((link) => link.application_id)).size,
+        waiting: waitingIds.size,
         companies: rankCompanies(live.length ? live : all),
         applications: waitingApplications(live),
         closed: closedItem([task.id]),
@@ -606,7 +661,9 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     };
 
     // Reusable questions join when the model linked them, or when they ask
-    // the same thing in the same format.
+    // in the same words with the same kind of control. Choice lists may
+    // differ: an answer resolves each member whose own options include it,
+    // and a member whose options do not stays open for its form's model.
     const parent = new Map<number, number>();
     const find = (id: number): number => {
       let root = id;
@@ -625,7 +682,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         task.source_id == null &&
         task.input !== "file" &&
         task.answer_scope !== "employer" &&
-        !perApplicationPrompt(task.prompt),
+        !perApplicationTask(task),
     );
     const open = new Set(reusable.map((task) => task.id));
     const byKey = new Map<string, number>();
@@ -653,7 +710,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         join(`sameAs|${country}|${task.same_as_task_id}`, task.id);
       }
       join(
-        `prompt|${country}|${deps.inputOf(task)}|${task.options_json}|${normalizeFormQuestionPrompt(task.prompt)}`,
+        `prompt|${country}|${deps.inputOf(task)}|${normalizeFormQuestionPrompt(task.prompt)}`,
         task.id,
       );
     }
@@ -725,9 +782,18 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
               candidate === "workEligibility.requiresVisaSponsorship"
             ),
         );
+      // Only the asking model says a fact is the person's everywhere (its
+      // scope, canonical fact or Profile field). Wording, choices or how many
+      // companies ask never do: an unlabeled answer starts on its employer.
       const declared = active.find((m) => m.answer_scope)?.answer_scope as
         | NeedsYouAnswerScope
         | undefined;
+      const suggestedScope: NeedsYouAnswerScope =
+        declared ??
+        (profileTarget || active.some((m) => m.fact_key)
+          ? "global"
+          : "employer");
+      const askedBy = liveLinks([head.id])[0]?.company;
       answerOnce.push({
         key: `group:${head.id}`,
         taskIds: active.map((m) => m.id),
@@ -737,21 +803,27 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         waiting: waiting.size,
         companies: rankCompanies(live),
         applications: waitingApplications(live),
-        suggestedScope:
-          declared ??
-          (profileTarget ||
-          head.fact_key ||
-          deps.inputOf(head) !== "text" ||
-          companies.length > 1
-            ? "global"
-            : "employer"),
+        suggestedScope,
+        ...(suggestedScope === "employer" && askedBy !== undefined
+          ? {
+              suggestedApplicationIds: waitingApplications(live)
+                .filter((role) => role.company === askedBy)
+                .map((role) => role.id),
+            }
+          : {}),
         ...(profileTarget ? { profileTarget } : {}),
+        ...(waiting.size && [...waiting].every((id) => due.has(id))
+          ? { rechecking: true }
+          : {}),
         closed: closedItem([...ids]),
         oldestOpenedAt: toIso(Math.min(...active.map((m) => m.opened_at))),
       });
     }
+    // A card every waiting form is about to re-read with newer answers comes
+    // after the ones only the person can settle.
     answerOnce.sort(
       (a, b) =>
+        Number(!!a.rechecking) - Number(!!b.rechecking) ||
         b.unlocks - a.unlocks ||
         b.waiting - a.waiting ||
         a.taskIds[0]! - b.taskIds[0]!,
@@ -901,6 +973,53 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
   }
 
   /**
+   * Keeps an answer the asking model never labeled as the person's everywhere
+   * as a Profile fact that names where it was given: the employer, the roles,
+   * the question's own words and choices. Each later form's model reads it and
+   * decides whether it is equally true there; no code reuses it elsewhere.
+   */
+  function saveEmployerFact(
+    entry: Journal,
+    lead: Task,
+    answer: string,
+    roles: readonly { company: string; title: string }[],
+  ) {
+    const company = roles[0]?.company.trim();
+    if (!company) return;
+    entry.capture("profile", { id: 1 });
+    entry.captureWhere(
+      "profile_items",
+      "scope = 'profile' AND owner = '1' AND field = ?",
+      [STANDING_FACTS],
+    );
+    const question = cleanFormQuestionPrompt(lead.prompt) || lead.prompt;
+    const titles = [...new Set(roles.map((role) => role.title.trim()))]
+      .filter(Boolean)
+      .join("; ");
+    const where = `Asked by ${company}${titles ? ` for ${titles}` : ""}: "${question}"`;
+    const options = JSON.parse(lead.options_json) as string[];
+    let shown = answer;
+    if (deps.inputOf(lead) === "multi_choice")
+      try {
+        shown = (JSON.parse(answer) as string[]).join(", ");
+      } catch {
+        /* Stored as given. */
+      }
+    const fact = `${where}${options.length ? ` (choices: ${options.join(" | ")})` : ""} — answered: ${shown}`;
+    const profile = createProfileStore(store);
+    const facts = profile.read().applicationFacts?.standingFacts ?? [];
+    // One line per question and employer: a newer answer replaces the older.
+    profile.patch({
+      lists: {
+        [STANDING_FACTS]: [
+          ...facts.filter((line) => !line.startsWith(where)),
+          fact,
+        ],
+      },
+    });
+  }
+
+  /**
    * Open questions the model linked to the same fact as any of `ids`, for
    * the same country: a work permit for one country never answers another's.
    */
@@ -962,7 +1081,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       [list],
     );
     return Number(
-      sql(`UPDATE applications SET answer_recheck_at = ?
+      sql(`UPDATE applications SET answer_recheck_at = ?, answer_recheck_revision = NULL
       WHERE id IN (SELECT value FROM json_each(?)) AND state = 'needs_you'
         AND posting_closed = 0 AND disposition IS NULL AND submitted_at IS NULL`).run(
         Date.now(),
@@ -1158,6 +1277,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         "Choose company or role only to answer selected applications.",
       );
     return store.transaction(() => {
+      // The facts waiting forms hold before this answer, for their review.
+      ensureFactsSnapshot(store);
       const chosen = [...new Set(value.taskIds)]
         .map((id) => deps.get(id))
         .filter(
@@ -1210,6 +1331,103 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       let queued = 0;
       let rechecking = 0;
       let savedToProfile = false;
+
+      if (isEligibilityConflictConfirmKey(lead.answer_key)) {
+        const live = openLinks([lead.id]).filter(isLive);
+        const waitingIds = [
+          ...new Set(live.map((link) => link.application_id)),
+        ];
+        const primaryAppId = value.applicationIds?.[0] ?? waitingIds[0];
+        if (!primaryAppId || !waitingIds.includes(primaryAppId)) {
+          throw new Error(
+            "This application is no longer waiting for confirmation.",
+          );
+        }
+        entry.capture("applications", { id: primaryAppId });
+        entry.capture("needs_you", { id: lead.id });
+        entry.capture("needs_you_drafts", { task_id: lead.id });
+        if (answer === ELIGIBILITY_CONFLICT_SKIP_ANSWER) {
+          const now = Date.now();
+          const appMeta = sql(
+            `SELECT j.company FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.id = ?`,
+          ).get(primaryAppId) as { company: string } | undefined;
+          const skipDetail =
+            deps.toTask(lead).askReason?.detail?.trim() || lead.prompt;
+          entry.captureWhere("application_needs_you", "application_id = ?", [
+            primaryAppId,
+          ]);
+          sql(
+            `UPDATE applications
+             SET state = 'stopped', disposition = 'skipped', error = ?,
+                 updated_at = ?, answer_recheck_at = NULL
+             WHERE id = ? AND state = 'needs_you'`,
+          ).run(skipDetail, now, primaryAppId);
+          sql(
+            "DELETE FROM application_needs_you WHERE application_id = ?",
+          ).run(primaryAppId);
+          sql(
+            "UPDATE needs_you SET resolved_at = ?, answer = ? WHERE id = ?",
+          ).run(now, answer, lead.id);
+          sql("DELETE FROM needs_you_drafts WHERE task_id = ?").run(lead.id);
+          if (appMeta?.company) invalidateEmployerFits(store, appMeta.company);
+          resolved = 1;
+          deps.changed();
+          return {
+            ...result(),
+            undoId: batch ? null : entry.finish("eligibility_confirm"),
+          };
+        }
+
+        if (answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER) {
+          const hasSettingsRow = Boolean(
+            sql("SELECT 1 FROM profile_settings WHERE id = 1").get(),
+          );
+          entry.capture("profile_settings", { id: 1 }, !hasSettingsRow);
+          if (hasSettingsRow) {
+            sql(
+              `UPDATE profile_settings
+               SET ai_behavior_applying_eligibility_conflict_behavior = 'always_apply'
+               WHERE id = 1`,
+            ).run();
+          } else {
+            sql(
+              `INSERT INTO profile_settings (id, ai_behavior_applying_eligibility_conflict_behavior)
+               VALUES (1, 'always_apply')`,
+            ).run();
+          }
+          sql(
+            "UPDATE applications SET eligibility_conflict_confirmed = 1 WHERE id = ?",
+          ).run(primaryAppId);
+          queued += deps.resolve(lead, answer);
+          resolved += 1;
+          // Do NOT silently accept or queue other open eligibility-conflict
+          // confirmations for sibling jobs: this choice only confirms the
+          // selected job and updates the setting for future selected jobs.
+          store.notify({
+            cause: "settings",
+            stages: [],
+            ids: [],
+            searchId: null,
+          });
+          deps.changed();
+          return {
+            ...result(),
+            undoId: batch ? null : entry.finish("eligibility_confirm"),
+          };
+        }
+
+        // Apply anyway (this job): belongs strictly to this application.
+        sql(
+          "UPDATE applications SET eligibility_conflict_confirmed = 1 WHERE id = ?",
+        ).run(primaryAppId);
+        queued += deps.resolve(lead, answer);
+        resolved = 1;
+        deps.changed();
+        return {
+          ...result(),
+          undoId: batch ? null : entry.finish("eligibility_confirm"),
+        };
+      }
 
       if (value.answerScope === "employer") {
         const live = openLinks(chosen.map((task) => task.id)).filter(isLive);
@@ -1281,6 +1499,18 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             queued += deps.resolve(task, fitted);
           }
           resolved++;
+        }
+        // An answer no model labeled stays the person's fact for this
+        // employer, kept with where it was given for later forms to judge.
+        if (
+          resolved &&
+          !chosen.some(
+            (task) => task.answer_scope || task.fact_key || task.profile_target,
+          )
+        ) {
+          entry.capture("application_facts_revision", { id: 1 });
+          saveEmployerFact(entry, lead, answer, targets);
+          savedToProfile = true;
         }
         // A scoped answer can resolve a copy, leaving the original open
         // for a different role. Its editor must not inherit the used draft.
@@ -1357,6 +1587,10 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             : {}),
         });
       }
+      // The person's answer is a new fact for every waiting form, including
+      // ones that ask it in other words or with other choices. Each form's
+      // model reads it again and decides; Undo withdraws it the same way.
+      entry.capture("application_facts_revision", { id: 1 });
       // null: saved answers only. Unset: the field the model named (when its
       // value type fits this card's input and answer), else a standing fact.
       // Duplicating a dated permit answer into standing facts would leave
@@ -1400,8 +1634,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         queued += deps.resolve(task, text);
         resolved++;
       }
-      // Profile.patch already advances the profile revision when edited.
-      rechecking = recheckLinked(entry, keys.values(), leftOpen);
+      advanceApplicationFacts(store);
+      // Forms the model linked to this fact read it now. Every other waiting
+      // form, including a member of this card whose own choices lack the
+      // answer, is reviewed by the model once the edits settle.
+      rechecking = recheckLinked(entry, keys.values());
       deps.savedAnswersChanged();
       deps.changed();
       return { ...result(), undoId: entry.finish("answer") };
@@ -1664,8 +1901,16 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     return store.transaction(() => {
       const { changed, skipped, tables } = journal.undo(undoId);
       if (tables.has("form_answers")) deps.savedAnswersChanged();
+      if (tables.has("profile_settings"))
+        store.notify({ cause: "settings", stages: [], ids: [], searchId: null });
       if (tables.has("profile") || tables.has("profile_items"))
-        store.notify({ cause: "profile", stages: [], ids: [], searchId: null });
+        store.notify(
+          { cause: "profile", stages: [], ids: [], searchId: null },
+          // The journal already recorded this change of facts.
+          tables.has("application_facts_revision")
+            ? { profileSetupOnly: true }
+            : undefined,
+        );
       if (changed) deps.changed();
       return { changed, skipped };
     });

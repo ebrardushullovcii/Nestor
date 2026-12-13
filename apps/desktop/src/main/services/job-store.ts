@@ -14,6 +14,7 @@ import {
 import { attachAiUsageSink, detachAiUsageSink } from "./ai-usage-sink";
 
 let store: JobStore | null = null;
+let samePostingsMerged = false;
 
 export function getJobStoreFilePath(): string {
   return path.join(resolveDesktopUserDataDirectory(app), "job-finder.sqlite");
@@ -46,17 +47,8 @@ export function getJobStore(): JobStore {
       throw error;
     }
   }
-  // One posting saved from several boards was several jobs before searches
-  // joined them; a second Apply could send it twice. Join those once here,
-  // after letting jobs go of listings a shared board page joined to them.
-  const joined = opened.mergeSamePostings();
-  if (
-    joined.untangled.length ||
-    joined.merged.length ||
-    joined.keptApart.length
-  )
-    console.info("[Job store] joined same postings", JSON.stringify(joined));
   store = opened;
+  samePostingsMerged = false;
   attachAiUsageSink(opened);
   if (pending.status === "unreadable")
     recordStartupResetRecoveryFact({
@@ -67,8 +59,28 @@ export function getJobStore(): JobStore {
   return store;
 }
 
+/**
+ * Joins legacy cross-board duplicate postings once per store session off the
+ * window-creation critical path (before background Search/Apply start), then
+ * hands any scanned pages back to SQLite so idle working set stays small.
+ */
+export function ensureSamePostingsMerged(): void {
+  if (samePostingsMerged) return;
+  const opened = getJobStore();
+  samePostingsMerged = true;
+  const joined = opened.mergeSamePostings();
+  if (
+    joined.untangled.length ||
+    joined.merged.length ||
+    joined.keptApart.length
+  )
+    console.info("[Job store] joined same postings", JSON.stringify(joined));
+  opened.releaseMemory();
+}
+
 export function closeJobStore(): void {
   detachAiUsageSink();
   store?.close();
   store = null;
+  samePostingsMerged = false;
 }

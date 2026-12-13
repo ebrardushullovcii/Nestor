@@ -7,6 +7,17 @@ import {
 import { isObject, toStringArray } from "./resume-import-common";
 import { normalizeText } from "./shared";
 
+function isHeldAgainstSavedProfile(
+  candidate: ResumeImportFieldCandidate,
+): boolean {
+  const reason = candidate.resolutionReason ?? "";
+  return (
+    reason.startsWith("identity_mismatch_requires_review") ||
+    reason === "conflicts_with_existing_profile_value" ||
+    reason === "profile_changed_before_apply"
+  );
+}
+
 export function promoteGroundedSharedMemoryCandidates(
   candidates: readonly ResumeImportFieldCandidate[],
 ): ResumeImportFieldCandidate[] {
@@ -87,7 +98,13 @@ export function promoteGroundedSharedMemoryCandidates(
       };
     }
 
-    if (candidate.resolution !== "needs_review") {
+    // A value held because it differs from what the person already saved
+    // (for example a phone they corrected after the first reading) stays
+    // theirs to settle; matching the resume does not overrule their edit.
+    if (
+      candidate.resolution !== "needs_review" ||
+      isHeldAgainstSavedProfile(candidate)
+    ) {
       return candidate;
     }
 

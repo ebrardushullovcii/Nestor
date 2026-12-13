@@ -1,5 +1,6 @@
 import {
   ApplyAlreadyAppliedSchema,
+  ApplyEligibilityConflictConfirmationSchema,
   ApplyPersonRequestSchema,
   ApplyFinishSendOutcomeSchema,
   ApplySiteQuotaReachedSchema,
@@ -26,7 +27,7 @@ const NEEDS_YOU_FACT_LINK_PROPERTIES = {
     type: "string",
     enum: ["global", "employer"],
     description:
-      '"global" when the answer is a reusable personal, career, or eligibility fact across sites; "employer" when it is specific to this company, role, essay, or referral.',
+      '"global" for portable facts and availability under the same conditions (preserve city, cadence, dates). "employer" for this company or role only, including prior employment here, referrals, essays and specific offers. Ask separately for each employer even when the words are identical.',
   },
   profileTarget: {
     type: "string",
@@ -40,7 +41,7 @@ const NEEDS_YOU_FACT_LINK_PROPERTIES = {
     maxLength: 200,
     pattern: "\\S",
     description:
-      "Optional canonical snake_case key (e.g. notice_period, salary_expectation_eur, requires_sponsorship_us) so equivalent questions across employers group under Answer once.",
+      "Optional canonical snake_case key (e.g. notice_period, salary_expectation_eur, requires_sponsorship_us, office_lisbon_3_days_per_week). Keep material conditions in the key so only equivalent questions group under Answer once.",
   },
   sameAsTaskId: {
     type: "integer",
@@ -385,7 +386,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "finish",
         description:
-          "Finish. Before reporting a completed form, read the fresh page returned by fill_fields or observe, dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls, and check the final button on the returned page. When the person needs to answer a question or take a step on the site, use needsPerson: true and put all items in forPerson in one finish. Call finish when the form is complete, when only the person can go further, when you are genuinely stuck, or with outcome: declined when a known hard requirement makes this posting ineligible. The reason is your report to the person: which site and page you were on, what you tried, what the page did, and what they need to do. Pass stuck: true when you could not get there.",
+          "Finish. Before reporting a completed form, read the fresh page returned by fill_fields or observe, dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls, and check the final button on the returned page. When the person needs to answer a question or take a step on the site, use needsPerson: true with forPerson for missing facts and on-site steps. eligibilityConflictConfirmation creates its own question. Never repeat it in forPerson. Call finish when the form is complete, when only the person can go further, when you are genuinely stuck, or with outcome: declined when a known hard requirement makes this posting ineligible. The reason is your report to the person: which site and page you were on, what you tried, what the page did, and what they need to do. Pass stuck: true when you could not get there.",
         parameters: {
           type: "object",
           properties: {
@@ -442,6 +443,36 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               required: ["pageUrl", "quote"],
               additionalProperties: false,
             },
+            eligibilityConflictConfirmation: {
+              type: "object",
+              description:
+                "Use ONLY when the Eligibility conflicts setting says ASK ONCE, you observed a genuine hard employer requirement (residence, work permit/authorization, or required spoken language) that conflicts with known applicant facts, AND the form still accepts honest, accurate answers. This field alone displays the choice to apply once, always apply to chosen jobs, or skip. Omit needsPerson and forPerson unless there is also a separate missing fact or on-site step. Never use for a low fit score, location ambiguity, or missing profile facts (put missing facts in forPerson).",
+              properties: {
+                kind: {
+                  type: "string",
+                  enum: [
+                    "work_authorization",
+                    "residence",
+                    "language",
+                    "other",
+                  ],
+                },
+                requirement: {
+                  type: "string",
+                  minLength: 1,
+                  description:
+                    "The employer's explicit eligibility requirement observed on this posting or form.",
+                },
+                applicantFact: {
+                  type: "string",
+                  minLength: 1,
+                  description:
+                    "The conflicting fact from the person's profile or saved answers.",
+                },
+              },
+              required: ["kind", "requirement", "applicantFact"],
+              additionalProperties: false,
+            },
             duplicateOfApplication: {
               type: "integer",
               description:
@@ -461,25 +492,48 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
             siteQuotaReached: {
               type: "object",
               description:
-                "The site explicitly refused this application due to an account-wide or site-wide application quota (for example a weekly or daily limit across roles on that platform). Pass the site's origin (scheme + host), exact quoted refusal text, scope ('account' or 'site'), and optional resetHint / cooldownHours so sibling queued applications on this origin pause cleanly.",
+                "The site explicitly refused this application due to a platform-wide or employer-specific application quota. Report scope truthfully from what the site states: 'platform' only when the limit applies across all employers on this host/account; 'employer' when it applies to a specific employer (pass employer); 'unknown' when the message does not clearly establish whether other employers are affected. Report resetKind accurately: 'observed_reset' when the site states a specific reset date/time (pass resetAt as ISO-8601 with timezone) or exact wait duration (pass cooldownHours); 'rolling_window' when the site states a rolling cap window such as '10 per week' (168h) or '2 in 90 days' (2160h) — pass cooldownHours for the full window duration and omit resetAt so no exact reset time is fabricated; 'unknown' when no reset timing or window is stated.",
               properties: {
                 origin: { type: "string", minLength: 1 },
                 quote: { type: "string", minLength: 1, pattern: "\\S" },
-                scope: { type: "string", enum: ["account", "site"] },
-                resetHint: { type: ["string", "null"] },
+                scope: {
+                  type: "string",
+                  enum: ["platform", "employer", "unknown"],
+                },
+                employer: {
+                  type: ["string", "null"],
+                  description:
+                    "Employer name when scope is 'employer' (or the current employer when scope is 'unknown'). Omit or pass null for platform-wide limits.",
+                },
+                resetKind: {
+                  type: "string",
+                  enum: ["observed_reset", "rolling_window", "unknown"],
+                },
+                resetAt: {
+                  type: ["string", "null"],
+                  description:
+                    "Exact ISO-8601 timestamp with timezone (e.g. 2026-12-21T00:00:00Z) ONLY when the site explicitly states a fixed reset date/time (resetKind: 'observed_reset'). Leave null or omit for rolling windows and unknown resets.",
+                },
+                resetHint: {
+                  type: ["string", "null"],
+                  description:
+                    "Short human-readable reset or window wording observed on the site (e.g. 'Resets Monday at 00:00 UTC', '10 applications per week', '2 applications in 90 days').",
+                },
                 cooldownHours: {
                   type: ["integer", "null"],
                   minimum: 1,
-                  maximum: 336,
+                  maximum: 87600,
+                  description:
+                    "Observed wait or full rolling window duration in hours (e.g. 24 for 1 day, 168 for 1 week, 720 for 30 days, 2160 for 90 days). Omit or pass null only when the site states neither a duration nor a window.",
                 },
               },
-              required: ["origin", "quote"],
+              required: ["origin", "quote", "scope", "resetKind"],
               additionalProperties: false,
             },
             needsPerson: {
               type: "boolean",
               description:
-                "true when the person has to do something on the site before this can go further. Needs at least one forPerson item.",
+                "True for a missing fact or site step in forPerson. Omit for an eligibilityConflictConfirmation alone.",
             },
             settledQuestionIds: {
               type: "array",
@@ -813,6 +867,12 @@ export function parseApplyProposal(
       );
       if (!location.success)
         return { ok: false, error: location.error.message };
+      const eligibilityConflict =
+        ApplyEligibilityConflictConfirmationSchema.optional().safeParse(
+          args.eligibilityConflictConfirmation,
+        );
+      if (!eligibilityConflict.success)
+        return { ok: false, error: eligibilityConflict.error.message };
       const reportedSend =
         args.sendOutcome === undefined
           ? null
@@ -835,6 +895,17 @@ export function parseApplyProposal(
       );
       if (!siteQuotaReached.success)
         return { ok: false, error: siteQuotaReached.error.message };
+      if (
+        siteQuotaReached.data?.resetAt &&
+        (siteQuotaReached.data.resetKind === "rolling_window" ||
+          siteQuotaReached.data.resetKind === "unknown")
+      ) {
+        return {
+          ok: false,
+          error:
+            "Do not pass resetAt when resetKind is 'rolling_window' or 'unknown'; pass cooldownHours for a rolling window duration and omit resetAt unless the site explicitly states a fixed reset timestamp (resetKind: 'observed_reset').",
+        };
+      }
       if (
         duplicate !== undefined &&
         (typeof duplicate !== "number" ||
@@ -866,7 +937,11 @@ export function parseApplyProposal(
       const forPerson = requests.flatMap((item) =>
         item.success ? [item.data] : [],
       );
-      if (args.needsPerson === true && forPerson.length === 0) {
+      if (
+        args.needsPerson === true &&
+        forPerson.length === 0 &&
+        !eligibilityConflict.data
+      ) {
         return {
           ok: false,
           error:
@@ -880,6 +955,9 @@ export function parseApplyProposal(
           ...(args.outcome === "declined" ? { outcome: args.outcome } : {}),
           ...(reportedSend?.success ? { sendOutcome: reportedSend.data } : {}),
           ...(location.data ? { employerPageLocation: location.data } : {}),
+          ...(eligibilityConflict.data
+            ? { eligibilityConflictConfirmation: eligibilityConflict.data }
+            : {}),
           reason,
           stuck: args.stuck === true,
           applicationClosed: args.applicationClosed === true,
@@ -892,8 +970,11 @@ export function parseApplyProposal(
           ...(siteQuotaReached.data
             ? { siteQuotaReached: siteQuotaReached.data }
             : {}),
-          // A named item is something waiting on the person.
-          needsPerson: args.needsPerson === true || forPerson.length > 0,
+          // A named item or eligibility conflict confirmation is waiting on the person.
+          needsPerson:
+            args.needsPerson === true ||
+            forPerson.length > 0 ||
+            Boolean(eligibilityConflict.data),
           forPerson,
           ...(settled.data ? { settledQuestionIds: settled.data } : {}),
         },

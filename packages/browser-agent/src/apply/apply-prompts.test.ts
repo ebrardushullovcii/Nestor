@@ -54,6 +54,8 @@ describe("createApplySystemPrompt", () => {
         ...promptConfig("autonomous_submit"),
         authority: {
           ...promptConfig("autonomous_submit").authority,
+          representMe: true,
+          eligibilityConflictPolicy: "ask_once",
           preApprovedAttestationKinds: allDeclarations,
           salaryDisclosure: "answer_from_profile",
         },
@@ -127,7 +129,8 @@ describe("createApplySystemPrompt", () => {
         "no-progress submit/CTA/pointer/checkbox loops",
         "check final CTA enabled",
         "own_browser if blocked/refused",
-        "(prior interviews/apps, product use, qualifications); prior employment uses work history",
+        "Missing records do not prove No for specific factual questions (prior employment, interviews, applications, product use, qualifications)",
+        "Work history confirms named employers. Never assume it lists every job.",
         "never fabricate samples/transcripts/certs",
         "Never guess Yes/No for required unrecorded personal checks",
         "willingness to relocate",
@@ -298,6 +301,14 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain('"already signed in" if already authenticated');
     });
 
+    it("keeps the scope and reset of site limits grounded in the employer's notice", () => {
+      expect(prompt).toContain("scope: platform|employer|unknown");
+      expect(prompt).toContain(
+        "never use platform unless the limit clearly covers all employers",
+      );
+      expect(prompt).toContain("never invent resetAt for rolling limits");
+    });
+
     it("distinguishes a pending send from a received application with a scheduled follow-up", () => {
       expect(prompt).toContain("scheduled only");
       expect(prompt).toContain("proof for this posting");
@@ -328,10 +339,56 @@ describe("createApplySystemPrompt", () => {
       );
     });
 
-    it("surfaces an own-words declaration before drafting its essays", () => {
+    it("defaults Represent me to OFF while preserving enabled declarations, supports affirmative opt-in, and propagates eligibility conflict settings", () => {
+      // Default / not opted in: Represent me is OFF, yet enabled declarations stay intact.
+      expect(prompt).toContain("Represent me: OFF");
       expect(prompt).toContain(
-        'Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted)',
+        'hand "own words/no AI" & mandatory false "I did not use AI" certs to needsPerson (preserve draft/page)',
       );
+      expect(prompt).toContain("answer AI-use questions accurately");
+      expect(prompt).toContain(
+        "Enabled declarations: truthfulness certification, privacy acknowledgement, required terms (including arbitration).",
+      );
+
+      // Affirmative opt-in: Represent me is ON.
+      const onConfig = promptConfig(mode);
+      onConfig.authority.representMe = true;
+      const onPrompt = createApplySystemPrompt(onConfig);
+      expect(onPrompt).toContain("Represent me: ON");
+      expect(onPrompt).toContain(
+        'draft in person\'s voice even under "own words/no generic AI" guidance',
+      );
+      expect(onPrompt).toContain("answer AI-use questions accurately");
+      expect(onPrompt).toContain(
+        'mandatory false "I did not use AI" cert -> preserve draft/page, needsPerson',
+      );
+
+      // Explicitly turned OFF: honored without discarding enabled declarations.
+      const offConfig = promptConfig(mode);
+      offConfig.authority.representMe = false;
+      const offPrompt = createApplySystemPrompt(offConfig);
+      expect(offPrompt).toContain("Represent me: OFF");
+      expect(offPrompt).toContain("truthfulness certification");
+
+      const askOnceConfig = promptConfig(mode);
+      askOnceConfig.authority.eligibilityConflictPolicy = "ask_once";
+      const askOncePrompt = createApplySystemPrompt(askOnceConfig);
+      expect(askOncePrompt).toContain("Hard conflicts (ask once)");
+      expect(askOncePrompt).toContain("eligibilityConflictConfirmation");
+      expect(askOncePrompt).toContain("Never repeat it in forPerson");
+
+      const alwaysConfig = promptConfig(mode);
+      alwaysConfig.authority.eligibilityConflictPolicy = "always_apply";
+      const alwaysPrompt = createApplySystemPrompt(alwaysConfig);
+      expect(alwaysPrompt).toContain("Hard conflicts (always apply)");
+      expect(alwaysPrompt).toContain("answer accurately and continue");
+
+      const confirmedConfig = promptConfig(mode);
+      confirmedConfig.authority.eligibilityConflictPolicy = "always_apply";
+      confirmedConfig.authority.eligibilityConflictConfirmed = true;
+      const confirmedPrompt = createApplySystemPrompt(confirmedConfig);
+      expect(confirmedPrompt).toContain("Hard conflicts (confirmed)");
+      expect(confirmedPrompt).toContain("never low fit/location ambiguity");
     });
 
     it("separates phone dialing codes from country-list fallbacks, allows backupPhone only when primary is unavailable, and instructs ask-once policy reuse", () => {

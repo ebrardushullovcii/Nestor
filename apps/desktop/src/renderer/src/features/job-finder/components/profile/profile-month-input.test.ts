@@ -7,13 +7,16 @@ describe("month fields", () => {
     expect(parseMonthText("2024-03")).toBe("2024-03");
     expect(parseMonthText("2024-3")).toBe("2024-03");
     expect(parseMonthText("03/2024")).toBe("2024-03");
+    expect(parseMonthText("06.2019")).toBe("2019-06");
     expect(parseMonthText("3/2024")).toBe("2024-03");
     expect(parseMonthText("Mar 2024")).toBe("2024-03");
+    expect(parseMonthText("Jan. 2022")).toBe("2022-01");
     expect(parseMonthText("March 2024")).toBe("2024-03");
     expect(parseMonthText("sept. 2021")).toBe("2021-09");
     expect(parseMonthText(" 2020 ")).toBe("2020");
     expect(parseMonthText("")).toBe("");
     expect(parseMonthText("Present")).toBe("Present");
+    expect(parseMonthText("Ongoing")).toBe("Ongoing");
   });
 
   it("leaves what it cannot read alone, so nothing passes silently", () => {

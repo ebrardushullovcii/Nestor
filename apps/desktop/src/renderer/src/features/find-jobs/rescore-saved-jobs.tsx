@@ -24,11 +24,14 @@ import { useJobFinderOverlayOwnership } from "@renderer/features/job-finder/lib/
 import { plural } from "@renderer/features/job-lists";
 
 const SCOPE_OPTIONS = [
+  { value: "missing_and_stale", label: "Missing & stale" },
   { value: "found", label: "Found jobs" },
   { value: "found_and_hidden", label: "Found & hidden jobs" },
 ] as const satisfies readonly SegmentedControlOption<RescoreSavedScope>[];
 
 const SCOPE_WORDS: Record<RescoreSavedScope, string> = {
+  missing_and_stale:
+    "Only open Found jobs with no score yet or an earlier score.",
   found: "Every open job in Found.",
   found_and_hidden: "Every open job in Found and in Hidden.",
 };
@@ -73,15 +76,19 @@ function breakdown(preview: RescoreSavedJobsPreview): string[] {
     parts.push(
       `${preview.deferredCount.toLocaleString()} with an earlier score`,
     );
-  if (preview.alreadyQueuedCount > 0)
+  const unscored = preview.unscoredCount ?? 0;
+  if (unscored > 0) parts.push(`${unscored.toLocaleString()} without a score`);
+  const queuedOther = Math.max(0, preview.alreadyQueuedCount - unscored);
+  if (queuedOther > 0)
     parts.push(
-      `${preview.alreadyQueuedCount.toLocaleString()} already waiting for a score`,
+      `${queuedOther.toLocaleString()} already waiting for a score`,
     );
   return parts;
 }
 
 type Selection = JobCommandInput<"rescore_selected_preview">;
-export type RescoreSelection = (selection: Selection) => void;
+export type RescoreOpenRequest = Selection | { scope: RescoreSavedScope };
+export type RescoreSelection = (request: RescoreOpenRequest) => void;
 
 type PreviewState =
   | { kind: "loading"; scope: RescoreSavedScope }
@@ -167,13 +174,17 @@ export function RescoreSavedJobs(props: {
   useJobFinderOverlayOwnership({ active: open, close, modal: true });
 
   const openPreview = useCallback(
-    (selected: Selection | null) => {
+    (request: RescoreOpenRequest | null) => {
       openInstanceRef.current = ++dialogInstanceRef.current;
-      setScope("found");
+      const initialScope: RescoreSavedScope =
+        request && "scope" in request ? request.scope : "found";
+      const selected: Selection | null =
+        request && !("scope" in request) ? request : null;
+      setScope(initialScope);
       setSelection(selected);
       setSubmitError(null);
       setOpen(true);
-      loadPreview("found", selected);
+      loadPreview(initialScope, selected);
     },
     [loadPreview],
   );
@@ -219,7 +230,9 @@ export function RescoreSavedJobs(props: {
         id: "find-jobs-rescore",
         title:
           result.queued > 0
-            ? `Re-scoring ${plural(result.queued, "saved job")}`
+            ? scope === "missing_and_stale" && !selection
+              ? `Scoring ${plural(result.queued, "missing or stale job")}`
+              : `Re-scoring ${plural(result.queued, "saved job")}`
             : "No saved jobs needed a new score",
         ...(result.queued > 0
           ? {
@@ -255,9 +268,13 @@ export function RescoreSavedJobs(props: {
 
   const confirmLabel = preview
     ? rowCount > 0
-      ? `Re-score ${plural(rowCount, "job")}`
+      ? scope === "missing_and_stale" && !selection
+        ? `Score ${plural(rowCount, "job")}`
+        : `Re-score ${plural(rowCount, "job")}`
       : "Nothing to re-score"
-    : "Re-score jobs";
+    : scope === "missing_and_stale" && !selection
+      ? "Score jobs"
+      : "Re-score jobs";
   const parts = preview ? breakdown(preview) : [];
 
   return (

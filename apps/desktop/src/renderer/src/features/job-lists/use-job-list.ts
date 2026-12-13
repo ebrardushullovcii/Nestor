@@ -11,7 +11,10 @@ function normalizeQueryText(text: string | undefined): string {
 }
 
 /** Jobs of one stage from `list_jobs`, kept current. */
-export function useJobList(filter: JobListFilter) {
+export function useJobList(
+  filter: JobListFilter,
+  { waitingForFilter = false }: { waitingForFilter?: boolean } = {},
+) {
   const normalizedText = normalizeQueryText(filter.text);
   const queryFilter: JobListFilter =
     filter.text === undefined ? filter : { ...filter, text: normalizedText };
@@ -33,7 +36,7 @@ export function useJobList(filter: JobListFilter) {
     Pick<JobListPage, "belowFloor" | "belowFloorCapped">
   >({
     key: JSON.stringify(queryFilter),
-    pauseUpdates: Boolean(reviewText && reviewText !== settled),
+    pauseUpdates: waitingForFilter || Boolean(reviewText && reviewText !== settled),
     refreshOn: (change) => {
       if (change.stages.includes(queryFilter.stage)) return true;
       // Revising a submitted application can put it back in Shortlisted.

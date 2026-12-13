@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FormSectionsSkeleton } from "@renderer/features/job-finder/components/route-skeleton";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { useNavigate } from "react-router-dom";
 import type { DesktopBrowserState } from "@nestor/contracts";
 import { ListReadError } from "@renderer/features/job-lists";
@@ -15,20 +16,64 @@ import { useStoredSettings } from "./use-stored-settings";
 
 const RESUME_TEMPLATES = listLocalResumeTemplates();
 
+interface BrowserStateCacheEntry {
+  value: DesktopBrowserState;
+  json: string;
+}
+
+const browserStateCacheByBridge = new WeakMap<
+  object,
+  BrowserStateCacheEntry
+>();
+
 function useBrowserState(): DesktopBrowserState | null {
-  const [state, setState] = useState<DesktopBrowserState | null>(null);
+  const [state, setState] = useState<DesktopBrowserState | null>(() => {
+    const browser = window.nestor?.browser;
+    return browser ? (browserStateCacheByBridge.get(browser)?.value ?? null) : null;
+  });
+  const shownRef = useRef(false);
+  const loadedRef = useRef(false);
   useEffect(() => {
     const browser = window.nestor?.browser;
     if (!browser) return undefined;
+    const stop = browser.onStateChanged((next) => {
+      const json = JSON.stringify(next);
+      const prev = browserStateCacheByBridge.get(browser);
+      const stable = prev && prev.json === json ? prev.value : next;
+      browserStateCacheByBridge.set(browser, { value: stable, json });
+      if (shownRef.current)
+        setState((existing) => (existing === stable ? existing : stable));
+    });
+    return () => {
+      stop();
+    };
+  }, []);
+  useEffectWhileKeptRouteShown(() => {
+    const browser = window.nestor?.browser;
+    if (!browser) return undefined;
+    shownRef.current = true;
     let live = true;
-    void browser.getState().then(
-      (next) => live && setState(next),
-      () => undefined,
-    );
-    const stop = browser.onStateChanged(setState);
+    const cached = browserStateCacheByBridge.get(browser)?.value ?? null;
+    if (cached) {
+      setState((existing) => (existing === cached ? existing : cached));
+    }
+    if (!loadedRef.current) {
+      void browser.getState().then(
+        (next) => {
+          loadedRef.current = true;
+          const json = JSON.stringify(next);
+          const prev = browserStateCacheByBridge.get(browser);
+          const stable = prev && prev.json === json ? prev.value : next;
+          browserStateCacheByBridge.set(browser, { value: stable, json });
+          if (live && shownRef.current)
+            setState((existing) => (existing === stable ? existing : stable));
+        },
+        () => undefined,
+      );
+    }
     return () => {
       live = false;
-      stop();
+      shownRef.current = false;
     };
   }, []);
   return state;

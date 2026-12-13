@@ -5,12 +5,19 @@ import type {
 } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
-import { resumeStatusDetail } from "./resumes";
+import {
+  DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
+  resumeStatusDetail,
+} from "./resumes";
 
 type Entry = DailyRunReport["preparation"]["jobs"][number];
 type Outcome = Pick<Entry, "reason" | "detail">;
 type Row = Pick<Entry, "jobId" | "title" | "company" | "stage"> &
   Parameters<typeof resumeStatusDetail>[0] & {
+    level: string | null;
+    approved_at: number | null;
+    write_on_shortlist: number;
+    default_aggressive: number;
     reason: DailyPreparationReason | null;
     detail: string | null;
   };
@@ -26,6 +33,27 @@ function preparationOutcome(row: Row, skip?: ApplyJobSkip): Outcome {
   if (row.stage !== "shortlisted") return { reason: "job_moved", detail: null };
   if (row.state === "failed")
     return { reason: "resume_failed", detail: status.error };
+  if (
+    row.state === "ready" &&
+    row.level === "aggressive" &&
+    row.approved_at === null
+  )
+    return {
+      reason: "resume_approval_required",
+      detail:
+        "Review the proposed assumptions and approve this Aggressive resume before applying.",
+    };
+  if (
+    row.write_on_shortlist === 0 &&
+    (row.state === null || row.state === "queued") &&
+    (row.level === "aggressive" ||
+      (row.level === null && row.default_aggressive === 1))
+  )
+    return {
+      reason: "resume_approval_required",
+      detail:
+        "Write, review, and approve this Aggressive resume before applying.",
+    };
   if (row.state === "queued" || row.state === "writing")
     return { reason: "resume_waiting", detail: status.error };
   return { reason: "not_queued", detail: null };
@@ -48,7 +76,9 @@ export function createDailyPreparation(store: JobStore) {
         )
       )
       SELECT p.job_id AS jobId, p.reason, p.detail, j.title, j.company, j.stage,
-             r.state, r.error, r.updated_at, r.recoverable_read, r.posting_result_json
+             r.level, r.approved_at, r.state, r.error, r.updated_at, r.recoverable_read, r.posting_result_json,
+             COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) AS write_on_shortlist,
+             CASE WHEN ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE} THEN 1 ELSE 0 END AS default_aggressive
       FROM picked p JOIN jobs j ON j.id = p.job_id
       LEFT JOIN resumes r ON r.job_id = j.id AND p.reason IS NULL
       ORDER BY p.job_id`,

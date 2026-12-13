@@ -183,27 +183,49 @@ WHEN OLD.state = 'submitted' AND NEW.state <> 'submitted' AND NOT EXISTS (
 END;
 
 -- The soonest open interview or reminder, so lists sort and Home counts by it.
-CREATE TRIGGER IF NOT EXISTS tracker_next_insert AFTER INSERT ON tracker_events
-WHEN NEW.due_at IS NOT NULL BEGIN
+DROP TRIGGER IF EXISTS tracker_next_insert;
+CREATE TRIGGER tracker_next_insert AFTER INSERT ON tracker_events
+WHEN NEW.kind IN ('interview', 'reminder') AND NEW.due_at IS NOT NULL BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = NEW.job_id AND due_at IS NOT NULL AND done_at IS NULL
+    WHERE job_id = NEW.job_id AND kind IN ('interview', 'reminder')
+      AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = NEW.job_id;
 END;
-CREATE TRIGGER IF NOT EXISTS tracker_next_update AFTER UPDATE OF due_at, done_at, title ON tracker_events BEGIN
+DROP TRIGGER IF EXISTS tracker_next_update;
+CREATE TRIGGER tracker_next_update AFTER UPDATE OF due_at, done_at, title, kind ON tracker_events
+WHEN OLD.kind IN ('interview', 'reminder') OR NEW.kind IN ('interview', 'reminder') BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = NEW.job_id AND due_at IS NOT NULL AND done_at IS NULL
+    WHERE job_id = NEW.job_id AND kind IN ('interview', 'reminder')
+      AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = NEW.job_id;
 END;
-CREATE TRIGGER IF NOT EXISTS tracker_next_delete AFTER DELETE ON tracker_events
-WHEN OLD.due_at IS NOT NULL BEGIN
+DROP TRIGGER IF EXISTS tracker_next_delete;
+CREATE TRIGGER tracker_next_delete AFTER DELETE ON tracker_events
+WHEN OLD.kind IN ('interview', 'reminder') AND OLD.due_at IS NOT NULL BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = OLD.job_id AND due_at IS NOT NULL AND done_at IS NULL
+    WHERE job_id = OLD.job_id AND kind IN ('interview', 'reminder')
+      AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = OLD.job_id;
 END;
+
+-- Older builds could select a dated note or reply as the next reminder.
+-- Only repair derived dates still pointing at one of those events.
+UPDATE tracker SET (next_at, next_title) = (
+  SELECT due_at, title FROM tracker_events
+  WHERE job_id = tracker.job_id AND kind IN ('interview', 'reminder')
+    AND due_at IS NOT NULL AND done_at IS NULL
+  ORDER BY due_at, id LIMIT 1
+)
+WHERE next_at IS NOT NULL AND EXISTS (
+  SELECT 1 FROM tracker_events e
+  WHERE e.job_id = tracker.job_id AND e.due_at = tracker.next_at
+    AND e.done_at IS NULL AND e.kind NOT IN ('interview', 'reminder')
+    AND e.title = tracker.next_title
+);
 `;

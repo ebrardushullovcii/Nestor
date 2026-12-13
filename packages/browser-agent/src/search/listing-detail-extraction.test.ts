@@ -233,6 +233,26 @@ describe("extractListingDetailFromHtml", () => {
     expect(detail?.publishedWorkFacts).toEqual(workFacts);
   });
 
+  it("does not attribute another vacancy's JSON-LD date or location when URL and title do not match this page", () => {
+    const html = `<html><head><script type="application/ld+json">${JSON.stringify({
+      "@type": "JobPosting",
+      title: "VP of Enterprise Sales",
+      url: "https://board.example.test/jobs/related-999",
+      datePosted: "2026-12-12",
+      hiringOrganization: { name: "OtherCorp" },
+      jobLocation: { address: { addressCountry: "US" } },
+      description: "<p>Lead enterprise sales quotas.</p>",
+    })}</script></head><body><main><h1>Staff Backend Engineer</h1><p>Build distributed APIs in Europe.</p></main></body></html>`;
+
+    expect(
+      extractListingDetailFromHtml({
+        html,
+        url: "https://board.example.test/jobs/target-101",
+        expectedTitle: "Staff Backend Engineer",
+      }),
+    ).toBeNull();
+  });
+
   it("returns null when the page publishes no record; the model reads those", () => {
     const html = `<html><head><title>Platform Engineer | Northwind</title></head><body><main><h1>Platform Engineer</h1><p>${"You will own services and work with the team. ".repeat(40)}</p></main></body></html>`;
 

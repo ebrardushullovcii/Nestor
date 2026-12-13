@@ -22,6 +22,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAssistantNeedsView } from "@renderer/features/job-lists/use-assistant-list-view";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
@@ -395,10 +396,12 @@ function Workbench(
                   Try again
                 </Button>
               </div>
-            ) : pending ? (
-              <p role="status" className="text-sm text-foreground-soft">
-                Checking applications…
-              </p>
+            ) : pending && (props.workbench.triage || props.workbench.error) ? (
+              <LoadingPlaceholder>
+                <p role="status" className="text-sm text-foreground-soft">
+                  Checking applications…
+                </p>
+              </LoadingPlaceholder>
             ) : null}
             {uncertain.rows.length ? (
               <UncertainSendsCard
@@ -1430,6 +1433,7 @@ function NeedsYouList(props: NeedsViewProps) {
   // Until the counts are read, the rows read so far are the only count
   // there is: never an all-clear beside items that wait.
   const blocked = text || kind || employer || !countsKnown ? total : totalTasks;
+  const hasProgress = queues.progress.length > 0;
   const summary =
     tab === "tasks" ? (
       <span className="tabular-nums">
@@ -1444,7 +1448,7 @@ function NeedsYouList(props: NeedsViewProps) {
               (counts.parked || readyCount || uncertainCount)
             ? `${plural(allItems, "item", "items")}${counts.parked ? ` · ${counts.parked} parked` : ""}`
             : blocked + (employer ? 0 : accountNeeds.length) === 0
-              ? readyCount || uncertainCount
+              ? readyCount || uncertainCount || hasProgress
                 ? "No blocked steps"
                 : "Nothing needs you"
               : `${plural(blocked + (employer ? 0 : accountNeeds.length), "item needs", "items need")} you`}
@@ -1781,6 +1785,7 @@ function NeedsYouList(props: NeedsViewProps) {
       }
     >
       <ListDetailLayout
+        detailId={LIST_DETAIL_REGION_ID}
         sheet={{
           open: showingSheet,
           onClose: sheet.close,
@@ -1789,6 +1794,9 @@ function NeedsYouList(props: NeedsViewProps) {
           <ListPane<Item>
             activeId={readyRow ? null : activeId}
             fillStacked
+            // The first read paints its rows' placeholders at once; later
+            // tab and filter switches keep the short wait.
+            immediatePlaceholder={!list.countsKnown}
             label={
               tab === "tasks" ? "Things needing you" : "Saved form answers"
             }
@@ -1937,7 +1945,7 @@ function NeedsYouList(props: NeedsViewProps) {
                     onClick: () => setEmployerFilter(""),
                   }}
                   detail={`No unresolved Needs you items remain for ${employer}.`}
-                  title={`All caught up for ${employer}`}
+                  title={hasProgress ? `No more questions or site steps for ${employer}` : `All caught up for ${employer}`}
                 />
               ) : tab === "tasks" && readyCount > 0 ? (
                 <div
@@ -1945,7 +1953,7 @@ function NeedsYouList(props: NeedsViewProps) {
                   data-needs-ready-summary
                 >
                   <p>
-                    Nothing is blocked.{" "}
+                    {!hasProgress && "Nothing is blocked. "}
                     {readyCount === 1
                       ? "1 application is"
                       : `${readyLabel} applications are`}{" "}
@@ -1961,6 +1969,15 @@ function NeedsYouList(props: NeedsViewProps) {
                     Review and send
                   </Button>
                 </div>
+              ) : tab === "tasks" && hasProgress ? (
+                <ListEmpty
+                  action={{
+                    label: "See applications",
+                    onClick: () => void navigateTo("/job-finder/applications"),
+                  }}
+                  title="No more questions or site steps"
+                  detail="Check Application progress above for the next step on each form."
+                />
               ) : tab === "tasks" ? (
                 <ListEmpty
                   action={{
@@ -2124,7 +2141,7 @@ function NeedsYouList(props: NeedsViewProps) {
               </EmptyPane>
             ) : tab === "tasks" && site ? (
               <section
-                id="list-detail"
+                id={LIST_DETAIL_REGION_ID}
                 aria-label="Site sign-in"
                 data-needs-detail-id={activeId}
                 className="surface-panel-shell overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"

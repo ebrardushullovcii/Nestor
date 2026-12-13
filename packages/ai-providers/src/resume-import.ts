@@ -176,7 +176,7 @@ function sortBlocksForStructuredExtraction(
   });
 }
 
-const stageTargetSections: Record<
+export const resumeImportTargetSectionsByStage: Record<
   ResumeImportExtractionStage,
   readonly ResumeImportTargetSection[]
 > = {
@@ -325,7 +325,7 @@ export function sanitizeStageCandidates(
   const validBlockIds = new Set(
     input.documentBundle.blocks.map((block) => block.id),
   );
-  const validSections = new Set(stageTargetSections[input.stage]);
+  const validSections = new Set(resumeImportTargetSectionsByStage[input.stage]);
 
   const candidates = output.candidates.flatMap((candidate) => {
     if (!validSections.has(candidate.target.section)) {

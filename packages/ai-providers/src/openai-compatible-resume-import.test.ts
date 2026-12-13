@@ -140,6 +140,7 @@ describe("extractOpenAiCompatibleResumeImportStage", () => {
       reasoningEffort: "high",
       fetchModelJson: (_operation, prompt, payload, options) => {
         expect(prompt).toContain("Read education and credentials first");
+        expect(prompt).toContain("Keep unfinished training out of certifications");
         expect(prompt).toContain(
           "Education, Academic Background, Qualifications, Degrees, Training",
         );
@@ -386,9 +387,17 @@ test("all four stages cache the same saved context and ordered blocks", async ()
       fetchModelJson: (_operation, _prompt, payload, options) => {
         const lead = options?.promptCache?.stableLead;
         expect(lead).toContain(JSON.stringify(documentBundle.blocks[0]!.text));
+        expect(payload).not.toHaveProperty("existingProfile.baseResume.storagePath");
+        expect(payload).not.toHaveProperty("existingProfile.baseResume.sha256");
         leads.add(lead!);
         const suffix = JSON.stringify({
           stage,
+          requestedSections: {
+            identity_summary: ["identity", "contact", "location", "search_preferences", "work_eligibility"],
+            experience: ["experience"],
+            background: ["education", "certification", "link", "project", "language", "skill"],
+            shared_memory: ["narrative", "proof_point", "answer_bank", "application_identity"],
+          }[stage],
           ...(stage === "background"
             ? { fullText: documentBundle.fullText }
             : {}),
@@ -489,8 +498,15 @@ describe("round-three resume context and extraction instructions", () => {
       if (stage === "identity_summary") {
         // R3-020, R3-053, R3-086, R3-096: preserve header identity and goals.
         expect(prompt).toMatch(/contact.header name/);
+        expect(prompt).toContain("contact.email");
+        expect(prompt).toContain("contact.phone");
+        expect(prompt).toContain("location.currentCity");
+        expect(prompt).toContain("search_preferences.targetRoles");
+        expect(prompt).toContain("search_preferences.locations");
         expect(prompt).toContain("both onsite and remote");
         expect(prompt).toContain("headline roles");
+        expect(prompt).toContain("only when the person presents them as roles they seek");
+        expect(prompt).toContain("alone do not state a search goal");
         expect(prompt).toContain("Deutschland to Germany");
       } else if (stage === "experience") {
         expect(prompt).toContain(

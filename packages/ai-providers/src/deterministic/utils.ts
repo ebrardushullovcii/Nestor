@@ -115,26 +115,39 @@ export function extractFirstUrl(
   return match?.[0] ?? null;
 }
 
-export function normalizeResumeSectionHeading(line: string): string {
+export function stripMarkdownHeadingDecorations(line: string): string {
   return cleanLine(line)
+    .replace(/^#+\s*/, "")
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)$/, "$1")
+    .trim();
+}
+
+export function normalizeResumeSectionHeading(line: string): string {
+  return stripMarkdownHeadingDecorations(line)
     .replace(/[:\-–—]+$/g, "")
     .trim()
     .toUpperCase();
 }
 
 export function isResumeSectionHeading(line: string): boolean {
-  const normalized = normalizeResumeSectionHeading(line);
+  const cleaned = stripMarkdownHeadingDecorations(line);
+  const normalized = normalizeResumeSectionHeading(cleaned);
 
   return (
     resumeSectionHeadings.has(normalized) ||
-    experienceSectionHeadingPattern.test(line.trim()) ||
-    nonExperienceSectionHeadingPattern.test(line.trim())
+    experienceSectionHeadingPattern.test(cleaned) ||
+    nonExperienceSectionHeadingPattern.test(cleaned)
   );
+}
+
+export interface FindSectionBodyOptions {
+  allowSubheading?: (line: string, upcomingLines: readonly string[]) => boolean;
 }
 
 export function findSectionBodyLines(
   lines: readonly string[],
   heading: string,
+  options?: FindSectionBodyOptions,
 ): string[] {
   const normalizedHeading = normalizeResumeSectionHeading(heading);
   const startIndex = lines.findIndex(
@@ -147,8 +160,12 @@ export function findSectionBodyLines(
 
   const body: string[] = [];
 
-  for (const line of lines.slice(startIndex + 1)) {
-    if (isResumeSectionHeading(line)) {
+  for (let index = startIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (
+      isResumeSectionHeading(line) &&
+      !options?.allowSubheading?.(line, lines.slice(index + 1))
+    ) {
       break;
     }
 
@@ -161,9 +178,10 @@ export function findSectionBodyLines(
 export function findSectionBodyLinesByAliases(
   lines: readonly string[],
   aliases: readonly string[],
+  options?: FindSectionBodyOptions,
 ): string[] {
   for (const alias of aliases) {
-    const body = findSectionBodyLines(lines, alias);
+    const body = findSectionBodyLines(lines, alias, options);
 
     if (body.length > 0) {
       return body;
@@ -171,6 +189,43 @@ export function findSectionBodyLinesByAliases(
   }
 
   return [];
+}
+
+export function findAllSectionBodiesByAliases(
+  lines: readonly string[],
+  aliases: readonly string[],
+  options?: FindSectionBodyOptions,
+): Array<{ heading: string; lines: string[] }> {
+  const aliasSet = new Set(
+    aliases.map((alias) => normalizeResumeSectionHeading(alias)),
+  );
+  const sections: Array<{ heading: string; lines: string[] }> = [];
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const normalized = normalizeResumeSectionHeading(line);
+    if (!aliasSet.has(normalized)) {
+      continue;
+    }
+
+    const body: string[] = [];
+    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+      const candidate = lines[cursor] ?? "";
+      if (
+        isResumeSectionHeading(candidate) &&
+        !options?.allowSubheading?.(candidate, lines.slice(cursor + 1))
+      ) {
+        break;
+      }
+      body.push(candidate);
+    }
+
+    if (body.length > 0) {
+      sections.push({ heading: normalized, lines: body });
+    }
+  }
+
+  return sections;
 }
 
 export function titleCaseWords(value: string): string {

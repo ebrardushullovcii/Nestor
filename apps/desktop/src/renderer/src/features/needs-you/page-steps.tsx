@@ -448,8 +448,8 @@ function PageStep(props: {
               : task.blockedUrl
                 ? "Use Nestor to review the page. Finish in your browser, then record the result here."
                 : props.openInNestor === false
-                  ? "This step is no longer open in Nestor. You can reopen it here."
-                  : "Opened in Nestor's browser. Finish the step there, then press Done — check now.")}
+                  ? "This step is no longer open in Nestor. Any sign-in you finished stays kept on this device — you can reopen this page here."
+                  : "Opened in Nestor's browser. Use Hide (not Close browser) to step back without losing the form, return from the Browser button at the top, then press Done — check now.")}
         </p>
       ) : null}
     </article>

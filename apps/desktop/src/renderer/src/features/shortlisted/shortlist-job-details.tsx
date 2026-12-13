@@ -13,6 +13,7 @@ import {
   PostingDates,
   RelatedPostings,
 } from "@renderer/features/job-lists/job-evidence";
+import { EXCLUSION_KIND_LABEL, POSTING_LABEL } from "./resume-format";
 
 /** Use the same loaded record as the resume, including its fit and the employer's words. */
 export function ShortlistJobDetails({
@@ -39,7 +40,12 @@ export function ShortlistJobDetails({
           className="grid gap-1 border-b border-(--surface-panel-border) pb-3"
           role="status"
         >
-          <h3 className="font-semibold text-foreground">Last posting check</h3>
+          <h3 className="font-semibold text-foreground">
+            {POSTING_LABEL[postingResult.category]}
+            {postingResult.exclusionKind
+              ? ` · ${EXCLUSION_KIND_LABEL[postingResult.exclusionKind]}`
+              : ""}
+          </h3>
           <p className="whitespace-pre-line">{postingResult.reason}</p>
           <p className="text-foreground-muted">
             Nestor stopped before writing. If the details have changed, recheck

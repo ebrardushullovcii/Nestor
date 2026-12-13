@@ -1,4 +1,5 @@
 import {
+  APPLICATION_NOT_SENT_BY_PERSON,
   ApplicationAuthorityEnvelopeSchema,
   ApprovedApplicationAnswerSnapshotSchema,
   SubmissionArmedMarkerSchema,
@@ -22,7 +23,9 @@ import {
   finalizeConfirmedSubmissionProjection,
   invalidateEmployerFits,
 } from "./confirmed-submission-details";
+import { isOwnApplicationAttemptLineage } from "./application-send-review";
 import type { JobStore } from "./job-store";
+import { confirmedSendTimestampMs } from "./sent-postings";
 
 /**
  * What the send guards decide from: who may send what (authorities), each
@@ -249,25 +252,64 @@ export function createSendGuards(store: JobStore): SendGuards {
         // Use the job index, retaining exact text identity for legacy IDs.
         // A stop ends browser work, not a send already in flight. Only
         // settle a stopped row still pointing at the receipt being resolved.
-        const application =
-          sql(`SELECT id, job_id, attempt, state FROM applications
+        const candidate =
+          sql(`SELECT id, job_id, attempt, state, submission_outcome_id,
+            CASE WHEN json_valid(submission_outcome_json)
+              THEN json_extract(submission_outcome_json, '$.id') END AS json_outcome_id
+          FROM applications
           WHERE job_id = ? AND CAST(job_id AS TEXT) = ? AND 'application_' || id = ?
-            AND ((submission_outcome_id = ? AND (state IN ('submitted', 'uncertain', 'failed')
-              OR (state = 'stopped' AND submitted_at IS NULL AND ? = 'outcome_uncertain')))
+            AND (
+              ((submission_outcome_id = ?
+                OR (submission_outcome_id IS NULL AND json_valid(submission_outcome_json)
+                  AND json_extract(submission_outcome_json, '$.id') = ?))
+                AND (state IN ('submitted', 'uncertain', 'failed')
+                  OR (state = 'stopped' AND submitted_at IS NULL AND ? = 'outcome_uncertain')))
+              OR (state IN ('stopped', 'failed', 'uncertain') AND submitted_at IS NULL
+                AND ? = 'submitted' AND ? = 'application_run_' || id)
               OR (state = 'needs_you' AND posting_closed = 0 AND submitted_at IS NULL
                 AND ? = 'submitted' AND ? = 'application_run_' || id
-                AND ? = 'application_' || id || '_attempt_' || attempt))`).get(
+                AND ? = 'application_' || id || '_attempt_' || attempt)
+            )`).get(
             outcome.jobId,
             outcome.jobId,
             outcome.applicationRecordId,
             previous.id,
+            previous.id,
             previous.outcome,
+            outcome.outcome,
+            outcome.runId,
             outcome.outcome,
             outcome.runId,
             outcome.resultId,
           ) as
-            | { id: number; job_id: number; attempt: number; state: string }
+            | {
+                id: number;
+                job_id: number;
+                attempt: number;
+                state: string;
+                submission_outcome_id: string | null;
+                json_outcome_id: string | null;
+              }
             | undefined;
+        const matchedByOutcomeId =
+          candidate !== undefined &&
+          (candidate.submission_outcome_id === previous.id ||
+            (candidate.submission_outcome_id === null &&
+              candidate.json_outcome_id === previous.id));
+        const application =
+          candidate &&
+          (matchedByOutcomeId ||
+            candidate.state === "needs_you" ||
+            isOwnApplicationAttemptLineage(
+              {
+                id: candidate.id,
+                jobId: candidate.job_id,
+                attempt: candidate.attempt,
+              },
+              outcome,
+            ))
+            ? candidate
+            : undefined;
         if (!application) {
           // An older key can be settled or undone while the application
           // retains a separate receipt. Refresh the projected list and badge.
@@ -306,13 +348,44 @@ export function createSendGuards(store: JobStore): SendGuards {
               : receipt.outcome === "outcome_uncertain"
                 ? "uncertain"
                 : "failed";
+        const sameCallHistory =
+          stateAfter === "submitted"
+            ? state.submissionOutcomeRecords.filter(
+                (record) =>
+                  record.jobId === receipt.jobId &&
+                  record.idempotencyKey === receipt.idempotencyKey,
+              )
+            : [];
+        const confirmedMs =
+          stateAfter === "submitted"
+            ? confirmedSendTimestampMs(receipt, sameCallHistory)
+            : Number.NaN;
         const submittedAtMs =
           stateAfter === "submitted"
-            ? Date.parse(receipt.verifiedAt ?? receipt.attemptedAt)
+            ? Number.isFinite(confirmedMs)
+              ? confirmedMs
+              : Date.parse(receipt.verifiedAt ?? receipt.attemptedAt)
+            : null;
+        const fallbackNotSentError =
+          receipt.outcome === "not_submitted" &&
+          (stateAfter === "failed" || stateAfter === "stopped")
+            ? receipt.evidence.some(
+                (entry) => entry.kind === "operator_confirmation",
+              )
+              ? APPLICATION_NOT_SENT_BY_PERSON
+              : (receipt.evidence
+                  .map((entry) => entry.summary.trim())
+                  .find(Boolean) ??
+                receipt.browserAction?.detail?.trim() ??
+                null)
             : null;
         sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
           disposition = CASE WHEN state = 'needs_you' OR ? THEN NULL ELSE disposition END,
-          error = CASE WHEN state = 'needs_you' OR ? THEN NULL ELSE error END,
+          error = CASE
+            WHEN state = 'needs_you' OR ? THEN NULL
+            WHEN ? IS NOT NULL AND (error IS NULL OR trim(error) = '') THEN ?
+            ELSE error
+          END,
           posting_closed = CASE WHEN ? THEN 0 ELSE posting_closed END,
           submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?`).run(
           stateAfter,
@@ -320,6 +393,8 @@ export function createSendGuards(store: JobStore): SendGuards {
           Date.parse(updatedAt),
           Number(stateAfter === "submitted"),
           Number(stateAfter === "submitted"),
+          fallbackNotSentError,
+          fallbackNotSentError,
           Number(stateAfter === "submitted"),
           receipt.id,
           JSON.stringify(receipt),
@@ -348,6 +423,20 @@ export function createSendGuards(store: JobStore): SendGuards {
           searchId: null,
         });
       },
+      (previous) =>
+        Boolean(
+          sql(`SELECT 1 FROM applications
+            WHERE job_id = ? AND CAST(job_id AS TEXT) = ? AND 'application_' || id = ?
+              AND (submission_outcome_id = ?
+                OR (submission_outcome_id IS NULL AND json_valid(submission_outcome_json)
+                  AND json_extract(submission_outcome_json, '$.id') = ?))`).get(
+            previous.jobId,
+            previous.jobId,
+            previous.applicationRecordId,
+            previous.id,
+            previous.id,
+          ),
+        ),
     ),
     ...createApplicationAnswerSnapshotRepositoryMethods(stateStore),
   };

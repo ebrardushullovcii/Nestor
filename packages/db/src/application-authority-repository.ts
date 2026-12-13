@@ -18,11 +18,13 @@ import {
 
 import type {
   ApplicationAuthorityRepository,
+  KeylessOutcomeRevisionResult,
   SendGuardState,
   SubmissionAttemptArmBlockReason,
   SubmissionAttemptArmResult,
   SubmissionOutcomeResolutionResult,
 } from "./application-authority-repository-types";
+import { selectEffectiveSendOutcomes } from "./job-store/sent-postings";
 
 /** Optional indexed narrowing for reads only. Mutations always see full collections. */
 export interface SendGuardReadScope {
@@ -324,6 +326,7 @@ export function createApplicationAuthorityRepositoryMethods(
     outcome: SubmissionOutcomeRecord,
     updatedAt: string,
   ) => void,
+  hasRowOnlyOutcome?: (previousOutcome: SubmissionOutcomeRecord) => boolean,
 ): ApplicationAuthorityRepository {
   return {
     async listApplicationAuthorityEnvelopes(options) {
@@ -1088,6 +1091,134 @@ export function createApplicationAuthorityRepositoryMethods(
             previousOutcome,
             outcome: resolution.outcome,
             idempotency: resolvedIdempotency,
+          };
+        }),
+      );
+    },
+    async reviseKeylessSubmissionOutcome(input) {
+      await Promise.resolve();
+      const previousOutcome = SubmissionOutcomeRecordSchema.parse(
+        structuredClone(input.previousOutcome),
+      );
+      const outcome = SubmissionOutcomeRecordSchema.parse(
+        structuredClone(input.outcome),
+      );
+      const revisedAt =
+        input.revisedAt !== undefined
+          ? IsoDateTimeSchema.parse(input.revisedAt)
+          : (outcome.verifiedAt ??
+            outcome.evidence[0]?.observedAt ??
+            new Date().toISOString());
+      return structuredClone(
+        store.mutate((state): KeylessOutcomeRevisionResult => {
+          if (outcome.id === previousOutcome.id) {
+            return {
+              status: "blocked",
+              previousOutcome,
+              outcome: null,
+            };
+          }
+          const existingKey =
+            state.submissionIdempotencyRecords.find(
+              (value) =>
+                value.idempotencyKey === previousOutcome.idempotencyKey ||
+                value.preflightId === previousOutcome.preflightId,
+            ) ?? null;
+          if (existingKey !== null) {
+            return {
+              status: "has_ledger_key",
+              previousOutcome,
+              outcome: null,
+            };
+          }
+          const lineageMatches =
+            previousOutcome.preflightId === outcome.preflightId &&
+            previousOutcome.idempotencyKey === outcome.idempotencyKey &&
+            previousOutcome.authorityEnvelopeId ===
+              outcome.authorityEnvelopeId &&
+            previousOutcome.authorityRevision === outcome.authorityRevision &&
+            previousOutcome.runId === outcome.runId &&
+            previousOutcome.jobId === outcome.jobId &&
+            previousOutcome.resultId === outcome.resultId &&
+            previousOutcome.applicationRecordId === outcome.applicationRecordId;
+          if (!lineageMatches) {
+            return {
+              status: "blocked",
+              previousOutcome,
+              outcome: null,
+            };
+          }
+
+          const sameCallRecords = state.submissionOutcomeRecords.filter(
+            (record) =>
+              record.jobId === previousOutcome.jobId &&
+              record.idempotencyKey === previousOutcome.idempotencyKey,
+          );
+          const effective =
+            sameCallRecords.length > 0
+              ? (selectEffectiveSendOutcomes(
+                  sameCallRecords.map((record, index) => ({
+                    id: record.id,
+                    jobId: record.jobId,
+                    outcome: record.outcome,
+                    idempotencyKey: record.idempotencyKey,
+                    preflightId: record.preflightId,
+                    attemptedAt: record.attemptedAt,
+                    verifiedAt: record.verifiedAt,
+                    evidence: record.evidence,
+                    rowOrder: index,
+                    item: record,
+                  })),
+                  [],
+                )[0] ?? null)
+              : null;
+
+          const alreadyResolved =
+            state.submissionOutcomeRecords.find(
+              (value) => value.id === outcome.id,
+            ) ?? null;
+          if (alreadyResolved !== null) {
+            if (
+              sameValue(alreadyResolved, outcome) &&
+              effective?.id === alreadyResolved.id
+            ) {
+              return {
+                status: "duplicate",
+                previousOutcome,
+                outcome: alreadyResolved,
+              };
+            }
+            return {
+              status: "blocked",
+              previousOutcome: effective ?? previousOutcome,
+              outcome: alreadyResolved,
+            };
+          }
+
+          if (sameCallRecords.length === 0) {
+            if (hasRowOnlyOutcome && !hasRowOnlyOutcome(previousOutcome)) {
+              return {
+                status: "missing",
+                previousOutcome: null,
+                outcome: null,
+              };
+            }
+            // Persist the exact recorded prior proof before appending the revision.
+            state.submissionOutcomeRecords.push(previousOutcome);
+          } else if (effective?.id !== previousOutcome.id) {
+            return {
+              status: "stale",
+              previousOutcome: effective,
+              outcome: null,
+            };
+          }
+
+          state.submissionOutcomeRecords.push(outcome);
+          projectRevisedOutcome?.(state, previousOutcome, outcome, revisedAt);
+          return {
+            status: "recorded",
+            previousOutcome,
+            outcome,
           };
         }),
       );

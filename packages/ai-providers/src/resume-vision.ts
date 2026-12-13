@@ -545,6 +545,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
                 'Use a target object with section, key, and recordId: for example {"section":"identity","key":"fullName","recordId":null}. Never return a bare field name such as "fullName" or a bare section such as "experience" as the target.',
                 'For an experience, education, certification, link, project, or language record, use its section and key "record". Keep separate records as separate candidates.',
                 "visualEvidence must be an array of objects with pageNumber, regionHint, confidence, and uncertaintyNotes. Cite the actual page shown, and use notes and alternatives arrays.",
+                "The resume can be in any language and as short as a name and one detail. You decide whether the pages are a person's resume, CV or professional profile. If they are not, return no candidates and say in notes what they are.",
               ].join(" "),
             },
             {

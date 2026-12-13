@@ -6,6 +6,7 @@ import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { StatusBadge } from "../status-badge";
 import { readActivityFeedNow } from "../../lib/use-activity-feed";
+import { useDeviceOffline } from "../../lib/use-device-offline";
 import {
   describeMove,
   describeMovedOn,
@@ -170,6 +171,7 @@ export function ActivityPanel(props: {
   onOpen: (href: string) => void;
 }) {
   const [clearedIds, setClearedIds] = useState(readClearedIds);
+  const offline = useDeviceOffline();
   if (!props.feed)
     return props.failed ? (
       <p
@@ -189,7 +191,7 @@ export function ActivityPanel(props: {
     ) : (
       <ActivityPanelSkeleton />
     );
-  const { running, finished } = toActivityItems(props.feed);
+  const { running, finished } = toActivityItems(props.feed, offline);
   const visibleFinished = finished.filter((item) => !clearedIds.has(item.id));
   const open = (item: ActivityItem) => props.onOpen(item.href);
 

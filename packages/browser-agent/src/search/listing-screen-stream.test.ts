@@ -418,3 +418,80 @@ test("old policy rejections are reconsidered rather than hiding newly ambiguous 
   expect(result.related).toEqual([listing]);
   expect(chatWithTools).toHaveBeenCalledTimes(1);
 });
+
+test("screenCards attributes known employer ATS cards separately from unknown-provenance board cards", async () => {
+  const atsCard: ListingCard = {
+    url: "https://jobs.ashbyhq.com/exampleco/eu-req",
+    title: "Backend Engineer",
+    text: "Backend Engineer\nRemote",
+    cardFingerprint: "ats-eu",
+    sourceId: "exampleco",
+    sourceLabel: "ExampleCo",
+    providerFacts: {
+      company: "ExampleCo",
+      location: "Europe",
+      workModes: ["remote"],
+      employmentType: "FullTime",
+      salaryText: null,
+      applyUrl: null,
+      postedAt: null,
+    },
+  };
+  const boardCard: ListingCard = {
+    url: "https://board.example.test/jobs/42",
+    title: "Backend Engineer",
+    text: "Backend Engineer\nRemote",
+    locationHint: "Europe",
+    cardFingerprint: "board-eu",
+    sourceId: "board",
+    sourceLabel: "Board",
+  };
+  expect(professionEvidence(atsCard)).toContain("Employer ATS: ashby");
+  expect(professionEvidence(atsCard)).toContain(
+    "Employer ATS location: Europe",
+  );
+  expect(professionEvidence(boardCard)).not.toContain("Employer ATS:");
+  expect(professionEvidence(boardCard)).toContain("Location: Europe");
+
+  const captured: Array<{ system: string; user: string }> = [];
+  await screenCards({
+    cards: [atsCard, boardCard],
+    goals: {
+      ...goals,
+      workPlaces: {
+        currentCountry: "United States",
+        workEligibility: {
+          authorizedWorkCountries: ["United States"],
+          requiresVisaSponsorship: false,
+          willingToRelocate: false,
+          willingToTravel: false,
+          preferredRelocationRegions: [],
+          remoteEligible: true,
+        },
+      },
+    },
+    client: {
+      chatWithTools: (messages) => {
+        captured.push({
+          system: messages[0].content,
+          user: messages[1].content,
+        });
+        return Promise.resolve({
+          content: JSON.stringify({
+            keep: [
+              { index: 0, verdict: 0 },
+              { index: 1, verdict: 1 },
+            ],
+          }),
+        });
+      },
+    },
+  });
+  expect(captured).toHaveLength(1);
+  expect(captured[0].system).toContain("Employer ATS:");
+  expect(captured[0].system).toContain(
+    "Do not dismiss an employer ATS header as a board label",
+  );
+  expect(captured[0].user).toContain("Employer ATS: ashby");
+  expect(captured[0].user).toContain("Employer ATS location: Europe");
+});

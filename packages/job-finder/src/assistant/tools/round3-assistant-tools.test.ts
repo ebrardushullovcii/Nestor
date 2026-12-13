@@ -44,7 +44,7 @@ function context(
   });
 }
 
-it("R3-120 tells the model that scans have no readable text and extraction can fail", async () => {
+it("R3-120 tells the model that scans may need OCR and extraction can fail", async () => {
   const { importResumeTool, readDocumentTool } =
     await import("./profile-tools");
   for (const copy of [
@@ -52,9 +52,8 @@ it("R3-120 tells the model that scans have no readable text and extraction can f
     importResumeTool.description,
     readDocumentTool.description,
   ]) {
-    expect(copy.toLowerCase()).toContain(
-      "scanned image pdfs have no readable text",
-    );
+    expect(copy.toLowerCase()).toContain("image-only pdfs lack embedded text");
+    expect(copy).toContain("OCR");
     expect(copy).toContain("Markdown");
   }
   expect(ASSISTANT_SYSTEM_PROMPT).toContain(

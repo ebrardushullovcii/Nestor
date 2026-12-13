@@ -7,7 +7,9 @@ import {
   JobFinderSettingsSchema,
   JobSearchPreferencesSchema,
   ProfileSetupStateSchema,
+  RESUME_IMPORT_AI_UNAVAILABLE,
   ResumeDocumentBundleSchema,
+  ResumeImportRunSchema,
   ResumeSourceDocumentSchema,
   SetJobFinderActivityControlInputSchema,
   UpdateAiBehaviorInputSchema,
@@ -50,8 +52,10 @@ import { resolvePendingReviewItemsAfterExplicitSave } from "./internal/profile-s
 import {
   deriveAndPersistProfileSetupState,
   landProfileSetupAfterImport,
+  readCurrentResumeImportRun,
 } from "./internal/profile-workspace-state";
 import {
+  NO_USABLE_RESUME_MESSAGE,
   isResumeImportActiveInProcess,
   runResumeImportWorkflow,
 } from "./internal/resume-import-workflow";
@@ -216,7 +220,7 @@ export function createProfileService(options: ProfileServiceOptions) {
       profile,
       searchPreferences,
       latestResumeImportRunId:
-        (await repository.getLatestResumeImportRun())?.id ?? null,
+        (await readCurrentResumeImportRun(repository, profile))?.id ?? null,
     });
   }
 
@@ -322,6 +326,13 @@ export function createProfileService(options: ProfileServiceOptions) {
   // Needs you. Before this, a new person's import was the one piece of work
   // nothing picked up, and "check now" said nothing was waiting.
   const access = options.aiAccess ?? APP_AI_ACCESS;
+  // Re-reading a saved document and imports started by the assistant skip the
+  // desktop file picker. Both must leave a working profile intact without AI.
+  function requireResumeReader(): void {
+    if (!options.aiClient.getStatus("writing").ready) {
+      throw new Error(RESUME_IMPORT_AI_UNAVAILABLE);
+    }
+  }
   let stopWaitingOnAccess: (() => void) | null = null;
   function stopWaitingForAccess(): void {
     stopWaitingOnAccess?.();
@@ -345,7 +356,11 @@ export function createProfileService(options: ProfileServiceOptions) {
     if (!unread) return;
     stopWaitingForAccess();
     const start = (): boolean => {
-      if (importStop.signal.aborted) return false;
+      if (
+        importStop.signal.aborted ||
+        !options.aiClient.getStatus("writing").ready
+      )
+        return false;
       stopWaitingForAccess();
       void readAgain().catch((error: unknown) => {
         console.warn("[JobFinder] Reading the resume again failed.", error);
@@ -355,7 +370,7 @@ export function createProfileService(options: ProfileServiceOptions) {
     const stopHearing = access.onChange((status) => {
       if (status === "available") start();
     });
-    const stopChecking = access.onRecheck(start);
+    const stopChecking = access.onRecheck(start, ["writing"]);
     stopWaitingOnAccess = () => {
       stopHearing();
       stopChecking();
@@ -423,6 +438,7 @@ export function createProfileService(options: ProfileServiceOptions) {
       visionArtifact?: ResumeImportVisionArtifact;
       signal?: AbortSignal;
     }): Promise<void> {
+      requireResumeReader();
       stopWaitingForAccess();
       return trackImport(input.signal, async (signal) => {
         const baseResume = ResumeSourceDocumentSchema.parse(input.baseResume);
@@ -432,6 +448,34 @@ export function createProfileService(options: ProfileServiceOptions) {
         const searchPreferences = await repository.getSearchPreferences();
         const atStart = await repository.getProfileWithRevision();
         if (!baseResume.textContent && !input.visionArtifact?.pages.length) {
+          if (
+            documentBundle.sourceFileKind !== "pdf" &&
+            Boolean(atStart.profile.baseResume.textContent?.trim())
+          ) {
+            const now = new Date().toISOString();
+            const failedRun = ResumeImportRunSchema.parse({
+              id: `resume_import_run_${Date.now()}`,
+              sourceResumeId: baseResume.id,
+              sourceResumeFileName: baseResume.fileName,
+              trigger: "import",
+              status: "failed",
+              failureKind: "invalid_document",
+              startedAt: now,
+              completedAt: now,
+              errorMessage: NO_USABLE_RESUME_MESSAGE,
+              warnings: uniqueStrings([
+                ...baseResume.analysisWarnings,
+                ...documentBundle.warnings,
+                ...(input.importWarnings ?? []),
+              ]),
+            });
+            await repository.replaceResumeImportRunArtifacts({
+              run: failedRun,
+              documentBundles: [documentBundle],
+              fieldCandidates: [],
+            });
+            throw new Error(NO_USABLE_RESUME_MESSAGE);
+          }
           const warnings = uniqueStrings([
             ...baseResume.analysisWarnings,
             ...documentBundle.warnings,
@@ -484,6 +528,7 @@ export function createProfileService(options: ProfileServiceOptions) {
     },
 
     async analyzeProfileFromResume(): Promise<void> {
+      requireResumeReader();
       stopWaitingForAccess();
       return trackImport(undefined, async (signal) => {
         const [atStart, searchPreferences] = await Promise.all([

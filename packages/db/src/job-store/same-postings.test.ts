@@ -1793,3 +1793,195 @@ it("never collapses distinct listings behind a generic portal sharing only bare 
   expect(hashPosting.added).toHaveLength(1);
   expect(hashPosting.merged).toEqual(hashPosting.added);
 });
+
+it("merges exact unique ATS targets across different board titles and agency/client aliases without over-merging ambiguous portals", () => {
+  const store = open();
+  const now = Date.now();
+
+  // Family 1A: Same unique Greenhouse posting ID across two boards with different titles
+  // (/cloudmsg/jobs/7776635/confirmation vs /cloudmsg/jobs/7776635).
+  const [msgFirst] = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        company: "CloudMsg Inc",
+        title: "Senior Software Engineer, Product/AI",
+        url: "https://board-a.test/listings/cloudmsg-product-ai",
+        applyUrl:
+          "https://job-boards.greenhouse.test/cloudmsg/jobs/7776635/confirmation",
+        sourceId: "board-a",
+      }),
+    ],
+  }).added as [number];
+  const msgSecond = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        company: "CloudMsg Inc",
+        title: "Senior Software Engineer, Full Stack",
+        url: "https://board-b.test/companies/cloudmsg/jobs/senior-full-stack",
+        applyUrl: "https://job-boards.greenhouse.test/cloudmsg/jobs/7776635",
+        sourceId: "board-b",
+      }),
+    ],
+  });
+  expect(msgSecond.added).toEqual([]);
+  expect(msgSecond.ids).toEqual([msgFirst]);
+
+  // Family 1B: Agency vs client alias names sharing an identical Ashby UUID path.
+  const sharedUuid = "71b3c435-3520-4eae-b95a-aca9be76739f";
+  const [agencyJob] = store.saveFoundJobs({
+    searchId: "s3",
+    jobs: [
+      posting({
+        company: "TalentAgency Inc.",
+        title: "Senior FullStack Developer",
+        url: "https://board-a.test/companies/talentagency/jobs/senior-fullstack",
+        applyUrl: `https://jobs.ashbyhq.test/talentagency/${sharedUuid}/application`,
+        sourceId: "board-a",
+      }),
+    ],
+  }).added as [number];
+  const clientAlias = store.saveFoundJobs({
+    searchId: "s4",
+    jobs: [
+      posting({
+        company: "ClientBrand",
+        title: "Senior Full Stack Developer",
+        url: "https://board-b.test/job/senior-full-stack-developer-talentagency/",
+        applyUrl: `https://jobs.ashbyhq.test/talentagency/${sharedUuid}/application?utm_source=board-b`,
+        sourceId: "board-b",
+      }),
+    ],
+  });
+  expect(clientAlias.added).toEqual([]);
+  expect(clientAlias.ids).toEqual([agencyJob]);
+
+  // Family 3A: Ambiguous regional portal without posting ID (Northstar /apply/europe)
+  // must NEVER collapse a new Data Scientist into a submitted Frontend Engineer.
+  const [frontendId] = store.saveFoundJobs({
+    searchId: "s5",
+    jobs: [
+      posting({
+        company: "Northstar",
+        title: "Frontend Engineer",
+        url: "https://board-a.test/listings/northstar-frontend-engineer",
+        applyUrl: null,
+        sourceId: "board-a",
+      }),
+    ],
+  }).added as [number];
+  store.setStage([frontendId], "applied");
+  const appId = (
+    store
+      .sql(
+        `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+         VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?) RETURNING id`,
+      )
+      .get(frontendId, now, now, now) as { id: number }
+  ).id;
+  store
+    .sql(
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (?, 1, '{}', ?, ?, 'digest')`,
+    )
+    .run(
+      appId,
+      JSON.stringify({
+        stepReceipts: [
+          {
+            kind: "final",
+            url: "https://careers.northstar.test/apply/europe",
+          },
+        ],
+      }),
+      JSON.stringify({
+        pageUrl: "https://careers.northstar.test/apply/europe",
+      }),
+    );
+
+  const dataSci = store.saveFoundJobs({
+    searchId: "s6",
+    jobs: [
+      posting({
+        company: "Northstar",
+        title: "Data Scientist",
+        url: "https://board-b.test/jobs/northstar-data-scientist",
+        applyUrl: "https://careers.northstar.test/apply/europe",
+        sourceId: "board-b",
+      }),
+    ],
+  });
+  expect(dataSci.added).toHaveLength(1);
+  expect(dataSci.ids[0]).not.toBe(frontendId);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+  expect(store.getJob(dataSci.ids[0]!)).not.toBeNull();
+});
+
+it("keeps distinct Workday requisitions _JR102884 and _JR102885-1 separate across identical titles, locale prefixes, and board links", () => {
+  const store = open();
+  const req884 = posting({
+    company: "EngineHost - POL",
+    title: "Senior Software Engineer",
+    location: "Krakow; WFH - Poland; Poland",
+    url: "https://enginehost.wd1.myworkdayjobs.test/Engine_Host/job/Krakow/Senior-Software-Engineer_JR102884",
+    applyUrl:
+      "https://enginehost.wd1.myworkdayjobs.test/Engine_Host/job/Krakow/Senior-Software-Engineer_JR102884",
+    sourceId: "workday",
+    sourceJobId: null,
+  });
+  const req885Locale = posting({
+    company: "EngineHost - POL",
+    title: "Senior Software Engineer",
+    location: "Krakow; WFH - Poland; Poland",
+    url: "https://enginehost.wd1.myworkdayjobs.test/en-US/Engine_Host/job/Krakow/Senior-Software-Engineer_JR102885-1",
+    applyUrl:
+      "https://enginehost.wd1.myworkdayjobs.test/en-US/Engine_Host/job/Krakow/Senior-Software-Engineer_JR102885-1",
+    sourceId: "url",
+    sourceJobId: null,
+  });
+  const boardPointingTo885 = posting({
+    company: "EngineHost - POL",
+    title: "Senior Software Engineer",
+    location: "Krakow; WFH - Poland; Poland",
+    url: "https://board-a.test/remote/jobs/enginehost-senior-software-engineer",
+    applyUrl:
+      "https://enginehost.wd1.myworkdayjobs.test/en-US/Engine_Host/job/Krakow/Senior-Software-Engineer_JR102885-1/apply",
+    sourceId: "board-a",
+    sourceJobId: null,
+  });
+
+  const savedDirect = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [req884, req885Locale],
+  });
+  expect(savedDirect.added).toHaveLength(2);
+  const [id884, id885] = savedDirect.ids as [number, number];
+  expect(id884).not.toBe(id885);
+
+  // A board listing pointing to _JR102885-1 joins _JR102885-1 and never collapses into _JR102884.
+  const savedBoard = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [boardPointingTo885],
+  });
+  expect(savedBoard.added).toEqual([]);
+  expect(savedBoard.ids).toEqual([id885]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+  expect(store.getJob(id884)?.sightings).toHaveLength(1);
+  expect(store.getJob(id885)?.sightings).toHaveLength(2);
+
+  // Even when only _JR102884 is saved directly and a board arrives pointing to locale-prefixed _JR102885-1,
+  // they stay distinct openings.
+  const store2 = open();
+  const [only884] = store2.saveFoundJobs({
+    searchId: "s1",
+    jobs: [req884],
+  }).added as [number];
+  const separateBoard885 = store2.saveFoundJobs({
+    searchId: "s2",
+    jobs: [boardPointingTo885],
+  });
+  expect(separateBoard885.added).toHaveLength(1);
+  expect(separateBoard885.ids[0]).not.toBe(only884);
+  expect(store2.mergeSamePostings().merged).toEqual([]);
+});

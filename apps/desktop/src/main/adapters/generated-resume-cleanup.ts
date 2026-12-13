@@ -1,13 +1,29 @@
 import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
+const MANAGED_RESUME_SUBDIRS = [
+  "documents/resumes/generated/",
+  "documents/resumes/applications/",
+] as const;
+
+function managedRelativePrefix(directory: string): string {
+  const normalizedDir = path
+    .resolve(directory)
+    .replaceAll("\\", "/")
+    .toLowerCase();
+  for (const prefix of MANAGED_RESUME_SUBDIRS) {
+    if (normalizedDir.endsWith(`/${prefix.slice(0, -1)}`)) return prefix;
+  }
+  return "documents/resumes/generated/";
+}
+
 /** Resolve managed paths in a moved workspace without touching their old location. */
 function localExportPath(directory: string, value: string): string | null {
   const normalized = value.replaceAll("\\", "/");
   if (normalized.includes("\0") || normalized.split("/").includes("..")) {
     return null;
   }
-  const relativePrefix = "documents/resumes/generated/";
+  const relativePrefix = managedRelativePrefix(directory);
   const marker = `/${relativePrefix}`;
   const lowered = normalized.toLowerCase();
   const markerAt = lowered.lastIndexOf(marker);
@@ -94,8 +110,8 @@ export function createGeneratedResumeCleanup(input: {
               });
             } else if (
               entry.isFile() &&
-              /\.(pdf|html)$/iu.test(entry.name) &&
-              !/(?:^|-)cover-letter\.(pdf|html)$/iu.test(entry.name) &&
+              /\.(pdf|html|docx)$/iu.test(entry.name) &&
+              !/(?:^|-)cover-letter\.(pdf|html|docx)$/iu.test(entry.name) &&
               !retained.has(pathKey(file)) &&
               !pendingFiles.has(pathKey(file))
             ) {

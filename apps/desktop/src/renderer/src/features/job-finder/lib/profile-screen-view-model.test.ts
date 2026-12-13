@@ -95,6 +95,20 @@ function createBaseInput(
   };
 }
 
+it("only marks Job sites as missing after the site list confirms it", () => {
+  const remaining = (siteCounts: { all: number; enabled: number } | null) => {
+    const { sections } = buildProfileScreenViewModel(
+      createBaseInput({ siteCounts }),
+    );
+    const sites = sections.find((section) => section.id === "sources")!;
+    return countRequiredRemaining(sites.progress);
+  };
+  expect(remaining(null)).toBe(0);
+  expect(remaining({ all: 20, enabled: 20 })).toBe(0);
+  expect(remaining({ all: 20, enabled: 0 })).toBe(1);
+  expect(remaining({ all: 0, enabled: 0 })).toBe(1);
+});
+
 describe("buildProfileScreenViewModel preferences progress", () => {
   it("treats Preferences as complete after Guided Setup even when workModes is empty", () => {
     const viewModel = buildProfileScreenViewModel(

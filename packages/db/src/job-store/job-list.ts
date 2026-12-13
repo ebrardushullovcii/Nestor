@@ -10,6 +10,7 @@ import {
   type JobSort,
   type JobStage,
   type JobStageCounts,
+  type PaletteJobMatch,
   type WorkMode,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
@@ -42,13 +43,17 @@ export function toIso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-/** Each word must start a word in the title, company or location. */
-export function toTextMatch(text: string): string | null {
-  const words = text
+function toTextWords(text: string): string[] {
+  return text
     .split(/\s+/u)
     .map((word) => word.replace(/"/gu, "").trim())
     .filter(Boolean)
     .slice(0, 8);
+}
+
+/** Each word must start a word in the title, company or location. */
+export function toTextMatch(text: string): string | null {
+  const words = toTextWords(text);
   return words.length > 0 ? words.map((word) => `"${word}"*`).join(" ") : null;
 }
 
@@ -546,4 +551,265 @@ export function getJob(
       seenAt: toIso(s.seen_at),
     })),
   };
+}
+
+const PALETTE_STAGES: readonly JobStage[] = [
+  "found",
+  "shortlisted",
+  "resume",
+  "applied",
+  "hidden",
+];
+const PALETTE_FTS_PROBE_LIMIT = 256;
+const ASCII_ALNUM_WORD = /^[A-Za-z0-9]+$/u;
+
+type PaletteCandidateRow = {
+  id: number;
+  stage: JobStage;
+  title: string;
+  company: string;
+  location: string;
+  app_state?: PaletteJobMatch["applicationState"];
+};
+
+function isAsciiString(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) >= 128) return false;
+  }
+  return true;
+}
+
+function isAsciiTokenChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+/**
+ * Exact equivalent of SQLite FTS5 default `unicode61` prefix matching on pure
+ * ASCII strings: tokens are contiguous `[0-9A-Za-z]` runs folded to lowercase.
+ */
+function hasAsciiTokenPrefix(text: string, lowerPrefix: string): boolean {
+  const prefixLen = lowerPrefix.length;
+  const textLen = text.length;
+  let atTokenStart = true;
+  for (let i = 0; i < textLen; i += 1) {
+    const code = text.charCodeAt(i);
+    if (!isAsciiTokenChar(code)) {
+      atTokenStart = true;
+      continue;
+    }
+    if (!atTokenStart) continue;
+    atTokenStart = false;
+    if (i + prefixLen > textLen) continue;
+    let matched = true;
+    for (let k = 0; k < prefixLen; k += 1) {
+      const ch = text.charCodeAt(i + k);
+      const folded = ch >= 65 && ch <= 90 ? ch + 32 : ch;
+      if (folded !== lowerPrefix.charCodeAt(k)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
+function matchesAsciiPaletteRow(
+  row: PaletteCandidateRow,
+  lowerWords: readonly string[],
+): boolean {
+  for (let i = 0; i < lowerWords.length; i += 1) {
+    const word = lowerWords[i]!;
+    if (
+      !hasAsciiTokenPrefix(row.title, word) &&
+      !hasAsciiTokenPrefix(row.company, word) &&
+      !hasAsciiTokenPrefix(row.location, word)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function searchPaletteStagesViaFts(
+  sql: Statements,
+  match: string,
+  stages: readonly JobStage[],
+  limit: number,
+): Map<JobStage, PaletteCandidateRow[]> {
+  const byStage = new Map<JobStage, PaletteCandidateRow[]>();
+  for (const stage of stages) byStage.set(stage, []);
+  if (stages.length === 0) return byStage;
+  const arms = stages.map(
+    (stage, ord) =>
+      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, found_at FROM (
+         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, j.found_at
+         FROM jobs j
+         WHERE j.stage = '${stage}' AND j.id IN (SELECT id FROM hits)
+         ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+         LIMIT ?
+       )`,
+  );
+  const rows = sql(
+    `WITH hits(id) AS MATERIALIZED (
+       SELECT rowid FROM jobs_text WHERE jobs_text MATCH ?
+     ),
+     top_rows AS (
+       ${arms.join("\n       UNION ALL\n       ")}
+     )
+     SELECT t.id, t.stage, t.title, t.company, t.location
+     FROM top_rows t
+     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.found_at DESC, t.id DESC`,
+  ).all(match, ...stages.map(() => limit)) as PaletteCandidateRow[];
+  for (const row of rows) {
+    byStage.get(row.stage)?.push(row);
+  }
+  return byStage;
+}
+
+function attachPaletteApplicationStates(
+  sql: Statements,
+  resumeRows: readonly PaletteCandidateRow[],
+): Map<number, PaletteJobMatch["applicationState"]> {
+  const states = new Map<number, PaletteJobMatch["applicationState"]>();
+  if (resumeRows.length === 0) return states;
+  const found = sql(
+    `SELECT job_id, state
+     FROM applications
+     WHERE job_id IN (SELECT value FROM json_each(?))
+       AND state IN ('queued', 'running', 'needs_you', 'ready')`,
+  ).all(JSON.stringify(resumeRows.map((row) => row.id))) as {
+    job_id: number;
+    state: Exclude<PaletteJobMatch["applicationState"], null>;
+  }[];
+  for (const row of found) states.set(row.job_id, row.state);
+  return states;
+}
+
+/**
+ * Single-query cross-stage palette search with exact FTS5 semantics and zero
+ * cache:
+ *  - Selective queries (<= 256 FTS hits) stop after a bounded FTS5 probe and
+ *    fetch only the matching rows by primary key.
+ *  - Broad pure-ASCII queries (> 256 FTS hits) read top rows per stage in
+ *    `jobs_by_fit` order and match ASCII `unicode61` word prefixes directly,
+ *    falling back to materialized FTS5 only for any stage that hits non-ASCII
+ *    text or does not fill `limit` within the initial index window.
+ */
+export function searchPaletteJobs(
+  sql: Statements,
+  text: string,
+  perStage = 8,
+): PaletteJobMatch[] {
+  const words = toTextWords(text);
+  if (words.length === 0) return [];
+  const match = words.map((word) => `"${word}"*`).join(" ");
+  const limit = Math.max(1, Math.min(Math.trunc(perStage) || 8, 50));
+
+  const probe = sql(
+    "SELECT rowid AS id FROM jobs_text WHERE jobs_text MATCH ? LIMIT ?",
+  ).all(match, PALETTE_FTS_PROBE_LIMIT + 1) as { id: number }[];
+  if (probe.length === 0) return [];
+
+  if (probe.length <= PALETTE_FTS_PROBE_LIMIT) {
+    const rows = sql(
+      `SELECT j.id, j.stage, j.title, j.company, j.location,
+              CASE
+                WHEN j.stage = 'resume' AND a.state IN ('queued', 'running', 'needs_you', 'ready')
+                THEN a.state
+                ELSE NULL
+              END AS app_state
+       FROM jobs j
+       LEFT JOIN applications a ON j.stage = 'resume' AND a.job_id = j.id
+       WHERE j.id IN (SELECT value FROM json_each(?))
+       ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC`,
+    ).all(JSON.stringify(probe.map((hit) => hit.id))) as (PaletteCandidateRow & {
+      app_state: PaletteJobMatch["applicationState"];
+    })[];
+    const byStage = new Map<JobStage, PaletteJobMatch[]>();
+    for (const stage of PALETTE_STAGES) byStage.set(stage, []);
+    for (const row of rows) {
+      const bucket = byStage.get(row.stage);
+      if (!bucket || bucket.length >= limit) continue;
+      bucket.push({
+        id: row.id,
+        stage: row.stage,
+        title: row.title,
+        company: row.company,
+        location: row.location,
+        applicationState: row.app_state,
+      });
+    }
+    return PALETTE_STAGES.flatMap((stage) => byStage.get(stage) ?? []);
+  }
+
+  const byStage = new Map<JobStage, PaletteCandidateRow[]>();
+  const fallbackStages: JobStage[] = [];
+  const asciiQuery = words.every((word) => ASCII_ALNUM_WORD.test(word));
+
+  if (asciiQuery) {
+    const lowerWords = words.map((word) => word.toLowerCase());
+    const batchSize = Math.max(limit * 8, 64);
+    const stageStmt = sql(
+      `SELECT j.id, j.stage, j.title, j.company, j.location
+       FROM jobs j
+       WHERE j.stage = ?
+       ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+       LIMIT ?`,
+    );
+    for (const stage of PALETTE_STAGES) {
+      const batch = stageStmt.all(stage, batchSize) as PaletteCandidateRow[];
+      const matched: PaletteCandidateRow[] = [];
+      let needsFallback = false;
+      for (let i = 0; i < batch.length; i += 1) {
+        const row = batch[i]!;
+        if (
+          !isAsciiString(row.title) ||
+          !isAsciiString(row.company) ||
+          !isAsciiString(row.location)
+        ) {
+          needsFallback = true;
+          break;
+        }
+        if (matchesAsciiPaletteRow(row, lowerWords)) {
+          matched.push(row);
+          if (matched.length >= limit) break;
+        }
+      }
+      if (!needsFallback && (matched.length >= limit || batch.length < batchSize)) {
+        byStage.set(stage, matched);
+      } else {
+        fallbackStages.push(stage);
+      }
+    }
+  } else {
+    fallbackStages.push(...PALETTE_STAGES);
+  }
+
+  if (fallbackStages.length > 0) {
+    const fallback = searchPaletteStagesViaFts(sql, match, fallbackStages, limit);
+    for (const [stage, rows] of fallback) {
+      byStage.set(stage, rows);
+    }
+  }
+
+  const appStates = attachPaletteApplicationStates(
+    sql,
+    byStage.get("resume") ?? [],
+  );
+  return PALETTE_STAGES.flatMap((stage) =>
+    (byStage.get(stage) ?? []).map((row) => ({
+      id: row.id,
+      stage: row.stage,
+      title: row.title,
+      company: row.company,
+      location: row.location,
+      applicationState:
+        row.stage === "resume" ? (appStates.get(row.id) ?? null) : null,
+    })),
+  );
 }

@@ -10,10 +10,12 @@ import {
   DailyRunTimeLocalSchema,
   DailyRunTriggerSchema,
   NESTOR_REQUEST_REJECTED_MESSAGE,
+  NO_DAILY_RUN_HELD_SLOTS,
   normalizeEmployerKey,
   type ApplyJobSkip,
   type DailyRunCadence,
   type DailyRunCycle,
+  type DailyRunHeldSlots,
   type DailyRunReport,
   type DailyRunCycleStatus,
   type DailyRunPhase,
@@ -29,10 +31,19 @@ import { createDailyPreparation } from "./daily-run-preparation";
 import { READY_FOR_FIT } from "./fit";
 import { toIso } from "./job-list";
 import {
+  findMatchingSiteQuotaCooldown,
   normalizeHttpOrigin,
+  readActiveSiteQuotaCooldowns,
   readEmployerPacingUsageMap,
 } from "./pacing-and-quota";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+
+const HELD_RANK: Record<keyof DailyRunHeldSlots, number> = {
+  uncertain: 3,
+  sending: 2,
+  review: 1,
+  filling: 0,
+};
 
 // Capture ownership in the same transaction as the queue write. The shortlist
 // is transient and a job can subsequently be picked up by a different run.
@@ -370,6 +381,10 @@ export function createDailyRunStore(store: JobStore) {
         unsettled: Set<string>;
         sentOrUnsettled: Set<string>;
         confirmedAt: Map<number, number>;
+        /** When each unsettled send was attempted or armed. */
+        unsettledAt: Map<number, number>;
+        /** Jobs whose effective receipt is uncertain, not only armed. */
+        uncertainIds: Set<number>;
       }
     | undefined;
   const readLedger = () => {
@@ -381,8 +396,22 @@ export function createDailyRunStore(store: JobStore) {
     const unsettled = new Set<string>();
     const sentOrUnsettled = new Set<string>();
     const confirmedAt = new Map<number, number>();
+    const unsettledAt = new Map<number, number>();
+    const uncertainIds = new Set<number>();
+    const noteUnsettled = (jobId: string, iso: unknown) => {
+      unsettled.add(jobId);
+      const id = parseCanonicalJobId(jobId);
+      const at = typeof iso === "string" ? Date.parse(iso) : Number.NaN;
+      if (id !== null && Number.isFinite(at))
+        unsettledAt.set(id, Math.max(at, unsettledAt.get(id) ?? -Infinity));
+      return id;
+    };
     for (const entry of effectiveLedgerOutcomes(store.sql)) {
-      if (entry.outcome === "outcome_uncertain") unsettled.add(entry.jobId);
+      if (entry.outcome === "outcome_uncertain") {
+        const receipt = JSON.parse(entry.value) as { attemptedAt?: unknown };
+        const id = noteUnsettled(entry.jobId, receipt.attemptedAt);
+        if (id !== null) uncertainIds.add(id);
+      }
       if (entry.outcome !== "submitted") continue;
       // An undated legacy receipt still excludes this posting from intake.
       sentOrUnsettled.add(entry.jobId);
@@ -392,44 +421,117 @@ export function createDailyRunStore(store: JobStore) {
         verifiedAt?: string | null;
         attemptedAt?: string;
       };
-      const at = Date.parse(receipt.verifiedAt ?? receipt.attemptedAt ?? "");
+      const at =
+        entry.confirmedAtMs ??
+        Date.parse(receipt.verifiedAt ?? receipt.attemptedAt ?? "");
       if (at > (confirmedAt.get(id) ?? -Infinity)) confirmedAt.set(id, at);
     }
     for (const row of sql(
-      `SELECT json_extract(value, '$.jobId') AS jobId FROM send_keys
+      `SELECT json_extract(value, '$.jobId') AS jobId,
+              COALESCE(json_extract(value, '$.armedAt'), json_extract(value, '$.createdAt')) AS at
+       FROM send_keys
        WHERE json_valid(value) AND json_extract(value, '$.status') = 'armed'`,
-    ).all() as { jobId: string }[]) {
-      unsettled.add(row.jobId);
+    ).all() as { jobId: string; at: unknown }[]) {
+      noteUnsettled(row.jobId, row.at);
     }
     for (const id of unsettled) sentOrUnsettled.add(id);
-    ledger = { version, unsettled, sentOrUnsettled, confirmedAt };
+    ledger = {
+      version,
+      unsettled,
+      sentOrUnsettled,
+      confirmedAt,
+      unsettledAt,
+      uncertainIds,
+    };
     return ledger;
   };
 
   // A confirmed receipt may precede its application projection. Count each
   // job once, including while that projection still says it is in flight.
-  const sendUsageSince = (
+  // Sends count on the day they were made, not the day they were confirmed.
+  // A send in progress, or one attempted today whose outcome is still
+  // uncertain, may already have reached the employer, so it holds a slot.
+  // A fill-only form any Daily run started today is filling or waiting for
+  // the person, so it holds a slot across runs and restarts. Manual forms and
+  // forms from an earlier day's run hold none until they are actually sent.
+  // Each held job is reported once, under its most send-like kind.
+  const classifySendUsage = (
     dayStart: number,
     includePrepared: readonly number[] = [],
   ) => {
+    const { confirmedAt, unsettledAt, uncertainIds } = readLedger();
     const confirmed = new Set<number>();
-    for (const [id, at] of readLedger().confirmedAt) {
+    for (const [id, at] of confirmedAt) {
       if (at >= dayStart) confirmed.add(id);
     }
-    let inFlight = 0;
+    const inFlight = new Map<number, keyof DailyRunHeldSlots>();
+    const hold = (id: number, kind: keyof DailyRunHeldSlots) => {
+      const prev = inFlight.get(id);
+      if (prev === undefined || HELD_RANK[kind] > HELD_RANK[prev])
+        inFlight.set(id, kind);
+    };
+    for (const [id, at] of unsettledAt) {
+      if (at >= dayStart) hold(id, uncertainIds.has(id) ? "uncertain" : "sending");
+    }
+    // The application projection can show an uncertain send before or
+    // without its ledger receipt.
     for (const row of sql(
-      `SELECT job_id, state FROM applications
-       WHERE (state = 'submitted' AND submitted_at >= ?)
-          OR (mode = 'autonomous_submit' AND state IN ('queued', 'running', 'submitting'))
-          OR (state IN ('ready','submitting') AND job_id IN (SELECT value FROM json_each(?)))`,
-    ).all(dayStart, JSON.stringify(includePrepared)) as {
+      `SELECT job_id, json_extract(submission_outcome_json, '$.attemptedAt') AS at
+       FROM applications
+       WHERE submitted_at IS NULL
+         AND submission_outcome_json IS NOT NULL AND json_valid(submission_outcome_json)
+         AND json_extract(submission_outcome_json, '$.outcome') = 'outcome_uncertain'`,
+    ).all() as { job_id: number; at: unknown }[]) {
+      if (typeof row.at === "string" && Date.parse(row.at) >= dayStart)
+        hold(row.job_id, "uncertain");
+    }
+    for (const row of sql(
+      `SELECT a.job_id, a.state FROM applications a
+       WHERE (a.state = 'submitted' AND a.submitted_at >= ?)
+          OR a.state = 'submitting'
+          OR (a.mode = 'autonomous_submit' AND a.state IN ('queued', 'running'))
+          OR (a.state = 'ready' AND a.job_id IN (SELECT value FROM json_each(?)))
+          OR (a.mode <> 'autonomous_submit'
+              AND a.state IN ('queued', 'running', 'ready')
+              AND a.posting_closed = 0 AND a.disposition IS NULL
+              AND EXISTS (
+                SELECT 1 FROM daily_run_applications d
+                JOIN daily_run_cycles c ON c.id = d.cycle_id
+                WHERE d.application_id = a.id AND c.started_at >= ?))`,
+    ).all(dayStart, JSON.stringify(includePrepared), dayStart) as {
       job_id: number;
       state: string;
     }[]) {
       if (row.state === "submitted") confirmed.add(row.job_id);
-      else if (!confirmed.has(row.job_id)) inFlight++;
+      else
+        hold(
+          row.job_id,
+          row.state === "submitting"
+            ? "sending"
+            : row.state === "ready"
+              ? "review"
+              : "filling",
+        );
     }
-    return { confirmed: confirmed.size, inFlight };
+    for (const id of confirmed) inFlight.delete(id);
+    return { confirmed, inFlight };
+  };
+  const sendUsageSince = (
+    dayStart: number,
+    includePrepared: readonly number[] = [],
+  ) => {
+    const { confirmed, inFlight } = classifySendUsage(dayStart, includePrepared);
+    return { confirmed: confirmed.size, inFlight: inFlight.size };
+  };
+  /** The same usage as sendUsageSince, with held slots broken down by kind. */
+  const dailySendUsage = (
+    dayStart: number,
+    includePrepared: readonly number[] = [],
+  ): { sent: number; held: DailyRunHeldSlots } => {
+    const { confirmed, inFlight } = classifySendUsage(dayStart, includePrepared);
+    const held = { ...NO_DAILY_RUN_HELD_SLOTS };
+    for (const kind of inFlight.values()) held[kind] += 1;
+    return { sent: confirmed.size, held };
   };
 
   return {
@@ -580,6 +682,44 @@ export function createDailyRunStore(store: JobStore) {
         current[row.outcome] = row.n;
         if (row.outcome === "submitted") sentAfterRun = row.sentLater;
       }
+      // A send made during the run can be confirmed only after it, for
+      // example an uncertain send the person settled later. It keeps its send
+      // time, so it is neither in sentAfterRun nor in the recorded sentCount.
+      // The earliest ledger confirmation wins over a later re-check.
+      let confirmedAfterRun = 0;
+      if (cycle.finished_at !== null && current.submitted) {
+        for (const row of sql(
+          `SELECT a.submission_outcome_json AS receipt,
+             (SELECT json_group_array(COALESCE(json_extract(so.value, '$.verifiedAt'),
+                                               json_extract(so.value, '$.attemptedAt')))
+              FROM send_outcomes so
+              WHERE so.job_id = CAST(a.job_id AS TEXT) AND json_valid(so.value)
+                AND json_extract(so.value, '$.outcome') = 'submitted') AS confirmations
+           ${linked} AND ${state} = 'submitted' AND a.submitted_at <= ?`,
+        ).all(cycle.id, cycle.finished_at) as {
+          receipt: string | null;
+          /** JSON array of every submitted receipt time for the job. */
+          confirmations: string | null;
+        }[]) {
+          const times = (JSON.parse(row.confirmations ?? "[]") as unknown[])
+            .map((at) => (typeof at === "string" ? Date.parse(at) : Number.NaN))
+            .filter(Number.isFinite);
+          let confirmed = times.length ? Math.min(...times) : Number.NaN;
+          if (!times.length && row.receipt) {
+            try {
+              const receipt = JSON.parse(row.receipt) as {
+                verifiedAt?: unknown;
+                attemptedAt?: unknown;
+              };
+              const at = receipt.verifiedAt ?? receipt.attemptedAt;
+              if (typeof at === "string") confirmed = Date.parse(at);
+            } catch {
+              // A malformed projection has no confirmation time to report.
+            }
+          }
+          if (confirmed > cycle.finished_at) confirmedAfterRun++;
+        }
+      }
       // A shared question has a link per form, sometimes even per field.
       // Keep parked tasks separate and never count a receipt check as a question.
       const attention = sql(
@@ -622,6 +762,7 @@ export function createDailyRunStore(store: JobStore) {
         nextCycleId: adjacent(false),
         current,
         sentAfterRun,
+        confirmedAfterRun,
         attention,
         total,
         applications: rows.map((row) => ({
@@ -920,6 +1061,7 @@ export function createDailyRunStore(store: JobStore) {
     },
 
     sendUsageSince,
+    dailySendUsage,
 
     /**
      * Returns true when this job has an unsettled `outcome_uncertain` send
@@ -953,13 +1095,7 @@ export function createDailyRunStore(store: JobStore) {
         rawLimit >= 1
           ? rawLimit
           : null;
-      const activeCooldownOrigins = new Set(
-        (
-          sql(
-            `SELECT origin FROM site_quota_cooldowns WHERE expires_at > ?`,
-          ).all(nowMs) as Array<{ origin: string }>
-        ).map((row) => row.origin),
-      );
+      const activeCooldowns = readActiveSiteQuotaCooldowns(sql, nowMs);
       const usedByEmployer =
         employerLimit !== null
           ? readEmployerPacingUsageMap(
@@ -985,11 +1121,17 @@ export function createDailyRunStore(store: JobStore) {
           if (sentOrUnsettled.has(String(candidate.id))) {
             return "uncertain";
           }
-          if (activeCooldownOrigins.size > 0) {
+          if (activeCooldowns.length > 0) {
             const targetOrigin =
               normalizeHttpOrigin(candidate.applyUrl) ??
               normalizeHttpOrigin(candidate.url);
-            if (targetOrigin && activeCooldownOrigins.has(targetOrigin)) {
+            if (
+              findMatchingSiteQuotaCooldown(
+                activeCooldowns,
+                targetOrigin,
+                candidate.company,
+              )
+            ) {
               return "site_quota_cooldown";
             }
           }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AiBehaviorPreferenceSchema,
   browserAgentPermissionsOf,
   type BrowserAgentPermissions,
 } from "@nestor/contracts";
@@ -23,6 +24,9 @@ export function SetupAgentPermissions() {
   const [saving, setSaving] = useState(false);
   const settings = store.settings;
   const permissions = browserAgentPermissionsOf(settings);
+  const representMe = AiBehaviorPreferenceSchema.parse(
+    settings?.aiBehavior ?? {},
+  ).applying.representMe;
   const answersPay = settings?.salaryDisclosure === "answer_from_profile";
   const save = (work: () => Promise<boolean>) => {
     setSaving(true);
@@ -83,6 +87,20 @@ export function SetupAgentPermissions() {
               onCheckedChange={(checked) => setPermission(choice.key, checked)}
             />
           ))}
+          <ToggleField
+            checked={representMe}
+            description='Opt-in: lets Nestor act as your representative even on "own words / no generic AI" prompts, alongside routine form filling and your enabled agreements. Factual AI-use questions are always answered accurately, and any mandatory "I did not use AI" certification stays on the open form for you.'
+            disabled={saving}
+            label="Let Nestor represent me"
+            onCheckedChange={(checked) =>
+              save(
+                async () =>
+                  (await store.updateAiBehavior({
+                    aiBehavior: { applying: { representMe: checked } },
+                  })) !== false,
+              )
+            }
+          />
           <ToggleField
             checked={answersPay}
             description="Fills expected and current pay questions from your saved facts. Off: they wait for you."

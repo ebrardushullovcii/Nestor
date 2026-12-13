@@ -5,6 +5,7 @@ import {
   DailyRunTimeLocalSchema,
   JOB_FIT_BANDS,
   legacyResumePostingResult,
+  NO_DAILY_RUN_HELD_SLOTS,
   type DailyRunCycle,
   type DailyRunPostedWithin,
   type DailyRunState,
@@ -138,6 +139,49 @@ export function formatDailyRunInlinePhase(
     default:
       return "Running…";
   }
+}
+
+const plural = (n: number, one: string, many: string) =>
+  `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Today's cap usage. Sent means confirmed. Held work is listed separately,
+ * and a send confirmed later counts toward the day it was made.
+ */
+export function formatDailySendUsage(
+  state: Pick<DailyRunState, "sentToday" | "heldToday">,
+  cap: number | null,
+): { summary: string; detail: string | null } {
+  const sent = state.sentToday;
+  const { uncertain, sending, review, filling } = state.heldToday;
+  const held = uncertain + sending + review + filling;
+  const parts = [
+    uncertain > 0 &&
+      `${plural(uncertain, "send", "sends")} attempted today, not confirmed yet`,
+    sending > 0 && plural(sending, "send in progress", "sends in progress"),
+    review > 0 &&
+      `${plural(review, "Daily form", "Daily forms")} waiting for your review`,
+    filling > 0 &&
+      plural(filling, "form queued or being filled", "forms queued or being filled"),
+  ].filter((part): part is string => Boolean(part));
+  const later =
+    uncertain > 0
+      ? " A send confirmed later counts toward the day it was made."
+      : "";
+  if (cap === null) {
+    return {
+      summary: `${sent} sent today · No daily send limit`,
+      detail:
+        held > 0 ? `Not counted as sent yet: ${parts.join(", ")}.${later}` : null,
+    };
+  }
+  if (held === 0) {
+    return { summary: `${sent} of ${cap} sent today`, detail: null };
+  }
+  return {
+    summary: `${sent + held} of ${cap} daily slots used · ${sent} sent, ${held} held`,
+    detail: `Held by ${parts.join(", ")}.${later}`,
+  };
 }
 
 function formatLastCycleSummary(cycle: DailyRunCycle): string {
@@ -314,6 +358,14 @@ export function DailyRunControl() {
   const effectiveMinFit = state?.effectiveMinFit ?? JOB_FIT_BANDS.good;
   const effectivePostedWithin: DailyRunPostedWithin =
     schedule?.postedWithin ?? DEFAULT_DAILY_RUN_POSTED_WITHIN;
+
+  const sendUsage = formatDailySendUsage(
+    {
+      sentToday: state?.sentToday ?? 0,
+      heldToday: state?.heldToday ?? NO_DAILY_RUN_HELD_SLOTS,
+    },
+    schedule?.dailySendCap ?? null,
+  );
 
   const commitTime = (raw: string) => {
     setTimeDraft(raw);
@@ -583,12 +635,15 @@ export function DailyRunControl() {
           />
         </div>
 
-        <p className="text-(length:--text-small) tabular-nums text-foreground-soft">
-          {schedule?.dailySendCap !== null &&
-          schedule?.dailySendCap !== undefined
-            ? `${state?.sentToday ?? 0} of ${schedule.dailySendCap} sent today`
-            : `${state?.sentToday ?? 0} sent today · No daily send limit`}
-        </p>
+        <div
+          className="grid gap-0.5 text-(length:--text-small) text-foreground-soft"
+          data-daily-send-usage
+        >
+          <p className="tabular-nums">{sendUsage.summary}</p>
+          {sendUsage.detail ? (
+            <p className="leading-snug">{sendUsage.detail}</p>
+          ) : null}
+        </div>
 
         <div className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-(--surface-panel-border) bg-(--surface-muted) px-3 py-2 text-(length:--text-small)">
           <div className="min-w-0">

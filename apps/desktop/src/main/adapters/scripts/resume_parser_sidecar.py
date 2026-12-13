@@ -47,6 +47,28 @@ def hydrate_bundled_sys_path() -> None:
 hydrate_bundled_sys_path()
 
 
+def executor_version(parser_kind: str) -> str:
+    # PyInstaller extracts into a different directory on every launch.
+    # Fingerprint the executable itself, or the script and its parser library
+    # when running directly from Python.
+    frozen = getattr(sys, "frozen", False)
+    source = pathlib.Path(sys.executable if frozen else __file__)
+    digest = hashlib.sha256()
+    with source.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if not frozen:
+        module = {
+            "local_docx": "docx",
+            "local_pdf_layout": "pdfplumber",
+            "local_pdf_text_probe": "pypdf",
+        }.get(parser_kind)
+        if module:
+            version = getattr(sys.modules.get(module), "__version__", "")
+            digest.update(f"{module}@{version}".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def normalize_inline_text(value: str) -> str:
     return re.sub(r"\s+", " ", value.replace("\u00A0", " ").strip())
 
@@ -1158,8 +1180,6 @@ def build_response(request: Dict[str, Any]) -> Dict[str, Any]:
         image_coverage_ratio=image_coverage_ratio,
         invalid_unicode_ratio=compute_invalid_unicode_ratio(text),
     )
-    script_path = get_runtime_root()
-
     return {
         "requestId": request["requestId"],
         "ok": True,
@@ -1178,7 +1198,7 @@ def build_response(request: Dict[str, Any]) -> Dict[str, Any]:
             "runtimeLabel": f"python {sys.version_info.major}.{sys.version_info.minor}",
             "availableCapabilities": ["routing_manifest", *metadata["availableCapabilities"]],
             "executorVersions": {
-                parser_kind: str(script_path.stat().st_mtime_ns),
+                parser_kind: executor_version(parser_kind),
             },
         },
         "quality": quality,

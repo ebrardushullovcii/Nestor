@@ -1,9 +1,9 @@
 import { Input } from "@renderer/components/ui/input";
 import {
   useCallback,
-  useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,7 +18,11 @@ import {
   type JobFinderGlobalSearchKind,
 } from "../lib/job-finder-global-search";
 import { useJobFinderOverlayOwnership } from "../lib/job-finder-overlay-ownership";
-import { isImeComposingEvent } from "../lib/job-finder-shortcuts";
+import {
+  eventMatchesJobFinderShortcut,
+  isImeComposingEvent,
+} from "../lib/job-finder-shortcuts";
+import "./job-finder-global-search.css";
 
 // Re-exported for screens and tests that name the palette.
 export { JOB_FINDER_GLOBAL_SEARCH_LABEL };
@@ -36,7 +40,36 @@ export type JobFinderGlobalSearchMore = (query: string) => Promise<{
   incomplete: boolean;
   /** None of it could be read. */
   failed: boolean;
+  /** The store held back further matches; `entries` is not all of them. */
+  limited?: boolean;
 }>;
+
+type JobFinderGlobalSearchFound = Awaited<
+  ReturnType<JobFinderGlobalSearchMore>
+>;
+
+/**
+ * How long a store read may run before the palette says it is searching.
+ * A read normally lands well inside this, so the status line does not flash
+ * "Searching" between two counts on every keystroke.
+ */
+export const JOB_FINDER_GLOBAL_SEARCH_SLOW_MS = 200;
+
+/**
+ * Whether a saved job found for an earlier query still visibly matches every
+ * word of the current one. Only such rows stay on screen while the store
+ * reads the newer query, so a longer query never drops the row it matches.
+ */
+function stillMatches(entry: JobFinderGlobalSearchEntry, query: string) {
+  const text = [entry.title, entry.subtitle, ...entry.metadata]
+    .join(" ")
+    .toLocaleLowerCase();
+  return query
+    .trim()
+    .toLocaleLowerCase()
+    .split(/\s+/u)
+    .every((word) => text.includes(word));
+}
 
 const RECENT_KEY = "nestor.workspace-search.recent.v1";
 const RECENT_MAX = 5;
@@ -76,60 +109,111 @@ export function JobFinderGlobalSearch(props: {
   resultsLayout?: "overlay" | "in-flow";
 }) {
   const inputId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const listboxId = `${inputId}-listbox`;
   const scopeHelpId = `${inputId}-scope-help`;
+  const keysHelpId = `${inputId}-keys-help`;
   const [query, setQuery] = useState("");
   const [isPopupDismissed, setIsPopupDismissed] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const deferredQuery = useDeferredValue(query);
-  const isQueryLongEnough = deferredQuery.trim().length >= 2;
-  const [more, setMore] = useState<{
-    query: string;
-    entries: readonly JobFinderGlobalSearchEntry[];
-    incomplete: boolean;
-    failed: boolean;
-  }>({ query: "", entries: [], incomplete: false, failed: false });
-  // Bumped by "Try again" to search the same words again.
-  const [attempt, setAttempt] = useState(0);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const isQueryLongEnough = query.trim().length >= 2;
   const { searchMore } = props;
-  useEffect(() => {
-    if (!isQueryLongEnough || !searchMore) return undefined;
-    let current = true;
-    void searchMore(deferredQuery.trim()).then(
-      (found) => {
-        if (current) setMore({ query: deferredQuery, ...found });
-      },
-      () => {
-        if (current)
-          setMore({
-            query: deferredQuery,
-            entries: [],
-            incomplete: true,
-            failed: true,
-          });
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [attempt, deferredQuery, isQueryLongEnough, searchMore]);
-  const retry = () => {
-    setMore((previous) => ({ ...previous, query: "" }));
-    setAttempt((count) => count + 1);
+  // The last store answer for the latest query at the time it landed. It is
+  // kept while a newer read runs, so rows that still match stay in place.
+  const [landed, setLanded] = useState<{
+    raw: string;
+    searchMore: JobFinderGlobalSearchMore | undefined;
+    found: JobFinderGlobalSearchFound;
+  } | null>(null);
+  const [pending, setPending] = useState(false);
+  // Start the store read on input, with at most one IPC in flight. The
+  // request itself distinguishes e.g. A → B → A and retries of the same text.
+  type Request = {
+    raw: string;
+    searchMore: JobFinderGlobalSearchMore | undefined;
   };
+  const latest = useRef<Request | null>(null);
+  const inFlight = useRef(false);
+
+  const dispatchSearch = useCallback(
+    (raw: string) => {
+      latest.current = { raw, searchMore };
+      setPending(Boolean(searchMore) && raw.trim().length >= 2);
+      if (inFlight.current) return;
+
+      async function readLatest() {
+        inFlight.current = true;
+        let request = latest.current;
+        while (request?.searchMore && request.raw.trim().length >= 2) {
+          let found;
+          try {
+            found = await request.searchMore(request.raw.trim());
+          } catch {
+            found = { entries: [], incomplete: true, failed: true };
+          }
+          if (latest.current === request) {
+            setLanded({
+              raw: request.raw,
+              searchMore: request.searchMore,
+              found,
+            });
+            setPending(false);
+            break;
+          }
+          request = latest.current;
+        }
+        inFlight.current = false;
+      }
+      void readLatest();
+    },
+    [searchMore],
+  );
+
+  useLayoutEffect(
+    () => () => {
+      latest.current = null;
+    },
+    [],
+  );
+  useLayoutEffect(() => {
+    // Also invalidate a read if the host changes the store or clears the field.
+    if (
+      latest.current?.raw !== query ||
+      latest.current.searchMore !== searchMore
+    ) {
+      dispatchSearch(query);
+    }
+  }, [dispatchSearch, query, searchMore]);
+
+  const sameStore = landed !== null && landed.searchMore === searchMore;
+  // The answer for exactly this query, once the latest read has landed.
+  const fresh =
+    sameStore && !pending && landed.raw === query ? landed.found : null;
+  const searching = Boolean(searchMore) && isQueryLongEnough && !fresh;
+  // While the newer read runs: the earlier answer's rows that still match.
+  const carried = useMemo(
+    () =>
+      searching && sameStore && !landed.found.failed
+        ? landed.found.entries.filter((entry) => stillMatches(entry, query))
+        : [],
+    [landed, query, sameStore, searching],
+  );
+  const carriedKeys = useMemo(() => new Set(carried.map(entryKey)), [carried]);
+  const foundEntries = fresh ? fresh.entries : carried;
+  // A store warning stays put while the next read runs instead of blinking
+  // out and back on every keystroke.
+  const more = fresh ?? (searching && sameStore ? landed.found : null);
   const groups = useMemo(
     () =>
       isQueryLongEnough
-        ? searchJobFinderEntries(props.entries, deferredQuery, {
-            found: more.query === deferredQuery ? more.entries : [],
+        ? searchJobFinderEntries(props.entries, query, {
+            found: foundEntries,
           })
         : [],
-    [deferredQuery, isQueryLongEnough, more, props.entries],
+    [query, isQueryLongEnough, foundEntries, props.entries],
   );
-  // Saved jobs are still being read for what was typed.
-  const searching = Boolean(searchMore) && more.query !== deferredQuery;
-  const incomplete =
-    !searching && more.query === deferredQuery && more.incomplete;
+  const incomplete = more?.incomplete;
   const visibleEntries = useMemo(
     () => groups.flatMap((group) => [...group.entries]),
     [groups],
@@ -144,30 +228,100 @@ export function JobFinderGlobalSearch(props: {
     });
   }, [groups]);
   const resultCount = visibleEntries.length;
-  const isPopupOpen = !isPopupDismissed && query.trim().length >= 2;
-  // The first result is highlighted until the person moves, so the row Enter
-  // opens is always the one that looks chosen.
-  const highlighted =
-    resultCount === 0
-      ? -1
-      : activeIndex < 0
-        ? 0
-        : Math.min(activeIndex, resultCount - 1);
+  // The list shows at most 40 rows, and the store at most a few per stage:
+  // the count says so instead of passing a cut list off as every match.
+  const limited = useMemo(() => {
+    if (!isQueryLongEnough) return false;
+    if (fresh?.limited) return true;
+    const local = searchJobFinderEntries(props.entries, query, {
+      limit: 200,
+    }).reduce((sum, group) => sum + group.entries.length, 0);
+    return local + foundEntries.length > resultCount;
+  }, [
+    foundEntries.length,
+    fresh,
+    isQueryLongEnough,
+    props.entries,
+    query,
+    resultCount,
+  ]);
+  const isPopupOpen = !isPopupDismissed && isQueryLongEnough;
+  // Store matches can insert a whole group above the current choice. The
+  // selected row, its accessible name and Enter must all follow the same id.
+  const activeIndex = visibleEntries.findIndex(
+    (entry) => entryKey(entry) === activeKey,
+  );
+  const highlighted = resultCount === 0 ? -1 : Math.max(0, activeIndex);
+  const selected = visibleEntries[highlighted];
   const activeOptionId =
     isPopupOpen && highlighted >= 0
       ? `${inputId}-option-${highlighted}`
       : undefined;
 
-  // Keyboard-driven highlight moves must bring the active row into view;
-  // scrolling follows the option the aria-activedescendant points at.
-  useEffect(() => {
-    if (!isPopupOpen || highlighted < 0) {
-      return;
+  // Pin even the initial choice while waiting for saved jobs.
+  useLayoutEffect(() => {
+    if (isPopupOpen && searching && activeIndex < 0 && selected) {
+      setActiveKey(entryKey(selected));
     }
+  }, [activeIndex, isPopupOpen, searching, selected]);
+
+  useLayoutEffect(() => {
+    if (!isPopupOpen || highlighted < 0) return;
     optionElementsRef.current[highlighted]?.scrollIntoView?.({
       block: "nearest",
     });
-  }, [highlighted, isPopupOpen]);
+  }, [highlighted, isPopupOpen, query]);
+
+  // "Searching" only once a read is actually slow. Until then the status
+  // line keeps its last settled words, so it never flashes between counts.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!searching) {
+      setSlow(false);
+      return undefined;
+    }
+    const timer = setTimeout(
+      () => setSlow(true),
+      JOB_FINDER_GLOBAL_SEARCH_SLOW_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [searching]);
+  const settledStatus =
+    incomplete && resultCount === 0
+      ? null
+      : limited
+        ? `Showing ${resultCount} ${resultCount === 1 ? "match" : "matches"} · keep typing to narrow`
+        : `${resultCount} ${resultCount === 1 ? "result" : "results"}`;
+  const lastSettledStatus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!isQueryLongEnough) lastSettledStatus.current = null;
+    else if (!searching) lastSettledStatus.current = settledStatus;
+  }, [isQueryLongEnough, searching, settledStatus]);
+  const status = !searching
+    ? settledStatus
+    : slow
+      ? "Searching your saved jobs…"
+      : lastSettledStatus.current;
+
+  // Opening a row kept from an earlier answer waits for the latest one, then
+  // opens that job as the latest answer has it, or nothing if it is gone.
+  // Rows from this query's own answer, and screens, open at once.
+  const awaitingActivation = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const key = awaitingActivation.current;
+    if (!key || searching) return;
+    awaitingActivation.current = null;
+    const entry = visibleEntries.find((item) => entryKey(item) === key);
+    if (entry) selectEntry(entry);
+  });
+
+  function activateEntry(entry: JobFinderGlobalSearchEntry) {
+    if (searching && carriedKeys.has(entryKey(entry))) {
+      awaitingActivation.current = entryKey(entry);
+      return;
+    }
+    selectEntry(entry);
+  }
 
   // What was opened from here lately, still in the workspace: shown while
   // nothing is typed, so the empty search is a way back, not a blank box.
@@ -186,35 +340,50 @@ export function JobFinderGlobalSearch(props: {
     setRecentVersion((version) => version + 1);
     props.onNavigate(entry);
     setQuery("");
-    setActiveIndex(-1);
+    setActiveKey(null);
     setIsPopupDismissed(false);
   }
 
   function handleQueryChange(nextQuery: string) {
-    setQuery(nextQuery.slice(0, 200));
-    setActiveIndex(-1);
+    awaitingActivation.current = null;
+    if (resultsRef.current) resultsRef.current.scrollTop = 0;
+    const clipped = nextQuery.slice(0, 200);
+    setQuery(clipped);
+    setActiveKey(null);
     setIsPopupDismissed(false);
+    dispatchSearch(clipped);
   }
 
   function dismissPopup() {
+    awaitingActivation.current = null;
     setIsPopupDismissed(true);
-    setActiveIndex(-1);
+    setActiveKey(null);
   }
 
   function moveActiveOption(nextIndex: number) {
-    setActiveIndex(Math.max(0, Math.min(nextIndex, visibleEntries.length - 1)));
+    // Scrolling the first option into view alone leaves its group heading,
+    // result count and key hints above the viewport.
+    if (nextIndex <= 0 && resultsRef.current) resultsRef.current.scrollTop = 0;
+    const entry =
+      visibleEntries[
+        Math.max(0, Math.min(nextIndex, visibleEntries.length - 1))
+      ];
+    if (entry) setActiveKey(entryKey(entry));
   }
 
   function handleInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
     // IME composition owns the keyboard until the candidate string commits;
     // navigation or selection keys must never fire mid-composition.
-    if (isImeComposingEvent(event.nativeEvent)) {
+    if (event.defaultPrevented || isImeComposingEvent(event.nativeEvent)) {
       return;
     }
     if (!isPopupOpen) {
       return;
     }
     if (event.key === "Escape") {
+      // Only a standalone combobox has a separate popup to dismiss. Results
+      // inside the palette belong to the dialog, which owns Escape.
+      if (props.resultsLayout === "in-flow") return;
       event.preventDefault();
       dismissPopup();
       return;
@@ -244,9 +413,8 @@ export function JobFinderGlobalSearch(props: {
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const selected = visibleEntries[highlighted] ?? visibleEntries[0];
       if (selected) {
-        selectEntry(selected);
+        activateEntry(selected);
       }
     }
   }
@@ -267,27 +435,36 @@ export function JobFinderGlobalSearch(props: {
       <p className="sr-only" id={scopeHelpId}>
         Everything saved on this device is searchable.
       </p>
+      <p className="sr-only" id={keysHelpId}>
+        Type at least two characters. Use the up and down arrows to move and
+        Enter to open.
+        {props.resultsLayout === "in-flow"
+          ? " Escape closes search."
+          : " Escape hides results."}
+      </p>
       <Input
+        ref={inputRef}
         aria-activedescendant={activeOptionId}
         aria-autocomplete="list"
+        aria-busy={isPopupOpen && searching}
         aria-controls={isPopupOpen && resultCount > 0 ? listboxId : undefined}
-        aria-describedby={scopeHelpId}
-        aria-expanded={isPopupOpen}
+        aria-describedby={`${scopeHelpId} ${keysHelpId}`}
+        aria-expanded={isPopupOpen && resultCount > 0}
         autoComplete="off"
-        // One × in this dialog: its Esc close. The browser's own clear
-        // glyph (a heavier ×, an inch from it) is not drawn.
-        className="[&::-webkit-search-cancel-button]:appearance-none"
+        // A native search field also claims Escape to clear its value.
+        inputMode="search"
+        enterKeyHint="search"
         id={inputId}
         onChange={(event) => handleQueryChange(event.target.value)}
         onKeyDown={handleInputKeyDown}
         placeholder="Search jobs, applications, or a screen"
         role="combobox"
-        type="search"
+        type="text"
         value={query}
       />
-      {!isPopupOpen ? (
+      {!isQueryLongEnough ? (
         <p className="px-1 text-xs text-foreground-muted">
-          Type two or more letters. ↑ ↓ move, Enter opens, Esc closes.
+          Type at least two characters to search.
         </p>
       ) : null}
       {!isPopupOpen &&
@@ -325,22 +502,36 @@ export function JobFinderGlobalSearch(props: {
             props.resultsLayout === "in-flow"
               ? // Inside the search dialog the results are the dialog's own
                 // body: no second box and shadow inside the first.
-                "relative max-h-[min(32rem,calc(100dvh-14rem))] overflow-y-auto border-t border-(--surface-panel-border) pt-2"
+                "relative max-h-[min(32rem,calc(100dvh-13rem))] overflow-y-auto border-t border-(--surface-panel-border) pt-2"
               : "surface-panel-shell absolute left-0 right-0 top-full z-40 mt-2 max-h-[min(32rem,calc(100dvh-14rem))] overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-3 shadow-(--modal-shadow)"
           }
           data-job-finder-global-search-results
+          ref={resultsRef}
         >
-          <p
-            aria-live="polite"
-            className="px-2 pb-2 text-xs text-foreground-muted"
-            role="status"
-          >
-            {searching
-              ? "Searching your saved jobs…"
-              : incomplete && resultCount === 0
-                ? null
-                : `${resultCount} ${resultCount === 1 ? "result" : "results"}`}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-1 px-2 pb-2 text-xs text-foreground-muted">
+            <p
+              aria-live="polite"
+              className="min-h-[max(1lh,1rem+2px)]"
+              role="status"
+            >
+              {status}
+            </p>
+            {resultCount > 0 && props.resultsLayout === "in-flow" ? (
+              <span
+                aria-hidden="true"
+                className="inline-flex items-center gap-1"
+              >
+                {resultCount > 1 ? (
+                  <>
+                    <kbd>↑</kbd>
+                    <kbd>↓</kbd>
+                    <span className="mr-2">Move</span>
+                  </>
+                ) : null}
+                <kbd>Enter</kbd> Open
+              </span>
+            ) : null}
+          </div>
           {incomplete ? (
             <div
               className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-sm text-foreground-soft"
@@ -355,7 +546,10 @@ export function JobFinderGlobalSearch(props: {
               </span>
               <button
                 className="rounded-(--radius-field) px-2 py-1 font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-ring"
-                onClick={retry}
+                onClick={() => {
+                  inputRef.current?.focus({ preventScroll: true });
+                  dispatchSearch(query);
+                }}
                 type="button"
               >
                 Try again
@@ -408,7 +602,7 @@ export function JobFinderGlobalSearch(props: {
                     return (
                       <button
                         aria-selected={optionIndex === highlighted}
-                        className={`grid w-full min-w-0 rounded-(--radius-field) px-3 py-2 text-left transition-colors duration-(--duration-fast) hover:bg-accent focus-visible:outline-none focus-ring ${
+                        className={`grid w-full min-w-0 rounded-(--radius-field) px-3 py-2 text-left focus-visible:outline-none focus-ring ${
                           optionIndex === highlighted
                             ? "bg-accent-tint selected-bar"
                             : ""
@@ -416,13 +610,14 @@ export function JobFinderGlobalSearch(props: {
                         data-highlighted={
                           optionIndex === highlighted ? "true" : undefined
                         }
+                        onMouseDown={(event) => event.preventDefault()}
                         onMouseMove={() => {
                           if (optionIndex !== highlighted)
-                            setActiveIndex(optionIndex);
+                            setActiveKey(entryKey(entry));
                         }}
                         id={`${inputId}-option-${optionIndex}`}
-                        key={`${entry.kind}:${entry.id}`}
-                        onClick={() => selectEntry(entry)}
+                        key={entryKey(entry)}
+                        onClick={() => activateEntry(entry)}
                         // Options stay pointer-selectable but out of the Tab
                         // order; the combobox input owns keyboard traversal
                         // through aria-activedescendant.
@@ -480,6 +675,7 @@ export function JobFinderGlobalSearchDialog(props: {
   const restoreFocusRef = useRef<Element | null>(null);
   const { isTopmost: isDialogTopmost } = useJobFinderOverlayOwnership({
     active: true,
+    modal: true,
     close: () => props.onClose(),
   });
 
@@ -489,35 +685,41 @@ export function JobFinderGlobalSearchDialog(props: {
     input?.select();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     restoreFocusRef.current = document.activeElement;
     const appRoot = document.getElementById("root");
     const previousInert = appRoot?.getAttribute("inert") ?? null;
     const previousAriaHidden = appRoot?.getAttribute("aria-hidden") ?? null;
+    focusSearchInput();
     appRoot?.setAttribute("inert", "");
     appRoot?.setAttribute("aria-hidden", "true");
-    const frame = requestAnimationFrame(focusSearchInput);
     return () => {
-      cancelAnimationFrame(frame);
       if (appRoot) {
         if (previousInert === null) appRoot.removeAttribute("inert");
         else appRoot.setAttribute("inert", previousInert);
         if (previousAriaHidden === null) appRoot.removeAttribute("aria-hidden");
         else appRoot.setAttribute("aria-hidden", previousAriaHidden);
       }
-      const elementToRestore = restoreFocusRef.current;
-      if (elementToRestore instanceof HTMLElement) {
-        elementToRestore.focus({ preventScroll: true });
-      }
     };
   }, [focusSearchInput]);
 
+  // React restores the selection of a still-mounted control after layout
+  // cleanup. Return to our caller after that, even if another overlay briefly
+  // took focus while the palette was open.
   useEffect(() => {
+    const caller = restoreFocusRef.current;
+    return () => {
+      if (caller instanceof HTMLElement && caller.isConnected) {
+        caller.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  useLayoutEffect(() => {
     if (props.focusRequest === 0) {
       return;
     }
-    const frame = requestAnimationFrame(focusSearchInput);
-    return () => cancelAnimationFrame(frame);
+    focusSearchInput();
   }, [focusSearchInput, props.focusRequest]);
 
   useEffect(() => {
@@ -531,6 +733,7 @@ export function JobFinderGlobalSearchDialog(props: {
           return;
         }
         event.preventDefault();
+        event.stopPropagation();
         props.onClose();
       }
     };
@@ -541,6 +744,22 @@ export function JobFinderGlobalSearchDialog(props: {
   }, [isDialogTopmost, props.onClose]);
 
   function handlePanelKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (!isDialogTopmost()) return;
+    // Leave the two workspace-wide shortcuts to the shell. Ordinary input
+    // and handled keys must never bubble through the portal to the page.
+    if (
+      eventMatchesJobFinderShortcut(event, "mod+k") ||
+      eventMatchesJobFinderShortcut(event, "mod+i")
+    )
+      return;
+    event.stopPropagation();
+    if (event.defaultPrevented || isImeComposingEvent(event.nativeEvent))
+      return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      props.onClose();
+      return;
+    }
     if (event.key !== "Tab") {
       return;
     }
@@ -569,25 +788,25 @@ export function JobFinderGlobalSearchDialog(props: {
     <div className="fixed inset-0 z-[70]" role="presentation">
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-(--modal-scrim) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150"
+        className="workspace-search-scrim absolute inset-0 bg-(--modal-scrim)"
         onClick={props.onClose}
       />
       <section
         aria-label={JOB_FINDER_GLOBAL_SEARCH_LABEL}
         aria-modal="true"
-        className="absolute inset-x-4 top-16 mx-auto max-h-[calc(100dvh-5rem)] max-w-xl overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-3 shadow-(--modal-shadow) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-[0.98] motion-safe:slide-in-from-top-1 motion-safe:duration-150"
+        className="workspace-search-panel absolute inset-x-4 top-16 mx-auto max-h-[calc(100dvh-5rem)] max-w-xl overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-3 shadow-(--modal-shadow)"
         onKeyDown={handlePanelKeyDown}
         ref={panelRef}
         role="dialog"
       >
         <button
           aria-label="Close search"
-          className="absolute right-3 top-2.5 inline-flex h-6 items-center gap-1 rounded-(--radius-small) px-1.5 text-xs text-foreground-muted hover:bg-accent hover:text-foreground focus-visible:outline-none focus-ring"
+          className="absolute right-3 top-2.5 z-10 inline-flex h-6 items-center gap-1 rounded-(--radius-small) px-1.5 text-xs text-foreground-muted hover:bg-accent hover:text-foreground focus-visible:outline-none focus-ring"
           onClick={props.onClose}
           title="Close (Esc)"
           type="button"
         >
-          <kbd className="font-sans">Esc</kbd>
+          <kbd>Esc</kbd>
           <X aria-hidden="true" className="size-3.5" />
         </button>
         <JobFinderGlobalSearch

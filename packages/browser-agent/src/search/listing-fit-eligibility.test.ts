@@ -7,7 +7,7 @@ import {
   SHARED_WORK_ELIGIBILITY_RULES,
 } from "../shared-eligibility";
 import { createJobSearchPrompts } from "./job-search-prompts";
-import { fitJobs } from "./listing-engine";
+import { fitJobs, readListings } from "./listing-engine";
 
 const profile = CandidateProfileSchema.parse({
   id: "synthetic",
@@ -925,7 +925,7 @@ test.each(["advertised window", "provider rejection"])(
       profile,
       jobs,
       // Leave room for the prompt and either listing, but not both together.
-      contextWindowTokens: limit === "advertised window" ? 9_000 : 64_000,
+      contextWindowTokens: limit === "advertised window" ? 10_000 : 64_000,
       goals: { targetRoles: [], locations: [] },
       client: {
         chatWithTools: (messages) => {
@@ -1019,4 +1019,337 @@ test("inventoryOnly and standard search prompts both embed shared-eligibility.ts
     base as Parameters<typeof createJobSearchPrompts>[0],
   );
   expect(standardPrompts.system).toContain(shared);
+});
+
+test("fit guidance addresses explicit time-zone limits, distinct core disciplines, and transferable hands-on Staff IC scope", async () => {
+  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>().mockResolvedValue({
+    content: JSON.stringify({
+      fits: [
+        {
+          id: 1,
+          s: 78,
+          why: "Model assessment",
+          w: "Good match",
+          r: ["strong", "Matched duties"],
+          p: ["aligned", "Remote US"],
+          c: ["strong", "Direct evidence"],
+          e: ["compatible", "Remote - US", "country_remote", "US"],
+        },
+      ],
+    }),
+  });
+  await fitJobs({
+    client: { chatWithTools },
+    profile,
+    goals: { targetRoles: ["Senior Frontend Engineer"], locations: ["Remote"] },
+    jobs: [job],
+  });
+  const systemPrompt = chatWithTools.mock.calls[0]?.[0]?.[0]?.content ?? "";
+  expect(systemPrompt).toContain(
+    "When person.timeZone is omitted, use home's time zone.",
+  );
+  expect(systemPrompt).toContain("in e.quote:");
+  expect(systemPrompt).toContain("A country header and a required time zone both apply.");
+  expect(systemPrompt).toContain("quote the qualifier including any parenthetical wording");
+  expect(systemPrompt).not.toContain("Quote employerPosting.jobLocations or an employer ATS header directly when present.");
+  expect(systemPrompt).toContain(
+    "Collaborating with another craft or implementing its outputs does not prove proficiency in it",
+  );
+  expect(systemPrompt).toContain(
+    "Treat goals.seniorityLevels as target preferences, not an exclusion of an adjacent hands-on IC level",
+  );
+  expect(systemPrompt).toContain(
+    "Do not dismiss an employer ATS header as a board label or let broader body boilerplate copied across sibling requisitions override a narrower requisition title or ATS location.",
+  );
+  expect(systemPrompt).toContain(
+    "only when a date is this posting's publication",
+  );
+});
+
+test("readListings and fitJobs attribute direct employer ATS headers separately from unknown/board cards across geographies, sibling requisitions, and rescore", async () => {
+  const sharedSiblingBody =
+    "This role is fully remote based in Americas or European timezones, building scalable backend services and APIs.";
+  const sharedCanadaUsBody =
+    "This is a remote opportunity and we are looking for candidates from the U.S. or Canada. Build observability pipelines.";
+  const workableTzBody =
+    "Build serverless developer platforms. Requirements: Go, distributed systems, European time zone.";
+  const boardBody = "Remote engineering role building modern web products.";
+
+  const read = await readListings({
+    cards: [
+      {
+        url: "https://jobs.ashbyhq.com/exampleco/eu-req-1",
+        title: "Backend Engineer",
+        text: JSON.stringify({
+          id: "eu-req-1",
+          title: "Backend Engineer",
+          location: "Europe",
+          workplaceType: "Remote",
+        }),
+        listingText: `Backend Engineer\n\nEurope\n\n${sharedSiblingBody}`,
+        cardFingerprint: "ashby-eu",
+        sourceId: "exampleco",
+        sourceLabel: "ExampleCo",
+        sourceJobId: "eu-req-1",
+        providerFacts: {
+          company: "ExampleCo",
+          location: "Europe",
+          workModes: ["remote"],
+          employmentType: "FullTime",
+          salaryText: null,
+          applyUrl: "https://jobs.ashbyhq.com/exampleco/eu-req-1/application",
+          postedAt: "2026-09-18T15:02:39.701+00:00",
+        },
+      },
+      {
+        url: "https://job-boards.greenhouse.io/exampleobs/jobs/1002",
+        title: "Senior Backend Engineer - Analytics | Canada | Remote",
+        text: JSON.stringify({
+          id: 1002,
+          title: "Senior Backend Engineer - Analytics | Canada | Remote",
+          location: { name: "Canada (Remote)" },
+        }),
+        listingText: `Senior Backend Engineer - Analytics | Canada | Remote\n\nCanada (Remote)\n\n${sharedCanadaUsBody}`,
+        cardFingerprint: "gh-ca",
+        sourceId: "exampleobs",
+        sourceLabel: "ExampleObs",
+        sourceJobId: "1002",
+        providerFacts: {
+          company: "ExampleObs",
+          location: "Canada (Remote)",
+          workModes: ["remote"],
+          employmentType: null,
+          salaryText: null,
+          applyUrl: null,
+          postedAt: null,
+        },
+      },
+      {
+        url: "https://apply.workable.com/examplecloud/j/AB12CD34",
+        title: "Senior Software Engineer - Serverless",
+        locationHint: "United States; France; Germany; Spain; Netherlands",
+        text: "Senior Software Engineer - Serverless\nUnited States; France; Germany; Spain; Netherlands\nRemote",
+        listingText: `Senior Software Engineer - Serverless\n\n${workableTzBody}`,
+        cardFingerprint: "wk-tz",
+        sourceId: "examplecloud",
+        sourceLabel: "ExampleCloud",
+        sourceJobId: "AB12CD34",
+        providerFacts: {
+          company: "ExampleCloud",
+          location: "United States; France; Germany; Spain; Netherlands",
+          workModes: ["remote"],
+          employmentType: "Full-time",
+          salaryText: null,
+          applyUrl: null,
+          postedAt: "2026-10-21T00:00:00.000Z",
+        },
+      },
+      {
+        url: "https://board.example.test/jobs/42",
+        title: "Senior Software Engineer",
+        locationHint: "Germany",
+        text: "Senior Software Engineer\nGermany\nRemote",
+        listingText: boardBody,
+        cardFingerprint: "board-42",
+        sourceId: "remoteboard",
+        sourceLabel: "RemoteBoard",
+        providerFacts: {
+          company: "UnknownSiteCo",
+          location: "Germany",
+          workModes: ["remote"],
+          employmentType: "Full-time",
+          salaryText: null,
+          applyUrl: null,
+          postedAt: null,
+        },
+      },
+    ],
+    readPage: () => Promise.reject(new Error("should not fetch cached text")),
+    client: {
+      chatWithTools: () =>
+        Promise.reject(new Error("should not call model on providerFacts")),
+    },
+  });
+
+  expect(read.jobs).toHaveLength(4);
+  const [ashbyEu, greenhouseCa, workableTz, boardUnknown] = read.jobs;
+
+  // Direct employer ATS jobs carry explicit atsProvider + employerPosting.jobLocations
+  // and never mislabel their ATS header as a third-party "Listing card location".
+  expect(ashbyEu?.facts?.atsProvider).toBe("ashby");
+  expect(ashbyEu?.facts?.employerPosting).toMatchObject({
+    pageUrl: "https://jobs.ashbyhq.com/exampleco/eu-req-1",
+    jobLocations: ["Europe"],
+    company: "ExampleCo",
+  });
+  expect(ashbyEu?.facts?.listingCardText).toContain(
+    "Employer ATS location (ashby): Europe",
+  );
+  expect(ashbyEu?.facts?.listingCardText).not.toContain(
+    "Listing card location: Europe",
+  );
+
+  expect(greenhouseCa?.facts?.atsProvider).toBe("greenhouse");
+  expect(greenhouseCa?.facts?.employerPosting).toMatchObject({
+    pageUrl: "https://job-boards.greenhouse.io/exampleobs/jobs/1002",
+    jobLocations: ["Canada (Remote)"],
+    company: "ExampleObs",
+  });
+  expect(greenhouseCa?.facts?.listingCardText).toContain(
+    "Employer ATS location (greenhouse): Canada (Remote)",
+  );
+
+  expect(workableTz?.facts?.atsProvider).toBe("workable");
+  expect(workableTz?.facts?.employerPosting?.jobLocations).toEqual([
+    "United States; France; Germany; Spain; Netherlands",
+  ]);
+  expect(workableTz?.facts?.listingCardText).toContain(
+    "Employer ATS location (workable): United States; France; Germany; Spain; Netherlands",
+  );
+
+  // Unknown / third-party board provenance stays honestly unattributed as non-ATS.
+  expect(boardUnknown?.facts?.atsProvider).toBeUndefined();
+  expect(boardUnknown?.facts?.employerPosting).toBeUndefined();
+  expect(boardUnknown?.facts?.listingCardText).toContain(
+    "Listing card location: Germany",
+  );
+  expect(boardUnknown?.facts?.listingCardText).not.toContain(
+    "Employer ATS location",
+  );
+
+  // Also simulate a legacy saved ATS row being rescored (facts.atsProvider = null,
+  // facts.employerPosting = undefined) alongside fresh reads across multiple home profiles.
+  const legacyRescoreRow = JobDetailSchema.parse({
+    ...job,
+    id: 5,
+    title: "Backend Engineer",
+    company: "ExampleCo",
+    location: "Europe",
+    url: "https://jobs.ashbyhq.com/exampleco/eu-legacy-rescore",
+    sourceLabel: "ExampleCo",
+    description: sharedSiblingBody,
+    facts: {
+      fullListingRead: true,
+      listingLocation: "Europe",
+      listingCardText: "Listing card location: Europe",
+      atsProvider: null,
+    },
+  });
+
+  const detailJobs = [
+    ...read.jobs.map((found, index) =>
+      JobDetailSchema.parse({
+        ...found,
+        id: index + 1,
+        stage: "found",
+        stageNote: null,
+        stageChangedAt: "2026-12-13T00:00:00.000Z",
+        foundAt: "2026-12-13T00:00:00.000Z",
+        seenAt: "2026-12-13T00:00:00.000Z",
+        fitScore: null,
+        fitSummary: null,
+        searchId: null,
+        sourceCount: 1,
+        salary: null,
+        facts: found.facts ?? {},
+        fit: null,
+        sightings: [],
+      }),
+    ),
+    legacyRescoreRow,
+  ];
+
+  // Verify matched payloads across different candidate home locations (US CST, Kosovo CET, Canada EST).
+  const candidateHomes = [
+    {
+      currentLocation: "Chicago, Illinois, United States",
+      currentCity: "Chicago",
+      currentRegion: "Illinois",
+      currentCountry: "United States",
+      authorizedWorkCountries: ["United States"],
+    },
+    {
+      currentLocation: "Pristina, Kosovo",
+      currentCity: "Pristina",
+      currentRegion: "Pristina",
+      currentCountry: "Kosovo",
+      authorizedWorkCountries: ["Kosovo"],
+    },
+    {
+      currentLocation: "Toronto, Ontario, Canada",
+      currentCity: "Toronto",
+      currentRegion: "Ontario",
+      currentCountry: "Canada",
+      authorizedWorkCountries: ["Canada"],
+    },
+  ];
+
+  for (const home of candidateHomes) {
+    const captured: Array<{ system: string; payload: Record<string, unknown> }> =
+      [];
+    await fitJobs({
+      profile: CandidateProfileSchema.parse({
+        ...profile,
+        currentLocation: home.currentLocation,
+        currentCity: home.currentCity,
+        currentRegion: home.currentRegion,
+        currentCountry: home.currentCountry,
+        workEligibility: {
+          authorizedWorkCountries: home.authorizedWorkCountries,
+          requiresVisaSponsorship: false,
+          willingToRelocate: false,
+          remoteEligible: true,
+        },
+      }),
+      goals: { targetRoles: ["Backend Engineer"], locations: ["Remote"] },
+      jobs: detailJobs,
+      assessmentDate: "2026-12-13",
+      client: {
+        chatWithTools: (messages) => {
+          const payload = JSON.parse(messages[1].content) as Record<
+            string,
+            unknown
+          >;
+          captured.push({ system: messages[0].content, payload });
+          return Promise.resolve({
+            content: JSON.stringify({
+              fits: detailJobs.map(({ id }) => ({
+                id,
+                s: 50,
+                why: "Model decision",
+                w: "Model note",
+                r: ["related", "Related duties"],
+                p: ["mixed", "Location check"],
+                c: ["partial", "Evidence"],
+                h: ["unknown", "Checked"],
+                e: ["review", "Europe", "offered_list", ""],
+              })),
+            }),
+          });
+        },
+      },
+    });
+    expect(captured).toHaveLength(1);
+    const listings = captured[0].payload.listings as Array<
+      Record<string, unknown>
+    >;
+    expect(listings[0]).toMatchObject({
+      atsProvider: "ashby",
+      employerPosting: { jobLocations: ["Europe"] },
+    });
+    expect(listings[1]).toMatchObject({
+      atsProvider: "greenhouse",
+      employerPosting: { jobLocations: ["Canada (Remote)"] },
+    });
+    expect(listings[2]).toMatchObject({
+      atsProvider: "workable",
+      employerPosting: {
+        jobLocations: ["United States; France; Germany; Spain; Netherlands"],
+      },
+    });
+    expect(listings[3]).not.toHaveProperty("atsProvider");
+    expect(listings[3]).not.toHaveProperty("employerPosting");
+    // Legacy saved ATS row being rescored still recovers atsProvider from listingUrl.
+    expect(listings[4]).toMatchObject({ atsProvider: "ashby" });
+  }
 });

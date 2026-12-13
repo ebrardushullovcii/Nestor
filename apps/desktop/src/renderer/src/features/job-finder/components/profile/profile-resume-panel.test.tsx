@@ -1230,6 +1230,89 @@ describe("ProfileResumePanel", () => {
     expect(container?.textContent).toContain("Casey Rowan");
   });
 
+  it("shows an untruncated importError alert in both compact and details views and dismisses it", () => {
+    const onDismissImportError = vi.fn();
+    const profile = CandidateProfileSchema.parse({
+      id: "candidate_refused_replacement",
+      firstName: "Casey",
+      lastName: "Rowan",
+      fullName: "Casey Rowan",
+      headline: "Senior frontend engineer",
+      summary: "Builds reliable web products.",
+      currentLocation: "Portland, Oregon",
+      yearsExperience: 8,
+      baseResume: {
+        id: "resume_kept",
+        fileName: "casey.pdf",
+        uploadedAt: "2026-07-01T10:00:00.000Z",
+        storagePath: "/tmp/casey.pdf",
+        sha256: "a".repeat(64),
+        textContent: "Casey Rowan",
+        extractionStatus: "ready",
+      },
+    });
+    const refusal =
+      "This file could not be opened because it looks damaged, incomplete, or empty. Your current resume is unchanged.";
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root?.render(
+        <ProfileResumePanelHarness
+          compact
+          importDisabledReason={null}
+          importError={refusal}
+          onDismissImportError={onDismissImportError}
+          isAnalyzeProfilePending={false}
+          isImportResumePending={false}
+          latestResumeImportReviewCandidates={[]}
+          resumeImportProgress={null}
+          latestResumeImportRun={null}
+          onAnalyzeProfileFromResume={vi.fn()}
+          onApplyTimelineRepairAction={vi.fn()}
+          onImportResume={vi.fn()}
+          profile={profile}
+        />,
+      );
+    });
+    expect(container?.querySelector('[role="alert"]')?.textContent).toContain(
+      refusal,
+    );
+    const dismissButton = container?.querySelector(
+      'button[aria-label="Dismiss import error"]',
+    ) as HTMLButtonElement | null;
+    act(() => {
+      dismissButton?.click();
+    });
+    expect(onDismissImportError).toHaveBeenCalledOnce();
+
+    // Expanded details view also renders the alert.
+    act(() => {
+      root?.render(
+        <ProfileResumePanelHarness
+          compact={false}
+          importDisabledReason={null}
+          importError={refusal}
+          onDismissImportError={onDismissImportError}
+          isAnalyzeProfilePending={false}
+          isImportResumePending={false}
+          latestResumeImportReviewCandidates={[]}
+          resumeImportProgress={null}
+          latestResumeImportRun={null}
+          onAnalyzeProfileFromResume={vi.fn()}
+          onApplyTimelineRepairAction={vi.fn()}
+          onImportResume={vi.fn()}
+          profile={profile}
+        />,
+      );
+    });
+    expect(container?.querySelector('[role="alert"]')?.textContent).toContain(
+      refusal,
+    );
+  });
+
   it("keeps an extracted resume labelled Imported even when a later import stage recorded a failure", () => {
     const profile = CandidateProfileSchema.parse({
       id: "candidate_ready_with_failed_run",

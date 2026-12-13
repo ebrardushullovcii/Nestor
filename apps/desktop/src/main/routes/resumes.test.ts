@@ -6,10 +6,15 @@ import { RESUMES_EXPORT_PDF_CHANNEL } from "@nestor/contracts";
 const { get, exportPdf, choose, start, defaultPath } = vi.hoisted(() => ({
   start: vi.fn(() => Promise.resolve()),
   defaultPath: vi.fn(() => "/documents/resume.pdf"),
-  get: vi.fn(() => ({
-    job: { title: "Designer", company: "Example" },
-    resume: { level: "light" },
-  })),
+  get: vi.fn(
+    (): {
+      job: { title: string; company: string; stage?: string };
+      resume: { level: string; state?: string; draft: object | null } | null;
+    } => ({
+      job: { title: "Designer", company: "Example" },
+      resume: { level: "light", draft: {} },
+    }),
+  ),
   exportPdf: vi.fn((_id: number, target: string) => Promise.resolve(target)),
   choose: vi.fn<() => Promise<string | null>>(),
 }));
@@ -32,6 +37,10 @@ afterAll(() => jobs.close());
 beforeEach(() => {
   vi.clearAllMocks();
   choose.mockResolvedValue("/chosen/resume.pdf");
+  get.mockReturnValue({
+    job: { title: "Designer", company: "Example" },
+    resume: { level: "light", draft: {} },
+  });
 });
 
 it("keeps store reads independent of the AI runtime after adding export", async () => {
@@ -98,9 +107,9 @@ it("reports a failed export instead of claiming a file was saved", async () => {
 it.each(["original", "light", "tailored", "aggressive"])(
   "names a %s PDF for the job, never after the internal level",
   async (level) => {
-    get.mockReturnValueOnce({
+    get.mockReturnValue({
       job: { title: "Designer", company: "Example" },
-      resume: { level },
+      resume: { level, draft: {} },
     });
     await runResumeCommand("export_resume_pdf", { jobId: 12 });
     expect(defaultPath).toHaveBeenLastCalledWith(
@@ -108,5 +117,45 @@ it.each(["original", "light", "tailored", "aggressive"])(
       "Designer",
       "Example",
     );
+  },
+);
+
+it.each([
+  [
+    "has no resume",
+    { title: "Designer", company: "Example", stage: "found" },
+    null,
+    /has no saved resume.*The job is in Find jobs\./su,
+  ],
+  [
+    "is still writing",
+    { title: "Designer", company: "Example", stage: "shortlisted" },
+    { level: "light", state: "writing", draft: null },
+    /still being written/u,
+  ],
+  [
+    "failed to write",
+    { title: "Designer", company: "Example", stage: "shortlisted" },
+    { level: "tailored", state: "failed", draft: null },
+    /failed, so there is no saved draft/u,
+  ],
+  [
+    "uses the imported file",
+    { title: "Designer", company: "Example", stage: "shortlisted" },
+    { level: "original", state: "ready", draft: null },
+    /imported resume file/u,
+  ],
+])(
+  "says why a job that %s has nothing to export, before any Save dialog",
+  async (_case, job, resume, reason) => {
+    get.mockReturnValue({ job, resume });
+    await expect(
+      runResumeCommand("export_resume_pdf", { jobId: 12 }),
+    ).rejects.toThrow(reason);
+    await expect(
+      runResumeCommand("export_resume_pdf", { jobId: 12 }),
+    ).rejects.toThrow("No PDF was exported and no file was written.");
+    expect(choose).not.toHaveBeenCalled();
+    expect(exportPdf).not.toHaveBeenCalled();
   },
 );

@@ -1,7 +1,7 @@
 import { readAssistantWorkState } from "./work-state";
 import { buildChangePreview } from "./change-diff";
 import { createHash, randomUUID } from "node:crypto";
-import { AI_ACCESS_STEPS } from "@nestor/ai-providers/access-state";
+import { AI_ACCESS_STEPS, AI_MODEL_NOT_CONFIGURED_MESSAGE } from "@nestor/ai-providers/access-state";
 
 import {
   createTokenCalibrator,
@@ -148,6 +148,11 @@ interface RunWatch {
   note: string;
   operationId: string;
   sourceMessageId: string | null;
+  /**
+   * False when the chat only follows a run the person started elsewhere:
+   * Stop and deleting the chat end the follow-up and leave the run alone.
+   */
+  owned: boolean;
   /** Set for a run that is resuming after a pause (see watchRun). */
   resumedAt?: number;
   seenWorking?: boolean;
@@ -181,10 +186,15 @@ async function describeModelFailure(error: unknown): Promise<string> {
   // The AI account refused the call: only the person can fix that.
   const { getAiProviderAccessFailure } = await import("@nestor/ai-providers");
   const access = getAiProviderAccessFailure(error);
-  if (access)
-    return access.owner === "nestor"
-      ? "Nestor's AI service is paused. Your message is kept; send it again when it is back."
-      : `${AI_ACCESS_STEPS[access.reason]} Your message is kept; send it again once that is done.`;
+  if (access) {
+    if (access.owner === "nestor")
+      return "Nestor's AI service is paused. Your message is kept; send it again when it is back.";
+    const step =
+      access.message === AI_MODEL_NOT_CONFIGURED_MESSAGE
+        ? access.message
+        : AI_ACCESS_STEPS[access.reason];
+    return `${step} Your message is kept; send it again once that is done.`;
+  }
   const message =
     error instanceof Error
       ? error.message
@@ -415,13 +425,8 @@ export class AssistantSessionHost {
   }
 
   async deleteConversation(conversationId: string): Promise<void> {
+    // Stop cancels the runs this chat started and ends what it only follows.
     await this.stop(conversationId, "The conversation was deleted.");
-    for (const [key, watch] of this.watches) {
-      if (watch.conversationId === conversationId) {
-        await this.cancelRun(watch.run);
-        this.watches.delete(key);
-      }
-    }
     for (const lease of await this.repository.listLeases({
       conversationId,
       status: "active",
@@ -600,23 +605,23 @@ export class AssistantSessionHost {
   }
 
   /**
-   * Cancels the runs this conversation follows and closes their watch
-   * records, so recovery after a restart does not continue stopped work.
+   * Cancels the runs this conversation started and ends its follow-up of
+   * runs the person started elsewhere (those carry on), then closes the
+   * watch records, so recovery after a restart continues neither.
    */
   private async stopWatchedRuns(
     conversationId: string,
     startedThisTurn: readonly AssistantRunRef[],
   ): Promise<void> {
-    const runs = new Map<string, AssistantRunRef>();
+    const owned = new Map<string, AssistantRunRef>();
     for (const run of startedThisTurn)
-      runs.set(runWatchKey(conversationId, run), run);
-    for (const [key, watch] of this.watches) {
-      if (watch.conversationId === conversationId) runs.set(key, watch.run);
-    }
-    for (const [key, run] of runs) {
-      await this.cancelRun(run);
+      owned.set(runWatchKey(conversationId, run), run);
+    for (const [key, watch] of [...this.watches]) {
+      if (watch.conversationId !== conversationId) continue;
+      if (watch.owned) owned.set(key, watch.run);
       this.watches.delete(key);
     }
+    for (const run of owned.values()) await this.cancelRun(run);
     for (const operation of await this.repository.listOperations(
       conversationId,
       { runOnly: true },
@@ -625,7 +630,9 @@ export class AssistantSessionHost {
       await this.repository.upsertOperation({
         ...operation,
         status: "cancelled",
-        resultSummary: "Stopped by the person.",
+        resultSummary: operation.run?.followOnly
+          ? "The chat stopped following this. The application itself was not stopped."
+          : "Stopped by the person.",
         endedAt: this.now(),
       });
     }
@@ -1667,7 +1674,9 @@ export class AssistantSessionHost {
         save: (plan) => this.savePlan(plan),
       },
       watchRun: async (run, note, options) => {
-        live.runsStarted.push(run);
+        const follow = options?.follow === true;
+        // Stop cancels what this turn started, never what it only follows.
+        if (!follow) live.runsStarted.push(run);
         await this.watch({
           conversationId,
           run,
@@ -1675,6 +1684,7 @@ export class AssistantSessionHost {
           sourceMessageId: live.sourceMessage?.id ?? null,
           turnId: live.turn.id,
           resumed: options?.resumed === true,
+          follow,
         });
       },
       askQuestion: (prompt, options, needsYouRequestId) => {
@@ -1968,6 +1978,8 @@ export class AssistantSessionHost {
     sourceMessageId: string | null;
     turnId: string;
     resumed?: boolean;
+    /** The chat only follows this run; see `AssistantTurnSession.watchRun`. */
+    follow?: boolean;
   }): Promise<void> {
     const key = runWatchKey(input.conversationId, input.run);
     const existing = this.watches.get(key);
@@ -1981,9 +1993,18 @@ export class AssistantSessionHost {
         ...existing.run,
         jobIds: [...new Set([...existing.run.jobIds, ...input.run.jobIds])],
       };
-      if (input.resumed) {
+      if (input.follow) {
+        // The caller just read this run as pending or under way, so its next
+        // end is news, even if it repeats a step reported before.
+        existing.seenWorking = true;
+      } else if (input.resumed) {
         existing.resumedAt = Date.now();
         existing.seenWorking = false;
+      }
+      if (!input.follow && !existing.owned) {
+        // The chat now started work on a run it only followed: Stop cancels it.
+        existing.owned = true;
+        await this.saveWatchRun(existing);
       }
       return;
     }
@@ -1997,7 +2018,12 @@ export class AssistantSessionHost {
       status: "started",
       resultSummary: input.note.slice(0, 2_000),
       receiptId: input.sourceMessageId,
-      run: { kind: input.run.kind, id: input.run.id },
+      run: {
+        kind: input.run.kind,
+        id: input.run.id,
+        ...(input.follow ? { followOnly: true as const } : {}),
+        reportedHandoff: null,
+      },
       startedAt: this.now(),
       endedAt: null,
     });
@@ -2007,9 +2033,34 @@ export class AssistantSessionHost {
       note: input.note,
       operationId,
       sourceMessageId: input.sourceMessageId,
-      ...(input.resumed ? { resumedAt: Date.now(), seenWorking: false } : {}),
+      owned: !input.follow,
+      // A followed run was just read as pending or under way: its first end
+      // is the result, reported on the next check with no grace period.
+      ...(input.follow
+        ? {}
+        : input.resumed
+          ? { resumedAt: Date.now(), seenWorking: false }
+          : {}),
     });
     this.ensureWatchTimer();
+  }
+
+  /** Saves a watch's ownership and last reported step on its record. */
+  private async saveWatchRun(watch: RunWatch): Promise<void> {
+    const operation = await this.repository.getOperation(watch.operationId);
+    if (!operation?.run || operation.status !== "started") return;
+    await this.repository.upsertOperation({
+      ...operation,
+      run: {
+        kind: operation.run.kind,
+        id: operation.run.id,
+        ...(watch.owned ? {} : { followOnly: true as const }),
+        // Hashed: a restart compares it with the run's current step.
+        reportedHandoff: watch.reportedHandoff
+          ? { key: hashArguments(watch.reportedHandoff.key) }
+          : null,
+      },
+    });
   }
 
   private ensureWatchTimer(): void {
@@ -2121,6 +2172,8 @@ export class AssistantSessionHost {
       } catch {
         continue;
       }
+      // Stop or deleting the chat while the run was read ends the watch.
+      if (this.watches.get(key) !== watch) continue;
       if (status.jobIds) watch.run.jobIds = status.jobIds;
       if (!status.done) {
         if (watch.resumedAt !== undefined || watch.reportedHandoff)
@@ -2153,6 +2206,8 @@ export class AssistantSessionHost {
         };
         watch.seenWorking = false;
         delete watch.resumedAt;
+        // Saved first, so a restart never reports this step a second time.
+        await this.saveWatchRun(watch);
         await this.continueAfterRun(watch, status.summary, status.details);
         continue;
       }
@@ -2740,12 +2795,19 @@ export class AssistantSessionHost {
         left.startedAt.localeCompare(right.startedAt),
       )) {
         if (operation.status !== "started" || !operation.run) continue;
-        const run = { ...operation.run, jobIds: [] };
+        const saved = operation.run;
+        const run = { kind: saved.kind, id: saved.id, jobIds: [] };
+        const owned = saved.followOnly !== true;
         const key = runWatchKey(conversation.id, run);
+        const existing = this.watches.get(key);
         if (
-          this.watches.has(key) &&
+          existing &&
           (run.kind === "apply_batch" || run.kind === "apply_run")
         ) {
+          if (owned && !existing.owned) {
+            existing.owned = true;
+            await this.saveWatchRun(existing);
+          }
           await this.repository.upsertOperation({
             ...operation,
             status: "committed",
@@ -2775,13 +2837,21 @@ export class AssistantSessionHost {
           });
           continue;
         }
+        // A step waiting on the person now is quiet only if the chat already
+        // reported it. Records saved before that was kept assume it was.
+        const pendingKey = applicationStatus?.pendingHandoffKey;
+        const alreadyReported =
+          pendingKey !== undefined &&
+          (saved.reportedHandoff === undefined ||
+            saved.reportedHandoff?.key === hashArguments(pendingKey));
         this.watches.set(key, {
           conversationId: conversation.id,
           run,
           note: operation.resultSummary ?? "A background run",
           operationId: operation.id,
           sourceMessageId: operation.receiptId,
-          ...(applicationStatus?.pendingHandoffKey
+          owned,
+          ...(applicationStatus?.pendingHandoffKey && alreadyReported
             ? {
                 reportedHandoff: {
                   key: applicationStatus.pendingHandoffKey,
@@ -2835,28 +2905,24 @@ export class AssistantSessionHost {
     conversationId: string,
     context: AssistantMessage["context"],
   ): Promise<string[]> {
-    const list = context?.list;
-    if (!list) return [];
-    const kind =
-      list.listKind === "applications"
-        ? "applications"
-        : list.listKind === "companies"
-          ? "companies"
-          : "jobs";
+    if (!context) return [];
     const make = async (
+      kind: AssistantResultSet["kind"],
       source: AssistantResultSet["source"],
       label: string,
       itemIds: readonly string[],
+      coverage: string | null = null,
     ) => {
-      if (itemIds.length === 0) return null;
+      const unique = [...new Set(itemIds)];
+      if (unique.length === 0) return null;
       const resultSet: AssistantResultSet = {
         id: this.createId("result_set"),
         conversationId,
         kind,
         label,
-        itemIds: [...itemIds].slice(0, 3000),
+        itemIds: unique.slice(0, 3000),
         source,
-        coverage: list.filterSummary,
+        coverage,
         pageItems: [],
         pageUrl: null,
         createdAt: this.now(),
@@ -2864,32 +2930,126 @@ export class AssistantSessionHost {
       await this.repository.upsertResultSet(resultSet);
       return resultSet.id;
     };
-    const ids = await Promise.all([
-      make("screen_selection", "Selected on screen", list.selectedIds),
-      make("screen_displayed", "Shown on screen", list.displayedIds),
-      make("screen_filter", "All in the current filter", list.filteredIds),
-    ]);
+    const pending: Promise<string | null>[] = [];
+    const list = context.list;
+    if (list) {
+      const kind =
+        list.listKind === "applications"
+          ? "applications"
+          : list.listKind === "companies"
+            ? "companies"
+            : "jobs";
+      pending.push(
+        make(
+          kind,
+          "screen_selection",
+          "Selected on screen",
+          list.selectedIds,
+          list.filterSummary,
+        ),
+        make(
+          kind,
+          "screen_displayed",
+          "Shown on screen",
+          list.displayedIds,
+          list.filterSummary,
+        ),
+        make(
+          kind,
+          "screen_filter",
+          "All in the current filter",
+          list.filteredIds,
+          list.filterSummary,
+        ),
+      );
+    }
+    // Freeze the focused record and explicit @mentions so follow-ups after
+    // navigation or restart keep exact identity without confusing them with
+    // ticked screen_selection rows.
+    const focused =
+      context.focus &&
+      (context.focus.kind === "job" || context.focus.kind === "application")
+        ? {
+            kind:
+              context.focus.kind === "application"
+                ? ("applications" as const)
+                : ("jobs" as const),
+            id: context.focus.id,
+          }
+        : context.editor?.editor === "resume"
+          ? { kind: "jobs" as const, id: context.editor.jobId }
+          : null;
+    if (
+      focused &&
+      !(
+        list &&
+        list.selectedIds.length === 1 &&
+        list.selectedIds[0] === focused.id
+      )
+    ) {
+      pending.push(
+        make(focused.kind, "tool_query", "Focused on screen", [focused.id]),
+      );
+    }
+    const mentionedJobs = context.mentions
+      .filter((entry) => entry.kind === "job")
+      .map((entry) => entry.id);
+    if (mentionedJobs.length > 0) {
+      pending.push(
+        make("jobs", "tool_query", "Mentioned in message", mentionedJobs),
+      );
+    }
+    const mentionedApps = context.mentions
+      .filter((entry) => entry.kind === "application")
+      .map((entry) => entry.id);
+    if (mentionedApps.length > 0) {
+      pending.push(
+        make(
+          "applications",
+          "tool_query",
+          "Mentioned in message",
+          mentionedApps,
+        ),
+      );
+    }
+    const ids = await Promise.all(pending);
     return ids.filter((id): id is string => id !== null);
   }
 
   /**
    * The lists this conversation showed, in their fixed order, so "the second
    * one" keeps pointing at the same record after older messages are
-   * summarized (plan: Long thread).
+   * summarized (plan: Long thread), plus recent reversible change receipts so
+   * "undo that" survives navigation, compaction and restart.
    */
   private async describeOrderedLists(
     conversationId: string,
   ): Promise<string | null> {
-    const sets = (await this.repository.listResultSets(conversationId))
+    const rawSets = (await this.repository.listResultSets(conversationId))
       .filter(
         (entry) =>
           entry.source === "tool_query" ||
           entry.source === "page_collection" ||
           entry.source === "screen_selection",
       )
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const seenKeys = new Set<string>();
+    const sets: AssistantResultSet[] = [];
+    for (const set of rawSets) {
+      const key = `${set.kind}|${set.label}|${set.itemIds.join(",")}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      sets.push(set);
+      if (sets.length >= 6) break;
+    }
+    const receipts = (await this.repository.listChangeReceipts(conversationId))
+      .filter(
+        (receipt) =>
+          receipt.status === "applied" || receipt.status === "partially_undone",
+      )
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-      .slice(0, 6);
-    if (sets.length === 0) return null;
+      .slice(0, 4);
+    if (sets.length === 0 && receipts.length === 0) return null;
     const titles = new Map<string, string>();
     await Promise.all(
       sets.flatMap((set) =>
@@ -2913,17 +3073,30 @@ export class AssistantSessionHost {
         }),
       ),
     );
-    const lines = [
-      "Lists shown earlier, newest first. Their order is fixed: position n always means the same record.",
-    ];
-    for (const set of sets) {
-      lines.push(`${set.label} (result set ${set.id}, ${set.createdAt}):`);
-      set.itemIds.slice(0, 12).forEach((id, index) => {
-        const title = titles.get(`${set.kind}:${id}`);
-        lines.push(`  ${index + 1}. ${title ? `${title} ` : ""}[${id}]`);
-      });
-      if (set.itemIds.length > 12) {
-        lines.push(`  … ${set.itemIds.length - 12} more (read_result).`);
+    const lines: string[] = [];
+    if (sets.length > 0) {
+      lines.push(
+        "Lists shown earlier, newest first. Their order is fixed: position n always means the same record.",
+      );
+      for (const set of sets) {
+        lines.push(`${set.label} (result set ${set.id}, ${set.createdAt}):`);
+        set.itemIds.slice(0, 12).forEach((id, index) => {
+          const title = titles.get(`${set.kind}:${id}`);
+          lines.push(`  ${index + 1}. ${title ? `${title} ` : ""}[${id}]`);
+        });
+        if (set.itemIds.length > 12) {
+          lines.push(`  … ${set.itemIds.length - 12} more (read_result).`);
+        }
+      }
+    }
+    if (receipts.length > 0) {
+      lines.push(
+        "Recent reversible changes (undo_change by receiptId, newest first):",
+      );
+      for (const receipt of receipts) {
+        lines.push(
+          `- ${receipt.id}: ${receipt.summary} (${receipt.status})`,
+        );
       }
     }
     return lines.join("\n").slice(0, 8_000);

@@ -199,7 +199,7 @@ describe("Job Finder authority IPC routes", () => {
       handler(event, {
         uncertainOutcomeId: "outcome_uncertain",
         resolution: "submitted",
-        confirmedOnEmployerSite: true,
+        confirmedByPerson: true,
       }),
     ).resolves.toEqual({
       status: "missing",
@@ -209,14 +209,14 @@ describe("Job Finder authority IPC routes", () => {
     expect(service.resolveSubmissionOutcome).toHaveBeenCalledWith({
       uncertainOutcomeId: "outcome_uncertain",
       resolution: "submitted",
-      confirmedOnEmployerSite: true,
+      confirmedByPerson: true,
     });
 
     await expect(
       handler(event, {
         uncertainOutcomeId: "outcome_uncertain",
         resolution: "submitted",
-        confirmedOnEmployerSite: true,
+        confirmedByPerson: true,
         evidence: [{ summary: "renderer forged evidence" }],
       }),
     ).rejects.toThrow();

@@ -58,6 +58,21 @@ const REVIEW_ACTION_MESSAGES = {
   clear_value: "Current value cleared and the review item was resolved.",
 } as const;
 
+interface ProfileWorkflowCacheEntry {
+  state: ProfileWorkflowState;
+  stateJson: string;
+}
+
+// Scoped to the active `profileWorkflow` bridge so tests never leak cache.
+const workflowCacheByBridge = new WeakMap<object, ProfileWorkflowCacheEntry>();
+
+function readCachedWorkflowState(): ProfileWorkflowState | null {
+  const workflowBridge = window.nestor?.profileWorkflow;
+  return workflowBridge
+    ? (workflowCacheByBridge.get(workflowBridge)?.state ?? null)
+    : null;
+}
+
 /**
  * Guided setup, resume import and site checks for Profile and setup. Reads
  * the small setup and import state from the store, follows later changes,
@@ -66,9 +81,12 @@ const REVIEW_ACTION_MESSAGES = {
 export function useProfileWorkflow(
   options: { siteInstructions?: boolean } = {},
 ) {
-  const [state, setState] = useState<ProfileWorkflowState | null>(null);
+  const [state, setState] = useState<ProfileWorkflowState | null>(() =>
+    readCachedWorkflowState(),
+  );
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [pending, setPending] = useState<ReadonlySet<PendingKey>>(new Set());
   const [importProgress, setImportProgress] =
     useState<ResumeImportProgressEvent | null>(null);
@@ -82,12 +100,26 @@ export function useProfileWorkflow(
   const reads = useRef(0);
   // An import waiting on its file picker, with no progress yet.
   const importWaiting = useRef(false);
+  // Defer onChange workflow reads while our own foreground import/refresh runs:
+  // a `read` command calls `refreshProfileSetup()` in main, which rewrites
+  // `profile_setup_reviews` and bumps `profile_revision` mid-import.
+  const importInFlight = useRef(false);
+  const deferredRefresh = useRef(false);
   const bulkRunning = useRef(false);
   const bulkStopRequested = useRef(false);
 
   const apply = useCallback((result: ProfileWorkflowResult) => {
+    const workflowBridge = window.nestor?.profileWorkflow;
+    let nextState = result.state;
+    if (workflowBridge) {
+      const stateJson = JSON.stringify(result.state);
+      const prev = workflowCacheByBridge.get(workflowBridge);
+      nextState =
+        prev && prev.stateJson === stateJson ? prev.state : result.state;
+      workflowCacheByBridge.set(workflowBridge, { state: nextState, stateJson });
+    }
     if (!live.current) return;
-    setState(result.state);
+    setState((existing) => (existing === nextState ? existing : nextState));
     if (result.siteInstructions) setSiteInstructions(result.siteInstructions);
   }, []);
 
@@ -129,8 +161,13 @@ export function useProfileWorkflow(
     live.current = true;
     void refresh();
     const off = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "profile" || change.cause === "profile_activity")
+      if (change.cause === "profile" || change.cause === "profile_activity") {
+        if (importInFlight.current) {
+          deferredRefresh.current = true;
+          return;
+        }
         void refresh();
+      }
     });
     return () => {
       live.current = false;
@@ -160,6 +197,8 @@ export function useProfileWorkflow(
       describe: {
         action: string;
         done?: (result: ProfileWorkflowResult) => string | null;
+        onSuccess?: (result: ProfileWorkflowResult) => void;
+        onError?: (userMessage: string) => void;
       },
     ): Promise<ProfileWorkflowResult | null> => {
       setPending((current) => new Set(current).add(key));
@@ -170,14 +209,19 @@ export function useProfileWorkflow(
         reads.current++;
         apply(result);
         void refresh();
-        if (live.current)
+        if (live.current) {
+          describe.onSuccess?.(result);
           setMessage(describe.done ? describe.done(result) : result.message);
+        }
         return result;
       } catch (reason: unknown) {
-        if (live.current)
-          setMessage(
-            describeFailure(reason, { action: describe.action }).userMessage,
-          );
+        if (live.current) {
+          const userMessage = describeFailure(reason, {
+            action: describe.action,
+          }).userMessage;
+          describe.onError?.(userMessage);
+          setMessage(userMessage);
+        }
         return null;
       } finally {
         if (live.current)
@@ -318,11 +362,15 @@ export function useProfileWorkflow(
   const command = (input: ProfileWorkflowCommand) => () =>
     window.nestor.profileWorkflow.run(input);
 
+  const clearImportError = useCallback(() => setImportError(null), []);
+
   return {
     state,
     error,
     message,
     setMessage,
+    importError,
+    clearImportError,
     importProgress,
     siteInstructions,
     bulkSiteCheck,
@@ -338,7 +386,11 @@ export function useProfileWorkflow(
         "import",
         async () => {
           setImportProgress(null);
+          setImportError(null);
           importWaiting.current = importOptions?.retryInterrupted !== true;
+          importInFlight.current = true;
+          deferredRefresh.current = false;
+          readAgain.current = false;
           try {
             return await window.nestor.profileWorkflow.importResume(
               (progress) => {
@@ -347,19 +399,56 @@ export function useProfileWorkflow(
               },
               importOptions,
             );
+          } catch (reason) {
+            if (deferredRefresh.current && live.current) {
+              deferredRefresh.current = false;
+              void refresh();
+            }
+            throw reason;
           } finally {
             importWaiting.current = false;
+            importInFlight.current = false;
+            deferredRefresh.current = false;
             if (live.current) setImportProgress(null);
           }
         },
-        { action: "import your resume" },
+        {
+          action: "import your resume",
+          onSuccess: () => setImportError(null),
+          onError: (userMessage) => setImportError(userMessage),
+        },
       ),
     cancelImportResume: (stopProcessing?: boolean) =>
       window.nestor.profileWorkflow.cancelImportResume(stopProcessing),
     analyzeResume: () =>
-      run("analyze", command({ type: "analyze_resume" }), {
-        action: "read your resume again",
-      }),
+      run(
+        "analyze",
+        async () => {
+          setImportError(null);
+          importInFlight.current = true;
+          deferredRefresh.current = false;
+          readAgain.current = false;
+          try {
+            return await window.nestor.profileWorkflow.run({
+              type: "analyze_resume",
+            });
+          } catch (reason) {
+            if (deferredRefresh.current && live.current) {
+              deferredRefresh.current = false;
+              void refresh();
+            }
+            throw reason;
+          } finally {
+            importInFlight.current = false;
+            deferredRefresh.current = false;
+          }
+        },
+        {
+          action: "read your resume again",
+          onSuccess: () => setImportError(null),
+          onError: (userMessage) => setImportError(userMessage),
+        },
+      ),
     applyReviewAction: (
       reviewItemId: string,
       action: "confirm" | "dismiss" | "clear_value",

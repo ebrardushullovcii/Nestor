@@ -1,5 +1,5 @@
 import { lazy, Suspense, type CSSProperties, type ReactNode } from "react";
-import { animateIn, ENTER_FROM_BELOW } from "@renderer/lib/motion";
+import { animateIn } from "@renderer/lib/motion";
 import { BrowserPeek } from "./browser-peek";
 import { itemDetailsRoute } from "../../needs-you/triage-format";
 import { AssistantSidebarSlot } from "../assistant/assistant-sidebar-slot";
@@ -23,7 +23,8 @@ import {
   House,
   Keyboard,
   Minus,
-  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Settings,
   Square,
@@ -237,10 +238,14 @@ export const SHELL_HEADER_GRID_CLASS =
 export const SHELL_BRAND_ROW_CLASS =
   "col-start-1 row-start-1 flex h-12 min-w-0 items-center";
 export const SHELL_SIDEBAR_CLASS =
-  "fixed bottom-0 left-0 top-12 z-40 hidden w-(--job-finder-side-width) overflow-hidden border-r border-(--border-subtle) bg-(--sidebar-bg) transition-[width] duration-(--duration-base) ease-(--ease-standard) sm:block";
-/** One-line 36px destination: icon, label, right-aligned count. */
+  "fixed bottom-0 left-0 top-12 z-40 hidden w-(--job-finder-side-width) overflow-hidden border-r border-(--border-subtle) bg-(--sidebar-bg) sm:block";
+/**
+ * One-line 36px destination: icon, label, right-aligned count. The row has no
+ * colour transition of its own: selection changes in the same frame as the
+ * page, so the row being left never keeps a fading tint beside the new page.
+ */
 export const SHELL_SIDEBAR_ROW_CLASS =
-  "job-finder-sidebar-row relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring";
+  "job-finder-sidebar-row relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none focus-ring";
 /**
  * A rail item: the icon at a fixed height and a line under it for a count,
  * so every icon on the rail sits at the same place whether or not its
@@ -252,13 +257,42 @@ export const SHELL_SIDEBAR_ROW_COLLAPSED_CLASS =
 // foot of the sidebar: it opens a dialog, so it is not a destination row.
 export const SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS =
   "inline-flex size-9 shrink-0 items-center justify-center rounded-(--radius-button) text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring";
+/**
+ * Only the hover wash eases in (the transition is declared on `:hover`, so a
+ * row the pointer is not on changes at once). Pointer-down is the press
+ * wash, immediate and local: no bar, no weight, nothing selected until the
+ * click lands.
+ */
 export const SHELL_SIDEBAR_ROW_INACTIVE_CLASS =
-  "hover:bg-accent hover:text-foreground active:bg-pressed";
+  "hover:bg-accent hover:text-foreground hover:transition-colors hover:duration-(--duration-fast) active:bg-pressed active:transition-none";
 // The selected destination: accent tint, a 2px accent bar on the leading
 // edge (drawn inside the box, so nothing moves), medium weight, accent icon.
 // Identical in both themes.
 export const SHELL_SIDEBAR_ROW_ACTIVE_CLASS =
-  "selected-bar bg-(--nav-active-surface) font-medium text-(--nav-active-foreground) [&>svg]:text-primary [&>span>svg]:text-primary";
+  "bg-(--nav-active-surface) font-medium text-(--nav-active-foreground) [&>svg]:text-primary [&>span>svg]:text-primary";
+/** The selected row's 2px leading bar, its own element so it can settle. */
+export const SHELL_SIDEBAR_SELECTED_BAR_CLASS =
+  "pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-(--row-selected-bar)";
+/**
+ * The one detail when a destination is chosen: its bar grows from 70% to its
+ * full height about its centre over 110 ms. Selection itself is already
+ * whole; nothing travels between rows, and no page waits on it.
+ */
+export const SIDEBAR_SELECTED_BAR_SETTLE_FROM: Keyframe = {
+  opacity: 1,
+  transform: "scaleY(0.7)",
+};
+export const SIDEBAR_SELECTED_BAR_SETTLE_MS = 110;
+/**
+ * The fold control's feedback: its icon, already swapped to the new state,
+ * settles from slightly small and faint. Only the icon moves, inside its
+ * own button; the sidebar and the page have already changed.
+ */
+export const SIDEBAR_TOGGLE_SETTLE_FROM: Keyframe = {
+  opacity: 0.5,
+  transform: "scale(0.86)",
+};
+export const SIDEBAR_TOGGLE_SETTLE_MS = 120;
 
 /**
  * A destination's name keeps its whole width: it never shrinks for the count
@@ -285,8 +319,15 @@ export function SidebarDestinationLabel({
 }
 export const SHELL_ROOT_CLASS =
   "flex h-dvh min-h-0 flex-col overflow-hidden text-foreground";
+/**
+ * Folding or opening the sidebar changes its width and the page's inset in
+ * the same frame. Neither is eased: an eased width kept the sidebar and the
+ * page out of step, cut labels and the Speed note mid-word, and made the
+ * whole page reflow on every frame. The fold control's own icon settles
+ * instead (SIDEBAR_TOGGLE_SETTLE_FROM).
+ */
 export const SHELL_CONTENT_CLASS =
-  "flex min-h-0 min-w-0 flex-1 flex-col transition-[padding] duration-(--duration-base) ease-(--ease-standard) sm:pt-12 sm:pl-(--job-finder-side-width)";
+  "flex min-h-0 min-w-0 flex-1 flex-col sm:pt-12 sm:pl-(--job-finder-side-width)";
 export const SHELL_MAIN_SCROLLING_CLASS = cn(
   "relative min-h-0 min-w-0 flex-1 overflow-x-hidden outline-none",
   "screen-scroll-area overflow-y-auto px-4 [scrollbar-gutter:stable]",
@@ -316,6 +357,13 @@ interface ScreenCountBadgeProps {
   markerOnly?: boolean | undefined;
 }
 
+let shellCountFormatter: Intl.NumberFormat | null = null;
+function formatShellCount(count: number): string {
+  if (count < 1000 && count > -1000) return String(count);
+  shellCountFormatter ??= new Intl.NumberFormat("en-US");
+  return shellCountFormatter.format(count);
+}
+
 export function ScreenCountBadge({
   count,
   kind,
@@ -327,7 +375,7 @@ export function ScreenCountBadge({
     // tell a sighted reader this number is work waiting on them.
     return (
       <span aria-hidden="true" className={DESTINATION_COUNT_ATTENTION_CLASS}>
-        {count.toLocaleString("en-US")}
+        {formatShellCount(count)}
         {noun ? <span className="sr-only"> {noun}</span> : null}
       </span>
     );
@@ -356,7 +404,7 @@ function getScreenAccessibleName(
   noun?: string,
 ): string {
   return kind === "attention" && count !== null && count > 0
-    ? `${label}: ${count.toLocaleString()} ${noun ?? "need attention"}`
+    ? `${label}: ${formatShellCount(count)} ${noun ?? "need attention"}`
     : label;
 }
 
@@ -372,7 +420,7 @@ function describeScreenCount(screen: {
   countNoun?: string | undefined;
 }): string | undefined {
   if (screen.count === null || screen.count <= 0) return undefined;
-  return `${screen.count.toLocaleString()} ${screen.countNoun ?? ""}`.trimEnd();
+  return `${formatShellCount(screen.count)} ${screen.countNoun ?? ""}`.trimEnd();
 }
 
 export function getInitialSidebarCollapsedState(): boolean {
@@ -452,7 +500,6 @@ export function JobFinderShell({
   // alone; scroll events land before the next frame's callbacks.
   const isMainScrolledRef = useRef(false);
   const routeContainerRef = useRef<HTMLDivElement | null>(null);
-  const enteredPathRef = useRef(location.pathname);
   const dragRegionStyle = { WebkitAppRegion: "drag" } as CSSProperties;
   const noDragRegionStyle = { WebkitAppRegion: "no-drag" } as CSSProperties;
   const [windowControlsState, setWindowControlsState] =
@@ -549,11 +596,11 @@ export function JobFinderShell({
       {
         id: "applications",
         label: "Applications",
-        // Sent applications; the screen's All also counts ones still
-        // being prepared.
+        // The recorded job stage includes historical and self-reported
+        // outcomes. It cannot establish delivery to the employer.
         count: toDestinationBadgeCount(stageCounts?.applied ?? 0),
         countKind: "inventory",
-        countNoun: "sent",
+        countNoun: "applied",
         countScoped: true,
         icon: FileText,
       },
@@ -604,32 +651,75 @@ export function JobFinderShell({
     },
   ];
 
+  // The chosen row is selected in the same commit as its page; then its bar
+  // settles. Only a change of destination plays it: not the first frame, not
+  // folding the sidebar, and never under Reduce Motion (animateIn checks).
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const settledActiveScreenRef = useRef(activeScreen);
+  useLayoutEffect(() => {
+    if (settledActiveScreenRef.current === activeScreen) return;
+    settledActiveScreenRef.current = activeScreen;
+    animateIn(
+      sidebarRef.current?.querySelector(
+        '[aria-current="page"] > [data-sidebar-selected-bar]',
+      ),
+      SIDEBAR_SELECTED_BAR_SETTLE_FROM,
+      SIDEBAR_SELECTED_BAR_SETTLE_MS,
+    );
+  }, [activeScreen]);
+
+  // A fold the person asked for gets its feedback on the control they used.
+  // The assistant folding the menu, or a narrow window, changes it silently.
+  const sidebarToggledByPersonRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!sidebarToggledByPersonRef.current) return;
+    sidebarToggledByPersonRef.current = false;
+    animateIn(
+      sidebarRef.current?.querySelector(
+        "[data-job-finder-sidebar-toggle] > svg",
+      ),
+      SIDEBAR_TOGGLE_SETTLE_FROM,
+      SIDEBAR_TOGGLE_SETTLE_MS,
+    );
+  }, [isSidebarCollapsed]);
+
   useLayoutEffect(() => {
     const main = mainRef.current;
     // A destination section owns its focus and scroll position. Resetting the
     // shell after it mounts would send an anchored Settings link back to top.
     const hasDestinationAnchor = Boolean(location.hash);
-    const usesNarrowShellReflow =
-      window.matchMedia?.("(max-width: 639px)").matches ?? false;
     document.title = `${activeScreenLabel} | Job Finder | Nestor`;
     const announcement = routeAnnouncementRef.current;
     if (announcement) announcement.textContent = "";
-    if (!hasDestinationAnchor) {
-      if (isMainScrolledRef.current) main?.scrollTo({ top: 0 });
-      main?.focus({ preventScroll: true });
-    }
-    if (usesNarrowShellReflow && !hasDestinationAnchor) {
-      main?.scrollIntoView({ block: "start" });
-    }
-    // The new screen is already there; it settles in over 160 ms.
-    if (enteredPathRef.current !== location.pathname) {
-      enteredPathRef.current = location.pathname;
-      animateIn(routeContainerRef.current, ENTER_FROM_BELOW);
+    if (!hasDestinationAnchor && isMainScrolledRef.current) {
+      main?.scrollTo({ top: 0 });
     }
 
+    // Focus and narrow-viewport reflow run inside the next animation frame
+    // rather than forcing a synchronous full-document layout flush before the
+    // new route paints.
     const frame = window.requestAnimationFrame(() => {
-      if (!hasDestinationAnchor && isMainScrolledRef.current) {
-        main?.scrollTo({ top: 0 });
+      if (!hasDestinationAnchor) {
+        if (isMainScrolledRef.current) {
+          main?.scrollTo({ top: 0 });
+        }
+        const focused = document.activeElement;
+        const focusInShownMain =
+          focused instanceof HTMLElement &&
+          focused !== main &&
+          Boolean(main?.contains(focused)) &&
+          !focused.closest('[data-kept-route="hidden"]');
+        const focusInDialog =
+          focused instanceof HTMLElement &&
+          Boolean(focused.closest('[aria-modal="true"], [role="dialog"]'));
+        if (!focusInShownMain && !focusInDialog) {
+          main?.focus({ preventScroll: true });
+        }
+        const usesNarrowShellReflow =
+          window.matchMedia?.("(max-width: 639px)").matches ?? false;
+        if (usesNarrowShellReflow) {
+          main?.scrollIntoView({ block: "start" });
+        }
       }
       try {
         globalThis.performance?.mark?.(
@@ -741,6 +831,7 @@ export function JobFinderShell({
   }
 
   function toggleSidebar() {
+    sidebarToggledByPersonRef.current = true;
     notePersonToggledSideMenu();
     setIsSidebarCollapsed((current) => {
       const next = !current;
@@ -778,6 +869,7 @@ export function JobFinderShell({
   // tooltip and the count into a corner pill off the glyph.
   function renderSidebarDestination(screen: ShellScreenDefinition) {
     const isActive = activeScreen === screen.id;
+    const countDescription = describeScreenCount(screen);
     const row = (
       <button
         aria-current={isActive ? "page" : undefined}
@@ -799,19 +891,24 @@ export function JobFinderShell({
         // Inventory counts say what they count; attention counts already
         // do in their name.
         aria-description={
-          screen.countKind === "inventory"
-            ? describeScreenCount(screen)
-            : undefined
+          screen.countKind === "inventory" ? countDescription : undefined
         }
         // The rail's tooltip says it; the full sidebar names the count's
         // scope on hover.
         title={
-          !isRail && describeScreenCount(screen)
-            ? `${screen.label} · ${describeScreenCount(screen)}`
+          !isRail && countDescription
+            ? `${screen.label} · ${countDescription}`
             : undefined
         }
         type="button"
       >
+        {isActive ? (
+          <span
+            aria-hidden="true"
+            className={SHELL_SIDEBAR_SELECTED_BAR_CLASS}
+            data-sidebar-selected-bar
+          />
+        ) : null}
         <screen.icon aria-hidden="true" className="size-4 shrink-0" />
         {isRail ? (
           // The count's line under the icon; kept empty without a count.
@@ -834,7 +931,7 @@ export function JobFinderShell({
             className={DESTINATION_COUNT_SCOPED_CLASS}
             data-sidebar-count-scoped
           >
-            {screen.count.toLocaleString("en-US")}{" "}
+            {formatShellCount(screen.count)}{" "}
             <span className="text-foreground-soft">{screen.countNoun}</span>
           </span>
         ) : !isRail && screen.count !== null ? (
@@ -852,8 +949,8 @@ export function JobFinderShell({
       <Tooltip delayDuration={0} key={screen.id}>
         <TooltipTrigger asChild>{row}</TooltipTrigger>
         <TooltipContent side="right">
-          {describeScreenCount(screen)
-            ? `${screen.label} · ${describeScreenCount(screen)}`
+          {countDescription
+            ? `${screen.label} · ${countDescription}`
             : screen.label}
         </TooltipContent>
       </Tooltip>
@@ -1102,40 +1199,46 @@ export function JobFinderShell({
         // real destinations. The pinned foot stays out of that scroller.
         className={SHELL_SIDEBAR_CLASS}
         data-job-finder-sidebar
+        ref={sidebarRef}
       >
         <div
           className="flex h-full min-h-0 flex-col px-2 py-2"
-          // Expanded, the menu is laid out at its full width from the first
-          // frame and the sidebar's growing edge uncovers it, as a drawer
-          // opens: labels never show cut short ("Fin…") while it widens.
+          // Expanded, the menu is laid out at exactly the sidebar's inner
+          // width, so no label is ever cut short ("Fin…").
           style={
             isRail
               ? undefined
               : { width: `calc(${SIDEBAR_EXPANDED_WIDTH} - 1px)` }
           }
         >
-          <nav
-            aria-label="Job Finder sidebar destinations"
-            data-scroll-gutter="none"
-            className="grid min-h-0 min-w-0 flex-1 content-start gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
-            data-job-finder-sidebar-scroll-region
-          >
-            {sidebarGroups.map((group) => (
-              <section
-                key={group.label}
-                aria-label={group.label}
-                className={cn(
-                  "grid min-w-0 gap-0.5",
-                  isRail && "overflow-visible",
-                )}
-                role="group"
-              >
-                {group.screens.map((screen) =>
-                  renderSidebarDestination(screen),
-                )}
-              </section>
-            ))}
-          </nav>
+          {/* The destinations' box. The one-time Speed note lies over its
+              free foot, above Settings, so its arrival never changes the
+              list's height or moves a row. */}
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            <nav
+              aria-label="Job Finder sidebar destinations"
+              data-scroll-gutter="none"
+              className="-m-1 grid min-h-0 min-w-0 flex-1 content-start gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain p-1"
+              data-job-finder-sidebar-scroll-region
+            >
+              {sidebarGroups.map((group) => (
+                <section
+                  key={group.label}
+                  aria-label={group.label}
+                  className={cn(
+                    "grid min-w-0 gap-0.5",
+                    isRail && "overflow-visible",
+                  )}
+                  role="group"
+                >
+                  {group.screens.map((screen) =>
+                    renderSidebarDestination(screen),
+                  )}
+                </section>
+              ))}
+            </nav>
+            <SpeedTip collapsed={isRail} />
+          </div>
           <div
             aria-label="Workspace"
             className={cn(
@@ -1205,7 +1308,17 @@ export function JobFinderShell({
                     onClick={toggleSidebar}
                     type="button"
                   >
-                    <PanelLeft aria-hidden="true" className="size-4 shrink-0" />
+                    {isSidebarCollapsed ? (
+                      <PanelLeftOpen
+                        aria-hidden="true"
+                        className="size-4 shrink-0"
+                      />
+                    ) : (
+                      <PanelLeftClose
+                        aria-hidden="true"
+                        className="size-4 shrink-0"
+                      />
+                    )}
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side={isRail ? "right" : "top"}>
@@ -1257,7 +1370,6 @@ export function JobFinderShell({
       {/* The assistant docks on the right; the content gives it its width
           instead of being covered (ADR 0037). */}
       <AssistantSidebarSlot />
-      <SpeedTip />
       <div
         className={SHELL_CONTENT_CLASS}
         data-job-finder-shell-content

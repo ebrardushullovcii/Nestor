@@ -157,10 +157,10 @@ export const nonExperienceSectionHeadingPattern =
   /^(?:about(?:\s+myself|\s+me)?|summary|profile|professional\s+profile|(?:technical|core|key|additional)?\s*skills?|projects?|project\s+experience|education(?:\s*(?:,|&|and)?\s*(?:training|certifications?|certificates?))?|academic\s+background|training(?:\s+(?:and|&)\s+education)?|language(?:\s+skills?)?|languages?|certifications?|certificates?|publications?|awards?|honors?|(?:extracurricular\s+)?activities|extracurricular|volunteer(?:ing|\s+experience)?|(?:work|employment)\s+preferences|(?:career\s+)?objective|disclaimer|references)\s*[:\-–—]?\s*$|^preferred\s+locations?\s*:\s*.+$/i;
 
 export const skillCategoryHeadingPattern =
-  /^(frameworks|programming languages|languages|databases|tools|security(?:\s*&\s*authentication)?|soft skills)$/i;
+  /^(?:core(?:\s+skills)?|technical\s+skills|frameworks(?:\s*(?:&|and)\s*libraries)?|programming\s+languages|languages(?:\s*(?:&|and)\s*frameworks)?|databases|tools(?:\s*(?:&|and)\s*(?:cloud|platforms?|devops|infrastructure))?|cloud(?:\s*(?:&|and)\s*(?:devops|infrastructure|tools))?|security(?:\s*(?:&|and)\s*authentication)?|soft\s+skills|highlighted\s+skills)$/i;
 
 export const dateRangePattern =
-  /((?:\d{4}-\d{2}(?:-\d{2})?)|(?:\d{1,2}\/\d{1,2}\/\d{4})|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?(?:\d{1,2}\/)?\d{4})\s*[–—-]\s*(current|present|(?:\d{4}-\d{2}(?:-\d{2})?)|(?:\d{1,2}\/\d{1,2}\/\d{4})|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?(?:\d{1,2}\/)?\d{4})/i;
+  /((?:\d{4}[-/]\d{2}(?:-\d{2})?)|(?:\d{1,2}[/.]\d{1,2}[/.]\d{4})|(?:\d{1,2}[/.]\d{4})|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?\d{4})(?:\s*[–—-]\s*|\s+to\s+)(current|present|ongoing|now|(?:\d{4}[-/]\d{2}(?:-\d{2})?)|(?:\d{1,2}[/.]\d{1,2}[/.]\d{4})|(?:\d{1,2}[/.]\d{4})|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?\d{4})/i;
 
 export const knownPersonalWebsitePlatformDomains = [
   "coursera.org",

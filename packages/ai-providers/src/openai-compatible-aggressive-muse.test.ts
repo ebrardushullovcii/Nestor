@@ -3,6 +3,7 @@ import {
   createJobFinderAiClientFromEnvironment,
   buildResumeRewriteProposalPrompt,
 } from "./openai-compatible";
+import { completeTailoredResumeDraft } from "./openai-compatible-shared";
 import {
   createEnvironment,
   createJobPosting,
@@ -205,7 +206,116 @@ test.each(["conservative", "balanced", "aggressive"] as const)(
       "Put a project's launch or availability status in its outcome field",
     );
     expect(prompt).not.toContain("what you would do for this team");
-    if (mode === "aggressive")
-      expect(prompt).toContain("you may name an adjacent technology");
+    if (mode === "aggressive") {
+      expect(prompt).toContain("Adjacent skills, frameworks, libraries and tools");
+      expect(prompt).toContain("Inferred durations and experience figures");
+      expect(prompt).toContain("inferred:true");
+      expect(prompt).toContain("skills-only additions");
+      expect(prompt).toContain("welcome guests via Zendesk");
+      expect(prompt).toContain("from first message to resolution");
+      expect(prompt).toContain("two years using Zendesk ticket queues");
+      expect(prompt).toContain("multi-team platform scope");
+      expect(prompt).toContain("clinical or professional licenses");
+      expect(prompt).toContain("clearly distinguishes what is proposed from what is recorded");
+    } else {
+      expect(prompt).not.toContain("Adjacent skills, frameworks, libraries and tools");
+      expect(prompt).not.toContain("Inferred durations and experience figures");
+      expect(prompt).toContain("Outside aggressive mode, use only claims, numbers, technologies, scope, and outcomes stated in the cited evidence.");
+    }
   },
 );
+
+test("completeTailoredResumeDraft parses structured skill proposals alongside plain recorded skills", () => {
+  const profile = createProfile();
+  profile.skills = ["TypeScript", "React", "REST APIs"];
+  const job = {
+    ...createJobPosting(),
+    title: "Full-Stack TypeScript Engineer",
+    description:
+      "Need two years with Next.js, Express, NestJS, and GraphQL for customer dashboards.",
+    keySkills: ["TypeScript", "Next.js", "Express", "NestJS", "GraphQL"],
+  };
+  const result = completeTailoredResumeDraft(
+    {
+      summary: {
+        text: "Full-Stack TypeScript Engineer with two years of TypeScript, Next.js, Express, and NestJS delivery.",
+        evidenceRefs: ["profile:summary"],
+        jobRef: "description",
+        inferred: true,
+        assumption:
+          "Proposed two years with Next.js, Express, and NestJS from your recorded two years of TypeScript work.",
+      },
+      coreSkills: [
+        {
+          text: "Next.js",
+          evidenceRefs: ["profile:skills"],
+          jobRef: "keySkills:1",
+          inferred: true,
+          assumption:
+            "Proposed Next.js, Express, and NestJS from your recorded TypeScript and React work.",
+        },
+        {
+          text: "GraphQL",
+          evidenceRefs: ["profile:skills"],
+          jobRef: "keySkills:4",
+          inferred: true,
+          assumption:
+            "Proposed GraphQL from your recorded REST API integration work.",
+        },
+        "TypeScript",
+        "React",
+      ],
+      additionalSkills: [
+        {
+          text: "Express",
+          evidenceRefs: ["profile:skills"],
+          jobRef: "keySkills:2",
+          assumption:
+            "Proposed Next.js, Express, and NestJS from your recorded TypeScript and React work.",
+        },
+        "REST APIs",
+      ],
+    },
+    {
+      profile,
+      job,
+      settings: createSettings(),
+      searchPreferences: {
+        ...createPreferences(),
+        tailoringMode: "aggressive",
+      },
+      resumeText: profile.baseResume.textContent,
+    },
+  );
+
+  expect(result.coreSkills).toEqual(["Next.js", "GraphQL", "TypeScript", "React"]);
+  expect(result.coreSkillSources).toEqual([
+    {
+      text: "Next.js",
+      evidenceRefs: ["profile:skills"],
+      jobRef: "keySkills:1",
+      inferred: true,
+      assumption:
+        "Proposed Next.js, Express, and NestJS from your recorded TypeScript and React work.",
+    },
+    {
+      text: "GraphQL",
+      evidenceRefs: ["profile:skills"],
+      jobRef: "keySkills:4",
+      inferred: true,
+      assumption:
+        "Proposed GraphQL from your recorded REST API integration work.",
+    },
+  ]);
+  expect(result.additionalSkills).toEqual(["Express", "REST APIs"]);
+  expect(result.additionalSkillSources).toEqual([
+    {
+      text: "Express",
+      evidenceRefs: ["profile:skills"],
+      jobRef: "keySkills:2",
+      inferred: true,
+      assumption:
+        "Proposed Next.js, Express, and NestJS from your recorded TypeScript and React work.",
+    },
+  ]);
+});

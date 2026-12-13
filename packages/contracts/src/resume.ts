@@ -712,6 +712,8 @@ export const ResumeWriterReviewSchema = z.object({
       fieldId: NonEmptyStringSchema,
       writtenText: NonEmptyStringSchema,
       inferred: z.boolean(),
+      /** Concise plain-language note explaining what was proposed beyond saved Profile facts. */
+      assumption: NonEmptyStringSchema.nullable().optional(),
       evidenceRefs: z.array(NonEmptyStringSchema),
       jobRefs: z.array(NonEmptyStringSchema),
     }),

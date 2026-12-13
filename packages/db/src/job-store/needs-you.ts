@@ -10,6 +10,7 @@ import {
   type SavedFormAnswerKey,
   type CandidateAnswerKind,
   normalizeFormQuestionPrompt,
+  isEligibilityConflictConfirmKey,
   reusableAnswerCountry,
   savedQuestionMatches,
   formQuestionText,
@@ -59,6 +60,7 @@ import {
   strictEmployerKey,
   summarizeEmployerNeedsYouRows,
 } from "./employer-needs-you";
+import { ensureFactsSnapshot } from "./answer-recheck";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
@@ -1238,6 +1240,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     },
     undoAnswerChange: (undoId: number) =>
       store.transaction(() => {
+        ensureFactsSnapshot(store);
         const result = undo.undo(undoId);
         if (result.changed) savedAnswersChanged();
         return result;
@@ -1245,6 +1248,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     remember(input: RememberFormAnswerInput): SavedFormAnswer {
       return store.transaction(() => {
         const value = RememberFormAnswerInputSchema.parse(input);
+        ensureFactsSnapshot(store);
         const id = writeAnswer(value);
         if (!value.needsConfirmation) {
           resolveMatching(
@@ -1268,25 +1272,31 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     details(id: number): NeedsYouDetails | null {
       const task = get(id);
       if (!task || task.resolved_at !== null) return null;
-      const applications =
-        sql(`SELECT DISTINCT a.id, a.job_id AS jobId, j.title, j.company, j.location, COALESCE(a.disposition,a.state) AS state
+      // A browser step's page check is pending for each application whose
+      // current attempt was handed back and not yet claimed by Apply.
+      const rows =
+        sql(`SELECT DISTINCT a.id, a.job_id AS jobId, j.title, j.company, j.location, COALESCE(a.disposition,a.state) AS state,
+          (? <> 'question' AND a.state='needs_you' AND d.access_recheck IS 2) AS checkPending
         FROM application_needs_you n JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
+        LEFT JOIN application_details d ON d.application_id = a.id AND d.attempt = a.attempt
         WHERE n.task_id = ? AND n.attempt = a.attempt
           AND (a.state IN ('needs_you','failed') OR (? <> 'question' AND a.state IN ('queued','running')))
-        ORDER BY a.id`).all(id, task.kind) as NeedsYouDetails["applications"];
+        ORDER BY a.id`).all(task.kind, id, task.kind) as Array<
+          Omit<NeedsYouDetails["applications"][number], "checkPending"> & {
+            checkPending: number;
+          }
+        >;
+      const applications: NeedsYouDetails["applications"] = rows.map(
+        ({ checkPending, ...application }) =>
+          checkPending ? { ...application, checkPending: true } : application,
+      );
       const draft = sql(
         "SELECT answer, remember, revision, workbench_json FROM needs_you_drafts WHERE task_id = ?",
       ).get(id);
       return {
         task: toTask(task),
         applications,
-        ...(task.kind !== "question" &&
-        sql(`SELECT 1 FROM application_needs_you n
-          JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
-          JOIN application_details d ON d.application_id=a.id AND d.attempt=a.attempt
-          WHERE n.task_id=? AND a.state='needs_you' AND d.access_recheck=2 LIMIT 1`).get(
-          id,
-        )
+        ...(applications.some((application) => application.checkPending)
           ? { checkPending: true }
           : {}),
         draft: draft ? readNeedsYouDraft(draft) : null,
@@ -1418,6 +1428,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     saveAnswer(input: SaveFormAnswerInput): boolean {
       const value = SaveFormAnswerInputSchema.parse(input);
       return store.transaction(() => {
+        ensureFactsSnapshot(store);
         const previous = sql(
           "SELECT input,options_json,answer_key,prompt,prompt_key,country,site_origin,option_fallback_json FROM form_answers WHERE id = ?",
         ).get(value.id) as
@@ -1463,6 +1474,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     forgetAnswers(input: ForgetFormAnswersInput): number {
       const selection = ForgetFormAnswersInputSchema.parse(input);
       return store.transaction(() => {
+        ensureFactsSnapshot(store);
         const match =
           "filter" in selection ? matchText(selection.filter.text) : "";
         const where =
@@ -1775,7 +1787,16 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       input: RequestNeedsYouInput,
       options: { reuseAnswers?: boolean; degradeOnConflict?: boolean } = {},
     ): RequestNeedsYouResult {
-      const value = RequestNeedsYouInputSchema.parse(input);
+      // After a run, duplicates named without a surviving question (the run
+      // result allows it) cannot merge: keep the question on its own instead
+      // of failing the whole batch. During a run the schema still refuses it.
+      const value = RequestNeedsYouInputSchema.parse(
+        options.degradeOnConflict &&
+          input.consolidateQuestionIds?.length &&
+          input.existingQuestionId === undefined
+          ? { ...input, consolidateQuestionIds: undefined }
+          : input,
+      );
       if (value.askReason?.eligibilityContext?.country)
         value.scope.country = value.askReason.eligibilityContext.country;
       const degrade = options.degradeOnConflict === true;
@@ -1868,20 +1889,28 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
               }
             }
           }
+          // An answer the person gave for every site reaches this site too,
+          // as Apply's own lookup reads it. One kept to this site comes first.
+          const everySite =
+            !!value.scope.siteOrigin &&
+            value.answerScope !== "employer" &&
+            reusableAnswerCountry(value) !== null;
+          const promptRows = (siteOrigin: string) =>
+            sql(
+              `SELECT * FROM form_answers WHERE country=? AND site_origin=? AND needs_confirmation=0 ORDER BY updated_at DESC,id DESC`,
+            ).all(value.scope.country, siteOrigin) as SavedLookup[];
+          const siteRows = value.reusePrompt
+            ? promptRows(value.scope.siteOrigin)
+            : [];
           const saved = value.reusePrompt
-            ? uniquePromptAnswer(
-                sql(
-                  `SELECT * FROM form_answers WHERE country=? AND site_origin=? AND needs_confirmation=0 ORDER BY updated_at DESC,id DESC`,
-                ).all(
-                  value.scope.country,
-                  value.scope.siteOrigin,
-                ) as SavedLookup[],
-                value.prompt,
+            ? everySite &&
+              !siteRows.some((row) =>
+                savedQuestionMatches(row.prompt, value.prompt, row.answer),
               )
+              ? uniquePromptAnswer(promptRows(""), value.prompt)
+              : uniquePromptAnswer(siteRows, value.prompt)
             : (findAnswerRecord(value.key, value.scope) ??
-              (value.scope.siteOrigin &&
-              value.answerScope !== "employer" &&
-              reusableAnswerCountry(value) !== null
+              (everySite
                 ? findAnswerRecord(value.key, { country: value.scope.country })
                 : null));
           if (saved) {
@@ -1934,7 +1963,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           (sameFormat(named, value) || compatibleYesNoFormat(named, value))
             ? named
             : undefined;
-        if (!explicit && effectiveExistingQuestionId !== undefined && degrade) {
+        // After the run, a link that cannot hold (no open survivor in a
+        // compatible format, or duplicates named without one) is dropped and
+        // the question is kept on its own; the run already ended.
+        if (!explicit && degrade) {
           effectiveExistingQuestionId = undefined;
           effectiveConsolidateQuestionIds = undefined;
         }
@@ -2194,7 +2226,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             "SELECT 1 FROM application_needs_you WHERE task_id=? AND application_id<>? LIMIT 1",
           ).get(task.id, value.applicationId);
         link(
-          effectiveExistingQuestionId === value.existingQuestionId
+          effectiveExistingQuestionId === value.existingQuestionId &&
+            effectiveConsolidateQuestionIds === value.consolidateQuestionIds
             ? value
             : {
                 ...value,
@@ -2311,12 +2344,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
     answer(input: AnswerNeedsYouInput): AnswerNeedsYouResult {
       const value = AnswerNeedsYouInputSchema.parse(input);
+      const initialTask = get(value.id);
       if (
         value.answerScope === "employer" ||
         value.applicationIds ||
-        (value.remember && value.answerScope === "global")
+        (value.remember && value.answerScope === "global") ||
+        (initialTask && isEligibilityConflictConfirmKey(initialTask.answer_key))
       ) {
-        const task = get(value.id);
+        const task = initialTask;
         if (!task || task.resolved_at !== null)
           return { resolved: false, queued: 0 };
         if (task.kind !== "question")
@@ -2324,9 +2359,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         const result = bulk.answerGroup({
           taskIds: [value.id],
           answer: value.answer,
-          answerScope: value.answerScope ?? "employer",
+          answerScope: isEligibilityConflictConfirmKey(task.answer_key)
+            ? "employer"
+            : (value.answerScope ?? "employer"),
           applicationIds: value.applicationIds,
-          ...(value.profileTarget
+          ...(value.profileTarget &&
+          !isEligibilityConflictConfirmKey(task.answer_key)
             ? { profileTarget: value.profileTarget }
             : {}),
         });

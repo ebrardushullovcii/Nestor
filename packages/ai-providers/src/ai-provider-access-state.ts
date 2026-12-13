@@ -1,4 +1,30 @@
 import { createHash } from "node:crypto";
+import {
+  AI_ACCESS_MESSAGES,
+  AI_SERVICE_PAUSED_MESSAGE,
+  NO_AI_PROVIDER_REASON,
+  type AiAccessReason,
+  AiRoutingStageSchema,
+  type AiRoutingStage,
+} from "@nestor/contracts";
+import type {
+  ResolvedAiRouteConfig,
+  StageRoutedClientResolution,
+} from "./route-env";
+
+export {
+  AI_ACCESS_MESSAGES,
+  AI_ACCESS_STEPS,
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
+  AI_SERVICE_PAUSED_MESSAGE,
+  NO_AI_PROVIDER_REASON,
+  aiProviderAccessReasonFromMessage,
+  isAiProviderAccessMessage,
+  type AiAccessReason,
+} from "@nestor/contracts";
+
+/** Whose key a call used: the person's own, or the one Nestor ships with. */
+export type AiKeyOwner = "person" | "nestor";
 
 /**
  * Whether the AI account behind Nestor's model calls lets them through.
@@ -20,15 +46,6 @@ import { createHash } from "node:crypto";
  * is a route setting to fix in Settings > AI, never a Needs you step
  * (ADR 0079: provider and route errors are ours to report).
  */
-export type AiAccessReason =
-  | "funding"
-  | "authentication"
-  | "permission"
-  | "route";
-
-/** Whose key a call used: the person's own, or the one Nestor ships with. */
-export type AiKeyOwner = "person" | "nestor";
-
 export interface AiAccessBlock {
   /** Stable for one endpoint and key; never the key itself. */
   readonly id: string;
@@ -48,32 +65,18 @@ export interface AiAccessBlock {
 
 export type AiAccessStatus = "unknown" | "available" | "blocked";
 
-/** What happened and the step only the account holder can take. */
-export const AI_ACCESS_STEPS: Readonly<Record<AiAccessReason, string>> = {
-  funding:
-    "Your AI account has run out of credit, so the AI could not do this and nothing was changed. Top it up from Needs you.",
-  authentication:
-    "The AI service did not accept Nestor's API key, so the AI could not do this and nothing was changed. Fix the key from Needs you.",
-  permission:
-    "The AI service refused this API key access to the model, so the AI could not do this and nothing was changed. Give the key access from Needs you.",
-  route:
-    "The AI service no longer serves the selected model or route (HTTP 404), so the AI could not do this and nothing was changed. Choose an available model in Settings > AI, such as muse-ember-1.1 or deepseek-v4.1-flash.",
-};
-
-/** The sentence failed work records for each reason. */
-export const AI_ACCESS_MESSAGES: Readonly<Record<AiAccessReason, string>> = {
-  funding: `${AI_ACCESS_STEPS.funding} Nestor picks this up again by itself once the AI answers.`,
-  authentication: `${AI_ACCESS_STEPS.authentication} Nestor picks this up again by itself once the AI answers.`,
-  permission: `${AI_ACCESS_STEPS.permission} Nestor picks this up again by itself once the AI answers.`,
-  route: `${AI_ACCESS_STEPS.route} Nestor picks this up again by itself once the AI answers.`,
-};
-
 /**
- * What failed work records when Nestor's own bundled key is refused: the
- * person has nothing to do, and the work continues once it is back.
+ * Thrown when a model-only operation runs without a configured AI provider or
+ * API key. Maps structurally to a Settings > AI `route` access failure without
+ * string guessing.
  */
-export const AI_SERVICE_PAUSED_MESSAGE =
-  "Nestor's AI service is paused, so nothing was changed. Your work continues by itself when it is back.";
+export class AiProviderNotConfiguredError extends Error {
+  override readonly name = "AiProviderNotConfiguredError";
+
+  constructor(message = NO_AI_PROVIDER_REASON, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
 
 /** The sentence a refusal records for this reason and key owner. */
 export function aiAccessMessage(
@@ -107,34 +110,6 @@ export function aiKeyOwnerOf(headers: Record<string, string>): AiKeyOwner {
       return "nestor";
   }
   return "person";
-}
-
-/**
- * What earlier versions recorded for the same failures. Work saved with it
- * is still waiting on the account and is picked up the same way.
- */
-const EARLIER_ACCESS_MESSAGES = [
-  "The AI service is unavailable right now. Nothing was changed. Try again after the service is restored.",
-];
-
-const KNOWN_ACCESS_MESSAGES: readonly string[] = [
-  ...Object.values(AI_ACCESS_MESSAGES),
-  AI_SERVICE_PAUSED_MESSAGE,
-  ...EARLIER_ACCESS_MESSAGES,
-];
-
-/** True when failed work recorded an AI account failure, now or earlier. */
-export function isAiProviderAccessMessage(
-  text: string | null | undefined,
-): boolean {
-  if (!text) return false;
-  const value = text.trim();
-  return KNOWN_ACCESS_MESSAGES.some(
-    (message) =>
-      value === message ||
-      value.endsWith(`: ${message}`) ||
-      value.endsWith(`\n${message}`),
-  );
 }
 
 /**
@@ -386,7 +361,13 @@ const blocks = new Map<
 >();
 const listeners = new Set<Listener>();
 const refusalListeners = new Set<RefusalListener>();
-const rechecks: Recheck[] = [];
+const rechecks: {
+  check: Recheck;
+  stages: readonly AiRoutingStage[] | undefined;
+}[] = [];
+// A reply from a request already in flight when its account was removed
+// belongs to the caller, but no longer describes the app's AI access.
+const retiredAt = new Map<string, number>();
 let lastAttemptAt = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -443,12 +424,16 @@ function schedule(): void {
  * one that starts something is the check; its success or refusal says the
  * rest.
  */
-export function runAiAccessRechecks(): boolean {
-  lastAttemptAt = Date.now();
+export function runAiAccessRechecks(
+  changed?: ReadonlySet<AiRoutingStage>,
+): boolean {
+  if (!changed) lastAttemptAt = Date.now();
   let started = false;
-  for (const recheck of [...rechecks]) {
+  for (const { check, stages } of [...rechecks]) {
+    if (changed && stages && !stages.some((stage) => changed.has(stage)))
+      continue;
     try {
-      if (recheck()) {
+      if (check()) {
         started = true;
         break;
       }
@@ -458,6 +443,80 @@ export function runAiAccessRechecks(): boolean {
   }
   schedule();
   return started;
+}
+
+/** Same account across model and API paths, without keeping its key in the map. */
+export function modelCredentialId(
+  url: string,
+  headers: Record<string, string>,
+): string {
+  let origin = url;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    // The transport also accepts scripted URLs.
+  }
+  const authorization = Object.entries(headers)
+    .filter(([name]) => /^(authorization|x-api-key|api-key)$/i.test(name))
+    .map(([, value]) => value)
+    .join("|");
+  return createHash("sha256")
+    .update(`${origin}|${authorization}`)
+    .digest("hex");
+}
+
+function routeAccount(route: ResolvedAiRouteConfig): string | null {
+  return route.apiKey
+    ? modelCredentialId(route.baseUrl, {
+        Authorization: `Bearer ${route.apiKey}`,
+      })
+    : null;
+}
+
+type AccessRouting = Pick<StageRoutedClientResolution, "primary" | "stages">;
+
+/**
+ * Saving Settings is not a successful request. Retire only departed accounts,
+ * preserve refusals on other routes and let one waiting task try the new route.
+ */
+export function aiRoutingChanged(
+  before: AccessRouting,
+  after: AccessRouting,
+): void {
+  const previous = new Set<string>();
+  const current = new Set<string>();
+  const changed = new Set<AiRoutingStage>();
+  for (const stage of AiRoutingStageSchema.options) {
+    const from = before.stages[stage] ?? before.primary;
+    const to = after.stages[stage] ?? after.primary;
+    const oldId = routeAccount(from);
+    const newId = routeAccount(to);
+    if (oldId) previous.add(oldId);
+    if (newId) current.add(newId);
+    if (
+      !newId ||
+      (oldId === newId &&
+        from.model === to.model &&
+        from.apiMode === to.apiMode &&
+        from.baseUrl === to.baseUrl)
+    )
+      continue;
+    const block = blocks.get(newId);
+    if (block) block.rejections = new WeakMap();
+    if (!oldId || blocks.has(oldId) || block) changed.add(stage);
+  }
+  let removed = false;
+  for (const id of previous) {
+    if (current.has(id)) continue;
+    retiredAt.set(id, nextAiProviderRequestSeq());
+    if (blocks.delete(id)) removed = true;
+  }
+  if (removed) {
+    if (!blocks.size) status = "unknown";
+    schedule();
+    emit();
+  }
+  if (changed.size) runAiAccessRechecks(changed);
 }
 
 /** A transport's pause belongs to the current block and expires with it. */
@@ -498,6 +557,7 @@ export function letAiCallsThroughNow(): void {
 /** A model call the account refused. `retryAt` is when the transport tries it again. */
 export function noteAiProviderAccessFailure(input: {
   credentials: string;
+  startedSeq?: number;
   provider: string;
   status: number;
   providerMessage: string;
@@ -507,6 +567,11 @@ export function noteAiProviderAccessFailure(input: {
   fetchImpl: typeof fetch;
   owner?: AiKeyOwner;
 }): void {
+  if (
+    input.startedSeq !== undefined &&
+    input.startedSeq < (retiredAt.get(input.credentials) ?? 0)
+  )
+    return;
   const retryAfterMs = input.retryAfterMs ?? null;
   const errorCode = input.errorCode ?? null;
   const failure = describeAiAccessFailure(
@@ -584,6 +649,7 @@ export function noteAiProviderRequestSucceeded(
   credentials: string,
   startedSeq: number,
 ): void {
+  if (startedSeq < (retiredAt.get(credentials) ?? 0)) return;
   const block = blocks.get(credentials);
   if (block && startedSeq < block.blockedAtSeq) return;
   const hadBlock = blocks.delete(credentials);
@@ -651,11 +717,15 @@ export function onAiAccessRefused(listener: RefusalListener): () => void {
  * Registers waiting work for the periodic check while the account refuses
  * calls: return true when it started one item again.
  */
-export function onAiAccessRecheck(recheck: Recheck): () => void {
-  rechecks.push(recheck);
+export function onAiAccessRecheck(
+  check: Recheck,
+  stages?: readonly AiRoutingStage[],
+): () => void {
+  const registration = { check, stages };
+  rechecks.push(registration);
   schedule();
   return () => {
-    const index = rechecks.indexOf(recheck);
+    const index = rechecks.indexOf(registration);
     if (index >= 0) rechecks.splice(index, 1);
     schedule();
   };
@@ -667,6 +737,7 @@ export function resetAiAccessState(): void {
   timer = null;
   status = "unknown";
   blocks.clear();
+  retiredAt.clear();
   listeners.clear();
   refusalListeners.clear();
   rechecks.length = 0;

@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@renderer/components/ui/toast";
 
-import { DailyRunControl } from "./daily-run-control";
+import { DailyRunControl, formatDailySendUsage } from "./daily-run-control";
 
 function LocationDisplay() {
   const loc = useLocation();
@@ -43,6 +43,7 @@ function makeState(overrides: Partial<DailyRunState> = {}): DailyRunState {
     activeCycle: null,
     lastCycle: null,
     sentToday: 0,
+    heldToday: { uncertain: 0, sending: 0, review: 0, filling: 0 },
     applyMode: "confirm_before_submit",
     paused: false,
     pauseReason: null,
@@ -152,6 +153,59 @@ afterEach(() => {
   cleanup();
 });
 
+describe("formatDailySendUsage", () => {
+  const none = { uncertain: 0, sending: 0, review: 0, filling: 0 };
+
+  it("keeps the plain count when nothing is held", () => {
+    expect(formatDailySendUsage({ sentToday: 1, heldToday: none }, 2)).toEqual({
+      summary: "1 of 2 sent today",
+      detail: null,
+    });
+    expect(formatDailySendUsage({ sentToday: 1, heldToday: none }, null)).toEqual({
+      summary: "1 sent today · No daily send limit",
+      detail: null,
+    });
+  });
+
+  it("shows forms waiting for review as held slots, not sends", () => {
+    expect(
+      formatDailySendUsage({ sentToday: 0, heldToday: { ...none, review: 2 } }, 2),
+    ).toEqual({
+      summary: "2 of 2 daily slots used · 0 sent, 2 held",
+      detail: "Held by 2 Daily forms waiting for your review.",
+    });
+  });
+
+  it("names every held kind once and explains when an uncertain send counts", () => {
+    expect(
+      formatDailySendUsage(
+        { sentToday: 1, heldToday: { uncertain: 1, sending: 1, review: 1, filling: 2 } },
+        10,
+      ),
+    ).toEqual({
+      summary: "6 of 10 daily slots used · 1 sent, 5 held",
+      detail:
+        "Held by 1 send attempted today, not confirmed yet, 1 send in progress, 1 Daily form waiting for your review, 2 forms queued or being filled. A send confirmed later counts toward the day it was made.",
+    });
+  });
+
+  it("lists unconfirmed work without calling it held when there is no cap", () => {
+    expect(
+      formatDailySendUsage({ sentToday: 2, heldToday: { ...none, uncertain: 2 } }, null),
+    ).toEqual({
+      summary: "2 sent today · No daily send limit",
+      detail:
+        "Not counted as sent yet: 2 sends attempted today, not confirmed yet. A send confirmed later counts toward the day it was made.",
+    });
+  });
+
+  it("does not hide usage above the cap from sends made outside Daily", () => {
+    expect(
+      formatDailySendUsage({ sentToday: 3, heldToday: { ...none, filling: 1 } }, 2).summary,
+    ).toBe("4 of 2 daily slots used · 3 sent, 1 held");
+  });
+});
+
 describe("DailyRunControl", () => {
   const cycle: DailyRunCycle = {
     id: "run-2",
@@ -179,7 +233,7 @@ describe("DailyRunControl", () => {
         search: { added: 9, merged: 3, alreadySaved: 4 },
         previousCycleId: null, nextCycleId: null, current: {},
         attention: { applications: 0, questions: 0, files: 0, browserSteps: 0, parked: 0 },
-        sentAfterRun: 0, total: 0, applications: [],
+        sentAfterRun: 0, confirmedAfterRun: 0, total: 0, applications: [],
         preparation: {
           total: 21, missing: 2, counts: { place: 20, resume_failed: 1 },
           jobs: query.preparationOffset
@@ -226,7 +280,7 @@ describe("DailyRunControl", () => {
           },
           previousCycleId: earlier ? null : "run-1",
           nextCycleId: earlier ? "run-2" : null,
-          current: earlier ? {} : { submitted: 1, uncertain: 1 },
+          current: earlier ? {} : { submitted: 2, uncertain: 1 },
           attention: {
             applications: 0,
             questions: 0,
@@ -235,6 +289,7 @@ describe("DailyRunControl", () => {
             parked: 0,
           },
           sentAfterRun: earlier ? 0 : 1,
+          confirmedAfterRun: earlier ? 0 : 1,
           total: earlier ? 0 : 2,
           applications: earlier
             ? []
@@ -266,7 +321,10 @@ describe("DailyRunControl", () => {
     expect(screen.queryByText(/2 applied/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View run history" }));
     await screen.findByText("Applications now");
-    expect(screen.getByText("Sent during run")).toBeTruthy();
+    expect(screen.getByText("Confirmed sent by run end")).toBeTruthy();
+    expect(
+      screen.getByText("Sent during this run, confirmed after it ended · 1"),
+    ).toBeTruthy();
     expect(screen.getByText("Sent after this run · 1")).toBeTruthy();
     expect(screen.queryByText(/browser step/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Older run" }));
@@ -275,6 +333,7 @@ describe("DailyRunControl", () => {
       /Applications needing attention at the end of this run · 1/,
     );
     expect(screen.queryByText("Sent after this run · 1")).toBeNull();
+    expect(screen.queryByText(/confirmed after it ended/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Newer run" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Check submission 1" }),
@@ -296,6 +355,25 @@ describe("DailyRunControl", () => {
     expect(run.mock.calls.map(([name]) => name)).toEqual(
       Array(4).fill("daily_run_report"),
     );
+  });
+
+  it("shows held slots next to confirmed sends in the popover", async () => {
+    setupBridge(
+      makeState({
+        schedule: { ...makeState().schedule, dailySendCap: 2 },
+        sentToday: 0,
+        heldToday: { uncertain: 0, sending: 0, review: 2, filling: 0 },
+      }),
+    );
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /Daily run/i }));
+    expect(
+      await screen.findByText("2 of 2 daily slots used · 0 sent, 2 held"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Held by 2 Daily forms waiting for your review."),
+    ).toBeTruthy();
+    expect(screen.queryByText("0 of 2 sent today")).toBeNull();
   });
 
   it("opens the actual Needs you route from an account pause", async () => {

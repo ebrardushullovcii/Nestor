@@ -6,13 +6,17 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   employerApplyTarget,
+  hasPostingIdentifierSegment,
+  hasUniquePostingTarget,
   isNonPostingApplyUrl,
   isSpecificApplyUrl,
   normalizeUrl,
   offBoardPortalPostingKey,
+  sameApplyPosting,
   sanitizeApplyUrl,
   savedPostingFacts,
 } from "./found-jobs";
+import { querySameUrlSendLedgerMatches } from "./posting-send-ledger";
 import { createApplicationStore } from "./applications";
 import {
   approveOriginalResumesForTests,
@@ -714,5 +718,175 @@ describe("posting facts cache soundness and linear cross-board merges", () => {
     expect(
       savedPostingFacts(store.sql, secondId).sourceIds.get("shared-board"),
     ).toBeUndefined();
+  });
+
+  it("excludes shared onboarding/paywall/error routes and regional non-ID apply portals from posting identity and prior-send ledger matches", () => {
+    for (const junk of [
+      "https://board.example.test/job-seekers/onboarding/step_3",
+      "https://board.example.test/job-seekers/onboarding/step_3?context=paywall&from_listing_id=48706",
+      "https://job-boards.greenhouse.test/employer?error=true",
+      "https://board.example.test/start/step-333",
+    ]) {
+      expect(isNonPostingApplyUrl(junk)).toBe(true);
+      expect(isSpecificApplyUrl(junk)).toBe(false);
+      expect(sanitizeApplyUrl(junk)).toBeNull();
+    }
+    for (const url of [
+      "https://board.example.test/billing/jobs/12345",
+      "https://board.example.test/pricing/jobs/12345",
+      "https://board.example.test/onboarding/jobs/12345",
+      "https://board.example.test/jobs/12345/step_2",
+      "https://board.example.test/apply/48273",
+    ]) {
+      expect(isSpecificApplyUrl(url)).toBe(true);
+      expect(sanitizeApplyUrl(url)).toBe(url);
+    }
+    expect(hasPostingIdentifierSegment("step_3")).toBe(false);
+    expect(hasPostingIdentifierSegment("page_2")).toBe(false);
+    expect(isSpecificApplyUrl("https://careers.northstar.test/apply/europe")).toBe(
+      false,
+    );
+    expect(
+      hasUniquePostingTarget("careers.northstar.test/apply/europe"),
+    ).toBe(false);
+    expect(hasUniquePostingTarget("forms.test/intake/shared-42")).toBe(false);
+    expect(
+      hasUniquePostingTarget("job-boards.greenhouse.test/cloudmsg/jobs/7776635"),
+    ).toBe(true);
+    expect(
+      hasUniquePostingTarget(
+        "jobs.ashbyhq.test/agency/71b3c435-3520-4eae-b95a-aca9be76739f",
+      ),
+    ).toBe(true);
+
+    // Northstar /apply/europe (no posting ID, recorded=true) must never collapse
+    // a new Data Scientist into a submitted Frontend Engineer.
+    expect(
+      sameApplyPosting(
+        {
+          company: "Northstar",
+          title: "Frontend Engineer",
+          url: "https://board-a.example.test/listings/northstar-frontend",
+        },
+        {
+          company: "Northstar",
+          title: "Data Scientist",
+          url: "https://board-b.example.test/jobs/northstar-data-scientist",
+        },
+        "careers.northstar.test/apply/europe",
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      sameApplyPosting(
+        {
+          company: "Northstar",
+          title: "Frontend Engineer",
+          url: "https://board-a.example.test/listings/northstar-frontend",
+        },
+        {
+          company: "Northstar",
+          title: "Data Scientist",
+          url: "https://board-b.example.test/jobs/northstar-data-scientist",
+        },
+        "careers.northstar.test/apply/engineering",
+        true,
+      ),
+    ).toBe(false);
+
+    // Shared cross-employer /job-seekers/onboarding/step_3 must never produce
+    // spurious prior-send matches across three unrelated employers.
+    const store = open();
+    const now = Date.now();
+    const [empA, empB, empC] = store.saveFoundJobs({
+      searchId: "s-onboard",
+      jobs: [
+        jobFixture({
+          company: "Employer Alpha",
+          title: "Lead Integration Architect",
+          url: "https://board.example.test/remote-jobs/alpha-lead",
+          applyUrl: "https://job-boards.greenhouse.test/alpha/jobs/8213813003",
+          sourceId: "board",
+        }),
+        jobFixture({
+          company: "Employer Beta",
+          title: "Ecosystem Engineer",
+          url: "https://board.example.test/remote-jobs/beta-ecosystem",
+          applyUrl: null,
+          sourceId: "board",
+        }),
+        jobFixture({
+          company: "Employer Gamma",
+          title: "Full Stack Engineer",
+          url: "https://board.example.test/remote-jobs/gamma-fullstack",
+          applyUrl: null,
+          sourceId: "board",
+        }),
+      ],
+    }).added as [number, number, number];
+    store.setStage([empA], "applied");
+    const submittedAppId = (
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+           VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?) RETURNING id`,
+        )
+        .get(empA, now, now, now) as { id: number }
+    ).id;
+    store
+      .sql(
+        `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+         VALUES (?, 1, '{}', ?, ?, 'digest')`,
+      )
+      .run(
+        submittedAppId,
+        JSON.stringify({
+          stepReceipts: [
+            {
+              kind: "final",
+              url: "https://board.example.test/job-seekers/onboarding/step_3",
+            },
+          ],
+        }),
+        JSON.stringify({
+          pageUrl:
+            "https://board.example.test/job-seekers/onboarding/step_3?context=paywall&from_listing_id=48762",
+        }),
+      );
+    expect(
+      querySameUrlSendLedgerMatches(
+        store,
+        {
+          urls: [
+            "https://board.example.test/remote-jobs/beta-ecosystem",
+            "https://board.example.test/job-seekers/onboarding/step_3",
+            "https://board.example.test/job-seekers/onboarding/step_3?context=paywall&from_listing_id=48706",
+          ],
+        },
+        (s) => s.trim(),
+      ),
+    ).toEqual([]);
+    expect(
+      querySameUrlSendLedgerMatches(
+        store,
+        {
+          urls: [
+            "https://board.example.test/remote-jobs/gamma-fullstack",
+            "https://board.example.test/job-seekers/onboarding/step_3?context=paywall&from_listing_id=46686&payment_plan=top_access",
+          ],
+        },
+        (s) => s.trim(),
+      ),
+    ).toEqual([]);
+    // The submitted employer's genuine ATS posting URL still matches.
+    expect(
+      querySameUrlSendLedgerMatches(
+        store,
+        { urls: ["https://job-boards.greenhouse.test/alpha/jobs/8213813003"] },
+        (s) => s.trim(),
+      ),
+    ).toMatchObject([{ applicationId: submittedAppId, jobId: empA }]);
+    expect(store.getJob(empB)?.stage).toBe("found");
+    expect(store.getJob(empC)?.stage).toBe("found");
   });
 });

@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CandidateProfileSchema,
   CommitProfileEditsInputSchema,
   JobSearchPreferencesSchema,
   ProfileSetupStateSchema,
 } from "@nestor/contracts";
-import { hasProfileEdits, nextSetupState } from "./guided-setup";
+import {
+  hasProfileEdits,
+  nextSetupState,
+  resumeGuidedSetup,
+} from "./guided-setup";
 
 const NOW = "2026-10-26T12:00:00.000Z";
 
@@ -204,5 +208,83 @@ describe("hasProfileEdits", () => {
         }),
       ),
     ).toBe(true);
+  });
+});
+
+describe("resumeGuidedSetup", () => {
+  it("navigates without calling saveSetupState once setup is already underway or an import is active", async () => {
+    const saveSetupState = vi.fn();
+    const navigate = vi.fn();
+    await resumeGuidedSetup(
+      {
+        state: {
+          profileSetupState: setup(),
+          latestResumeImportRun: null,
+          latestResumeImportReviewCandidates: [],
+          resumeImportActive: false,
+        },
+        saveSetupState,
+      },
+      navigate,
+      "/job-finder/profile",
+      "background",
+    );
+    expect(saveSetupState).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith("/job-finder/profile/setup", {
+      state: { initialStep: "background" },
+    });
+
+    navigate.mockClear();
+    await resumeGuidedSetup(
+      {
+        state: {
+          profileSetupState: { ...setup(), status: "not_started" },
+          latestResumeImportRun: null,
+          latestResumeImportReviewCandidates: [],
+          resumeImportActive: true,
+        },
+        saveSetupState,
+      },
+      navigate,
+      "/job-finder/profile",
+      "essentials",
+      { importPending: true },
+    );
+    expect(saveSetupState).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith("/job-finder/profile/setup", {
+      state: { initialStep: "essentials" },
+    });
+  });
+
+  it("persists status in_progress only when transitioning out of not_started without an active import", async () => {
+    const saveSetupState = vi.fn().mockResolvedValue({
+      state: { profileSetupState: setup() },
+      message: null,
+    });
+    const navigate = vi.fn();
+    await resumeGuidedSetup(
+      {
+        state: {
+          profileSetupState: {
+            ...setup(),
+            status: "not_started",
+            currentStep: "import",
+          },
+          latestResumeImportRun: null,
+          latestResumeImportReviewCandidates: [],
+          resumeImportActive: false,
+        },
+        saveSetupState,
+      },
+      navigate,
+      "/job-finder/profile",
+      "essentials",
+    );
+    expect(saveSetupState).toHaveBeenCalledOnce();
+    expect(saveSetupState.mock.calls[0]![0]).toMatchObject({
+      status: "in_progress",
+      currentStep: "essentials",
+    });
+    expect(navigate).toHaveBeenCalledWith("/job-finder/profile/setup");
   });
 });

@@ -152,15 +152,44 @@ export function parseReceiptAttempt(
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+export function rebaseResumeArtifactPaths(
+  artifact: ApplicationResumeArtifact,
+  dataDir: string | null,
+): ApplicationResumeArtifact {
+  const filePath = rebaseResumePdfPath(artifact.filePath, dataDir, {
+    sha256: artifact.sha256,
+  });
+  const docx = artifact.docx
+    ? (() => {
+        const rebasedDocxPath = rebaseResumePdfPath(
+          artifact.docx.filePath,
+          dataDir,
+          { sha256: artifact.docx.sha256 },
+        );
+        return rebasedDocxPath === artifact.docx.filePath
+          ? artifact.docx
+          : { ...artifact.docx, filePath: rebasedDocxPath };
+      })()
+    : undefined;
+  if (filePath === artifact.filePath && docx === artifact.docx) {
+    return artifact;
+  }
+  return {
+    ...artifact,
+    filePath,
+    ...(docx ? { docx } : {}),
+  };
+}
+
 export function parseRebasedResumeArtifact(
   rawJson: string,
   dataDir: string | null,
-): ApplicationResumeArtifact {
+): ApplicationResumeArtifact | null {
+  // An empty object was used when no attachment was recorded. A damaged
+  // attachment still needs to surface as an error to the caller.
+  if (/^\s*\{\s*\}\s*$/u.test(rawJson)) return null;
   const parsed = ApplicationResumeArtifactSchema.parse(JSON.parse(rawJson));
-  const filePath = rebaseResumePdfPath(parsed.filePath, dataDir, {
-    sha256: parsed.sha256,
-  });
-  return filePath === parsed.filePath ? parsed : { ...parsed, filePath };
+  return rebaseResumeArtifactPaths(parsed, dataDir);
 }
 
 export function getResumeArtifactFromStore(

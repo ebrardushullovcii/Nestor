@@ -8,9 +8,116 @@ import {
 import {
   cleanLine,
   findSectionBodyLinesByAliases,
+  isResumeSectionHeading,
+  normalizeResumeSectionHeading,
   splitLines,
   uniqueStrings,
 } from "./utils";
+
+type SkillGroupKey =
+  | "coreSkills"
+  | "tools"
+  | "languagesAndFrameworks"
+  | "softSkills"
+  | "highlightedSkills";
+
+function allowLanguagesSkillSubheading(
+  line: string,
+  upcomingLines: readonly string[],
+): boolean {
+  if (normalizeResumeSectionHeading(line) !== "LANGUAGES") {
+    return false;
+  }
+
+  const firstContentLine = upcomingLines.find((entry) => entry.trim().length > 0);
+  if (!firstContentLine) {
+    return false;
+  }
+
+  const firstParts = firstContentLine
+    .split(/[,;|]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (
+    firstParts.length > 0 &&
+    firstParts.every((entry) => looksLikeSpokenLanguageSkillEntry(entry))
+  ) {
+    return false;
+  }
+
+  for (const upcoming of upcomingLines) {
+    if (skillCategoryHeadingPattern.test(cleanLine(upcoming))) {
+      return true;
+    }
+    if (isResumeSectionHeading(upcoming)) {
+      break;
+    }
+  }
+
+  return firstParts.some(
+    (entry) =>
+      !looksLikeSpokenLanguageSkillEntry(entry) &&
+      (/^(?:go|c|c\+\+|c#|r|sql|html|css|php|ruby|rust|java|kotlin|swift|scala|bash|shell|perl|lua|dart|elixir|zig)$/i.test(
+        entry,
+      ) ||
+        knownSkillPhrases.some(
+          (skill) => skill.toLowerCase() === entry.toLowerCase(),
+        )),
+  );
+}
+
+function classifySkillCategoryLabel(label: string): SkillGroupKey | null {
+  const normalized = cleanLine(label).toLowerCase();
+  if (
+    /^(?:frameworks(?:\s*(?:&|and)\s*libraries)?|programming\s+languages|languages(?:\s*(?:&|and)\s*frameworks)?)$/i.test(
+      normalized,
+    )
+  ) {
+    return "languagesAndFrameworks";
+  }
+
+  if (
+    /^(?:databases|tools(?:\s*(?:&|and)\s*(?:cloud|platforms?|devops|infrastructure))?|cloud(?:\s*(?:&|and)\s*(?:devops|infrastructure|tools))?|security(?:\s*(?:&|and)\s*authentication)?)$/i.test(
+      normalized,
+    )
+  ) {
+    return "tools";
+  }
+
+  if (/^soft\s+skills$/i.test(normalized)) {
+    return "softSkills";
+  }
+
+  if (/^highlighted\s+skills$/i.test(normalized)) {
+    return "highlightedSkills";
+  }
+
+  if (/^(?:core(?:\s+skills)?|technical\s+skills)$/i.test(normalized)) {
+    return "coreSkills";
+  }
+
+  return null;
+}
+
+function parseInlineSkillCategory(
+  line: string,
+): { group: SkillGroupKey; remainder: string } | null {
+  const cleaned = cleanLine(line);
+  const inlineMatch = cleaned.match(/^([^:]{2,48})\s*:\s*(.*)$/);
+  if (!inlineMatch) {
+    return null;
+  }
+
+  const group = classifySkillCategoryLabel(inlineMatch[1] ?? "");
+  if (!group) {
+    return null;
+  }
+
+  return {
+    group,
+    remainder: cleanLine(inlineMatch[2] ?? ""),
+  };
+}
 
 function inferKnownPhrases(text: string, phrases: readonly string[]): string[] {
   return uniqueStrings(
@@ -33,6 +140,7 @@ export function inferSkills(
   const sectionLines = findSectionBodyLinesByAliases(
     splitLines(repairWrappedSkills(resumeText)),
     skillSectionAliases,
+    { allowSubheading: allowLanguagesSkillSubheading },
   );
   const sectionSkills = uniqueStrings(
     sectionLines
@@ -60,10 +168,8 @@ export function inferSkills(
 }
 
 function stripInlineSkillCategory(line: string): string {
-  return line.replace(
-    /^(?:core(?: skills)?|technical skills|frameworks|programming languages|languages|databases|tools|security(?:\s*&\s*authentication)?|soft skills)\s*:\s*/i,
-    "",
-  );
+  const parsed = parseInlineSkillCategory(line);
+  return parsed ? parsed.remainder : line;
 }
 
 function repairWrappedSkills(text: string): string {
@@ -130,6 +236,7 @@ export function inferSkillGroups(
   const sectionLines = findSectionBodyLinesByAliases(
     splitLines(repairWrappedSkills(resumeText)),
     skillSectionAliases,
+    { allowSubheading: allowLanguagesSkillSubheading },
   );
   const groups = {
     coreSkills: [] as string[],
@@ -141,18 +248,20 @@ export function inferSkillGroups(
   let activeGroup: keyof typeof groups = "coreSkills";
 
   for (const line of sectionLines) {
-    if (/^(frameworks|programming languages|languages)$/i.test(line)) {
-      activeGroup = "languagesAndFrameworks";
+    const inlineCategory = parseInlineSkillCategory(line);
+    if (inlineCategory) {
+      activeGroup = inlineCategory.group;
+      if (inlineCategory.remainder) {
+        groups[inlineCategory.group].push(
+          ...splitSkillLine(inlineCategory.remainder),
+        );
+      }
       continue;
     }
 
-    if (/^(databases|tools|security(?:\s*&\s*authentication)?)$/i.test(line)) {
-      activeGroup = "tools";
-      continue;
-    }
-
-    if (/^soft skills$/i.test(line)) {
-      activeGroup = "softSkills";
+    const standaloneGroup = classifySkillCategoryLabel(line);
+    if (standaloneGroup) {
+      activeGroup = standaloneGroup;
       continue;
     }
 
@@ -161,7 +270,12 @@ export function inferSkillGroups(
     }
 
     if (activeGroup === "softSkills") {
-      groups.softSkills.push(...inferKnownPhrases(line, knownSoftSkillPhrases));
+      const parsedSoftSkills = splitSkillLine(line);
+      groups.softSkills.push(
+        ...(parsedSoftSkills.length > 0
+          ? parsedSoftSkills
+          : inferKnownPhrases(line, knownSoftSkillPhrases)),
+      );
       continue;
     }
 
@@ -169,15 +283,27 @@ export function inferSkillGroups(
   }
 
   const allSkills = inferSkills(resumeText, fallbackSkills);
+  const softSkillKeys = new Set(
+    groups.softSkills.map((skill) => skill.toLowerCase()),
+  );
+  const fallbackCoreSkills = allSkills.filter(
+    (skill) => !softSkillKeys.has(skill.toLowerCase()),
+  );
 
   return {
     coreSkills: uniqueStrings(
-      groups.coreSkills.length > 0 ? groups.coreSkills : allSkills.slice(0, 8),
+      groups.coreSkills.length > 0
+        ? groups.coreSkills
+        : (fallbackCoreSkills.length > 0
+            ? fallbackCoreSkills
+            : allSkills
+          ).slice(0, 8),
     ),
     tools: uniqueStrings(groups.tools),
     languagesAndFrameworks: uniqueStrings(groups.languagesAndFrameworks),
     softSkills: uniqueStrings(groups.softSkills),
     highlightedSkills: uniqueStrings([
+      ...groups.highlightedSkills,
       ...groups.coreSkills.slice(0, 4),
       ...groups.languagesAndFrameworks.slice(0, 4),
       ...allSkills.slice(0, 4),

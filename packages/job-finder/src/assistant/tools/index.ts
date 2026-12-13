@@ -56,6 +56,7 @@ const COMMON_TOOLS = [
 const SCREEN_TOOLS: Partial<Record<AssistantScreen, string[]>> = {
   home: ["get_workspace_summary"],
   profile: [
+    "read_profile",
     "get_profile",
     "list_profile_records",
     "get_profile_record",
@@ -65,7 +66,7 @@ const SCREEN_TOOLS: Partial<Record<AssistantScreen, string[]>> = {
     "save_source_openings",
     "finish_profile_setup",
   ],
-  setup: ["finish_profile_setup", "list_documents"],
+  setup: ["read_profile", "finish_profile_setup", "list_documents"],
   discovery: [
     "daily_run_report",
     "list_sites",
@@ -94,26 +95,59 @@ const SCREEN_TOOLS: Partial<Record<AssistantScreen, string[]>> = {
   browser: ["browser_observe"],
 };
 
-function toolLoadResult(
-  names: readonly string[],
-  menu: readonly AssistantToolDefinition[],
-  unknownNames: readonly string[] = [],
-) {
+function toolLoadResult(input: {
+  names: readonly string[];
+  menu: readonly AssistantToolDefinition[];
+  unknownNames?: readonly string[];
+  offered?: ReadonlySet<string>;
+  requestedNames?: readonly string[];
+  loadedGroups?: readonly AssistantToolGroup[];
+  menuGroups?: readonly AssistantToolGroup[];
+  emptyGroups?: readonly AssistantToolGroup[];
+  empty?: boolean;
+}) {
+  const offered = input.offered ?? new Set<string>();
+  const unknownNames = input.unknownNames ?? [];
+  const requested = new Set(input.requestedNames ?? []);
+  // Whole groups are named once; their tools are already listed in the menu.
+  const added = input.names.filter(
+    (name) => requested.has(name) && !offered.has(name),
+  );
+  const already = [
+    ...new Set(
+      (input.requestedNames ?? []).filter((name) => offered.has(name)),
+    ),
+  ];
+  const parts = [
+    added.length
+      ? `Now callable: ${added.join(", ")}.`
+      : input.empty
+        ? "Nothing was requested; pass exact tool names or groups."
+        : null,
+    input.loadedGroups?.length
+      ? `Every tool in ${input.loadedGroups.join(", ")} is now callable (listed in availableTools).`
+      : null,
+    already.length ? `Already callable: ${already.join(", ")}.` : null,
+    input.menuGroups?.length
+      ? `${input.menuGroups.length === 1 ? "Group" : "Groups"} ${input.menuGroups.join(", ")} ${input.menuGroups.length === 1 ? "is" : "are"} too large to load whole, so ${input.menuGroups.length === 1 ? "its" : "their"} tools are listed in availableTools; load the ones you need by exact name; entries with callable true can be called now.`
+      : null,
+    input.emptyGroups?.length
+      ? `No tools are available here in: ${input.emptyGroups.join(", ")}.`
+      : null,
+    unknownNames.length
+      ? `Unavailable names: ${unknownNames.join(", ")}. Use the matching names below; valid names in this request were still loaded.`
+      : null,
+  ].filter((part): part is string => part !== null);
   return {
-    summary:
-      (names.length
-        ? `Loaded schemas: ${names.join(", ")}.`
-        : "No schemas loaded. Call already offered tools directly, or choose exact names from the menu.") +
-      (unknownNames.length
-        ? ` Unavailable names: ${unknownNames.join(", ")}. Use the matching names below; valid names in this request were still loaded.`
-        : ""),
+    summary: parts.length ? parts.join(" ") : "No tools changed.",
     data: {
-      names: [...names],
+      names: [...input.names],
       unknownNames: [...unknownNames],
-      availableTools: menu.map(({ name, description }) => ({
-        name,
-        description: description.slice(0, 100),
-      })),
+      availableTools: input.menu.map(({ name, description }) =>
+        offered.has(name) || input.names.includes(name)
+          ? { name, callable: true }
+          : { name, description: description.slice(0, 100) },
+      ),
     },
   };
 }
@@ -137,10 +171,12 @@ export const loadToolsTool = defineTool({
   effect: "read",
   execute(input) {
     return Promise.resolve(
-      toolLoadResult(
-        input.names ?? [],
-        input.groups.flatMap((group) => ASSISTANT_TOOL_GROUPS[group]),
-      ),
+      toolLoadResult({
+        names: input.names ?? [],
+        menu: input.groups.flatMap((group) => ASSISTANT_TOOL_GROUPS[group]),
+        requestedNames: input.names ?? [],
+        empty: !input.groups.length && !input.names?.length,
+      }),
     );
   },
 });
@@ -175,6 +211,8 @@ export function buildAssistantToolCatalog(options: {
     ...(SCREEN_TOOLS[options.screen ?? "other"] ?? []),
     ...(options.loadedToolNames ?? []),
   ]);
+  // Names this loader added, so a repeated request is reported as already callable.
+  const loadedThisTurn = new Set<string>();
   const tools = assistantToolGroupValues
     .filter(include)
     .flatMap((group) =>
@@ -195,6 +233,11 @@ export function buildAssistantToolCatalog(options: {
           (name) => !available.has(name),
         );
         const discovered = input.groups.filter(include).flatMap(groupTools);
+        const menuGroups: AssistantToolGroup[] = [];
+        const wholeGroups: AssistantToolGroup[] = [];
+        const emptyGroups = input.groups.filter(
+          (group) => !include(group) || groupTools(group).length === 0,
+        );
         const smallGroups = input.groups.filter(include).flatMap((group) => {
           const catalog = groupTools(group);
           // Bound schema expansion, including the large complete-draft schema.
@@ -205,7 +248,13 @@ export function buildAssistantToolCatalog(options: {
               parameters,
             })),
           ).length;
-          return bytes <= 12_000 ? catalog.map((tool) => tool.name) : [];
+          if (!catalog.length) return [];
+          if (bytes <= 12_000) {
+            wholeGroups.push(group);
+            return catalog.map((tool) => tool.name);
+          }
+          menuGroups.push(group);
+          return [];
         });
         const names = [
           ...new Set([
@@ -213,6 +262,7 @@ export function buildAssistantToolCatalog(options: {
             ...smallGroups,
           ]),
         ];
+        const offered = new Set([...initialNames, ...loadedThisTurn]);
         options.onLoadToolNames?.(names);
         const matches = unknown.flatMap((query) => {
           const words = query
@@ -237,7 +287,19 @@ export function buildAssistantToolCatalog(options: {
             [...discovered, ...matches].map((tool) => [tool.name, tool]),
           ).values(),
         ];
-        return Promise.resolve(toolLoadResult(names, menu, unknown));
+        const result = toolLoadResult({
+          names,
+          menu,
+          unknownNames: unknown,
+          offered,
+          requestedNames: input.names ?? [],
+          loadedGroups: wholeGroups,
+          menuGroups,
+          emptyGroups,
+          empty: !input.groups.length && !input.names?.length,
+        });
+        for (const name of names) loadedThisTurn.add(name);
+        return Promise.resolve(result);
       },
     },
   ];

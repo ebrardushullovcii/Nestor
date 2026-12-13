@@ -1,0 +1,42 @@
+.workspace-search-scrim {
+  opacity: 0.72;
+}
+
+.workspace-search-panel kbd {
+  padding: 0 0.25rem;
+  border: 1px solid var(--surface-panel-border);
+  border-radius: var(--radius-small);
+  font: inherit;
+  line-height: 1rem;
+}
+
+/* Only the mounted layer enters, and only by fading: the field is where
+   the person is already typing, so it never slides or scales into place.
+   Closing removes the panel and scrim together, with no waiting period
+   before focus returns to the caller. */
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-search-panel {
+    animation: workspace-search-enter var(--duration-fast) var(--ease-standard);
+  }
+
+  .workspace-search-scrim {
+    animation: workspace-search-dim var(--duration-fast) var(--ease-standard);
+  }
+
+  /* The selection bar switches immediately. Only the nearby tint softens. */
+  .workspace-search-panel [role="option"] {
+    transition: background-color 80ms var(--ease-standard);
+  }
+
+  @keyframes workspace-search-enter {
+    from {
+      opacity: 0.6;
+    }
+  }
+
+  @keyframes workspace-search-dim {
+    from {
+      opacity: 0;
+    }
+  }
+}

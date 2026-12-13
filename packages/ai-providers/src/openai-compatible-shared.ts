@@ -11,7 +11,10 @@ import {
   uniqueStrings,
 } from "./deterministic";
 import { buildSavedProjectResumeEntry } from "./deterministic/tailoring";
-import { parseEvidenceLinkedText } from "./resume-generation-grounding";
+import {
+  parseEvidenceLinkedText,
+  type ParsedEvidenceLinkedText,
+} from "./resume-generation-grounding";
 
 // Keep this set in sync with the reference-only identifier fields on the
 // structured draft payloads validated through TailoredResumeDraftSchema and the
@@ -23,6 +26,73 @@ const REFERENCE_ONLY_KEYS = new Set([
   "draftId",
   "recordId",
 ]);
+
+function parseSkillProposalList(value: unknown): {
+  skills: string[];
+  sources: Array<{
+    text: string;
+    evidenceRefs: string[];
+    jobRef: string | null;
+    inferred: boolean;
+    assumption: string | null;
+  }>;
+} {
+  if (!Array.isArray(value)) {
+    return { skills: [], sources: [] };
+  }
+  const skills: string[] = [];
+  const sources: Array<{
+    text: string;
+    evidenceRefs: string[];
+    jobRef: string | null;
+    inferred: boolean;
+    assumption: string | null;
+  }> = [];
+  for (const entry of value) {
+    const parsed: ParsedEvidenceLinkedText | null = parseEvidenceLinkedText(entry);
+    if (!parsed) continue;
+    skills.push(parsed.text);
+    const isStructuredObject =
+      Boolean(entry && typeof entry === "object" && !Array.isArray(entry)) &&
+      (parsed.inferred ||
+        Boolean(parsed.assumption) ||
+        parsed.evidenceRefs.length > 0 ||
+        Boolean(parsed.jobRef));
+    if (isStructuredObject) {
+      sources.push({
+        text: parsed.text,
+        evidenceRefs: parsed.evidenceRefs,
+        jobRef: parsed.jobRef,
+        inferred: parsed.inferred,
+        assumption: parsed.assumption,
+      });
+    }
+  }
+  return { skills, sources };
+}
+
+function alignSkillSources(
+  keptSkills: readonly string[],
+  rawSources: ReturnType<typeof parseSkillProposalList>["sources"],
+) {
+  if (rawSources.length === 0 || keptSkills.length === 0) {
+    return [];
+  }
+  const byKey = new Map<
+    string,
+    ReturnType<typeof parseSkillProposalList>["sources"][number]
+  >();
+  for (const source of rawSources) {
+    const key = source.text.trim().toLowerCase();
+    if (!byKey.has(key)) {
+      byKey.set(key, source);
+    }
+  }
+  return keptSkills.flatMap((skill) => {
+    const matched = byKey.get(skill.trim().toLowerCase());
+    return matched ? [{ ...matched, text: skill }] : [];
+  });
+}
 
 function sanitizeStringArray(value: unknown): string[] {
   return Array.isArray(value)
@@ -305,6 +375,9 @@ function selectGroundedResumeText(input: {
     input.rewriteContext.quality.acceptedRewriteCount += 1;
     input.rewriteContext.quality.acceptedRewriteCharacters +=
       generatedText.length;
+    if (parsedGenerated?.inferred) {
+      input.rewriteContext.quality.acceptedInferredRewriteCount += 1;
+    }
   }
   return (
     (generatedText || null) ??
@@ -343,6 +416,9 @@ function selectGroundedResumeBullets(
         rewriteContext.quality.proposedRewriteCount += 1;
         rewriteContext.quality.acceptedRewriteCount += 1;
         rewriteContext.quality.acceptedRewriteCharacters += text.length;
+        if (parsedGenerated.inferred) {
+          rewriteContext.quality.acceptedInferredRewriteCount += 1;
+        }
       }
       return [text];
     }),
@@ -766,7 +842,8 @@ export function completeTailoredResumeDraft(
       revision: ResumeRevisionSchema.parse(normalizedPrimary),
     });
   }
-  const sanitizedCoreSkills = sanitizeStringArray(normalizedPrimary.coreSkills);
+  const parsedCoreSkills = parseSkillProposalList(normalizedPrimary.coreSkills);
+  const sanitizedCoreSkills = parsedCoreSkills.skills;
   const sanitizedExperienceEntries = sanitizeStructuredEntries<{
     title?: string | null;
     employer?: string | null;
@@ -792,9 +869,10 @@ export function completeTailoredResumeDraft(
   const sanitizedTargetedKeywords = sanitizeStringArray(
     normalizedPrimary.targetedKeywords,
   );
-  const sanitizedAdditionalSkills = sanitizeStringArray(
+  const parsedAdditionalSkills = parseSkillProposalList(
     normalizedPrimary.additionalSkills,
   );
+  const sanitizedAdditionalSkills = parsedAdditionalSkills.skills;
   const quality: ResumeGenerationQualityAccumulator = {
     proposedRewriteCount: 0,
     acceptedRewriteCount: 0,
@@ -833,6 +911,10 @@ export function completeTailoredResumeDraft(
   const strategyCoreSkills = coreSkills;
   const finalCoreSkills =
     uniqueStrings(strategyCoreSkills).filter(isCompetency);
+  const finalCoreSkillSources = alignSkillSources(
+    finalCoreSkills,
+    parsedCoreSkills.sources,
+  );
   const additionalCandidates =
     sanitizedAdditionalSkills.length > 0
       ? sanitizedAdditionalSkills
@@ -851,6 +933,10 @@ export function completeTailoredResumeDraft(
     // The writer's whole list stands: the person's other skills are no
     // longer appended after it, so a cut here would drop them silently.
     .filter(isCompetency);
+  const groundedAdditionalSkillSources = alignSkillSources(
+    groundedAdditionalSkills,
+    parsedAdditionalSkills.sources,
+  );
   const notes = [...fallback.notes];
   const canonicalExperienceEvidenceByRecordId = new Map(
     fallbackInput.profile.experiences.map((experience) => [
@@ -932,6 +1018,9 @@ export function completeTailoredResumeDraft(
     summary,
     experienceHighlights,
     coreSkills: finalCoreSkills,
+    ...(finalCoreSkillSources.length > 0
+      ? { coreSkillSources: finalCoreSkillSources }
+      : {}),
     targetedKeywords,
     coverageMetadata,
     experienceEntries,
@@ -939,6 +1028,9 @@ export function completeTailoredResumeDraft(
     educationEntries: fallback.educationEntries,
     certificationEntries: fallback.certificationEntries,
     additionalSkills: groundedAdditionalSkills,
+    ...(groundedAdditionalSkillSources.length > 0
+      ? { additionalSkillSources: groundedAdditionalSkillSources }
+      : {}),
     languages,
     fullText,
     compatibilityScore:

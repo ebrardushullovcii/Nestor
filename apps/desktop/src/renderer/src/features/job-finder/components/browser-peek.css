@@ -369,6 +369,26 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   color: var(--primary-fill-foreground);
   filter: brightness(1.06);
 }
+.browser-window-actions > .browser-hide {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 9px 0 7px;
+  border-radius: var(--radius-button);
+  border: 1px solid var(--control-border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.browser-window-actions > .browser-hide:hover {
+  background: var(--secondary);
+  border-color: var(--control-border-hover);
+  color: var(--foreground);
+}
 .browser-menu {
   position: relative;
 }
@@ -713,6 +733,31 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   align-items: center;
   gap: 6px;
 }
+.browser-welcome-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: min(760px, 100%);
+  margin-top: 14px;
+  text-align: left;
+}
+.browser-welcome-summary > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--control-border);
+  background: var(--surface-panel);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.browser-welcome-summary strong {
+  color: var(--foreground);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
 
 /* Import picker */
 .browser-password-row {
@@ -737,7 +782,7 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   animation: browser-fade var(--duration-fast) ease-out;
 }
 .browser-import-card {
-  width: min(480px, 100%);
+  width: min(576px, 100%);
   max-height: 100%;
   overflow-y: auto;
   display: flex;
@@ -787,6 +832,8 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   gap: 4px;
   list-style: none;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   max-height: 320px;
   margin: 0 -4px;
   padding: 0 4px;
@@ -809,9 +856,14 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   background: var(--secondary);
   border-color: var(--control-border);
 }
-.browser-import-source:disabled {
-  opacity: 0.55;
+.browser-peek .browser-import-source:disabled {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--secondary) 50%, transparent);
+  opacity: 1;
   cursor: not-allowed;
+}
+.browser-import-source:disabled .browser-brand-mark {
+  filter: grayscale(1);
 }
 .browser-import-source > svg:last-child {
   color: var(--muted-foreground);
@@ -840,6 +892,7 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   white-space: nowrap;
 }
 .browser-import-source-text > small.browser-import-source-note {
+  color: var(--foreground);
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
@@ -900,8 +953,33 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-import-result-body {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+}
+.browser-import-outcome-title {
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+}
+.browser-import-outcome-title strong {
+  color: var(--foreground);
+  font-weight: 620;
+}
+.browser-import-summary {
+  color: var(--foreground);
+  font-size: var(--text-tiny);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.browser-import-verify-note {
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+}
+.browser-import-foot-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 220px;
 }
 .browser-import-counts {
   display: grid;
@@ -975,6 +1053,8 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-import-google-step {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   justify-items: start;
   gap: 12px;
   padding: 14px;
@@ -996,6 +1076,7 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-import-actions {
   display: flex;
+  flex-wrap: wrap;
   flex-shrink: 0;
   gap: 8px;
 }
@@ -1113,6 +1194,9 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   .browser-welcome-notes {
     flex-direction: column;
     gap: 8px;
+  }
+  .browser-welcome-summary {
+    grid-template-columns: 1fr;
   }
   .browser-address-status {
     max-width: 150px;

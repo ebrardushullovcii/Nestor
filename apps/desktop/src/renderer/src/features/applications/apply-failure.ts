@@ -1,4 +1,136 @@
+import type { ApplicationDetails } from "@nestor/contracts";
+import { aiAccessWait } from "./ai-access-wait";
 import { classifyFailure } from "@renderer/features/job-finder/lib/describe-failure";
+
+export interface StructuredOutcomeCopy {
+  kind: "employer_refusal" | "software_error" | "person_not_sent" | "ai_access";
+  /** Short badge label when distinct from the default work-state label. */
+  badgeLabel?: string;
+  cause: string;
+  recovery: string | null;
+}
+
+/**
+ * Derives a clear cause and recovery ONLY from structured persisted evidence
+ * (receipt outcome/requests/reason, blockerCode, requestRejected,
+ * siteQuotaReached and the same persisted access messages as Apply).
+ */
+export function describeStructuredFailure(
+  details: ApplicationDetails,
+): StructuredOutcomeCopy | null {
+  const { receipt, blockerCode, requestRejected, siteQuotaReached } = details;
+  const paused =
+    details.application.state === "failed" &&
+    (!receipt || receipt.outcome === "not_submitted") &&
+    aiAccessWait(details.application.error);
+  if (paused)
+    return {
+      kind: "ai_access",
+      badgeLabel: paused.label,
+      cause: paused.cause,
+      recovery: paused.recovery,
+    };
+  if (
+    receipt?.outcome === "not_submitted" &&
+    receipt.evidence.some((entry) => entry.kind === "operator_confirmation")
+  ) {
+    return {
+      kind: "person_not_sent",
+      badgeLabel: "Not sent",
+      cause: "Marked as not sent.",
+      recovery:
+        "Use Apply again or Apply by hand to start a new attempt, or Archive if you’re done with it.",
+    };
+  }
+  if (siteQuotaReached) {
+    return {
+      kind: "employer_refusal",
+      badgeLabel: "Site limit reached",
+      cause:
+        siteQuotaReached.scope === "employer"
+          ? "The employer’s site refused this application because of an application limit."
+          : "The site refused this application because of an application limit.",
+      recovery:
+        "Wait for the limit to reset, or check the site before applying again.",
+    };
+  }
+  const finalRequests =
+    receipt?.browserAction?.requestsAfterClick?.filter(
+      (request) => request.finalSubmit,
+    ) ?? [];
+  const clientRefusal = finalRequests.find(
+    (request) =>
+      request.status !== null && request.status >= 400 && request.status < 500,
+  );
+  if (requestRejected || clientRefusal) {
+    return {
+      kind: "employer_refusal",
+      badgeLabel: "Site refused",
+      cause: clientRefusal
+        ? `The employer’s site refused the submission (HTTP ${clientRefusal.status}).`
+        : "The employer’s site refused the submission.",
+      recovery:
+        "Try Apply by hand in your browser, or use Apply again if the issue clears.",
+    };
+  }
+  if (blockerCode === "browser_blocked") {
+    return {
+      kind: "employer_refusal",
+      badgeLabel: "Site blocked browser",
+      cause: "The employer’s site blocked Nestor’s browser.",
+      recovery: "Apply by hand in your own browser.",
+    };
+  }
+  if (blockerCode === "application_closed") {
+    return {
+      kind: "employer_refusal",
+      cause: "The employer closed this posting.",
+      recovery: null,
+    };
+  }
+  if (receipt?.browserAction?.reason === "runtime_exception") {
+    return {
+      kind: "software_error",
+      cause: "Nestor hit a software error while submitting.",
+      recovery: "Use Apply again, or Apply by hand.",
+    };
+  }
+  if (blockerCode === "application_page_unreachable") {
+    return {
+      kind: "software_error",
+      cause: "Apply couldn’t open this job’s page.",
+      recovery: "Use Apply again, or open the listing to apply by hand.",
+    };
+  }
+  if (blockerCode === "missing_resume") {
+    return {
+      kind: "software_error",
+      cause: "Apply couldn’t find the resume file.",
+      recovery: "Check the resume in Shortlisted, then use Apply again.",
+    };
+  }
+  const serverError = finalRequests.find(
+    (request) => request.status !== null && request.status >= 500,
+  );
+  if (serverError) {
+    return {
+      kind: "software_error",
+      cause: `The employer’s server returned an error (HTTP ${serverError.status}).`,
+      recovery: "Use Apply again later, or Apply by hand.",
+    };
+  }
+  const networkError = finalRequests.find(
+    (request) => request.status === null && request.failure !== null,
+  );
+  if (networkError) {
+    return {
+      kind: "software_error",
+      cause: "The browser couldn’t complete the submission request.",
+      recovery: "Use Apply again, or Apply by hand.",
+    };
+  }
+  return null;
+}
 
 /**
  * Why Apply stopped, as one plain sentence in the words of the buttons

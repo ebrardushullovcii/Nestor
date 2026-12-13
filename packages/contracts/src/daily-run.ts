@@ -186,6 +186,12 @@ export interface DailyRunReport {
   current: Partial<Record<DailyRunApplicationState, number>>;
   /** Submissions dated after the cycle finished, across all report pages. */
   sentAfterRun: number;
+  /**
+   * Sends made before the cycle finished whose first confirmation came after
+   * it, such as an uncertain send settled later. cycle.sentCount excludes them;
+   * they count on the day they were sent and are not in sentAfterRun.
+   */
+  confirmedAfterRun: number;
   /** Distinct open tasks linked to this run. One task can cover several forms. */
   attention: {
     applications: number;
@@ -207,12 +213,36 @@ export interface DailyRunReport {
   }>;
 }
 
+/**
+ * Today's work that is not a confirmed send yet but takes a dailySendCap slot.
+ * Each application counts once, under the first kind that applies:
+ * - uncertain: a send attempted today whose outcome is still unknown
+ * - sending: a send in progress
+ * - review: a Fill in for me form from today's Daily runs, ready for review
+ * - filling: a Send for me form, or a form from today's Daily runs, queued or being filled
+ */
+export const DailyRunHeldSlotsSchema = z.object({
+  uncertain: z.number().int().nonnegative(),
+  sending: z.number().int().nonnegative(),
+  review: z.number().int().nonnegative(),
+  filling: z.number().int().nonnegative(),
+});
+export type DailyRunHeldSlots = z.infer<typeof DailyRunHeldSlotsSchema>;
+export const NO_DAILY_RUN_HELD_SLOTS: DailyRunHeldSlots = {
+  uncertain: 0,
+  sending: 0,
+  review: 0,
+  filling: 0,
+};
+
 export const DailyRunStateSchema = z.object({
   schedule: DailyRunScheduleSchema,
   activeCycle: DailyRunCycleSchema.nullable(),
   lastCycle: DailyRunCycleSchema.nullable(),
   /** Confirmed sends recorded today (local calendar day) for dailySendCap accounting. */
   sentToday: z.number().int().nonnegative(),
+  /** Slots held today by unconfirmed work. Never includes sentToday. */
+  heldToday: DailyRunHeldSlotsSchema.default(() => ({ ...NO_DAILY_RUN_HELD_SLOTS })),
   /** Read-only mirror of Settings > Applying authority. */
   applyMode: ApplicationApplyModeSchema,
   /** Effective minimum fit threshold used by Daily run cycles (explicit minFit or profile selectivity default). */

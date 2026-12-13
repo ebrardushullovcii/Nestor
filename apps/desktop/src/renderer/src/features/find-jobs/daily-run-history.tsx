@@ -61,9 +61,21 @@ function CurrentSteps({ report }: { report: DailyRunReport }) {
   const items = counts
     .filter(([count]) => count > 0)
     .map(([count, label]) => `${count} ${label}${count === 1 ? "" : "s"}`);
-  if (!items.length && !parked && !report.sentAfterRun) return null;
+  const { confirmedAfterRun } = report;
+  if (
+    !items.length &&
+    !parked &&
+    !report.sentAfterRun &&
+    !confirmedAfterRun
+  )
+    return null;
   return (
     <div className="grid gap-1 text-foreground-soft" data-daily-run-follow-up>
+      {confirmedAfterRun > 0 && (
+        <p data-daily-run-confirmed-after>
+          Sent during this run, confirmed after it ended · {confirmedAfterRun}
+        </p>
+      )}
       {report.sentAfterRun > 0 && (
         <p>Sent after this run · {report.sentAfterRun}</p>
       )}
@@ -253,7 +265,7 @@ export function DailyRunHistory({
                   ["Shortlisted", cycle.shortlistedCount],
                   ["Queued", Math.max(cycle.appliedCount, report.total)],
                   [
-                    cycle.finishedAt ? "Sent during run" : "Sent so far",
+                    cycle.finishedAt ? "Confirmed sent by run end" : "Sent so far",
                     cycle.sentCount,
                   ],
                 ] as const
@@ -327,7 +339,7 @@ export function DailyRunHistory({
                     }
                   : undefined
               }
-              prompt={`Explain Daily run ${cycle.id}. Check its report and linked search. How many jobs were new, shortlisted, queued and sent during the run? Explain why jobs didn’t reach Apply, separating recorded reasons from current status and missing details. Include later sends. Distinguish applications needing attention at the time from current questions, files, browser steps and uncertain submissions. What would improve the next run? Leave everything unchanged.`}
+              prompt={`Explain Daily run ${cycle.id}. Check its report and linked search. How many jobs were new, shortlisted, queued and sent during the run? Explain why jobs didn’t reach Apply, separating recorded reasons from current status and missing details. Include later sends, and separate sends made during the run but confirmed after it from sends made after it. Distinguish applications needing attention at the time from current questions, files, browser steps and uncertain submissions. What would improve the next run? Leave everything unchanged.`}
             />
           </div>
           {report.total > 0 && (
