@@ -2725,6 +2725,8 @@ describe("applications on the job store", () => {
       mfa: 0,
       other: 0,
       saved: 1,
+      cards: 1,
+      blocked: 1,
     });
   });
 

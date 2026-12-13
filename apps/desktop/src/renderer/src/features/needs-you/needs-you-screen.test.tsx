@@ -4,6 +4,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -38,6 +39,8 @@ import { createNeedsYouTriageRunner } from "../../../../main/routes/needs-you-tr
 import { SourceNeedPane } from "./source-need-pane";
 import { workThrough } from "./work-through";
 import { itemDetailsRoute } from "./triage-format";
+import { CARD_SETTLE_MS } from "./triage-workbench";
+import { useNeedsYouCount } from "./use-needs-you-count";
 import {
   createJobSitesStore,
   createPreferencesStore,
@@ -2799,6 +2802,99 @@ it("opens on the workbench with Answer once, Browser steps and Write or upload, 
   expect(screen.getByRole("button", { name: "Saved answers" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /^All items/u }));
   await screen.findByRole("list", { name: "Things needing you" });
+});
+
+it("counts cards the way the Workbench shows them and holds back a click on a card that just moved into place", async () => {
+  useWorkbench();
+  // One question two forms ask, two questions the model linked to one fact,
+  // and a Yes/No question each employer asked about itself.
+  for (const index of [0, 1])
+    request(index, {
+      key: "portuguese",
+      prompt: "Do you speak Portuguese at B2 level?",
+      input: "boolean",
+    });
+  request(2, {
+    key: "office-2",
+    prompt: "Can you work from our Lisbon office?",
+    input: "boolean",
+    factKey: "lisbon_office",
+  });
+  request(0, {
+    key: "office-0",
+    prompt: "Are you able to work on-site in Lisbon?",
+    input: "boolean",
+    factKey: "lisbon_office",
+  });
+  const prior = [0, 1].map((index) =>
+    request(index, {
+      key: `prior-${index}`,
+      prompt: `Have you previously worked at Employer ${index}?`,
+      input: "boolean",
+      answerScope: "employer",
+    }),
+  );
+  const badge = renderHook(() => useNeedsYouCount());
+  show("/job-finder/actions");
+  const answerOnce = await screen.findByRole("region", { name: "Answer once" });
+  expect(within(answerOnce).getAllByRole("article")).toHaveLength(2);
+  // Employer questions with choices are answered, not written or uploaded.
+  const employer = screen.getByRole("region", {
+    name: "Answer for one employer",
+  });
+  expect(within(employer).getAllByRole("article")).toHaveLength(2);
+  expect(screen.queryByRole("region", { name: "Write or upload" })).toBeNull();
+  // Five raw items, four cards holding up three applications: the badge,
+  // the Workbench tab and its header all say four.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Workbench 4" })).toBeTruthy(),
+  );
+  expect(
+    screen.getAllByText("4 waiting for you · holding up 3 applications")
+      .length,
+  ).toBeGreaterThan(0);
+  await waitFor(() => expect(badge.result.current).toBe(4));
+  expect(applications.needsYou.counts()).toMatchObject({
+    question: 5,
+    cards: 4,
+    blocked: 3,
+  });
+
+  const card = (index: number) =>
+    screen.getByRole("article", {
+      name: `Have you previously worked at Employer ${index}?`,
+    });
+  // Keyboard activation (no pointer) answers the first employer question.
+  fireEvent.click(within(card(0)).getByRole("button", { name: "Yes" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("article", {
+        name: "Have you previously worked at Employer 0?",
+      }),
+    ).toBeNull(),
+  );
+  // Focus lands on the card that moved up, never on one of its answers.
+  await waitFor(() => expect(document.activeElement).toBe(card(1)));
+  await waitFor(() => expect(badge.result.current).toBe(3));
+  // A pointer click arriving as the next card moves into place does nothing.
+  fireEvent.click(within(card(1)).getByRole("button", { name: "Yes" }), {
+    detail: 1,
+  });
+  expect(
+    applications.needsYou
+      .triage()
+      .writeUpload.map((item) => item.task.id),
+  ).toEqual([prior[1]!.id]);
+  // Once it has settled, the same click answers it.
+  await new Promise((resolve) => setTimeout(resolve, CARD_SETTLE_MS + 20));
+  fireEvent.click(within(card(1)).getByRole("button", { name: "Yes" }), {
+    detail: 1,
+  });
+  await waitFor(() =>
+    expect(applications.needsYou.triage().writeUpload).toEqual([]),
+  );
+  await waitFor(() => expect(badge.result.current).toBe(2));
+  badge.unmount();
 });
 
 it("answers a shared field for selected applications without copying private answers or opting in another role", async () => {

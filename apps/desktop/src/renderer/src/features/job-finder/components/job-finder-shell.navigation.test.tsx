@@ -469,6 +469,7 @@ describe("JobFinderShell one navigation model", () => {
     render(
       <MemoryRouter initialEntries={["/job-finder/home"]}>
         <JobFinderShell
+          needsYouBlocked={2}
           needsYouCount={1}
           platform="win32"
           stageCounts={{
@@ -503,6 +504,10 @@ describe("JobFinderShell one navigation model", () => {
     );
     expect(badge?.textContent).toBe("1");
     expect(badge?.className).toContain("bg-(--warning-text)");
+    // One card can hold up several applications: the tooltip names both.
+    expect(needsYou.getAttribute("title")).toBe(
+      "Needs you: 1 unresolved · 2 applications waiting",
+    );
 
     cleanup();
     render(

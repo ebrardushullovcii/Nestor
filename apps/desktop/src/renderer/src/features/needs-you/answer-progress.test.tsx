@@ -174,9 +174,34 @@ it("reads all recipients in batches without one details request per answer", asy
         .map((role) => ({ ...role, state: "running" })),
     );
   mount(roles, read);
+  // Every row is read; the list opens on the first few.
+  fireEvent.click(await screen.findByRole("button", { name: "Show all 201" }));
   expect(await screen.findAllByText("Filling in application…")).toHaveLength(
     201,
   );
   expect(read).toHaveBeenCalledTimes(2);
   expect(read).toHaveBeenLastCalledWith({ jobIds: [301] });
+});
+
+it("shows every progress row in the page flow, never cut off in a small scroll box", async () => {
+  const roles = Array.from({ length: 8 }, (_, i) => ({
+    ...first,
+    id: 200 + i,
+    jobId: 300 + i,
+    company: `Employer ${i}`,
+  }));
+  const read = vi
+    .fn()
+    .mockResolvedValue(
+      roles.map((role) => ({ ...role, attempt: 1, state: "queued" })),
+    );
+  mount(roles, read);
+  const list = await screen.findByRole("list");
+  // No inner height cap or scroll box that clips rows beside empty space.
+  expect(list.className).not.toMatch(/max-h|overflow/u);
+  expect(list.querySelectorAll("li")).toHaveLength(6);
+  fireEvent.click(screen.getByRole("button", { name: "Show all 8" }));
+  expect(list.querySelectorAll("li")).toHaveLength(8);
+  fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+  expect(list.querySelectorAll("li")).toHaveLength(6);
 });

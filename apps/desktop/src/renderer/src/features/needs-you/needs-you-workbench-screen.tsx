@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { NeedsYouTriage } from "@nestor/contracts";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
@@ -10,6 +11,27 @@ import { QuestionsByApplication } from "./questions-by-application";
 import type { AnswerFollowUp } from "./answer-progress";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
 import type { useTriage } from "./use-triage";
+
+/**
+ * The Workbench in the units it shows: its cards (an answer card covers
+ * every item and application it links) and the distinct applications they
+ * hold up. Parked items are neither.
+ */
+export function workbenchWorkload(triage: NeedsYouTriage) {
+  const pageItems = triage.onPage.flatMap((group) => group.items);
+  const blocked = new Set<number>();
+  for (const unit of [
+    ...triage.answerOnce,
+    ...pageItems,
+    ...triage.writeUpload,
+  ])
+    for (const role of unit.applications) blocked.add(role.id);
+  return {
+    cards:
+      triage.answerOnce.length + pageItems.length + triage.writeUpload.length,
+    blocked: blocked.size,
+  };
+}
 
 export type NeedsYouView = "workbench" | "application" | "list";
 export const PROFILE_ANSWERS_ROUTE = "/job-finder/profile?section=answers";
@@ -94,9 +116,16 @@ export function NeedsYouWorkbenchScreen(props: {
   const { triage, setTriage, error, refresh } = props.workbench;
   const accountNeeds = useAiAccountNeeds();
   const navigate = useNavigate();
-  const total =
-    triage && props.applicationCount !== null
-      ? triage.total + accountNeeds.length + props.applicationCount
+  const known = triage && props.applicationCount !== null;
+  // All items lists every raw item, parked ones included.
+  const total = known
+    ? triage.total + accountNeeds.length + props.applicationCount!
+    : null;
+  // What the Workbench shows and the badge counts: one per card.
+  const work = triage ? workbenchWorkload(triage) : null;
+  const actionable =
+    work && known
+      ? work.cards + accountNeeds.length + props.applicationCount!
       : null;
   return (
     <LockedScreenLayout
@@ -105,9 +134,21 @@ export function NeedsYouWorkbenchScreen(props: {
           <PageHeader
             actions={<SavedAnswersLink />}
             description={
-              triage?.parked.length && total !== null
-                ? `${(total - triage.parked.length).toLocaleString()} waiting for you · ${triage.parked.length.toLocaleString()} parked for later`
-                : "Answer questions, finish browser steps and review applications."
+              triage && work && actionable !== null && actionable > 0
+                ? [
+                    `${actionable.toLocaleString()} waiting for you`,
+                    work.blocked
+                      ? `holding up ${work.blocked.toLocaleString()} ${work.blocked === 1 ? "application" : "applications"}`
+                      : null,
+                    triage.parked.length
+                      ? `${triage.parked.length.toLocaleString()} parked for later`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : triage?.parked.length
+                  ? `Nothing waiting for you · ${triage.parked.length.toLocaleString()} parked for later`
+                  : "Answer questions, finish browser steps and review applications."
             }
             title="Needs you"
           />
@@ -116,7 +157,11 @@ export function NeedsYouWorkbenchScreen(props: {
             label="Needs you view"
             onValueChange={props.onView}
             options={[
-              { value: "workbench", label: "Workbench" },
+              {
+                value: "workbench",
+                label:
+                  actionable === null ? "Workbench" : `Workbench ${actionable}`,
+              },
               { value: "application", label: "By application" },
               {
                 value: "list",

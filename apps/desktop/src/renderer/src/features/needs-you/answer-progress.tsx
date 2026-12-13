@@ -24,6 +24,10 @@ type Props = {
   onLeave?: () => void;
 };
 
+/** Rows shown before "Show all": the list grows with the page, never in a
+ * small scroll box of its own that cuts rows off beside empty space. */
+export const PROGRESS_ROWS_SHOWN = 6;
+
 // Saving an answer says nothing about whether the form was filled or sent.
 // Read only the exact applications that received this answer.
 export function AnswerProgress(props: Props) {
@@ -40,6 +44,7 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
   }>();
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const navigation = useRef(0);
   useEffect(() => {
     const jobs = new Set(recipients.map((role) => role.jobId));
@@ -116,6 +121,10 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
     ({ row }) => row?.state === "queued" && !row.resumeApprovalRequired,
   ).length;
   const resumedCount = applications.filter((item) => item.resumed).length;
+  const hidden = expanded
+    ? 0
+    : Math.max(0, applications.length - PROGRESS_ROWS_SHOWN);
+  const shownRows = hidden ? applications.slice(0, PROGRESS_ROWS_SHOWN) : applications;
   return (
     <section
       data-answer-progress
@@ -160,8 +169,8 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
       ) : !rows ? (
         <p role="status">Checking applications…</p>
       ) : (
-        <ul className="grid max-h-48 gap-2 overflow-y-auto" aria-live="polite">
-          {applications.map(({ role, row, resumed }) => {
+        <ul className="grid min-w-0 gap-2" aria-live="polite">
+          {shownRows.map(({ role, row, resumed }) => {
             const status = row && applicationOutcome(row);
             const review = row?.state === "queued" && row.resumeApprovalRequired;
             const step = row?.state === "needs_you" || row?.state === "blocked";
@@ -214,6 +223,18 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
           })}
         </ul>
       )}
+      {rows && applications.length > PROGRESS_ROWS_SHOWN ? (
+        <Button
+          className="justify-self-start"
+          onClick={() => setExpanded(!expanded)}
+          size="sm"
+          variant="ghost"
+        >
+          {hidden
+            ? `Show all ${applications.length.toLocaleString()}`
+            : "Show fewer"}
+        </Button>
+      ) : null}
       {error && (
         <p role="alert">
           Couldn’t open the next step. Try again or open Needs you.

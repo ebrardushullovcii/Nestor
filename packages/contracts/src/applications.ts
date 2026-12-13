@@ -508,10 +508,19 @@ export const NeedsYouCountsSchema = z.object({
   mfa: z.number().int().nonnegative(),
   other: z.number().int().nonnegative().default(0),
   saved: z.number().int().nonnegative(),
+  /**
+   * Workbench cards, parked items left out: a question one answer covers is
+   * one card however many items (and applications) it links.
+   */
+  cards: z.number().int().nonnegative().optional(),
+  /** Distinct applications those cards hold up. */
+  blocked: z.number().int().nonnegative().optional(),
 });
 export type NeedsYouCounts = z.infer<typeof NeedsYouCountsSchema>;
 /** Unfiltered Workbench totals. Parked items stay in All items and the
- * application list supplies the ready and uncertain rows separately. */
+ * application list supplies the ready and uncertain rows separately.
+ * `total` counts what the person acts on: Workbench cards plus ready or
+ * uncertain applications; `activeTasks` keeps the raw unparked items. */
 export function needsYouWorkload(counts: NeedsYouCounts) {
   const parked = counts.parked ?? 0;
   const applicationActions = counts.applicationActions ?? 0;
@@ -522,11 +531,14 @@ export function needsYouWorkload(counts: NeedsYouCounts) {
     counts.mfa +
     counts.other -
     parked;
+  const cards = counts.cards ?? activeTasks;
   return {
     activeTasks,
+    cards,
+    blocked: counts.blocked ?? null,
     parked,
     applicationActions,
-    total: activeTasks + applicationActions,
+    total: cards + applicationActions,
   };
 }
 export const NeedsYouPageSchema = z.object({

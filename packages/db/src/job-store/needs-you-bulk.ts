@@ -51,7 +51,12 @@ import { invalidateEmployerFits } from "./confirmed-submission-details";
 import { normalizeEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
-import { effectiveTaskCountryScope, type Task } from "./needs-you";
+import {
+  effectiveTaskCountryScope,
+  inputOf,
+  toTask,
+  type Task,
+} from "./needs-you";
 import { createProfileStore } from "./profile-store";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
@@ -421,6 +426,149 @@ const perApplicationTask = (task: Pick<Task, "prompt" | "answer_key">) =>
   perApplicationPrompt(task.prompt) ||
   isEligibilityConflictConfirmKey(task.answer_key);
 
+/**
+ * The Workbench's answer cards over the open items. Reusable questions join
+ * when the model linked them, or when they ask in the same words with the
+ * same kind of control. Choice lists may differ: an answer resolves each
+ * member whose own options include it, and a member whose options do not
+ * stays open for its form's model. Every other item is a card of its own.
+ * `open` holds the reusable question ids; `cards` may include parked members.
+ */
+function answerCards(
+  tasks: readonly Task[],
+  /** A non-empty draft answer: the person is editing this question. */
+  hasDraft: (id: number) => boolean,
+  deps: Pick<NeedsYouBulkDeps, "toTask" | "inputOf">,
+) {
+  const parent = new Map<number, number>();
+  const find = (id: number): number => {
+    let root = id;
+    while (parent.get(root) !== undefined && parent.get(root) !== root)
+      root = parent.get(root)!;
+    parent.set(id, root);
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const [ra, rb] = [find(a), find(b)];
+    if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
+  };
+  const reusable = tasks.filter(
+    (task) =>
+      task.kind === "question" &&
+      task.source_id == null &&
+      task.input !== "file" &&
+      task.answer_scope !== "employer" &&
+      !perApplicationTask(task),
+  );
+  const open = new Set(reusable.map((task) => task.id));
+  const byKey = new Map<string, number>();
+  const join = (key: string, id: number) => {
+    const first = byKey.get(key);
+    if (first === undefined) byKey.set(key, id);
+    else union(first, id);
+  };
+  const countryById = new Map<number, string>();
+  for (const task of reusable) {
+    countryById.set(task.id, effectiveCountryScope(task, deps.toTask(task)));
+  }
+  for (const task of reusable) {
+    find(task.id);
+    const country = countryById.get(task.id)!;
+    if (task.fact_key) join(`fact|${country}|${task.fact_key}`, task.id);
+    if (task.profile_target)
+      join(`profile|${country}|${task.profile_target}`, task.id);
+    if (task.same_as_task_id) {
+      if (
+        open.has(task.same_as_task_id) &&
+        countryById.get(task.same_as_task_id) === country
+      )
+        union(task.id, task.same_as_task_id);
+      join(`sameAs|${country}|${task.same_as_task_id}`, task.id);
+    }
+    join(
+      `prompt|${country}|${deps.inputOf(task)}|${normalizeFormQuestionPrompt(task.prompt)}`,
+      task.id,
+    );
+  }
+  const groups = new Map<number, Task[]>();
+  for (const task of reusable)
+    groups.set(find(task.id), [...(groups.get(find(task.id)) ?? []), task]);
+  // A question may acquire a sibling after the person starts typing. Keep
+  // their editor as the lead and never combine two independent drafts.
+  const cards = [...groups.values()].flatMap((members) => {
+    const editing = members.filter((m) => !m.parked_at && hasDraft(m.id));
+    if (!editing.length) return [members];
+    return [
+      [editing[0]!, ...members.filter((m) => !editing.includes(m))],
+      ...editing.slice(1).map((m) => [m]),
+    ];
+  });
+  return { open, cards };
+}
+
+/**
+ * What the Workbench shows, counted the way it shows it, without building
+ * the cards: one per answer card (however many items it covers), page step
+ * and employer item, parked items left out; and the distinct applications
+ * those cards hold up. Raw items are untouched and still counted by kind.
+ */
+export function readNeedsYouWorkload(store: JobStore): {
+  cards: number;
+  questionCards: number;
+  blocked: number;
+} {
+  const { sql } = store;
+  const tasks = sql(`SELECT t.*, s.id AS source_id FROM needs_you t
+      LEFT JOIN source_needs_you sn ON sn.task_id = t.id
+      LEFT JOIN job_sites s ON s.id = sn.source_id
+      WHERE t.resolved_at IS NULL ORDER BY t.id`).all() as Task[];
+  if (!tasks.length) return { cards: 0, questionCards: 0, blocked: 0 };
+  const drafted = new Set(
+    (
+      sql(`SELECT d.task_id, d.answer FROM needs_you_drafts d
+        JOIN needs_you t ON t.id=d.task_id
+        WHERE t.resolved_at IS NULL AND t.kind='question'`).all() as {
+        task_id: number;
+        answer: string;
+      }[]
+    )
+      .filter((row) => row.answer.trim())
+      .map((row) => Number(row.task_id)),
+  );
+  const { open, cards: groups } = answerCards(
+    tasks,
+    (id) => drafted.has(id),
+    { toTask, inputOf },
+  );
+  let cards = 0;
+  let questionCards = 0;
+  for (const members of groups)
+    if (members.some((m) => !m.parked_at)) {
+      cards++;
+      questionCards++;
+    }
+  for (const task of tasks) {
+    if (open.has(task.id) || task.parked_at) continue;
+    cards++;
+    // A handoff to the person's own browser finishes a page, not a question.
+    if (task.kind === "question" && !task.blocked_url) questionCards++;
+  }
+  const blocked = new Set(
+    (
+      sql(`SELECT n.application_id, t.kind, a.state, a.posting_closed, j.hide_owner,
+          a.disposition, a.submitted_at
+        FROM application_needs_you n
+        JOIN needs_you t ON t.id = n.task_id
+        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+        JOIN jobs j ON j.id = a.job_id
+        WHERE t.resolved_at IS NULL AND t.parked_at IS NULL`).all() as unknown as Link[]
+    )
+      .filter(isLive)
+      .map((link) => link.application_id),
+  ).size;
+  return { cards, questionCards, blocked };
+}
+
 export interface NeedsYouBulkDeps {
   changed: () => void;
   get: (id: number) => Task | undefined;
@@ -660,79 +808,15 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       };
     };
 
-    // Reusable questions join when the model linked them, or when they ask
-    // in the same words with the same kind of control. Choice lists may
-    // differ: an answer resolves each member whose own options include it,
-    // and a member whose options do not stays open for its form's model.
-    const parent = new Map<number, number>();
-    const find = (id: number): number => {
-      let root = id;
-      while (parent.get(root) !== undefined && parent.get(root) !== root)
-        root = parent.get(root)!;
-      parent.set(id, root);
-      return root;
-    };
-    const union = (a: number, b: number) => {
-      const [ra, rb] = [find(a), find(b)];
-      if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
-    };
-    const reusable = tasks.filter(
-      (task) =>
-        task.kind === "question" &&
-        task.source_id == null &&
-        task.input !== "file" &&
-        task.answer_scope !== "employer" &&
-        !perApplicationTask(task),
+    const { open, cards } = answerCards(
+      tasks,
+      (id) => !!drafts.get(id)?.answer.trim(),
+      deps,
     );
-    const open = new Set(reusable.map((task) => task.id));
-    const byKey = new Map<string, number>();
-    const join = (key: string, id: number) => {
-      const first = byKey.get(key);
-      if (first === undefined) byKey.set(key, id);
-      else union(first, id);
-    };
-    const countryById = new Map<number, string>();
-    for (const task of reusable) {
-      countryById.set(task.id, effectiveCountryScope(task, deps.toTask(task)));
-    }
-    for (const task of reusable) {
-      find(task.id);
-      const country = countryById.get(task.id)!;
-      if (task.fact_key) join(`fact|${country}|${task.fact_key}`, task.id);
-      if (task.profile_target)
-        join(`profile|${country}|${task.profile_target}`, task.id);
-      if (task.same_as_task_id) {
-        if (
-          open.has(task.same_as_task_id) &&
-          countryById.get(task.same_as_task_id) === country
-        )
-          union(task.id, task.same_as_task_id);
-        join(`sameAs|${country}|${task.same_as_task_id}`, task.id);
-      }
-      join(
-        `prompt|${country}|${deps.inputOf(task)}|${normalizeFormQuestionPrompt(task.prompt)}`,
-        task.id,
-      );
-    }
-    const groups = new Map<number, Task[]>();
-    for (const task of reusable)
-      groups.set(find(task.id), [...(groups.get(find(task.id)) ?? []), task]);
 
     const parked: NeedsYouTriageItem[] = [];
     const writeUpload: NeedsYouTriageItem[] = [];
     const answerOnce: NeedsYouAnswerGroup[] = [];
-    // A question may acquire a sibling after the person starts typing. Keep
-    // their editor as the lead and never combine two independent drafts.
-    const cards = [...groups.values()].flatMap((members) => {
-      const editing = members.filter(
-        (m) => !m.parked_at && drafts.get(m.id)?.answer.trim(),
-      );
-      if (!editing.length) return [members];
-      return [
-        [editing[0]!, ...members.filter((m) => !editing.includes(m))],
-        ...editing.slice(1).map((m) => [m]),
-      ];
-    });
     for (const members of cards) {
       const lead = members[0]!;
       const companies = rankCompanies(liveLinks(members.map((m) => m.id)));

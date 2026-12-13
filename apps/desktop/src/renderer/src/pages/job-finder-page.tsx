@@ -1,5 +1,8 @@
 import { useStageCounts } from "@renderer/features/job-lists/use-stage-counts";
-import { useNeedsYouCount } from "@renderer/features/needs-you/use-needs-you-count";
+import {
+  useNeedsYouBlocked,
+  useNeedsYouCount,
+} from "@renderer/features/needs-you/use-needs-you-count";
 import { AssistantProvider } from "../features/job-finder/assistant/assistant-provider";
 import { JobFinderShell } from "@renderer/features/job-finder/components/job-finder-shell";
 import {
@@ -177,6 +180,7 @@ export function JobFinderPage() {
   useDismissToastsOnScreenChange(location.pathname);
   const stageCounts = useStageCounts();
   const needsYouCount = useNeedsYouCount();
+  const needsYouBlocked = useNeedsYouBlocked();
   const startupContext = useLaunchReads().context;
   const shellMarkedRef = useRef(false);
 
@@ -208,6 +212,7 @@ export function JobFinderPage() {
     >
       <AssistantProvider>
         <MemoizedJobFinderShell
+          needsYouBlocked={needsYouBlocked}
           needsYouCount={needsYouCount}
           onNavigate={navigateDirectly}
           platform={INITIAL_PLATFORM}

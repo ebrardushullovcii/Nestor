@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, Check } from "lucide-react";
 import {
@@ -66,6 +66,19 @@ export function SelectBox(props: {
       onCheckedChange={(value) => props.onChange(value === true)}
     />
   );
+}
+
+/**
+ * Holds back a pointer click on a card's buttons while the cards are still
+ * moving into a closed card's place (see `CARD_SETTLE_MS`).
+ */
+function holdWhileSettling(settling?: (event: MouseEvent) => boolean) {
+  return (event: MouseEvent) => {
+    if (!settling || !(event.target as HTMLElement).closest("button")) return;
+    if (!settling(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
 }
 
 /** One click on a short choice saves it: there is nothing else to decide. */
@@ -173,6 +186,8 @@ export function AnswerCard(props: {
     draftRevision: number,
   ) => Promise<boolean>;
   onSkip: () => void;
+  /** True for a pointer click that arrived while the cards were moving. */
+  settling?: (event: MouseEvent) => boolean;
 }) {
   const { group } = props;
   const lead = group.lead;
@@ -245,6 +260,7 @@ export function AnswerCard(props: {
       className={CARD_CLASS}
       data-answer-group={group.key}
       onBlur={draft.persist}
+      onClickCapture={holdWhileSettling(props.settling)}
       // A one-click choice takes focus on its card, never on a chip: a
       // second Enter must not answer the next question by itself.
       ref={instant ? props.inputRef : undefined}
@@ -435,6 +451,10 @@ export function WriteCard(props: {
     draftRevision?: number,
   ) => Promise<boolean>;
   onSkip: () => void;
+  /** Takes the card for a one-click answer, else its answer field. */
+  inputRef?: (element: HTMLElement | null) => void;
+  /** True for a pointer click that arrived while the cards were moving. */
+  settling?: (event: MouseEvent) => boolean;
 }) {
   const { task } = props.item;
   const confirmation = isEligibilityConflictConfirmKey(task.key);
@@ -523,6 +543,11 @@ export function WriteCard(props: {
       className={CARD_CLASS}
       data-write-item={task.id}
       onBlur={draft.persist}
+      onClickCapture={holdWhileSettling(props.settling)}
+      // As on an answer card, a one-click choice takes focus on its card,
+      // never on a chip: a second Enter must not answer the next question.
+      ref={instant ? props.inputRef : undefined}
+      tabIndex={instant ? -1 : undefined}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.nativeEvent.isComposing || instant)
           return;
@@ -650,6 +675,7 @@ export function WriteCard(props: {
                 else draft.change(next, false, roles.ids, null);
               }}
               question={task}
+              ref={instant ? undefined : props.inputRef}
               value={value}
             />
           </div>

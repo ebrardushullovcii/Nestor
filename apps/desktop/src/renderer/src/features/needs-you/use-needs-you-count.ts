@@ -13,7 +13,11 @@ export function countOpenNeedsYouTasks(counts: NeedsYouCounts): number {
   );
 }
 
-/** Ready forms and uncertain sends have application rows, not question rows. */
+/**
+ * What the badge and the Workbench count: one per card (a question one
+ * answer covers counts once), plus ready forms and uncertain sends, which
+ * have application rows, not question rows.
+ */
 export function countNeedsYouActions(counts: NeedsYouCounts): number {
   return needsYouWorkload(counts).total;
 }
@@ -77,6 +81,11 @@ function subscribe(listener: () => void) {
 
 export function useNeedsYouCounts() {
   return useSyncExternalStore(subscribe, () => counts);
+}
+
+/** Applications the open cards hold up, or null until read. */
+export function useNeedsYouBlocked(): number | null {
+  return useSyncExternalStore(subscribe, () => counts?.blocked ?? null);
 }
 
 export function useNeedsYouCount(): number {

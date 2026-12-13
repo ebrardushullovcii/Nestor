@@ -9,6 +9,7 @@ import {
 } from "react";
 import { ChevronRight, Sparkles } from "lucide-react";
 import {
+  needsYouWorkload,
   normalizeEmployerKey,
   type ApplicationListPage,
   type ApplicationRow,
@@ -1373,6 +1374,12 @@ function NeedsYouList(props: NeedsViewProps) {
       : ready.rows.length + uncertain.rows.length;
   const allItems = totalTasks + accountNeeds.length + (applicationCount ?? 0);
   const allItemsKnown = countsKnown && applicationCount !== undefined;
+  // The Workbench and the badge count cards: a question one answer covers
+  // is one, however many items in this list it links.
+  const workbenchCount =
+    needsYouWorkload(counts).cards +
+    accountNeeds.length +
+    (applicationCount ?? 0);
   const { openReady } = useOpenReady();
   const [visibleReadyRows, visibleUncertainRows] = useMemo(() => {
     if (!employer) return [ready.rows, uncertain.rows] as const;
@@ -1585,7 +1592,20 @@ function NeedsYouList(props: NeedsViewProps) {
                 : setTab(value)
             }
             options={[
-              { value: "workbench" as const, label: "Workbench" },
+              {
+                value: "workbench" as const,
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    Workbench
+                    <CountFigure
+                      count={workbenchCount}
+                      known={allItemsKnown}
+                      slot="needs-you:workbench"
+                    />
+                  </span>
+                ),
+                ariaLabel: `Workbench ${countText(workbenchCount, allItemsKnown)}`,
+              },
               { value: "application" as const, label: "By application" },
               {
                 value: "tasks",

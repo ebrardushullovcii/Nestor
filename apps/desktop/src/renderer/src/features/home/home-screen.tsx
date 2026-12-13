@@ -511,7 +511,8 @@ export function nextSteps(
       text: `Answer ${plural(questions, "question")} for your applications`,
       detail: "Save your answers and see which applications can continue.",
       action: "Answer",
-      to: `${NEEDS_YOU_PATH}?kind=question`,
+      // The Workbench shows these as cards; All items lists every raw item.
+      to: NEEDS_YOU_PATH,
     });
   if (signIns > 0)
     steps.push({
