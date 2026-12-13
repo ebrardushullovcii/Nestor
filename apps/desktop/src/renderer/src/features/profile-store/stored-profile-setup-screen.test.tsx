@@ -1258,6 +1258,134 @@ test("navigating from Work history to Import and refusing a malformed PDF leaves
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("a replacement suggestion naming a removed role stays a suggestion in Work history until the person edits or confirms it", async () => {
+  // Synthetic replica of profile-v31 47/62: the person removed the bartender
+  // role; the saved profile keeps the other role only, and the replacement
+  // document suggests the bartender under the stale id experience_1.
+  const profileStore = createProfileStore(store);
+  profileStore.records.upsert({
+    collection: "experiences",
+    record: CandidateExperienceSchema.parse({
+      id: "experience_senior",
+      companyName: "Synthetic Logistics",
+      title: "Senior Data Engineer",
+      startDate: "2022-09",
+      isCurrent: true,
+      workMode: [],
+      skills: [],
+    }),
+  });
+  const bartender: ResumeImportFieldCandidateSummary = {
+    id: "cand_bartender",
+    target: { section: "experience", key: "record", recordId: "experience_1" },
+    label: "Bartender, Synthetic Tavern",
+    value: {
+      companyName: "Synthetic Tavern",
+      title: "Bartender",
+      startDate: "2014",
+      endDate: "2016",
+      isCurrent: false,
+      workMode: [],
+      achievements: [],
+      skills: [],
+      domainTags: [],
+    },
+    valuePreview:
+      "Company: Synthetic Tavern · Title: Bartender · Start: 2014 · End: 2016",
+    confidence: 0.8,
+    resolution: "needs_review",
+    resolutionReason: "Work-history records stay review-first.",
+    evidenceText: "Bartender, Synthetic Tavern 2014-2016",
+    notes: [],
+    visualEvidence: [],
+    conflictChoices: [],
+  };
+  state = {
+    ...state,
+    profileSetupState: ProfileSetupStateSchema.parse({
+      ...state.profileSetupState,
+      currentStep: "background",
+      reviewItems: [
+        {
+          id: "review_bartender",
+          step: "background",
+          target: {
+            domain: "experience",
+            key: "record",
+            recordId: "experience_1",
+          },
+          label: "Bartender, Synthetic Tavern",
+          reason:
+            "Check the employer, title and dates before adding this role to your work history.",
+          severity: "recommended",
+          status: "pending",
+          proposedValue: bartender.valuePreview,
+          sourceCandidateId: bartender.id,
+          createdAt: "2026-12-13T19:38:44.904Z",
+        },
+      ],
+    }),
+    latestResumeImportReviewCandidates: [bartender],
+  };
+
+  renderSetup();
+  await screen.findByDisplayValue("Senior Data Engineer");
+
+  // Work history lists the saved role only; the suggestion is not a role.
+  expect(document.getElementById("experience-record-experience_1")).toBeNull();
+  expect(screen.queryByDisplayValue("Synthetic Tavern")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Edit this/u })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Clear current value" }),
+  ).toBeNull();
+  expect(screen.getByRole("button", { name: "Confirm" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Dismiss for now" })).toBeTruthy();
+
+  // An unrelated edit saves the saved role only and leaves the suggestion
+  // pending.
+  fireEvent.change(screen.getByDisplayValue("Senior Data Engineer"), {
+    target: { value: "Senior Data Engineer (Logistics)" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Save and continue to Job targets" }),
+  );
+  await waitFor(() =>
+    expect(state.profileSetupState.currentStep).toBe("targeting"),
+  );
+  expect(
+    profileStore.records.get("experiences", "experience_senior")?.record,
+  ).toMatchObject({ title: "Senior Data Engineer (Logistics)" });
+  expect(profileStore.records.get("experiences", "experience_1")).toBeFalsy();
+  expect(
+    state.profileSetupState.reviewItems.find(
+      (item) => item.id === "review_bartender",
+    )?.status,
+  ).toBe("pending");
+
+  fireEvent.click(
+    within(screen.getByRole("navigation", { name: "Setup steps" })).getByRole(
+      "button",
+      { name: /Work history/u },
+    ),
+  );
+  await screen.findByDisplayValue("Senior Data Engineer (Logistics)");
+  expect(document.getElementById("experience-record-experience_1")).toBeNull();
+
+  // Asking to edit it opens it, labelled as not saved yet.
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit before adding Bartender, Synthetic Tavern",
+    }),
+  );
+  const card = await waitFor(() => {
+    const element = document.getElementById("experience-record-experience_1");
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  expect(card.textContent).toContain("Suggestion · not saved yet");
+  expect(within(card).getByDisplayValue("Synthetic Tavern")).toBeTruthy();
+});
+
 test("same-field background edit in Guided setup surfaces a conflict and refuses stale overwrite on Save", async () => {
   renderSetup();
   const headline = await screen.findByLabelText(/^Headline/u);

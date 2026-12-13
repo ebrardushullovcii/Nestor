@@ -4,7 +4,7 @@ import {
   type JobSort,
   type SavedJobReview,
 } from "@nestor/contracts";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
@@ -80,34 +80,26 @@ export const FindJobsRow = memo(function FindJobsRow(
   },
 ) {
   const { row } = props;
-  const before = row.previousFitScore;
-  const scoreChanged = before !== undefined && before !== row.fitScore;
-  const postedAge = describeAge(row.postedAt);
-  const foundAge = postedAge ? null : describeAge(row.foundAt);
-  const age = postedAge ?? (foundAge ? `Found ${foundAge}` : null);
-  const fitLabel =
-    row.fitScore !== null && row.fitStale
-      ? "Earlier score"
-      : describeFit(row.fitScore, row.stage).label;
-  const sources = row.matchingSourceLabels?.join(", ");
-  const reason = row.stageNote
-    ? `Hidden by the search: ${row.stageNote}`
-    : (row.fitSummary ?? row.salaryText ?? "");
-  return (
-    <ListRowFrame
-      active={props.active}
-      checked={props.checked}
-      last={props.last}
-      exiting={props.exiting}
-      motion={props.motion}
-      index={props.index}
-      setSize={props.setSize}
-      top={props.top}
+  const content = useMemo(() => {
+    const before = row.previousFitScore;
+    const scoreChanged = before !== undefined && before !== row.fitScore;
+    const postedAge = describeAge(row.postedAt);
+    const foundAge = postedAge ? null : describeAge(row.foundAt);
+    const age = postedAge ?? (foundAge ? `Found ${foundAge}` : null);
+    const fitLabel =
+      row.fitScore !== null && row.fitStale
+        ? "Earlier score"
+        : describeFit(row.fitScore, row.stage).label;
+    const sources = row.matchingSourceLabels?.join(", ");
+    const reason = row.stageNote
+      ? `Hidden by the search: ${row.stageNote}`
+      : (row.fitSummary ?? row.salaryText ?? "");
+    return {
       // The title line is the title and its fit, nothing else: the age
       // waits at the end of the line under it. A narrower row drops the age
       // first and keeps the fit word ("Good fit") to about 320px; only
       // below that does the fit read as score and marks alone.
-      badge={
+      badge: (
         <span className="inline-flex items-center gap-1.5">
           {scoreChanged ? (
             <span className="whitespace-nowrap text-(length:--text-small) tabular-nums text-foreground-muted">
@@ -121,35 +113,52 @@ export const FindJobsRow = memo(function FindJobsRow(
             stale={row.fitStale === true}
           />
         </span>
-      }
-      metaTrailing={
-        age ? (
-          <span
-            className="hidden shrink-0 whitespace-nowrap text-(length:--text-small) text-foreground-soft @md/row:inline"
-            data-row-age
-            title={postedAge ? `Posted ${postedAge}` : `${age} · Posting date unknown`}
-          >
-            {age}
-          </span>
-        ) : null
-      }
-      id={row.id}
-      nameParts={{
+      ),
+      metaTrailing: age ? (
+        <span
+          className="hidden shrink-0 whitespace-nowrap text-(length:--text-small) text-foreground-soft @md/row:inline"
+          data-row-age
+          title={
+            postedAge ? `Posted ${postedAge}` : `${age} · Posting date unknown`
+          }
+        >
+          {age}
+        </span>
+      ) : null,
+      nameParts: {
         badge:
           row.fitScore === null
             ? fitLabel
             : `${scoreChanged ? `from ${before} to ` : ""}${row.fitScore}, ${fitLabel}`,
         trailing: postedAge ? `Posted ${postedAge}` : age,
-      }}
-      meta={row.eligibilityUnconfirmed
+      },
+      meta: row.eligibilityUnconfirmed
         ? ["Eligibility unclear", describeWhere(row)].filter(Boolean).join(" · ")
-        : describeWhere(row)}
-      metaReason={sources ? `Via ${sources}` : reason || undefined}
-      metaReasonShort={
+        : describeWhere(row),
+      metaReason: sources ? `Via ${sources}` : reason || undefined,
+      metaReasonShort:
         !sources && !row.stageNote && row.fitSummary
           ? (row.fitShort ?? null)
-          : null
-      }
+          : null,
+    };
+  }, [row]);
+  return (
+    <ListRowFrame
+      active={props.active}
+      checked={props.checked}
+      last={props.last}
+      exiting={props.exiting}
+      motion={props.motion}
+      index={props.index}
+      setSize={props.setSize}
+      top={props.top}
+      badge={content.badge}
+      metaTrailing={content.metaTrailing}
+      id={row.id}
+      nameParts={content.nameParts}
+      meta={content.meta}
+      metaReason={content.metaReason}
+      metaReasonShort={content.metaReasonShort}
       onActivate={props.onActivate}
       onToggle={props.onToggle}
       title={row.title}

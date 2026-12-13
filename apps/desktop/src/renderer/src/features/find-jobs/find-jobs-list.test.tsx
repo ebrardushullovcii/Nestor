@@ -166,12 +166,17 @@ it("draws only the rows in view of 2,000, and a J press re-renders at most two",
       ?.getAttribute("tabindex"),
   ).toBe("0");
 
-  // Ticking one row re-renders that row alone (two fit reads).
+  // Ticking one row updates its selection without recomputing row fit content.
   renders.count = 0;
   act(() => {
     fireEvent.keyDown(window, { key: "x" });
   });
-  expect(renders.count).toBe(2);
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Select Designer 2" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(renders.count).toBe(0);
 });
 
 it("keeps the open row drawn when the person scrolls far from it", () => {
@@ -235,4 +240,121 @@ it("lays mixed-height rows out at the tallest, so none overlaps the next", () =>
   const list = screen.getByRole("list", { name: "Found jobs" });
   expect(list.style.height).toBe(`${2000 * 100}px`);
   expect(items().length).toBeLessThan(40);
+});
+
+it("skips scrolling when J moves within view, scrolls scrollTop directly past the viewport edge, and slides surviving rows without recomputing fit", () => {
+  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  const initialRows = Array.from({ length: 30 }, (_, i) => row(i + 1));
+  const scrollToSpy = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value: scrollToSpy,
+  });
+
+  function TriageList() {
+    const [listRows, setListRows] = useState<readonly JobRow[]>(initialRows);
+    const [activeId, setActiveId] = useState<number | null>(initialRows[0]!.id);
+    const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
+    const activate = useCallback((id: number) => setActiveId(id), []);
+    const toggle = useCallback(
+      (id: number, shiftKey: boolean) =>
+        setSelection((current) => toggleSelection(current, id, shiftKey, listRows)),
+      [listRows],
+    );
+    const removeFirst = useCallback(() => {
+      setListRows((current) => {
+        const next = current.slice(1);
+        setActiveId(next[0]?.id ?? null);
+        return next;
+      });
+    }, []);
+    useListKeys({
+      rows: listRows,
+      activeId,
+      setActiveId,
+      toggle,
+      selectAll: () => undefined,
+      clearSelection: () => setSelection(NO_SELECTION),
+      actions: { h: removeFirst },
+    });
+    return (
+      <ListPane
+        activeId={activeId}
+        empty={null}
+        hasMore={false}
+        label="Found jobs"
+        loading={false}
+        onLoadMore={() => undefined}
+        onSelectionChange={setSelection}
+        renderRow={(job, state) => (
+          <FindJobsRow
+            {...state}
+            onActivate={activate}
+            onToggle={toggle}
+            row={job}
+          />
+        )}
+        rows={listRows}
+        selectedCount={selection.ids.size}
+        selection={selection}
+        total={listRows.length}
+        totalCapped={false}
+        windowed
+      />
+    );
+  }
+
+  render(<TriageList />);
+  const scroller = document.querySelector<HTMLElement>(
+    "[data-locked-pane-scroll-region]",
+  )!;
+  const firstRowButton = rowNamed("Designer 1").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  firstRowButton.focus();
+  scrollToSpy.mockClear();
+
+  // Moving within the 640px viewport (row 2 ends at 184px <= 640px) neither
+  // calls scrollTo nor changes scrollTop, while moving focus and aria-current.
+  act(() => {
+    fireEvent.keyDown(window, { key: "j" });
+  });
+  expect(scrollToSpy).not.toHaveBeenCalled();
+  expect(scroller.scrollTop).toBe(0);
+  const secondRowButton = rowNamed("Designer 2").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  expect(secondRowButton.getAttribute("aria-current")).toBe("true");
+  expect(document.activeElement).toBe(secondRowButton);
+
+  // Moving past the 640px viewport edge (row 8 ends at 736px > 640px) updates
+  // scrollTop directly without triggering virtualizer.scrollToIndex's scrollTo.
+  for (let step = 0; step < 6; step += 1) {
+    act(() => {
+      fireEvent.keyDown(window, { key: "j" });
+    });
+  }
+  expect(scrollToSpy).not.toHaveBeenCalled();
+  expect(scroller.scrollTop).toBe(8 * 92 - VIEW_HEIGHT);
+  const eighthRowButton = rowNamed("Designer 8").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  expect(eighthRowButton.getAttribute("aria-current")).toBe("true");
+  expect(document.activeElement).toBe(eighthRowButton);
+
+  // Reset to top and remove row 1 via 'h': surviving rows slide via
+  // data-row-moving, and only newly mounted bottom overscan rows compute fit.
+  act(() => {
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+  });
+  renders.count = 0;
+  act(() => {
+    fireEvent.keyDown(window, { key: "h" });
+  });
+  const shifted = rowNamed("Designer 2");
+  expect(shifted.getAttribute("data-row-moving")).toBeTruthy();
+  expect(shifted.style.getPropertyValue("--row-from")).toBe("92px");
+  // At most 1 newly entering bottom overscan row computes fit (2 calls).
+  expect(renders.count).toBeLessThanOrEqual(2);
 });

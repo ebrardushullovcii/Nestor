@@ -4,7 +4,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { JobChange, JobListQuery } from "@nestor/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { useJobList } from "./use-job-list";
+import { useJobList, type JobListFilter } from "./use-job-list";
 import { useStageCounts } from "./use-stage-counts";
 import { useStoreList } from "./use-store-list";
 import { affectsTracker } from "../applications/tracker-format";
@@ -312,6 +312,33 @@ it("fences optimistic removals and holds changes during editing until one resumi
   await tick();
   expect(source.pages).toHaveLength(3);
   expect(result.current.rows).toEqual(source.rows.slice(0, 50));
+});
+
+it("refreshes when sources, work mode, shortlist status or the posting boundary change", async () => {
+  const source = install(4);
+  const { rerender } = renderHook(
+    (query: JobListFilter) => useJobList(query),
+    { initialProps: { stage: "found" } as JobListFilter },
+  );
+  await tick();
+  const boundary = "2026-12-14T00:00:00.000Z";
+  const changes: JobListFilter[] = [
+    { stage: "found", sourceIds: [] },
+    { stage: "found", workModes: ["remote"] },
+    { stage: "found", workModes: ["hybrid"] },
+    { stage: "shortlisted", shortlistStatus: "can_apply" },
+    { stage: "shortlisted", shortlistStatus: "applying" },
+    { stage: "found", posted: { since: boundary } },
+    { stage: "found", posted: { before: boundary } },
+  ];
+  for (const [i, query] of changes.entries()) {
+    rerender(query);
+    await tick();
+    expect(source.pages).toHaveLength(i + 2);
+    rerender({ ...query });
+    await tick();
+    expect(source.pages).toHaveLength(i + 2);
+  }
 });
 
 it("skips redundant review scans on trailing/repeated spaces and resets debounce on mid-phrase space", async () => {

@@ -50,6 +50,7 @@ export {
   describeFit,
   describeWhere,
   describeWorkModes,
+  formatCount,
   plural,
   type FitLevel,
 } from "./job-format";

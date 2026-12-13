@@ -36,6 +36,7 @@ import {
   NO_SELECTION,
   STAGE_LABEL,
   clearSelected,
+  formatCount,
   isSelecting,
   isStackedLayout,
   plural,
@@ -198,9 +199,10 @@ export function FindJobsScreen() {
   // Resolve the link before the very first list read or viewport report.
   // Source links have their own query and never overwrite the previous view.
   const scoped = searchParams.has("source");
-  const sourceIds = scoped
-    ? searchParams.getAll("source").filter(Boolean)
-    : undefined;
+  const sourceIds = useMemo(
+    () => scoped ? searchParams.getAll("source").filter(Boolean) : undefined,
+    [scoped, searchParams],
+  );
   const sourceKey = scoped ? navigationKey : null;
   const [sourceView, setSourceView] = useState<{
     key: string;
@@ -299,7 +301,7 @@ export function FindJobsScreen() {
   const undoStack = rememberedMoves;
 
   const sort = sortByStage[stage];
-  const filter: JobFilterInput = {
+  const filter = useMemo<JobFilterInput>(() => ({
     stage,
     text,
     ...(posted ? { posted } : {}),
@@ -307,16 +309,16 @@ export function FindJobsScreen() {
     ...(review ? { review } : {}),
     ...(sourceIds ? { sourceIds } : {}),
     minFit: stage === "found" ? floor : null,
-  };
-  const sourceIdsKey = sourceIds?.join("\0") ?? "";
-  const filterKey = useMemo(
-    () => JSON.stringify(filter),
-    [stage, text, posted, searchId, review, sourceIdsKey, floor],
+  }), [stage, text, posted, searchId, review, sourceIds, floor]);
+  const filterKey = useMemo(() => JSON.stringify(filter), [filter]);
+  const listFilter = useMemo(
+    () => ({ ...filter, sort, ...(firstJobId ? { firstJobId } : {}) }),
+    [filter, sort, firstJobId],
   );
   // The saved search supplies the initial fit filter. Querying with a guess
   // first can show the wrong jobs, then clear the whole list for a second read.
   const list = useJobList(
-    { ...filter, sort, ...(firstJobId ? { firstJobId } : {}) },
+    listFilter,
     {
       waitingForFilter:
         stage === "found" &&
@@ -433,7 +435,8 @@ export function FindJobsScreen() {
     [list.loading, reportFitView, review, visibility],
   );
   const handleVisibleRows = useCallback(
-    (rows: readonly JobRow[]) => prioritizeVisible(rows, false),
+    (rows: readonly JobRow[]) =>
+      prioritizeVisible(rows, lastFitView.current !== ""),
     [prioritizeVisible],
   );
   useEffect(() => {
@@ -1334,7 +1337,10 @@ export function FindJobsScreen() {
     text,
     totalCapped,
   ]);
-  const countText = `${selectedCount.toLocaleString()}${totalCapped && selection.all ? "+" : ""}`;
+  const countText =
+    selectedCount === 0
+      ? "0"
+      : `${formatCount(selectedCount)}${totalCapped && selection.all ? "+" : ""}`;
 
   const handleSelectedQueued = useCallback(() => setSelection(NO_SELECTION), []);
   const handleOpenAiSettings = useCallback(
@@ -1652,7 +1658,7 @@ export function FindJobsScreen() {
       setText,
       showDates,
       sort,
-      sourceIdsKey,
+      sourceIds,
       stage,
       text,
     ],

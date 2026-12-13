@@ -237,7 +237,7 @@ export const FitText = memo(function FitText(props: {
    * Optional initial room hint (px) used only on mount before ResizeObserver
    * reports the element's real width.
    */
-  initialRoom?: () => number | undefined;
+  initialRoom?: (() => number | undefined) | undefined;
   /**
    * The elements whose size changes the room, watched as well as the box;
    * with `room`, the box's parent and grandparent by default.

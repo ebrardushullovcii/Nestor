@@ -23,6 +23,11 @@ function FactList(props: { title: string; items: readonly string[] }) {
 
 export function JobFitEvidence({ job }: { job: JobDetail }) {
   if (!job.fit) return null;
+  const hasReasonsOrGaps =
+    job.fit.reasons.length > 0 || job.fit.gaps.length > 0;
+  const hasDimensions = Boolean(
+    job.fit.role || job.fit.preferences || job.fit.coverage,
+  );
   return (
     <div className="grid gap-3" data-job-fit>
       {job.fit.summary ? (
@@ -35,24 +40,28 @@ export function JobFitEvidence({ job }: { job: JobDetail }) {
           {job.fit.eligibility.explanation}
         </p>
       )}
-      <div className="grid gap-4 @xl/detail:grid-cols-2">
-        <FactList items={job.fit.reasons} title="Why it fits" />
-        <FactList items={job.fit.gaps} title="What's missing" />
-      </div>
-      <div className="grid gap-4 @xl/detail:grid-cols-2 @4xl/detail:grid-cols-3">
-        <FactList
-          items={job.fit.role ? [job.fit.role.explanation] : []}
-          title="Role"
-        />
-        <FactList
-          items={job.fit.preferences ? [job.fit.preferences.explanation] : []}
-          title="Preferences"
-        />
-        <FactList
-          items={job.fit.coverage ? [job.fit.coverage.explanation] : []}
-          title="Coverage"
-        />
-      </div>
+      {hasReasonsOrGaps ? (
+        <div className="grid gap-4 @xl/detail:grid-cols-2">
+          <FactList items={job.fit.reasons} title="Why it fits" />
+          <FactList items={job.fit.gaps} title="What's missing" />
+        </div>
+      ) : null}
+      {hasDimensions ? (
+        <div className="grid gap-4 @xl/detail:grid-cols-2 @4xl/detail:grid-cols-3">
+          <FactList
+            items={job.fit.role ? [job.fit.role.explanation] : []}
+            title="Role"
+          />
+          <FactList
+            items={job.fit.preferences ? [job.fit.preferences.explanation] : []}
+            title="Preferences"
+          />
+          <FactList
+            items={job.fit.coverage ? [job.fit.coverage.explanation] : []}
+            title="Coverage"
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

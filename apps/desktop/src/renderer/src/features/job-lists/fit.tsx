@@ -42,7 +42,7 @@ const FIT_LABEL_EARLIER_CLASS =
 export const FitMeter = memo(function FitMeter(props: {
   level: FitLevel;
   size?: "row" | "detail";
-  className?: string;
+  className?: string | undefined;
 }) {
   const detail = props.size === "detail";
   const baseClass = detail ? METER_DETAIL_CLASS : METER_ROW_CLASS;

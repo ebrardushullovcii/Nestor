@@ -1,5 +1,5 @@
 import type { JobListPage, JobListQueryInput, JobRow } from "@nestor/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { affectsStageCounts } from "./use-stage-counts";
 import { useStoreList } from "./use-store-list";
@@ -16,8 +16,13 @@ export function useJobList(
   { waitingForFilter = false }: { waitingForFilter?: boolean } = {},
 ) {
   const normalizedText = normalizeQueryText(filter.text);
-  const queryFilter: JobListFilter =
-    filter.text === undefined ? filter : { ...filter, text: normalizedText };
+  // Keep the key and the IPC query in sync for every filter. In particular,
+  // an empty source list matches nothing, while no source filter matches all.
+  const { queryFilter, queryKey } = useMemo(() => {
+    const queryFilter =
+      filter.text === undefined ? filter : { ...filter, text: normalizedText };
+    return { queryFilter, queryKey: JSON.stringify(queryFilter) };
+  }, [filter, normalizedText]);
   // Clear the old selection and rows immediately, but scan large saved
   // descriptions only after typing settles. Trailing/repeated spaces keep
   // the same query key once settled; while still typing, any keystroke
@@ -35,7 +40,7 @@ export function useJobList(
     JobListPage["counts"],
     Pick<JobListPage, "belowFloor" | "belowFloorCapped">
   >({
-    key: JSON.stringify(queryFilter),
+    key: queryKey,
     pauseUpdates: waitingForFilter || Boolean(reviewText && reviewText !== settled),
     refreshOn: (change) => {
       if (change.stages.includes(queryFilter.stage)) return true;

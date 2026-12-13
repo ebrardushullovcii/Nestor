@@ -296,7 +296,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
             </h3>
             <ul className="grid gap-1 text-(length:--text-small)">
               {job.sightings.map((sighting) => (
-                <li key={JSON.stringify([sighting.sourceId, sighting.url])}>
+                <li key={`${sighting.sourceId}\0${sighting.url}`}>
                   <button
                     title={sighting.url}
                     className="text-left text-(--link) underline-offset-4 hover:underline"

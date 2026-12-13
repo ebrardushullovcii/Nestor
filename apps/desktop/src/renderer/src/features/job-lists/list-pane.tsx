@@ -26,7 +26,12 @@ import type { AssistantJobView, AssistantTrackerView } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
-import { FitText, reasonLines } from "@renderer/components/ui/fit-text";
+import {
+  FitText,
+  estimateRemainingFitRoom,
+  observedElementWidth,
+  reasonLines,
+} from "@renderer/components/ui/fit-text";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
 import {
@@ -50,6 +55,7 @@ import {
 import { cn } from "@renderer/lib/cn";
 import { prefersMotion } from "@renderer/lib/motion";
 
+import { formatCount } from "./job-format";
 import {
   allLoadedSelected,
   clearSelected,
@@ -76,7 +82,10 @@ function metaLines(meta: string): string[] {
 
 /** The meta's room on a row's second line: at most half of it. */
 function halfTheLine(box: HTMLElement): number {
-  return (box.parentElement?.clientWidth ?? 0) / 2;
+  return observedElementWidth(box.parentElement) / 2;
+}
+function watchMetaRoom(box: HTMLElement) {
+  return [box.parentElement];
 }
 
 /**
@@ -623,6 +632,26 @@ export function useRowPress(
 export const LIST_ROW_SELECT_PAD_CLASS =
   "transition-[background-color,box-shadow,padding-left] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:pl-11";
 
+const LIST_ROW_CHECK_TOP_CLASS =
+  "invisible absolute inset-y-0 left-0 z-20 flex w-11 cursor-pointer justify-center opacity-0 transition-[opacity,visibility] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:visible group-data-[selecting=true]/list:opacity-100 items-start pt-4";
+const LIST_ROW_CHECK_CENTER_CLASS =
+  "invisible absolute inset-y-0 left-0 z-20 flex w-11 cursor-pointer justify-center opacity-0 transition-[opacity,visibility] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:visible group-data-[selecting=true]/list:opacity-100 items-center";
+
+const LIST_ROW_BUTTON_CLASS = cn(
+  jobFinderListRowClassName,
+  LIST_ROW_SELECT_PAD_CLASS,
+);
+const LIST_ROW_LINES_CLASS = cn(jobFinderListRowLinesClassName, "@container/row");
+const LIST_ROW_META_FLEX_CLASS = cn(jobFinderListRowMetaClassName, "flex-1");
+const LIST_ROW_META_MIN_CLASS = cn(jobFinderListRowMetaClassName, "min-h-[1lh]");
+const LIST_ROW_STATUS_CLASS = cn(
+  jobFinderListRowStatusClassName,
+  "flex-1 text-foreground-soft",
+);
+const LIST_ROW_LI_WINDOWED_CLASS = "relative min-w-0";
+const LIST_ROW_LI_FLOW_CLASS =
+  "relative min-w-0 [contain-intrinsic-size:auto_92px] [content-visibility:auto]";
+
 /**
  * A row's tick box, in the leading slot it gets in select mode. Hidden (and
  * out of reach) outside the mode; its whole 44px strip is the click target.
@@ -638,10 +667,11 @@ export const ListRowCheck = memo(function ListRowCheck(props: {
 }) {
   return (
     <div
-      className={cn(
-        "invisible absolute inset-y-0 left-0 z-20 flex w-11 cursor-pointer justify-center opacity-0 transition-[opacity,visibility] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:visible group-data-[selecting=true]/list:opacity-100",
-        props.align === "center" ? "items-center" : "items-start pt-4",
-      )}
+      className={
+        props.align === "center"
+          ? LIST_ROW_CHECK_CENTER_CLASS
+          : LIST_ROW_CHECK_TOP_CLASS
+      }
       data-list-row-check
       onClick={(event) => {
         if (event.target === event.currentTarget)
@@ -663,6 +693,152 @@ export const ListRowCheck = memo(function ListRowCheck(props: {
         tabIndex={-1}
       />
     </div>
+  );
+});
+
+const ListRowBody = memo(function ListRowBody(props: {
+  title: string;
+  badge?: ReactNode;
+  titleLead?: ReactNode;
+  meta: string;
+  metaReason?: string | undefined;
+  metaReasonShort?: string | null | undefined;
+  metaTrailing?: ReactNode;
+  status?: ReactNode;
+  trailing?: ReactNode;
+}) {
+  const metaCandidates = useMemo(
+    () => (props.metaReason ? metaLines(props.meta) : null),
+    [props.meta, props.metaReason],
+  );
+  const reasonCandidates = useMemo(
+    () =>
+      props.metaReason
+        ? reasonLines(props.metaReason, props.metaReasonShort)
+        : null,
+    [props.metaReason, props.metaReasonShort],
+  );
+  const initialReasonRoom = useMemo(
+    () =>
+      metaCandidates
+        ? () =>
+            estimateRemainingFitRoom(
+              halfTheLine,
+              metaCandidates,
+              jobFinderListRowMetaClassName,
+            )
+        : undefined,
+    [metaCandidates],
+  );
+  return (
+    <div className={LIST_ROW_LINES_CLASS}>
+      <div className={jobFinderListRowTitleLineClassName}>
+        {props.titleLead ? (
+          <span className="flex min-w-0 items-center gap-2">
+            {props.titleLead}
+            <strong
+              className={jobFinderListRowTitleClassName}
+              title={props.title}
+            >
+              {props.title}
+            </strong>
+          </span>
+        ) : (
+          <strong
+            className={jobFinderListRowTitleClassName}
+            title={props.title}
+          >
+            {props.title}
+          </strong>
+        )}
+        {props.badge ? (
+          <div className={jobFinderListRowBadgeSlotClassName}>{props.badge}</div>
+        ) : null}
+      </div>
+      {props.metaReason ? (
+        <div className="flex min-h-[1lh] min-w-0 items-baseline gap-3 text-(length:--text-small)">
+          <span
+            className="flex min-w-0 flex-1 items-baseline"
+            title={`${props.meta} · ${props.metaReason}`}
+          >
+            {/* Both halves end on a word, never mid-word: the place
+                gives way first (employer · place, then the employer
+                alone, within half the line), and the reason keeps
+                the rest: whole, its short form, or cut after a word
+                with "…" (never a clause passed off as the whole). */}
+            <FitText
+              boxClassName="max-w-1/2 shrink-0"
+              candidates={metaCandidates!}
+              className={jobFinderListRowMetaClassName}
+              room={halfTheLine}
+              title={null}
+              watch={watchMetaRoom}
+            />
+            <span
+              aria-hidden="true"
+              className="shrink-0 px-1 text-foreground-soft"
+            >
+              ·
+            </span>
+            <FitText
+              candidates={reasonCandidates!}
+              className={jobFinderListRowMetaClassName}
+              initialRoom={initialReasonRoom}
+              title={null}
+            />
+          </span>
+          {props.metaTrailing}
+        </div>
+      ) : props.metaTrailing ? (
+        <div className="flex min-h-[1lh] min-w-0 items-baseline gap-3 text-(length:--text-small)">
+          <span className={LIST_ROW_META_FLEX_CLASS} title={props.meta}>
+            {props.meta}
+          </span>
+          {props.metaTrailing}
+        </div>
+      ) : (
+        <span className={LIST_ROW_META_MIN_CLASS} title={props.meta}>
+          {props.meta}
+        </span>
+      )}
+      {props.status !== undefined || props.trailing !== undefined ? (
+        <div className="flex min-h-5 min-w-0 items-baseline gap-3 leading-5">
+          <span className={LIST_ROW_STATUS_CLASS}>{props.status}</span>
+          {props.trailing ? (
+            <span className="shrink-0 text-(length:--text-small) text-foreground-soft">
+              {props.trailing}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+const ListRowButton = memo(function ListRowButton(props: {
+  id: number;
+  detailId: string;
+  name: string;
+  active: boolean;
+  checked: boolean;
+  onActivate: (id: number) => void;
+  onToggle: (id: number, shiftKey: boolean) => void;
+  body: ReactNode;
+}) {
+  const press = useRowPress(props.id, props.onActivate, props.onToggle);
+  return (
+    <SelectableRow
+      aria-controls={props.detailId}
+      aria-label={props.name}
+      className={LIST_ROW_BUTTON_CLASS}
+      onClick={press.onClick}
+      onMouseDown={press.onMouseDown}
+      selected={props.active}
+      checked={props.checked}
+      tabIndex={props.active ? 0 : -1}
+    >
+      {props.body}
+    </SelectableRow>
   );
 });
 
@@ -712,7 +888,6 @@ export const ListRowFrame = memo(function ListRowFrame(
   },
 ) {
   const detailId = useListDetailRegionId();
-  const press = useRowPress(props.id, props.onActivate, props.onToggle);
   const badgeName = props.nameParts?.badge;
   const statusName =
     props.nameParts?.status ??
@@ -732,27 +907,39 @@ export const ListRowFrame = memo(function ListRowFrame(
       }),
     [props.title, badgeName, props.meta, props.metaReason, statusName, trailingName],
   );
-  const metaCandidates = useMemo(
-    () => (props.metaReason ? metaLines(props.meta) : null),
-    [props.meta, props.metaReason],
-  );
-  const reasonCandidates = useMemo(
-    () =>
-      props.metaReason
-        ? reasonLines(props.metaReason, props.metaReasonShort)
-        : null,
-    [props.metaReason, props.metaReasonShort],
+  const body = useMemo(
+    () => (
+      <ListRowBody
+        badge={props.badge}
+        meta={props.meta}
+        metaReason={props.metaReason}
+        metaReasonShort={props.metaReasonShort}
+        metaTrailing={props.metaTrailing}
+        status={props.status}
+        title={props.title}
+        titleLead={props.titleLead}
+        trailing={props.trailing}
+      />
+    ),
+    [
+      props.badge,
+      props.meta,
+      props.metaReason,
+      props.metaReasonShort,
+      props.metaTrailing,
+      props.status,
+      props.title,
+      props.titleLead,
+      props.trailing,
+    ],
   );
   return (
     <li
-      className={cn(
-        "relative min-w-0",
-        // A windowed list draws only nearby rows already. Skipped rendering
-        // there made the rows above the view report the 92px placeholder
-        // instead of their own height.
-        props.index === undefined &&
-          "[contain-intrinsic-size:auto_92px] [content-visibility:auto]",
-      )}
+      className={
+        props.index === undefined
+          ? LIST_ROW_LI_FLOW_CLASS
+          : LIST_ROW_LI_WINDOWED_CLASS
+      }
       data-list-row-id={props.id}
       {...listRowPlacement(props)}
     >
@@ -762,111 +949,16 @@ export const ListRowFrame = memo(function ListRowFrame(
         label={props.title}
         onToggle={props.onToggle}
       />
-      <SelectableRow
-        aria-controls={detailId}
-        aria-label={name}
-        className={cn(jobFinderListRowClassName, LIST_ROW_SELECT_PAD_CLASS)}
-        onClick={press.onClick}
-        onMouseDown={press.onMouseDown}
-        selected={props.active}
+      <ListRowButton
+        active={props.active}
+        body={body}
         checked={props.checked}
-        tabIndex={props.active ? 0 : -1}
-      >
-        <div className={cn(jobFinderListRowLinesClassName, "@container/row")}>
-          <div className={jobFinderListRowTitleLineClassName}>
-            {props.titleLead ? (
-              <span className="flex min-w-0 items-center gap-2">
-                {props.titleLead}
-                <strong
-                  className={jobFinderListRowTitleClassName}
-                  title={props.title}
-                >
-                  {props.title}
-                </strong>
-              </span>
-            ) : (
-              <strong
-                className={jobFinderListRowTitleClassName}
-                title={props.title}
-              >
-                {props.title}
-              </strong>
-            )}
-            {props.badge ? (
-              <div className={jobFinderListRowBadgeSlotClassName}>
-                {props.badge}
-              </div>
-            ) : null}
-          </div>
-          {props.metaReason ? (
-            <div className="flex min-h-[1lh] min-w-0 items-baseline gap-3 text-(length:--text-small)">
-              <span
-                className="flex min-w-0 flex-1 items-baseline"
-                title={`${props.meta} · ${props.metaReason}`}
-              >
-                {/* Both halves end on a word, never mid-word: the place
-                    gives way first (employer · place, then the employer
-                    alone, within half the line), and the reason keeps
-                    the rest: whole, its short form, or cut after a word
-                    with "…" (never a clause passed off as the whole). */}
-                <FitText
-                  boxClassName="max-w-1/2 shrink-0"
-                  candidates={metaCandidates!}
-                  className={jobFinderListRowMetaClassName}
-                  room={halfTheLine}
-                  title={null}
-                />
-                <span
-                  aria-hidden="true"
-                  className="shrink-0 px-1 text-foreground-soft"
-                >
-                  ·
-                </span>
-                <FitText
-                  candidates={reasonCandidates!}
-                  className={jobFinderListRowMetaClassName}
-                  title={null}
-                />
-              </span>
-              {props.metaTrailing}
-            </div>
-          ) : props.metaTrailing ? (
-            <div className="flex min-h-[1lh] min-w-0 items-baseline gap-3 text-(length:--text-small)">
-              <span
-                className={cn(jobFinderListRowMetaClassName, "flex-1")}
-                title={props.meta}
-              >
-                {props.meta}
-              </span>
-              {props.metaTrailing}
-            </div>
-          ) : (
-            <span
-              className={cn(jobFinderListRowMetaClassName, "min-h-[1lh]")}
-              title={props.meta}
-            >
-              {props.meta}
-            </span>
-          )}
-          {props.status !== undefined || props.trailing !== undefined ? (
-            <div className="flex min-h-5 min-w-0 items-baseline gap-3 leading-5">
-              <span
-                className={cn(
-                  jobFinderListRowStatusClassName,
-                  "flex-1 text-foreground-soft",
-                )}
-              >
-                {props.status}
-              </span>
-              {props.trailing ? (
-                <span className="shrink-0 text-(length:--text-small) text-foreground-soft">
-                  {props.trailing}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </SelectableRow>
+        detailId={detailId}
+        id={props.id}
+        name={name}
+        onActivate={props.onActivate}
+        onToggle={props.onToggle}
+      />
     </li>
   );
 });
@@ -1044,6 +1136,9 @@ interface ExitingRow<Row> {
   index: number;
 }
 
+const EMPTY_EXITING: never[] = [];
+const EMPTY_MOTION: ReadonlyMap<number, RowMotionState> = new Map();
+
 /**
  * Rows that just left the list (hidden, shortlisted, approved), kept for one
  * short fade while the rows below close the gap. Windowed lists only
@@ -1054,13 +1149,16 @@ function useExitingRows<Row extends { id: number }>(
   loading: boolean,
   windowed: boolean,
   listKey: string,
-): ExitingRow<Row>[] {
+): readonly ExitingRow<Row>[] {
   const [state, setState] = useState<{
     rows: readonly Row[];
     exiting: ExitingRow<Row>[];
     listKey: string;
   }>({ rows, exiting: [], listKey });
-  if (
+  if (windowed && state.exiting.length === 0) {
+    // Windowed lists never render exiting rows; avoid calling setState during
+    // render on every row removal/update.
+  } else if (
     state.listKey !== listKey ||
     (state.rows !== rows && (windowed || !prefersMotion()))
   ) {
@@ -1091,7 +1189,7 @@ function useExitingRows<Row extends { id: number }>(
             : kept,
     });
   }
-  const { exiting } = state;
+  const exiting = windowed ? EMPTY_EXITING : state.exiting;
   useEffect(() => {
     if (exiting.length === 0) return undefined;
     const timer = window.setTimeout(
@@ -1123,79 +1221,108 @@ function useRowMotion<Row extends { id: number }>(
   rowHeight: number,
   listKey: string,
 ): ReadonlyMap<number, RowMotionState> {
-  const [state, setState] = useState<{
+  const prevRef = useRef<{
     rows: readonly Row[];
     motion: ReadonlyMap<number, RowMotionState>;
     generation: number;
     listKey: string;
-  }>({ rows, motion: new Map(), generation: 0, listKey });
-  if (
-    state.listKey !== listKey ||
-    (state.rows !== rows && (!windowed || loading || !prefersMotion()))
-  ) {
-    // Another list: nothing moves, it is simply shown.
-    setState({
-      rows,
-      motion: new Map(),
-      generation: state.generation + 1,
-      listKey,
-    });
-  } else if (state.rows !== rows) {
-    const before = new Map(state.rows.map((row, index) => [row.id, index]));
-    const still = new Set(rows.map((row) => row.id));
-    const left = state.rows.filter((row) => !still.has(row.id)).length;
-    const returned = rows.filter(
-      (row, index) => !before.has(row.id) && index < state.rows.length,
-    ).length;
-    const generation = state.generation + 1;
-    const motion = new Map<number, RowMotionState>();
+  }>({ rows, motion: EMPTY_MOTION, generation: 0, listKey });
+  const [clearedGen, setClearedGen] = useState(0);
+
+  const computed = useMemo(() => {
+    const prev = prevRef.current;
+    if (
+      prev.listKey !== listKey ||
+      (prev.rows !== rows && (!windowed || loading || !prefersMotion()))
+    ) {
+      return {
+        rows,
+        motion: EMPTY_MOTION,
+        generation: prev.generation + 1,
+        listKey,
+      };
+    }
+    if (prev.rows === rows) return prev;
+
+    const before = new Map<number, number>();
+    for (let i = 0; i < prev.rows.length; i += 1) {
+      before.set(prev.rows[i]!.id, i);
+    }
+    const still = new Set<number>();
+    for (let i = 0; i < rows.length; i += 1) {
+      still.add(rows[i]!.id);
+    }
+    let left = 0;
+    for (let i = 0; i < prev.rows.length; i += 1) {
+      if (!still.has(prev.rows[i]!.id)) left += 1;
+    }
+    let returned = 0;
     let ordered = true;
     let last = -1;
-    for (const row of rows) {
-      const was = before.get(row.id);
-      if (was === undefined) continue;
+    for (let i = 0; i < rows.length; i += 1) {
+      const id = rows[i]!.id;
+      const was = before.get(id);
+      if (was === undefined) {
+        if (i < prev.rows.length) returned += 1;
+        continue;
+      }
       if (was < last) ordered = false;
       last = was;
     }
+    const generation = prev.generation + 1;
+    const motion = new Map<number, RowMotionState>();
     if (
       ordered &&
       (left > 0 || returned > 0) &&
       left <= MAX_EXITING &&
       returned <= MAX_EXITING
-    )
-      rows.forEach((row, index) => {
-        const was = before.get(row.id);
+    ) {
+      const tops = drawnTops.current;
+      for (let index = 0; index < rows.length; index += 1) {
+        const id = rows[index]!.id;
+        const was = before.get(id);
         if (was === undefined) {
-          if (index < state.rows.length) motion.set(row.id, { kind: "enter" });
-          return;
+          if (index < prev.rows.length) motion.set(id, { kind: "enter" });
+          continue;
         }
-        if (was === index) return;
-        motion.set(row.id, {
-          kind: "move",
-          from: drawnTops.current.get(row.id) ?? was * rowHeight,
-          generation,
-        });
-      });
-    setState({
+        if (was === index) continue;
+        const drawnTop = tops.get(id);
+        if (drawnTop !== undefined || tops.size === 0) {
+          motion.set(id, {
+            kind: "move",
+            from: drawnTop ?? was * rowHeight,
+            generation,
+          });
+        }
+      }
+    }
+    return {
       rows,
-      // Still nothing moving: the same empty map, so nothing re-renders.
-      motion:
-        motion.size === 0 && state.motion.size === 0 ? state.motion : motion,
+      motion: motion.size === 0 ? EMPTY_MOTION : motion,
       generation,
       listKey,
-    });
-  }
-  const { motion } = state;
+    };
+  }, [rows, loading, windowed, drawnTops, rowHeight, listKey]);
+
+  useLayoutEffect(() => {
+    prevRef.current = computed;
+  }, [computed]);
+
+  const activeMotion =
+    computed.generation <= clearedGen ? EMPTY_MOTION : computed.motion;
+
   useEffect(() => {
-    if (motion.size === 0) return undefined;
+    if (activeMotion.size === 0) return undefined;
+    const gen = computed.generation;
     // The slide, then the fade-in after it, then a frame.
     const timer = window.setTimeout(
-      () => setState((current) => ({ ...current, motion: new Map() })),
+      () => setClearedGen((current) => (current < gen ? gen : current)),
       EXIT_MS * 2,
     );
     return () => window.clearTimeout(timer);
-  }, [motion]);
-  return motion;
+  }, [activeMotion, computed.generation]);
+
+  return activeMotion;
 }
 
 /**
@@ -1380,6 +1507,11 @@ export function ListPane<Row extends { id: number }>(props: {
     estimateSize,
     getItemKey,
     overscan: OVERSCAN,
+    // Avoid synchronous ReactDOM.flushSync inside native scroll events:
+    // overscan (6 rows) and rangeExtractor already keep the active row mounted
+    // before the scroll lands, so off-screen overscan churn never blocks the
+    // keydown/scroll paint frame.
+    useFlushSync: false,
     // The open row is always drawn, so it keeps focus and its key handling
     // when the person scrolls away from it.
     rangeExtractor,
@@ -1466,6 +1598,20 @@ export function ListPane<Row extends { id: number }>(props: {
     return () => observer.disconnect();
   }, [hasMore, onLoadMore, props.rows.length]);
 
+  // Track programmatic scroll writes until the native scroll event lands so
+  // rapid consecutive J/K jumps compute visibility from the latest scrollTop
+  // without forcing a synchronous layout read on every key.
+  const pendingScrollTopRef = useRef<number | null>(null);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !windowed) return undefined;
+    const clearPending = () => {
+      pendingScrollTopRef.current = null;
+    };
+    scroller.addEventListener("scroll", clearPending, { passive: true });
+    return () => scroller.removeEventListener("scroll", clearPending);
+  }, [windowed]);
+
   // The open row stays in view in its list: when it opens (a click, J/K,
   // the next row after a move or an Undo), when it first arrives in a list
   // that opened with it already chosen, and when the list starts windowing.
@@ -1477,8 +1623,30 @@ export function ListPane<Row extends { id: number }>(props: {
     if (props.activeId === null || !activePresent || visibility.isHidden())
       return;
     if (drawWindow) {
-      if (activeIndexRef.current >= 0)
-        virtualizer.scrollToIndex(activeIndexRef.current, { align: "auto" });
+      const index = activeIndexRef.current;
+      if (index < 0) return;
+      const scroller = scrollRef.current;
+      const viewHeight = virtualizer.scrollRect?.height ?? 0;
+      if (scroller && viewHeight > 0) {
+        const size = rowHeightRef.current;
+        const itemStart = index * size;
+        const itemEnd = itemStart + size;
+        const viewTop =
+          pendingScrollTopRef.current ??
+          virtualizer.scrollOffset ??
+          scroller.scrollTop;
+        if (itemStart >= viewTop && itemEnd <= viewTop + viewHeight) return;
+        const maxScroll = Math.max(0, virtualizer.getTotalSize() - viewHeight);
+        const target =
+          itemEnd > viewTop + viewHeight ? itemEnd - viewHeight : itemStart;
+        const clamped = Math.max(0, Math.min(maxScroll, target));
+        if (Math.abs(clamped - viewTop) >= 0.5) {
+          pendingScrollTopRef.current = clamped;
+          scroller.scrollTop = clamped;
+        }
+        return;
+      }
+      virtualizer.scrollToIndex(index, { align: "auto" });
       return;
     }
     const scroller = scrollRef.current;
@@ -1503,7 +1671,13 @@ export function ListPane<Row extends { id: number }>(props: {
   const rowFocused = useRef(false);
   useEffect(() => {
     const list = listRef.current;
-    if (!list || props.activeId === null || isInHiddenKeptRoute(list)) return;
+    if (
+      !list ||
+      props.activeId === null ||
+      visibility.isHidden() ||
+      isInHiddenKeptRoute(list)
+    )
+      return;
     const focused = document.activeElement;
     const inList = focused instanceof HTMLElement && list.contains(focused);
     // A focused row that left the list drops focus to the page.
@@ -1514,7 +1688,7 @@ export function ListPane<Row extends { id: number }>(props: {
       `[data-list-row-id="${props.activeId}"]:not([data-exiting]) [aria-controls]`,
     );
     if (row && row !== focused) row.focus({ preventScroll: true });
-  }, [props.activeId]);
+  }, [props.activeId, visibility]);
 
   // A bulk action (or Clear, or Done) takes away the button that had focus.
   // Focus then goes to the open row, where J/K and X carry on, instead of
@@ -1614,11 +1788,14 @@ export function ListPane<Row extends { id: number }>(props: {
       ? props.selection.ids.size === 0
       : loadedAll && complete);
   const capped = props.totalCapped ? "+" : "";
-  const totalText = `${props.total.toLocaleString()}${capped}`;
+  const formattedTotal = useMemo(() => formatCount(props.total), [props.total]);
+  const totalText = `${formattedTotal}${capped}`;
   const nouns = `${noun}${props.total === 1 ? "" : "s"}`;
-  const selectedText = `${props.selectedCount.toLocaleString()}${
-    props.selection.all ? capped : ""
-  }`;
+  const formattedSelected = useMemo(
+    () => (props.selectedCount === 0 ? "0" : formatCount(props.selectedCount)),
+    [props.selectedCount],
+  );
+  const selectedText = `${formattedSelected}${props.selection.all ? capped : ""}`;
   // "Select all N matching" is in the bar from the moment select mode
   // opens, not only once every loaded row is ticked: the scope a bulk
   // action can reach is always stated in words.
