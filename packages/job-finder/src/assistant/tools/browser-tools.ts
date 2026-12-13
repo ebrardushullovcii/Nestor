@@ -377,7 +377,7 @@ export const browserFindTool = defineTool({
           what: "clickable",
           label: entry.label,
         })),
-    ].slice(0, 25);
+    ];
     return {
       summary: matches.length
         ? `${plural(matches.length, "match", "matches")} on ${observation.url}.`

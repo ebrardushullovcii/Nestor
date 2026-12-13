@@ -771,6 +771,9 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
       expect(
         sendInput.instructions?.some((line) => line.includes("tab_missing")),
       ).toBe(true);
+      expect(sendInput.instructions?.join("\n")).toContain(
+        "call finish with applicationClosed: true",
+      );
       const sendReplay = harnessState.replays[1];
       expect(sendReplay?.preparedSnapshot).toMatchObject({
         liveness: "tab_missing",
@@ -830,6 +833,9 @@ describe("Prepared Application Snapshot & Stale-Session Replay", () => {
       const sent = await f.service.sendPrepared(f.row.id);
       expect(sent).toBe(true);
       expect(f.applications.getApplication(f.row.id)?.state).toBe("submitted");
+      expect(f.executeInputs[1]!.instructions?.join("\n")).toContain(
+        "call finish with applicationClosed: true",
+      );
       // Live multi-step review tab stays bound into executeApplicationFlow (keptPage = true).
       expect(f.releasedBeforeExecute[1]).toEqual([]);
       expect(harnessState.replays[1]?.attachments).toEqual([]);

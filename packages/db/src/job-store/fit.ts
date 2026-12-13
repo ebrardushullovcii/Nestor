@@ -10,7 +10,7 @@ import type { Statements } from "./statements";
 // fit_stale: 0 = current/cached, 1 = ready to recheck (high priority),
 // 2 = legacy deferred backlog, 3 = retired legacy scorer-stale (migrated to 0),
 // 4 = view-deferred (profile/goals edit on found/hidden, employer-history
-// change on found, or saved-answer edit) waiting strictly for a viewport request,
+// change on found, or saved-answer edit) until viewed or picked by Daily,
 // 5 = explicit user-requested fresh re-score (bypasses fingerprint reuse once).
 export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2,5))";
 
@@ -209,12 +209,37 @@ function roundUsd(value: number): number {
   return Math.round(value * 10_000) / 10_000;
 }
 
-function savedRescoreWhere(scope: RescoreSavedScope): string {
+export function savedRescoreWhere(scope: RescoreSavedScope): string {
   const stageFilter =
     scope === "found_and_hidden"
       ? "(j.stage = 'found' OR (j.stage = 'hidden' AND (j.hide_owner = 'age_retention' OR j.fit_score >= 0)))"
       : "j.stage = 'found'";
   return `${stageFilter} AND NOT ${ACTIVE_OR_OPEN_APPLICATION} AND j.hide_owner IS NOT 'closed_listing' AND coalesce(j.stage_note, '') NOT LIKE 'Closed:%'`;
+}
+
+export const RESCORABLE_FIT = `(${READY_FOR_FIT} OR (j.fit_score >= 0 AND j.fit_stale IN (0, 4)))`;
+
+function rescoreRows(scope: RescoreSavedScope, ids?: readonly number[]) {
+  const base = savedRescoreWhere(scope);
+  return ids === undefined
+    ? { where: base, params: [] }
+    : {
+        where: `${base} AND j.id IN (SELECT value FROM json_each(?))`,
+        params: [JSON.stringify(ids)],
+      };
+}
+
+/** Resolve an empty confirmation without reading descriptions or starting AI. */
+export function hasSavedJobsToRescore(
+  sql: Statements,
+  scope: RescoreSavedScope,
+  ids?: readonly number[],
+) {
+  const { where, params } = rescoreRows(scope, ids);
+  return Boolean(
+    sql(`SELECT 1 FROM jobs j JOIN job_details d ON d.job_id=j.id
+         WHERE ${where} AND ${RESCORABLE_FIT} LIMIT 1`).get(...params),
+  );
 }
 
 function estimateFitPrefixTokens(sql: Statements): number {
@@ -310,8 +335,9 @@ export function previewSavedJobsRescore(
   sql: Statements,
   scope: RescoreSavedScope = "found",
   route?: RescorePreviewRouteInfo,
+  ids?: readonly number[],
 ): RescoreSavedJobsPreview {
-  const where = savedRescoreWhere(scope);
+  const { where, params } = rescoreRows(scope, ids);
   const {
     rateInputUncachedPer1M,
     rateInputCachedPer1M,
@@ -331,8 +357,8 @@ export function previewSavedJobsRescore(
      FROM jobs j
      JOIN job_details d ON d.job_id = j.id
      WHERE ${where}
-       AND (${READY_FOR_FIT} OR (j.fit_score >= 0 AND j.fit_stale IN (0, 4)))`,
-  ).get() as {
+       AND ${RESCORABLE_FIT}`,
+  ).get(...params) as {
     rowCount: number;
     foundCount: number;
     hiddenCount: number;
@@ -409,12 +435,13 @@ export function previewSavedJobsRescore(
 export function queueSavedJobsRescore(
   sql: Statements,
   scope: RescoreSavedScope = "found",
+  ids?: readonly number[],
 ): { queued: number; alreadyQueued: number; stages: JobStage[] } {
-  const where = savedRescoreWhere(scope);
+  const { where, params } = rescoreRows(scope, ids);
   const { alreadyQueued } = sql(
     `SELECT count(*) AS alreadyQueued FROM jobs j
      WHERE ${where} AND ${READY_FOR_FIT}`,
-  ).get() as { alreadyQueued: number };
+  ).get(...params) as { alreadyQueued: number };
   // Mark newly queued (fit_stale IN (0, 4)) AND upgrade already-queued scored
   // rows (fit_stale IN (1, 2)) to fit_stale = 5 so explicit user re-scores
   // always request a fresh judgment instead of reusing the prior fingerprint,
@@ -423,12 +450,12 @@ export function queueSavedJobsRescore(
     `UPDATE jobs AS j SET fit_stale = 5
      WHERE ${where} AND j.fit_score >= 0 AND j.fit_stale IN (0, 4)
      RETURNING stage`,
-  ).all() as { stage: JobStage }[];
+  ).all(...params) as { stage: JobStage }[];
   const upgraded = sql(
     `UPDATE jobs AS j SET fit_stale = 5
      WHERE ${where} AND j.fit_score >= 0 AND j.fit_stale IN (1, 2)
      RETURNING stage`,
-  ).all() as { stage: JobStage }[];
+  ).all(...params) as { stage: JobStage }[];
   const stages = [
     ...new Set([...updated, ...upgraded].map((row) => row.stage)),
   ];

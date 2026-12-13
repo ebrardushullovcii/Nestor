@@ -22,6 +22,8 @@ export interface SupersededViewDescriptor<Meta = undefined> {
 }
 
 export interface ViewLedgerOptions<Meta = undefined> {
+  /** A newer text view cannot replace text that exists only in the pixels. */
+  keepImageEvidence?: boolean;
   /** Custom lossless receipt for a superseded view. Defaults to the one-line receipt. */
   formatSuperseded?: (
     view: SupersededViewDescriptor<Meta>,
@@ -110,7 +112,8 @@ export function createViewLedger<Meta = undefined>(
         // Folded or archived already; nothing left to look for.
         if (!found) pending.splice(pending.indexOf(id), 1);
       }
-      // A screenshot taken before the newest view shows a page since replaced.
+      // On single-posting reads, screenshots can be successive pieces of the
+      // same document. Leave those to ordinary context archiving.
       let newest = -1;
       messages.forEach((message, index) => {
         if (
@@ -122,6 +125,7 @@ export function createViewLedger<Meta = undefined>(
       const screenshots = new Set<number>();
       messages.forEach((message, index) => {
         if (
+          !ledgerOptions.keepImageEvidence &&
           index < newest &&
           message.role === "tool" &&
           message.images?.length

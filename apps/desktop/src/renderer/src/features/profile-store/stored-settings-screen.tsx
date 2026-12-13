@@ -5,7 +5,10 @@ import type { DesktopBrowserState } from "@nestor/contracts";
 import { ListReadError } from "@renderer/features/job-lists";
 import { useToast } from "@renderer/components/ui/toast";
 import { PageHeaderStack } from "@renderer/features/job-finder/components/page-header";
-import { SettingsScreen } from "@renderer/features/job-finder/screens/settings/settings-screen";
+import {
+  SETTINGS_PAGE_DESCRIPTION,
+  SettingsScreen,
+} from "@renderer/features/job-finder/screens/settings/settings-screen";
 import { listLocalResumeTemplates } from "../../../../shared/job-finder-resume-catalog";
 import { ScreenReadWarning } from "./screen-read-warning";
 import { useStoredSettings } from "./use-stored-settings";
@@ -42,7 +45,7 @@ export function StoredSettingsScreen() {
       <section aria-label="Settings">
         <PageHeaderStack
           title="Settings"
-          description="Everything saves as you go: a choice when you pick it, typed text when you pause or leave the field."
+          description={SETTINGS_PAGE_DESCRIPTION}
         />
         {store.error ? (
           <div className="grid place-items-center p-10">

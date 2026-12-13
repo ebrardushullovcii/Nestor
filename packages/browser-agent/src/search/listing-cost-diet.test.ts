@@ -12,6 +12,7 @@ import {
   collectSource,
   fitJobs,
   readListings,
+  roleGoalsKey,
   screenCards,
 } from "./listing-engine";
 import {
@@ -236,8 +237,22 @@ test("public ATS feeds emit clean multi-line card text without job IDs or raw JS
   expect(readResult.jobs[0]?.description.length).toBeGreaterThan(3_500);
 });
 
+test("the card screening key tracks the supplied time zone and omits missing zones", () => {
+  const goals = (timeZone: string | null) => ({
+    targetRoles: ["Backend Engineer"],
+    relatedRoles: [],
+    strategy: "target_roles" as const,
+    workPlaces: buildRoleScreenWorkPlaces({
+      profile: syntheticProfile({ timeZone }),
+    }),
+  });
+  expect(goals(null).workPlaces).not.toHaveProperty("timeZone");
+  expect(roleGoalsKey(goals(null))).not.toBe(roleGoalsKey(goals("UTC")));
+  expect(roleGoalsKey(goals("UTC"))).not.toBe(roleGoalsKey(goals("UTC+1")));
+});
+
 test("consecutive listing_screen, fit_batch, and search prompt prefixes stay byte-identical for provider prompt caching", async () => {
-  const profile = syntheticProfile();
+  const profile = syntheticProfile({ timeZone: "Europe/Tirane" });
   const workPlacesA = buildRoleScreenWorkPlaces({
     profile,
     searchPreferences: {
@@ -310,6 +325,9 @@ test("consecutive listing_screen, fit_batch, and search prompt prefixes stay byt
     },
   });
   expect(screenCalls).toHaveLength(2);
+  expect(JSON.parse(screenCalls[0].user)).toMatchObject({
+    goals: { workPlaces: { timeZone: "Europe/Tirane" } },
+  });
   expect(screenCalls[0].system).toBe(screenCalls[1].system);
   const screenLead = screenCalls[0].stableLead ?? "";
   expect(screenLead.length).toBeGreaterThan(0);

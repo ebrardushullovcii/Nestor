@@ -1,3 +1,4 @@
+import { buildSharedEligibilityGuidance } from "../shared-eligibility";
 import { readFileSync } from "node:fs";
 import { CandidateProfileSchema } from "@nestor/contracts";
 import { expect, test } from "vitest";
@@ -153,6 +154,39 @@ function searchConfig(siteLabel: string, startingUrl: string): AgentConfig {
   };
 }
 
+test("discovery, posting reads and verification pass through the saved time zone", () => {
+  const config = searchConfig("Example Board", "https://jobs.example.test/");
+  const requestedListing = {
+    url: "https://jobs.example.test/1",
+    title: "Data Analyst",
+    text: "Remote",
+  };
+  const timeZone = "CET (UTC+1)";
+  for (const options of [
+    {},
+    { inventoryOnly: true },
+    { requestedListing },
+    { requestedListing: { ...requestedListing, verifyEligibility: true } },
+  ]) {
+    const base = { ...config, ...options };
+    const saved: AgentConfig = {
+      ...base,
+      userProfile: { ...base.userProfile, timeZone },
+    };
+    expect(createJobSearchPrompts(base).system).not.toContain('"timeZone"');
+    expect(createJobSearchPrompts(saved).system).toContain(
+      '"timeZone":"CET (UTC+1)"',
+    );
+    // Plain extraction reads the posting without assessing the person.
+    if (saved.requestedListing && !saved.requestedListing.verifyEligibility)
+      continue;
+    const selection: unknown = JSON.parse(
+      buildExtractionSelectionContext(saved, []),
+    );
+    expect(selection).toMatchObject({ person: { timeZone } });
+  }
+});
+
 test("a page read gets the goals, eligibility and request, not the whole profile", () => {
   const config = searchConfig("Example Board", "https://jobs.example.test/");
   const profileChars = JSON.stringify(config.userProfile).length;
@@ -168,7 +202,10 @@ test("a page read gets the goals, eligibility and request, not the whole profile
   console.info(
     `[token budget] page-read selection context: ${context.length} chars (whole profile alone: ${profileChars})`,
   );
-  expect(context.length).toBeLessThan(2_000);
+  // Measure variable evidence separately from the shared, cacheable instructions.
+  const { sharedEligibilityRules, ...selection } = parsed;
+  expect(sharedEligibilityRules).toBe(buildSharedEligibilityGuidance());
+  expect(JSON.stringify(selection).length).toBeLessThan(2_000);
   expect(parsed).toMatchObject({
     targetRoles: ["Data Analyst", "Junior Data Scientist"],
     locations: ["Berlin, Germany"],

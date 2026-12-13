@@ -133,7 +133,7 @@ describe("openai-compatible chat and draft behavior", () => {
         researchContext: {
           companyNotes: ["Company note"],
           domainVocabulary: ["workflow"],
-          priorityThemes: ["systems"],
+          priorityThemes: ["Keep the opening focused on systems work."],
         },
       } satisfies Parameters<typeof client.createResumeDraft>[0];
 
@@ -159,7 +159,11 @@ describe("openai-compatible chat and draft behavior", () => {
       expect(result.fullText).toContain(result.summary);
       expect(result.fullText).toContain("Core skills: React");
       expect(result.fullText).toContain(
-        "Targeted keywords: TypeScript, workflow, systems, React",
+        "Targeted keywords: TypeScript, workflow, React",
+      );
+      expect(result.targetedKeywords).toEqual(["TypeScript", "workflow", "React"]);
+      expect(result.fullText).not.toContain(
+        input.researchContext.priorityThemes[0]!,
       );
       expect(result.compatibilityScore).toBe(
         deterministicFallback.compatibilityScore,

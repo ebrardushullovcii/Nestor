@@ -1,5 +1,3 @@
-import { buildDiagnosticsFileExport } from "../services/job-finder/diagnostics-export";
-import { resetJobFinderBrowser } from "../services/job-finder/reset-workspace";
 import { access, writeFile } from "node:fs/promises";
 import { BrowserWindow, clipboard, dialog, shell } from "electron";
 import type { IpcMain, SaveDialogOptions } from "electron";
@@ -15,15 +13,11 @@ import {
   WriteClipboardTextResultSchema,
 } from "@nestor/contracts";
 
+import { getJobFinderStartupResetRecoveryFact } from "../services/job-finder/reset-intent-marker";
 import {
-  importResumeFromSourcePath,
   isDesktopTestApiEnabled,
   parseResumeImportPathPayload,
-  resetJobFinderWorkspace,
-  getJobFinderStartupResetRecoveryFact,
-  runDesktopResumeImportBenchmark,
-  defaultBenchmarkCases,
-} from "../services/job-finder";
+} from "../services/job-finder/test-api";
 
 function requireTestApi(): void {
   if (!isDesktopTestApiEnabled())
@@ -57,21 +51,35 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
           : {}),
       };
 
+      const { runDesktopResumeImportBenchmark } = await import(
+        "../services/job-finder/resume-import-benchmark"
+      );
       const report = await runDesktopResumeImportBenchmark(options);
       return ResumeImportBenchmarkReportSchema.parse(report);
     },
   );
 
-  ipcMain.handle("job-finder:test-get-resume-import-benchmark-cases", () => {
-    requireTestApi();
-    return ResumeImportBenchmarkCaseSchema.array().parse(defaultBenchmarkCases);
-  });
+  ipcMain.handle(
+    "job-finder:test-get-resume-import-benchmark-cases",
+    async () => {
+      requireTestApi();
+      const { defaultBenchmarkCases } = await import(
+        "../services/job-finder/resume-import-benchmark"
+      );
+      return ResumeImportBenchmarkCaseSchema.array().parse(
+        defaultBenchmarkCases,
+      );
+    },
+  );
 
   ipcMain.handle(
     "job-finder:test-import-resume-from-path",
     async (_event, payload: unknown) => {
       requireTestApi();
       const { sourcePath, useVision } = parseResumeImportPathPayload(payload);
+      const { importResumeFromSourcePath } = await import(
+        "../services/job-finder/import-resume"
+      );
       return importResumeFromSourcePath(
         sourcePath,
         useVision !== undefined ? { useVision } : {},
@@ -80,6 +88,9 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
   );
 
   ipcMain.handle("job-finder:export-diagnostics", async (event) => {
+    const { buildDiagnosticsFileExport } = await import(
+      "../services/job-finder/diagnostics-export"
+    );
     const diagnostic = await buildDiagnosticsFileExport();
     if (isDesktopTestApiEnabled()) {
       return JobFinderDiagnosticExportResultSchema.parse({
@@ -138,8 +149,18 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
     },
   );
 
-  ipcMain.handle("job-finder:reset-browser", () => resetJobFinderBrowser());
-  ipcMain.handle("job-finder:reset-workspace", () => resetJobFinderWorkspace());
+  ipcMain.handle("job-finder:reset-browser", async () => {
+    const { resetJobFinderBrowser } = await import(
+      "../services/job-finder/reset-workspace"
+    );
+    return resetJobFinderBrowser();
+  });
+  ipcMain.handle("job-finder:reset-workspace", async () => {
+    const { resetJobFinderWorkspace } = await import(
+      "../services/job-finder/reset-workspace"
+    );
+    return resetJobFinderWorkspace();
+  });
 
   ipcMain.handle("job-finder:get-startup-reset-recovery", () =>
     JobFinderStartupResetRecoveryFactSchema.parse(

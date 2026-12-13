@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   DEFAULT_APPLICATION_APPLY_MODE,
@@ -146,9 +147,11 @@ function show(details: NeedsYouDetails, application: ApplicationDetails) {
     },
   });
   render(
-    <ToastProvider>
-      <TaskPane id={35} onEditing={() => undefined} onResolved={onResolved} />
-    </ToastProvider>,
+    <MemoryRouter>
+      <ToastProvider>
+        <TaskPane id={35} onEditing={() => undefined} onResolved={onResolved} />
+      </ToastProvider>
+    </MemoryRouter>,
   );
   return within(screen.getByRole("region", { name: "Task details" }));
 }
@@ -231,8 +234,42 @@ it("copies one answer, and every answer at once", async () => {
   );
 });
 
+it("keeps same-name files separate when a different PDF is already on the form", async () => {
+  const base = record();
+  const pane = show(
+    need(),
+    record({
+      reviewCard: {
+        ...base.reviewCard!,
+        attachments: [
+          {
+            ...base.reviewCard!.attachments[0]!,
+            retained: true,
+            savedSha256: "b".repeat(64),
+          },
+          {
+            label: "Portfolio",
+            fileName: base.resumeFileName!,
+            field: "Portfolio",
+            savedSha256: "c".repeat(64),
+          },
+        ],
+      },
+    }),
+  );
+  const files = within(
+    await pane.findByRole("list", { name: "Files to attach" }),
+  );
+  expect(files.getAllByText("sam-sample-resume.pdf")).toHaveLength(3);
+  expect(files.getByText("Resume · Prepared for this application")).toBeTruthy();
+  expect(files.getByText("Resume/CV · Already on the form")).toBeTruthy();
+  expect(files.getByText("Portfolio · Uploaded by Apply")).toBeTruthy();
+  expect(files.getAllByRole("button", { name: /^Show in/u })).toHaveLength(1);
+  expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
+});
+
 it("shows the attached resume once, and reveals it or copies its path", async () => {
-  const pane = show(need(), record());
+  const pane = show(need(), record({ resumeAttachmentIndexes: [0] }));
   const files = within(
     await pane.findByRole("list", { name: "Files to attach" }),
   );
@@ -261,7 +298,7 @@ it("shows the attached resume once, and reveals it or copies its path", async ()
   );
 });
 
-it("uses plural copy when Apply attached several files", async () => {
+it("distinguishes a known resume from another file recorded without an upload", async () => {
   const base = record();
   const pane = show(
     need(),
@@ -277,19 +314,22 @@ it("uses plural copy when Apply attached several files", async () => {
           },
         ],
       },
+      resumeAttachmentIndexes: [0],
     }),
   );
   expect(
-    await pane.findByRole("heading", { name: "Attach these files" }),
+    await pane.findByRole("heading", { name: "Files for this form" }),
   ).toBeTruthy();
   expect(
     pane.getByText(
-      "The same files Apply attached. Drag them from the folder onto the form, or paste their paths in the file picker.",
+      "Check what’s already on the form in your browser. Attach any missing files.",
     ),
   ).toBeTruthy();
   const files = within(pane.getByRole("list", { name: "Files to attach" }));
   expect(files.getByText("sam-sample-resume.pdf")).toBeTruthy();
   expect(files.getByText("sam-sample-portfolio.pdf")).toBeTruthy();
+  expect(files.getByText("Resume, Resume/CV · Uploaded by Apply")).toBeTruthy();
+  expect(files.getByText("Portfolio · Attachment recorded")).toBeTruthy();
 });
 
 it("describes the prepared resume truthfully without claiming approval when Apply attached no files", async () => {
@@ -314,7 +354,7 @@ it("describes the prepared resume truthfully without claiming approval when Appl
   expect(pane.queryByText(/approved resume/iu)).toBeNull();
   expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
   expect(files.getByText("sam-sample-resume.pdf")).toBeTruthy();
-  expect(files.getByText("Resume")).toBeTruthy();
+  expect(files.getByText("Resume · Prepared for this application")).toBeTruthy();
   fireEvent.click(files.getByRole("button", { name: /^Show in/u }));
   await waitFor(() =>
     expect(bridge.revealSavedFile).toHaveBeenCalledWith(
@@ -342,7 +382,7 @@ it("omits the answer sheet and explains truthfully when reviewCard is missing", 
   expect(pane.queryByRole("button", { name: "Copy answer sheet" })).toBeNull();
   expect(
     pane.getByText(
-      "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser and attach the resume file below.",
+      "No answers were recorded to copy. Fill the form in your browser and attach any requested files from the list below.",
     ),
   ).toBeTruthy();
   expect(
@@ -373,6 +413,7 @@ it("distinguishes an unattached prepared resume from files Apply attached", asyn
             label: "Portfolio",
             fileName: "sam-sample-portfolio.pdf",
             field: "Portfolio",
+            uploadedAt: "2026-11-28T09:57:00.000Z",
           },
         ],
       },
@@ -383,13 +424,13 @@ it("distinguishes an unattached prepared resume from files Apply attached", asyn
   );
   expect(
     pane.getByText(
-      "The resume prepared for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.",
+      "Check what’s already on the form in your browser. Attach any missing files.",
     ),
   ).toBeTruthy();
   expect(pane.queryByText(/approved resume/iu)).toBeNull();
   expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
-  expect(files.getByText("Resume · not attached by Apply")).toBeTruthy();
-  expect(files.getByText("Portfolio · attached by Apply")).toBeTruthy();
+  expect(files.getByText("Resume · Prepared for this application")).toBeTruthy();
+  expect(files.getByText("Portfolio · Uploaded by Apply")).toBeTruthy();
 });
 
 it("omits the Answer sheet step when Apply was blocked before filling any answers or cover letter", async () => {
@@ -412,7 +453,7 @@ it("omits the Answer sheet step when Apply was blocked before filling any answer
   expect(pane.queryByRole("button", { name: "Copy answer sheet" })).toBeNull();
   expect(
     pane.getByText(
-      "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser and attach the resume file below.",
+      "No answers were recorded to copy. Fill the form in your browser and attach any requested files from the list below.",
     ),
   ).toBeTruthy();
   expect(pane.queryByText(/The filled page stays in Nestor/u)).toBeNull();
@@ -494,8 +535,31 @@ it("opens the page in the person's browser or in Nestor", async () => {
   );
   expect(pane.getByText(APPLY_URL)).toBeTruthy();
   expect(
-    pane.getByText(/Your browser opens the apply link fresh/u),
+    pane.getByText(/Your browser opens the apply link fresh\. Copy any answers/u),
   ).toBeTruthy();
+  expect(pane.queryByText(/The filled page stays in Nestor/u)).toBeNull();
+});
+
+it("shows copy-only profile details separately from fields recorded on a form", async () => {
+  const card = record().reviewCard!;
+  const profile = {
+    ...card.answers[0]!,
+    sourceId: "profile.fullName",
+    fieldKey: "profile.fullName",
+  };
+  const pane = show(need(), record({
+    reviewCard: { ...card, answers: [profile, card.answers[1]!] },
+  }));
+  const copy = within(await pane.findByRole("list", { name: "Profile details to copy" }));
+  expect(copy.getByText("Full name")).toBeTruthy();
+  expect(pane.getByText(/1 answer, in the form’s order/)).toBeTruthy();
+  expect(within(pane.getByRole("list", { name: "Prepared answers" })).queryByText("Full name")).toBeNull();
+  fireEvent.click(copy.getByRole("button", { name: "Copy answer to “Full name”" }));
+  await waitFor(() => expect(bridge.writeClipboardText).toHaveBeenCalledWith("Sam Sample"));
+  fireEvent.click(pane.getByRole("button", { name: "Copy answer sheet" }));
+  await waitFor(() => expect(bridge.writeClipboardText).toHaveBeenLastCalledWith(
+    expect.stringContaining("Full name\nSam Sample"),
+  ));
 });
 
 it("asks the person to check an earlier press before filling or sending again", async () => {
@@ -535,7 +599,7 @@ it("asks the person to check an earlier press before filling or sending again", 
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
   expect(
-    screen.getByText(/filled 4 fields and attached resume\.pdf/),
+    screen.getByText(/filled 4 fields and had resume\.pdf on the form/),
   ).toBeTruthy();
   expect(
     screen.getByText(
@@ -819,6 +883,8 @@ it("filters cookie-consent checkboxes and humanizes contactFacts.urls.* footnote
 
   const copied = allAnswersText(details);
   expect(copied).not.toContain("This website uses cookies");
-  expect(copied).toContain("LinkedIn profile\nhttps://linkedin.com/in/sam-sample");
+  expect(copied).toContain(
+    "LinkedIn profile\nhttps://linkedin.com/in/sam-sample",
+  );
   expect(copied).toContain("Portfolio URL\nhttps://samsample.dev");
 });

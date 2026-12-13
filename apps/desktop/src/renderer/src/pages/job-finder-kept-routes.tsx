@@ -1,5 +1,5 @@
 import { isAssistantNavigationRequest } from "@nestor/contracts";
-import { Suspense, useContext, useLayoutEffect, useRef } from "react";
+import { createContext, Suspense, useContext, useLayoutEffect, useReducer, useRef } from "react";
 import type { ContextType, ReactElement, ReactNode } from "react";
 import {
   UNSAFE_LocationContext as LocationContext,
@@ -23,6 +23,8 @@ export const KEPT_ROUTE_PATHS: readonly string[] = [
 ];
 
 type LocationContextValue = ContextType<typeof LocationContext>;
+
+export const RetryKeptRoute = createContext<(() => void) | null>(null);
 
 interface KeptRoute {
   context: unknown;
@@ -65,6 +67,9 @@ function KeptRouteFrame(props: {
     left: number;
   } | null>(null);
   const { hidden, visibility } = props;
+  // A cached outlet includes the router's error boundary. Remount only that
+  // failed screen, without changing the URL or evicting the other list.
+  const [attempt, retry] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
     visibility.setHidden(hidden);
   }, [hidden, visibility]);
@@ -118,7 +123,9 @@ function KeptRouteFrame(props: {
           : undefined
       }
     >
-      {props.children}
+      <RetryKeptRoute.Provider key={attempt} value={retry}>
+        {props.children}
+      </RetryKeptRoute.Provider>
     </div>
   );
 }

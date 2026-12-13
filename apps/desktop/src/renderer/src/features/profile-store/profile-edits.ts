@@ -2,7 +2,7 @@ import {
   CandidateProfileSchema,
   ProfileFieldsSchema,
   ProfileListsSchema,
-  GoalFieldsSchema,
+  GoalPatchFieldsSchema,
   GoalListsSchema,
   ProfileRecordSchemas,
   ProfileRecordSchema,
@@ -68,9 +68,9 @@ export function profileEdits(input: {
       input.nextProfile,
     ),
   );
-  const goalFields = GoalFieldsSchema.parse(
+  const goalFields = GoalPatchFieldsSchema.parse(
     changes(
-      GoalFieldsSchema.shape,
+      GoalPatchFieldsSchema.shape,
       (key) => leaf(input.beforeGoals ?? input.goals, key),
       input.nextGoals,
     ),

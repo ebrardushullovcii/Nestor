@@ -18,7 +18,7 @@ export const APPLICATION_COMMANDS = {
   apply_to_jobs: {
     effect: "external",
     description:
-      "Queues shortlisted jobs whose resume at the chosen level is ready, approved or not: one job, selected/page ids, or all matching a To review (stage=shortlisted) or Approved (stage=resume) filter except exclusions. Jobs whose resume is still being written are counted as notReady. Returns immediately; queued, filled and sent differ. Record the person's instruction first. Fill in for me leaves Send to the person; Send for me permits sending, through the same durable send ledger as the screen. Existing queued, prepared or sent work is never duplicated or upgraded.",
+      "Queues shortlisted jobs with or without approval. When writeResumesOnShortlist is off, Apply can verify the posting and prepare a missing resume on demand. Accepts one job, selected/page ids, or all matching a To review (stage=shortlisted) or Approved (stage=resume) filter except exclusions. Jobs whose resume is still being written are counted as notReady. Returns immediately; queued, filled and sent differ. Record the person's instruction first. Fill in for me leaves Send to the person; Send for me permits sending, through the same durable send ledger as the screen. Existing queued, prepared or sent work is never duplicated or upgraded.",
     input: ApplyJobsInputSchema,
   },
   list_application_work: {

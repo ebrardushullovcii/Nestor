@@ -12,6 +12,7 @@ import {
   type KnownPostingMatch,
   type KnownPostingViewCounts,
 } from "./known-listings";
+import { moreListingsLabel } from "./rendered-inventory";
 
 export interface FilteredKnownExtractionInput {
   pageText: string;
@@ -30,24 +31,14 @@ export interface FilteredKnownExtractionResult {
   omittedNormalizedUrls: string[];
 }
 
-const UNFRAMED_LINK_LINE_RE = /([^\n]*?)\s*→\s*https?:\/\/[^\s<>]+/gu;
-const UNFRAMED_DATA_JOB_RE = /\[data-job-(?:url|id):/iu;
-const NAV_OR_PAGINATION_LABEL_RE =
-  /^(?:next|prev|previous|first|last|page\s*\d*|\d+|load\s+more|show\s+more|see\s+more|view\s+more|back|home|jobs|careers|sign\s*in|log\s*in|sign\s*up|register|privacy(?:\s+policy)?|terms(?:\s+of\s+(?:use|service))?|cookies?|help|about|contact|search|filter|clear|reset|menu|skip\s+to\b)/iu;
-
-/**
- * True when remaining text outside omitted `[Page item N]` blocks still carries
- * non-navigation links or listing markers (e.g. a featured role rendered outside
- * item wrappers), so extraction must still run.
- */
+// A known list item says nothing about the remaining page. Leave every
+// other line for extraction except standalone forward pagination links.
 function hasUnframedListingContent(remainingText: string): boolean {
-  if (UNFRAMED_DATA_JOB_RE.test(remainingText)) return true;
-  for (const match of remainingText.matchAll(UNFRAMED_LINK_LINE_RE)) {
-    const label = (match[1] ?? "").replace(/\s+/gu, " ").trim();
-    if (!label) return true;
-    if (!NAV_OR_PAGINATION_LABEL_RE.test(label)) return true;
-  }
-  return false;
+  return remainingText.split("\n").some((line) => {
+    if (!line.trim()) return false;
+    const arrow = line.lastIndexOf(" → ");
+    return arrow < 0 || !moreListingsLabel(line.slice(0, arrow));
+  });
 }
 
 /**
@@ -57,7 +48,7 @@ function hasUnframedListingContent(remainingText: string): boolean {
  * rows stay in `pageText` so downstream `prepareListingCards` can still detect
  * closures, refresh changed cards, and report accurate `seen`/`alreadySaved`
  * counts. Signals the zero-LLM fast-path only when every structured card was
- * omitted AND no unframed job links remain outside item wrappers.
+ * omitted and only forward pagination links remain outside item wrappers.
  */
 export async function filterStructuredKnownItemsForExtraction(
   input: FilteredKnownExtractionInput,
@@ -188,6 +179,12 @@ export async function reconcileExtractedKnownPostings(
   const extractedKnownExactKeys = new Set<string>();
   const annotations: string[] = [];
   let extractedKnownExactCount = 0;
+  // The reader can return more postings than there were item wrappers.
+  // Already omitted URLs were never sent to it.
+  counts.totalCards = Math.max(
+    counts.totalCards,
+    counts.alreadyKnown + input.foundCount,
+  );
 
   for (let index = 0; index < added.length; index += 1) {
     const posting = added[index];
@@ -227,9 +224,6 @@ export async function reconcileExtractedKnownPostings(
     }
   }
 
-  if (counts.totalCards === 0 && input.foundCount > 0) {
-    counts.totalCards = input.foundCount;
-  }
   if (counts.totalCards > 0) {
     counts.newCards = Math.max(0, counts.totalCards - counts.alreadyKnown);
   }
@@ -268,7 +262,7 @@ export function buildKnownExtractionNotes(input: {
   const skippedNote =
     input.savedListingsSkipped > 0
       ? input.isQuickSearch && input.foundCount === 0
-        ? `${input.savedListingsSkipped} already-saved listing${input.savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader${knownBreakdownDetail}; all observed listings on this page were already known. On a newest-first or already-covered board in Quick search, you can stop with coverageComplete: true if remaining pages only hold older already-seen listings.`
+        ? `${input.savedListingsSkipped} already-saved listing${input.savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader${knownBreakdownDetail}; all observed listings on this page were already known. On a newest-first or already-covered board in Quick search, you can stop with coverageComplete: true only if remaining pages hold older already-seen listings and no in-scope work is outstanding on this or other streams. Check prior unread roles, filters and next links.`
         : `${input.savedListingsSkipped} already-saved listing${input.savedListingsSkipped === 1 ? " was" : "s were"} skipped before the page reader${knownBreakdownDetail}; only new listings need reading. Continue through the remaining pages for new jobs.`
       : null;
   return {

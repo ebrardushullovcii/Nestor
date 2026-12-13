@@ -1,10 +1,15 @@
-import type { FoundJob } from "@nestor/contracts";
+import {
+  SubmissionOutcomeRecordSchema,
+  type FoundJob,
+} from "@nestor/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
 import {
   approveOriginalResumesForTests,
+  createSendGuards,
   openJobStore,
+  seedTrackerDemo,
   type JobStore,
 } from "./job-store";
 import { createTrackerStore, trackerPageSql } from "./tracker";
@@ -59,6 +64,255 @@ function sent(count: number) {
 }
 
 describe("applications tracker", () => {
+  it("projects historical presses once per application and respects operator decisions, Undo and archive", async () => {
+    const { store, tracker, ids } = sent(5);
+    const apps = createApplicationStore(store);
+    const rows = ids.map((jobId) => apps.forJobs([jobId])[0]!);
+    const at = "2026-12-01T10:00:00.000Z";
+    const record = (
+      index: number,
+      key: string,
+      revision: string,
+      uncertain = true,
+    ) => {
+      const row = rows[index]!;
+      const receipt = SubmissionOutcomeRecordSchema.parse({
+        id: `out_${key}_${revision}`,
+        idempotencyKey: key,
+        preflightId: `pre_${key}`,
+        authorityEnvelopeId: "env_test",
+        authorityRevision: 1,
+        jobId: String(row.jobId),
+        applicationRecordId: `application_${row.id}`,
+        runId: `application_run_${row.id}`,
+        resultId: `application_${row.id}_attempt_1`,
+        outcome: uncertain ? "outcome_uncertain" : "not_submitted",
+        attemptedAt: at,
+        verifiedAt: uncertain ? null : at,
+        evidence: [
+          {
+            id: `ev_${key}_${revision}`,
+            kind: "operator_confirmation",
+            observedAt: at,
+            destination: { origin: "https://example.test", safePath: "/apply" },
+            artifactRefId: null,
+            summary: `Evidence ${key} ${revision}`,
+          },
+        ],
+        retry: {
+          eligible: false,
+          blockReason: uncertain ? "outcome_uncertain" : "policy_decision",
+        },
+      });
+      store
+        .sql("INSERT INTO send_outcomes (id,job_id,value) VALUES (?,?,?)")
+        .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+      const {
+        idempotencyKey,
+        preflightId,
+        authorityEnvelopeId,
+        authorityRevision,
+        jobId,
+        applicationRecordId,
+        runId,
+        resultId,
+        outcome,
+      } = receipt;
+      store
+        .sql(
+          `INSERT INTO send_keys (id,idempotency_key,preflight_id,value) VALUES (?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET value=excluded.value`,
+        )
+        .run(
+          `sk_${key}`,
+          key,
+          receipt.preflightId,
+          JSON.stringify({
+            id: `sk_${key}`,
+            idempotencyKey,
+            preflightId,
+            authorityEnvelopeId,
+            authorityRevision,
+            jobId,
+            applicationRecordId,
+            runId,
+            resultId,
+            outcome,
+            outcomeId: receipt.id,
+            status: uncertain ? "outcome_uncertain" : "resolved",
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+          }),
+        );
+      return receipt;
+    };
+    const save = (index: number, receipt: ReturnType<typeof record>) =>
+      store
+        .sql(
+          `UPDATE applications SET attempt=?, state=?, posting_closed=?, disposition=?,
+        submission_outcome_id=?, submission_outcome_json=? WHERE id=?`,
+        )
+        .run(
+          index === 2 ? 2 : 1,
+          index === 4 ? "uncertain" : "stopped",
+          Number(index === 2),
+          index === 3 ? "blocked" : null,
+          receipt.id,
+          JSON.stringify(receipt),
+          rows[index]!.id,
+        );
+    save(0, record(0, "first", "press"));
+    save(1, record(1, "second", "press"));
+    save(2, record(2, "fourth", "failed", false));
+    const siblings = ["one", "two", "three"];
+    for (const key of siblings) {
+      record(2, key, "press");
+      record(2, key, "checked", false);
+    }
+    save(3, record(3, "stale", "press"));
+    save(4, record(4, "current", "press"));
+    expect(tracker.counts()).toMatchObject({ needs_you: 4, not_sent: 1 });
+    const checked = record(3, "stale", "checked", false);
+    expect(tracker.counts()).toMatchObject({ needs_you: 3, not_sent: 2 });
+    for (const key of siblings) record(2, key, "undo");
+
+    const filters = { statuses: ["needs_you" as const] };
+    const active = tracker.list(filters);
+    expect(active).toMatchObject({
+      total: 4,
+      counts: { needs_you: 4, not_sent: 1, applying: 0 },
+    });
+    expect(
+      active.rows.every(
+        (r) => r.work === "uncertain" && r.status === "applying",
+      ),
+    ).toBe(true);
+    expect(tracker.selectedIds({ filter: filters, except: [] })).toEqual(
+      expect.arrayContaining(active.rows.map((r) => r.id)),
+    );
+    expect(tracker.list({ ...filters, text: "Northfield" }).total).toBe(4);
+    expect(tracker.list({ statuses: ["not_sent"] }).rows).toMatchObject([
+      { id: ids[3], work: "stopped" },
+    ]);
+    expect(apps.getSubmissionReceipt(rows[3]!.id)).toEqual(checked);
+    expect(apps.needsYou.counts().applicationActions).toBe(4);
+    const first = apps.listApplications({ state: "uncertain", limit: 2 });
+    const second = apps.listApplications({
+      state: "uncertain",
+      limit: 2,
+      cursor: first.nextCursor,
+    });
+    const actions = [...first.rows, ...second.rows];
+    expect(actions.map((row) => row.uncertainSendCount).sort()).toEqual([
+      1, 1, 1, 3,
+    ]);
+    const closed = rows[2]!;
+    expect(apps.getApplication(closed.id)).toMatchObject({
+      state: "closed",
+      attempt: 2,
+    });
+    const review = apps.getSendReview(closed.id)!;
+    expect([review.receipt!, ...review.others].map((r) => r.id).sort()).toEqual(
+      ["out_fourth_failed", "out_one_undo", "out_three_undo", "out_two_undo"],
+    );
+    expect(apps.canResolveUncertainSend(closed.id, review.receipt!)).toBe(true);
+    tracker.setArchived([closed.jobId], true);
+    expect(tracker.counts().needs_you).toBe(3);
+    expect(apps.needsYou.counts().applicationActions).toBe(3);
+    expect(apps.listApplications({ state: "uncertain" }).rows).toHaveLength(3);
+    expect(tracker.list({ archived: true, ...filters }).rows).toMatchObject([
+      { id: closed.jobId, work: "uncertain" },
+    ]);
+    const guards = createSendGuards(store);
+    for (const key of siblings) {
+      const prior = [review.receipt!, ...review.others].find(
+        (r) => r.idempotencyKey === key,
+      )!;
+      const outcome = SubmissionOutcomeRecordSchema.parse({
+        ...prior,
+        id: `out_${key}_rechecked`,
+        outcome: "not_submitted",
+        verifiedAt: at,
+        retry: { eligible: false, blockReason: "policy_decision" },
+      });
+      const result = await guards.resolveSubmissionOutcome({
+        expectedOutcomeId: prior.id,
+        expectedIdempotencyRevision: 1,
+        outcome,
+      });
+      expect(result.status).toBe("recorded");
+      expect(apps.resolveUncertainSend(closed.id, outcome)).toBe(true);
+    }
+    expect(apps.getSendReview(closed.id)?.uncertainCount).toBe(0);
+    expect(tracker.getRow(closed.jobId)).toMatchObject({
+      work: "closed",
+      archivedAt: expect.any(String),
+    });
+    expect(
+      store
+        .sql(
+          "SELECT state, posting_closed, submission_outcome_id FROM applications WHERE id=?",
+        )
+        .get(closed.id),
+    ).toEqual({
+      state: "stopped",
+      posting_closed: 1,
+      submission_outcome_id: "out_fourth_failed",
+    });
+    expect(store.sql("SELECT COUNT(*) AS n FROM send_outcomes").get()).toEqual({
+      n: 18,
+    });
+    const stopped = rows[0]!;
+    tracker.setArchived([stopped.jobId], true);
+    const prior = apps.getSubmissionReceipt(stopped.id)!;
+    const confirmed = SubmissionOutcomeRecordSchema.parse({
+      ...prior,
+      id: "out_first_verified",
+      outcome: "submitted",
+      verifiedAt: at,
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    expect(
+      (
+        await guards.resolveSubmissionOutcome({
+          expectedOutcomeId: prior.id,
+          expectedIdempotencyRevision: 1,
+          outcome: confirmed,
+        })
+      ).status,
+    ).toBe("recorded");
+    expect(tracker.getRow(stopped.jobId)).toMatchObject({
+      status: "applied",
+      archivedAt: expect.any(String),
+    });
+    expect(apps.getSubmissionReceipt(stopped.id)).toEqual(confirmed);
+  });
+
+  it("counts the full bulk selection beyond 1,000 across pages and searches", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 1030 }, (_, i) => job(i + 1)),
+    });
+    seedTrackerDemo(store, added);
+    const tracker = createTrackerStore(store);
+    tracker.setStatus(added.slice(0, 5), "interview");
+    const filter = { statuses: ["applied" as const], text: "Northfield" };
+    const first = tracker.list({ ...filter, limit: 50 });
+    expect(first).toMatchObject({ total: 1025, totalCapped: false });
+    expect(first.rows).toHaveLength(50);
+    expect(first.nextCursor).toBeTruthy();
+    expect(tracker.list({ ...filter, cursor: first.nextCursor }).total).toBe(
+      tracker.selectedIds({ filter, except: [] }).length,
+    );
+    expect(tracker.list().total).toBe(1030);
+    expect(tracker.list({ statuses: ["applied", "applied"] }).total).toBe(1025);
+  });
+
   it("tracks an application from Apply's queue to sent, and the job leaves Shortlisted", () => {
     const { store, tracker, ids, send } = sent(2);
     expect(tracker.counts().applying).toBe(2);

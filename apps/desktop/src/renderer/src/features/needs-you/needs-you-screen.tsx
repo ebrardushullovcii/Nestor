@@ -10,6 +10,7 @@ import {
 import { ChevronRight, Sparkles } from "lucide-react";
 import {
   normalizeEmployerKey,
+  type ApplicationListPage,
   type ApplicationRow,
   type EmployerNeedsYouSummary,
   type NeedsYouCounts,
@@ -49,6 +50,12 @@ import {
 } from "@renderer/features/job-lists";
 import { handoffText } from "./handoff-text";
 import { TaskPane, describeError } from "./task-pane";
+import {
+  AnswerProgress,
+  type AnswerFollowUp,
+  type AnswerRecipient,
+} from "./answer-progress";
+import { runTriage, useTriage, useUndoableAction } from "./use-triage";
 import { SavedAnswerPane } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
@@ -58,7 +65,13 @@ import {
   SavedAnswersLink,
   type NeedsYouView,
 } from "./needs-you-workbench-screen";
-import { countOpenNeedsYouTasks } from "./use-needs-you-count";
+import { onApplicationChanges } from "./application-changes";
+import {
+  beginNeedsYouPage,
+  countOpenNeedsYouTasks,
+  refreshNeedsYouCounts,
+  useNeedsYouCounts,
+} from "./use-needs-you-count";
 import { useNeedsSelection } from "./use-needs-selection";
 import {
   currentWorkItem,
@@ -212,113 +225,252 @@ function toWorkItem(row: NeedsYouTask | SiteRow): WorkItem {
 const plural = (count: number, one: string, many: string) =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
 
-/**
- * Filled forms waiting for the person's Send. They are not blocked, so they
- * are not counted in Needs you; they are listed so nothing waits unseen.
- */
-function useReadyForms() {
-  const [ready, setReady] = useState<{
-    rows: ApplicationRow[];
-    more: boolean;
-  }>({ rows: [], more: false });
-  useEffect(() => {
-    let live = true;
-    const read = async () => {
-      try {
-        const page = await window.nestor.jobFinder.listApplications({
-          state: "ready",
-          limit: 50,
+/** The list and workbench share these application queues. A late read
+ * must not bring a settled send or a closed form back onto the screen. */
+function useApplicationNeeds(state: "ready" | "uncertain") {
+  const [rows, setRows] = useState<ApplicationRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const latest = useRef(0);
+  const refresh = useCallback(async () => {
+    const read = ++latest.current;
+    const list = window.nestor.jobFinder?.listApplications;
+    if (!list) {
+      setLoading(false);
+      return;
+    }
+    try {
+      const next = new Map<number, ApplicationRow>();
+      let cursor: string | null = null;
+      do {
+        const page: ApplicationListPage = await list({
+          state,
+          limit: state === "ready" ? 50 : 20,
+          ...(cursor ? { cursor } : {}),
         });
-        const candidateRows = page.rows.filter(
-          (row) => row.state === "ready" && !isUnfilledDeclinedApplication(row),
-        );
-        const getDetails = window.nestor.jobFinder.getApplicationDetails;
-        const rows =
-          typeof getDetails === "function" && candidateRows.length > 0
-            ? (
-                await Promise.all(
-                  candidateRows.map(async (row) => {
-                    try {
-                      const details = await getDetails({ id: row.id });
-                      return details && isUnfilledDeclinedApplication(details)
-                        ? null
-                        : row;
-                    } catch {
-                      return row;
-                    }
-                  }),
-                )
-              ).filter((row): row is ApplicationRow => row !== null)
-            : candidateRows;
-        if (live) setReady({ rows, more: page.nextCursor !== null });
-      } catch {
-        /* Keep the last list; the next change reads again. */
-      }
-    };
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "application") void read();
-    });
-    void read();
+        if (read !== latest.current) return;
+        for (const row of page.rows)
+          if (
+            (row.state === state ||
+              (state === "uncertain" && row.uncertainSendCount)) &&
+            !row.unfilledReady &&
+            !isUnfilledDeclinedApplication(row)
+          )
+            next.set(row.id, row);
+        cursor = page.nextCursor;
+      } while (cursor);
+      setRows([...next.values()]);
+      setError(null);
+    } catch (failure) {
+      if (read === latest.current) setError(describeError(failure));
+    } finally {
+      if (read === latest.current) setLoading(false);
+    }
+  }, [state]);
+  useEffect(() => {
+    const unsubscribe = onApplicationChanges(refresh, () => latest.current++, [
+      "tracker",
+    ]);
+    void refresh();
     return () => {
-      live = false;
+      latest.current++;
       unsubscribe();
     };
+  }, [refresh]);
+  const remove = useCallback((id: number) => {
+    latest.current++;
+    setRows((previous) => previous.filter((row) => row.id !== id));
   }, []);
-  return ready;
+  return { rows, loading, error, remove, refresh };
 }
 
-/**
- * Sends Nestor pressed without site confirmation. Surfaced here so they do
- * not sit forgotten in Applications; settling them never sends anything.
- */
-function useUncertainSends() {
-  const [uncertain, setUncertain] = useState<{
-    rows: ApplicationRow[];
-    more: boolean;
-  }>({ rows: [], more: false });
-  const readRef = useRef<() => Promise<void>>(() => Promise.resolve());
-  useEffect(() => {
-    let live = true;
-    const read = async () => {
-      const listApplications = window.nestor.jobFinder?.listApplications;
-      if (typeof listApplications !== "function") return;
-      try {
-        const page = await listApplications({
-          state: "uncertain",
-          limit: 20,
+function useOpenReady() {
+  const { showToast } = useToast();
+  const [opening, setOpening] = useState<number | null>(null);
+  const openReady = async (id: number) => {
+    setOpening(id);
+    try {
+      if (!(await openPreparedApplication(id, showToast)))
+        showToast({
+          title: "This form is no longer open. Find it in Applications.",
+          tone: "warning",
         });
-        const rows = page.rows.filter((row) => row.state === "uncertain");
-        if (live) setUncertain({ rows, more: page.nextCursor !== null });
-      } catch {
-        /* Keep the last list; the next change reads again. */
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setOpening(null);
+    }
+  };
+  return { opening, openReady };
+}
+
+type NeedsViewProps = {
+  onView: (view: NeedsYouView) => void;
+  followUp: AnswerFollowUp;
+};
+
+// Keep a live progress row until the corresponding action is actually visible.
+// A later send or a new question can move it back out of these queues.
+function useAnsweredQueues(
+  recipients: readonly AnswerRecipient[],
+  uncertain: ApplicationRow[],
+  ready?: ApplicationRow[],
+) {
+  return useMemo(() => {
+    const answered = new Map(recipients.map((role) => [role.id, role.jobId]));
+    const shown = new Set<number>();
+    const recentFirst = (rows: ApplicationRow[]) => {
+      if (!answered.size) return rows;
+      const recent = [];
+      const rest = [];
+      for (const row of rows) {
+        if (answered.get(row.id) === row.jobId) {
+          shown.add(row.id);
+          recent.push(row);
+        } else rest.push(row);
       }
+      return recent.length ? [...recent, ...rest] : rows;
     };
-    readRef.current = read;
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "application") void read();
-    });
-    void read();
-    return () => {
-      live = false;
-      readRef.current = () => Promise.resolve();
-      unsubscribe();
+    return {
+      ready: recentFirst(ready ?? []),
+      uncertain: recentFirst(uncertain),
+      shown,
+      progress: shown.size
+        ? recipients.filter((role) => !shown.has(role.id))
+        : recipients,
     };
-  }, []);
-  const remove = useCallback((id: number) => {
-    setUncertain((previous) => ({
-      ...previous,
-      rows: previous.rows.filter((row) => row.id !== id),
-    }));
-  }, []);
-  const refresh = useCallback(() => {
-    void readRef.current();
-  }, []);
-  return { ...uncertain, remove, refresh };
+  }, [recipients, uncertain, ready]);
+}
+
+function Workbench(
+  props: NeedsViewProps & {
+    byApplication: boolean;
+    workbench: ReturnType<typeof useTriage>;
+  },
+) {
+  const ready = useApplicationNeeds("ready");
+  const uncertain = useApplicationNeeds("uncertain");
+  const queues = useAnsweredQueues(
+    props.followUp.recipients,
+    uncertain.rows,
+    ready.rows,
+  );
+  const { opening, openReady } = useOpenReady();
+  const navigate = useNavigate();
+  const review = (jobId: number) =>
+    void navigate(`/job-finder/applications?jobId=${jobId}`);
+  const pending = ready.loading || uncertain.loading;
+  const failed = ready.error || uncertain.error;
+  return (
+    <NeedsYouWorkbenchScreen
+      workbench={props.workbench}
+      key={props.byApplication ? "application" : "workbench"}
+      byApplication={props.byApplication}
+      followUp={
+        props.byApplication
+          ? props.followUp
+          : { ...props.followUp, recipients: queues.progress }
+      }
+      applicationCount={
+        pending || failed ? null : ready.rows.length + uncertain.rows.length
+      }
+      onView={props.onView}
+      applicationNeeds={
+        pending || failed || ready.rows.length || uncertain.rows.length ? (
+          <div className="grid min-w-0 gap-4">
+            {failed ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center gap-2 text-sm"
+              >
+                Couldn’t refresh applications. {failed}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void ready.refresh();
+                    void uncertain.refresh();
+                  }}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : pending ? (
+              <p role="status" className="text-sm text-foreground-soft">
+                Checking applications…
+              </p>
+            ) : null}
+            {uncertain.rows.length ? (
+              <UncertainSendsCard
+                rows={queues.uncertain}
+                answered={queues.shown}
+                onOpen={review}
+                onRefresh={() => void uncertain.refresh()}
+                onSettled={uncertain.remove}
+              />
+            ) : null}
+            {ready.rows.length ? (
+              <section
+                aria-label="Ready for you to send"
+                data-needs-group="ready"
+                className="grid min-w-0 gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
+              >
+                <h2 className="font-medium">
+                  Ready to send · {ready.rows.length}
+                </h2>
+                <ul className="grid max-h-[min(22rem,40vh)] min-w-0 divide-y divide-(--surface-panel-border) overflow-y-auto">
+                  {queues.ready.map((row) => (
+                    <li
+                      key={row.id}
+                      data-ready-application-id={row.id}
+                      data-answer-application={
+                        queues.shown.has(row.id) ? row.id : undefined
+                      }
+                      className="flex min-w-0 flex-wrap items-center gap-2 py-2"
+                    >
+                      <div className="min-w-0 flex-1 basis-52 text-sm [overflow-wrap:anywhere]">
+                        <p>
+                          {[row.company, row.title].filter(Boolean).join(" · ")}
+                        </p>
+                        {queues.shown.has(row.id) ? (
+                          <p className="font-medium" role="status">
+                            Ready to review
+                          </p>
+                        ) : null}
+                        {row.error ? (
+                          <p className="text-xs text-foreground-soft">
+                            {handoffText(row.error, null)}
+                          </p>
+                        ) : null}
+                      </div>
+                      <Button size="sm" onClick={() => review(row.jobId)}>
+                        Review application
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        pending={opening === row.id}
+                        disabled={opening !== null}
+                        onClick={() => void openReady(row.id)}
+                      >
+                        Open form
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </div>
+        ) : null
+      }
+    />
+  );
 }
 
 function UncertainSendsCard(props: {
+  compact?: boolean;
   rows: readonly ApplicationRow[];
-  more: boolean;
+  answered: ReadonlySet<number>;
   onOpen: (jobId: number) => void;
   onSettled: (id: number) => void;
   onRefresh: () => void;
@@ -346,8 +498,16 @@ function UncertainSendsCard(props: {
       stopAllRef.current = true;
     };
   }, []);
-  const label = `${props.rows.length}${props.more ? "+" : ""}`;
+  const sendCount = props.rows.reduce(
+    (total, row) => total + (row.uncertainSendCount ?? 1),
+    0,
+  );
+  const label =
+    sendCount === props.rows.length
+      ? sendCount
+      : `${sendCount} across ${plural(props.rows.length, "application", "applications")}`;
   const busy = settling !== null || checkingId !== null || checkingAll !== null;
+  const [expanded, setExpanded] = useState(false);
 
   async function settle(id: number, sent: boolean) {
     const resolve =
@@ -518,8 +678,8 @@ function UncertainSendsCard(props: {
       ].filter(Boolean);
       showToast({
         title: stopAllRef.current
-          ? `Stopped after checking ${completed} of ${targets.length} uncertain sends.`
-          : `Checked ${completed} uncertain ${completed === 1 ? "send" : "sends"}.`,
+          ? `Stopped after checking ${completed} of ${targets.length} applications.`
+          : `Checked ${plural(completed, "application", "applications")}.`,
         ...(parts.length > 0 ? { description: parts.join(" · ") } : {}),
         tone:
           stillUncertain > 0 || failed > 0 || stopAllRef.current
@@ -531,6 +691,7 @@ function UncertainSendsCard(props: {
     }
   }
 
+  const showReceipts = !props.compact || expanded || busy;
   return (
     <section
       aria-label="Check uncertain sends"
@@ -542,13 +703,26 @@ function UncertainSendsCard(props: {
           <h2 className="text-sm font-medium text-foreground">
             Check uncertain sends ({label})
           </h2>
+          {showReceipts ? (
           <p className="text-xs text-foreground-soft">
-            Nestor pressed send, but the site did not confirm receipt. Let AI
-            check your email and the employer site, or mark each one — Nestor
-            will not send them again by itself.
+            Check your email and the employer site with AI, or mark what you
+            verified. Each answer covers all unconfirmed sends for that
+            application. Checking won’t send it again.
           </p>
+          ) : null}
         </div>
-        {props.rows.length > 1 ? (
+        {props.compact ? (
+          <Button
+            aria-expanded={showReceipts}
+            disabled={busy}
+            size="toolbar"
+            variant="ghost"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {showReceipts ? "Hide receipts" : "Show receipts"}
+          </Button>
+        ) : null}
+        {showReceipts && props.rows.length > 1 ? (
           <div className="flex shrink-0 items-center gap-2">
             {checkingAll ? (
               <>
@@ -588,6 +762,7 @@ function UncertainSendsCard(props: {
           </div>
         ) : null}
       </div>
+      {showReceipts ? (
       <ul
         className="m-0 flex max-h-[min(28rem,50vh)] list-none flex-col divide-y divide-(--surface-panel-border) overflow-y-auto p-0 pr-1"
         data-uncertain-list
@@ -604,6 +779,9 @@ function UncertainSendsCard(props: {
               key={row.id}
               className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
               data-uncertain-application-id={row.id}
+              data-answer-application={
+                props.answered.has(row.id) ? row.id : undefined
+              }
             >
               <div className="grid min-w-0 flex-1 gap-0.5">
                 <span
@@ -612,6 +790,20 @@ function UncertainSendsCard(props: {
                 >
                   {itemLabel}
                 </span>
+                {row.uncertainSendCount ? (
+                  <span className="text-xs text-foreground-soft">
+                    {row.state === "closed"
+                      ? "Posting closed · "
+                      : row.state === "stopped"
+                        ? "Stopped · "
+                        : ""}
+                    {plural(
+                      row.uncertainSendCount,
+                      "unconfirmed send",
+                      "unconfirmed sends",
+                    )}
+                  </span>
+                ) : null}
                 {finding ? (
                   <span className="text-xs text-foreground-soft">
                     {finding}
@@ -660,6 +852,7 @@ function UncertainSendsCard(props: {
           );
         })}
       </ul>
+      ) : null}
     </section>
   );
 }
@@ -714,27 +907,80 @@ function GroupHeader(props: {
  * Assistant view, or `?view=list` opens the full list of items.
  */
 export function NeedsYouScreen() {
+  const [recent, setRecent] = useState<AnswerRecipient[]>([]);
+  const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const view = searchParams.get("view");
   const list =
     view === "list" ||
     (view !== "workbench" &&
+      view !== "application" &&
       ["kind", "employer", "needs"].some((key) => searchParams.has(key)));
+  const workbench = useTriage(list);
+  const { progress, refresh } = workbench;
+  // Show the reply right away, including a partial answer which hasn't
+  // queued a run. Once queued, SQLite owns its lifetime, including Undo.
+  useEffect(() => {
+    if (!progress.length || !recent.length) return;
+    const persisted = new Set(progress.map((role) => role.id));
+    const remaining = recent.filter((role) => !persisted.has(role.id));
+    if (remaining.length !== recent.length) setRecent(remaining);
+  }, [progress, recent]);
+  const recipients = useMemo(() => {
+    if (!recent.length) return progress;
+    const merged = new Map(recent.map((role) => [role.id, role]));
+    for (const role of progress) merged.set(role.id, role);
+    return [...merged.values()];
+  }, [recent, progress]);
+  const dismiss = (shown: readonly AnswerRecipient[]) => {
+    // The first frame after saving can precede the workbench refresh.
+    // Dismiss only these updates, never a separate Review or receipt card.
+    const hide = async () => {
+      const missing = new Set(
+        shown.filter((r) => !r.progressId).map((r) => r.id),
+      );
+      const progressIds = shown.flatMap((r) =>
+        r.progressId ? [r.progressId] : [],
+      );
+      if (missing.size) {
+        for (const row of await runTriage("answer_progress", {}))
+          if (missing.has(row.id)) progressIds.push(row.progressId);
+      }
+      if (progressIds.length)
+        await runTriage("dismiss_answer_progress", { progressIds });
+      setRecent((current) => current.filter((role) => !shown.includes(role)));
+      await refresh();
+    };
+    void hide().catch((reason: unknown) =>
+      showToast({
+        title:
+          "Couldn’t dismiss application progress. " + describeError(reason),
+        tone: "warning",
+      }),
+    );
+  };
+  const followUp = { recipients, setRecipients: setRecent, dismiss };
   const onView = useCallback(
     (next: NeedsYouView) =>
       setSearchParams(
-        next === "list" ? new URLSearchParams({ view: "list" }) : {},
+        next === "workbench" ? {} : new URLSearchParams({ view: next }),
       ),
     [setSearchParams],
   );
   return list ? (
-    <NeedsYouList onView={onView} />
+    <NeedsYouList onView={onView} followUp={followUp} />
   ) : (
-    <NeedsYouWorkbenchScreen onView={onView} />
+    <Workbench
+      workbench={workbench}
+      byApplication={view === "application"}
+      onView={onView}
+      followUp={followUp}
+    />
   );
 }
 
-function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
+function NeedsYouList(props: NeedsViewProps) {
+  const { recipients, setRecipients } = props.followUp;
   const { showToast } = useToast();
   const [tab, setTab] = useState<"tasks" | "saved">("tasks");
   const [searchParams, setRouteParams] = useSearchParams();
@@ -783,51 +1029,11 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
   const [creating, setCreating] = useState(false);
   const navigateTo = useNavigate();
   const pinned = useRef<number | null>(null);
-  const [counts, setCounts] = useState(EMPTY_COUNTS);
+  const snapshot = useNeedsYouCounts();
+  const counts = snapshot ?? EMPTY_COUNTS;
   const accountNeeds = useAiAccountNeeds();
   // Until the counts are read they are unknown ("–"), never 0.
-  const [countsKnown, setCountsKnown] = useState(false);
-  // Read the counts again (Try again on the list reads them with it).
-  const refreshCounts = useRef<() => void>(() => undefined);
-  useEffect(() => {
-    let live = true;
-    let reading = false;
-    let again = false;
-    const refresh = async () => {
-      if (reading) {
-        again = true;
-        return;
-      }
-      reading = true;
-      try {
-        do {
-          again = false;
-          const value = await window.nestor.needsYou.run(
-            "needs_you_counts",
-            {},
-          );
-          if (live) {
-            setCounts(value);
-            setCountsKnown(true);
-          }
-        } while (live && again);
-      } catch {
-        /* A later store change retries the read; keep the last known count. */
-      } finally {
-        reading = false;
-      }
-    };
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "application") void refresh();
-    });
-    refreshCounts.current = () => void refresh();
-    void refresh();
-    return () => {
-      live = false;
-      refreshCounts.current = () => undefined;
-      unsubscribe();
-    };
-  }, []);
+  const countsKnown = snapshot !== null;
   const list = useStoreList<
     Item,
     NeedsYouCounts,
@@ -840,6 +1046,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     load: async ({ cursor, limit }) => {
       const after = cursor ? Number(cursor) : 0;
       if (tab === "tasks") {
+        const publishCounts = beginNeedsYouPage();
         const page = await window.nestor.needsYou.run("list_needs_you", {
           after,
           limit,
@@ -848,6 +1055,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
           ...(employer ? { employer } : {}),
           group: "applications",
         });
+        publishCounts(page.counts);
         return {
           ...page,
           nextCursor: page.nextCursor === null ? null : String(page.nextCursor),
@@ -866,11 +1074,12 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
       };
     },
   });
+  const undoable = useUndoableAction(list.refresh);
   const employerSummaries = list.employerSummaries ?? [];
   // A list read that lands while the counts are still unknown reads them
   // again too, so a recovered list never sits under "–" tabs.
   useEffect(() => {
-    if (list.countsKnown && !countsKnown) refreshCounts.current();
+    if (list.countsKnown && !countsKnown) void refreshNeedsYouCounts();
   }, [list.countsKnown, list.rows, countsKnown]);
   // Sign-ins for job sites search could not read, after the items holding
   // up applications; sites on one host merge into one row.
@@ -931,8 +1140,8 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     if (sitesPending && !sites.loading) void loadMoreSites();
   }, [sitesPending, sites.loading, sites.rows, loadMoreSites]);
   const siteCount = sites.nextCursor === null ? siteRows.length : sites.total;
-  const ready = useReadyForms();
-  const uncertain = useUncertainSends();
+  const ready = useApplicationNeeds("ready");
+  const uncertain = useApplicationNeeds("uncertain");
   const { walk, checks } = useWorkThrough();
   const walkItem = currentWorkItem(walk);
   const walkThroughState = useRef(walk);
@@ -986,7 +1195,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     current: { tab, text, kind },
     setSelection,
     setFocus: (id) => {
-      activate(id);
+      openRow(id);
       pinned.current = id;
     },
     applyView: (view) => {
@@ -1009,9 +1218,9 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     walkItem?.kind === "task" && !walk?.paused ? walkItem.id : null;
   useEffect(() => {
     if (walkTaskId === null) return;
-    activate(walkTaskId);
+    openRow(walkTaskId);
     pinned.current = walkTaskId;
-  }, [walkTaskId, activate]);
+  }, [walkTaskId, openRow]);
   const toggle = (id: number, shift: boolean) =>
     setSelection((value) => toggleSelection(value, id, shift, rows));
   const resolvedSelection = useNeedsSelection({
@@ -1074,7 +1283,12 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     total,
   };
   const resolved = useCallback(
-    (id: number, message: string) => {
+    (
+      id: number,
+      message: string,
+      answer?: { roles: AnswerRecipient[]; failedStart: boolean },
+    ) => {
+      if (answer) setRecipients(answer.roles);
       const { list, rows, selection } = latest.current;
       const next =
         rows.find((row) => row.id !== id && isSelected(selection, row.id)) ??
@@ -1094,10 +1308,13 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
               ids: new Set([...value.ids].filter((value) => value !== id)),
             },
       );
-      showToast({ title: message, tone: "success" });
+      showToast({
+        title: message,
+        tone: answer?.failedStart ? "warning" : "success",
+      });
       void list.refresh();
     },
-    [showToast],
+    [showToast, setRecipients],
   );
   async function forget(ids: number[], everything = false) {
     const { forgotten } = await window.nestor.needsYou.run(
@@ -1147,35 +1364,32 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     workThrough.start(items);
   }
   const totalTasks = countOpenNeedsYouTasks(counts);
-  const openReady = (id: number) =>
-    void openPreparedApplication(id, showToast)
-      .then((opened) => {
-        if (!opened)
-          showToast({
-            title: "This form is no longer open. Find it in Applications.",
-            tone: "warning",
-          });
-      })
-      .catch((error: unknown) =>
-        showToast({ title: describeError(error), tone: "warning" }),
+  const applicationCount =
+    ready.loading || uncertain.loading || ready.error || uncertain.error
+      ? counts.applicationActions
+      : ready.rows.length + uncertain.rows.length;
+  const allItems = totalTasks + accountNeeds.length + (applicationCount ?? 0);
+  const allItemsKnown = countsKnown && applicationCount !== undefined;
+  const { openReady } = useOpenReady();
+  const [visibleReadyRows, visibleUncertainRows] = useMemo(() => {
+    if (!employer) return [ready.rows, uncertain.rows] as const;
+    const employerFilterKey = normalizeEmployerKey(employer);
+    const matches = (row: ApplicationRow) => {
+      const trimmed = row.company?.trim() ?? "";
+      if (!trimmed) return false;
+      if (trimmed.toLowerCase() === employer.toLowerCase()) return true;
+      return Boolean(
+        employerFilterKey &&
+        normalizeEmployerKey(trimmed) === employerFilterKey,
       );
-  const employerFilterKey = employer ? normalizeEmployerKey(employer) : "";
-  const matchesEmployerFilter = (company: string | null | undefined) => {
-    if (!employer) return true;
-    const trimmed = company?.trim() ?? "";
-    if (!trimmed) return false;
-    if (trimmed.toLowerCase() === employer.toLowerCase()) return true;
-    const companyKey = normalizeEmployerKey(trimmed);
-    return Boolean(
-      employerFilterKey && companyKey && companyKey === employerFilterKey,
-    );
-  };
-  const visibleReadyRows = employer
-    ? ready.rows.filter((row) => matchesEmployerFilter(row.company))
-    : ready.rows;
-  const visibleUncertainRows = employer
-    ? uncertain.rows.filter((row) => matchesEmployerFilter(row.company))
-    : uncertain.rows;
+    };
+    return [
+      ready.rows.filter(matches),
+      uncertain.rows.filter(matches),
+    ] as const;
+  }, [ready.rows, uncertain.rows, employer]);
+  // Here the ready list selects a side pane. Keep its direct review shortcut.
+  const queues = useAnsweredQueues(recipients, visibleUncertainRows);
   // A form that was sent or stopped leaves the list, and its details with it.
   const readyRow =
     tab === "tasks" && readyId !== null
@@ -1188,9 +1402,9 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     sheet.openIfStacked();
   };
   const readyCount = visibleReadyRows.length;
-  const readyLabel = `${readyCount}${!employer && ready.more ? "+" : ""}`;
+  const readyLabel = readyCount.toLocaleString();
   const uncertainCount = visibleUncertainRows.length;
-  const uncertainLabel = `${uncertainCount}${!employer && uncertain.more ? "+" : ""}`;
+  const uncertainLabel = uncertainCount.toLocaleString();
   const walkSites = () =>
     workThrough.start(siteRows.map((row) => toWorkItem(row)));
   const sitesHeader = (inList: boolean) => (
@@ -1211,9 +1425,8 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     />
   );
   const showGroups = tab === "tasks" && !text && !employer;
-  // The list's count in the tab's own terms: the items holding things up
-  // (the same number as the tab and the header badge), and the filled-in
-  // forms as their own collection beside it.
+  // The list also includes parked tasks. Ready and uncertain forms have
+  // their own sections and do not participate in task pagination.
   // Until the counts are read, the rows read so far are the only count
   // there is: never an all-clear beside items that wait.
   const blocked = text || kind || employer || !countsKnown ? total : totalTasks;
@@ -1224,9 +1437,17 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
           ? list.loading
             ? "Reading what needs you…"
             : "Not read yet"
-          : blocked + (employer ? 0 : accountNeeds.length) === 0
-            ? "Nothing needs you"
-            : `${plural(blocked + (employer ? 0 : accountNeeds.length), "item needs", "items need")} you`}
+          : !text &&
+              !kind &&
+              !employer &&
+              allItemsKnown &&
+              (counts.parked || readyCount || uncertainCount)
+            ? `${plural(allItems, "item", "items")}${counts.parked ? ` · ${counts.parked} parked` : ""}`
+            : blocked + (employer ? 0 : accountNeeds.length) === 0
+              ? readyCount || uncertainCount
+                ? "No blocked steps"
+                : "Nothing needs you"
+              : `${plural(blocked + (employer ? 0 : accountNeeds.length), "item needs", "items need")} you`}
         {/* The badge counts every waiting item; sign-ins on one host are
             one row and one step: say how many Work through takes when the
             two differ. */}
@@ -1248,6 +1469,8 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
         {plural(total, "saved answer", "saved answers")}
       </span>
     );
+  const showingSheet =
+    sheet.open && (activeId !== null || creating || Boolean(readyRow));
   const footer =
     tab !== "tasks" ? null : (
       <>
@@ -1353,23 +1576,26 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
             variant="tabs"
             value={tab}
             onValueChange={(value) =>
-              value === "workbench" ? props.onView("workbench") : setTab(value)
+              value === "workbench" || value === "application"
+                ? props.onView(value)
+                : setTab(value)
             }
             options={[
               { value: "workbench" as const, label: "Workbench" },
+              { value: "application" as const, label: "By application" },
               {
                 value: "tasks",
                 label: (
                   <span className="flex items-center gap-1.5">
                     All items
                     <CountFigure
-                      count={totalTasks + accountNeeds.length}
-                      known={countsKnown}
+                      count={allItems}
+                      known={allItemsKnown}
                       slot="needs-you:tasks"
                     />
                   </span>
                 ),
-                ariaLabel: `All items ${countText(totalTasks + accountNeeds.length, countsKnown)}`,
+                ariaLabel: `All items ${countText(allItems, allItemsKnown)}`,
               },
               // Saved answers live in Profile › Answers; an Assistant link
               // to the full manager still opens it here.
@@ -1393,6 +1619,12 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                 : []),
             ]}
           />
+          {tab === "tasks" && (
+            <AnswerProgress
+              recipients={queues.progress}
+              onDismiss={() => props.followUp.dismiss(queues.progress)}
+            />
+          )}
           {tab === "tasks"
             ? accountNeeds.map((need) => (
                 <AiAccountNeedItem
@@ -1406,16 +1638,17 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
             : null}
           {tab === "tasks" && uncertainCount > 0 ? (
             <UncertainSendsCard
-              more={!employer && uncertain.more}
+              compact={showingSheet || searchParams.has("stepId") || list.total > 0}
               onOpen={(jobId) =>
                 void navigateTo(`/job-finder/applications?jobId=${jobId}`)
               }
-              onRefresh={uncertain.refresh}
+              onRefresh={() => void uncertain.refresh()}
               onSettled={uncertain.remove}
-              rows={visibleUncertainRows}
+              rows={queues.uncertain}
+              answered={queues.shown}
             />
           ) : null}
-          {tab === "tasks" && (employerSummaries.length > 0 || employer) ? (
+          {tab === "tasks" && !showingSheet && (employerSummaries.length > 0 || employer) ? (
             <div
               aria-label="Filter by employer"
               className="flex flex-wrap items-center gap-1.5"
@@ -1444,7 +1677,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                     title={`${entry.company}: ${entry.openTaskCount} unresolved across ${entry.waitingApplicationCount} waiting ${entry.waitingApplicationCount === 1 ? "application" : "applications"}`}
                     variant={selected ? "primary" : "outline"}
                   >
-                    {`${entry.company} · ${entry.openTaskCount} (${entry.waitingApplicationCount})`}
+                    {`${entry.company} · ${entry.openTaskCount} ${entry.openTaskCount === 1 ? "step" : "steps"}`}
                   </Button>
                 );
               })}
@@ -1549,8 +1782,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
     >
       <ListDetailLayout
         sheet={{
-          open:
-            sheet.open && (activeId !== null || creating || Boolean(readyRow)),
+          open: showingSheet,
           onClose: sheet.close,
         }}
         list={
@@ -1575,7 +1807,7 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
               // and tabs never stay behind the rows they describe.
               void list.refresh();
               void sites.refresh();
-              refreshCounts.current();
+              void refreshNeedsYouCounts();
             }}
             hasMore={
               !editing &&
@@ -1714,15 +1946,15 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                 >
                   <p>
                     Nothing is blocked.{" "}
-                    {readyCount === 1 && !ready.more
+                    {readyCount === 1
                       ? "1 application is"
                       : `${readyLabel} applications are`}{" "}
                     filled in and waiting for your Send, listed below.
                   </p>
                   <Button
                     onClick={() => {
-                      selectReady(ready.rows[0]!.id);
-                      openReady(ready.rows[0]!.id);
+                      selectReady(visibleReadyRows[0]!.id);
+                      void openReady(visibleReadyRows[0]!.id);
                     }}
                     size="sm"
                   >
@@ -1839,9 +2071,11 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
                         ? row.needsConfirmation
                           ? "Review saved answer"
                           : row.preview
-                        : row.blockedUrl
-                          ? "Blocked"
-                          : KIND[row.kind]
+                        : row.parkedAt
+                          ? "Parked"
+                          : row.blockedUrl
+                            ? "Blocked"
+                            : KIND[row.kind]
                     }
                     onActivate={openRow}
                     onToggle={toggle}
@@ -1907,10 +2141,31 @@ function NeedsYouList(props: { onView: (view: NeedsYouView) => void }) {
               </section>
             ) : tab === "tasks" ? (
               <TaskPane
-                key={`task:${activeId}`}
+                key={`task:${activeId}:${searchParams.get("applicationId") ?? ""}`}
                 id={activeId}
+                forApplicationId={
+                  Number(searchParams.get("stepId")) === activeId
+                    ? Number(searchParams.get("applicationId")) || null
+                    : null
+                }
                 onEditing={setEditing}
                 onMissing={missing}
+                onPark={async (id, parked) => {
+                  const result = await undoable(
+                    () =>
+                      runTriage("park_needs_you", { taskIds: [id], parked }),
+                    ({ changed }) =>
+                      !changed
+                        ? {
+                            title: "This item already changed.",
+                            tone: "warning",
+                          }
+                        : parked
+                          ? "Parked for later."
+                          : "Back in Needs you.",
+                  );
+                  return result !== null;
+                }}
                 onResolved={resolved}
               />
             ) : (

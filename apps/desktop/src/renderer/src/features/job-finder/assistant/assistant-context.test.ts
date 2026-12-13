@@ -39,10 +39,7 @@ describe("assistant context capture", () => {
       label: null,
     });
     expect(
-      focusFromLocation(
-        "/job-finder/applications",
-        "?jobId=7",
-      ),
+      focusFromLocation("/job-finder/applications", "?jobId=7"),
     ).toMatchObject({ kind: "application", id: "7" });
     expect(
       focusFromLocation("/job-finder/review-queue/job_2/resume", ""),
@@ -119,6 +116,30 @@ describe("assistant context capture", () => {
       now: NOW,
     });
     expect(reference.screen).toBe("browser");
+  });
+
+  it("keeps every job explicitly attached to a research message", () => {
+    const mentions = Array.from({ length: 53 }, (_, i) => ({
+      id: String(i + 1),
+      kind: "job" as const,
+      label: "Role " + (i + 1),
+    }));
+    const context = composeContextReference({
+      pathname: "/job-finder/discovery",
+      search: "",
+      patches: [],
+      browser: null,
+      selectedText: null,
+      mentions,
+      attachments: [],
+      now: NOW,
+    });
+    const message = AssistantSendMessageInputSchema.parse({
+      clientMessageId: "comparison",
+      text: "Compare these openings",
+      context,
+    });
+    expect(message.context?.mentions).toEqual(mentions);
   });
 
   it("keeps a long scrolled list and long page labels within what a message accepts", () => {

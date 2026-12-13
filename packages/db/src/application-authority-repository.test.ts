@@ -8,7 +8,7 @@ import {
   SubmissionOutcomeRecordSchema,
   SubmissionPreflightRecordSchema,
 } from "@nestor/contracts";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -992,6 +992,94 @@ describe("send guards in the job store", () => {
       expect.objectContaining({ outcome: "outcome_uncertain" }),
     ]);
     file.close();
+  });
+
+  test("validates only matching send history rows for indexed lookups and sees later revisions", async () => {
+    const store = openJobStore(":memory:");
+    const repository = createSendGuards(store);
+    const fixtures = Array.from({ length: 12 }, (_, i) => {
+      const { preflight, marker } = createAuthorityFixture(
+        String(i),
+        "autonomous_submit",
+      );
+      const receipt = createOperatorResolution(preflight, "submitted");
+      const key = SubmissionIdempotencyRecordSchema.parse({
+        ...marker,
+        status: "resolved",
+        revision: 3,
+        createdAt: at,
+        updatedAt: verifiedAt,
+        outcomeId: receipt.id,
+        outcome: "submitted",
+        revokedAt: null,
+      });
+      store
+        .sql("INSERT INTO send_preflights VALUES (?,?,?)")
+        .run(preflight.id, preflight.idempotencyKey, JSON.stringify(preflight));
+      store
+        .sql("INSERT INTO send_keys VALUES (?,?,?,?)")
+        .run(key.id, key.idempotencyKey, key.preflightId, JSON.stringify(key));
+      store
+        .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+        .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+      return { preflight, key, receipt };
+    });
+    const preflights = vi.spyOn(SubmissionPreflightRecordSchema, "parse");
+    const keys = vi.spyOn(SubmissionIdempotencyRecordSchema, "parse");
+    const outcomes = vi.spyOn(SubmissionOutcomeRecordSchema, "parse");
+    try {
+      for (const { preflight, key, receipt } of fixtures) {
+        expect(
+          await repository.getSubmissionPreflightRecord(preflight.id),
+        ).toEqual(preflight);
+        expect(
+          await repository.getSubmissionIdempotencyRecord(key.idempotencyKey),
+        ).toEqual(key);
+        expect(
+          await repository.listSubmissionIdempotencyRecords({
+            preflightId: key.preflightId,
+          }),
+        ).toEqual([key]);
+        expect(
+          await repository.listSubmissionOutcomeRecords({
+            jobId: receipt.jobId,
+          }),
+        ).toEqual([receipt]);
+        expect(await repository.getSubmissionOutcomeRecord(receipt.id)).toEqual(
+          receipt,
+        );
+      }
+      expect(
+        [preflights, keys, outcomes].map((spy) => spy.mock.calls.length),
+      ).toEqual([12, 24, 24]);
+      const { preflight, key, receipt } = fixtures[0]!;
+      const revised = createOutcome(preflight, "outcome_uncertain");
+      expect(
+        await repository.resolveSubmissionOutcome({
+          expectedOutcomeId: receipt.id,
+          expectedIdempotencyRevision: 3,
+          outcome: revised,
+          revisedAt: verifiedAt,
+        }),
+      ).toMatchObject({ status: "recorded" });
+      expect(
+        await repository.getSubmissionIdempotencyRecord(key.idempotencyKey),
+      ).toMatchObject({ revision: 4, outcomeId: revised.id });
+      expect(
+        await repository.listSubmissionOutcomeRecords({ jobId: receipt.jobId }),
+      ).toEqual([receipt, revised]);
+      store
+        .sql("UPDATE send_preflights SET value='{}' WHERE id=?")
+        .run(preflight.id);
+      await expect(
+        repository.getSubmissionPreflightRecord(preflight.id),
+      ).rejects.toThrow();
+    } finally {
+      preflights.mockRestore();
+      keys.mockRestore();
+      outcomes.mockRestore();
+      store.close();
+    }
   });
 
   test("rewrites only the rows a change touched", async () => {

@@ -45,7 +45,7 @@ import {
 } from "@nestor/contracts";
 import { readSavedApplicationAnswers } from "@nestor/db/applications";
 import { readProfileWithRevision, type SendGuards } from "@nestor/db/job-store";
-import { applicationIdentity } from "@nestor/job-finder/applications";
+import { applicationIdentity } from "@nestor/job-finder/application-identity";
 import { getJobStore } from "../job-store";
 import { getSendGuards } from "../send-guards";
 import { getApplicationStore } from "./application-store";

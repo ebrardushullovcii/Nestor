@@ -2,7 +2,6 @@ import {
   TRACKER_STATUS_LABEL,
   matchesAssistantListView,
   trackerFilterStatusValues,
-  type TrackerFilterInput,
   type TrackerFilter,
   type TrackerRow,
   type TrackerSort,
@@ -50,6 +49,7 @@ import {
   LIST_ROW_SELECT_PAD_CLASS,
   ListDetailLayout,
   ListPane,
+  ListReadError,
   ListRowCheck,
   listRowPlacement,
   NO_SELECTION,
@@ -60,6 +60,7 @@ import {
   useListKeys,
   useRowPress,
   useStoreList,
+  type ListKeys,
   type ListRowState,
   type ListSelection,
   CountFigure,
@@ -83,6 +84,7 @@ import {
 } from "./application-detail";
 import { ApplicationsBoard, BoardDetailSheet } from "./applications-board";
 import {
+  affectsTracker,
   countGroup,
   describeSince,
   shownGroups,
@@ -192,6 +194,7 @@ export function ApplicationsScreen() {
     { filter: FilterState; archivedCount?: number }
   >({
     key: JSON.stringify(query),
+    refreshOn: affectsTracker,
     load: async ({ cursor, limit }) => ({
       ...(await window.nestor.tracker.run("list_applications", {
         ...query,
@@ -241,51 +244,51 @@ export function ApplicationsScreen() {
     listSheet.openIfStacked();
   }, [linked, navigationKey, listSheet.openIfStacked]);
 
-  // A new list starts with nothing ticked (still in select mode, if it
-  // was); its first application opens.
+  // A link can open a job thousands of rows beyond the first page. Keep
+  // that explicit target when its accompanying view finishes loading.
+  const linkedFilter = useRef<FilterState | null>(null);
   useEffect(() => setSelection(clearSelected), [query]);
   const previousFilter = useRef(query);
   useEffect(() => {
     if (list.loading || list.error || list.filter !== query) return;
+    const changedFilter =
+      previousFilter.current !== query &&
+      linkedFilter.current !== query &&
+      !matchesAssistantListView(previousFilter.current, {
+        ...query,
+        sort: previousFilter.current.sort,
+      });
     if (
       activeId === null ||
-      (prefs.layout === "list" &&
-        previousFilter.current !== query &&
-        !list.rows.some((row) => row.id === activeId))
+      (changedFilter && !list.rows.some((row) => row.id === activeId))
     ) {
       setActiveId(list.rows[0]?.id ?? null);
+      if (changedFilter) setSheetOpen(false);
     }
     previousFilter.current = query;
-  }, [
-    activeId,
-    list.loading,
-    list.error,
-    list.filter,
-    list.rows,
-    prefs.layout,
-    query,
-  ]);
+  }, [activeId, list.loading, list.error, list.filter, list.rows, query]);
 
   useAssistantTrackerView(searchParams.get("applications"), {
     requestId: navigationKey,
     current: { ...query, ...prefs },
     setSelection,
     applyView(view) {
-      setFilter((current) => {
-        const next = {
-          statuses: view.statuses ?? current.statuses,
-          tag: view.tag === undefined ? current.tag : view.tag,
-          text: view.text ?? current.text,
-          due: view.due ?? current.due,
-          quietForDays:
-            view.quietForDays === undefined
-              ? current.quietForDays
-              : view.quietForDays,
-          archived: view.archived ?? current.archived,
-          sort: view.sort ?? current.sort,
-        };
-        return matchesAssistantListView(current, next) ? current : next;
-      });
+      const next = {
+        statuses: view.statuses ?? query.statuses,
+        tag: view.tag === undefined ? query.tag : view.tag,
+        text: view.text ?? query.text,
+        due: view.due ?? query.due,
+        quietForDays:
+          view.quietForDays === undefined
+            ? query.quietForDays
+            : view.quietForDays,
+        archived: view.archived ?? query.archived,
+        sort: view.sort ?? query.sort,
+      };
+      if (!matchesAssistantListView(query, next)) {
+        if (Number.isInteger(linked) && linked > 0) linkedFilter.current = next;
+        setFilter(next);
+      }
       setPrefs((current) => {
         const nextLayout = view.archived
           ? "list"
@@ -358,7 +361,7 @@ export function ApplicationsScreen() {
     [],
   );
 
-  useListKeys({
+  const listKeys: ListKeys = {
     rows: list.rows,
     activeId,
     setActiveId,
@@ -376,7 +379,7 @@ export function ApplicationsScreen() {
     clearSelection: () => setSelection(NO_SELECTION),
     loadMore: () => void list.loadMore(),
     filterSelector: `#${FILTER_ID}`,
-  });
+  };
 
   const exportCsv = async () => {
     try {
@@ -419,13 +422,13 @@ export function ApplicationsScreen() {
   };
 
   const counts = list.counts;
-  const firstStep = useFirstApplicationStep();
   // Every application once: the tracker's statuses (Applying counts only
   // those in flight) plus the ones Apply could not finish.
   const total = trackerFilterStatusValues.reduce(
     (sum, s) => sum + (counts[s] ?? 0),
     0,
   );
+  const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
   const visibleGroups = shownGroups(counts);
@@ -451,7 +454,19 @@ export function ApplicationsScreen() {
   const showBulkMarkNoReply =
     !filter.archived &&
     (filter.quietForDays !== null || groupId === "applied");
-  const showBulkMove = !filter.archived && groupId !== "not_sent";
+  // Apply-owned rows cannot move. An all-pages selection can also include
+  // hiring stages beyond the currently loaded rows.
+  const showBulkMove =
+    !filter.archived &&
+    selectedCount > 0 &&
+    (selection.all && list.nextCursor !== null
+      ? !["applying", "ready", "needs_you", "not_sent"].includes(groupId ?? "")
+      : list.rows.some(
+          (row) =>
+            isSelected(selection, row.id) &&
+            row.status !== "applying" &&
+            row.status !== "not_sent",
+        ));
 
   const handleQuickMarkNoReply = useCallback(
     (jobId: number) => {
@@ -477,6 +492,13 @@ export function ApplicationsScreen() {
       value={filter.text}
     />
   );
+  // Saved views can select a single Closed outcome or span several stages.
+  const customStages =
+    !filter.archived && !groupId && filter.statuses.length > 0
+      ? filter.statuses.length > 1
+        ? plural(filter.statuses.length, "stage")
+        : TRACKER_STATUS_LABEL[filter.statuses[0] as TrackerStatus]
+      : null;
   const filters = (
     <div
       className="@container/filters flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2"
@@ -502,11 +524,18 @@ export function ApplicationsScreen() {
             statuses: group ? [...group.statuses] : [],
           }));
         }}
-        value={filter.archived ? "" : (groupId ?? "")}
+        value={
+          filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
+        }
       >
         <option value="">
           All stages ({countText(total, list.countsKnown)})
         </option>
+        {customStages ? (
+          <option disabled value="custom">
+            {customStages}
+          </option>
+        ) : null}
         {visibleGroups.map((group) => (
           <option key={group.id} value={group.id}>
             {group.label} (
@@ -531,6 +560,13 @@ export function ApplicationsScreen() {
             setFilter((f) => ({ ...f, archived: false, statuses: [] }))
           }
         />
+        {customStages ? (
+          <FilterChip
+            active
+            label={customStages}
+            onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
+          />
+        ) : null}
         {inlineGroups.map((group) => (
           <FilterChip
             active={!filter.archived && groupId === group.id}
@@ -543,7 +579,9 @@ export function ApplicationsScreen() {
                 ...f,
                 archived: false,
                 statuses:
-                  !f.archived && groupId === group.id ? [] : [...group.statuses],
+                  !f.archived && groupId === group.id
+                    ? []
+                    : [...group.statuses],
               }))
             }
           />
@@ -569,7 +607,10 @@ export function ApplicationsScreen() {
             {foldedGroups.map((group) => (
               <option key={group.id} value={group.id}>
                 {group.label} (
-                {countText(countGroup(counts, group.statuses), list.countsKnown)}
+                {countText(
+                  countGroup(counts, group.statuses),
+                  list.countsKnown,
+                )}
                 )
               </option>
             ))}
@@ -706,6 +747,16 @@ export function ApplicationsScreen() {
   );
 
   const detail = <ApplicationDetail framed={false} jobId={activeId} />;
+  const emptyApplications = (
+    <ListEmpty
+      action={{
+        label: firstStep.label,
+        onClick: () => void navigate(firstStep.to),
+      }}
+      detail={firstStep.detail}
+      title="No applications yet"
+    />
+  );
   const listDetail = (
     <ApplicationDetail
       jobId={activeId}
@@ -725,6 +776,7 @@ export function ApplicationsScreen() {
       lockStacked={prefs.layout !== "board"}
       topContent={
         <div className="grid gap-3">
+          {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={
               <>
@@ -801,11 +853,20 @@ export function ApplicationsScreen() {
           <ApplicationsBoard
             activeId={sheetOpen ? activeId : null}
             counts={counts}
-            emptyAction={{
-              label: firstStep.label,
-              onClick: () => void navigate(firstStep.to),
-            }}
-            filter={withoutStatuses(query)}
+            empty={
+              list.error ? (
+                <ListReadError
+                  error={list.error}
+                  onRetry={() => void list.refresh()}
+                  what="Applications"
+                />
+              ) : list.countsKnown ? (
+                emptyApplications
+              ) : (
+                <span role="status">Loading applications…</span>
+              )
+            }
+            filter={query}
             onActivate={(id) => {
               setActiveId(id);
               setSheetOpen(true);
@@ -965,14 +1026,7 @@ export function ApplicationsScreen() {
                     title="No archived applications"
                   />
                 ) : total === 0 ? (
-                  <ListEmpty
-                    action={{
-                      label: firstStep.label,
-                      onClick: () => void navigate(firstStep.to),
-                    }}
-                    detail={firstStep.detail}
-                    title="No applications yet"
-                  />
+                  emptyApplications
                 ) : (
                   <ListEmpty
                     action={{
@@ -1057,16 +1111,11 @@ export function ApplicationsScreen() {
   );
 }
 
-function withoutStatuses(
-  query: TrackerFilterInput & { sort: TrackerSort },
-): Omit<TrackerFilterInput, "statuses"> {
-  return {
-    tag: query.tag,
-    text: query.text,
-    due: query.due,
-    quietForDays: query.quietForDays,
-    archived: query.archived,
-  };
+// The board has independent, paged columns. Its arrow keys must not
+// change the open card or select rows in the hidden list.
+function ListShortcuts(props: ListKeys) {
+  useListKeys(props);
+  return null;
 }
 
 function FilterChip(props: {
@@ -1415,7 +1464,7 @@ const ApplicationRow = memo(function ApplicationRow(
           data-row-quick-action
         >
           <Button
-            aria-label={`Mark ${row.company} as no reply`}
+            aria-label={`Mark ${row.title} at ${row.company} as no reply`}
             data-row-mark-no-reply
             disabled={props.quickActionBusy}
             onClick={(event) => {
@@ -1531,49 +1580,46 @@ function ApplicationRowSkeleton(props: {
 
 /**
  * With no applications yet, the empty list leads to the step that comes
- * next from where the person is: finishing setup, approving the resumes that
- * are written, reading the ones to review, sorting found jobs, or a first
- * search. Never to an empty Approved tab.
+ * next from where the person is. Opening a shortlist doesn't start Apply.
  */
-function useFirstApplicationStep(): {
+function useFirstApplicationStep(empty: boolean): {
   label: string;
   detail: string;
   to: string;
 } {
-  const stages = useStageCounts();
+  const stages = useStageCounts(empty);
   const setup = useLaunchReads().context?.profileSetupState?.status ?? null;
   if (setup === "not_started" || setup === "in_progress")
     return {
       label: setup === "not_started" ? "Set up your profile" : "Finish setup",
       detail:
-        "Apply sends your shortlisted resumes with your profile; each application shows up here.",
+        "Set up your profile so Apply can use your details on job applications.",
       to: "/job-finder/profile/setup",
     };
   if (stages && stages.resume > 0)
     return {
-      label: `Apply to ${plural(stages.resume, "approved job")}`,
-      detail:
-        "Their resumes are approved. Apply sends them; each one shows up here.",
+      label: `See ${plural(stages.resume, "approved job")}`,
+      detail: "Choose a job in Shortlisted and select Apply to track it here.",
       to: "/job-finder/review-queue?tab=approved",
     };
   if (stages && stages.shortlisted > 0)
     return {
-      label: `Review ${plural(stages.shortlisted, "resume")}`,
+      label: `See ${plural(stages.shortlisted, "shortlisted job")}`,
       detail:
-        "Approve a resume in Shortlisted and Apply sends it; it shows up here.",
+        "Once a resume is written, you can select Apply. Resume approval is optional.",
       to: "/job-finder/review-queue",
     };
   if (stages && stages.found > 0)
     return {
       label: "Sort found jobs",
       detail:
-        "Shortlist the jobs you want; each gets a resume to approve, then Apply sends it.",
+        "Shortlist a job to prepare a resume. Track it here when you start Apply.",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     };
   return {
     label: "Find jobs",
     detail:
-      "Search your job sites, shortlist, approve a resume, and Apply sends it here.",
+      "Find a job and add it to Shortlisted. Applications appear here when you start Apply.",
     to: JOB_FINDER_ROUTE_PATHS.discovery,
   };
 }

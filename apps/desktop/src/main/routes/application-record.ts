@@ -10,7 +10,7 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { applicationIdentity } from "@nestor/job-finder/applications";
+import { applicationIdentity } from "@nestor/job-finder/application-identity";
 
 const RESUME_DOCUMENT_PREFIX = "document_resume_";
 
@@ -260,6 +260,7 @@ export async function readApplicationRecord(
   if (!application) return null;
   const work = store.getWork(id);
   const receipt = store.getSubmissionReceipt(id);
+  const review = store.getSendReview?.(id);
   const sent =
     receipt?.outcome === "submitted" ||
     (!receipt &&
@@ -303,7 +304,9 @@ export async function readApplicationRecord(
     receipt?.evidence.some(({ kind }) => kind === "operator_confirmation");
   const reviewCard =
     sendReview ??
-    (reportedWithoutSnapshot || (sent && work?.attempt !== attempt)
+    (reportedWithoutSnapshot ||
+    ((sent || receipt?.outcome === "outcome_uncertain") &&
+      work?.attempt !== attempt)
       ? null
       : (work?.reviewCard ?? null));
   const sentResume = sent
@@ -316,9 +319,23 @@ export async function readApplicationRecord(
       ? findEarlierPdfUpload(store, id, attempt, receipt, progress)
       : undefined;
   const resume =
-    sent || (sendReview && application.state === "uncertain")
+    sent ||
+    (receipt?.outcome === "outcome_uncertain" &&
+      (sendReview || attempt !== application.attempt))
       ? null
       : store.getResumeArtifact(id);
+  // A filename can refer to several different versions. A file already on the
+  // form may predate the current document, so only its bytes can identify it.
+  const resumeAttachmentIndexes = resume && reviewCard
+    ? reviewCard.attachments.flatMap((file, index) => {
+        const matches = file.savedSha256
+          ? file.savedSha256 === resume.sha256?.toLowerCase()
+          : !file.retained &&
+            file.documentId === RESUME_DOCUMENT_PREFIX + resume.id &&
+            file.fileName === resume.fileName;
+        return matches ? [index] : [];
+      })
+    : [];
   return {
     filePath: sentResume?.pdf?.path ?? null,
     pdfBytes: sentResume?.pdf?.bytes ?? null,
@@ -326,10 +343,12 @@ export async function readApplicationRecord(
       application,
       reviewCard,
       receipt,
+      ...(review?.others.length ? { otherSendReceipts: review.others } : {}),
       summary: work?.execution.summary ?? null,
       detail: work?.execution.detail ?? null,
       resumeFileName: resume?.fileName ?? null,
       resumeFilePath: resume?.filePath ?? null,
+      ...(resumeAttachmentIndexes.length ? { resumeAttachmentIndexes } : {}),
       sentResume: sentResume?.metadata ?? null,
       earlierPdfUpload,
       ...(work?.execution.alreadyApplied

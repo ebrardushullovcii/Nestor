@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  NESTOR_REQUEST_REJECTED_MESSAGE,
   ResumeDraftSchema,
   type FoundJob,
   type JobListQueryInput,
@@ -27,12 +28,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@renderer/components/ui/toast";
 
 import { ShortlistedScreen } from "./shortlisted-screen";
+import { ShortlistJobDetails } from "./shortlist-job-details";
 
 let store: JobStore;
 let ids: number[];
@@ -72,6 +74,7 @@ beforeEach(() => {
     jobs: [job(1), job(2), job(3)],
   }));
   store.setStage(ids, "shortlisted");
+  const preferences = createPreferencesStore(store);
   const reads = createResumeCommandReads(store, () => []);
   const onChange = (listener: Parameters<JobStore["onChange"]>[0]) =>
     store.onChange(listener);
@@ -79,14 +82,28 @@ beforeEach(() => {
     nestor: {
       jobs: {
         onChange,
-        run: (name: string, input?: { stage?: "shortlisted" | "resume"; text?: string }) =>
-          Promise.resolve(
+        run: (
+          name: string,
+          input?: { stage?: "shortlisted" | "resume"; text?: string; id?: number },
+        ) => {
+          if (name === "get_job") return Promise.resolve(store.getJob(input!.id!));
+          if (name === "get_settings")
+            return Promise.resolve(preferences.settings.read());
+          if (name === "get_profile_goals")
+            return Promise.resolve(preferences.goals.read());
+          return Promise.resolve(
             name === "stage_counts"
               ? store.stageCounts()
               : name === "count_jobs"
-                ? { total: store.countJobs({ stage: input?.stage ?? "shortlisted", text: input?.text ?? "" }) }
+                ? {
+                    total: store.countJobs({
+                      stage: input?.stage ?? "shortlisted",
+                      text: input?.text ?? "",
+                    }),
+                  }
                 : null,
-          ),
+          );
+        },
       },
       resumes: {
         run: (name: string, input: { jobId?: number } & JobListQueryInput) =>
@@ -125,6 +142,154 @@ afterEach(() => {
 
 const detailTitle = () =>
   screen.getByRole("heading", { level: 2, name: /Instructional Designer/ });
+
+it.each([1, 2])("answers only the open role from Shortlisted with %i waiting questions",async (n)=>{
+  const jobId=ids[0]!;
+  const resumes=createResumeStore(store);
+  resumes.startWriting(jobId,"original");
+  resumes.finishWriting(jobId,null);
+  store.sql("INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at) VALUES (393,?,'confirm_before_submit','needs_you',1,1,1)").run(jobId);
+  const rows = Array.from({length:n},(_,i)=>({id:15+i,kind:"question"}));
+  const run=vi.fn(()=>Promise.resolve([{id:1,parkedAt:"2026-01-01",kind:"question"},...rows]));
+  Object.assign(window.nestor,{needsYou:{run}});
+  function Where(){
+    const route=useLocation();
+    return <output data-testid="destination">{route.pathname}{route.search}</output>
+  }
+  render(<MemoryRouter initialEntries={[`/?jobId=${jobId}`]}><ToastProvider><ShortlistedScreen/><Where/></ToastProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button",{name:"Answer in Needs you"}));
+  await waitFor(()=>expect(screen.getByTestId("destination").textContent).toContain("applicationId=393"));
+  expect(run).toHaveBeenCalledWith("application_needs",{id:393});
+  const params=new URLSearchParams(screen.getByTestId("destination").textContent.split("?")[1]);
+  if(n===1){
+    expect(params.get("stepId")).toBe("15");
+    expect(params.get("view")).toBe("list");
+  }else expect(params.get("view")).toBe("application");
+});
+
+it("shows a shared posting age once and separates observations from different days", () => {
+  const saved = store.getJob(ids[0]!)!;
+  const card = { text: "2 days ago", observedAt: "2026-12-10T12:30:00.000Z" };
+  const details = (observedAt: string) => (
+    <ShortlistJobDetails
+      job={{
+        ...saved,
+        postedAt: "2026-12-08T12:30:00.000Z",
+        facts: {
+          ...saved.facts,
+          postingDateEvidence: { card, detail: { ...card, observedAt } },
+        },
+      }}
+    />
+  );
+  const { rerender } = render(details("2026-12-10T12:35:00.000Z"));
+  const dates = screen.getByLabelText("Posting dates");
+  expect(dates.textContent).toContain("Board and listing");
+  expect(dates.textContent?.match(/2 days ago/g)).toHaveLength(1);
+  expect(dates.textContent).toContain("2026-12-08");
+  rerender(details("2026-12-12T12:30:00.000Z"));
+  expect(dates.textContent?.match(/2 days ago/g)).toHaveLength(2);
+  expect(dates.textContent).not.toContain("Board and listing");
+});
+
+it("shows waiting totals for every matching job beyond the first page", async () => {
+  const more = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 80 }, (_, i) => job(i + 4)),
+  });
+  store.setStage(more.added, "shortlisted");
+  store.sql(`INSERT INTO applications(job_id,mode,state,attempt,queued_at,updated_at)
+    SELECT id,'confirm_before_submit','needs_you',1,1,1 FROM jobs`).run();
+  render(<MemoryRouter><ToastProvider><ShortlistedScreen /></ToastProvider></MemoryRouter>);
+  const picker = await screen.findByRole("combobox", { name: "Filter by status" });
+  await within(picker).findByText("Needs you (83)");
+  fireEvent.change(picker, { target: { value: "needs_you" } });
+  await screen.findByRole("button", { name: "83 waiting on you" });
+});
+
+it("separates posting restrictions from available jobs and applies only to matches", async () => {
+  const resumes = createResumeStore(store);
+  for (const id of ids) {
+    resumes.startWriting(id, "original");
+    if (id === 1)
+      resumes.failWriting(id, "Not hiring here", undefined, {
+        postingResult: {category:"place", reason:"Not hiring here"},
+      });
+    else resumes.finishWriting(id, null);
+  }
+  const applications = createApplicationStore(store);
+  const applyJobs = vi.fn(
+    (input: Parameters<typeof applications.applyJobs>[0]) => Promise.resolve(applications.applyJobs(input)),
+  );
+  Object.assign(window.nestor, {
+    jobFinder: {applyJobs,applicationsForJobs:()=>Promise.resolve([]),onApplicationsChange:()=>()=>undefined},
+  });
+  render(<MemoryRouter><ToastProvider><ShortlistedScreen /></ToastProvider></MemoryRouter>);
+  const picker = await screen.findByRole("combobox", { name: "Filter by status" });
+  await within(picker).findByText("Location restriction (1)");
+  fireEvent.change(picker, {target:{value:"place"}});
+  await waitFor(() => expect(detailTitle().textContent).toBe("Instructional Designer 1"));
+  expect(screen.queryByRole("button",{name:"Apply to all 2 jobs"})).toBeNull();
+  expect(screen.getByText("Matching jobs")).toBeTruthy();
+  fireEvent.change(picker, {target:{value:"can_apply"}});
+  const apply = await screen.findByRole("button",{name:"Apply to all 2 jobs"});
+  fireEvent.click(apply);
+  await waitFor(() => expect(applyJobs).toHaveBeenCalledWith({
+    selection:{filter:{stage:"shortlisted",text:"",shortlistStatus:"can_apply"},except:[]},bulk:true,
+  }));
+  expect(store.sql("SELECT job_id FROM applications ORDER BY job_id").all()).toEqual([{job_id:2},{job_id:3}]);
+  await screen.findByText("No jobs match this status");
+  fireEvent.click(screen.getByRole("button",{name:"Clear filter"}));
+  await within(picker).findByText("Applying (2)");
+});
+
+it("opens a linked job beyond the loaded page with its own Apply action, then respects a new filter", async () => {
+  const id = ids[0]!;
+  const more = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 80 }, (_, i) => job(i + 4)),
+  });
+  store.setStage(more.added, "shortlisted");
+  createPreferencesStore(store).settings.patch({
+    fields: { writeResumesOnShortlist: false },
+  });
+  const applications = createApplicationStore(store);
+  const applyJobs = vi.fn(
+    (input: Parameters<typeof applications.applyJobs>[0]) =>
+      Promise.resolve(applications.applyJobs(input)),
+  );
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs,
+      applicationsForJobs: () => Promise.resolve([]),
+      onApplicationsChange: () => () => undefined,
+    },
+  });
+  render(
+    <MemoryRouter initialEntries={[`/?jobId=${id}`]}>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const pane = await screen.findByRole("region", {
+    name: "Resume for Instructional Designer 1",
+  });
+  const button = await within(pane).findByRole("button", { name: "Apply" });
+  expect(document.querySelector(`[data-list-row-id="${id}"]`)).toBeTruthy();
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(applyJobs).toHaveBeenCalledWith({ selection: { ids: [id] } }),
+  );
+  fireEvent.change(document.getElementById("shortlisted-filter")!, {
+    target: { value: "Acorn 72" },
+  });
+  await waitFor(() =>
+    expect(detailTitle().textContent).toBe("Instructional Designer 72"),
+  );
+  expect(document.querySelector(`[data-list-row-id="${id}"]`)).toBeNull();
+  expect(applyJobs).toHaveBeenCalledTimes(1);
+});
 
 it("keeps a finished level change when its older queued command reply arrives last", async () => {
   const id = ids.at(-1)!;
@@ -314,7 +479,9 @@ it.each([
         name: `Select ${store.getJob(id)!.title}`,
       });
     const enterSelection = async () =>
-      fireEvent.click(await within(list).findByRole("button", { name: "Select" }));
+      fireEvent.click(
+        await within(list).findByRole("button", { name: "Select" }),
+      );
     const applySelected = () =>
       fireEvent.click(
         within(list).getByRole("button", { name: "Apply to 1 selected" }),
@@ -764,6 +931,656 @@ it("applies from To review with a written resume nobody approved: one job, the t
   expect(applications.forJobs([writing])).toEqual([]);
 });
 
+it.each(["written", "on demand"] as const)(
+  "Apply in the open resume (%s) leaves the checked jobs for the list action",
+  async (state) => {
+    const resumes = createResumeStore(store);
+    if (state === "on demand") {
+      createPreferencesStore(store).settings.patch({
+        fields: { writeResumesOnShortlist: false },
+      });
+    } else {
+      for (const id of ids) {
+        resumes.startWriting(id, "original");
+        resumes.finishWriting(id, null);
+      }
+    }
+    const applications = createApplicationStore(store);
+    const applyJobs = vi.fn(
+      (input: Parameters<typeof applications.applyJobs>[0]) =>
+        Promise.resolve(applications.applyJobs(input)),
+    );
+    Object.assign(window.nestor, {
+      jobFinder: {
+        applyJobs,
+        applicationsForJobs: () => Promise.resolve([]),
+        onApplicationsChange: () => () => undefined,
+      },
+    });
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <ShortlistedScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    const [active, other] = ids as [number, number];
+    const list = await screen.findByRole("region", {
+      name: "Resumes to review",
+    });
+    const title = store.getJob(active)!.title;
+    fireEvent.click(
+      await within(list).findByRole("button", {
+        name: new RegExp(`^${title},`),
+      }),
+    );
+    const pane = await screen.findByRole("region", {
+      name: `Resume for ${title}`,
+    });
+    fireEvent.click(within(list).getByRole("button", { name: "Select" }));
+    const checked = within(list).getByRole("checkbox", {
+      name: `Select ${store.getJob(other)!.title}`,
+    });
+    fireEvent.click(checked);
+    expect(within(pane).getByText(/affect only this job/)).toBeTruthy();
+    if (state === "on demand") {
+      expect(within(list).getAllByText("Ready to apply")).toHaveLength(3);
+      expect(
+        within(pane).queryByRole("button", { name: /^Approve/ }),
+      ).toBeNull();
+      expect(pane.querySelector("[data-resume-writing]")).toBeNull();
+      fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+      expect(applyJobs).not.toHaveBeenCalled();
+      expect(
+        within(pane).getByText(store.getJob(active)!.description),
+      ).toBeTruthy();
+      expect(
+        within(pane).queryByText(store.getJob(other)!.description),
+      ).toBeNull();
+    } else {
+      fireEvent.click(
+        within(pane).getByRole("button", { name: "Job details" }),
+      );
+      const details = await screen.findByRole("dialog", { name: title });
+      expect(
+        within(details).getByText(store.getJob(active)!.description),
+      ).toBeTruthy();
+      expect(
+        within(details).queryByText(store.getJob(other)!.description),
+      ).toBeNull();
+      fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+      expect(applyJobs).not.toHaveBeenCalled();
+      fireEvent.click(within(details).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    const apply = within(pane).getByRole("button", { name: "Apply" });
+    fireEvent.click(apply);
+    fireEvent.click(apply);
+    await screen.findByText("Applying to 1 job");
+    await within(pane).findByRole("button", { name: "Open in Applications" });
+    expect(within(pane).queryByRole("button", { name: "Apply" })).toBeNull();
+    expect(within(pane).queryByText("Write resume now")).toBeNull();
+    expect(pane.querySelector("[data-resume-writing]")).toBeNull();
+    expect(applyJobs).toHaveBeenCalledExactlyOnceWith({
+      selection: { ids: [active] },
+    });
+    expect(checked.getAttribute("aria-checked")).toBe("true");
+    expect(applications.forJobs([other])).toEqual([]);
+    fireEvent.click(
+      within(list).getByRole("button", { name: "Apply to 1 selected" }),
+    );
+    await waitFor(() =>
+      expect(applyJobs).toHaveBeenLastCalledWith({
+        selection: { ids: [other] },
+      }),
+    );
+  },
+);
+
+it("uses the profile level for a first draft and requests it once without changing settings or applying", async () => {
+  const preferences = createPreferencesStore(store);
+  preferences.settings.patch({ fields: { writeResumesOnShortlist: false } });
+  preferences.goals.patch({ fields: { tailoringMode: "conservative" } });
+  const resumes = createResumeStore(store);
+  const id = ids[0]!;
+  const read = window.nestor.resumes.run.bind(window.nestor.resumes);
+  const run = vi
+    .spyOn(window.nestor.resumes, "run")
+    .mockImplementation(
+      <K extends ResumeCommandName>(name: K, input: ResumeCommandInput<K>) =>
+        name === "rewrite_resume"
+          ? (Promise.resolve(null) as Promise<ResumeCommandOutputs[K]>)
+          : read(name, input),
+    );
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /^Instructional Designer 1,.*Ready to apply$/,
+    }),
+  );
+  const pane = within(
+    await screen.findByRole("region", {
+      name: "Resume for Instructional Designer 1",
+    }),
+  );
+  await pane.findByRole("button", { name: "Light", pressed: true });
+  expect(pane.getByText(/write the Light resume when you apply/)).toBeTruthy();
+  expect(run).not.toHaveBeenCalledWith("rewrite_resume", expect.anything());
+  const write = pane.getByRole("button", { name: "Write resume now" });
+  fireEvent.click(write);
+  fireEvent.click(write);
+  await pane.findByText(/Resume requested/);
+  expect(pane.queryByText("Write resume now")).toBeNull();
+  expect(run.mock.calls.filter(([name]) => name === "rewrite_resume")).toEqual([
+    ["rewrite_resume", { jobId: id }],
+  ]);
+  expect(run).not.toHaveBeenCalledWith("set_resume_level", expect.anything());
+  act(() => {
+    resumes.startWriting(id, "light");
+  });
+  await pane.findByText("Writing the Light resume…");
+  expect(pane.queryByRole("button", { name: "Apply" })).toBeNull();
+  act(() => {
+    resumes.finishWriting(
+      id,
+      ResumeDraftSchema.parse({
+        id: "review-draft",
+        jobId: String(id),
+        status: "draft",
+        templateId: "classic_ats",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+  });
+  expect(
+    await pane.findByRole("button", { name: "Approve Light" }),
+  ).toHaveProperty("disabled", false);
+  expect(preferences.settings.read().writeResumesOnShortlist).toBe(false);
+  expect(createApplicationStore(store).forJobs(ids)).toEqual([]);
+});
+
+it("uses the job’s queued level and follows changes to automatic writing in the row and pane", async () => {
+  const preferences = createPreferencesStore(store);
+  const resumes = createResumeStore(store);
+  resumes.startWriting(ids[0]!, "light");
+  resumes.finishWriting(
+    ids[0]!,
+    ResumeDraftSchema.parse({
+      id: "previous-level",
+      jobId: String(ids[0]),
+      status: "draft",
+      templateId: "classic_ats",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }),
+  );
+  resumes.setLevel(ids[0]!, "aggressive");
+  store.setStage([ids[1]!], "found");
+  preferences.settings.patch({
+    fields: { resumeApplicationMode: "original_resume" },
+  });
+  store.setStage([ids[1]!], "shortlisted");
+  expect(resumes.get(ids[1]!)).toBeNull();
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("button", {
+    name: /^Instructional Designer 1,.*Waiting$/,
+  });
+  fireEvent.click(row);
+  const pane = within(
+    await screen.findByRole("region", {
+      name: "Resume for Instructional Designer 1",
+    }),
+  );
+  await pane.findByText("Waiting to write the Aggressive resume");
+  expect(pane.queryByRole("button", { name: "Apply" })).toBeNull();
+  act(() => {
+    preferences.settings.patch({ fields: { writeResumesOnShortlist: false } });
+  });
+  await pane.findByText(/write the Aggressive resume when you apply/);
+  expect(pane.queryByRole("button", { name: "PDF" })).toBeNull();
+  expect(row.textContent).toContain("Ready to apply");
+  expect(pane.getByRole("button", { name: "Apply" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /^Instructional Designer 2,.*Ready to apply$/,
+    }),
+  );
+  const original = within(
+    await screen.findByRole("region", {
+      name: "Resume for Instructional Designer 2",
+    }),
+  );
+  expect(
+    await original.findByRole("button", { name: "Original", pressed: true }),
+  ).toBeTruthy();
+  expect(original.getByRole("button", { name: "Open file" })).toBeTruthy();
+  expect(original.queryByText("Write resume now")).toBeNull();
+  expect(original.getByRole("button", { name: "Apply" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  fireEvent.click(row);
+  await screen.findByText(/write the Aggressive resume when you apply/);
+  act(() => {
+    preferences.settings.patch({ fields: { writeResumesOnShortlist: true } });
+  });
+  await screen.findByText("Waiting to write the Aggressive resume");
+  expect(row.textContent).toContain("Waiting");
+  expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+});
+
+it("shows a parked request with a retry and keeps an old draft out of a failed level", async () => {
+  const resumes = createResumeStore(store);
+  const id = ids[0]!;
+  resumes.startWriting(id, "light");
+  resumes.finishWriting(
+    id,
+    ResumeDraftSchema.parse({
+      id: "last-good-draft",
+      jobId: String(id),
+      status: "draft",
+      templateId: "classic_ats",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }),
+  );
+  resumes.setLevel(id, "tailored");
+  const lease = resumes.startWritingLease(id, "tailored")!;
+  resumes.parkWriting(id, NESTOR_REQUEST_REJECTED_MESSAGE, lease);
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /^Instructional Designer 1,.*Writing paused$/,
+    }),
+  );
+  await screen.findByText(NESTOR_REQUEST_REJECTED_MESSAGE);
+  expect(screen.queryByText(/Waiting to write the Tailored/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Write again" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "PDF" })).toBeNull();
+  act(() => {
+    const next = resumes.startWritingLease(id, "tailored")!;
+    resumes.failWriting(id, "Could not write the new level.", next);
+  });
+  await screen.findByText("Could not write the new level.");
+  expect(screen.queryByRole("button", { name: "PDF" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(resumes.get(id)?.draft?.id).toBe("last-good-draft");
+});
+
+function legacyFailure(id: number, message: string) {
+  store
+    .sql(
+      `INSERT INTO resumes(job_id, level, state, error, updated_at)
+    VALUES (?, 'tailored', 'failed', ?, ?)`,
+    )
+    .run(id, message, Date.now());
+}
+
+function recordRewriteRequests() {
+  const read = window.nestor.resumes.run.bind(window.nestor.resumes);
+  const run = vi
+    .spyOn(window.nestor.resumes, "run")
+    .mockImplementation(
+      <K extends ResumeCommandName>(name: K, input: ResumeCommandInput<K>) =>
+        name === "rewrite_resume"
+          ? (Promise.resolve(null) as Promise<ResumeCommandOutputs[K]>)
+          : read(name, input),
+    );
+  return () =>
+    run.mock.calls
+      .filter(([name]) => name === "rewrite_resume")
+      .map(([, input]) => input);
+}
+
+it("keeps legacy posting outcomes separate from writing errors and shows the full earlier Fit", async () => {
+  const [place, intake, person] = ids as [number, number, number];
+  store.setFit([
+    {
+      id: place,
+      score: 93,
+      summary: "Strong portfolio.",
+      reasons: ["Design experience"],
+      gaps: [],
+    },
+  ]);
+  legacyFailure(
+    place,
+    "The posting is region-ineligible: Residence required: Northland only.",
+  );
+  legacyFailure(
+    intake,
+    "The posting is not accepting active applications: Waitlist only.",
+  );
+  legacyFailure(
+    person,
+    "The posting is excluded for this candidate: A previous application is on file.",
+  );
+  const requests = recordRewriteRequests();
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("button", {
+    name: /^Instructional Designer 1, 93, Earlier score,.*Location restriction$/,
+  });
+  fireEvent.click(row);
+  await screen.findByText("Residence required: Northland only.");
+  expect(screen.getByText("Strong portfolio.")).toBeTruthy();
+  expect(screen.getByText("Design experience")).toBeTruthy();
+  expect(
+    screen.getByRole("heading", { name: "Earlier score · 93" }),
+  ).toBeTruthy();
+  expect(screen.getByText("Intake closed")).toBeTruthy();
+  expect(screen.getByText("Eligibility restriction")).toBeTruthy();
+  expect(screen.queryByText("Not written")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Retry / })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Recheck 3 postings" }),
+  ).toBeTruthy();
+  expect(requests()).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Recheck posting" }));
+  await waitFor(() => expect(requests()).toEqual([{ jobId: place }]));
+  expect(store.getJob(place)?.fit?.score).toBe(93);
+  expect(store.getJob(place)?.stage).toBe("shortlisted");
+});
+
+it("retries genuine failures without interpreting ambiguous Fit, location or quoted posting messages", async () => {
+  const [ambiguous, failed, restricted] = ids as [number, number, number];
+  const resumes = createResumeStore(store);
+  store.setFit([
+    {
+      id: ambiguous,
+      score: 80,
+      summary: "Remote, location unclear.",
+      reasons: [],
+      gaps: [],
+      limit: { kind: "eligibility_unconfirmed", countries: [] },
+    },
+  ]);
+  legacyFailure(
+    ambiguous,
+    "Could not verify location. The posting is region-ineligible: quoted by provider.",
+  );
+  resumes.startWriting(failed, "light");
+  resumes.failWriting(
+    failed,
+    "The posting is region-ineligible: quoted by provider.",
+  );
+  resumes.startWriting(restricted, "aggressive");
+  resumes.failWriting(restricted, "Old display copy", undefined, {
+    postingResult: { category: "place", reason: "Northland only." },
+  });
+  const requests = recordRewriteRequests();
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Retry 2 failures" }),
+  );
+  await waitFor(() => expect(requests()).toHaveLength(2));
+  expect(requests()).toEqual(
+    expect.arrayContaining(
+      [ambiguous, failed].map((jobId) => ({
+        jobId,
+        expectedFailedAt: resumes.get(jobId)!.updatedAt,
+      })),
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  for (const n of [2, 3])
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: `Select Instructional Designer ${n}`,
+      }),
+    );
+  expect(screen.getByRole("button", { name: "Retry 1 failure" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Recheck 1 posting" }));
+  await waitFor(() =>
+    expect(requests().at(-1)).toEqual({
+      jobId: restricted,
+      expectedFailedAt: resumes.get(restricted)!.updatedAt,
+    }),
+  );
+  expect(requests()).toHaveLength(3);
+});
+
+it("uses the whole filter for retries and honors select-all exclusions beyond the loaded page", async () => {
+  const more = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 52 }, (_, i) => job(i + 4)),
+  }).added;
+  store.setStage(more, "shortlisted");
+  for (const id of [...ids, ...more])
+    legacyFailure(id, "The posting is region-ineligible: Northland only.");
+  const requests = recordRewriteRequests();
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByRole("button", { name: "Recheck 55 postings" });
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select all 55 matching" }),
+  );
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Select Instructional Designer 55" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Recheck 54 postings" }));
+  await waitFor(() => expect(requests()).toHaveLength(54));
+  expect(requests()).toContainEqual(expect.objectContaining({ jobId: ids[0] }));
+  expect(requests()).not.toContainEqual(
+    expect.objectContaining({ jobId: more.at(-1) }),
+  );
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "Acorn 21" },
+  });
+  expect(
+    await screen.findByRole("button", { name: "Recheck 1 posting" }),
+  ).toBeTruthy();
+});
+
+it("separates recoverable reads from writing failures and clears the notice when a recheck succeeds", async () => {
+  const resumes = createResumeStore(store);
+  createPreferencesStore(store).settings.patch({
+    fields: { writeResumesOnShortlist: false },
+  });
+  const [failed, recoverable] = ids as [number, number];
+  resumes.startWriting(failed, "light");
+  resumes.failWriting(failed, "Could not write this resume.");
+  const reason =
+    "Could not verify this posting because a site security check blocked access.";
+  legacyFailure(recoverable, `The resume could not be written: ${reason}`);
+  store
+    .sql("UPDATE resumes SET recoverable_read=1 WHERE job_id=?")
+    .run(recoverable);
+  const requests = recordRewriteRequests();
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /^Instructional Designer 1,.*Not written$/,
+    }),
+  );
+  await screen.findByText("Could not write this resume.");
+  expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Write again" })).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /^Instructional Designer 2,.*Posting unverified$/,
+    }),
+  );
+  await screen.findByText(reason);
+  expect(screen.queryByText(/The resume could not be written/)).toBeNull();
+  expect(screen.getByText(/Apply can try again/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open the listing" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  expect(screen.queryByRole("button", { name: "Write again" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Retry 1 failure" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Recheck 1 posting" }));
+  const request = {
+    jobId: recoverable,
+    expectedFailedAt: resumes.get(recoverable)!.updatedAt,
+  };
+  await waitFor(() => expect(requests()).toEqual([request]));
+  fireEvent.click(screen.getByRole("button", { name: "Recheck posting" }));
+  await waitFor(() => expect(requests()).toEqual([request, request]));
+  act(() => {
+    resumes.requeueFailed(recoverable);
+    resumes.startWriting(recoverable, "tailored");
+    resumes.finishWriting(
+      recoverable,
+      ResumeDraftSchema.parse({
+        id: "recovered",
+        jobId: String(recoverable),
+        status: "draft",
+        templateId: "classic_ats",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+  });
+  await waitFor(() => {
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.queryByText("Posting unverified")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Recheck/ })).toBeNull();
+  });
+});
+
+it("hands an unverified posting to Apply and shows its next step instead of a stale read warning", async () => {
+  const resumes = createResumeStore(store);
+  const applications = createApplicationStore(store);
+  const id = ids[0]!;
+  const reason = "The posting could not be verified: Sign-in required.";
+  resumes.startWriting(id, "light");
+  resumes.failWriting(id, reason, undefined, { recoverableRead: true });
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs: (input: Parameters<typeof applications.applyJobs>[0]) =>
+        Promise.resolve(applications.applyJobs(input)),
+      applicationsForJobs: () => Promise.resolve([]),
+      onApplicationsChange: () => () => undefined,
+    },
+  });
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /^Instructional Designer 1,.*Posting unverified$/,
+    }),
+  );
+  await screen.findByText(reason);
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+  await screen.findByRole("button", { name: "Open in Applications" });
+  expect(applications.forJobs([id])[0]?.state).toBe("queued");
+  expect(screen.queryByText(reason)).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Recheck/ })).toBeNull();
+  act(() => {
+    const claimed = applications.claimNext()!;
+    applications.needsYou.request(
+      {
+        applicationId: claimed.id,
+        attempt: claimed.attempt,
+        fieldKey: "start_date",
+        kind: "question",
+        key: "earliest_start",
+        scope: { siteOrigin: "https://board.example.test" },
+        prompt: "When could you start?",
+        input: "text",
+        options: [],
+        reusePrompt: true,
+      },
+      { reuseAnswers: false },
+    );
+  });
+  await screen.findByRole("button", { name: "Answer in Needs you" });
+  expect(screen.queryByText(reason)).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Recheck/ })).toBeNull();
+});
+
+it("reports a posting restriction separately from a writer error in the bulk Apply receipt", async () => {
+  const [ready, restricted, failed] = ids as [number, number, number];
+  const resumes = createResumeStore(store);
+  resumes.startWriting(ready, "original");
+  resumes.finishWriting(ready, null);
+  legacyFailure(
+    restricted,
+    "The posting is region-ineligible: Residence required in Northland.",
+  );
+  legacyFailure(failed, "Writer service disconnected.");
+  const applications = createApplicationStore(store);
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs: (input: Parameters<typeof applications.applyJobs>[0]) =>
+        Promise.resolve(applications.applyJobs(input)),
+      applicationsForJobs: () => Promise.resolve([]),
+      onApplicationsChange: () => () => undefined,
+    },
+  });
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Apply to 1 job" }),
+  );
+  fireEvent.click(await screen.findByText("2 jobs weren’t queued"));
+  expect(
+    screen.getByText("Location restriction. Residence required in Northland."),
+  ).toBeTruthy();
+  expect(
+    screen.getByText("Resume writing failed. Writer service disconnected."),
+  ).toBeTruthy();
+  expect(applications.forJobs(ids).map((row) => row.jobId)).toEqual([ready]);
+});
+
 it("updates the header as original resumes become ready and queues both in one click", async () => {
   const applications = createApplicationStore(store);
   const resumes = createResumeStore(store);
@@ -899,6 +1716,17 @@ it("keeps Approve disabled on unwritten jobs while enabling Apply, updates allAp
     }
   });
   expect(resumes.get(firstId)).toBeNull();
+  fireEvent.click(
+    await within(list).findByRole("button", {
+      name: /^Instructional Designer 1,.*Ready to apply$/,
+    }),
+  );
+  const skippedPane = await screen.findByRole("region", {
+    name: "Resume for Instructional Designer 1",
+  });
+  expect(
+    within(skippedPane).getByRole("button", { name: "Apply" }),
+  ).toHaveProperty("disabled", false);
 
   // Selecting only the skipped unwritten job enables single-job Apply retry (Apply 1), while Approve stays disabled.
   fireEvent.click(within(list).getByRole("button", { name: "Select" }));
@@ -989,7 +1817,9 @@ it("shows a sent-but-unconfirmed application as Sent? Check the site, not as app
       name: "Applying to 1 job · 1 to check on the site",
     }),
   ).toBeTruthy();
-  const row = screen.getByRole("button", { name: /^Instructional Designer 2,/ });
+  const row = screen.getByRole("button", {
+    name: /^Instructional Designer 2,/,
+  });
   expect(within(row).getByText("Sent? Check the site")).toBeTruthy();
   expect(within(row).queryByText("Applying…")).toBeNull();
   const firstRow = screen.getByRole("button", {
@@ -1109,9 +1939,7 @@ it("surfaces unresolved employer Needs you blockers before bulk apply and lets t
     ),
   );
   // Canonical B stayed skipped under employer_needs_you while the unblocked role queued.
-  expect(
-    await screen.findByText(/1 job wasn’t queued/u),
-  ).toBeTruthy();
+  expect(await screen.findByText(/1 job wasn’t queued/u)).toBeTruthy();
   expect(
     await screen.findByText(/Platform Systems Engineer at Canonical/u),
   ).toBeTruthy();

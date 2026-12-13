@@ -16,6 +16,10 @@ import type { SQLInputValue } from "node:sqlite";
 
 import type { Statements } from "./statements";
 import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
+import { PREVIOUS_FIT_SCORE } from "./fit-history";
+import { rolePrefix, roleRangeEnd } from "./found-jobs";
+import { prepareReview, reviewConditions } from "./saved-job-review";
+import { shortlistCondition } from "./shortlist-status";
 
 const WORK_MODE_BITS: Record<WorkMode, number> = {
   remote: 1,
@@ -66,9 +70,40 @@ function masksWithAny(modes: readonly WorkMode[]): number[] {
 function sharedFilterSql(filter: JobFilter) {
   const clauses = ["j.stage = ?"];
   const params: SQLInputValue[] = [filter.stage];
+  if (filter.shortlistStatus) {
+    const status = shortlistCondition(filter.shortlistStatus);
+    clauses.push(status.clause);
+    params.push(...status.params);
+  }
   if (filter.searchId) {
     clauses.push("j.found_by = ?");
     params.push(filter.searchId);
+  }
+  const posted = filter.posted;
+  if (posted === "undated") {
+    clauses.push("j.posted_at = 0");
+  } else if (posted) {
+    clauses.push("j.posted_at > 0");
+    if ("since" in posted) {
+      clauses.push("j.posted_at >= ?");
+      params.push(Date.parse(posted.since));
+    } else {
+      clauses.push("j.posted_at < ?");
+      params.push(Date.parse(posted.before));
+    }
+  }
+  if (filter.sourceIds) {
+    // Membership keeps the job unique for counts, cursors and bulk actions,
+    // even when several selected sites list it. Removed sites keep their history.
+    clauses.push(`j.id IN (SELECT job_id FROM job_sightings
+      WHERE source_id IN (SELECT value FROM json_each(?)))`);
+    params.push(JSON.stringify(filter.sourceIds));
+  }
+  if (filter.review) {
+    const review = reviewConditions(filter);
+    clauses.push(...review.clauses);
+    params.push(...review.params);
+    return { clauses, params };
   }
   const match = toTextMatch(filter.text);
   if (match) {
@@ -161,6 +196,7 @@ type RowRecord = {
   fit_summary: string | null;
   fit_short: string | null;
   fit_stale: number;
+  previous_fit_score?: number | null;
   posted_at: number;
   found_at: number;
   found_by: string | null;
@@ -168,7 +204,7 @@ type RowRecord = {
   source_count: number;
 };
 
-function toRow(record: RowRecord, listView = false): JobRow {
+function toRow(record: RowRecord, hideDeferred = false): JobRow {
   return {
     id: record.id,
     stage: record.stage,
@@ -182,16 +218,18 @@ function toRow(record: RowRecord, listView = false): JobRow {
     fitScore: record.fit_score >= 0 ? record.fit_score : null,
     fitSummary: record.fit_summary,
     fitShort: record.fit_short,
-    // View-deferred rows (fit_stale = 4), retired legacy fit_stale = 3 rows,
-    // and rows past `found` (`shortlisted`, `resume`, `applied`) never
-    // background-refresh; keep showing their locked fit label instead of
-    // "Earlier score".
+    ...(record.previous_fit_score != null
+      ? { previousFitScore: record.previous_fit_score }
+      : {}),
+    // Ordinary lists retain the fit band until a deferred row is opened.
+    // Saved review never queues a refresh, so show the same "Earlier score"
+    // as the detail pane there. Locked and retired scores stay unchanged.
     fitStale:
       record.stage === "shortlisted" ||
       record.stage === "resume" ||
       record.stage === "applied"
         ? false
-        : listView
+        : hideDeferred
           ? record.fit_stale !== 0 &&
             record.fit_stale !== 3 &&
             record.fit_stale !== 4
@@ -262,13 +300,17 @@ export function jobPageSql(
   const after = readCursor(query.cursor, columns.length);
   const floorApart = query.minFit !== null && query.sort !== "best_fit";
   const sortMatches = floorApart && matches <= JOB_TOTAL_CAP;
+  const history = query.review
+    ? `, ${PREVIOUS_FIT_SCORE} AS previous_fit_score`
+    : "";
+  const excludeFirst = query.firstJobId ? " AND j.id <> ?" : "";
   const arms = toFilterRanges(query, additionalStages).map((range) => ({
-    sql: `SELECT ${ROW_COLUMNS} FROM jobs j WHERE ${range.where}${
+    sql: `SELECT ${ROW_COLUMNS}${history} FROM jobs j WHERE ${range.where}${excludeFirst}${
       after
         ? ` AND (${columns.map((c) => `j.${c}`).join(", ")}) < (${columns.map(() => "?").join(", ")})`
         : ""
     }`,
-    params: [...range.params, ...(after ?? [])],
+    params: [...range.params, ...(query.firstJobId ? [query.firstJobId] : []), ...(after ?? [])],
   }));
   const union = arms.map((arm) => arm.sql).join(" UNION ALL ");
   const order = `ORDER BY ${columns.map((c) => `${c} DESC`).join(", ")} LIMIT ?`;
@@ -332,19 +374,20 @@ export function countJobs(
       0,
     );
   }
-  const count = jobCountSql(filter, true, additionalStages);
+  const count = jobCountSql(prepareReview(sql, filter), true, additionalStages);
   return (sql(count.sql).get(...count.params) as { n: number }).n;
 }
 
 export function listJobs(
   sql: Statements,
-  query: JobListQuery,
+  input: JobListQuery,
   additionalStages: readonly JobStage[] = [],
 ): JobListPage {
+  const query = prepareReview(sql, input);
   const columns = SORT_COLUMNS[query.sort];
   const counts = readStageCounts(sql);
   const { stageOnly } = toFilterSql(query);
-  const countSql = jobCountSql(query, false, additionalStages);
+  const countSql = jobCountSql(query, Boolean(query.review), additionalStages);
   const total = stageOnly
     ? [query.stage, ...additionalStages].reduce(
         (sum, stage) => sum + counts[stage],
@@ -353,6 +396,20 @@ export function listJobs(
     : (sql(countSql.sql).get(...countSql.params) as { n: number }).n;
   const pageSql = jobPageSql(query, total, additionalStages);
   const records = sql(pageSql.sql).all(...pageSql.params) as RowRecord[];
+  // A point lookup keeps the ordinary cursor and indexes for every other
+  // row. Apply the same filter so linking cannot widen a selection.
+  if (query.firstJobId && !query.cursor) {
+    const filters = [query.stage, ...additionalStages].map((stage) =>
+      toFilterSql(stage === query.stage ? query : { ...query, stage }),
+    );
+    const history = query.review ? `, ${PREVIOUS_FIT_SCORE} AS previous_fit_score` : "";
+    const linked = sql(
+      `SELECT ${ROW_COLUMNS}${history} FROM jobs j WHERE j.id = ? AND (${filters
+        .map(({ where }) => `(${where})`)
+        .join(" OR ")})`,
+    ).get(query.firstJobId, ...filters.flatMap(({ params }) => params)) as RowRecord | undefined;
+    if (linked) records.unshift(linked);
+  }
   const below = belowFloorSql(query, additionalStages);
   const belowFloor = below
     ? (sql(below.sql).get(...below.params) as { n: number }).n
@@ -360,14 +417,45 @@ export function listJobs(
   const hasMore = records.length > query.limit;
   const page = hasMore ? records.slice(0, query.limit) : records;
   const last = page.at(-1);
+  const rows = page.map((record) => toRow(record, !query.review));
+  if (query.stage === "found" && rows.length) {
+    // Read just this page's model flags. Keep descriptions and full fit
+    // evidence out of the list payload and out of the sort.
+    const unclear = sql(
+      `SELECT job_id FROM job_details WHERE job_id IN (SELECT value FROM json_each(?))
+       AND json_extract(fit_json, '$.limit.kind') = 'eligibility_unconfirmed'`,
+    ).all(JSON.stringify(rows.map((row) => row.id))) as { job_id: number }[];
+    const ids = new Set(unclear.map((item) => item.job_id));
+    for (const row of rows) if (ids.has(row.id)) row.eligibilityUnconfirmed = true;
+  }
+  if (query.sourceIds && rows.length) {
+    // Load attribution for the returned page only, never the whole result set.
+    const labels = sql(
+      `SELECT DISTINCT job_id, source_label FROM job_sightings
+       WHERE job_id IN (SELECT value FROM json_each(?))
+         AND source_id IN (SELECT value FROM json_each(?))
+       ORDER BY job_id, source_label`,
+    ).all(
+      JSON.stringify(rows.map((row) => row.id)),
+      JSON.stringify(query.sourceIds),
+    ) as {
+      job_id: number;
+      source_label: string;
+    }[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    for (const { job_id, source_label } of labels)
+      (byId.get(job_id)!.matchingSourceLabels ??= []).push(source_label);
+  }
   return {
-    rows: page.map((record) => toRow(record, true)),
+    rows,
     nextCursor:
       hasMore && last
-        ? JSON.stringify(columns.map((c) => last[c as keyof RowRecord]))
+        // A one-row page containing just the link has consumed none of
+        // the ordinary order. An empty position starts at its beginning.
+        ? JSON.stringify(last.id === query.firstJobId ? [] : columns.map((c) => last[c as keyof RowRecord]))
         : null,
-    total: stageOnly ? total : Math.min(total, JOB_TOTAL_CAP),
-    totalCapped: !stageOnly && total > JOB_TOTAL_CAP,
+    total: stageOnly || query.review ? total : Math.min(total, JOB_TOTAL_CAP),
+    totalCapped: !stageOnly && !query.review && total > JOB_TOTAL_CAP,
     belowFloor:
       belowFloor === null ? null : Math.min(belowFloor, JOB_TOTAL_CAP),
     belowFloorCapped: belowFloor !== null && belowFloor > JOB_TOTAL_CAP,
@@ -418,8 +506,21 @@ export function getJob(
     record.salary_max !== null ||
     record.salary_currency !== null;
   const facts = JobListingFactsSchema.parse(JSON.parse(record.facts_json));
+  // Look up the whole role range once for detail readers only. A shared
+  // employer and title says nothing about whether requisitions are the same.
+  const prefix = forFit ? null : rolePrefix(record.company, record.title);
+  const relatedPostings = prefix
+    ? (sql(
+        `SELECT id, title, company, location, url, stage,
+                CASE WHEN fit_score >= 0 THEN fit_score END AS fitScore
+         FROM jobs WHERE id IN (
+           SELECT job_id FROM job_keys WHERE key >= ? AND key < ? AND job_id <> ?
+         ) ORDER BY id`,
+      ).all(prefix, roleRangeEnd(prefix), id) as JobDetail["relatedPostings"])
+    : undefined;
   return {
     ...toRow(record, forFit),
+    ...(relatedPostings?.length ? { relatedPostings } : {}),
     url: record.url,
     applyUrl: record.apply_url,
     seenAt: toIso(record.seen_at),

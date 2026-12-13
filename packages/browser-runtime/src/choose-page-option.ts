@@ -344,6 +344,7 @@ async function verifyCustomCommittedOption(
       (item) => normalizeOptionLabel(item) === wanted,
     );
   if (existingSelected) return existingSelected;
+  if (controlState.selectedItems !== undefined) return null;
   const domValue = (controlState.value ?? "").trim();
   if (domValue && normalizeOptionLabel(domValue) === wanted) {
     return domValue;

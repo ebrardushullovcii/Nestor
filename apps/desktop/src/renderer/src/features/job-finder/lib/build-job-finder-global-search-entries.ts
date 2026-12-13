@@ -1,7 +1,7 @@
-import type { JobRow, JobStage } from "@nestor/contracts";
+import type { JobStage } from "@nestor/contracts";
 import { STAGE_LABEL } from "@renderer/features/job-lists/job-format";
 import type { JobFinderGlobalSearchEntry } from "./job-finder-global-search";
-import { JOB_FINDER_ROUTE_PATHS } from "./job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS, savedJobHref } from "./job-finder-route-hrefs";
 
 /**
  * Every screen, so "set" then Enter opens Settings. The extra words are what
@@ -77,15 +77,6 @@ export const SCREEN_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
   ),
 ];
 
-/** Where a saved job opens: the screen that lists its stage. */
-function jobHref(row: JobRow): string {
-  if (row.stage === "applied")
-    return `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${row.id}`;
-  if (row.stage === "shortlisted" || row.stage === "resume")
-    return `${JOB_FINDER_ROUTE_PATHS.reviewQueue}?jobId=${row.id}`;
-  return `${JOB_FINDER_ROUTE_PATHS.discovery}?job=${row.id}`;
-}
-
 /** Every stage, in the order a person most likely means. */
 const SEARCHED_STAGES: readonly JobStage[] = [
   "found",
@@ -151,7 +142,7 @@ export async function searchSavedJobs(
   const entries = pages.flatMap((page) =>
     page.status === "fulfilled"
       ? page.value.rows.map((row) => ({
-          href: jobHref(row),
+          href: savedJobHref(row.id, row.stage),
           id: `job:${row.id}`,
           kind:
             row.stage === "applied"

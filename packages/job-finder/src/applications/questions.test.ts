@@ -417,6 +417,9 @@ test("describeFormQuestion honors profileTarget workEligibility.requiresVisaSpon
     id: 5,
     location: "Remote, Americas",
   });
+  expect(de1.country).toBe("DE");
+  expect(gb.country).toBe("GB");
+  expect(emea.country).toBeUndefined();
   expect(de1.reusePrompt).toBe(false);
   expect(de1.key).toBe(de2.key);
   expect(de1.key).not.toBe(gb.key);

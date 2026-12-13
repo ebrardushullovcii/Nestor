@@ -5,17 +5,32 @@ import path from "node:path";
 import { BrowserWindow } from "electron";
 import type { ResumeDraftProcessor } from "@nestor/contracts";
 import type { JobFinderDocumentManager } from "@nestor/job-finder";
-import JSZip from "jszip";
 import { getApplicationDocumentLibrary } from "../services/job-finder/application-document-library-instance";
 
-import { getPdfPageCount } from "./resume-document";
-import { inspectPdfLayout } from "./resume-document/pdf";
 import { createGeneratedResumeCleanup } from "./generated-resume-cleanup";
 import {
   listLocalResumeTemplates,
   renderResumeTemplateHtml,
   sanitizeSegment,
 } from "../../shared/job-finder-resume-renderer";
+
+// Previews and concurrent final renders can all request the parser at once.
+const importPdf = () => import("./resume-document/pdf");
+let pdfModule: ReturnType<typeof importPdf> | undefined;
+function loadPdf() {
+  return (pdfModule ??= importPdf().catch((error: unknown) => {
+    pdfModule = undefined;
+    throw error;
+  }));
+}
+
+async function inspectLocalPdf(pdfPath: string) {
+  const { inspectPdfLayout } = await loadPdf();
+  return {
+    ...(await inspectPdfLayout(pdfPath)),
+    sha256: createHash("sha256").update(await readFile(pdfPath)).digest("hex"),
+  };
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -74,6 +89,7 @@ function escapeXml(value: string): string {
 }
 
 async function renderLetterDocx(text: string): Promise<Buffer> {
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const paragraphs = text
     .split(/\n{2,}/u)
@@ -333,6 +349,8 @@ function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
           maxConcurrentPdfRenders,
           controller.signal,
         );
+        const { getPdfPageCount } = await loadPdf();
+        throwIfPreviewAborted(controller.signal);
         const pageCount = await getPdfPageCount(pdfPath);
         throwIfPreviewAborted(controller.signal);
         counts.set(hash, pageCount);
@@ -650,14 +668,7 @@ export function createLocalJobFinderDocumentManager(
       // parsing/hash work use the document worker too, leaving main to
       // coordinate files and approval writes.
       const { pageCount, lastPageFillRatio, lastPageLineCount, sha256 } =
-        options.inspectPdf
-          ? await options.inspectPdf(pdfPath)
-          : {
-              ...(await inspectPdfLayout(pdfPath)),
-              sha256: createHash("sha256")
-                .update(await readFile(pdfPath))
-                .digest("hex"),
-            };
+        await (options.inspectPdf ?? inspectLocalPdf)(pdfPath);
 
       return {
         fileName: outputFileName,

@@ -2,11 +2,13 @@ import type {
   ActivityFeed,
   ActivityMove,
   ApplicationWorkState,
-  JobStage,
 } from "@nestor/contracts";
 import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 
-import { JOB_FINDER_ROUTE_PATHS } from "../../lib/job-finder-route-hrefs";
+import {
+  JOB_FINDER_ROUTE_PATHS,
+  savedJobHref,
+} from "../../lib/job-finder-route-hrefs";
 import { APPLICATION_WORK_TONE } from "../../lib/application-status-tone";
 import { effectiveApplicationWorkState } from "../../lib/application-work-state";
 import type { BadgeTone } from "../../lib/job-finder-types";
@@ -77,15 +79,6 @@ const APPLICATION_WORDS: Record<
     detail: "Sent? Check the site",
   },
 };
-
-/** The screen that lists a job where it is now. */
-function jobHref(jobId: number, stage: JobStage): string {
-  if (stage === "applied")
-    return `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${jobId}`;
-  if (stage === "shortlisted" || stage === "resume")
-    return `${JOB_FINDER_ROUTE_PATHS.reviewQueue}?jobId=${jobId}`;
-  return `${JOB_FINDER_ROUTE_PATHS.discovery}?job=${jobId}`;
-}
 
 function tone(status: ActivityStatus): BadgeTone {
   if (status === "running") return "active";
@@ -179,7 +172,7 @@ export function toActivityItems(feed: ActivityFeed): {
       // A written resume still waits for review, where Shortlisted shows
       // it as a neutral "To review": green here read as already approved.
       tone: resume.state === "ready" ? "neutral" : tone(status),
-      href: jobHref(resume.jobId, resume.stage),
+      href: savedJobHref(resume.jobId, resume.stage),
       at: resume.at,
     });
   }

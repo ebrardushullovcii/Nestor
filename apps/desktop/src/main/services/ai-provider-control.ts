@@ -1,10 +1,9 @@
+import { letAiCallsThroughNow } from "@nestor/ai-providers/access-state";
 import {
   buildEnvForResolvedAiRoute,
-  letAiCallsThroughNow,
-  testAiProviderConnection,
   type ResolvedAiRouteConfig,
   type StageRoutedClientResolution,
-} from "@nestor/ai-providers";
+} from "@nestor/ai-providers/route-env";
 import {
   AI_PROVIDER_PRESETS,
   AiApiModeSchema,
@@ -523,6 +522,7 @@ export function createAiProviderControlService(
       explicitKey ??
       resolveProviderApiKey(providerId, vault, envSummary, baseUrl).apiKey;
 
+    const { testAiProviderConnection } = await import("@nestor/ai-providers");
     return testAiProviderConnection({
       apiKey: resolvedKey,
       baseUrl,

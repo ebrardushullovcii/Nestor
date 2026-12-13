@@ -42,6 +42,121 @@ function makeSources(
   };
 }
 
+it("keeps draft profile records out of the owner message and catalog, preserving the original resume and dated suggestions", () => {
+  const sources = makeSources([]);
+  sources.profile = CandidateProfileSchema.parse({
+    ...sources.profile,
+    experiences: [
+      { id: "draft-job", companyName: "Draft Employer", isDraft: true },
+      { id: "confirmed-job", companyName: "Confirmed Employer" },
+    ],
+    education: [
+      { id: "draft-school", schoolName: "Draft School", isDraft: true },
+    ],
+    certifications: [
+      { id: "draft-cert", name: "Draft Certificate", isDraft: true },
+    ],
+    links: [
+      { id: "draft-link", url: "https://draft.example.test", isDraft: true },
+    ],
+    baseResume: {
+      ...sources.profile.baseResume,
+      textContent: "Original resume evidence",
+    },
+  });
+  sources.reusableAnswers = [
+    {
+      id: "draft-answer",
+      kind: "work_authorization",
+      label: "Permission",
+      question: "Authorized?",
+      answer: "Unconfirmed response",
+      needsConfirmation: true,
+      context: { scope: "global", country: "DE", savedAt: 123 },
+      roleFamilies: [],
+      proofEntryIds: [],
+    },
+  ];
+  const messages = applicationModelFactsMessages(sources, false);
+  expect(messages.owner).toContain("Confirmed Employer");
+  expect(messages.owner).toContain("Original resume evidence");
+  expect(messages.owner).not.toMatch(
+    /Draft Employer|Draft School|Draft Certificate|draft\.example|Unconfirmed response/u,
+  );
+  expect(messages.savedAnswers).toContain('"needsConfirmation":true');
+  expect(messages.savedAnswers).toContain('"savedAt":123');
+  expect(sources.profile.experiences).toHaveLength(2);
+});
+
+it("shows all related jobs beside the current, confirmed and uncertain application records", () => {
+  const at = "2026-12-01T10:00:00.000Z";
+  const sources = makeSources(
+    (["running", "submitted", "uncertain"] as const).map((state, i) => ({
+      source: "applications",
+      id: i + 1,
+      jobId: 100 + i,
+      mode: "autonomous_submit",
+      title: "Senior Engineer",
+      company: i === 2 ? "Earlier board label" : "Acme Corp",
+      location: "Remote",
+      state,
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: state === "submitted" ? at : null,
+      error: null,
+      url: `https://jobs.example.test/roles/${100 + i}`,
+      applyUrl: null,
+      submissionOutcome: i
+        ? {
+            outcome: i === 1 ? "submitted" : "outcome_uncertain",
+            attemptedAt: at,
+            verifiedAt: i === 1 ? at : null,
+            evidence: [],
+          }
+        : null,
+    })),
+  );
+  sources.history!.tracker.push({
+    source: "tracker",
+    jobId: 103,
+    title: "Senior Engineer",
+    company: "Earlier board label",
+    status: "applied",
+    statusAt: at,
+    appliedAt: at,
+    events: [],
+  });
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    id: 101 + i,
+    company: "Acme Corp",
+    title: "Senior Engineer",
+    location: `Region ${i + 1}`,
+    stage: "found" as const,
+    fitScore: i || null,
+    url: `https://jobs.example.test/roles/${101 + i}`,
+  }));
+  sources.relatedPostings = rows.map((row) => ({
+    ...row,
+    url: row.url + "?token=private-value",
+  }));
+  const { job } = applicationModelFactsMessages(sources, false, "application_1");
+  expect(job).not.toContain("private-value");
+  expect(job).toContain("employer's requisition IDs");
+  expect(job).toContain("Treat distinct requisitions separately");
+  expect(JSON.parse(job.slice(job.indexOf("{")))).toMatchObject({
+    relatedPostings: rows,
+    currentApplication: { id: 1, jobId: 100 },
+    alreadySentToEmployer: [{ applicationId: 2 }],
+    unresolvedPriorSends: [{ applicationId: 3 }],
+    sameEmployerHistory: [
+      { jobId: 101, submissionOutcome: { outcome: "submitted" } },
+      { jobId: 102, submissionOutcome: { outcome: "outcome_uncertain" } },
+      { jobId: 103, source: "tracker" },
+    ],
+  });
+});
+
 describe("model-facts URL sanitization", () => {
   it("omits rejected URLs (javascript:, file:, mailbox, mailto:) instead of falling back to raw record.url", () => {
     const at = "2026-12-01T10:00:00.000Z";
@@ -155,6 +270,37 @@ describe("model-facts URL sanitization", () => {
     expect(otherEntry).toBeDefined();
     expect("url" in otherEntry!).toBe(false);
     expect(otherEntry!.applyUrl).toBeNull();
+  });
+
+  it("separates a former question's assumptions from current form requirements and recorded facts", () => {
+    const text = applicationResumeFactsMessage(
+      {
+        pendingQuestions: [{
+          id: 71,
+          prompt: "Can you work local hours? This is required.",
+          input: "text",
+          options: [],
+          openedAt: "2026-12-12T12:00:00.000Z",
+          scope: { country: "", siteOrigin: "https://employer.example" },
+          description: "Overlap with our team",
+          previousField: {
+            prompt: "Please confirm!",
+            isRequired: false,
+            answerControlType: "text",
+            answerOptions: null,
+            kind: "other",
+          },
+        }],
+      },
+      "Overlap with our team (optional)",
+    );
+    expect(text).toContain("This is required.");
+    expect(text).toContain('"isRequired":false');
+    expect(text).toContain("Earlier questions are model requests");
+    expect(text).toContain("current field and its validation");
+    expect(text).toContain("optional");
+    expect(text).toContain("settledQuestionIds");
+    expect(text).not.toContain("Keep questions that still ask for a missing fact or separate commitment open");
   });
 
   it("omits rejected postingUrl in priorSiteSends on applicationResumeFactsMessage", () => {
@@ -572,7 +718,11 @@ describe("model-facts proof-bank employer provenance", () => {
     expect(staleMessage).toContain("live tab probe: tab_missing");
     expect(staleMessage).toContain("Alex-Rivera-Resume.pdf");
     expect(staleMessage).toContain("do not re-tailor or re-ask");
-    expect(staleMessage).toContain("application_closed");
+    for (const message of [liveMessage, staleMessage]) {
+      expect(message).toContain("call finish with applicationClosed: true");
+      expect(message).toContain("evidence in reason");
+      expect(message).not.toContain("application_closed");
+    }
   });
 
   it("injects profile applicationFacts, standingFacts, global saved answers, and structured openNeedsYouQuestions into apply model messages", () => {

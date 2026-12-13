@@ -6,6 +6,7 @@ import { applicationTools } from "./application-tools";
 import { browserTools } from "./browser-tools";
 import { jobsTools } from "./jobs-tools";
 import { fileTools, profileTools } from "./profile-tools";
+import { recommendJobSourcesTool } from "./recommend-job-sources";
 import { registeredActionTools } from "./registered-action-tools";
 import { settingsTools } from "./settings-tools";
 import { workspaceTools } from "./workspace-tools";
@@ -25,7 +26,7 @@ export const ASSISTANT_TOOL_GROUPS: Record<
   profile: profileTools,
   files: fileTools,
   resume: [],
-  jobs: jobsTools,
+  jobs: [...jobsTools, recommendJobSourcesTool],
   applications: applicationTools,
   tracking: [],
   settings: settingsTools,
@@ -59,10 +60,20 @@ const SCREEN_TOOLS: Partial<Record<AssistantScreen, string[]>> = {
     "list_profile_records",
     "get_profile_record",
     "get_profile_goals",
+    "list_site_yield",
+    "list_source_leads",
+    "save_source_openings",
     "finish_profile_setup",
   ],
   setup: ["finish_profile_setup", "list_documents"],
-  discovery: ["list_sites", "search_status"],
+  discovery: [
+    "daily_run_report",
+    "list_sites",
+    "list_site_yield",
+    "list_source_leads",
+    "save_source_openings",
+    "search_status",
+  ],
   review_queue: ["get_resume"],
   resume_studio: ["get_resume"],
   applications: [
@@ -71,7 +82,14 @@ const SCREEN_TOOLS: Partial<Record<AssistantScreen, string[]>> = {
     "applications_for_jobs",
     "send_application",
   ],
-  actions: ["get_need"],
+  actions: [
+    "get_need",
+    "read_need_questions",
+    "suggest_need_answers",
+    "read_profile",
+    "list_form_answers",
+    "get_form_answer",
+  ],
   settings: ["get_settings"],
   browser: ["browser_observe"],
 };
@@ -104,7 +122,7 @@ export const loadToolsTool = defineTool({
   name: "load_tools",
   group: "workspace",
   description:
-    "Call tools already offered directly. Load schemas with names. Groups load small catalogs directly; large groups return a menu for choosing exact names. Unknown names return matching names without discarding valid requests. Domains: profile (profile/preferences edits, Undo, setup), files (library, import, exports), resume (write, edit, approve, history, PDF), jobs (find, shortlist, hide, probe and manage sources), applications (queues, prepare, send with grants, forms, letters), tracking (Applications statuses, notes, replies, reminders, interviews, tags, saved views, CSV export and Undo), settings (applying policy, AI behavior, theme, zoom, reset, notifications), browser (read and work in a lent tab), workspace (Home dashboard/chart/response rate, Activity feed, summary, questions, navigation, copy text to clipboard). Loaded schemas stay available this turn.",
+    "Load more tools by name or group for this turn. Large groups show a menu. Misspelled names return suggestions. Groups cover profile (preferences, setup), files (imports, exports), resume (write, edit, approve, history, PDF), jobs (search, shortlist, hide, sources), applications (forms, letters, send), tracking (statuses, notes, replies, reminders, interviews, tags, views, CSV, Undo), settings (Apply, AI, appearance, reset, alerts), browser (lent tab) and workspace (Home, response rate, Activity, questions, navigation, clipboard).",
   parameters: json.object({
     groups: json.array(json.enumOf(assistantToolGroupValues)),
     names: json.ids(
@@ -112,8 +130,8 @@ export const loadToolsTool = defineTool({
     ),
   }),
   input: z.object({
-    groups: z.array(z.enum(assistantToolGroupValues)).max(9).default([]),
-    names: z.array(z.string().min(1)).max(30).optional(),
+    groups: z.array(z.enum(assistantToolGroupValues)).default([]),
+    names: z.array(z.string().min(1)).optional(),
   }),
   label: () => "Loading more tools",
   effect: "read",

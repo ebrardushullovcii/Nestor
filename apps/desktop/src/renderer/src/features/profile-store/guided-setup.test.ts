@@ -125,6 +125,31 @@ describe("nextSetupState", () => {
     expect(state.completedAt).toBe(status === "completed" ? NOW : null);
   });
 
+  it("finishes when saved eligibility satisfies an old missing-field reminder", () => {
+    const state = nextSetupState({
+      current: setup([
+        {
+          ...criticalItem,
+          id: "old_country_prompt",
+          step: "targeting",
+          severity: "recommended",
+          target: {
+            domain: "work_eligibility",
+            key: "authorizedWorkCountries",
+            recordId: null,
+          },
+        },
+      ]),
+      profile: completeProfile,
+      goals: completeGoals,
+      enabledSites: 1,
+      nextStep: "targeting",
+      options: { finishSetup: true },
+      now: NOW,
+    });
+    expect(state.status).toBe("completed");
+  });
+
   it("saves draft-resolved review items with the step and moves on", () => {
     const state = nextSetupState({
       current: setup([criticalItem]),

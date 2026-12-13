@@ -26,6 +26,7 @@ import {
   UndatedPaginationCheckpointError,
 } from "./undated-pagination-decision";
 import { z } from "zod";
+import { publicationDate } from "./posting-date";
 import {
   DiscoveryPageReadError,
   FIT_SHORT_MAX,
@@ -55,9 +56,8 @@ import {
   readListingHtml,
 } from "./listing-html";
 import {
-  extractListingDetailFromHtml,
   htmlToPlainText,
-  listingPageLinks,
+  readListingPublication,
   listingPageText,
 } from "./listing-detail-extraction";
 import { blockedByCheck } from "./bot-check";
@@ -585,13 +585,6 @@ async function collectSourceObserved(
     }
     return tracker;
   };
-  const referenceMs =
-    typeof input.postedWithinCutoffMs === "number" &&
-    Number.isFinite(input.postedWithinCutoffMs) &&
-    typeof input.postedWithinDays === "number" &&
-    Number.isFinite(input.postedWithinDays)
-      ? input.postedWithinCutoffMs + input.postedWithinDays * 86_400_000
-      : Date.now();
   const useSequentialTracking =
     (typeof input.postedWithinCutoffMs === "number" &&
       Number.isFinite(input.postedWithinCutoffMs)) ||
@@ -715,7 +708,6 @@ async function collectSourceObserved(
           page.html,
           page.finalUrl,
           input.source,
-          referenceMs,
         );
         // When a hub page exposes multiple category directories, let the model
         // choose relevant ones instead of blindly crawling every unrelated category.
@@ -1386,26 +1378,29 @@ export async function screenCards(
         gone.add(card.url);
         return null;
       }
-      if (!body.text)
+      const { structured: published, descriptions } = publicationFor(
+        page,
+        card.title,
+      );
+      if (!body.text && !published?.description && !descriptions.length)
         throw new Error(
           "The listing needs browser interaction before its duties can be read.",
         );
       enriched.set(card.url, {
         ...card,
         listingPage: page,
-        listingText: body.text,
-      });
-      const published = extractListingDetailFromHtml({
-        html: page.html,
-        url: page.finalUrl,
-        expectedTitle: card.title,
+        ...(body.text ? { listingText: body.text } : {}),
       });
       // The body fallback can include an unmarked site menu. Use this
       // vacancy's published description for duties, keeping every visible
       // page fact separately rather than presenting navigation as duties.
-      const formatted = published?.description
+      const visible = published?.description
         ? `Published vacancy duties:\n${published.description}\n\nAdditional visible page evidence:\n${body.text}`
         : `Visible listing page evidence (may include site navigation):\n${body.text}`;
+      const formatted = [
+        visible,
+        ...descriptions.map((text) => "Page description metadata:\n" + text),
+      ].join("\n\n");
       return {
         bodyKey: formatted,
         dutyEvidence: `Full listing duty evidence:\n${formatted}`,
@@ -1544,6 +1539,12 @@ const fieldsSchema = z.object({
   index: z.boolean().optional(),
   fullListingRead: z.boolean().default(false),
   requiresInteraction: z.boolean().optional(),
+  postedAt: z.string().nullish(),
+  postedAtText: z.string().nullish(),
+  cardPostedAtText: z.string().nullish(),
+  hiringPlaceEvidence: z.string().nullish(),
+  travelEvidence: z.string().nullish(),
+  timeZoneEvidence: z.string().nullish(),
   descriptionSupplement: z.string().nullish(),
 });
 
@@ -1594,23 +1595,100 @@ function pageReadSourceKey(
   return `${sourceId}\n${host}`;
 }
 
-/** Full text is extracted mechanically once, then metadata for many bodies is read in one model call. No fit judgment here. */
-function readListingPage(
+function publicationFor(
   page: Awaited<ReturnType<ListingSearchReader["readPage"]>>,
-  title: string,
+  expectedTitle: string,
 ) {
-  const body = readListingHtml(page.html, title);
-  // A rendered page's full visible text can supply a body that was absent
-  // from the HTML, including text from frames. Prefer the extracted body
-  // when it has prose beyond the title.
-  const proseLength = body.text.replace(title, "").trim().length;
-  if (page.visibleText && proseLength < 120) {
-    const visible = htmlToPlainText(page.visibleText, {
-      stripPageChrome: true,
-    });
-    if (visible.length > body.text.length) return { ...body, text: visible };
-  }
-  return body;
+  return readListingPublication({
+    html: page.html,
+    url: page.finalUrl,
+    expectedTitle,
+  });
+}
+
+/** Preserve card and provider quotations independently of the detail summary.
+ * A complete read also reports an empty snapshot when the last quote goes away. */
+export function listingCardFacts(
+  card: Pick<
+    ListingCard,
+    | "text"
+    | "locationHint"
+    | "providerFacts"
+    | "postedAtText"
+    | "postedAtObservedAt"
+  >,
+  description: string,
+  fullListingRead: boolean,
+  {
+    published,
+    detailDate,
+    cardPostedAtText,
+    hiringPlaceEvidence,
+    travelEvidence,
+    timeZoneEvidence,
+  }: {
+    published?: Record<string, unknown> | undefined;
+    detailDate?: { text: string; observedAt: string } | undefined;
+    cardPostedAtText?: string | null | undefined;
+    hiringPlaceEvidence?: string | null | undefined;
+    travelEvidence?: string | null | undefined;
+    timeZoneEvidence?: string | null | undefined;
+  } = {},
+) {
+  // Keep provenance even when the reader summarizes a different location.
+  // A provider may already carry original card evidence of its own.
+  const provider = card.providerFacts;
+  const providerLocation = provider?.facts?.listingLocation;
+  const providerCard = provider?.facts?.listingCardText;
+  const listingLocation =
+    card.locationHint || providerLocation || provider?.location;
+  const cardText = stripRelativeCardAgeLines(card.text);
+
+  // Keep each quotation under a stable label, including its continuation
+  // lines. Repeat reads can then update it independently of the body.
+  const labeled = (label: string, quote?: string | null) =>
+    quote?.trim()
+      ? `${label}: ${quote.trim().replace(/\s+/gu, " ")}`
+      : undefined;
+  const evidence = new Set([
+    cardText && cardText !== providerCard && !description.includes(cardText)
+      ? cardText
+      : undefined,
+    labeled("Listing card location", listingLocation),
+    labeled("Provider card", providerCard),
+    providerLocation && providerLocation !== listingLocation
+      ? `Provider card location: ${providerLocation}`
+      : undefined,
+    provider?.location && provider.location !== listingLocation
+      ? `Provider location: ${provider.location}`
+      : undefined,
+    published && Object.keys(published).length
+      ? `Detail JobPosting: ${JSON.stringify(published)}`
+      : undefined,
+    labeled("Listing hiring place", hiringPlaceEvidence),
+    labeled("Listing travel", travelEvidence),
+    labeled("Listing time zone", timeZoneEvidence),
+  ]);
+  const listingCardText = [...evidence].filter(Boolean).join("\n\n");
+  const dates = provider?.facts?.postingDateEvidence;
+  const age = card.postedAtText ?? cardPostedAtText;
+  const cardDate =
+    age && card.postedAtObservedAt
+      ? { text: age, observedAt: card.postedAtObservedAt }
+      : dates?.card;
+  const detail = detailDate ?? dates?.detail;
+  return {
+    ...(cardDate || detail
+      ? {
+          postingDateEvidence: {
+            ...(cardDate ? { card: cardDate } : {}),
+            ...(detail ? { detail } : {}),
+          },
+        }
+      : {}),
+    ...(listingLocation ? { listingLocation } : {}),
+    ...(listingCardText || fullListingRead ? { listingCardText } : {}),
+  };
 }
 
 export async function readListings(
@@ -1646,23 +1724,36 @@ export async function readListings(
         try {
           if (input.lane !== "browser" && !card.listingText)
             card = (await readAtsListing(input, card)) ?? card;
+          // A browser retry needs the rendered page, even if screening
+          // cached a body from the original HTTP response.
+          const render = input.lane === "browser" && !card.providerFacts;
+          const cachedBody = render ? undefined : card.listingText;
           let page: Awaited<ReturnType<ListingSearchReader["readPage"]>> =
-            (input.lane === "browser" ? undefined : card.listingPage) ??
-            (card.listingText
+            (render ? undefined : card.listingPage) ??
+            (cachedBody
               ? { html: "", finalUrl: card.url }
               : await input.readPage(card.url, {
                   signal: input.signal,
                   rendered: input.lane === "browser",
                 }));
-          let body = card.listingText
+          let body: ReturnType<typeof readListingHtml> = cachedBody
             ? {
-                text: htmlToPlainText(card.listingText),
-                html: "",
+                text: htmlToPlainText(cachedBody),
+                hasInteractiveContent: false,
                 detailHeading: true,
                 renderSuggested: false,
               }
-            : readListingPage(page, card.title);
-          if (!input.continueInBrowser && body.renderSuggested && !body.text) {
+            : readListingHtml(page.html, card.title, page.visibleText);
+          // A script shell can already carry the entire posting in its head.
+          // Read these facts before deciding there is no content to hand over.
+          let published = publicationFor(page, card.title);
+          if (
+            !input.continueInBrowser &&
+            body.renderSuggested &&
+            !body.text &&
+            !published.structured?.description &&
+            !published.descriptions.length
+          ) {
             if (input.lane !== "browser")
               throw new Error("This listing needs a browser read.");
             page = await input.readPage(card.url, {
@@ -1672,22 +1763,28 @@ export async function readListings(
                 !blockedByCheck(html) &&
                 readListingHtml(html, card.title).detailHeading,
             });
-            body = readListingPage(page, card.title);
+            body = readListingHtml(page.html, card.title, page.visibleText);
+            published = publicationFor(page, card.title);
           }
-          const structured = extractListingDetailFromHtml({
-            html: page.html,
-            url: page.finalUrl,
-            expectedTitle: card.title,
-          });
-          const publishedOnly = !body.text && Boolean(structured?.description);
-          if (publishedOnly && structured?.description) {
-            body.text = structured.description;
+          const { structured, links, descriptions } = published;
+          // A visible heading or byline can coexist with a body published
+          // only in JSON-LD. Keep both sources when they differ.
+          if (
+            structured?.description &&
+            !body.text
+              .replace(/\s+/gu, " ")
+              .includes(structured.description.replace(/\s+/gu, " "))
+          ) {
+            body.text = body.text
+              ? `${body.text}\n\nPublished description:\n${structured.description}`
+              : structured.description;
             body.detailHeading = true;
           }
           if (
             input.continueInBrowser &&
             body.renderSuggested &&
             !body.text &&
+            !descriptions.length &&
             !page.visibleText?.trim() &&
             !readCleanPageText(page.html).trim()
           ) {
@@ -1699,9 +1796,17 @@ export async function readListings(
             });
             return null;
           }
-          if (!body.text && !input.continueInBrowser)
+          if (!body.text && !descriptions.length && !input.continueInBrowser)
             throw new Error("The page did not contain readable listing text.");
-          return { card, page, body, structured };
+          return {
+            card,
+            page,
+            body,
+            structured,
+            links,
+            descriptions,
+            observedAt: new Date().toISOString(),
+          };
         } catch (error) {
           input.signal?.throwIfAborted();
           // The site's own answer that the posting was removed: recorded
@@ -1727,9 +1832,7 @@ export async function readListings(
                     : {}),
                   ...(error.pacingHost ? { pacingHost: error.pacingHost } : {}),
                 }
-              : input.lane !== "browser" ||
-                  (input.continueInBrowser &&
-                    error instanceof DiscoveryPageReadError)
+              : input.lane !== "browser" || input.continueInBrowser
                 ? { requiresBrowser: true }
                 : {}),
           });
@@ -1829,7 +1932,16 @@ export async function readListings(
           ? { redirectedFromRequestedUrl: true }
           : {}),
         card: read.card.text,
+        ...(read.card.locationHint
+          ? { cardLocation: read.card.locationHint }
+          : {}),
         pageText: text.pages[id],
+        ...(read.body.inlineImages
+          ? { inlineImages: read.body.inlineImages }
+          : {}),
+        ...(read.descriptions.length
+          ? { metaDescriptions: read.descriptions }
+          : {}),
         links: links.own[id],
         ...(description !== undefined ? { description } : {}),
         published: read.structured
@@ -1837,9 +1949,12 @@ export async function readListings(
               title: read.structured.title,
               company: read.structured.company,
               location: read.structured.location,
+              ...read.structured.publishedWorkFacts,
               workModeHints: read.structured.workModeHints,
               employmentType: read.structured.employmentType,
               salaryText: read.structured.salaryText,
+              postedAt: read.structured.postedAt,
+              postedAtText: read.structured.postedAtText,
               validThrough: read.structured.validThrough,
               directApplyUrl: read.structured.directApplyUrl,
               descriptionLikelyTruncated:
@@ -1862,6 +1977,12 @@ export async function readListings(
       canonicalUrl,
       applyUrl,
       fullListingRead,
+      postedAt,
+      postedAtText: pageLabel,
+      cardPostedAtText,
+      hiringPlaceEvidence,
+      travelEvidence,
+      timeZoneEvidence,
       descriptionSupplement,
       ...facts
     } = fields;
@@ -1870,12 +1991,13 @@ export async function readListings(
     const hiddenReason = closed
       ? "Closed: this vacancy is no longer accepting applications."
       : null;
-    const supplement =
-      descriptionSupplement && htmlToPlainText(descriptionSupplement);
+    const postedAtText = pageLabel || read.structured?.postedAtText;
+    const body = read.body.text || read.descriptions.join("\n\n");
+    const supplement = descriptionSupplement?.trim();
     const description =
-      supplement && !read.body.text.includes(supplement)
-        ? `${read.body.text}\n\n${supplement}`
-        : read.body.text;
+      supplement && !body.includes(supplement)
+        ? `${body}\n\nListing page metadata:\n${supplement}`
+        : body;
     const url = canonicalUrl ?? read.card.url;
     const alternateUrls = [
       read.card.url,
@@ -1917,20 +2039,20 @@ export async function readListings(
         read.card.providerFacts?.postedAt ??
         read.structured?.postedAt ??
         read.card.postedAt ??
-        null,
+        publicationDate(postedAt),
       description,
       facts: {
         ...read.card.providerFacts?.facts,
-        ...(read.card.locationHint
-          ? { listingLocation: read.card.locationHint }
-          : {}),
-        ...(read.card.text &&
-        (() => {
-          const cleanCardText = stripRelativeCardAgeLines(read.card.text);
-          return cleanCardText && !description.includes(cleanCardText)
-            ? { listingCardText: cleanCardText }
-            : {};
-        })()),
+        ...listingCardFacts(read.card, description, fullListingRead, {
+          cardPostedAtText,
+          published: read.structured?.publishedWorkFacts,
+          detailDate: postedAtText
+            ? { text: postedAtText, observedAt: read.observedAt }
+            : undefined,
+          hiringPlaceEvidence,
+          travelEvidence,
+          timeZoneEvidence,
+        }),
         fullListingRead,
       },
       summary: null,
@@ -2026,7 +2148,7 @@ export async function readListings(
         failures.push({
           url: read.card.url,
           reason:
-            "The model read the full page and identified it as something other than a vacancy.",
+            "The reader did not identify the requested vacancy on the page it received.",
           ...(input.lane !== "browser" ? { requiresBrowser: true } : {}),
         });
         continue;
@@ -2062,6 +2184,12 @@ export async function readListings(
             : {}),
           closed: Boolean(read.card.closed || fields.closed),
           fullListingRead: fields.fullListingRead,
+          postedAt: fields.postedAt,
+          postedAtText: fields.postedAtText,
+          cardPostedAtText: fields.cardPostedAtText,
+          hiringPlaceEvidence: fields.hiringPlaceEvidence,
+          travelEvidence: fields.travelEvidence,
+          timeZoneEvidence: fields.timeZoneEvidence,
           descriptionSupplement: fields.descriptionSupplement,
         },
         part.jobs,
@@ -2070,7 +2198,9 @@ export async function readListings(
   };
   const preparedUncertain: PreparedRead[] = uncertain.map((read) => {
     const pageText = withoutRepeatedBlocks(
-      read.page.visibleText ?? readCleanPageText(read.page.html),
+      read.page.visibleText?.trim()
+        ? read.page.visibleText
+        : readCleanPageText(read.page.html),
     );
     const description = withoutRepeatedBlocks(read.body.text);
     return {
@@ -2081,7 +2211,7 @@ export async function readListings(
         read.card.url,
       ),
       pageText,
-      links: listingPageLinks(read.page.html, read.page.finalUrl),
+      links: read.links,
       ...(textCoveredBy(description, pageText) ? {} : { description }),
     };
   });
@@ -2173,9 +2303,9 @@ function pageReadInstruction(continueInBrowser = false): string {
   const interactionField = continueInBrowser
     ? ',"requiresInteraction":boolean'
     : "";
-  const instruction = `Read listing metadata faithfully from the complete page text and published facts. Each listing carries its requested url, resolvedLandingUrl (finalUrl), redirectedFromRequestedUrl when a redirect occurred, and complete page text; its description is the body extracted from that page, sent only when it holds text the page text lacks, and a block the page repeated verbatim appears once. A pageText array holds ordered pieces of that page: join its string pieces and the exact textOnEveryPage blocks selected by its zero-based numeric references, without inserting separators (ignore any textOnEveryPage block a listing does not reference). A string pageText is already complete. linksOnEveryPage, when present, are the links found on every page in this request, such as site navigation; each listing's links are its other links. Never use another listing as its evidence. Decide whether each page is a vacancy: set isListing=false for a sign-in page, error page, blog/editorial article, talent pool or results list. Set index=true only for a distinct sub-index the card represents, such as an employer’s multi-role page or a category directory. Its vacancies are collected under their own URLs. If the requested vacancy is missing or expired and the site redirects to its main jobs index or search home, return the requested vacancy with its original canonicalUrl, isListing=true, closed=true and index=false. The landing URL may carry a query or fragment for the missing-posting notice. Use this same closed outcome when the site redirects to an error/not-found page or the page explicitly says the vacancy is closed. Use the card to identify it and do not copy facts from other postings. An old posting date alone does not show the vacancy is closed. Missing title or employer alone does not make a vacancy unreadable. Use empty strings for unknown metadata; the complete text remains available for fit. Return {"jobs":[{"id":0,"title":"...","company":"actual hiring employer, never the board or ATS brand","location":"...","workModes":["remote"|"hybrid"|"onsite"|"flexible"],"sourceJobId":string|null,"employmentType":string|null,"seniority":string|null,"salaryText":string|null,"canonicalUrl":"real listing URL","applyUrl":string|null,"closed":boolean,"isListing":boolean,"index":boolean,"fullListingRead":boolean${interactionField},"descriptionSupplement":string|null}]}. Set fullListingRead=true only if the page shows the vacancy’s complete published text. Use false for preview or card text, a description with sections missing, or a page that still needs to render or be opened on the employer’s site. Use the card to identify the vacancy. The card cannot supply proof of its full text. A partial vacancy will be passed to the browser reader. One result per id. Unknown fields are null or empty strings/arrays. Preserve employer and requisition numbers exactly. Inspect resolvedLandingUrl (finalUrl) and candidate links carefully: keep the real listing URL through redirects, and never record a generic login/account portal, error/unavailable page, blog/news/editorial article, homepage, navigation link, or help article as applyUrl (return applyUrl=null whenever no real job-application URL was observed). When a login or redirect link carries its listing destination, return that actual canonicalUrl. Choose applyUrl only from the supplied own-listing links or published direct-apply fact that genuinely lead to the application entry for this vacancy. The saved description already includes the main vacancy body. Copy the exact text of job-specific information in adjoining sections into descriptionSupplement, including requirements, hiring region, sponsorship, pay and application instructions. Omit descriptionSupplement when there are no such passages. Leave out navigation, cookie notices, filler, and other vacancies. Do not assess fit or summarize the body.`;
+  const instruction = `Read listing metadata faithfully from the page text and published facts. inlineImages describes images inside the listing whose pixels are missing here. When the page offers a heading and application instructions but the vacancy itself appears to be in a poster, mark fullListingRead=false and, when available, requiresInteraction=true so the browser can inspect the image. Ordinary logos or decorative images do not make a full text description incomplete. Each listing carries its requested url, resolvedLandingUrl (finalUrl), redirectedFromRequestedUrl when a redirect occurred, and complete page text; its description is the body extracted from that page, sent only when it holds text the page text lacks, and a block the page repeated verbatim appears once. A pageText array holds ordered pieces of that page: join its string pieces and the exact textOnEveryPage blocks selected by its zero-based numeric references, without inserting separators (ignore any textOnEveryPage block a listing does not reference). A string pageText is already complete. linksOnEveryPage, when present, are the links found on every page in this request, such as site navigation; each listing's links are its other links. Never use another listing as its evidence. A posting can have navigation, other vacancies and sign-in prompts alongside its own duties. Read the requested posting's text and published fields together. metaDescriptions are descriptions published in the page head. They may contain the full vacancy on a client-rendered site, a teaser or general site copy. When the body is empty they supply the saved text. Otherwise include any additional vacancy text from them in descriptionSupplement. Decide whether each page is a vacancy: set isListing=false for a sign-in page, error page, blog/editorial article, talent pool or results list. Set index=true only for a distinct sub-index the card represents, such as an employer’s multi-role page or a category directory. Its vacancies are collected under their own URLs. If the requested vacancy is missing or expired and the site redirects to its main jobs index or search home, return the requested vacancy with its original canonicalUrl, isListing=true, closed=true and index=false. The landing URL may carry a query or fragment for the missing-posting notice. Use this same closed outcome when the site redirects to an error/not-found page or the page explicitly says the vacancy is closed. Use the card to identify it and do not copy facts from other postings. An old posting date alone does not show the vacancy is closed. Missing title or employer alone does not make a vacancy unreadable. Use empty strings for unknown metadata; the complete text remains available for fit. Return {"jobs":[{"id":0,"title":"...","company":"actual hiring employer, never the board or ATS brand","location":"...","workModes":["remote"|"hybrid"|"onsite"|"flexible"],"sourceJobId":string|null,"employmentType":string|null,"seniority":string|null,"salaryText":string|null,"canonicalUrl":"real listing URL","applyUrl":string|null,"closed":boolean,"isListing":boolean,"index":boolean,"fullListingRead":boolean${interactionField},"postedAt":string|null,"postedAtText":string|null,"cardPostedAtText":string|null,"hiringPlaceEvidence":string|null,"travelEvidence":string|null,"timeZoneEvidence":string|null,"descriptionSupplement":string|null}]}. Set fullListingRead=true only if the page shows the vacancy’s complete published text. Use false for preview or card text, a description with sections missing, or a page that still needs to render or be opened on the employer’s site. Use the card to identify the vacancy. The card cannot supply proof of its full text. A partial vacancy will be passed to the browser reader. One result per id. Unknown fields are null or empty strings/arrays. Preserve employer and requisition numbers exactly. For this vacancy’s own publication, copy the exact detail-page label into postedAtText and the card label into cardPostedAtText, including relative ages and qualifiers. Keep their sources separate. Give postedAt only for an explicit publication date (YYYY-MM-DD or ISO timestamp with offset). Leave it null for a relative age. Never calculate a date from an age or use an update, first sighting, start date, expiry, deadline or another vacancy’s date. Inspect resolvedLandingUrl (finalUrl) and candidate links carefully: keep the real listing URL through redirects, and never record a generic login/account portal, error/unavailable page, blog/news/editorial article, homepage, navigation link, or help article as applyUrl (return applyUrl=null whenever no real job-application URL was observed). When a login or redirect link carries its listing destination, return that actual canonicalUrl. Choose applyUrl only from the supplied own-listing links or published direct-apply fact that genuinely lead to the application entry for this vacancy. The saved description already includes the main vacancy body. Even when fullListingRead=true, inspect the visible header, badges, sidebar and adjoining sections as well as the whole body. Copy exact labels and wording for hiring places, travel, time zones and required overlap into separate fields. Use hiringPlaceEvidence for explicit hiring regions, applicant residence or work locations, exclusions and office attendance, travelEvidence for travel or visits, and timeZoneEvidence for hiring time zones, hours and required overlap. Include all alternatives and qualifiers such as "only" even beside a generic remote label. Use null for absent evidence. Include explicit card restrictions even when the page only says remote. Keep card and detail quotes attributed separately, including conflicts. A location summary or workModes cannot replace these quotes. Distinguish published.jobLocation (workplace), applicantLocationRequirements (applicant geography) and jobLocationType (work mode). Do not infer an applicant restriction from an office or a time zone. Use descriptionSupplement for other exact vacancy text outside the extracted body, including sponsorship, pay and application instructions, or null when absent. Leave out navigation, cookie notices, filler, and other vacancies. Do not assess fit or summarize the body.`;
   return continueInBrowser
-    ? `${instruction} These snapshots are from a live browser after loading the page. Set requiresInteraction=true if an unfinished read can continue through a page control, a sign-in, a verification step, a link to the employer's posting, or waiting for a still-loading page. Set it to false for a complete vacancy, an unrelated page or a definitively unavailable page. An Apply button that requires signing in does not keep the vacancy description from being complete.`
+    ? `${instruction} These snapshots are from a live browser after loading the page. Set requiresInteraction=true if an unfinished read can continue through a page control, a sign-in, a verification step, a link to the employer's posting, or waiting for a still-loading page. A loading shell, error or access screen can obscure the requested vacancy. Use the browser to continue an unresolved read. Set requiresInteraction=false for a complete vacancy, an unrelated page or a definitively unavailable page. An Apply button that requires signing in does not keep the vacancy description from being complete.`
     : instruction;
 }
 
@@ -2185,24 +2315,28 @@ const FIT_WORK_ELIGIBILITY = buildFitEligibilityInstructions(
 
 const FIT_INSTRUCTION = `${FIT_WORK_ELIGIBILITY}
 
-Judge each listing independently using its full description and confirmed candidate facts. Reconstruct array descriptions from zero-based descriptionBlocks references and append matching descriptionEndings. Compare concrete duties and essential requirements with saved roles, projects, certifications and resume facts. Structured profile edits take precedence. Infer seniority from scope and support specialty experience with role or project evidence, not total yearsExperience. Distinguish learnable skills and preferred or bonus qualifications from requirements. Any listed alternative meets an either-or requirement. Never report a missing preference or one unmet alternative as a required gap. Missing evidence is uncertainty. Explicit contradictory facts are conflicts. Never invent exclusions, requirements, skills or experience. A card, title-only result or stub without duties can't establish Good or Strong even if marked complete. Explain missing evidence.
+Judge each listing independently using its full description and confirmed candidate facts. Reconstruct array descriptions from zero-based descriptionBlocks references and append matching descriptionEndings. Compare concrete duties and essential requirements with saved roles, projects, certifications and resume facts. Structured profile edits take precedence. Infer seniority from scope and support specialty experience with role or project evidence, not total yearsExperience. Distinguish learnable skills and preferred or bonus qualifications from requirements. Keep mandatory qualifications separate from alternatives. When the employer accepts alternatives, one supported option suffices. Never report a missing preference or an unused option as a required gap. Weigh concrete transferable evidence when the employer explicitly accepts comparable education or experience, or willingness to learn or switch. Never assume willingness or current proficiency. In why, attribute material alternatives to the employer and say when the person's willingness is unknown. Missing evidence is uncertainty. Explicit contradictory facts are conflicts. Never invent exclusions, requirements, skills or experience. A card, title-only result or stub without duties can't establish Good or Strong even if marked complete. Explain missing evidence.
 
-Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Distinguish focused requests from broad requests: when the person targets a specific specialty, primary stack, or product domain (rather than a broad generalist search), score listings whose core daily duties and primary stack match that specialty decisively above generic generalist roles or roles centered on a different primary language, ecosystem, or platform — even when the generic role is worldwide remote or transferable. On a focused request, keep generic or different-ecosystem roles in lower Good or upper Stretch, near the ${JOB_FIT_BANDS.good} Good threshold, unless the posting explicitly confirms the requested specialty and core stack as primary daily work. Hands-on individual-contributor leadership titles such as Staff, Principal or Lead are not people management: judge them by their actual daily duties and scope, while respecting any explicit seniority exclusions. Check spokenLanguages and confirmed resume/profile evidence against required working languages (independent of site UI chrome): when the person's confirmed profile or resume establishes which languages they speak and shows no proficiency in a required working language — whether explicitly mandated or established by a local-market non-English posting with no indication of an overlapping working language — treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker), naming the language conflict in why and w. If the profile and resume record no language proficiency at all, keep language fit unknown rather than assigning a conflict. Weigh incompatible hours, schedule overlap (using person.timeZone when supplied), required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. Read hiring and residency scope across location, listingLocation, listingCardText, description and employerPageLocation. A card restriction such as "USA Only" still matters when a detail page only says "Remote". If the employer states a different scope for this vacancy, use its current statement and explain any material discrepancy.
+Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Distinguish focused requests from broad requests: when the person targets a specific specialty, primary stack, or product domain (rather than a broad generalist search), score listings whose core daily duties and primary stack match that specialty decisively above generic generalist roles or roles centered on a different primary language, ecosystem, or platform — even when the generic role is worldwide remote or transferable. On a focused request, keep generic or different-ecosystem roles in lower Good or upper Stretch, near the ${JOB_FIT_BANDS.good} Good threshold, unless the posting explicitly confirms the requested specialty and core stack as primary daily work. Hands-on individual-contributor leadership titles such as Staff, Principal or Lead are not people management: judge them by their actual daily duties and scope, while respecting any explicit seniority exclusions. Check spokenLanguages and confirmed resume/profile evidence against required working languages (independent of site UI chrome): when the person's confirmed profile or resume establishes which languages they speak and shows no proficiency in a required working language — whether explicitly mandated or established by a local-market non-English posting with no indication of an overlapping working language — treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker), naming the language conflict in why and w. If the profile and resume record no language proficiency at all, keep language fit unknown rather than assigning a conflict. Weigh incompatible hours, schedule overlap (using person.timeZone when supplied), required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. A card restriction such as "USA Only" still matters when a detail page only says "Remote". Explain material discrepancies using the employer’s current scope.
 
-Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to note freshness. Many active employer ATS requisitions stay open and hire continuously for months without changing their initial publish date. Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good): a strong or good reachable role that is open and actively listed still belongs in Good or Strong even when posted months ago, with multi-month age noted in why/w; only clearly neglected multi-year archive reposts with no sign of activity warrant a larger discount. Reserve 0 for explicitly closed roles.
+Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to note freshness. Read postingDateEvidence labels relative to their own observedAt. A board refresh or repost can be newer than the employer’s original publication date. Keep those facts distinct and mention the dates when they change your advice. Many active employer ATS requisitions stay open and hire continuously for months without changing their initial publish date. Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good): a strong or good reachable role that is open and actively listed still belongs in Good or Strong even when posted months ago, with multi-month age noted in why/w; only clearly neglected multi-year archive reposts with no sign of activity warrant a larger discount. Reserve 0 for explicitly closed roles.
 
 When goals.compensation.minimum is set, read each listing's own published pay. Report its original range, ISO currency, interval, base vs OTE, and verbatim quote of the full range and interval. A fixed amount gives both bounds. Ordinary wages are base. Leave unknown fields null and absent quotes empty. For omitted or ambiguous currency, infer local currency if the posting supports it and disclose the assumption in p. Never infer hours. Compare the inclusive floor on the same interval, currency, pay basis and goals.compensation.taxBasis (typically gross for listings). Estimate cross-currency rates and converted amounts or the equivalent tax basis where needed and explain estimates in p. A fully stated range entirely below the floor conflicts. Missing, undisclosed or incomparable pay and estimates that could cross the floor are unknown. Do not set p.status conflict or deduct score points just because pay is unpublished. Non-pay mandatory requirements belong in h. Explicit non-negotiable conflicts outweigh attractive work. Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.
 
 Use companyApplicationHistory when supplied. It includes confirmed priorSends, dated priorStops, and recordedOutcomes (dispositions, declines, closed postings, failed/uncertain sends, send-outcome evidence, and tracker statuses) retrieved by similar employer names. Compare each record's company, title, listing URL, apply URL, and recordedUrls with this vacancy, including the organization in a shared ATS URL. Use only records you can attribute to this employer, and leave uncertain matches out of a cap or cooldown. When a company-wide cap is exhausted or a cooldown still applies, score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker) and name the cap or cooldown in both why and w. Use the same Poor / Blocker band and name the fact in both why and w when recorded history shows an active waitlist or account-level block for this employer, or shows this exact posting was already submitted or closed. A count alone, a prior application to a different role without an exhausted cap or cooldown, or an attempt stopped for another reason does not establish a cap, does not set h.status conflict, and must not reduce the score. Consider whether a dated restriction still applies.
 
+companyApplicationHistory.priorPostingReads contains dated notes from earlier vacancy checks. Match the requisition and employer before using a note. These notes can identify an employer location list or a residence requirement missing from the board copy. They are neither submission records nor direct quotes. Reassess the original restriction against today's applicant facts and any newer vacancy evidence. A different requisition can hire elsewhere. A mismatched redirect says nothing about the intended vacancy.
+
 Score bands and rubric anchors (measure skills, seniority, domain and role fit cleanly without compressing good matches into 50–64; use judgment across 0–100 without a formula or curve):
 - ${JOB_FIT_BANDS.strong}–100 Strong: Dead-center match on core stack, daily duties, domain and seniority for a reachable or plausible broad remote role with strong candidate evidence and no material blocker. Use 85–94 confidently whenever core stack and shipped duties align directly (undisclosed pay carries no deduction); 1–3 secondary/learnable tools or cloud services, an aspirational years-of-experience wish (+1–3 years), or a light unstated-remote-countries verification note stay in 85–90, not below 85.
 - ${JOB_FIT_BANDS.good}–${JOB_FIT_BANDS.strong - 1} Good (65–74 solid Good, 75–84 high Good): Clearly worth applying — strong or closely related core stack, role and seniority on a reachable or plausible broad remote role, even with 1–2 bridgeable caveats (such as a secondary/learnable framework or adjacent domain, transferable multi-language/AI stack where the candidate demonstrates core overlapping tools or meets an either-or option, slightly higher stated years/scope, an older still-open evergreen ATS listing, undisclosed pay, or unstated remote countries with no stated exclusion).
-- 50–${JOB_FIT_BANDS.good - 1} Upper Stretch: Plausible adjacent role with a real core-skill, domain, seniority, or compensation tradeoff (for example, missing a primary required programming language/specialty, or published pay clearly below floor) — workable as a stretch, not a clean Good match.
+- 50–${JOB_FIT_BANDS.good - 1} Upper Stretch: Plausible adjacent role with a real core-skill, domain, seniority, or compensation tradeoff (for example, lacking a primary skill required from day one with no accepted alternative, or published pay clearly below floor) — workable as a stretch, not a clean Good match.
 - ${JOB_FIT_BANDS.stretch}–49 Lower Stretch / Major Tradeoff: Onsite or hybrid role outside home requiring relocation with unstated sponsorship (40–48), country-limited remote outside home with genuinely unlisted authorization in a preferred relocation country (40–48), card-only/stub listings lacking duties, or heavy stack-and-level mismatch without a hard blocker.
 - 0–${JOB_FIT_BANDS.stretch - 1} Poor / Explicit Blocker: Hard exclusion or poor choice — excluded country/residency/work-permit block (including country-limited remote excluding home without stated sponsorship where the person lacks authorization), mandatory non-profile language conflict, exhausted employer cap or cooldown, already submitted exact posting, clearly unrelated domain/profession/level, or explicitly closed role (0).
 
-Return {"fits":[{"id":123,"e":{"status":"compatible|review|blocked","quote":"verbatim scope quote","kind":"onsite|hybrid|country_remote|broader_remote|offered_list|unknown","countries":"ISO country codes"},"s":score,"why":"short overall reason","w":"brief comparison; material caveat","r":{"status":"strong|related|stretch|unrelated|unknown","reason":"role reason"},"p":{"status":"aligned|mixed|conflict|unknown","reason":"preferences reason"},"c":{"status":"strong|partial|unknown","reason":"candidate evidence"},"h":{"status":"met|conflict|unknown|not_requested","reason":"mandatory requirements reason"},"pay":{"minimum":null,"maximum":null,"currency":null,"interval":"hour|day|week|month|year or null","basis":"base|total_ote or null","quote":""}}]}. Include every id once. On repair, fix only named contract issues. Address the person as you/your. In why, give one sentence with the decisive work comparison and material blocker or caveat. Keep w consistent, about five words and ${FIT_SHORT_MAX} chars, with the comparison first and a semicolon before the caveat. Keep each dimension reason under 20 words.`;
+In e, quote the strongest role-specific work location field or employer restriction, even if a board says worldwide. employerPosting.jobLocations is this vacancy’s own hiring location, distinct from its office list. A global remote team, international customers or a contract varying by residence describes the company. Those statements do not authorize hiring beyond the role’s listed places. Use a broader scope if the vacancy itself offers that arrangement. In one plain sentence, tell the person which source applies to them and why. Name the employer posting or job board in everyday language. Keep internal field names out of your explanation. Where a board alone places a generic remote job outside the person's options, explain the conflict and score in Stretch until resolved. Keep genuinely broad openings competitive. Choose the score band for the opportunity the person can pursue, including the location conclusion.
+
+Return {"fits":[{"id":123,"e":{"quote":"verbatim scope quote","explanation":"work location and eligibility for you","status":"compatible|review|blocked","kind":"onsite|hybrid|country_remote|broader_remote|offered_list|unknown","countries":"ISO country codes"},"s":score,"why":"short overall reason","w":"brief comparison; material caveat","r":{"status":"strong|related|stretch|unrelated|unknown","reason":"role reason"},"p":{"status":"aligned|mixed|conflict|unknown","reason":"preferences reason"},"c":{"status":"strong|partial|unknown","reason":"candidate evidence"},"h":{"status":"met|conflict|unknown|not_requested","reason":"mandatory requirements reason"},"pay":{"minimum":null,"maximum":null,"currency":null,"interval":"hour|day|week|month|year or null","basis":"base|total_ote or null","quote":""}}]}. Include every id once. On repair, fix only named contract issues. Address the person as you/your. In why, give one sentence with the decisive work comparison and material blocker or caveat. Keep w consistent, about five words and ${FIT_SHORT_MAX} chars, with the comparison first and a semicolon before the caveat. Keep each dimension reason under 20 words.`;
 
 /**
  * Deterministically orders plain object keys recursively so prompt-cache
@@ -2424,7 +2558,6 @@ export async function fitJobs(
               id: job.id,
               title: job.title,
               company: job.company,
-              location: job.location,
               listingUrl: job.url,
               applyUrl: job.applyUrl,
               sourceLabel: job.sourceLabel,
@@ -2433,15 +2566,20 @@ export async function fitJobs(
               salaryText: job.salaryText,
               seniority: job.seniority,
               postedAt: job.postedAt,
+              postingDateEvidence: job.facts.postingDateEvidence,
               ...listingAgeFacts(
                 job.postedAt,
                 assessmentDate,
                 input.postedWithin,
               ),
               fullListingRead: job.facts.fullListingRead ?? null,
+              employerPosting: job.facts.employerPosting,
               listingLocation: job.facts.listingLocation,
               listingCardText: job.facts.listingCardText,
               employerPageLocation: job.facts.employerPageLocation,
+              // The page reader can infer a location from pay or team text.
+              // Keep its summary distinct from what the employer actually said.
+              savedLocationSummary: job.location,
               companyApplicationHistory: job.companyApplicationHistory,
               description: withoutRepeatedBlocks(job.description),
             })),
@@ -2514,9 +2652,21 @@ export async function fitJobs(
         const fits = rows
           .filter((fit) => counts.get(fit.id) === 1)
           .map((fit) => {
-            const eligibility = fit.e[0];
+            const {status: eligibility, quote, kind, explanation} = fit.e;
+            const countries = [...fitCountryCodes(fit.e.countries)].sort();
             return {
               id: fit.id,
+              ...(explanation
+                ? {
+                    eligibility: {
+                      assessment: eligibility,
+                      explanation,
+                      quote,
+                      kind,
+                      countries,
+                    },
+                  }
+                : {}),
               ...(eligibility !== "compatible" ||
               fit.h?.[0] === "conflict" ||
               fit.p[0] === "conflict"
@@ -2528,7 +2678,7 @@ export async function fitJobs(
                           : eligibility === "review"
                             ? ("eligibility_unconfirmed" as const)
                             : ("preferences" as const),
-                      countries: [...fitCountryCodes(fit.e[3])].sort(),
+                      countries,
                     },
                   }
                 : {}),

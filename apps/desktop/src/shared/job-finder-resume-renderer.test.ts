@@ -84,6 +84,42 @@ describe("ATS resume rendering", () => {
     }
   });
 
+  it("keeps web addresses editable and only links published web destinations in exports", () => {
+    const input = {
+      settings,
+      templateId: "classic_ats" as const,
+      renderDocument: {
+        ...document,
+        contactItems: [
+          {
+            field: "portfolioUrl" as const,
+            text: "https://www.example.test/work/",
+          },
+          {
+            field: "additionalLinks" as const,
+            text: "http://example.test/?a=1&b=2",
+          },
+          { field: "additionalLinks" as const, text: "javascript:alert(1)" },
+        ],
+      },
+    };
+    const html = renderResumeTemplateHtml(input);
+    expect(html).toContain(
+      '<a href="https://www.example.test/work/">example.test/work</a>',
+    );
+    expect(html).toContain(
+      '<a href="http://example.test/?a=1&amp;b=2">example.test/?a=1&amp;b=2</a>',
+    );
+    expect(html).toContain(">javascript:alert(1)</span>");
+    expect(html).not.toContain('href="javascript:');
+    for (const mode of ["catalog", "preview"] as const) {
+      const framed = renderResumeTemplateHtml(input, { mode });
+      expect(framed).not.toContain("<a ");
+      expect(framed).toContain(">example.test/work</span>");
+      if (mode === "preview") expect(framed).toContain("identity:portfolioUrl");
+    }
+  });
+
   it("renders skills as a plain list without the app's Core/Additional labels", () => {
     const html = renderResumeTemplateHtml({
       renderDocument: document,

@@ -1,6 +1,11 @@
 import type { CandidateProfile, SavedOptionFallback } from "./profile";
 import type { FoundJob, JobDetail, JobFitUpdate } from "./jobs";
-import type { JobPosting } from "./discovery";
+import type { ResumePostingResult } from "./resumes";
+import type {
+  DeferredDiscoveryWork,
+  JobPosting,
+  PriorSearchCoverage,
+} from "./discovery";
 import type {
   JobSearchGoals,
   ReadDiscoveryPostingPage,
@@ -32,6 +37,11 @@ export interface FitCompanyRecordedOutcome extends FitHistoryPosting {
 
 /** Candidate history retrieved by employer name, with identities for comparison. */
 export interface FitCompanyApplicationHistory {
+  /** Earlier observations from reading a vacancy before an application existed. */
+  priorPostingReads?: readonly (FitHistoryPosting &
+    ResumePostingResult & {
+      updatedAt: string;
+    })[];
   priorSends: readonly (FitHistoryPosting & {
     submittedAt: string | null;
     evidence?: readonly string[];
@@ -66,6 +76,9 @@ export interface ListingCard {
   locationHint?: string;
   sourceJobId?: string;
   postedAt?: string;
+  /** Preserve authored ages independently of the absolute publication date. */
+  postedAtText?: string;
+  postedAtObservedAt?: string;
   closed?: boolean;
   /**
    * True when collected from an active-openings feed whose catalog contains
@@ -102,11 +115,13 @@ export interface RoleScreenWorkPlaces {
   currentCity?: string | null;
   currentRegion?: string | null;
   currentCountry?: string | null;
+  timeZone?: string | null;
   citizenshipCountries?: readonly string[];
   workEligibility?: {
     authorizedWorkCountries: readonly string[];
     requiresVisaSponsorship?: boolean | null;
     willingToRelocate?: boolean | null;
+    willingToTravel?: boolean | null;
     preferredRelocationRegions?: readonly string[];
     remoteEligible?: boolean | null;
     workAuthorizationInOwnWords?: string | null;
@@ -212,6 +227,8 @@ export interface SourceNavigationProgress {
   savedAt: string;
   /** The model's instructions for pages, cards or cursors still to read. */
   remainingWork?: string[];
+  deferredWork?: DeferredDiscoveryWork[];
+  priorCoverage?: PriorSearchCoverage;
   /** Pages whose extraction reported unread parts. */
   unreadPages?: { url: string; parts: number }[];
   /** Set when the collection ended: how it ended, for a restart to reuse. */
@@ -261,6 +278,8 @@ export interface ReadListingResult {
 export interface SavedFitAnswer {
   question: string;
   answer: string;
+  /** Original answer update time in milliseconds, as in Apply. */
+  savedAt?: number;
   /** Set when the person gave it for applications in one country only. */
   country?: string;
   /** Set when the person gave it for one site only. */

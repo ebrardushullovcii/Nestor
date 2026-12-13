@@ -4,6 +4,7 @@ import type {
   ResumeDraftPatch,
   ResumeDraftSection,
 } from "@nestor/contracts";
+import { orderResumeEntriesNewestFirst } from "./editor/resume-section-editor-helpers";
 
 type Bulleted = { bullets: ResumeDraftBullet[] };
 
@@ -112,12 +113,15 @@ function patchSection(
               entryId,
               patch.anchorEntryId,
               patch.position,
-            ),
+            ).map((entry, sortOrder) => ({ ...entry, sortOrder })),
           }
         : section;
     case "reset_entry_order":
-      // Saving puts chronology-ordered entries back in date order.
-      return { ...section, entryOrderMode: "chronology" };
+      return {
+        ...section,
+        entryOrderMode: "chronology",
+        entries: orderResumeEntriesNewestFirst(section.entries),
+      };
     default:
       return section;
   }

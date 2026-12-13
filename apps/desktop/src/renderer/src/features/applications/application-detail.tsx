@@ -207,11 +207,8 @@ export function useTrackerChangeToast() {
 export function useSetStatus() {
   const { showToast } = useToast();
   const showChange = useTrackerChangeToast();
-  return async (
-    selection: TrackerSelectionInput,
-    status: Exclude<TrackerStatus, "applying">,
-  ) => {
-    if (status === "not_sent") return;
+  return async (selection: TrackerSelectionInput, status: TrackerStatus) => {
+    if (status === "applying" || status === "not_sent") return;
     try {
       const result = await window.nestor.tracker.run("set_status", {
         selection,
@@ -341,12 +338,22 @@ export function ApplicationDetail(props: {
   }
 
   const { job, row, events } = application;
+  const record = work ? describeRecord(work) : null;
   const unfilledDeclined = work
     ? isUnfilledDeclinedApplication(work)
     : isUnfilledDeclinedApplication({ state: row.work, error: row.workError });
-  const effectiveWork = work
-    ? effectiveApplicationWorkState(work)
-    : effectiveApplicationWorkState({ state: row.work, error: row.workError });
+  const effectiveWork = record?.sent
+    ? "submitted"
+    : work?.receipt?.outcome === "outcome_uncertain"
+      ? "uncertain"
+      : work?.receipt?.outcome === "not_submitted" && row.work === "stopped"
+        ? "stopped"
+        : work
+          ? effectiveApplicationWorkState(work)
+          : effectiveApplicationWorkState({
+              state: row.work,
+              error: row.workError,
+            });
   const stopReason =
     work?.application.state === "stopped"
       ? work.application.error?.trim() || null
@@ -360,11 +367,10 @@ export function ApplicationDetail(props: {
       : row,
   );
   const dated = kind === "interview" || kind === "reminder";
-  const record = work ? describeRecord(work) : null;
   const formUrl = work?.reviewCard?.pageUrl ?? null;
   const hideFormLinks =
     row.work === "uncertain" ||
-    work?.application.state === "uncertain" ||
+    (work?.application.state === "uncertain" && !work.receipt) ||
     work?.receipt?.outcome === "outcome_uncertain";
   const hideListingLink =
     hideFormLinks &&
@@ -546,17 +552,21 @@ export function ApplicationDetail(props: {
                 <StopApply details={work} />
               </div>
             </div>
-            {row.work === "failed" ? (
-              // One plain cause in the buttons' words, then "Nothing was
-              // sent.", in body text: the red badge above says it could not
-              // apply, and amber means "waiting on you".
+            {effectiveWork === "failed" ? (
               <p
                 className="min-w-0 break-words text-sm text-foreground"
                 data-apply-failed
               >
-                {applyFailureLine(row.workError)}
+                {applyFailureLine(
+                  work?.application.error?.trim() ||
+                    row.workError?.trim() ||
+                    work?.detail ||
+                    work?.summary,
+                )}
               </p>
-            ) : (
+            ) : work &&
+              (effectiveWork === "uncertain" ||
+                effectiveWork === "skipped") ? null : (
               <p className="min-w-0 break-words text-sm text-foreground-soft">
                 {unfilledDeclined
                   ? "Apply stopped without filling the form."
@@ -565,7 +575,8 @@ export function ApplicationDetail(props: {
             )}
             {row.workError?.trim() &&
             !stopReason &&
-            row.work !== "failed" &&
+            effectiveWork !== "failed" &&
+            effectiveWork !== "uncertain" &&
             row.work !== "skipped" &&
             !unfilledDeclined ? (
               <p className="flex min-w-0 max-w-[70ch] items-baseline gap-2 text-sm text-foreground">

@@ -1,5 +1,7 @@
 import {
   JOB_COMMANDS,
+  JobSiteYieldPageSchema,
+  AssistantMessagePartSchema,
   type AssistantContextReference,
   type AssistantEvent,
   type JobCommandName,
@@ -9,16 +11,22 @@ import { createJobSitesStore, openJobStore } from "@nestor/db/job-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createJobCommandRunner } from "../../job-commands";
 import { createProfileServiceHarness } from "../../profile-service.test-support";
+import { createHandleStore } from "../handle-store";
 import { assistantCommandTools } from "../command-tools";
 import { createScriptedAssistantModelHandle } from "../model-handle";
 import type { AssistantHostPorts } from "../ports";
 import { ASSISTANT_SYSTEM_PROMPT } from "../prompt";
 import { AssistantSessionHost } from "../session-host";
 import { assistantTestReads } from "../store-reads.test-support";
-import type { AssistantToolContext } from "../tool-kit";
+import { toConversationTool, type AssistantToolContext } from "../tool-kit";
+import { readResultTool } from "./workspace-tools";
 import { buildAssistantToolCatalog } from "./index";
-import { probeJobSources } from "./job-source-probe";
-import { batchManageJobSourcesTool, probeJobSourcesTool } from "./jobs-tools";
+import { probeJobSources, readSourceOpenings } from "./job-source-probe";
+import {
+  batchManageJobSourcesTool,
+  probeJobSourcesTool,
+  readJobLocationsTool,
+} from "./jobs-tools";
 
 function jsonResponse(payload: unknown, status = 200, url?: string): Response {
   const response = new Response(JSON.stringify(payload), {
@@ -68,9 +76,1100 @@ function defaultContext(): AssistantContextReference {
   };
 }
 
+function researchContext(handles = createHandleStore("research")) {
+  const sites: { id: number; url: string; label: string; enabled: boolean }[] =
+    [];
+  const context = {
+    ports: {
+      readCommand: (name: string) =>
+        Promise.resolve(
+          name === "saved_jobs_by_url" ? [] : { rows: sites, nextCursor: null },
+        ),
+    },
+    session: {
+      handles,
+      assertCurrent: () => undefined,
+      signal: new AbortController().signal,
+      now: () => "2026-12-09T12:00:00.000Z",
+    },
+  } as unknown as AssistantToolContext;
+  const probe = async (urls: string[], refresh = false) =>
+    (await probeJobSourcesTool.execute({ urls, refresh }, context)).data;
+  return { context, sites, probe };
+}
+
+function leverJobs(board: string, generation: number) {
+  return Array.from({ length: 11 }, (_, i) => ({
+    id: String(i),
+    text: `${board} role ${i}`,
+    hostedUrl: `https://jobs.lever.co/${board}/${i}`,
+    categories: { location: "Remote" },
+    descriptionPlain: `${board} terms ${i} revision ${generation}`,
+  }));
+}
+
+describe("job source research in one Assistant turn", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("compares every attached role without losing conflicting location evidence or reading unrelated jobs", async () => {
+    const { context } = researchContext();
+    context.session.context = {
+      ...defaultContext(),
+      focus: { kind: "job", id: "90", label: "Focused later" },
+      mentions: [
+        ...Array.from({ length: 24 }, (_, i) => ({
+          kind: "job" as const,
+          id: String(i + 1),
+          label: "Role",
+        })),
+        { kind: "application", id: "91", label: "Application" },
+        { kind: "job", id: "2", label: "Repeat" },
+      ],
+    };
+    const read = vi.fn((_name: string, { id }: { id: number }) =>
+      Promise.resolve(
+        id === 3
+          ? null
+          : {
+              id,
+              company: "Example",
+              title: "Role " + id,
+              location: "Remote",
+              url: "https://listing.test/" + id,
+              description: "Details for " + id,
+              workModes: ["remote"],
+              fit: { limit: { kind: "eligibility_unconfirmed" } },
+              facts: {
+                listingLocation: "Argentina",
+                listingCardText: "100% remote",
+                employerPageLocation: {
+                  pageUrl: "https://employer.test/jobs/" + id,
+                  quote: "Remote across LATAM",
+                },
+              },
+            },
+      ),
+    );
+    Object.assign(context.ports, { readCommand: read });
+    const result = await readJobLocationsTool.execute({}, context);
+    expect(read).toHaveBeenCalledTimes(24);
+    expect(read).toHaveBeenLastCalledWith("get_job", { id: 24 });
+    const data = result.data as {
+      jobs: { id: number; readPosting: { handle: string; cursor: number } }[];
+      missing: number[];
+    };
+    expect(data.missing).toEqual([3]);
+    expect(data.jobs).toHaveLength(23);
+    const job = data.jobs.at(-1)!;
+    expect(job).toMatchObject({
+      id: 24,
+      listingLocation: "Argentina",
+      employerPageLocation: { quote: "Remote across LATAM" },
+      savedLimit: { kind: "eligibility_unconfirmed" },
+    });
+    const { handle, cursor } = job.readPosting;
+    expect(
+      context.session.handles.read(handle, cursor, 1)?.items[0],
+    ).toMatchObject({
+      id: 24,
+      description: "Details for 24",
+      facts: { listingCardText: "100% remote" },
+    });
+    read.mockClear();
+    await readJobLocationsTool.execute({ jobIds: [8, 8, 2] }, context);
+    expect(read.mock.calls.map(([, q]) => q.id)).toEqual([8, 2]);
+    read.mockClear();
+    await readJobLocationsTool.execute({ jobIds: [] }, context);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("shows all six boards before the paged previews and reads eleven requested boards with six fetches", async () => {
+    const { context, probe, sites } = researchContext();
+    const urls = [
+      "constructor",
+      "constructor-labs",
+      "alpha",
+      "beta",
+      "gamma",
+      "delta",
+    ].map((slug) => `https://jobs.lever.co/${slug}`);
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const slug = new URL(
+          input instanceof Request ? input.url : input,
+        ).pathname
+          .split("/")
+          .at(-1)!;
+        return Promise.resolve(jsonResponse(leverJobs(slug, 1)));
+      });
+    const response = await toConversationTool(probeJobSourcesTool, context, {
+      activity: [],
+      parts: [],
+      endTurn: null,
+      touched: [],
+    }).execute(JSON.stringify({ urls }), {
+      step: 0,
+      signal: context.session.signal,
+    });
+    if (response.kind !== "ok") throw new Error("Expected a probe result");
+    type Cursor = { handle: string; cursor: number; limit: number };
+    const { preview, nextRead, chunks } = JSON.parse(
+      response.content.split("\n")[1]!,
+    ) as {
+      preview: string;
+      nextRead: Cursor;
+      chunks: number;
+    };
+    const full = context.session.handles
+      .read(nextRead.handle, 0, chunks)!
+      .items.join("");
+    const { boards } = JSON.parse(full) as {
+      boards: { url: string; readJobs: Cursor }[];
+    };
+    expect(preview).toContain(JSON.stringify(boards));
+    expect(boards.map((board) => board.url)).toEqual(urls);
+    const site = {
+      id: 42,
+      url: urls[1]!,
+      label: "Constructor Labs",
+      enabled: false,
+    };
+    sites.push(site);
+    const repeats = [urls[1]!, urls[0]!, ...urls.slice(2, 5)];
+    expect(await probe(repeats)).toMatchObject({
+      boards: repeats.map((url) => ({
+        url,
+        reusedThisTurn: true,
+        readJobs: boards[urls.indexOf(url)]!.readJobs,
+      })),
+      results: repeats.map((url) => ({
+        url,
+        alreadyAdded: url === site.url,
+        existing: url === site.url ? [site] : [],
+      })),
+    });
+    for (const board of boards) {
+      const read = async (cursor: Cursor) =>
+        (await readResultTool.execute(cursor, context)).data as {
+          items: { url: string; readPosting: Cursor }[];
+          next: number | null;
+        };
+      const first = await read(board.readJobs);
+      const last = await read({ ...board.readJobs, cursor: first.next! });
+      expect([...first.items, ...last.items].map((job) => job.url)).toEqual(
+        Array.from({ length: 11 }, (_, i) => `${board.url}/${i}`),
+      );
+      expect(await read(last.items[2]!.readPosting)).toMatchObject({
+        items: [
+          {
+            url: `${board.url}/10`,
+            description: `${board.url.split("/").at(-1)} terms 10 revision 1`,
+          },
+        ],
+      });
+    }
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+
+  it("pages only unmatched posting URLs and updates saved coverage without fetching or mutating earlier reads", async () => {
+    const store = openJobStore(":memory:");
+    try {
+      const board = "https://jobs.lever.co/studio";
+      const feed = Array.from({ length: 31 }, (_, i) => ({
+        id: String(i),
+        text: "Designer",
+        hostedUrl: `${board}/${i}`,
+        categories: { location: `City ${i}` },
+        createdAt: Date.UTC(2026, 0, 31 - i),
+        descriptionPlain: `Terms ${i}`,
+      }));
+      const request = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(jsonResponse(feed));
+      const save = (i: number) =>
+        store.saveFoundJobs({
+          searchId: null,
+          jobs: [
+            {
+              title: "Designer",
+              company: "Studio",
+              location: `City ${i}`,
+              workModes: [],
+              url: `https://other.test/jobs/${i}`,
+              alternateUrls: [`${board}/${i}?utm_source=other`],
+              applyUrl: null,
+              sourceId: "other",
+              sourceLabel: "Other board",
+              sourceJobId: null,
+              postedAt: null,
+              salaryText: null,
+              salaryMin: null,
+              salaryMax: null,
+              salaryCurrency: null,
+              seniority: null,
+              employmentType: null,
+              summary: null,
+              description: `Terms ${i}`,
+            },
+          ],
+        }).ids[0]!;
+      const ids = [...Array.from({ length: 9 }, (_, i) => i), 15].map(save);
+      store.setStage([ids[0]!], "hidden");
+      const { context, probe } = researchContext();
+      context.ports.readCommand = createJobCommandRunner({
+        store,
+      }) as AssistantHostPorts["readCommand"];
+      const lookup = vi.spyOn(store, "knownListingsByUrl");
+      const writes = () => store.sql("SELECT total_changes() AS writes").get();
+      const before = writes();
+      type Cursor = { handle: string; cursor: number; limit: number };
+      const read = async (cursor: Cursor) =>
+        (await readResultTool.execute(cursor, context)).data as {
+          items: { url: string; readPosting: Cursor }[];
+          next: number | null;
+        };
+      const result = (await probe([board, board])) as {
+        boards: { readJobs: Cursor; readUnsaved: Cursor }[];
+      };
+      expect(lookup).toHaveBeenCalledExactlyOnceWith(
+        feed.map((row) => row.hostedUrl),
+      );
+      expect(writes()).toEqual(before);
+      const original = result.boards[0]!;
+      expect(result.boards[1]).toEqual(original);
+      expect(original).toMatchObject({
+        alreadyAdded: false,
+        sampleJobCount: 31,
+        coverage: { saved: 10, unsaved: 21, withoutUrl: 0 },
+      });
+      const all = await read({ ...original.readJobs, limit: 50 });
+      expect(all.items.map((row) => row.url)).toEqual(
+        feed.map((row) => row.hostedUrl),
+      );
+      expect(all.items[0]).toMatchObject({ savedJobId: ids[0] });
+      expect(all.items[15]).toMatchObject({ savedJobId: ids[9] });
+      const first = await read(original.readUnsaved);
+      const last = await read({ ...original.readUnsaved, cursor: first.next! });
+      expect(last.next).toBeNull();
+      expect([...first.items, ...last.items].map((row) => row.url)).toEqual(
+        feed.filter((_, i) => i >= 9 && i !== 15).map((row) => row.hostedUrl),
+      );
+      expect(first.items[0]).toMatchObject({
+        title: "Designer",
+        postedAt: "2026-01-22T00:00:00.000Z",
+        location: "City 9",
+      });
+      expect(first.items[0]).not.toHaveProperty("description");
+      expect(await read(last.items[0]!.readPosting)).toMatchObject({
+        items: [
+          {
+            url: feed[30]!.hostedUrl,
+            description: "Terms 30",
+            savedJobId: null,
+          },
+        ],
+      });
+
+      const id = save(9);
+      const afterSave = writes();
+      const updated = (await probe([board])) as typeof result;
+      expect(updated.boards[0]).toMatchObject({
+        reusedThisTurn: true,
+        coverage: { saved: 11, unsaved: 20, withoutUrl: 0 },
+      });
+      const current = updated.boards[0]!;
+      expect((await read(current.readUnsaved)).items[0]?.url).toBe(
+        feed[10]!.hostedUrl,
+      );
+      expect(
+        (await read({ ...current.readJobs, cursor: 9 })).items[0],
+      ).toMatchObject({ savedJobId: id });
+      expect(await read(original.readUnsaved)).toEqual(first);
+      expect(await probe([board])).toEqual(updated);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(lookup).toHaveBeenCalledTimes(3);
+      expect(writes()).toEqual(afterSave);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps records without a posting URL out of the unmatched list and preserves the published URL", async () => {
+    const { context, probe } = researchContext();
+    const board = "https://studio.test/careers/";
+    const url = "https://studio.test/jobs/1?team=A#/role";
+    const rows = [
+      "",
+      "   ",
+      "javascript:void(0)",
+      "../jobs/1?team=A#/role",
+    ].map((value, i) => ({
+      "@type": "JobPosting",
+      title: `Role ${i}`,
+      url: value,
+    }));
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      htmlResponse(
+        `<script type="application/ld+json">${JSON.stringify(rows)}</script><a href="/other">Other link</a>`,
+      ),
+    );
+    const calls = vi.spyOn(context.ports, "readCommand");
+    expect(await probe([board])).toMatchObject({
+      boards: [
+        {
+          sampleJobCount: 4,
+          coverage: { saved: 0, unsaved: 1, withoutUrl: 3 },
+        },
+      ],
+      results: [
+        { sampleJobs: [{ url: null }, { url: null }, { url: null }, { url }] },
+      ],
+    });
+    expect(calls).toHaveBeenLastCalledWith("saved_jobs_by_url", {
+      urls: [url],
+    });
+  });
+
+  it("shares concurrent board requests but refreshes on demand, on save and in the next turn", async () => {
+    const { context, probe } = researchContext();
+    const url = "https://jobs.lever.co/studio";
+    let revision = 0;
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse(leverJobs("studio", ++revision))),
+      );
+    const [first, alias] = await Promise.all([
+      probe([url]),
+      probe([url + "?team=Design"]),
+    ]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(alias).toMatchObject({
+      results: [{ canonicalUrl: url + "?team=Design" }],
+    });
+    const details = (data: unknown) => {
+      const { readPosting } = (
+        data as {
+          results: {
+            sampleJobs: {
+              readPosting: { handle: string; cursor: number; limit: number };
+            }[];
+          }[];
+        }
+      ).results[0]!.sampleJobs[0]!;
+      return context.session.handles.read(
+        readPosting.handle,
+        readPosting.cursor,
+        readPosting.limit,
+      )?.items;
+    };
+    const refreshed = await probe([url], true);
+    expect(details(refreshed)).toMatchObject([
+      { description: "studio terms 0 revision 2" },
+    ]);
+    expect(details(first)).toMatchObject([
+      { description: "studio terms 0 revision 1" },
+    ]);
+    expect(details(await probe([url]))).toEqual(details(refreshed));
+    const opening = url + "/0";
+    const { selection: selected } = await readSourceOpenings({
+      url,
+      openingUrls: [opening],
+    });
+    expect(selected.get(opening)?.description).toBe(
+      "studio terms 0 revision 3",
+    );
+    const next = researchContext(context.session.handles);
+    expect(details(await next.probe([url]))).toMatchObject([
+      { description: "studio terms 0 revision 4" },
+    ]);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("retries a failed refresh, a warning and a challenge while reusing clean HTML and empty feeds", async () => {
+    const { probe } = researchContext();
+    const url = "https://jobs.lever.co/studio";
+    const page = "https://studio.test/careers";
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected request"))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(new Response("Unavailable", { status: 404 }))
+      .mockResolvedValueOnce(htmlResponse("Careers"))
+      .mockResolvedValueOnce(jsonResponse([...leverJobs("studio", 2), {}]))
+      .mockResolvedValueOnce(jsonResponse(leverJobs("studio", 3)))
+      .mockResolvedValueOnce(htmlResponse("<title>Just a moment</title>"))
+      .mockResolvedValueOnce(htmlResponse('<a href="/jobs">All openings</a>'));
+    await probe([url]);
+    expect(await probe([url])).toMatchObject({
+      boards: [
+        {
+          reusedThisTurn: true,
+          sampleJobCount: 0,
+          coverage: { saved: 0, unsaved: 0, withoutUrl: 0 },
+        },
+      ],
+    });
+    expect(await probe([url], true)).toMatchObject({
+      results: [{ evidence: "page", feed: { statusCode: 404 } }],
+    });
+    expect(await probe([url])).toMatchObject({
+      results: [
+        {
+          feed: {
+            warning:
+              "1 job in this board's list could not be read and was skipped.",
+          },
+        },
+      ],
+    });
+    expect(await probe([url])).toMatchObject({
+      boards: [{ reusedThisTurn: false, sampleJobCount: 11 }],
+    });
+    expect(await probe([page])).toMatchObject({
+      results: [{ antiBotDetected: true }],
+    });
+    await probe([page]);
+    expect(await probe([page])).toMatchObject({
+      boards: [
+        {
+          reusedThisTurn: true,
+          sampleJobCount: null,
+          coverage: null,
+          readLinks: { cursor: 0 },
+        },
+      ],
+    });
+    expect(request).toHaveBeenCalledTimes(7);
+  });
+});
+
 describe("probe_job_sources and batch_manage_job_sources", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("compares all sites over the requested window with matching sort, coverage and outcomes", async () => {
+    const store = openJobStore(":memory:");
+    try {
+      const sites = createJobSitesStore(store);
+      const { added } = sites.batchManage({
+        action: "add",
+        sources: ["Archive", "Current", "Idle"].map((label) => ({
+          url: `https://${label}.test/jobs`,
+          label,
+          reason: "Design teams",
+        })),
+      });
+      const [archive, current, idle] = added.map((row) => row.id) as [
+        number,
+        number,
+        number,
+      ];
+      sites.update({ id: idle, enabled: false });
+      const save = (sourceId: number, n: number) =>
+        store.saveFoundJobs({
+          searchId: null,
+          jobs: [
+            {
+              title: `Designer ${n}`,
+              company: "Example",
+              location: "Remote",
+              workModes: [],
+              url: `https://example.test/jobs/${n}`,
+              applyUrl: null,
+              sourceJobId: null,
+              sourceId: String(sourceId),
+              sourceLabel: "Team",
+              postedAt: null,
+              salaryText: null,
+              salaryMin: null,
+              salaryMax: null,
+              salaryCurrency: null,
+              seniority: null,
+              employmentType: null,
+              summary: null,
+              description: "Design and research",
+            },
+          ],
+        }).ids[0]!;
+      const old = save(archive, 1);
+      const recent = save(current, 2);
+      const queued = save(current, 3);
+      store.setFit(
+        [old, recent, queued].map((id) => ({
+          id,
+          score: id === queued ? 64 : 65,
+          summary: "Assessment",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+      const now = Date.now();
+      store
+        .sql("UPDATE jobs SET found_at = ? WHERE id = ?")
+        .run(now - 10 * 86_400_000, old);
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at)
+        VALUES (?, 'autonomous_submit', 'submitted', ?, ?, ?),
+               (?, 'autonomous_submit', 'queued', ?, ?, NULL),
+               (?, 'autonomous_submit', 'needs_you', ?, ?, NULL)`,
+        )
+        .run(recent, now, now, now, queued, now, now, old, now, now);
+      const run = createJobCommandRunner({ store });
+      const commands = assistantCommandTools(JOB_COMMANDS, run, {
+        group: "jobs",
+      });
+      const catalog = buildAssistantToolCatalog({
+        commands,
+        mode: "grouped",
+        screen: "profile",
+        browserAvailable: false,
+      });
+      const tool = catalog.find((entry) => entry.name === "list_site_yield")!;
+      expect(tool.effect).toBe("read");
+      const first = await tool.execute({ windowDays: 7, limit: 1 }, {
+        session: { assertCurrent: () => undefined },
+      } as unknown as AssistantToolContext);
+      const page = JobSiteYieldPageSchema.parse(first.data);
+      expect(page.total).toBe(3);
+      expect(Date.parse(page.generatedAt) - Date.parse(page.since)).toBe(
+        7 * 86_400_000,
+      );
+      expect(page.rows).toMatchObject([
+        {
+          id: current,
+          addedReason: "Design teams",
+          metrics: {
+            jobsFound: 2,
+            fit65Found: 1,
+            applicationsStarted: 1,
+            applicationsSubmitted: 1,
+            submitRate: 1,
+          },
+        },
+      ]);
+      expect(page.nextCursor).toBeTruthy();
+      const rest = await run("list_site_yield", {
+        windowDays: 7,
+        cursor: page.nextCursor,
+      });
+      expect(rest.rows).toMatchObject([
+        {
+          id: archive,
+          metrics: {
+            jobsFound: 0,
+            fit65Found: 0,
+            applicationsStarted: 1,
+            applicationsSubmitted: 0,
+          },
+        },
+        {
+          id: idle,
+          enabled: false,
+          lastSearchedAt: null,
+          metrics: { jobsFound: 0, applicationsStarted: 0, submitRate: null },
+        },
+      ]);
+      expect(rest.nextCursor).toBeNull();
+      const scoped = await run("list_site_yield", {
+        siteIds: [archive, idle],
+        filter: "enabled",
+        text: "arch",
+      });
+      expect(scoped).toMatchObject({
+        windowDays: 30,
+        total: 1,
+        rows: [{ id: archive, metrics: { fit65Found: 1 } }],
+      });
+      expect((await run("list_site_yield", { siteIds: [] })).rows).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps feed failures separate from the page and preserves remote hiring locations and posting links", async () => {
+    const url = "https://boards.greenhouse.io/example";
+    vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("Network error"))
+      .mockResolvedValueOnce(
+        htmlResponse(
+          `<script type="application/ld+json">${JSON.stringify({
+            "@type": "ItemList",
+            itemListElement: [
+              {
+                item: {
+                  "@type": "JobPosting",
+                  title: "Designer",
+                  jobLocationType: "TELECOMMUTE",
+                  applicantLocationRequirements: [
+                    { name: "Austria" },
+                    { name: "Hungary" },
+                  ],
+                  hiringOrganization: { name: "Team" },
+                  url: "https://example.test/jobs/1",
+                },
+              },
+            ],
+          })}</script>`,
+        ),
+      )
+      .mockResolvedValueOnce(new Response("bad JSON"))
+      .mockResolvedValueOnce(htmlResponse("Denied", { status: 403 }));
+    const [working] = await probeJobSources({
+      urls: [url],
+      existingSiteUrls: [],
+    });
+    expect(working?.feed?.warning).toBeTypeOf("string");
+    expect(working).toMatchObject({
+      evidence: "page",
+      feed: { statusCode: null },
+      statusCode: 200,
+      sampleJobCount: 1,
+      sampleJobs: [
+        {
+          title: "Designer",
+          location: "Remote (Austria, Hungary)",
+          company: "Team",
+          url: "https://example.test/jobs/1",
+        },
+      ],
+    });
+    const [blocked] = await probeJobSources({
+      urls: [url],
+      existingSiteUrls: [],
+    });
+    expect(blocked?.feed?.warning).toBeTypeOf("string");
+    expect(blocked).toMatchObject({
+      evidence: "page",
+      feed: { statusCode: 200 },
+      statusCode: 403,
+      sampleJobCount: null,
+    });
+    for (const payload of [{ error: "Unavailable" }, { jobs: [{}] }]) {
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(jsonResponse(payload))
+        .mockResolvedValueOnce(htmlResponse("Careers"));
+      const [unknown] = await probeJobSources({
+        urls: [url],
+        existingSiteUrls: [],
+      });
+      expect(unknown?.feed?.warning).toBeTypeOf("string");
+      expect(unknown).toMatchObject({
+        evidence: "page",
+        sampleJobCount: null,
+      });
+    }
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ jobs: [] }));
+    const [empty] = await probeJobSources({
+      urls: [url],
+      existingSiteUrls: [],
+    });
+    expect(empty).toMatchObject({
+      evidence: "feed",
+      feed: { warning: null },
+      sampleJobCount: 0,
+    });
+  });
+
+  it("reads late visible cards beside published records without counting links as jobs", async () => {
+    const final = "https://team.test/departments/";
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      htmlResponse(
+        `<style>${" ".repeat(300_000)}</style>
+        <script type="application/ld+json">{"@type":"JobPosting","title":"Designer","url":"../jobs/1","datePosted":"2026-12-03"}</script>
+        <article><h2><a href="../jobs/1">Designer</a></h2>Remote within Austria</article>
+        <article><h2><a href="../jobs/2">R&amp;D Engineer</a></h2>
+        <p class="company">Studio</p><p class="location">Vienna</p>
+        <time datetime="2026-12-08">Tuesday</time>
+        <a href="../jobs/2">Read more</a></article>
+        <script src="/cdn-cgi/challenge-platform/example"></script>`,
+        { url: final },
+      ),
+    );
+    const [result] = await probeJobSources({
+      urls: ["https://careers.test/"],
+      existingSiteUrls: [final],
+    });
+    expect(result?.sampleJobs[0]?.pageContext).toContain(
+      "Remote within Austria",
+    );
+    expect(result).toMatchObject({
+      canonicalUrl: final,
+      alreadyAdded: true,
+      evidence: "page",
+      htmlTruncated: false,
+      antiBotDetected: true,
+      sampleJobCount: 1,
+      sampleJobs: [
+        {
+          title: "Designer",
+          postedAt: "2026-12-03",
+          url: "https://team.test/jobs/1",
+        },
+      ],
+      pageLinks: [
+        {
+          kind: "inventory_card",
+          label: "R&D Engineer",
+          companyHint: "Studio",
+          locationHint: "Vienna",
+          postedAt: "2026-12-08T00:00:00.000Z",
+          url: "https://team.test/jobs/2",
+        },
+      ],
+    });
+  });
+
+  it("reports observed provider postings and embedded boards without probing them or relabeling the source", async () => {
+    const board = "https://boards.greenhouse.io/embed/job_board?for=studio";
+    const posting = "https://jobs.ashbyhq.com/studio/abc";
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      htmlResponse(`<main>
+        <a href="/about">About us</a>
+        <iframe src="${board}" title="Our board"></iframe>
+        <a href="${posting}">Research Associate</a>
+        <a href="${posting}">View</a>
+        <a href="/open">View open jobs</a>
+        <div hidden><a href="/stale">View all jobs</a></div>
+        <nav><a href="https://jobs.lever.co/studio">Join us</a></nav>
+        <a href="javascript:void(0)">Script</a>
+        <a href="https://user:pass@example.test/">Private</a>
+        <a href="#team">Team</a>
+      </main>`),
+    );
+    const [result] = await probeJobSources({
+      urls: ["https://example.test/careers"],
+      existingSiteUrls: [board, posting],
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      alreadyAdded: false,
+      detectedProvider: null,
+      sampleJobCount: null,
+      sampleJobs: [],
+    });
+    expect(result?.pageLinks).toHaveLength(5);
+    expect(
+      result?.pageLinks?.find((link) => link.label === "Join us"),
+    ).toMatchObject({
+      url: "https://jobs.lever.co/studio",
+      providerTarget: "board",
+    });
+    expect(result?.pageLinks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "iframe",
+          providerTarget: "board",
+          label: "Our board",
+          url: board,
+        }),
+        expect.objectContaining({
+          kind: "link",
+          providerTarget: "posting",
+          label: "Research Associate",
+          url: posting,
+        }),
+        expect.objectContaining({
+          kind: "portal",
+          url: "https://example.test/open",
+        }),
+        expect.objectContaining({ kind: "link", label: "About us" }),
+      ]),
+    );
+  });
+
+  it("keeps a standalone detail action with its heading and location, separate from adjacent team links", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      htmlResponse(`
+      <section>
+        <select><option>Designer</option><option>Writer</option></select>
+        <div><h2>Designer</h2><div>
+          <div><ul><li>Location <span>Vienna</span></li></ul>
+            <div><h3>Summary</h3><span><a href="./design">Read more</a></span></div>
+          </div>
+          <div><a href="/team">Meet the team</a></div>
+        </div></div>
+      </section>`),
+    );
+    const [result] = await probeJobSources({
+      urls: ["https://studio.test/careers/"],
+      existingSiteUrls: [],
+    });
+    expect(result?.pageControls).toEqual(["Designer", "Writer"]);
+    expect(result?.sampleJobCount).toBeNull();
+    const detail = result?.pageLinks?.find(
+      (item) => item.url === "https://studio.test/careers/design",
+    );
+    expect(detail?.label).toBe("Read more");
+    expect(detail?.context).toContain("Designer");
+    expect(detail?.context).toContain("Vienna");
+    expect(detail?.context).not.toContain("Meet the team");
+  });
+
+  it("keeps ordinary link rows and controls available through read_result, including on a failed-feed fallback", async () => {
+    const url = "https://jobs.lever.co/studio";
+    const rows = Array.from(
+      { length: 12 },
+      (_, i) =>
+        `<div><a href="/role/${i}">Role ${i}</a><span>City ${i} • ${i} days ago</span></div>`,
+    );
+    const options = Array.from(
+      { length: 12 },
+      (_, i) => `<option>Team ${i}</option>`,
+    );
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("Unavailable", { status: 404 }))
+      .mockResolvedValueOnce(
+        htmlResponse(`<main><select>${options.join("")}</select>
+        <section>${rows.join("")}</section><button>See all</button></main>`),
+      );
+    const handles = createHandleStore("links");
+    const probe = await probeJobSourcesTool.execute({ urls: [url] }, {
+      ports: {
+        readCommand: () => Promise.resolve({ rows: [], nextCursor: null }),
+      },
+      session: {
+        handles,
+        assertCurrent: () => undefined,
+        signal: new AbortController().signal,
+      },
+    } as unknown as AssistantToolContext);
+    expect(probe.data).toMatchObject({
+      results: [
+        {
+          evidence: "page",
+          feed: { statusCode: 404 },
+          sampleJobCount: null,
+          sampleJobs: [],
+          nextRead: null,
+        },
+      ],
+    });
+    type Cursor = { handle: string; cursor: number; limit: number };
+    const { nextLinks, nextControls, pageLinks, feed } = (
+      probe.data as {
+        results: {
+          nextLinks: Cursor;
+          nextControls: Cursor;
+          pageLinks: unknown[];
+          feed: { warning: string | null };
+        }[];
+      }
+    ).results[0]!;
+    expect(feed.warning).toBeTruthy();
+    expect(pageLinks[0]).toMatchObject({
+      kind: "link",
+      label: "Role 0",
+      context: "Role 0 City 0 • 0 days ago",
+      url: "https://jobs.lever.co/role/0",
+    });
+    const read = ({ handle, cursor, limit }: Cursor) =>
+      handles.read(handle, cursor, limit)?.items;
+    expect(read(nextLinks)).toMatchObject(
+      [8, 9, 10, 11].map((i) => ({
+        label: `Role ${i}`,
+        context: `Role ${i} City ${i} • ${i} days ago`,
+      })),
+    );
+    expect(read(nextControls)).toEqual([
+      "Team 8",
+      "Team 9",
+      "Team 10",
+      "Team 11",
+      "See all",
+    ]);
+  });
+
+  it("finds a disabled site beyond 50 pages and returns the actual saved target with the redirect", async () => {
+    const final = "https://example.test/board";
+    const site = { id: 51, url: final, label: "Team", enabled: false };
+    const readCommand = vi.fn(
+      (name: string, { cursor }: { cursor: string | null }) => {
+        if (name === "saved_jobs_by_url")
+          return Promise.resolve([
+            { url: "https://example.test/jobs/1", id: 12 },
+          ]);
+        const index = Number(cursor ?? 0);
+        return Promise.resolve(
+          index < 50
+            ? {
+                rows: [
+                  {
+                    ...site,
+                    id: index + 1,
+                    url: `https://example.test/${index}`,
+                  },
+                ],
+                nextCursor: String(index + 1),
+              }
+            : { rows: [site], nextCursor: null },
+        );
+      },
+    );
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      htmlResponse(
+        '<script type="application/ld+json">{"@type":"JobPosting","title":"Designer","url":"./jobs/1"}</script>',
+        { url: final },
+      ),
+    );
+    const probe = await probeJobSourcesTool.execute(
+      { urls: ["https://careers.example.test/"] },
+      {
+        ports: { readCommand },
+        session: {
+          handles: createHandleStore("match"),
+          assertCurrent: () => undefined,
+          signal: new AbortController().signal,
+        },
+      } as unknown as AssistantToolContext,
+    );
+    expect(readCommand).toHaveBeenCalledTimes(52);
+    expect(readCommand).toHaveBeenLastCalledWith("saved_jobs_by_url", {
+      urls: ["https://example.test/jobs/1"],
+    });
+    expect(probe.data).toMatchObject({
+      boards: [
+        {
+          alreadyAdded: true,
+          existing: [site],
+          coverage: { saved: 1, unsaved: 0, withoutUrl: 0 },
+          readUnsaved: undefined,
+        },
+      ],
+      results: [
+        {
+          alreadyAdded: true,
+          existing: [site],
+          sampleJobs: [
+            {
+              title: "Designer",
+              url: "https://example.test/jobs/1",
+              savedJobId: 12,
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("keeps distinct regions and filtered pages on one provider, with all listings available by handle", async () => {
+    const urls = [
+      "https://jobs.eu.lever.co/team",
+      "https://jobs.lever.co/team?location=Vienna",
+      "https://www.linkedin.com/jobs/search/?keywords=designer",
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) =>
+      Promise.resolve(
+        (typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+        ).includes("lever.co")
+          ? jsonResponse(
+              Array.from({ length: 11 }, (_, i) => ({
+                id: String(i),
+                text: `Designer ${i}`,
+                hostedUrl: `https://jobs.lever.co/team/${i}`,
+                categories: { location: `City ${i}` },
+                descriptionPlain: `Design team. Must live in City ${i}.`,
+              })),
+            )
+          : htmlResponse("Search"),
+      ),
+    );
+    const store = openJobStore(":memory:");
+    try {
+      const sites = createJobSitesStore(store);
+      sites.add({
+        text: "https://jobs.lever.co/team\nhttps://www.linkedin.com/jobs/search/?keywords=developer",
+      });
+      const handles = createHandleStore("sources");
+      const context = {
+        ports: {
+          readCommand: createJobCommandRunner({ store }),
+          batchManageJobSources: (
+            input: Parameters<typeof sites.batchManage>[0],
+          ) => ({ ...sites.batchManage(input), ...sites.takeUndo() }),
+          publishWorkspaceUpdate: vi.fn(),
+        },
+        session: {
+          assertCurrent: () => undefined,
+          signal: new AbortController().signal,
+          handles,
+          recordChange: vi
+            .fn()
+            .mockResolvedValue({ receipt: { id: "receipt" } }),
+        },
+      } as unknown as AssistantToolContext;
+      const probe = await probeJobSourcesTool.execute({ urls }, context);
+      expect(probe.data).toMatchObject({
+        results: urls.map((url) => ({ url, alreadyAdded: false })),
+      });
+      const { nextRead } = (
+        probe.data as {
+          results: {
+            nextRead: { handle: string; cursor: number; limit: number };
+          }[];
+        }
+      ).results[0]!;
+      const page = handles.read(
+        nextRead.handle,
+        nextRead.cursor,
+        nextRead.limit,
+      )?.items;
+      const sample = page?.[1] as {
+        readPosting: { handle: string; cursor: number; limit: number };
+      };
+      expect(sample).not.toHaveProperty("description");
+      const detail = sample.readPosting;
+      expect(detail.limit).toBe(1);
+      expect(
+        handles.read(detail.handle, detail.cursor, detail.limit)?.items,
+      ).toMatchObject([
+        {
+          title: "Designer 9",
+          location: "City 9",
+          url: "https://jobs.lever.co/team/9",
+          description: "Design team. Must live in City 9.",
+        },
+      ]);
+      expect(
+        handles.read(nextRead.handle, nextRead.cursor, nextRead.limit)?.items,
+      ).toMatchObject(
+        [8, 9, 10].map((i) => ({
+          title: `Designer ${i}`,
+          location: `City ${i}`,
+        })),
+      );
+      const sources = [
+        ...urls,
+        ...Array.from(
+          { length: 51 },
+          (_, i) => `https://example.test/team/${i}`,
+        ),
+      ].map((url) => ({ url, label: "x".repeat(300) }));
+      expect(
+        probeJobSourcesTool.input.parse({ urls: sources.map(({ url }) => url) })
+          .urls,
+      ).toHaveLength(sources.length);
+      const batch = await batchManageJobSourcesTool.execute(
+        batchManageJobSourcesTool.input.parse({ action: "add", sources }),
+        context,
+      );
+      expect(AssistantMessagePartSchema.parse(batch.parts?.[0])).toMatchObject({
+        type: "added_sources",
+        receiptId: "receipt",
+      });
+      expect(sites.counts().all).toBe(sources.length + 2);
+    } finally {
+      store.close();
+    }
   });
 
   it("probes Greenhouse, Ashby, Lever (US & EU), generic careers pages, 404s, anti-bot walls, redirects, and already-added URLs concurrently", async () => {
@@ -234,7 +1333,16 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
     expect(results).toHaveLength(10);
 
     // Greenhouse live board
-    expect(results[0]).toEqual({
+    expect(results[0]).toMatchObject({
+      evidence: "feed",
+      sampleJobs: [
+        {
+          title: "Staff TypeScript Engineer",
+          location: "Remote - Europe",
+          url: "https://boards.greenhouse.io/acme/jobs/101",
+        },
+        { title: "AI Platform Engineer", location: "Berlin, Germany" },
+      ],
       url: "https://boards.greenhouse.io/acme",
       canonicalUrl: "https://boards.greenhouse.io/acme",
       reachable: true,
@@ -395,7 +1503,11 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
     const ports: AssistantHostPorts = {
       ...assistantTestReads(harness.service),
       readCommand: async (name, input) => {
-        if (name === "list_sites" || name === "get_site") {
+        if (
+          name === "list_sites" ||
+          name === "get_site" ||
+          name === "saved_jobs_by_url"
+        ) {
           return (await runJobCommand(name as JobCommandName, input)) as never;
         }
         return assistantTestReads(harness.service).readCommand(name, input);
@@ -579,6 +1691,9 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
         card.receiptId!,
       );
       expect(undoOutcome.receipt.status).toBe("undone");
+      expect(undoOutcome.message).toBe(
+        'Undid "Added 2 job sites; skipped 1 duplicate".',
+      );
       expect(sites.counts().all).toBe(1);
       expect(sites.list().rows[0]?.url).toBe(
         "https://already.example.test/jobs",
@@ -685,7 +1800,14 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
 
   it("wires probe_job_sources and batch_manage_job_sources into the assistant catalog and system prompt", async () => {
     expect(ASSISTANT_SYSTEM_PROMPT).toContain("strictly user-initiated");
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "recommend sites alone is read-only",
+    );
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain("Add sites only when asked");
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain("list_site_yield");
     expect(ASSISTANT_SYSTEM_PROMPT).toContain("probe_job_sources");
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain("readUnsaved");
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain("same vacancy");
     expect(ASSISTANT_SYSTEM_PROMPT).toContain("batch_manage_job_sources");
     expect(ASSISTANT_SYSTEM_PROMPT).toContain("read_profile");
     expect(ASSISTANT_SYSTEM_PROMPT).toContain("403, 429 or anti-bot");

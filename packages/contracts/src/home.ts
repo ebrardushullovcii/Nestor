@@ -51,7 +51,7 @@ export interface HomeSummary {
    * Of those, the ones that wait on the person rather than on Apply: a
    * question only they can answer, and a filled form waiting for their Send.
    */
-  applyWaiting: { needsYou: number; ready: number };
+  applyWaiting: { needsYou: number; ready: number; parked?: number };
   /**
    * Open Needs you items: questions for applications, site sign-ins, and
    * CAPTCHA or verification codes, and application handoffs. `signInSites` counts the sign-ins as

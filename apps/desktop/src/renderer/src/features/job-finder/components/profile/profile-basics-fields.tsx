@@ -95,6 +95,15 @@ export function ProfileBasicsFields(props: {
 }) {
   const { control, register, setValue } = props.profileForm;
   const fieldId = (field: string) => `${props.idPrefix}-${field}`;
+  const [storedName, firstName, middleName, lastName] = useWatch({
+    control,
+    name: [
+      "identity.storedFullName",
+      "identity.firstName",
+      "identity.middleName",
+      "identity.lastName",
+    ],
+  });
   const emailValue = useWatch({ control, name: "identity.email" });
   const emailValidationMessage = getProfileEmailValidationMessage(emailValue);
   const emailErrorId = `${fieldId("email")}-error`;
@@ -146,6 +155,12 @@ export function ProfileBasicsFields(props: {
   return (
     <div className="grid gap-(--gap-card)">
       <BasicsGroup title="Name and headline">
+        {storedName && !firstName && !middleName && !lastName ? (
+          <ProfileFieldHint>
+            Your saved name is {storedName}. Leave the name fields blank to keep
+            it.
+          </ProfileFieldHint>
+        ) : null}
         <div className="grid gap-(--gap-content) md:grid-cols-2">
           <Field>
             <FieldLabel htmlFor={fieldId("first-name")}>First name</FieldLabel>

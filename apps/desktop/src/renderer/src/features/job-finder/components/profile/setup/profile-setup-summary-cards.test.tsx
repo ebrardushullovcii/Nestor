@@ -183,7 +183,7 @@ describe("ProfileSetupSummaryCards", () => {
       ),
     ).toEqual([
       "Recommended. Choose my resume file",
-      "Enter details manuallyBegin with contact details and target roles; add the rest when it becomes useful.Start manually",
+      "Enter details manuallyStart with contact details and target roles. Fill in the rest later.Start manually",
     ]);
     expect(
       getContainerOrThrow().querySelector("[data-profile-setup-drop-zone]")

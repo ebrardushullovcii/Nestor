@@ -1,0 +1,98 @@
+import { legacyResumePostingResult, type ShortlistStatus } from "@nestor/contracts";
+import type { DatabaseSync } from "node:sqlite";
+
+import {
+  APPLICATION_NOT_SENT_BY_PERSON,
+  STOPPED_WITHOUT_RECORDED_REASON,
+} from "./application-schema";
+
+/** A shortlisted/approved job with a written resume in `ready` state (can be approved). */
+export const HAS_WRITTEN_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND EXISTS (
+  SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready'
+)`;
+
+/**
+ * Apply takes a ready resume from either Shortlisted tab, including Original.
+ * When `writeResumesOnShortlist` is off (0), a shortlisted job with no written
+ * resume yet (or a queued one) is also claimable so Apply can verify the live
+ * posting first and generate the resume on demand.
+ */
+export const HAS_APPLY_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND (
+  EXISTS (SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready')
+  OR (
+    COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0
+    AND NOT EXISTS (
+      SELECT 1 FROM resumes r
+      WHERE r.job_id = j.id
+        AND (r.state = 'writing' OR (r.state = 'failed' AND r.recoverable_read = 0))
+    )
+  )
+  OR EXISTS (
+    SELECT 1 FROM resumes r
+    WHERE r.job_id = j.id AND r.state = 'failed' AND r.recoverable_read = 1
+  )
+)`;
+
+/** Written ready resume predicate (kept as an alias for callers expecting written readiness). */
+export const HAS_READY_RESUME = HAS_WRITTEN_READY_RESUME;
+
+// While Apply is handling a posting, Shortlisted shows that work instead
+// of offering to start another read of the same posting.
+export const APPLICATION_IN_PROGRESS_OR_CLOSED = `(a.posting_closed=1 OR a.state IN ('queued','running','submitting','uncertain','ready','needs_you'))`;
+
+/**
+ * A bulk choice can start a new application or retry an ordinary failure or
+ * cancellation. Declines and legacy stops with a reason are retried by name.
+ */
+export const CAN_QUEUE_BULK_APPLICATION = `NOT EXISTS (
+  SELECT 1 FROM applications a WHERE a.job_id = j.id AND NOT (
+    a.submitted_at IS NULL AND a.disposition IS NULL AND a.posting_closed = 0
+    AND COALESCE(json_extract(a.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain'
+    AND (a.state = 'failed' OR (a.state = 'stopped'
+      AND (
+        (a.site_quota_paused = 1 AND a.attempt = 0)
+        OR COALESCE(trim(a.error), '') IN (
+          '', '${STOPPED_WITHOUT_RECORDED_REASON}', '${APPLICATION_NOT_SENT_BY_PERSON}'
+        )
+      )))
+  ))`;
+
+export function registerShortlistReads(db: DatabaseSync) {
+  // Use the same stored message decoder as the detail pane for old rows.
+  db.function("_legacy_resume_category", { deterministic: true }, (error) =>
+    typeof error === "string" ? legacyResumePostingResult(error)?.category ?? null : null,
+  );
+}
+
+// Each application and resume is unique by job id. Show an active application
+// before the last posting read, just as Shortlisted does. The action to apply
+// is separate: some failed applications and interrupted reads can be retried.
+export const SHORTLIST_STATUS = `CASE
+  WHEN a.posting_closed = 1 THEN 'closed'
+  WHEN a.state IN ('queued', 'running', 'submitting') THEN 'applying'
+  WHEN a.state IN ('needs_you', 'ready', 'uncertain') THEN a.state
+  WHEN a.state = 'failed' AND a.disposition IS NULL AND a.submitted_at IS NULL THEN 'apply_failed'
+  WHEN r.state = 'failed' AND r.recoverable_read = 1 THEN 'unverified'
+  WHEN r.state = 'failed' THEN COALESCE(
+    CASE WHEN r.posting_result_json IS NULL THEN _legacy_resume_category(r.error)
+      ELSE json_extract(r.posting_result_json, '$.category') END, 'write_failed')
+  WHEN r.state = 'writing' THEN 'writing'
+  WHEN a.state = 'stopped' OR a.disposition IS NOT NULL THEN 'stopped'
+  WHEN r.state = 'ready' THEN 'resume_ready'
+  WHEN r.error IS NOT NULL THEN 'paused'
+  WHEN COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0 THEN 'on_demand'
+  ELSE 'waiting'
+END`;
+
+export const CAN_APPLY_TO_SELECTION = `(${HAS_APPLY_READY_RESUME}) AND ${CAN_QUEUE_BULK_APPLICATION}`;
+
+export function shortlistCondition(status: ShortlistStatus) {
+  if (status === "can_apply") return { clause: CAN_APPLY_TO_SELECTION, params: [] };
+  return {
+    clause: `EXISTS (SELECT 1 FROM jobs s
+      LEFT JOIN resumes r ON r.job_id = s.id
+      LEFT JOIN applications a ON a.job_id = s.id
+      WHERE s.id = j.id AND s.stage IN ('shortlisted','resume') AND (${SHORTLIST_STATUS}) = ?)`,
+    params: [status],
+  };
+}

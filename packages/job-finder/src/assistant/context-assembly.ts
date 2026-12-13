@@ -291,7 +291,14 @@ export function completedTurnContext(
       }
       const receipts = message.toolCalls.map((call) => {
         const outcome = results.get(call.id);
-        return `${call.function.name} ${call.function.arguments.slice(0, 1000)}: ${outcome?.summary ?? "No recorded result; check current state."}${outcome?.changes ? `\n${outcome.changes}` : ""}`;
+        // A comparison is part of the visible reply. A follow-up such as
+        // "add the last two" needs the original order and complete links.
+        const args =
+          call.function.name === "recommend_job_sources" ||
+          call.function.name === "suggest_need_answers"
+            ? call.function.arguments
+            : call.function.arguments.slice(0, 1000);
+        return `${call.function.name} ${args}: ${outcome?.summary ?? "No recorded result; check current state."}${outcome?.changes ? `\n${outcome.changes}` : ""}`;
       });
       return [
         {

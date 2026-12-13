@@ -1,8 +1,6 @@
 import type { ConversationModel } from "@nestor/agent-runtime";
-import {
-  withModelUsageContext,
-  type AssistantModelRoute,
-} from "@nestor/ai-providers";
+import type { AssistantModelRoute } from "@nestor/ai-providers";
+import { withModelUsageContext } from "@nestor/ai-providers/model-usage-scope";
 
 import { createScriptedAssistantModel } from "./scripted-model";
 import type { AssistantModelHandle } from "./session-host";

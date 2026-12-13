@@ -8,8 +8,10 @@ import { afterEach, expect, it } from "vitest";
 import {
   createApplicationStore,
   readSavedApplicationAnswers,
+  readSavedFitAnswers,
 } from "./applications";
 import { readOpenEmployerNeedsYouRows } from "./employer-needs-you";
+import { createHomeStore } from "./home";
 import {
   approveOriginalResumesForTests,
   createProfileStore,
@@ -86,6 +88,579 @@ function ask(
   if (result.status !== "needs_you") throw new Error(result.status);
   return result.task;
 }
+
+it("saves only reviewed roles together, without remembering answers, and undoes the whole edit after restart", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-answer-review-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const store = open(file);
+  const rows = running(store, ["Acme", "Globex", "Port"]);
+  const memory = store.applications.needsYou;
+  for (const row of rows) ask(store.applications, row);
+  const questions = memory.waitingQuestions();
+  expect(questions).toHaveLength(3);
+  expect(new Set(questions.map((q) => q.taskId)).size).toBe(1);
+  expect(memory.waitingQuestions([])).toEqual([]);
+  const result = memory.answerReviewedQuestions({
+    answers: questions.slice(0, 2).map((question, i) => ({
+      question,
+      answer: i ? "After 1 July" : "Two weeks",
+    })),
+  });
+  expect(result).toMatchObject({ queued: 2, changed: [] });
+  expect(result.saved).toHaveLength(2);
+  expect(memory.waitingQuestions()).toEqual([questions[2]]);
+  expect(memory.counts().saved).toBe(0);
+  expect(
+    rows.map((row) => store.applications.getApplication(row.id)?.state),
+  ).toEqual(["queued", "queued", "needs_you"]);
+  expect(
+    store.jobs
+      .sql(
+        "SELECT t.answer FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id ORDER BY n.application_id",
+      )
+      .all()
+      .map((row) => row.answer),
+  ).toEqual(["Two weeks", "After 1 July", null]);
+  store.jobs.close();
+  const reopened = open(file).applications.needsYou;
+  expect(
+    reopened
+      .answerProgress()
+      .map((r) => r.id)
+      .sort(),
+  ).toEqual([1, 2]);
+  expect(reopened.undoBulk({ undoId: result.undoId! }).skipped).toBe(0);
+  expect(reopened.waitingQuestions()).toEqual(questions);
+  expect(reopened.answerProgress()).toEqual([]);
+});
+
+it("distinguishes an automatic restart after an answer from a later manual retry", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-reply-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const store = open(file);
+  const [first, second, third] = running(store, ["One", "Two", "Three"]);
+  const { applications } = store;
+  for (const row of [first!, second!, third!]) ask(applications, row);
+  const memory = applications.needsYou;
+  ask(applications, third!, { key: "reason", prompt: "Why this team?" });
+  expect(
+    memory.answerReviewedQuestions({
+      answers: memory
+        .waitingQuestions()
+        .filter((q) => q.prompt === "What is your notice period?")
+        .map((question) => ({ question, answer: "Two weeks" })),
+    }).queued,
+  ).toBe(2);
+  expect(
+    memory
+      .answerProgress()
+      .map((r) => r.id)
+      .sort(),
+  ).toEqual([first!.id, second!.id]);
+  expect(memory.answerProgress().every((r) => r.startedAttempt === null)).toBe(
+    true,
+  );
+  store.jobs.close();
+  const reopened = open(file);
+  const queue = reopened.applications;
+  const auto = queue.claimNext()!;
+  expect(auto.id).toBe(first!.id);
+  const after = queue.needsYou.answerProgress();
+  const entry = after.find((row) => row.id === auto.id)!;
+  expect(entry.startedAttempt).toBe(auto.attempt);
+  expect(queue.stop(second!.id)).toBe(true);
+  expect(queue.retryPreparation(second!.id, second!.attempt)).toBe(true);
+  expect(queue.claimNext()?.id).toBe(second!.id);
+  expect(
+    queue.needsYou.answerProgress().find((r) => r.id === second!.id)
+      ?.startedAttempt,
+  ).toBeNull();
+  const before = queue.getApplication(first!.id);
+  queue.needsYou.dismissAnswerProgress([entry.progressId]);
+  expect(queue.getApplication(first!.id)).toEqual(before);
+  reopened.jobs.close();
+  const again = open(file);
+  expect(again.applications.needsYou.answerProgress().map((r) => r.id)).toEqual(
+    [second!.id],
+  );
+  expect(
+    again.jobs
+      .sql(
+        "SELECT COUNT(*) AS n FROM application_answer_runs WHERE started_at IS NOT NULL",
+      )
+      .get(),
+  ).toMatchObject({ n: 1 });
+});
+
+it("identifies the rejected review row and rolls back earlier answers in that save", () => {
+  const store = open();
+  const { applications } = store;
+  const rows = running(store, ["Alpha", "Beta"]);
+  const memory = applications.needsYou;
+  for (const row of rows)
+    ask(applications, row, {
+      prompt: "Country?",
+      input: "choice",
+      options: ["France", "Italy"],
+    });
+  const questions = memory.waitingQuestions();
+  const [first, second] = questions;
+  expect(questions).toHaveLength(2);
+  expect(second!.taskId).toBe(first!.taskId);
+  const save = (answer: string) =>
+    memory.answerReviewedQuestions({
+      answers: [
+        { question: first!, answer: "France" },
+        { question: second!, answer },
+      ],
+    });
+  expect(() => save("Canada")).toThrow(
+    `Choose a valid answer for reviewed question ${second!.taskId}/${second!.applicationId}.`,
+  );
+  expect(memory.waitingQuestions()).toEqual(questions);
+  expect(rows.map((row) => applications.getApplication(row.id)?.state)).toEqual(
+    ["needs_you", "needs_you"],
+  );
+  expect(save("Italy")).toMatchObject({ queued: 2, changed: [] });
+});
+
+it("reviews the actual question, site and reason for each role on a shared task", () => {
+  const store = open();
+  const { applications } = store;
+  const [alpha, beta] = running(store, ["Alpha", "Beta"]);
+  const memory = applications.needsYou;
+  const first = {
+    prompt: "How long is your notice at Alpha?",
+    scope: { siteOrigin: "https://alpha.example.test" },
+    askReason: { kind: "no_source" as const, detail: "Alpha asks for notice." },
+  };
+  const second = {
+    prompt: "What notice does Beta need to allow?",
+    scope: { siteOrigin: "https://beta.example.test" },
+    askReason: { kind: "no_source" as const, detail: "Beta asks for notice." },
+  };
+  const shared = ask(applications, alpha!, first);
+  expect(
+    ask(applications, beta!, { ...second, existingQuestionId: shared.id }).id,
+  ).toBe(shared.id);
+  expect(memory.waitingQuestions()).toMatchObject([
+    { ...first, applicationId: alpha!.id, fieldPrompts: [first.prompt] },
+    { ...second, applicationId: beta!.id, fieldPrompts: [second.prompt] },
+  ]);
+});
+
+it("answers a draft for the reviewed roles only, with no saved fact or change to another role on Undo", () => {
+  const store = open();
+  const { applications } = store;
+  const [alpha, beta, gamma, delta] = running(store, [
+    "Alpha",
+    "Beta",
+    "Gamma",
+    "Delta",
+  ]);
+  const memory = applications.needsYou;
+  const shared = ask(applications, alpha!);
+  for (const row of [beta!, gamma!])
+    expect(ask(applications, row).id).toBe(shared.id);
+  const extra = ask(applications, delta!, {
+    key: "reason",
+    prompt: "Why this company?",
+  });
+  const before = memory.waitingQuestions();
+  const question = before.find((q) => q.applicationId === alpha!.id)!;
+  const second = before.find((q) => q.applicationId === beta!.id)!;
+  const different = before.find((q) => q.taskId === extra.id)!;
+  const answer = "Four weeks";
+  const draft = memory.saveDraft({
+    id: shared.id,
+    revision: 0,
+    answer,
+    remember: false,
+    workbench: {
+      applicationIds: [alpha!.id],
+      taskIds: [shared.id],
+      profileTarget: null,
+    },
+  });
+  const save = (alsoFor: typeof before, draftRevision?: number) =>
+    memory.answerReviewedQuestions({
+      answers: [{ question, answer, alsoFor, draftRevision }],
+    });
+  const opened = memory.waitingQuestions();
+  for (const selection of [
+    [{ ...second, attempt: second.attempt + 1 }],
+    [{ ...second, prompt: "A later edit" }],
+    [different],
+    [second, second],
+    [question],
+  ]) {
+    const result = save(selection, draft.revision);
+    expect(result.saved).toEqual([]);
+    expect(result.changed).toContain(`${shared.id}/${alpha!.id}`);
+    expect(memory.waitingQuestions()).toEqual(opened);
+  }
+  expect(save([second]).saved).toEqual([]);
+  const result = save([second], draft.revision);
+  expect(result.saved).toEqual(
+    [alpha!, beta!].map((a) => `${shared.id}/${a.id}`),
+  );
+  expect(result.queued).toBe(2);
+  for (const app of [alpha!, beta!])
+    expect(memory.fieldAnswer(app.id, "notice")?.answer).toBe(answer);
+  for (const app of [gamma!, delta!])
+    expect(applications.getApplication(app.id)?.state).toBe("needs_you");
+  expect(memory.counts().saved).toBe(0);
+  expect(memory.details(shared.id)?.draft).toBeNull();
+  expect(memory.undoBulk({ undoId: result.undoId! }).skipped).toBe(0);
+  expect(memory.waitingQuestions()).toEqual(opened);
+  expect(memory.details(shared.id)?.draft?.workbench?.applicationIds).toEqual([
+    alpha!.id,
+  ]);
+});
+
+it("finishes one role in one edit, keeps another role waiting and restores the exact drafts on Undo", () => {
+  const store = open();
+  const { applications } = store;
+  const [alpha, beta] = running(store, ["Alpha", "Beta"]);
+  const memory = applications.needsYou;
+  const shared = ask(applications, alpha!);
+  expect(ask(applications, beta!).id).toBe(shared.id);
+  const extra = ask(applications, alpha!, {
+    key: "why",
+    prompt: "Why Alpha?",
+    answerScope: "employer",
+  });
+  const initial = memory.waitingQuestions();
+  const answers = initial
+    .filter((q) => q.applicationId === alpha!.id)
+    .map((question) => {
+      const answer =
+        question.taskId === shared.id ? "Two weeks" : "The new product";
+      const draft = memory.saveDraft({
+        id: question.taskId,
+        revision: 0,
+        answer,
+        remember: false,
+        workbench: {
+          taskIds: [question.taskId],
+          applicationIds: [alpha!.id],
+          profileTarget: null,
+        },
+      });
+      expect(draft.saved).toBe(true);
+      return { question, answer, draftRevision: draft.revision };
+    });
+  expect(answers).toHaveLength(2);
+  const drafted = memory.waitingQuestions();
+  const other = drafted.find((q) => q.applicationId === beta!.id)!;
+  const stale = [
+    { ...answers[0]!, question: other },
+    { ...answers[0]!, answer: "Overwritten" },
+    { ...answers[1]!, draftRevision: 2 },
+    { ...answers[1]!, question: { ...answers[1]!.question, attempt: 3 } },
+    { question: drafted[0]!, answer: "A suggestion" },
+  ];
+  for (const edit of stale) {
+    expect(memory.answerReviewedQuestions({ answers: [edit] })).toMatchObject({
+      saved: [],
+      queued: 0,
+    });
+  }
+  expect(memory.waitingQuestions()).toEqual(drafted);
+  const result = memory.answerReviewedQuestions({ answers });
+  expect(result).toMatchObject({ changed: [], queued: 1 });
+  expect(result.saved).toHaveLength(2);
+  expect(memory.waitingQuestions()).toEqual(
+    initial.filter((q) => q.applicationId === beta!.id),
+  );
+  expect(memory.counts().saved).toBe(0);
+  expect(applications.getApplication(alpha!.id)?.state).toBe("queued");
+  expect(applications.getApplication(beta!.id)?.state).toBe("needs_you");
+  expect(memory.undoBulk({ undoId: result.undoId! }).skipped).toBe(0);
+  expect(memory.waitingQuestions()).toEqual(drafted);
+  expect(memory.details(extra.id)?.draft?.answer).toBe("The new product");
+  expect(memory.details(shared.id)?.draft?.workbench?.applicationIds).toEqual([
+    alpha!.id,
+  ]);
+});
+
+it("keeps parked, changed and drafted steps out of a stale answer review while continuing the still-current role", () => {
+  const store = open();
+  const memory = store.applications.needsYou;
+  const rows = running(store, ["Acme", "Globex", "Port", "Small"]);
+  const tasks = rows.map((row, i) =>
+    ask(store.applications, row, { key: "notice-" + i }),
+  );
+  const questions = memory.waitingQuestions();
+  expect(questions).toHaveLength(4);
+  memory.park({ taskIds: [tasks[0]!.id], parked: true });
+  memory.saveDraft({
+    id: tasks[1]!.id,
+    answer: "My unsaved answer",
+    revision: 0,
+    remember: false,
+  });
+  store.jobs
+    .sql("UPDATE needs_you SET prompt=? WHERE id=?")
+    .run("New question", tasks[2]!.id);
+  const current = memory.waitingQuestions();
+  expect(current).toHaveLength(3);
+  expect(current[0]?.hasDraft).toBe(true);
+  expect(JSON.stringify(current)).not.toContain("My unsaved answer");
+  const answers = questions.map((question) => ({
+    question,
+    answer: "One month",
+  }));
+  const result = memory.answerReviewedQuestions({ answers });
+  expect(result.changed).toHaveLength(3);
+  expect(result.saved).toHaveLength(1);
+  expect(result.queued).toBe(1);
+  expect(memory.details(tasks[1]!.id)?.draft?.answer).toBe("My unsaved answer");
+  expect(memory.answerReviewedQuestions({ answers })).toMatchObject({
+    queued: 0,
+    saved: [],
+    undoId: null,
+  });
+});
+
+it("includes every role beyond the first 50 and never mistakes an upload for an answer", () => {
+  const store = open();
+  const rows = running(
+    store,
+    Array.from({ length: 52 }, (_, i) => "Company" + i),
+  );
+  const memory = store.applications.needsYou;
+  const ids = rows.map((row) => ask(store.applications, row).id);
+  const file = ask(store.applications, rows[0]!, {
+    key: "resume",
+    prompt: "Attach résumé",
+    input: "file",
+  });
+  expect(new Set(ids).size).toBe(1);
+  expect(memory.details(ids[0]!)?.applications).toHaveLength(52);
+  expect(memory.waitingQuestions([file.id])).toEqual([]);
+  expect(memory.waitingQuestions()).toHaveLength(52);
+});
+
+it("lets a cleared All items answer take part in a reviewed set", () => {
+  const store = open();
+  const memory = store.applications.needsYou;
+  const roles = running(store, ["Acme", "Globex"]);
+  const tasks = roles.map((role, i) =>
+    ask(store.applications, role, { key: "notice-" + i }),
+  );
+  const id = tasks[1]!.id;
+  memory.saveDraft({ id, answer: "Two", revision: 0, remember: false });
+  memory.saveDraft({ id, answer: "  ", revision: 1, remember: false });
+  memory.saveDraft({
+    id: tasks[0]!.id,
+    answer: "",
+    revision: 0,
+    remember: true,
+  });
+  const answers = memory
+    .waitingQuestions()
+    .map((question) => ({ question, answer: "Two weeks" }));
+  const saved = memory.answerReviewedQuestions({ answers });
+  expect(saved).toMatchObject({ queued: 2, changed: [] });
+  expect(memory.undoBulk({ undoId: saved.undoId! }).skipped).toBe(0);
+  expect(memory.details(id)?.draft).toMatchObject({
+    remember: false,
+    answer: "  ",
+  });
+  expect(memory.details(tasks[0]!.id)?.draft).toMatchObject({
+    remember: true,
+    answer: "",
+  });
+});
+
+it("keeps a parked role out of a linked answer until the person unparks it", () => {
+  const store = open();
+  const { applications } = store;
+  const memory = applications.needsYou;
+  const [a, b] = running(store, ["Acme", "Globex"]);
+  const first = ask(applications, a!, { key: "notice-1", factKey: "notice" });
+  const parked = ask(applications, b!, {
+    key: "notice-2",
+    factKey: "notice",
+    prompt: "When could you start?",
+  });
+  memory.park({ taskIds: [parked.id], parked: true });
+  const result = memory.answerGroup({
+    taskIds: [first.id],
+    answer: "Two weeks",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  expect(result).toMatchObject({ queued: 1, resolved: 1 });
+  expect(memory.triage().parked.map((item) => item.task.id)).toEqual([
+    parked.id,
+  ]);
+  const claim = () =>
+    applications.claimNext(new Set(), {
+      settledBy: Date.now() + 60_000,
+      activeIds: [],
+    });
+  expect(claim()?.id).toBe(a!.id);
+  expect(claim()).toBeNull();
+  memory.park({ taskIds: [parked.id], parked: false });
+  expect(claim()?.id).toBe(b!.id);
+});
+
+it("defers a new saved answer for every member of a grouped draft and wakes them after clearing across restart", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-held-draft-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const store = open(file);
+  const { applications } = store;
+  const memory = applications.needsYou;
+  const roles = running(store, ["Acme", "Globex"]);
+  const tasks = roles.map((role, i) =>
+    ask(applications, role, {
+      key: "notice-" + i,
+      factKey: "notice",
+      prompt: "Notice for role " + i + "?",
+    }),
+  );
+  const draft = {
+    id: tasks[0]!.id,
+    remember: true,
+    workbench: {
+      taskIds: tasks.map((task) => task.id),
+      applicationIds: roles.map((role) => role.id),
+      profileTarget: null,
+    },
+  };
+  memory.saveDraft({ ...draft, answer: "A draft", revision: 0 });
+  memory.remember({
+    key: "notice-1",
+    scope: { country: "", siteOrigin: "" },
+    prompt: "Notice for role 1?",
+    answer: "Two weeks",
+    input: "text",
+    options: [],
+  });
+  expect(memory.waitingQuestions().map((row) => row.hasDraft)).toEqual([
+    true,
+    true,
+  ]);
+  store.jobs.close();
+  const reopened = open(file).applications;
+  expect(reopened.needsYou.reconcileSavedQuestions()).toBe(0);
+  expect(
+    reopened.needsYou.waitingQuestions().map((row) => row.hasDraft),
+  ).toEqual([true, true]);
+  const claim = () =>
+    reopened.claimNext(new Set(), {
+      settledBy: Date.now() + 60_000,
+      activeIds: [],
+    });
+  expect(claim()).toBeNull();
+  reopened.needsYou.saveDraft({ ...draft, answer: "", revision: 1 });
+  expect([claim()?.id, claim()?.id].sort()).toEqual(
+    roles.map((role) => role.id).sort(),
+  );
+  expect(claim()).toBeNull();
+});
+
+it("clearing a Workbench draft frees the question for a later shared answer", () => {
+  const store = open();
+  const [a, b] = running(store, ["Acme", "Globex"]);
+  const memory = store.applications.needsYou;
+  const first = ask(store.applications, a!, {
+    key: "notice-1",
+    factKey: "notice",
+  });
+  const second = ask(store.applications, b!, {
+    key: "notice-2",
+    factKey: "notice",
+    prompt: "How much notice do you have to give?",
+  });
+  const draft = {
+    id: second.id,
+    remember: true,
+    workbench: { applicationIds: [b!.id], profileTarget: null },
+  };
+  memory.saveDraft({ ...draft, answer: "Two", revision: 0 });
+  expect(memory.saveDraft({ ...draft, answer: "", revision: 1 })).toEqual({
+    saved: true,
+    revision: 0,
+  });
+  expect(memory.details(second.id)?.draft).toBeNull();
+  expect(
+    memory.answerGroup({
+      taskIds: [first.id],
+      answer: "Three weeks",
+      answerScope: "global",
+      draftRevision: 0,
+    }),
+  ).toMatchObject({ resolved: 2, queued: 2 });
+});
+
+it("restores the right Workbench editor after restart and preserves a second draft for the same fact", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-drafts-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const store = open(file);
+  const [a, b] = running(store, ["Acme", "Globex"]);
+  const memory = store.applications.needsYou;
+  const first = ask(store.applications, a!, {
+    key: "notice-1",
+    factKey: "notice",
+  });
+  const second = ask(store.applications, b!, {
+    key: "notice-2",
+    factKey: "notice",
+    prompt: "How much notice do you have to give?",
+  });
+  const draft = {
+    answer: "Two weeks",
+    remember: false,
+    revision: 0,
+    workbench: { applicationIds: [b!.id], profileTarget: null },
+  };
+  expect(memory.saveDraft({ ...draft, id: second.id }).saved).toBe(true);
+  const group = memory.triage().answerOnce[0]!;
+  expect(group.lead.id).toBe(second.id);
+  expect(group.taskIds).toEqual([second.id, first.id]);
+  memory.saveDraft({
+    ...draft,
+    id: first.id,
+    answer: "Six weeks",
+    workbench: { applicationIds: [a!.id], profileTarget: null },
+  });
+  store.jobs.close();
+  const reopened = open(file).applications.needsYou;
+  expect(
+    reopened
+      .triage()
+      .answerOnce.map((g) => [
+        g.lead.id,
+        g.draft?.answer,
+        g.draft?.workbench?.applicationIds,
+      ]),
+  ).toEqual([
+    [first.id, "Six weeks", [a!.id]],
+    [second.id, "Two weeks", [b!.id]],
+  ]);
+  const answer = {
+    answer: "Two weeks",
+    answerScope: "global" as const,
+    draftRevision: 1,
+  };
+  expect(() =>
+    reopened.answerGroup({ ...answer, taskIds: group.taskIds }),
+  ).toThrow(/changed/);
+  expect(() =>
+    reopened.answerGroup({ ...answer, taskIds: [second.id], draftRevision: 0 }),
+  ).toThrow(/changed/);
+  expect(
+    reopened.answerGroup({ ...answer, taskIds: [second.id] }),
+  ).toMatchObject({ resolved: 1, queued: 1 });
+  expect(reopened.details(first.id)?.draft?.answer).toBe("Six weeks");
+});
 
 const state = (jobs: JobStore, id: number) =>
   jobs
@@ -277,10 +852,175 @@ it("adds a global answer without a Profile field as one standing fact, replacing
   ).toEqual(["Are you open to a B2B contract?: Yes"]);
 });
 
-it("keeps an employer-only answer to the applications waiting on it and leaves an answer that does not fit another form open", () => {
+it("isolates one role or both roles at the chosen employer on a shared draft, with undo", () => {
   const store = open();
   const { jobs, applications } = store;
-  const [acme, globex] = running(store, ["Acme", "Globex"]);
+  const [one, two, other] = running(store, ["Acme", "Acme", "Globex"]);
+  const memory = applications.needsYou;
+  const task = ask(applications, one!, { factKey: "notice" });
+  for (const row of [two!, other!])
+    expect(ask(applications, row, { factKey: "notice" }).id).toBe(task.id);
+  const extra = ask(applications, two!, {
+    key: "city",
+    prompt: "Where do you live?",
+  });
+  memory.saveDraft({
+    id: task.id,
+    revision: 0,
+    answer: "Draft",
+    remember: true,
+  });
+  const input = {
+    taskIds: [task.id],
+    answerScope: "employer" as const,
+    answer: "Two weeks",
+  };
+  expect(memory.triage().answerOnce[0]?.applications.map((a) => a.id)).toEqual([
+    one!.id,
+    two!.id,
+    other!.id,
+  ]);
+  for (const applicationIds of [undefined, [one!.id, other!.id], [99999]])
+    expect(() => memory.answerGroup({ ...input, applicationIds })).toThrow(
+      "Choose a waiting role",
+    );
+  for (const applicationIds of [[one!.id], [one!.id, two!.id]]) {
+    const saved = memory.answerGroup({ ...input, applicationIds });
+    expect(saved).toMatchObject({ queued: 1, resolved: 1, rechecking: 0 });
+    expect(memory.fieldAnswer(one!.id, "notice")?.answer).toBe("Two weeks");
+    expect(memory.fieldAnswer(two!.id, "notice")?.answer).toBe(
+      applicationIds.length === 2 ? "Two weeks" : undefined,
+    );
+    expect(memory.answeredFields(other!.id)).toEqual([]);
+    expect(memory.details(task.id)?.draft?.answer).toBe("Draft");
+    expect(memory.details(task.id)?.applications).toHaveLength(
+      3 - applicationIds.length,
+    );
+    expect(memory.details(extra.id)?.applications).toHaveLength(1);
+    expect(state(jobs, two!.id).state).toBe("needs_you");
+    expect(readSavedApplicationAnswers(jobs)).toEqual([]);
+    expect(
+      createProfileStore(jobs).read().applicationFacts?.standingFacts,
+    ).toEqual([]);
+    expect(memory.undoBulk({ undoId: saved.undoId! }).skipped).toBe(0);
+    expect(memory.details(task.id)?.applications).toHaveLength(3);
+    expect(memory.details(task.id)?.draft?.answer).toBe("Draft");
+    expect(memory.answeredFields(one!.id)).toEqual([]);
+    expect(
+      applications.claimNext(new Set(), {
+        settledBy: Date.now(),
+        activeIds: [],
+      }),
+    ).toBeNull();
+  }
+});
+
+it("restores the last waiting role on Undo without changing a retired sibling", () => {
+  const store = open();
+  const { applications } = store;
+  const [one, two] = running(store, ["Acme", "Globex"]);
+  const memory = applications.needsYou;
+  const task = ask(applications, one!);
+  ask(applications, two!);
+  expect(applications.stop(two!.id)).toBe(true);
+  const saved = memory.answerGroup({
+    taskIds: [task.id],
+    applicationIds: [one!.id],
+    answerScope: "employer",
+    answer: "Monday",
+  });
+  expect(memory.answeredFields(two!.id)).toEqual([]);
+  expect(memory.undoBulk({ undoId: saved.undoId! }).skipped).toBe(0);
+  expect(memory.triage().writeUpload[0]?.applications.map((a) => a.id)).toEqual(
+    [one!.id],
+  );
+  expect(applications.getApplication(two!.id)?.state).toBe("stopped");
+  expect(memory.answeredFields(one!.id)).toEqual([]);
+});
+
+it("applies explicit employer scope to answer_need even if remember was set", () => {
+  const store = open();
+  const { applications } = store;
+  const [one, two] = running(store, ["Acme", "Globex"]);
+  const memory = applications.needsYou;
+  const task = ask(applications, one!);
+  ask(applications, two!);
+  const input = {
+    id: task.id,
+    answerScope: "employer" as const,
+    answer: "Three weeks",
+    remember: true,
+  };
+  expect(() => memory.answer(input)).toThrow("Choose a waiting role");
+  expect(memory.answer({ ...input, applicationIds: [two!.id] })).toEqual({
+    resolved: true,
+    queued: 1,
+  });
+  expect(memory.answeredFields(one!.id)).toEqual([]);
+  expect(memory.answeredFields(two!.id)).toMatchObject([
+    { answer: input.answer, scoped: true },
+  ]);
+  expect(memory.listAnswers().total).toBe(0);
+});
+
+it("keeps a scoped fact through retry, field replacement and late Undo without reversing a send", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [one, other] = running(store, ["Acme", "Globex"]);
+  const memory = applications.needsYou;
+  const task = ask(applications, one!);
+  expect(ask(applications, other!).id).toBe(task.id);
+  const saved = memory.answerGroup({
+    taskIds: [task.id],
+    answerScope: "employer",
+    applicationIds: [one!.id],
+    answer: "Two weeks",
+  });
+  const retry = applications.claimNext()!;
+  expect(retry.id).toBe(one!.id);
+  expect(memory.answeredFields(retry.id)).toMatchObject([
+    { answer: "Two weeks", scoped: true },
+  ]);
+  ask(applications, retry, {
+    key: "new",
+    fieldKey: "notice",
+    prompt: "Other field",
+  });
+  expect(memory.answeredFields(retry.id)).toMatchObject([
+    { answer: "Two weeks", scoped: true },
+  ]);
+  const late = memory.undoBulk({ undoId: saved.undoId! });
+  expect(late.changed).toBe(0);
+  expect(late.skipped).toBeGreaterThan(0);
+  expect(memory.openFactQuestions(retry.id)[0]?.task.key).toBe("new");
+  expect(memory.answeredFields(retry.id)).toMatchObject([
+    { answer: "Two weeks" },
+  ]);
+  expect(memory.answeredFields(other!.id)).toEqual([]);
+  const answered = memory.answerGroup({
+    taskIds: [task.id],
+    answerScope: "employer",
+    applicationIds: [other!.id],
+    answer: "Tomorrow",
+  });
+  const sent = applications.claimNext()!;
+  jobs
+    .sql(
+      "UPDATE applications SET state='submitted',submitted_at=100 WHERE id=?",
+    )
+    .run(sent.id);
+  expect(memory.undoBulk({ undoId: answered.undoId! }).skipped).toBeGreaterThan(
+    0,
+  );
+  expect(state(jobs, other!.id).state).toBe("submitted");
+  expect(memory.fieldAnswer(other!.id, "notice")?.answer).toBe("Tomorrow");
+  expect(memory.details(task.id)).toBeNull();
+});
+
+it("keeps a mixed-format scoped fact for the selected role and rechecks just that open control", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [acme, globex] = running(store, ["Acme", "Acme"]);
   const choice = ask(applications, acme!, {
     key: "office",
     prompt: "Which office?",
@@ -297,15 +1037,23 @@ it("keeps an employer-only answer to the applications waiting on it and leaves a
   });
   const result = applications.needsYou.answerGroup({
     taskIds: [choice.id, other.id],
+    applicationIds: [acme!.id, globex!.id],
     answer: "Berlin",
     answerScope: "employer",
   });
   expect(result).toMatchObject({
     resolved: 1,
     leftOpen: [other.id],
+    rechecking: 1,
     savedToProfile: false,
   });
-  // "This company only" is never saved for other forms to read, not even on
+  expect(applications.needsYou.openFactQuestions(globex!.id)[0]?.task.id).toBe(
+    other.id,
+  );
+  expect(applications.needsYou.answeredFields(globex!.id)).toMatchObject([
+    { answer: "Berlin", scoped: true },
+  ]);
+  // An employer-only answer is never saved for other forms to read, not even on
   // its own site (a shared job board's host serves every employer).
   expect(jobs.sql("SELECT site_origin FROM form_answers").all()).toEqual([]);
   expect(
@@ -319,6 +1067,96 @@ it("keeps an employer-only answer to the applications waiting on it and leaves a
       answerScope: "global",
     }),
   ).toThrow("Choose a valid answer");
+  expect(
+    applications.needsYou.undoBulk({ undoId: result.undoId! }).skipped,
+  ).toBe(0);
+  expect(applications.needsYou.answeredFields(globex!.id)).toEqual([]);
+  expect(
+    applications.claimNext(new Set(), { settledBy: Date.now(), activeIds: [] }),
+  ).toBeNull();
+});
+
+it("rechecks only mixed-format model links on saved-only writes, and leaves profile edits effective", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [first, second, third] = running(store, ["Acme", "Globex", "Initech"]);
+  const lead = ask(applications, first!, { factKey: "notice_period" });
+  const choice = ask(applications, second!, {
+    key: "duration",
+    input: "choice",
+    options: ["14 days"],
+    factKey: "notice_period",
+  });
+  ask(applications, third!, { key: "address", prompt: "Address?" });
+  const input = {
+    taskIds: [lead.id],
+    answer: "Two weeks",
+    answerScope: "global" as const,
+    profileTarget: null,
+  };
+  const memory = applications.needsYou;
+  const saved = memory.answerGroup(input);
+  expect(saved).toMatchObject({
+    leftOpen: [choice.id],
+    queued: 1,
+    rechecking: 1,
+  });
+  expect(memory.undoBulk({ undoId: saved.undoId! }).skipped).toBe(0);
+  const next = () =>
+    applications.claimNext(new Set(), { settledBy: Date.now(), activeIds: [] });
+  expect(next()).toBeNull();
+  memory.answerGroup(input);
+  expect([next()?.id, next()?.id].sort()).toEqual(
+    [first!.id, second!.id].sort(),
+  );
+  expect(next()).toBeNull();
+  createProfileStore(jobs).patch({ fields: { postalCode: "12345" } });
+  expect(next()?.id).toBe(third!.id);
+});
+
+it("targets only linked open questions on promotion and later edits across different formats", () => {
+  const store = open();
+  const { applications } = store;
+  const [first, second, third] = running(store, ["Acme", "Globex", "Initech"]);
+  const memory = applications.needsYou;
+  const saved = memory.remember({
+    key: "availability",
+    scope: { siteOrigin: "https://source.example.test" },
+    input: "text",
+    options: [],
+    prompt: "When can you start?",
+    answer: "Two weeks",
+  });
+  const lead = ask(applications, first!, {
+    key: "availability",
+    prompt: "When can you start?",
+    scope: { siteOrigin: "https://acme.example.test" },
+    factKey: "start",
+  });
+  ask(applications, second!, {
+    key: "timing",
+    sameAsTaskId: lead.id,
+    input: "choice",
+    options: ["14 days"],
+  });
+  ask(applications, third!, { key: "address", prompt: "City?" });
+  const next = () =>
+    applications.claimNext(new Set(), { settledBy: Date.now(), activeIds: [] });
+  const answer = memory.promoteAnswers({ ids: [saved.id] });
+  expect(answer).toMatchObject({ queued: 1, rechecking: 1 });
+  expect(memory.undoBulk({ undoId: answer.undoId! }).skipped).toBe(0);
+  expect(next()).toBeNull();
+  memory.promoteAnswers({ ids: [saved.id] });
+  const claimed = [next()!, next()!];
+  expect(claimed.map((row) => row.id).sort()).toEqual(
+    [first!.id, second!.id].sort(),
+  );
+  const retry = claimed.find((row) => row.id === second!.id)!;
+  memory.retainOpenFactQuestions(retry.id, retry.attempt);
+  expect(next()).toBeNull();
+  memory.saveAnswer({ id: saved.id, answer: "A month" });
+  expect(next()?.id).toBe(second!.id);
+  expect(next()).toBeNull();
 });
 
 it("skips the waiting applications, closes their items and releases the employer lock, with undo", () => {
@@ -382,6 +1220,13 @@ it("parks an anti-bot step without holding up the employer, and brings it back",
     parked: true,
   });
   expect(parked.changed).toBe(1);
+  const home = () => createHomeStore(jobs).summary({ utcOffsetMinutes: 0 });
+  expect(applications.needsYou.counts()).toMatchObject({
+    captcha: 1,
+    parked: 1,
+  });
+  expect(home().needsYou.checks).toBe(0);
+  expect(home().applyWaiting).toMatchObject({ needsYou: 1, parked: 1 });
   expect(readOpenEmployerNeedsYouRows(jobs)).toEqual([]);
   const triage = applications.needsYou.triage();
   expect(triage.onPage).toEqual([]);
@@ -391,6 +1236,23 @@ it("parks an anti-bot step without holding up the employer, and brings it back",
   expect(state(jobs, acme!.id).state).toBe("needs_you");
   applications.needsYou.undoBulk({ undoId: parked.undoId! });
   expect(readOpenEmployerNeedsYouRows(jobs)).toHaveLength(1);
+  expect(applications.needsYou.counts().parked ?? 0).toBe(0);
+  expect(home().needsYou.checks).toBe(1);
+  expect(home().applyWaiting.parked ?? 0).toBe(0);
+});
+
+it("counts only reviewable forms and unresolved sends alongside open questions", () => {
+  const store = open();
+  const [first, second, closed] = running(store, ["Acme", "Globex", "Third"]);
+  const mark = store.jobs.sql(
+    "UPDATE applications SET state=?, posting_closed=? WHERE id=?",
+  );
+  mark.run("ready", 0, first!.id);
+  mark.run("uncertain", 0, second!.id);
+  mark.run("ready", 1, closed!.id);
+  expect(store.applications.needsYou.counts().applicationActions).toBe(2);
+  mark.run("submitted", 0, second!.id);
+  expect(store.applications.needsYou.counts().applicationActions).toBe(1);
 });
 
 it("archives items whose postings closed without queueing their applications", () => {
@@ -486,6 +1348,7 @@ it("adds the workbench columns and Profile facts to an existing file, keeping it
   // A file from before this change: none of the new columns or tables.
   const db = new DatabaseSync(file);
   db.exec("DROP INDEX IF EXISTS needs_you_fact_key");
+  db.exec("DROP INDEX IF EXISTS needs_you_parked");
   for (const column of [
     "answer_scope",
     "profile_target",
@@ -531,7 +1394,7 @@ const eligibility = (country: string, seed: string) => ({
   },
 });
 
-it("answers a work permit only for its own hiring country and keeps it to that form's site", () => {
+it("saves a work permit on every site only for the country in the question context", () => {
   const store = open();
   const { jobs, applications } = store;
   const [acme, globex] = running(store, ["Acme", "Globex"]);
@@ -563,9 +1426,167 @@ it("answers a work permit only for its own hiring country and keeps it to that f
   expect(
     jobs.sql("SELECT resolved_at FROM needs_you WHERE id = ?").get(britain.id),
   ).toEqual({ resolved_at: null });
-  expect(jobs.sql("SELECT site_origin FROM form_answers").all()).toEqual([
-    { site_origin: "https://acme.example.test" },
+  expect(
+    jobs.sql("SELECT country,site_origin FROM form_answers").all(),
+  ).toEqual([{ country: "DE", site_origin: "" }]);
+});
+
+it("keeps a shared permission's original site on each role without remembering it when declined", () => {
+  const store = open();
+  const { applications } = store;
+  const [first, second] = running(store, ["First", "Second"]);
+  const memory = applications.needsYou;
+  const question = {
+    key: "permit",
+    prompt: "Work permit?",
+    input: "boolean" as const,
+    askReason: eligibility("DE", "a"),
+  };
+  const siteA = "https://a.example.test";
+  const siteB = "https://b.example.test";
+  const task = ask(applications, first!, {
+    ...question,
+    scope: { siteOrigin: siteA },
+  });
+  ask(applications, second!, {
+    ...question,
+    existingQuestionId: task.id,
+    scope: { siteOrigin: siteB },
+  });
+  expect(
+    memory.answer({
+      id: task.id,
+      answer: "No",
+      remember: false,
+      answerScope: "global",
+    }),
+  ).toEqual({ resolved: true, queued: 2 });
+  expect(memory.listAnswers().total).toBe(0);
+  for (const [app, siteOrigin] of [
+    [first!, siteA],
+    [second!, siteB],
+  ] as const) {
+    const fields = memory.answeredFields(app.id);
+    expect(fields).toMatchObject([{ country: "DE", siteOrigin, answer: "No" }]);
+    expect(fields[0]?.savedAt).toBeTypeOf("number");
+  }
+});
+
+it("honors single-answer scope and edits across employers without broadening sponsorship", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const memory = applications.needsYou;
+  const [first, second, third, fourth] = running(store, [
+    "First",
+    "Second",
+    "Third",
+    "Fourth",
   ]);
+  const site = "https://first.example.test";
+  const reason = eligibility("DE", "a");
+  const question = {
+    key: "sponsor",
+    prompt: "Will you need sponsorship here?",
+    kind: "question" as const,
+    input: "boolean" as const,
+    options: [],
+    reusePrompt: false,
+    scope: { siteOrigin: site },
+    askReason: {
+      ...reason,
+      eligibilityContext: {
+        ...reason.eligibilityContext,
+        kind: "visa_sponsorship" as const,
+      },
+    },
+  };
+  const firstTask = ask(applications, first!, {
+    ...question,
+    answerScope: "global",
+  });
+  memory.answer({ id: firstTask.id, answer: "Yes", remember: true });
+  expect(
+    memory.findAnswer("sponsor", { country: "DE", siteOrigin: site }),
+  ).toBe("Yes");
+  expect(readSavedFitAnswers(jobs)).toEqual([]);
+  const otherSite = "https://second.example.test";
+  const secondTask = ask(applications, second!, {
+    ...question,
+    scope: { siteOrigin: otherSite },
+  });
+  memory.answer({
+    id: secondTask.id,
+    answer: "No",
+    remember: true,
+    answerScope: "global",
+  });
+  const [saved] = memory.listAnswers({}).rows;
+  expect(memory.listAnswers({}).total).toBe(1);
+  expect(saved?.scope).toEqual({ country: "DE", siteOrigin: "" });
+  expect(
+    createProfileStore(jobs).read().workEligibility.requiresVisaSponsorship,
+  ).toBeNull();
+  expect(
+    createProfileStore(jobs).read().applicationFacts?.standingFacts,
+  ).toEqual([]);
+  expect(memory.saveAnswer({ id: saved!.id, answer: "Yes" })).toBe(true);
+  const [edited] = readSavedApplicationAnswers(
+    jobs,
+    undefined,
+    "https://third.example.test",
+  );
+  expect(edited).toMatchObject({
+    answer: "Yes",
+    kind: "visa_sponsorship",
+    context: {
+      country: "DE",
+      scope: "global",
+      givenBy: "person",
+    },
+  });
+  expect(edited?.context?.savedAt).toBeTypeOf("number");
+  expect(readSavedFitAnswers(jobs)).toEqual([
+    {
+      question: question.prompt,
+      answer: "Yes",
+      country: "DE",
+      savedAt: edited?.context?.savedAt,
+    },
+  ]);
+  expect(
+    memory.request({
+      ...question,
+      fieldKey: "sponsor",
+      applicationId: third!.id,
+      attempt: third!.attempt,
+      scope: { siteOrigin: "https://third.example.test" },
+    }),
+  ).toEqual({ status: "answered", answer: "Yes" });
+  const other = ask(applications, fourth!, {
+    ...question,
+    askReason: {
+      ...question.askReason,
+      eligibilityContext: {
+        ...question.askReason.eligibilityContext,
+        country: "GB",
+      },
+    },
+  });
+  expect(other.scope.country).toBe("GB");
+  expect(memory.findAnswer("sponsor", { country: "GB" })).toBeNull();
+  const lookup = {
+    key: question.key,
+    prompt: question.prompt,
+    reusePrompt: false,
+  };
+  const thirdSite = "https://third.example.test";
+  expect(
+    memory.answersForQuestions(
+      third!.id,
+      [{ ...lookup, country: "GB" }, { ...lookup, country: "DE" }, lookup],
+      thirdSite,
+    ),
+  ).toMatchObject([{ answer: "Yes", local: false }]);
 });
 
 it("saves to saved answers only when the person picks no Profile field, even if the model named one", () => {
@@ -763,8 +1784,7 @@ it("openQuestions exposes fact links and country, keeps sameAsTaskId isolated ac
   expect(deGroup?.taskIds).toEqual([germany.id]);
   expect(gbGroup?.taskIds).toEqual([britain.id]);
 
-  // Answering a Germany work-auth task writes a country-tagged standing fact when
-  // saving to Profile, without resolving UK.
+  // Keep one dated answer so edits cannot leave a stale Profile duplicate.
   applications.needsYou.answerGroup({
     taskIds: [germany.id],
     answer: "Yes",
@@ -772,7 +1792,7 @@ it("openQuestions exposes fact links and country, keeps sameAsTaskId isolated ac
   });
   expect(
     createProfileStore(jobs).read().applicationFacts?.standingFacts,
-  ).toEqual(["Are you allowed to work here? (DE): Yes"]);
+  ).toEqual([]);
   expect(state(jobs, globex!.id).state).toBe("needs_you");
 
   // Transitive sameAsTaskId: answering noticeSiblingA resolves lead + noticeSiblingB too,
@@ -802,7 +1822,7 @@ it("openQuestions exposes fact links and country, keeps sameAsTaskId isolated ac
       (entry) =>
         entry.answer === "Yes" &&
         entry.context?.country === "DE" &&
-        entry.context?.scope === "site",
+        entry.context?.scope === "global",
     ),
   ).toBe(true);
 });
@@ -951,7 +1971,15 @@ it("isolates job-conditional and country-less eligibility, blocks cross-country 
     createProfileStore(jobs).read().applicationFacts?.standingFacts,
   ).toEqual([]);
 
-  // Answering deA + deB writes site-scoped form_answers for BOTH Berlin origins.
+  expect(readSavedApplicationAnswers(jobs)).toEqual([]);
+  expect(applications.needsYou.answeredFields(dePartTime!.id)).toContainEqual(
+    expect.objectContaining({
+      answer: "Yes",
+      eligibilityKind: "work_authorization",
+    }),
+  );
+
+  // Both Berlin origins share one editable, dated answer within Germany.
   const deAnswered = applications.needsYou.answerGroup({
     taskIds: [deA.id, deB.id],
     answer: "Yes",
@@ -966,10 +1994,7 @@ it("isolates job-conditional and country-less eligibility, blocks cross-country 
       )
       .all() as Array<{ site_origin: string }>
   ).map((row) => row.site_origin);
-  expect(deOrigins).toEqual([
-    "https://berlin-a.example.test",
-    "https://berlin-b.example.test",
-  ]);
+  expect(deOrigins).toEqual([""]);
 
   // 2. Mixed-input group: triage() skips incompatible number profileTarget on a text lead
   //    and picks the fitting text target; decimal number answer falls back to standingFacts.

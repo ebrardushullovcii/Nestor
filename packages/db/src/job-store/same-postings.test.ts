@@ -141,6 +141,182 @@ it("keeps postings apart when their boards send applicants to different employer
   expect(other.added).toHaveLength(1);
 });
 
+const firstPosting = "7cf6deb1-9994-4878-8c07-d25aa8fd3322";
+const secondPosting = "5b4cfa8c-7a50-4049-83cf-8ee85123a4a4";
+const employerUrl = (id: string) => `https://jobs.ats.test/zenrows/${id}`;
+
+it.each([false, true])(
+  "distinguishes employer posting IDs through discovery and reconciliation (reverse=%s)",
+  (reverse) => {
+    for (const location of ["Germany", "Hong Kong"]) {
+      const store = open();
+      const board = posting({
+        location: "Germany",
+        applyUrl: `${employerUrl(firstPosting)}/application?utm_source=board`,
+      });
+      const direct = posting({
+        location,
+        url: employerUrl(secondPosting),
+        applyUrl: `${employerUrl(secondPosting)}/application`,
+        sourceId: "ats",
+        sourceJobId: secondPosting,
+      });
+      const jobs = reverse ? [direct, board] : [board, direct];
+      const saved = store.saveFoundJobs({ searchId: null, jobs });
+      expect(saved.added).toHaveLength(2);
+      expect(store.mergeSamePostings().merged).toEqual([]);
+      expect(store.saveFoundJobs({ searchId: null, jobs }).ids).toEqual(
+        saved.ids,
+      );
+      for (const [index, job] of jobs.entries()) {
+        expect(store.getJob(saved.ids[index]!)?.sightings).toMatchObject([
+          { url: job.url },
+        ]);
+      }
+    }
+  },
+);
+
+it.each([false, true])(
+  "joins a board to the normalized employer posting across locations (reverse=%s)",
+  (reverse) => {
+    const store = open();
+    const board = posting({
+      location: "Berlin",
+      applyUrl: `https://jobs.ats.test/ZenRows/${firstPosting.toUpperCase()}/application/?utm_source=board`,
+    });
+    const direct = posting({
+      location: "Remote",
+      url: employerUrl(firstPosting),
+      sourceId: "ats",
+    });
+    const jobs = reverse ? [direct, board] : [board, direct];
+    const saved = store.saveFoundJobs({ searchId: null, jobs });
+    expect(saved.added).toHaveLength(1);
+    expect(store.mergeSamePostings().merged).toEqual([]);
+    expect(store.getJob(saved.ids[0]!)?.sightings).toHaveLength(2);
+  },
+);
+
+it("compares the employer destination on the saved job even when the board still shows its redirect", () => {
+  const store = open();
+  const board = posting({ applyUrl: `${remotive.url}/apply` });
+  const [id] = store.saveFoundJobs({ searchId: null, jobs: [board] }).ids;
+  store
+    .sql("UPDATE jobs SET apply_url=? WHERE id=?")
+    .run(`${employerUrl(firstPosting)}/application`, id!);
+  const direct = posting({
+    url: employerUrl(secondPosting),
+    sourceId: "ats",
+    applyUrl: null,
+  });
+  const saved = store.saveFoundJobs({ searchId: null, jobs: [direct] });
+  expect(saved.added).toHaveLength(1);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+  expect(store.getJob(id!)?.applyUrl).toBe(
+    `${employerUrl(firstPosting)}/application`,
+  );
+});
+
+it("keeps different off-board requisitions apart even when all display facts match", () => {
+  const store = open();
+  const result = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      posting({ applyUrl: employerUrl(firstPosting) }),
+      posting({
+        url: "https://other.test/jobs/42",
+        sourceId: "other",
+        applyUrl: employerUrl(secondPosting),
+      }),
+    ],
+  });
+  expect(result.added).toHaveLength(2);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+});
+
+it.each([false, true])(
+  "keeps conflicting places apart when only one listing identifies the employer posting (reverse=%s)",
+  (reverse) => {
+    const store = open();
+    const board = posting({
+      location: "Germany",
+      applyUrl: `${remotive.url}/apply`,
+    });
+    const direct = posting({
+      location: "Netherlands / Netherlands, Netherlands",
+      url: employerUrl(firstPosting),
+      applyUrl: `${employerUrl(firstPosting)}/application`,
+      sourceId: "ats",
+    });
+    const jobs = reverse ? [direct, board] : [board, direct];
+    expect(store.saveFoundJobs({ searchId: null, jobs }).added).toHaveLength(2);
+    expect(store.mergeSamePostings().merged).toEqual([]);
+  },
+);
+
+it("distinguishes IDs on the same tenant when its name differs from the employer", () => {
+  const store = open();
+  const tenant = "https://ats.test/tenant-42";
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      posting({ applyUrl: `${tenant}/123/application` }),
+      posting({ url: `${tenant}/456`, sourceId: "ats" }),
+    ],
+  });
+  expect(saved.added).toHaveLength(2);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+});
+
+it("uses the recorded employer posting when a board retained only its own redirect", () => {
+  const store = open();
+  const [applied] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [posting({ applyUrl: `${remotive.url}/apply` })],
+  }).ids;
+  store.sql("INSERT INTO send_outcomes VALUES (?,?,?)").run(
+    "receipt",
+    String(applied),
+    JSON.stringify({
+      outcome: "submitted",
+      evidence: [
+        {
+          destination: {
+            origin: "https://jobs.ats.test",
+            safePath: `/zenrows/${firstPosting}/confirmation`,
+          },
+        },
+      ],
+    }),
+  );
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: [secondPosting, firstPosting].map((id) =>
+      posting({
+        url: employerUrl(id),
+        applyUrl: `${employerUrl(id)}/application`,
+        sourceId: "ats",
+        sourceJobId: id,
+      }),
+    ),
+  });
+  expect(saved.added).toHaveLength(1);
+  expect(saved.ids).toEqual([saved.added[0], applied]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+  expect(store.getJob(applied!)?.sightings).toHaveLength(2);
+});
+
+it("does not collapse a board into an earlier conflicting opening when another follows it", () => {
+  const store = open();
+  savedSeparately(store, [
+    posting({ url: employerUrl(firstPosting), location: "Berlin" }),
+    posting({ location: "Amsterdam" }),
+    posting({ url: employerUrl(secondPosting), location: "Sydney" }),
+  ]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+});
+
 it("keeps a role apart when several saved openings share its employer and title", () => {
   const store = open();
   const ats = store.saveFoundJobs({

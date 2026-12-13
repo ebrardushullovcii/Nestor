@@ -96,7 +96,7 @@ export const readSettingsTool = defineTool({
   name: "read_settings",
   group: "settings",
   description:
-    "Reads Settings: apply mode, template and font, cover letters, AI behavior and available resume templates. The default resume level belongs to Profile > Preferences.",
+    "Reads Settings including writeResumesOnShortlist (write now or prepare on demand), apply mode, template and font, cover letters, AI behavior and available resume templates. The default resume level belongs to Profile > Preferences.",
   parameters: json.object({}),
   input: z.object({}).passthrough(),
   label: () => "Reading your settings",
@@ -185,7 +185,7 @@ export const updateAiBehaviorTool = defineTool({
       }),
       jobSearch: json.object({
         remoteCountsAsAnyLocation: json.boolean(
-          "Count remote jobs as any location. false requires a listing to match a saved place even when it is remote.",
+          "Location preference only. True lets reachable remote jobs match any saved place. False requires a saved place match. Neither changes hiring or residence requirements.",
         ),
       }),
       browserPermissions: json.object({

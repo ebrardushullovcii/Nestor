@@ -167,8 +167,10 @@ test.each(["conservative", "balanced", "aggressive"] as const)(
       "A resume line leaves the candidate implied only at its opening verb.",
     );
     expect(prompt).toContain(
-      "recast that clause instead of deleting the pronoun, which would leave 'the tools helped build'",
+      "Keep the scope of credit intact and keep each position in its own period",
     );
+    expect(prompt).toContain("Omit the backstory from the current role.");
+    expect(prompt).not.toContain("tools helped build");
     expect(prompt).toContain("check that every verb has its subject");
     expect(prompt).toContain(
       "supply a clean summary in the corresponding experienceEntries or projectEntries proposal",

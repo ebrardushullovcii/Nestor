@@ -38,6 +38,7 @@ import {
   RoleSuitabilityStateSchema,
   type RoleSuitabilityState,
   type JobSearchPreferences,
+  type SavedFitAnswer,
   type ResumeApproach,
   type ResumeDraft,
   type ResumeDraftPatch,
@@ -207,7 +208,27 @@ export type TailoredResumeGenerationProvenance = z.infer<
   typeof TailoredResumeGenerationProvenanceSchema
 >;
 
+export const ResumeRevisionSchema = z.object({
+  edits: z.array(z.object({
+    fieldId: NonEmptyStringSchema,
+    text: NonEmptyStringSchema,
+    evidenceRefs: z.array(NonEmptyStringSchema).optional(),
+    jobRef: NonEmptyStringSchema.optional(),
+    inferred: z.boolean().optional(),
+  }).strict()).min(1),
+}).strict();
+
+const WriterLineSchema = z.object({
+  text: NonEmptyStringSchema,
+  evidenceRefs: z.array(NonEmptyStringSchema),
+  jobRef: NonEmptyStringSchema.nullable(),
+  inferred: z.boolean(),
+});
+
 export const TailoredResumeDraftSchema = z.object({
+  revision: ResumeRevisionSchema.optional(),
+  summarySource: WriterLineSchema.optional(),
+  hiddenProjectIds: z.array(NonEmptyStringSchema).optional(),
   languagePresentation: ResumeLanguageTranslationSchema.optional(),
   recommendedTemplateId: ResumeTemplateIdSchema.nullable().optional(),
   label: NullableStringSchema,
@@ -219,6 +240,8 @@ export const TailoredResumeDraftSchema = z.object({
   experienceEntries: z
     .array(
       z.object({
+        summarySource: WriterLineSchema.optional(),
+        bulletSources: z.array(WriterLineSchema).optional(),
         title: NullableStringSchema,
         employer: NullableStringSchema,
         location: NullableStringSchema,
@@ -235,6 +258,9 @@ export const TailoredResumeDraftSchema = z.object({
   projectEntries: z
     .array(
       z.object({
+        summarySource: WriterLineSchema.optional(),
+        bulletSources: z.array(WriterLineSchema).optional(),
+        outcomeSource: WriterLineSchema.optional(),
         name: NullableStringSchema,
         role: NullableStringSchema,
         summary: NullableStringSchema,
@@ -385,6 +411,10 @@ export class ResumeProposalValidationError extends Error {
 }
 
 export interface CreateResumeDraftInput extends TailorResumeInput {
+  /** Prior visible wording for a candidate-directed revision, never profile evidence. */
+  currentResume?: Pick<ResumeRenderDocument, "headline" | "sections"> & {
+    editableFieldIds: string[];
+  };
   /** The headline that the assembled resume will display, separate from the posting title. */
   resumeHeadline?: string | null;
   /** Workspace replacement/shutdown cancels obsolete writers; ordinary batch Stop does not. */
@@ -625,6 +655,7 @@ export const PROFILE_RESUME_APPROACH_VOCABULARY = [
 ].join(" ");
 
 export interface AssessJobFitInput {
+  savedAnswers?: readonly SavedFitAnswer[];
   signal?: AbortSignal;
   /**
    * A re-read nobody is waiting on (a search refreshing an older full read)
@@ -657,6 +688,7 @@ export interface JobFitJudgmentResult {
 }
 
 export interface JudgeJobFitsInput {
+  savedAnswers?: readonly SavedFitAnswer[];
   signal?: AbortSignal;
   assessmentDate: string;
   profile: CandidateProfile;

@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 import { ApplicationApplyModeSchema } from "./application-authority";
+import type { ApplicationWorkState, ApplyJobSkip } from "./applications";
 import { IsoDateTimeSchema } from "./base";
-import type { JobSearchSettings } from "./jobs";
+import type { JobSearchSettings, JobStage } from "./jobs";
+import type { ResumePostingResult } from "./resumes";
 import { JOB_FIT_BANDS } from "./plain-values";
 import type { JobSearchSelectivity } from "./workspace";
 
@@ -149,6 +151,61 @@ export const DailyRunCycleSchema = z.object({
   error: z.string().nullable(),
 });
 export type DailyRunCycle = z.infer<typeof DailyRunCycleSchema>;
+
+/** A form whose only open steps are parked can wait for the person. */
+export type DailyRunApplicationState = ApplicationWorkState | "parked";
+
+export type DailyPreparationReason =
+  | ApplyJobSkip["reason"]
+  | ResumePostingResult["category"]
+  | "posting_unverified"
+  | "not_queued";
+
+/** The cycle counts are historical. Each linked application can change later. */
+export interface DailyRunReport {
+  cycle: DailyRunCycle;
+  /** Linked search counters, separate from older candidates picked by Daily. */
+  search: { added: number; merged: number; alreadySaved: number } | null;
+  /** Jobs shortlisted by this run that never reached its Apply queue. */
+  preparation: {
+    counts: Partial<Record<DailyPreparationReason, number>>;
+    total: number;
+    missing: number;
+    jobs: Array<{
+      jobId: number;
+      title: string;
+      company: string;
+      stage: JobStage;
+      source: "run" | "current";
+      reason: DailyPreparationReason;
+      detail: string | null;
+    }>;
+  };
+  previousCycleId: string | null;
+  nextCycleId: string | null;
+  current: Partial<Record<DailyRunApplicationState, number>>;
+  /** Submissions dated after the cycle finished, across all report pages. */
+  sentAfterRun: number;
+  /** Distinct open tasks linked to this run. One task can cover several forms. */
+  attention: {
+    applications: number;
+    questions: number;
+    files: number;
+    browserSteps: number;
+    parked: number;
+  };
+  total: number;
+  applications: Array<{
+    id: number;
+    jobId: number;
+    title: string;
+    company: string;
+    location: string;
+    state: DailyRunApplicationState;
+    updatedAt: string;
+    error: string | null;
+  }>;
+}
 
 export const DailyRunStateSchema = z.object({
   schedule: DailyRunScheduleSchema,

@@ -5,6 +5,7 @@ import {
   AssistantConversationSchema,
   type AssistantActivity,
   type AssistantConversation,
+  type AssistantSendMessageInput,
 } from "@nestor/contracts";
 import {
   act,
@@ -13,6 +14,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,7 +33,7 @@ const conversation = AssistantConversationSchema.parse({
 });
 
 function fakeBridge(
-  sendMessage: () => Promise<never>,
+  sendMessage: (input: AssistantSendMessageInput) => Promise<unknown>,
   activity: AssistantActivity | null = null,
   conversations: AssistantConversation[] = [conversation],
 ) {
@@ -81,9 +83,34 @@ function fakeBridge(
 function Opener() {
   const assistant = useAssistant();
   return (
-    <button onClick={() => assistant?.setOpen(true)} type="button">
-      open
-    </button>
+    <>
+      <button onClick={() => assistant?.setOpen(true)} type="button">
+        open
+      </button>
+      <button
+        onClick={() =>
+          assistant?.openWith({ text: "Check the selected boards." })
+        }
+        type="button"
+      >
+        Ask about boards
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          assistant?.openWith({
+            text: "Compare these jobs",
+            mentions: Array.from({ length: 24 }, (_, index) => ({
+              kind: "job",
+              id: String(index + 1),
+              label: "Role " + (index + 1),
+            })),
+          })
+        }
+      >
+        Compare roles
+      </button>
+    </>
   );
 }
 
@@ -222,7 +249,231 @@ describe("undocking", () => {
   });
 });
 
+function deferBrowserRead() {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const getState = vi.fn(async () => {
+    await pending;
+    return {
+      phase: "open",
+      activeTabId: "tab_1",
+      tabs: [{ id: "tab_1", title: "Role", url: "https://example.test/job" }],
+    };
+  });
+  Object.assign(window.nestor, { browser: { getState } });
+  return {
+    getState,
+    finish: () => {
+      finish();
+      return pending;
+    },
+  };
+}
+
 describe("assistant composer keeps what the person wrote", () => {
+  it("keeps unsent text when a suggestion or starter arrives and lets the person append it", async () => {
+    const bridge = fakeBridge(() =>
+      Promise.reject(new Error("Unexpected send")),
+    );
+    const composer = await renderSidebar(bridge);
+    fireEvent.change(composer, { target: { value: "My own question" } });
+    const ask = screen.getByRole("button", { name: "Ask about boards" });
+    fireEvent.click(ask);
+    await screen.findByText("Suggested message");
+    expect(composer.value).toBe("My own question");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss suggestion" }));
+    const starter = document.querySelector("[data-assistant-starters] button")!;
+    fireEvent.click(starter);
+    expect(composer.value).toBe("My own question");
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(ask);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add to draft" }),
+    );
+    expect(composer.value).toBe(
+      "My own question\n\nCheck the selected boards.",
+    );
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("reviews a group of job references and sends exactly the ones left in the draft", async () => {
+    const bridge = fakeBridge(() => Promise.reject(new Error("offline")));
+    const composer = await renderSidebar(bridge);
+    await screen.findByText("New chat");
+    const compare = screen.getByRole("button", { name: "Compare roles" });
+    fireEvent.click(compare);
+    fireEvent.click(await screen.findByText("24 jobs attached · Review"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Role 4" }));
+    await screen.findByText("23 jobs attached · Review");
+    // Reopening a prefill with the same text must not silently undo the removal.
+    fireEvent.click(compare);
+    await screen.findByText("Suggested message");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss suggestion" }));
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    fireEvent.submit(composer.form!);
+    await waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    expect(
+      bridge.sendMessage.mock.calls[0]?.[0].context?.mentions?.map((m) => m.id),
+    ).toEqual(
+      Array.from({ length: 24 }, (_, i) => String(i + 1)).filter(
+        (id) => id !== "4",
+      ),
+    );
+    await screen.findByText("23 jobs attached · Review");
+  });
+
+  it("consumes one draft before browser IPC and leaves subsequent text and files alone", async () => {
+    const bridge = fakeBridge(() => Promise.reject(new Error("offline")));
+    const composer = await renderSidebar(bridge);
+    await screen.findByText("New chat");
+    const browser = deferBrowserRead();
+    const first = {
+      documentId: "doc_1",
+      fileName: "first.pdf",
+      kind: "portfolio",
+    };
+    const next = { ...first, documentId: "doc_2", fileName: "next.pdf" };
+    bridge.attachFile
+      .mockResolvedValueOnce({ attachments: [first] })
+      .mockResolvedValueOnce({ attachments: [next] });
+    const attach = screen.getByRole("button", { name: "Attach a file" });
+    fireEvent.click(attach);
+    await screen.findByText("first.pdf");
+    fireEvent.change(composer, { target: { value: "First" } });
+    fireEvent.keyDown(composer, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(composer, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(composer, { key: "Enter", shiftKey: true });
+    expect(browser.getState).not.toHaveBeenCalled();
+    act(() => {
+      fireEvent.keyDown(composer, { key: "Enter" });
+      fireEvent.keyDown(composer, { key: "Enter" });
+      fireEvent.submit(composer.form!);
+    });
+    expect(composer.value).toBe("");
+    expect(screen.queryByText("first.pdf")).toBeNull();
+    expect(browser.getState).toHaveBeenCalledTimes(1);
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    fireEvent.change(composer, { target: { value: "Next draft" } });
+    fireEvent.click(attach);
+    await screen.findByText("next.pdf");
+    await act(browser.finish);
+    expect(bridge.sendMessage).toHaveBeenCalledTimes(1);
+    expect(bridge.sendMessage.mock.calls[0]?.[0]).toMatchObject({
+      conversationId: conversation.id,
+      text: "First",
+      context: { browser: { tabId: "tab_1" }, attachments: [first] },
+    });
+    expect(composer.value).toBe("Next draft");
+    expect(screen.queryByText("first.pdf")).toBeNull();
+    expect(screen.getByText("next.pdf")).toBeTruthy();
+  });
+
+  it("restores an untouched failed draft with its attachment, even after a slow picker", async () => {
+    const bridge = fakeBridge(() => Promise.reject(new Error("offline")));
+    const composer = await renderSidebar(bridge);
+    await screen.findByText("New chat");
+    let finish!: () => void;
+    bridge.attachFile.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              attachments: [{ documentId: "doc", fileName: "file.pdf" }],
+            });
+        }),
+    );
+    fireEvent.change(composer, { target: { value: " Read this " } });
+    fireEvent.click(screen.getByRole("button", { name: "Attach a file" }));
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(composer.value).toBe(" Read this ");
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    await act(() => {
+      finish();
+      return Promise.resolve();
+    });
+    await act(() => {
+      fireEvent.keyDown(composer, { key: "Enter" });
+      return Promise.resolve();
+    });
+    expect(bridge.sendMessage).toHaveBeenCalledTimes(1);
+    expect(composer.value).toBe(" Read this ");
+    expect(screen.getByText("file.pdf")).toBeTruthy();
+  });
+
+  it("does not resurrect a failed draft after the next text was typed and erased", async () => {
+    let fail!: () => void;
+    const bridge = fakeBridge(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error("offline"));
+        }),
+    );
+    const composer = await renderSidebar(bridge);
+    await screen.findByText("New chat");
+    fireEvent.change(composer, { target: { value: "First" } });
+    await act(() => {
+      fireEvent.keyDown(composer, { key: "Enter" });
+      return Promise.resolve();
+    });
+    fireEvent.change(composer, { target: { value: "Second" } });
+    fireEvent.change(composer, { target: { value: "" } });
+    await act(() => {
+      fail();
+      return Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(composer.value).toBe("");
+  });
+
+  it.each([true, false])(
+    "keeps the original send and its result in the original chat (success %s)",
+    async (success) => {
+      const second = { ...conversation, id: "other", title: "Other chat" };
+      const bridge = fakeBridge(
+        () =>
+          success
+            ? Promise.resolve({
+                conversationId: conversation.id,
+                message: { id: "sent" },
+              })
+            : Promise.reject(new Error("offline")),
+        null,
+        [conversation, second],
+      );
+      const composer = await renderSidebar(bridge);
+      await screen.findByText("New chat");
+      const browser = deferBrowserRead();
+      fireEvent.change(composer, { target: { value: "Original" } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+      const select = async (title: string) => {
+        fireEvent.click(screen.getByRole("button", { name: "Chat history" }));
+        fireEvent.click(
+          within(
+            screen.getByRole("dialog", { name: "Chat history" }),
+          ).getByRole("button", { name: title }),
+        );
+        await screen.findByText(title);
+      };
+      await select(second.title);
+      fireEvent.change(composer, { target: { value: "Unrelated" } });
+      await act(browser.finish);
+      expect(bridge.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: conversation.id,
+          text: "Original",
+        }),
+      );
+      expect(screen.getByText(second.title)).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(composer.value).toBe("Unrelated");
+      expect(bridge.readConversation).toHaveBeenCalledTimes(2);
+      await select(conversation.title);
+      expect(composer.value).toBe(success ? "" : "Original");
+    },
+  );
+
   it("shows progress and Stop for a background resume batch after its model turn replied", async () => {
     const bridge = fakeBridge(() => Promise.reject(new Error("unused")), {
       label: "Writing resumes: 2 of 5 finished",

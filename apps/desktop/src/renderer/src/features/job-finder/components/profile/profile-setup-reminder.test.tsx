@@ -18,7 +18,7 @@ function Harness(props: {
   enabled?: boolean;
   onResume?: (step: ProfileSetupState["currentStep"]) => void;
   ready?: boolean;
-  fieldsToFill?: number;
+  reviewStep?: "background";
   hasCoreIdentity?: boolean;
   hasMeaningfulBackground?: boolean;
 }) {
@@ -26,7 +26,6 @@ function Harness(props: {
     currentStep: props.currentStep ?? "essentials",
     enabled: props.enabled ?? true,
     isResumePending: false,
-    fieldsToFill: props.fieldsToFill ?? (props.ready ? 0 : 2),
     onResume: props.onResume ?? vi.fn(),
     readiness: {
       hasCoreIdentity: props.hasCoreIdentity ?? true,
@@ -40,14 +39,15 @@ function Harness(props: {
     reviewItems: [
       {
         status: "pending",
-        severity: "recommended",
+        severity: props.reviewStep ? "critical" : "recommended",
+        ...(props.reviewStep ? { step: props.reviewStep } : {}),
         target: {
           domain: "work_eligibility",
           key: "requiresVisaSponsorship",
           recordId: null,
         },
         proposedValue: null,
-        sourceCandidateId: null,
+        sourceCandidateId: props.reviewStep ? "imported" : null,
         sourceRunId: null,
         sourceSnippet: null,
       },
@@ -82,7 +82,7 @@ describe("useProfileSetupStatusItem", () => {
     render(<Harness hasCoreIdentity={false} onResume={onResumeBasics} />);
     expect(
       screen.getByText(
-        "Guided setup has 3 required items left. Profile tabs have 2 fields to fill. Continue from your basics.",
+        "Guided setup has 3 required items left. Continue from your basics.",
       ),
     ).toBeTruthy();
     fireEvent.click(
@@ -95,17 +95,19 @@ describe("useProfileSetupStatusItem", () => {
     render(<Harness currentStep="targeting" ready />);
 
     expect(
-      screen.getByText("Setup in progress. Continue from your job targets."),
+      screen.getByText(
+        "Everything required is in. Resume at your job targets to finish setup.",
+      ),
     ).toBeTruthy();
   });
 
-  it("names both totals when profile fields extend beyond guided setup", () => {
-    render(<Harness fieldsToFill={3} />);
-    expect(
-      screen.getByText(
-        "Guided setup has 2 required items left. Profile tabs have 3 fields to fill. Continue from your job targets.",
-      ),
-    ).toBeTruthy();
+  it("opens the step with a critical review before a later missing job site", () => {
+    const onResume = vi.fn();
+    render(<Harness reviewStep="background" onResume={onResume} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume guided setup" }),
+    );
+    expect(onResume).toHaveBeenCalledWith("background");
   });
 
   it("renders nothing once setup is finished", () => {

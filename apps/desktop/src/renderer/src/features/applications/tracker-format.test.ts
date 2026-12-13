@@ -72,8 +72,8 @@ describe("tracker-format unified declined application state", () => {
           nextTitle: null,
         }),
       ).toEqual({
-        text: "Stopped before sending",
-        act: false,
+        text: "Review details",
+        act: true,
       });
       expect(getAttemptLabel("ready", workError)).toBe("Stopped");
     },
@@ -141,7 +141,7 @@ describe("tracker-format unified declined application state", () => {
         nextTitle: null,
       }),
     ).toEqual({
-      text: "Try again or apply by hand",
+      text: "Review details",
       act: true,
     });
     expect(describeStatus({ status: "not_sent", work: null })).toEqual({

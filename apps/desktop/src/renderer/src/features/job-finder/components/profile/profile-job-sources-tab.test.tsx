@@ -262,9 +262,22 @@ test("Find sites with Assistant CTA opens assistant with a tailored prefilled pr
   expect(state.prefill?.text).toContain("TypeScript Engineer / AI Engineer");
   expect(state.prefill?.text).toContain("remote");
   expect(state.prefill?.text).toContain("Berlin");
-  // Overlapping saved location + currentLocation ("Berlin" & "Berlin, Germany") stays deduped.
+  expect(state.prefill?.text).toContain("I live in Berlin, Germany.");
+  expect(state.prefill?.text).toContain("Leave my sites unchanged");
   expect(state.prefill?.text).not.toContain("Berlin / Berlin, Germany");
 
   // Empty profile still yields a clean starter prompt.
   expect(buildFindJobSitesStarterPrompt()).toContain("Read my profile");
+});
+
+test("site research keeps home distinct from every preferred place and role", () => {
+  const prompt = buildFindJobSitesStarterPrompt({
+    targetRoles: ["Designer", "Artist", "Strategist", "Producer"],
+    locations: ["Vienna", "London", "Madrid", "Dublin"],
+    currentLocation: "Prague",
+  });
+  expect(prompt).toContain("Producer");
+  expect(prompt).toContain("I live in Prague.");
+  expect(prompt).toContain("Dublin");
+  expect(prompt).not.toContain("find and add");
 });

@@ -30,7 +30,7 @@ async function readState(): Promise<ProfileWorkflowState> {
     { getProfileService },
   ] = await Promise.all([
     import("@nestor/db"),
-    import("../services/job-finder/import-resume"),
+    import("../services/job-finder/import-resume-state"),
     runtime(),
   ]);
   // Brings setup up to date first: review items the import left, and an

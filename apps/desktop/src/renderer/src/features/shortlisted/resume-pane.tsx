@@ -33,8 +33,16 @@ import {
   modShortcut,
 } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
-import { useKeptRouteHidden } from "@renderer/features/job-finder/lib/kept-route-visibility";
+import {
+  useEffectWhileKeptRouteShown,
+  useKeptRouteHidden,
+} from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { ApplicationStopReason } from "./application-stop-reason";
+import { OpenApplicationNeed } from "../needs-you/open-application-need";
+import {
+  ShortlistJobDetails,
+  ShortlistJobDetailsButton,
+} from "./shortlist-job-details";
 
 import { ResumeDiffPanel } from "./resume-diff-panel";
 import {
@@ -56,13 +64,52 @@ import { openPreparedApplication } from "@renderer/features/applications/open-ap
 import { describeError, type useResume } from "./use-resume";
 import { savedFileToast } from "@renderer/features/job-finder/lib/saved-file-toast";
 
-/**
- * One shortlisted job's resume: its level, where writing is, the editor with
- * a live preview, Apply once it is written, and Approve, the person's own
- * marker (Apply never waits for it).
- */
+/** Until a job has its own level, show the preference the writer will use.
+ * Both Apply and rewrite_resume resolve it again in the service. */
+function useProfileResumeLevel(enabled: boolean) {
+  const [level, setLevel] = useState<ResumeLevel | null>(null);
+  useEffectWhileKeptRouteShown(() => {
+    if (!enabled) return;
+    let revision = 0;
+    const refresh = async () => {
+      const read = ++revision;
+      try {
+        const [settings, goals] = await Promise.all([
+          window.nestor.jobs.run("get_settings", {}),
+          window.nestor.jobs.run("get_profile_goals", {}),
+        ]);
+        if (read !== revision) return;
+        setLevel(
+          settings?.resumeApplicationMode === "original_resume"
+            ? "original"
+            : goals?.tailoringMode === "conservative"
+              ? "light"
+              : goals?.tailoringMode === "aggressive"
+                ? "aggressive"
+                : goals?.tailoringMode === "balanced"
+                  ? "tailored"
+                  : null,
+        );
+      } catch {
+        if (read === revision) setLevel(null);
+      }
+    };
+    void refresh();
+    const off = window.nestor.jobs.onChange(({ cause }) => {
+      if (cause === "settings" || cause === "profile") void refresh();
+    });
+    return () => {
+      revision++;
+      off();
+    };
+  }, [enabled]);
+  return level;
+}
+
+/** One shortlisted job's resume, optional approval and single-job Apply. */
 export function ResumePane(props: {
   view: ReturnType<typeof useResume>;
+  canApply?: boolean | undefined;
   /** Apply's open work on this job, which replaces Apply while it runs. */
   application?: ShortlistedApplication | null;
   /** Unresolved Needs you items currently holding up sibling applications at this employer. */
@@ -85,7 +132,10 @@ export function ResumePane(props: {
   bulkActive?: boolean;
 }) {
   const { view } = props;
-  const { job, resume, draft } = view;
+  const { job, resume } = view;
+  // A rewrite can retain the previous level's draft for Undo. Only a
+  // finished draft supports editing and export at the selected level.
+  const draft = resume?.state === "ready" || view.dirty ? view.draft : null;
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -93,7 +143,9 @@ export function ResumePane(props: {
     null,
   );
   const [showChanges, setShowChanges] = useState(true);
-  const [baseProfile, setBaseProfile] = useState<ResumeBaseProfile | null>(null);
+  const [baseProfile, setBaseProfile] = useState<ResumeBaseProfile | null>(
+    null,
+  );
   // The level just chosen, while its rewrite is being asked for: the page
   // turns into a "Rewriting the Light resume…" skeleton at once.
   const [pendingLevel, setPendingLevel] = useState<ResumeLevel | null>(null);
@@ -109,8 +161,9 @@ export function ResumePane(props: {
   const requestedMode = parsedMode.success ? parsedMode.data : null;
   useEffect(() => {
     let active = true;
-    const jobsBridge = (window.nestor as Partial<typeof window.nestor> | undefined)
-      ?.jobs;
+    const jobsBridge = (
+      window.nestor as Partial<typeof window.nestor> | undefined
+    )?.jobs;
     if (!jobsBridge?.run) return undefined;
     void Promise.resolve(jobsBridge.run("get_profile", {}))
       .then((loaded) => {
@@ -172,7 +225,14 @@ export function ResumePane(props: {
     hidden,
   ]);
 
-  const originalFile = useOriginalResumeFile(resume?.level === "original");
+  const profileLevel = useProfileResumeLevel(Boolean(job && !resume));
+  const level = resume?.level ?? profileLevel;
+  const originalFile = useOriginalResumeFile(level === "original");
+  const [writeRequested, setWriteRequested] = useState<number | null>(null);
+  const unwritten = !resume || resume.state === "queued";
+  useEffect(() => {
+    if (!unwritten || writeRequested !== job?.id) setWriteRequested(null);
+  }, [unwritten, job?.id, writeRequested]);
 
   if (!job) {
     if (view.loadError)
@@ -206,11 +266,19 @@ export function ResumePane(props: {
   // reason, and its two ways on, never a silent return to Approved.
   const failedApply =
     props.application?.status === "failed" ? props.application : null;
-  const status = failedApply
-    ? { ...APPLICATION_BADGE.failed, detail: null }
-    : describeResume(resume);
-  const level = resume?.level ?? null;
   const ready = resume?.state === "ready";
+  const canApply = props.canApply ?? ready;
+  const postingResult =
+    resume?.state === "failed" ? resume.postingResult : undefined;
+  const recoverableRead = resume?.state === "failed" && resume.recoverableRead;
+  const applyHasTakenOver =
+    recoverableRead && props.application && !failedApply;
+  const paused = resume?.state === "queued" && Boolean(resume.error);
+  const onDemand = unwritten && canApply && !paused;
+  const status =
+    props.application && (failedApply || unwritten || recoverableRead)
+      ? { ...APPLICATION_BADGE[props.application.status], detail: null }
+      : describeResume(resume, canApply);
   const approved = Boolean(resume?.approvedAt);
   const isRegeneratingWithNote = regeneratingJobId === job.id;
   // Being written (or rewritten at another level): the page is a skeleton
@@ -218,10 +286,12 @@ export function ResumePane(props: {
   const writing =
     pendingLevel !== null ||
     isRegeneratingWithNote ||
-    !resume ||
-    resume.state === "writing" ||
-    resume.state === "queued";
-  const shownLevel = pendingLevel ?? level ?? "tailored";
+    (unwritten && !paused && !onDemand && !props.application) ||
+    resume?.state === "writing";
+  const shownLevel = pendingLevel ?? level;
+  const resumeName = shownLevel
+    ? `${LEVEL_LABEL[shownLevel]} resume`
+    : "resume";
   const writingLabel = resume?.providerWaiting
     ? "Waiting for the AI provider"
     : isRegeneratingWithNote
@@ -231,8 +301,8 @@ export function ResumePane(props: {
           ? "Switching to your original resume"
           : `Rewriting the ${LEVEL_LABEL[pendingLevel]} resume…`
         : resume?.state === "queued" || !resume
-          ? `Waiting to write the ${LEVEL_LABEL[shownLevel]} resume`
-          : `Writing the ${LEVEL_LABEL[shownLevel]} resume…`;
+          ? `Waiting to write the ${resumeName}`
+          : `Writing the ${resumeName}…`;
   // Approve once the page is written; while it is written the button stays
   // an outlined, disabled one, never a filled one that looks ready.
   const canApprove = ready && !writing;
@@ -251,6 +321,19 @@ export function ResumePane(props: {
     }
   };
 
+  const requestResume = () =>
+    run(async () => {
+      const result = await window.nestor.resumes.run("rewrite_resume", {
+        jobId: job.id,
+        ...(recoverableRead && resume.failedAt
+          ? { expectedFailedAt: resume.failedAt }
+          : {}),
+      });
+      // A first write returns null until the writer takes the job.
+      setWriteRequested(job.id);
+      return result;
+    });
+
   const changeLevel = async (next: ResumeLevel) => {
     if (next === level) return;
     try {
@@ -268,6 +351,7 @@ export function ResumePane(props: {
       }),
     ).finally(() => setPendingLevel(null));
     if (!changed) return;
+    if (changed.state === "queued") setWriteRequested(job.id);
     showToast({
       id: `resume-level-${job.id}`,
       title:
@@ -345,9 +429,11 @@ export function ResumePane(props: {
           allowRemoval: true,
         });
       }
-      return window.nestor.resumes.run("rewrite_resume", {
+      const rewritten = await window.nestor.resumes.run("rewrite_resume", {
         jobId: targetJobId,
       });
+      if (rewritten?.state === "queued") setWriteRequested(targetJobId);
+      return rewritten;
     }).finally(() =>
       setRegeneratingJobId((current) =>
         current === targetJobId ? null : current,
@@ -399,7 +485,19 @@ export function ResumePane(props: {
           <p className="truncate text-sm text-foreground-soft">
             {[job.company, job.location].filter(Boolean).join(" · ")}
           </p>
+          {props.bulkActive ? (
+            <p className="text-xs text-foreground-muted" data-open-job-scope>
+              Actions here affect only this job. Use the list for selected jobs.
+            </p>
+          ) : null}
         </div>
+        {(!onDemand || props.application) && (
+          <ShortlistJobDetailsButton
+            key={job.id}
+            job={job}
+            postingResult={postingResult}
+          />
+        )}
         {/* Icon only in a narrow pane, so the title keeps the width. */}
         <Button
           aria-label="Open the listing"
@@ -424,16 +522,16 @@ export function ResumePane(props: {
       </header>
 
       <div className="flex flex-wrap items-center gap-3">
-        <SegmentedControl<ResumeLevel>
+        <SegmentedControl<ResumeLevel | "">
           label="Resume level"
-          onValueChange={(next) => void changeLevel(next)}
+          onValueChange={(next) => next && void changeLevel(next)}
           options={LEVELS.map((value) => ({
             value,
             label: LEVEL_LABEL[value],
             title: LEVEL_HINT[value],
             disabled: busy,
           }))}
-          value={level ?? "tailored"}
+          value={level ?? ""}
         />
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
         {/* A failed save is not a passing state: its reason and its two
@@ -528,20 +626,17 @@ export function ResumePane(props: {
               Open file
             </Button>
           ) : null}
-          {resume?.state === "failed" ? (
+          {(resume?.state === "failed" && !applyHasTakenOver) || paused ? (
             <Button
-              onClick={() =>
-                void run(() =>
-                  window.nestor.resumes.run("rewrite_resume", {
-                    jobId: job.id,
-                  }),
-                )
-              }
+              disabled={busy || props.applying}
+              onClick={() => void requestResume()}
               size="toolbar"
               variant="outline"
             >
               <RotateCcw aria-hidden />
-              Write again
+              {postingResult || recoverableRead
+                ? "Recheck posting"
+                : "Write again"}
             </Button>
           ) : null}
           {failedApply ? (
@@ -584,31 +679,34 @@ export function ResumePane(props: {
             >
               Review and send
             </Button>
+          ) : props.application?.status === "needs_you" ? (
+            <OpenApplicationNeed
+              applicationId={props.application.id}
+              jobId={job.id}
+              label="Answer in Needs you"
+            />
           ) : props.application ? (
             <Button
               onClick={() =>
-                void navigate(
-                  props.application?.status === "needs_you"
-                    ? "/job-finder/actions"
-                    : `/job-finder/applications?jobId=${job.id}`,
-                )
+                void navigate(`/job-finder/applications?jobId=${job.id}`)
               }
               size="toolbar"
               variant="outline"
             >
-              {/* The badge beside the level says where it stands; the
-                  button only says where it goes. */}
-              {props.application.status === "needs_you"
-                ? "Answer in Needs you"
-                : "Open in Applications"}
+              Open in Applications
             </Button>
-          ) : approved ? (
+          ) : approved || (canApply && !ready && !writing) ? (
             <Button
-              disabled={props.applying}
+              disabled={
+                busy ||
+                props.applying ||
+                props.approving ||
+                props.approvingAndApplying
+              }
               onClick={props.onApply}
               pending={props.applying}
               size="toolbar"
-              variant="outline"
+              variant={approved || props.bulkActive ? "outline" : "primary"}
             >
               Apply
             </Button>
@@ -620,11 +718,16 @@ export function ResumePane(props: {
             <>
               {canApprove ? (
                 <Button
-                  disabled={props.applying}
+                  disabled={
+                    props.applying ||
+                    props.approving ||
+                    props.approvingAndApplying
+                  }
                   onClick={props.onApply}
                   pending={props.applying}
                   size="toolbar"
-                  variant="outline"
+                  title="Apply to this job with the current resume"
+                  variant={props.bulkActive ? "outline" : "primary"}
                 >
                   Apply
                 </Button>
@@ -632,6 +735,7 @@ export function ResumePane(props: {
               <Button
                 disabled={
                   !canApprove ||
+                  props.applying ||
                   props.approving ||
                   Boolean(props.approvingAndApplying)
                 }
@@ -653,7 +757,7 @@ export function ResumePane(props: {
               >
                 {/* The level being approved is named on the button, so the
                   person never approves a level they did not mean. */}
-                {`Approve ${LEVEL_LABEL[shownLevel]}`}
+                {`Approve ${shownLevel ? LEVEL_LABEL[shownLevel] : "resume"}`}
               </Button>
               {props.onApproveAndApply ? (
                 <Button
@@ -671,12 +775,7 @@ export function ResumePane(props: {
                       ? `${modShortcut("Enter")} approves, queues Apply, and opens the next`
                       : "You can approve and apply once the page is written"
                   }
-                  variant={
-                    (canApprove || Boolean(props.approvingAndApplying)) &&
-                    !props.bulkActive
-                      ? "primary"
-                      : "outline"
-                  }
+                  variant="outline"
                 >
                   Approve &amp; apply
                 </Button>
@@ -737,17 +836,26 @@ export function ResumePane(props: {
         />
       ) : null}
 
-      {status.detail && resume?.state === "failed" ? (
-        <p
-          className={cn(
-            "text-sm",
-            resume?.state === "failed"
-              ? "text-(--warning-text)"
-              : "text-foreground-soft",
-          )}
+      {recoverableRead && !applyHasTakenOver ? (
+        <div
+          className="grid max-h-40 gap-1 overflow-auto wrap-anywhere text-sm text-foreground-soft"
+          data-posting-read-error
           role="status"
         >
-          {status.detail}
+          <p className="text-(--warning-text)">{resume.error}</p>
+          <p>
+            Recheck the posting to prepare your resume.
+            {canApply && !props.application
+              ? " Apply can try again on the employer’s site. If a step needs your help, it will appear in Needs you."
+              : null}
+          </p>
+        </div>
+      ) : !recoverableRead &&
+      !postingResult &&
+      (paused || resume?.state === "failed") &&
+      resume?.error ? (
+        <p className="text-sm text-(--warning-text)" role="status">
+          {resume.error}
         </p>
       ) : null}
 
@@ -781,8 +889,8 @@ export function ResumePane(props: {
               <div className="flex min-h-0 min-w-0 flex-1">
                 <ResumePreview
                   error={view.previewError}
-                  label={`${LEVEL_LABEL[shownLevel]} resume for ${job.title}`}
-                  onRetry={() => void view.refresh()}
+                  label={`${resumeName} for ${job.title}`}
+                  onRetry={view.redraw}
                   preview={view.preview}
                 />
               </div>
@@ -801,11 +909,54 @@ export function ResumePane(props: {
             </div>
           </div>
         </div>
+      ) : postingResult ? (
+        <div className="min-h-0 flex-1 overflow-auto">
+          <ShortlistJobDetails
+            key={job.id}
+            job={job}
+            postingResult={postingResult}
+          />
+          {level === "original" ? (
+            <OriginalResumeFile state={originalFile} />
+          ) : null}
+        </div>
       ) : level === "original" ? (
         <OriginalResumeFile state={originalFile} />
-      ) : (
-        <ResumePaperSkeleton label={writingLabel} />
-      )}
+      ) : paused || resume?.state === "failed" ? (
+        <div className="min-h-0 flex-1 overflow-auto">
+          <ShortlistJobDetails key={job.id} job={job} />
+        </div>
+      ) : onDemand && !props.application ? (
+        <div
+          className="min-h-0 flex-1 overflow-auto overscroll-contain border-t border-(--surface-panel-border) pb-3"
+          data-resume-on-demand
+          key={job.id}
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-(--surface-panel-border) py-3">
+            <p
+              className="min-w-44 flex-1 text-sm text-foreground-soft"
+              role="status"
+            >
+              {writeRequested === job.id
+                ? "Resume requested. You can review it here when it’s ready."
+                : shownLevel
+                  ? `Nestor will write the ${resumeName} when you apply. You can also review it first.`
+                  : "Apply uses your profile’s resume level."}
+            </p>
+            {writeRequested !== job.id ? (
+              <Button
+                disabled={busy || props.applying}
+                onClick={() => void requestResume()}
+                size="toolbar"
+                variant="outline"
+              >
+                {shownLevel ? "Write resume now" : "Prepare resume now"}
+              </Button>
+            ) : null}
+          </div>
+          <ShortlistJobDetails job={job} />
+        </div>
+      ) : null}
     </section>
   );
 }

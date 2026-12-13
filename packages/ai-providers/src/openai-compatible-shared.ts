@@ -1,5 +1,6 @@
 import { buildResumeSkillContextFilter } from "./resume-skill-context";
 import {
+  ResumeRevisionSchema,
   TailoredResumeDraftSchema,
   type TailoredResumeDraft,
   type TailoredResumeGenerationProvenance,
@@ -65,6 +66,11 @@ function sanitizeStructuredEntries<TEntry extends Record<string, unknown>>(
 
         if (typeof fieldValue === "string") {
           return fieldValue.trim().length > 0;
+        }
+
+        // A sparse summary or project outcome can be the entire edit.
+        if (fieldKey === "summary" || fieldKey === "outcome") {
+          return parseEvidenceLinkedText(fieldValue) !== null;
         }
 
         if (Array.isArray(fieldValue)) {
@@ -269,10 +275,7 @@ function findCanonicalProse(
 }
 
 /**
- * The model's line stands as written (ADR 0041). Whether the person's
- * evidence backs it is the fact check's call, made when the draft is
- * previewed and validated; no overlap rule swaps it for the saved wording
- * here. A line the model left out keeps the saved wording.
+ * Keep the writer's wording and record citations separately for review.
  */
 function selectGroundedResumeText(input: {
   generated: unknown;
@@ -316,21 +319,24 @@ function selectGroundedResumeBullets(
   fallbackBullets: readonly string[],
   canonicalBullets: readonly string[],
   rewriteContext: ResumeRewriteContext,
-): string[] {
+) {
   const canonicalCandidates = uniqueStrings([
     ...fallbackBullets,
     ...canonicalBullets,
   ]);
-  const bulletValues = Array.isArray(generatedBullets) ? generatedBullets : [];
-  const evidenceRefMatrix = Array.isArray(generatedBulletEvidenceRefs)
-    ? generatedBulletEvidenceRefs
+  const sources = Array.isArray(generatedBullets)
+    ? generatedBullets.flatMap((value, index) => {
+        const line = parseEvidenceLinkedText(
+          value,
+          Array.isArray(generatedBulletEvidenceRefs)
+            ? generatedBulletEvidenceRefs[index]
+            : undefined,
+        );
+        return line ? [line] : [];
+      })
     : [];
   const selectedBullets = uniqueStrings(
-    bulletValues.flatMap((generatedBullet, index) => {
-      const parsedGenerated = parseEvidenceLinkedText(
-        generatedBullet,
-        evidenceRefMatrix[index],
-      );
+    sources.flatMap((parsedGenerated) => {
       const text = parsedGenerated?.text.trim() ?? "";
       if (!text) return [];
       if (!findCanonicalProse(text, canonicalCandidates)) {
@@ -343,9 +349,13 @@ function selectGroundedResumeBullets(
   );
   // The model wrote this entry's bullets; the saved ones fill in only when it
   // wrote none.
-  return selectedBullets.length > 0
-    ? selectedBullets
-    : uniqueStrings(fallbackBullets);
+  return {
+    bullets:
+      selectedBullets.length > 0
+        ? selectedBullets
+        : uniqueStrings(fallbackBullets),
+    bulletSources: sources,
+  };
 }
 
 function selectCanonicalStringList(
@@ -582,7 +592,7 @@ function normalizeExperienceEntries(
           profileRecordId: fallbackEntry.profileRecordId,
         }
       : undefined;
-    const bullets = selectGroundedResumeBullets(
+    const { bullets, bulletSources } = selectGroundedResumeBullets(
       matchedEntry.bullets,
       matchedEntry.bulletEvidenceRefs,
       fallbackEntry.bullets,
@@ -607,19 +617,17 @@ function normalizeExperienceEntries(
         rewriteContext,
         allowedScope,
       }),
+      summarySource:
+        parseEvidenceLinkedText(
+          matchedEntry.summary,
+          matchedEntry.summaryEvidenceRefs,
+        ) ?? undefined,
       bullets,
+      bulletSources,
       bulletSourceAchievementIds: bullets.map((text) => {
-        const sources = (matchedEntry.bullets ?? []).flatMap((value, index) => {
-          const parsed = parseEvidenceLinkedText(
-            value,
-            Array.isArray(matchedEntry.bulletEvidenceRefs)
-              ? matchedEntry.bulletEvidenceRefs[index]
-              : undefined,
-          );
-          return parsed?.text.trim() === text
-            ? parsed.sourceAchievementIds
-            : [];
-        });
+        const sources = bulletSources.flatMap((line) =>
+          line.text === text ? line.sourceAchievementIds : [],
+        );
         return (canonicalEvidence?.bullets ?? []).flatMap((source, index) => {
           const id = `experience:${fallbackEntry.profileRecordId}:achievement:${index}`;
           return sources.includes(id) || source.trim() === text ? [id] : [];
@@ -695,7 +703,17 @@ function normalizeProjectEntries(
         rewriteContext,
         allowedScope,
       }),
-      bullets: selectGroundedResumeBullets(
+      summarySource:
+        parseEvidenceLinkedText(
+          matchedEntry.summary,
+          matchedEntry.summaryEvidenceRefs,
+        ) ?? undefined,
+      outcomeSource:
+        parseEvidenceLinkedText(
+          matchedEntry.outcome,
+          matchedEntry.outcomeEvidenceRefs,
+        ) ?? undefined,
+      ...selectGroundedResumeBullets(
         matchedEntry.bullets,
         matchedEntry.bulletEvidenceRefs,
         fallbackEntry.bullets,
@@ -738,6 +756,16 @@ export function completeTailoredResumeDraft(
     primary && typeof primary === "object" && !Array.isArray(primary)
       ? (primary as Record<string, unknown>)
       : {};
+  if (
+    "currentResume" in fallbackInput &&
+    fallbackInput.currentResume &&
+    "edits" in normalizedPrimary
+  ) {
+    return TailoredResumeDraftSchema.parse({
+      ...fallback,
+      revision: ResumeRevisionSchema.parse(normalizedPrimary),
+    });
+  }
   const sanitizedCoreSkills = sanitizeStringArray(normalizedPrimary.coreSkills);
   const sanitizedExperienceEntries = sanitizeStructuredEntries<{
     title?: string | null;
@@ -789,7 +817,7 @@ export function completeTailoredResumeDraft(
       canonical: fallbackInput.profile.summary,
       rewriteContext,
     }) ?? fallback.summary;
-  const experienceHighlights = selectGroundedResumeBullets(
+  const { bullets: experienceHighlights } = selectGroundedResumeBullets(
     normalizedPrimary.experienceHighlights,
     normalizedPrimary.experienceHighlightEvidenceRefs,
     fallback.experienceHighlights,
@@ -894,6 +922,12 @@ export function completeTailoredResumeDraft(
   return TailoredResumeDraftSchema.parse({
     ...fallback,
     languagePresentation: normalizedPrimary.languagePresentation,
+    summarySource:
+      parseEvidenceLinkedText(
+        normalizedPrimary.summary,
+        normalizedPrimary.summaryEvidenceRefs,
+      ) ?? undefined,
+    hiddenProjectIds: [...hiddenProjectIds],
     label,
     summary,
     experienceHighlights,
@@ -934,7 +968,7 @@ function describeModelDraftProvenance(
     if (deterministicNoteIndex >= 0) {
       notes.splice(deterministicNoteIndex, 1);
     }
-    const detail = `Created with AI: ${accepted} ${accepted === 1 ? "line" : "lines"} in the model's own wording, each checked against your saved evidence.`;
+    const detail = `Created with AI: ${accepted} ${accepted === 1 ? "line" : "lines"} in the model's own wording.`;
     notes.unshift(detail);
     return { method: "ai", reason: null, detail };
   }

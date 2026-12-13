@@ -1,27 +1,51 @@
-import type { JobStageCounts } from "@nestor/contracts";
+import type { JobChange, JobStageCounts } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 
+/** Scoring changes job rows, but never moves them between stages. */
+export function affectsStageCounts(change: JobChange): boolean {
+  return (
+    change.stages.length > 0 &&
+    change.cause !== "fit" &&
+    change.cause !== "application_fit"
+  );
+}
+
 /** How many jobs sit in each stage of the job store, kept current. */
-export function useStageCounts(): JobStageCounts | null {
+export function useStageCounts(enabled = true): JobStageCounts | null {
   const [counts, setCounts] = useState<JobStageCounts | null>(null);
   useEffect(() => {
+    if (!enabled) {
+      setCounts(null);
+      return;
+    }
     let live = true;
-    // A read that cannot start (a host without the store) is a failed read.
-    const load = () =>
-      Promise.resolve()
-        .then(() => window.nestor.jobs.run("stage_counts", {}))
-        .then((next) => {
+    let loading = false;
+    let pending = false;
+    const load = async () => {
+      if (loading) {
+        pending = true;
+        return;
+      }
+      loading = true;
+      do {
+        pending = false;
+        try {
+          const next = await window.nestor.jobs.run("stage_counts", {});
           if (live) setCounts(next);
-        })
-        .catch(() => undefined);
+        } catch {
+          // Keep the last known counts until the next change.
+        }
+      } while (live && pending);
+      loading = false;
+    };
     void load();
     const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.stages.length > 0) void load();
+      if (affectsStageCounts(change)) void load();
     });
     return () => {
       live = false;
       unsubscribe();
     };
-  }, []);
+  }, [enabled]);
   return counts;
 }

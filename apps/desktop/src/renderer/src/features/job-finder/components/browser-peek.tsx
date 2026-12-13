@@ -56,6 +56,7 @@ import {
   workThrough,
 } from "../../needs-you/work-through";
 import "./browser-peek.css";
+import { useBrowserApplicationCheck } from "./browser-peek-application";
 import { SiteIcon } from "./site-icon";
 import {
   BrowserPasswordOffer,
@@ -119,6 +120,10 @@ export function importLeftOutLines(
   return lines
     .filter(([count]) => count > 0)
     .map(([count, one, many]) => ({ count, text: count === 1 ? one : many }));
+}
+
+function tabLabel(tab: DesktopBrowserState["tabs"][number]): string {
+  return tab.checkingSite ? `Checking ${tab.checkingSite}` : tab.title;
 }
 
 const initialState: DesktopBrowserState = {
@@ -187,8 +192,9 @@ function hostOf(url: string): string {
 export function BrowserPeek(props: {
   hasUnresolvedAttention?: boolean;
   onRecordSend?: () => void;
-  /** Opens a sent application's job in Applications. */
+  /** Opens the selected job in Applications. */
   onOpenApplication?: (jobId: number) => void;
+  onOpenNeed?: (taskId: number, applicationId: number) => void;
   /**
    * Width the expanded browser's toolbar keeps clear at its leading edge, for
    * the native macOS traffic lights that paint above every overlay. Undefined
@@ -200,9 +206,10 @@ export function BrowserPeek(props: {
   const { showToast } = useToast();
   const lastSendNotice = useRef<string | null>(null);
   const lastSentNotice = useRef<string | null | undefined>(undefined);
+  const lastSourceAccess = useRef<string | null | undefined>(undefined);
   const { walk } = useWorkThrough();
   const walkItem = walk && !walk.paused ? currentWorkItem(walk) : null;
-  const signingIn = walkItem?.kind === "site" ? walkItem : null;
+
   const [addingJob, setAddingJob] = useState(false);
   const [savedJob, setSavedJob] = useState<AddBrowserJobResult | null>(null);
   const [shortlisting, setShortlisting] = useState(false);
@@ -309,7 +316,28 @@ export function BrowserPeek(props: {
   ]);
   const [address, setAddress] = useState("");
   const [message, setMessage] = useState<string | null>(null);
-  const [checkingNow, setCheckingNow] = useState(false);
+  const handoff = state.attention?.handoff;
+  const applicationCheck = useBrowserApplicationCheck(state);
+  const application = applicationCheck.current;
+  const signingIn =
+    walkItem?.kind === "site" &&
+    !application &&
+    (!handoff || (handoff.source && walkItem.taskIds.includes(handoff.id)))
+      ? walkItem
+      : null;
+  const checkKey = JSON.stringify([state.activeTabId, handoff?.id]);
+  const [check, setCheck] = useState<{
+    key: string;
+    message: string | null;
+  } | null>(null);
+  const checkingNow =
+    application?.pending ||
+    handoff?.checkingSourceId !== undefined ||
+    (check?.key === checkKey && !check.message);
+  const checkMessage = check?.key === checkKey ? check.message : null;
+  useEffect(() => {
+    setCheck((current) => (current?.key === checkKey ? current : null));
+  }, [checkKey]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [passwordPanel, setPasswordPanel] = useState(false);
   // App chrome cannot paint above the native page view, so while a menu or
@@ -345,9 +373,36 @@ export function BrowserPeek(props: {
   const menuRef = useRef<HTMLDivElement>(null);
   const active = state.tabs.find((tab) => tab.id === state.activeTabId);
   const shown = state.presentation !== "minimized" && state.phase !== "closed";
+  // App toasts wait behind a modal. A person working in another tab
+  // should see the result here without losing that tab's own controls.
+  const [restored, setRestored] =
+    useState<DesktopBrowserState["sourceAccessNotice"]>(null);
+  useEffect(() => {
+    if (state.revision === 0) return;
+    const notice = state.sourceAccessNotice;
+    const previous = lastSourceAccess.current;
+    lastSourceAccess.current = notice?.id ?? null;
+    if (notice && previous !== undefined && previous !== notice.id)
+      setRestored(notice);
+  }, [state.sourceAccessNotice, state.revision]);
+  useEffect(() => {
+    if (!restored) return;
+    if (shown) {
+      const timer = setTimeout(() => setRestored(null), 6000);
+      return () => clearTimeout(timer);
+    }
+    showToast({
+      id: "source-access-restored",
+      title: `Nestor can read ${restored.site} again`,
+      description: "Sign-in cleared from Needs you.",
+      tone: "success",
+    });
+    setRestored(null);
+  }, [restored, shown, showToast]);
   const busy = state.phase === "working";
   const needsYou =
-    state.phase === "needs_you" && props.hasUnresolvedAttention !== false;
+    state.phase === "needs_you" &&
+    (!!handoff || props.hasUnresolvedAttention !== false);
   const paused = state.automationPaused;
   const blank = !active || active.url === "about:blank";
   // A page's first load paints white until its content arrives. Until a tab
@@ -646,95 +701,113 @@ export function BrowserPeek(props: {
     await command({ type: "navigate", url: GOOGLE_SIGN_IN_URL });
   }
 
-  /**
-   * Hands the live page back from Needs you and wakes waiting applications /
-   * site checks in 1 click without closing the browser sheet.
-   *
-   * Calls `resume` first so held tabs are reclaimed back to automation and
-   * `state.attention` clears before `check_need` / `retry_need` wakes runs.
-   */
+  async function openSiteForSignIn() {
+    setImportPanel(null);
+    if (!blank) await command({ type: "new_tab" });
+    requestAnimationFrame(() => addressRef.current?.focus());
+  }
+
+  function openSavedPasswordsFromImport() {
+    setImportPanel(null);
+    setPasswordPanel(true);
+  }
+
   async function doneCheckNow() {
     if (checkingNow) return;
-    setCheckingNow(true);
+    setMessage(null);
+    if (handoff?.applicationId && !handoff.source) {
+      await applicationCheck.start(() =>
+        command({ type: "resume", preserveHeldTabs: true }),
+      );
+      return;
+    }
+    const finish = (message: string) =>
+      setCheck((current) =>
+        current?.key === checkKey ? { key: checkKey, message } : current,
+      );
+    setCheck({ key: checkKey, message: null });
     try {
-      // Unpause automation, reclaim person-held tabs, and clear attention first
-      // so woken applications / site checks do not race against a paused hold.
-      if (paused || needsYou || !!state.attention) {
-        await command({ type: "resume" });
+      const { needsYou: tasks } = window.nestor;
+      let target = handoff;
+      if (
+        target &&
+        paused &&
+        !(await command({ type: "resume", preserveHeldTabs: true }))
+      ) {
+        finish("Nestor couldn’t resume. Try again.");
+        return;
       }
-      const needsYouBridge = (
-        window.nestor as Partial<typeof window.nestor> | undefined
-      )?.needsYou;
-      let checked = 0;
-      let stillOpen = 0;
-      if (needsYouBridge?.run) {
-        // Query each non-question kind explicitly so open question rows never
-        // crowd out browser sign-in/CAPTCHA/MFA tasks past a single page limit.
-        const browserKinds = ["sign_in", "captcha", "mfa", "other"] as const;
+      if (!target) {
+        // Older browser notices have no task binding. Never check every form
+        // on one host, or the only open task on an unrelated site.
+        const kinds = ["sign_in", "captcha", "mfa", "other"] as const;
         const pages = await Promise.all(
-          browserKinds.map((kind) =>
-            needsYouBridge.run("list_needs_you", { kind, limit: 50 }),
-          ),
+          kinds.map((kind) => tasks.run("list_needs_you", { kind, limit: 50 })),
         );
-        const byId = new Map<number, (typeof pages)[number]["rows"][number]>();
-        for (const page of pages) {
-          for (const task of page.rows) {
-            if (task.kind !== "question") byId.set(task.id, task);
-          }
+        const origin = active && URL.parse(active.url)?.origin;
+        const matches = pages
+          .flatMap((page) => page.rows)
+          .filter(
+            (task) =>
+              !task.blockedUrl &&
+              task.kind !== "question" &&
+              origin &&
+              [task.pageUrl, task.source?.url, task.scope.siteOrigin].some(
+                (url) => url && URL.parse(url)?.origin === origin,
+              ),
+          );
+        const match = matches[0];
+        if (
+          !match ||
+          matches.length !== 1 ||
+          pages.some((page) => page.nextCursor)
+        ) {
+          finish(
+            "Open the specific step from Needs you so Nestor can check the right page.",
+          );
+          return;
         }
-        const actionable = [...byId.values()];
-        const activeUrl = active?.url ?? "";
-        const activeOrigin = activeUrl
-          ? (URL.parse(activeUrl)?.origin ?? null)
-          : null;
-        const matched = actionable.filter((task) => {
-          const candidates = [
-            task.pageUrl,
-            task.blockedUrl,
-            task.source?.url,
-            task.scope?.siteOrigin,
-          ].filter((value): value is string => Boolean(value));
-          return candidates.some((candidate) => {
-            if (candidate === activeUrl) return true;
-            const origin = URL.parse(candidate)?.origin ?? null;
-            return Boolean(activeOrigin && origin && origin === activeOrigin);
-          });
-        });
-        // Never blast unrelated sites on no-match; only fall back if there is a
-        // single open browser task (e.g., after an OAuth/SSO cross-origin hop).
-        const targets =
-          matched.length > 0
-            ? matched
-            : actionable.length === 1
-              ? actionable
-              : [];
-        for (const task of targets) {
-          checked += 1;
-          if (task.source) {
-            await needsYouBridge.run("retry_need", { id: task.id });
-          } else {
-            const cleared = await needsYouBridge.run("check_need", {
-              id: task.id,
-            });
-            if (!cleared) stillOpen += 1;
-          }
+        target = { id: match.id, source: !!match.source };
+        if (!(await command({ type: "resume" }))) {
+          finish("Nestor couldn’t resume. Try again.");
+          return;
         }
       }
-      setMessage(
-        checked > 0
-          ? stillOpen > 0
-            ? "Checking now — waiting applications are re-checking this page."
-            : "Checked — waiting applications are continuing."
-          : "Handed back to Nestor to continue.",
+      // A bound application reclaims its own tab through checkAccess. The
+      // browser-wide Resume command would also release unrelated held forms.
+      const { id } = target;
+      if (target.source) {
+        const started = await tasks.run("retry_need", { id });
+        // The IPC acknowledges queueing. The parked tab's notice follows
+        // this site's actual result, even across tab changes and Stop.
+        if (started && handoff?.source)
+          setCheck((current) => (current?.key === checkKey ? null : current));
+        else finish(started
+          ? "Check requested. Follow its progress in Find jobs."
+          : "This sign-in is no longer waiting.");
+        return;
+      }
+      if (await tasks.run("check_need", { id })) {
+        finish("Checked — waiting applications are continuing.");
+        return;
+      }
+      const now = await tasks.run("get_need", { id });
+      finish(
+        !now
+          ? "This step is no longer waiting."
+          : now.checkPending ||
+              now.applications.some(
+                (app) => app.state === "running" || app.state === "queued",
+              )
+            ? "Nestor is checking this application. The step stays open until the site lets it continue."
+            : "This step is still open. Finish it on the page, then check again.",
       );
     } catch (error) {
-      setMessage(
+      finish(
         describeFailure(error, {
           unknownSentence: "Couldn’t check right now. Try again.",
         }).userMessage,
       );
-    } finally {
-      setCheckingNow(false);
     }
   }
 
@@ -775,13 +848,45 @@ export function BrowserPeek(props: {
   const importableBrowsers = [
     ...new Set(importable.map((source) => source.browserLabel)),
   ];
+  const pickSupportedSources =
+    importPanel?.step === "pick"
+      ? importPanel.sources.filter((source) => source.supported)
+      : [];
+  const pickUnsupportedSources =
+    importPanel?.step === "pick"
+      ? importPanel.sources.filter((source) => !source.supported)
+      : [];
+  const pickAllUnsupported =
+    importPanel?.step === "pick" &&
+    importPanel.sources.length > 0 &&
+    pickSupportedSources.length === 0;
+  const pickSomeUnsupported = pickUnsupportedSources.length > 0;
+  const pickHasDirectPasswordImport =
+    importPanel?.step === "pick" &&
+    importPanel.sources.some((source) => source.passwordImport?.supported);
+  const pickSupportedNote =
+    pickSupportedSources.find((source) => source.note)?.note ?? null;
   // During a walk through sign-ins its own bar says what to do next.
   const canCheckNeedsYou =
     !blank &&
     !signingIn &&
-    (needsYou ||
-      (!!state.attention && props.hasUnresolvedAttention !== false));
-  const showNotice = addingJob || !!message || canCheckNeedsYou;
+    (needsYou || (!!state.attention && props.hasUnresolvedAttention !== false));
+  const progress = !addingJob && !message ? application : null;
+  const notice = message ?? progress?.text ?? checkMessage;
+  const showCheckButton =
+    canCheckNeedsYou && (!application || application.retry);
+  const openCheckedApplication = async () => {
+    if (progress?.next && props.onOpenNeed) {
+      if (await command({ type: "minimize" }))
+        props.onOpenNeed(progress.next.id, progress.applicationId);
+      return;
+    }
+    const jobId = progress?.jobId;
+    if (jobId && (await command({ type: "minimize" }))) {
+      props.onOpenApplication?.(jobId);
+    }
+  };
+  const showNotice = addingJob || !!notice || canCheckNeedsYou;
   const isSecure = !!active?.url.startsWith("https://");
   const currentAddress = blank ? "" : (active?.url ?? "");
   const typing = address.trim() !== "" && address !== currentAddress;
@@ -1135,16 +1240,16 @@ export function BrowserPeek(props: {
                       >
                         {/* The site's own icon (14px), or a readable
                             neutral globe, not an 11px grey dot. */}
-                        {tab.loading ? (
+                        {tab.loading || tab.checkingSite ? (
                           <LoaderCircle size={14} className="browser-spin" />
                         ) : (
                           <SiteIcon url={tab.url} />
                         )}
-                        <span>{tab.title}</span>
+                        <span>{tabLabel(tab)}</span>
                       </button>
                       <button
                         type="button"
-                        aria-label={`Close tab ${tab.title}`}
+                        aria-label={`Close tab ${tabLabel(tab)}`}
                         onClick={() =>
                           void command({ type: "close_tab", tabId: tab.id })
                         }
@@ -1161,6 +1266,18 @@ export function BrowserPeek(props: {
                     onClick={() => void command({ type: "new_tab" })}
                   >
                     <Plus size={14} />
+                  </button>
+                </div>
+              )}
+              {restored && (
+                <div className="browser-notice" role="status" data-browser-access-result>
+                  <Check size={16} className="shrink-0 text-(--success-text)" />
+                  <div className="browser-notice-text flex-1">
+                    <strong>Nestor can read {restored.site} again</strong>.{" "}
+                    <span>Sign-in cleared from Needs you.</span>
+                  </div>
+                  <button type="button" aria-label="Dismiss sign-in result" onClick={() => setRestored(null)}>
+                    <X size={14} />
                   </button>
                 </div>
               )}
@@ -1194,20 +1311,29 @@ export function BrowserPeek(props: {
               ) : null}
               {showNotice && (
                 <div
-                  className={`browser-notice ${canCheckNeedsYou && !message ? "is-needs-you" : ""}`}
+                  className={`browser-notice ${showCheckButton && !message ? "is-needs-you" : ""}`}
+                  data-browser-application-check={progress?.applicationId}
                   role="status"
                 >
                   <span className="browser-notice-text">
-                    {!addingJob && !message && state.attention && (
-                      <strong>{state.attention.title}. </strong>
+                    {progress ? (
+                      <>
+                        <strong>{progress.text}</strong> · {progress.title}
+                      </>
+                    ) : addingJob ? (
+                      "Adding this job…"
+                    ) : (
+                      <>
+                        {!message && state.attention && (
+                          <strong>{state.attention.title}. </strong>
+                        )}
+                        {notice ??
+                          state.attention?.detail ??
+                          (canCheckNeedsYou
+                            ? "Finished on this page? Let Nestor check and continue."
+                            : null)}
+                      </>
                     )}
-                    {addingJob
-                      ? "Adding this job…"
-                      : (message ??
-                        state.attention?.detail ??
-                        (canCheckNeedsYou
-                          ? "Finished on this page? Let Nestor check and continue."
-                          : null))}
                   </span>
                   {savedJob && !addingJob ? (
                     <button
@@ -1219,7 +1345,32 @@ export function BrowserPeek(props: {
                       {shortlisting ? "Shortlisting…" : "Shortlist"}
                     </button>
                   ) : null}
-                  {canCheckNeedsYou && !addingJob && !savedJob ? (
+                  {progress?.jobId &&
+                  !progress.pending &&
+                  !progress.retry &&
+                  (props.onOpenApplication ||
+                    (progress.next && props.onOpenNeed)) ? (
+                    <button
+                      type="button"
+                      className="browser-notice-action"
+                      data-browser-open-application={
+                        progress.next && props.onOpenNeed
+                          ? undefined
+                          : progress.jobId
+                      }
+                      data-browser-open-need={
+                        props.onOpenNeed ? progress.next?.id : undefined
+                      }
+                      onClick={() => void openCheckedApplication()}
+                    >
+                      {progress.next && props.onOpenNeed
+                        ? progress.next.action
+                        : progress.review
+                          ? "Review application"
+                          : "View application"}
+                    </button>
+                  ) : null}
+                  {showCheckButton && !addingJob && (!savedJob || handoff) ? (
                     <button
                       type="button"
                       className="browser-notice-action is-primary-handback"
@@ -1239,18 +1390,20 @@ export function BrowserPeek(props: {
                       {checkingNow ? "Checking…" : "Done — check now"}
                     </button>
                   ) : null}
-                  {message && !addingJob ? (
+                  {notice && !addingJob && !progress?.pending ? (
                     <button
                       type="button"
                       aria-label="Dismiss browser message"
                       onClick={() => {
+                        if (progress) applicationCheck.dismiss();
+                        setCheck(null);
                         setMessage(null);
                         setSavedJob(null);
                       }}
                     >
                       <X size={14} />
                     </button>
-                  ) : !canCheckNeedsYou && paused ? (
+                  ) : !progress && !canCheckNeedsYou && paused ? (
                     <button
                       type="button"
                       className="browser-notice-action"
@@ -1350,7 +1503,17 @@ export function BrowserPeek(props: {
                         Sign in to Google here
                       </button>
                     </div>
-                    <p>Cookie import skips Google sign-ins.</p>
+                    {importSources?.length && !importable.length ? (
+                      <p data-browser-welcome-import-note>
+                        Your other browser profiles lock their cookies on this
+                        device, so sessions can’t be imported automatically.
+                        Open a job site or sign in to Google here once — Nestor
+                        keeps your session — or open Saved passwords to import a
+                        password CSV.
+                      </p>
+                    ) : (
+                      <p>Cookie import skips Google sign-ins.</p>
+                    )}
                     <div className="browser-welcome-notes">
                       <span>
                         <ShieldCheck size={14} /> Sign-ins stay on this device
@@ -1369,8 +1532,12 @@ export function BrowserPeek(props: {
                           <h3>Import browser cookies</h3>
                           {importPanel.step !== "done" && (
                             <p>
-                              Choose a browser profile to copy its cookies into
-                              Nestor. Some sites may keep you signed in.
+                              {pickAllUnsupported
+                                ? "These browsers lock their cookies on this device, so Nestor can’t import their active sign-in sessions."
+                                : pickSomeUnsupported &&
+                                    pickSupportedSources.length > 0
+                                  ? "Choose an available browser profile to copy its cookies into Nestor. Profiles locked by their browser can’t be imported here."
+                                  : "Choose a browser profile to copy its cookies into Nestor. Some sites may keep you signed in."}
                             </p>
                           )}
                         </div>
@@ -1413,7 +1580,7 @@ export function BrowserPeek(props: {
                                     <small>
                                       {source.profileLabel}
                                       {!source.supported &&
-                                        " · can’t be read on this device"}
+                                        " · cookies unavailable for import"}
                                     </small>
                                   </span>
                                   <ArrowUpRight size={15} />
@@ -1422,6 +1589,64 @@ export function BrowserPeek(props: {
                             ))}
                           </ul>
                         ))}
+                      {importPanel.step === "pick" &&
+                        (importPanel.sources.length === 0 ||
+                          pickSomeUnsupported) && (
+                          <div
+                            className="browser-import-unavailable"
+                            data-browser-import-unavailable={
+                              importPanel.sources.length === 0
+                                ? "none"
+                                : pickAllUnsupported
+                                  ? "all"
+                                  : "partial"
+                            }
+                          >
+                            <h4>
+                              {pickSomeUnsupported &&
+                              pickSupportedSources.length > 0
+                                ? "For disabled browser profiles"
+                                : "How to proceed in Nestor’s browser"}
+                            </h4>
+                            <p>
+                              {pickSomeUnsupported &&
+                              pickSupportedSources.length > 0
+                                ? "You can still import cookies from the enabled profiles above. For disabled profiles, sign in directly on the site or in Google inside Nestor’s browser once — Nestor keeps that session."
+                                : "Open a job site or sign in to Google directly in Nestor’s browser once — Nestor keeps your session for future searches and applications."}
+                            </p>
+                            <p>
+                              {pickHasDirectPasswordImport
+                                ? "Saved passwords are still available: open Saved passwords to import logins from a supported browser or a password CSV."
+                                : "To bring over saved logins for autofill, export a password CSV from your browser and import it in Saved passwords."}
+                            </p>
+                            <div className="browser-import-unavailable-actions">
+                              <button
+                                className={`browser-import-google ${pickAllUnsupported || importPanel.sources.length === 0 ? "is-lead" : ""}`}
+                                data-browser-import-open-site
+                                type="button"
+                                onClick={() => void openSiteForSignIn()}
+                              >
+                                Open a site to sign in
+                              </button>
+                              <button
+                                className="browser-import-google"
+                                data-browser-import-google-signin
+                                type="button"
+                                onClick={() => void signInToGoogleHere()}
+                              >
+                                Sign in to Google here
+                              </button>
+                              <button
+                                className="browser-import-google"
+                                data-browser-import-open-passwords
+                                type="button"
+                                onClick={openSavedPasswordsFromImport}
+                              >
+                                Saved passwords
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       {importPanel.step === "importing" && (
                         <div className="browser-import-empty">
                           <LoaderCircle size={16} className="browser-spin" />
@@ -1490,39 +1715,58 @@ export function BrowserPeek(props: {
                           </div>
                         </>
                       )}
-                      <div className="browser-import-foot">
-                        {importPanel.step === "pick" &&
-                        importPanel.sources.some((s) => s.note) ? (
-                          <span>
-                            {importPanel.sources.find((s) => s.note)?.note}
-                          </span>
-                        ) : (
-                          <span>
-                            This copies cookies only. To import passwords, open
-                            Saved passwords.
-                          </span>
-                        )}
-                        {importPanel.step === "done" && (
-                          <div className="browser-import-actions">
-                            {!importPanel.googleSignInNotice && (
+                      {!(
+                        importPanel.step === "pick" &&
+                        (importPanel.sources.length === 0 || pickAllUnsupported)
+                      ) && (
+                        <div className="browser-import-foot">
+                          {importPanel.step === "done" && !importPanel.ok ? (
+                            <>
+                              <span>
+                                When a browser can’t share cookies, sign in to
+                                the site here. Nestor keeps that session for
+                                your next visit.
+                              </span>
+                              <button
+                                className="browser-import-google"
+                                data-browser-import-open-site
+                                type="button"
+                                onClick={() => void openSiteForSignIn()}
+                              >
+                                Open a site to sign in
+                              </button>
+                            </>
+                          ) : importPanel.step === "pick" &&
+                            pickSupportedNote ? (
+                            <span>{pickSupportedNote}</span>
+                          ) : (
+                            <span>
+                              This copies cookies only. To import passwords,
+                              open Saved passwords.
+                            </span>
+                          )}
+                          {importPanel.step === "done" && (
+                            <div className="browser-import-actions">
+                              {!importPanel.googleSignInNotice && (
+                                <button
+                                  type="button"
+                                  className="browser-import-google"
+                                  onClick={() => void signInToGoogleHere()}
+                                >
+                                  Sign in to Google here
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                className="browser-import-google"
-                                onClick={() => void signInToGoogleHere()}
+                                className={`browser-import-done ${importPanel.step === "done" && importPanel.googleSignInNotice ? "is-quiet" : ""}`}
+                                onClick={() => setImportPanel(null)}
                               >
-                                Sign in to Google here
+                                Done
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              className={`browser-import-done ${importPanel.step === "done" && importPanel.googleSignInNotice ? "is-quiet" : ""}`}
-                              onClick={() => setImportPanel(null)}
-                            >
-                              Done
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

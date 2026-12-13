@@ -97,6 +97,59 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it("retires the old paper immediately and ignores late preview replies for an earlier revision of the same job", async () => {
+  let finish!: (value: { html: string; pageCount: number }) => void;
+  const draw = vi
+    .spyOn(window.nestor.resumes, "preview")
+    .mockResolvedValueOnce({ html: "First", pageCount: 1 })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce({ html: "Latest", pageCount: 1 });
+  const { result } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.preview?.html).toBe("First"));
+  const revise = async (stamp: string) => {
+    saved = {
+      ...saved,
+      draft: { ...saved.draft!, updatedAt: stamp },
+      updatedAt: stamp,
+    };
+    await act(async () => {
+      await result.current.refresh();
+    });
+  };
+  await revise("2026-10-26T00:02:00.000Z");
+  expect(result.current.preview).toBeNull();
+  await waitFor(() => expect(draw).toHaveBeenCalledTimes(2));
+  await revise("2026-10-26T00:03:00.000Z");
+  await waitFor(() => expect(result.current.preview?.html).toBe("Latest"));
+  await act(async () => {
+    finish({ html: "Late", pageCount: 2 });
+    await Promise.resolve();
+  });
+  expect(result.current.preview?.html).toBe("Latest");
+  await act(async () => {
+    await result.current.refresh();
+  });
+  expect(result.current.preview?.html).toBe("Latest");
+});
+
+it("shows a failed drawing for this draft and retries without discarding the draft", async () => {
+  vi.spyOn(window.nestor.resumes, "preview")
+    .mockRejectedValueOnce(new Error("Paper failed"))
+    .mockResolvedValueOnce({ html: "Redrawn", pageCount: 1 });
+  const { result } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.previewError).toBe("Paper failed"));
+  const draft = result.current.draft;
+  act(() => result.current.redraw());
+  await waitFor(() => expect(result.current.preview?.html).toBe("Redrawn"));
+  expect(result.current.draft).toBe(draft);
+  expect(result.current.previewError).toBeNull();
+});
+
 it("keeps the newer read when an older queued snapshot arrives with the same timestamp", async () => {
   const { result } = renderHook(() => useResume(1));
   await waitFor(() => expect(result.current.resume?.state).toBe("ready"));
@@ -225,6 +278,62 @@ it("keeps newer typing when an in-flight save completes and refuses to approve o
   });
   expect(result.current.draft?.targetPageCount).toBe(3);
   expect(result.current.dirty).toBe(true);
+});
+
+it("flushes the latest wording for export even when an earlier autosave is still running", async () => {
+  const { result } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  let complete!: (value: StoredResume) => void;
+  write.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  await waitFor(() => expect(write).toHaveBeenCalledOnce(), { timeout: 2000 });
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 3 }));
+  await act(async () => {
+    const exporting = result.current.flush();
+    saved = {
+      ...saved,
+      updatedAt: "2026-10-26T00:00:00.001Z",
+      draft: write.mock.calls[0]![0].draft,
+    };
+    complete(saved);
+    await exporting;
+  });
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(saved.draft?.targetPageCount).toBe(3);
+  expect(result.current.dirty).toBe(false);
+});
+
+it("waits for a selected draft already saving in the background, and ignores unrelated jobs", async () => {
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.draft).not.toBeNull());
+  let finish!: (value: StoredResume) => void;
+  write.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 2 }));
+  rerender({ id: 2 });
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  expect(write).toHaveBeenCalledOnce();
+  const queued = vi.fn();
+  const pending = result.current.flush({ ids: [1] }).then(queued);
+  await result.current.flush({ ids: [2] });
+  expect(queued).not.toHaveBeenCalled();
+  await act(async () => {
+    finish(saved);
+    await pending;
+  });
+  expect(queued).toHaveBeenCalledOnce();
+  expect(write).toHaveBeenCalledOnce();
 });
 
 it("saves a pending edit on the job left behind instead of dropping it", async () => {

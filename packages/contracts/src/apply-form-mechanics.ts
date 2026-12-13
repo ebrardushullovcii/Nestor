@@ -64,6 +64,8 @@ export interface RawApplyEmbeddedFrame {
 }
 
 export interface RawApplyControl {
+  /** Per-node input, change or activation revision and focus. No event payloads. */
+  interaction?: { editRevision: number; focused: boolean };
   /** Browser geometry and styling facts, without deciding whether to fill it. */
   visibility?: {
     x: number;

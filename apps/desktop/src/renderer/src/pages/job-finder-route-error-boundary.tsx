@@ -2,6 +2,8 @@ import { Disclosure } from "@renderer/components/ui/disclosure";
 import { AlertTriangle, ArrowLeft, Home, RefreshCcw } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
+import { useContext } from "react";
+import { RetryKeptRoute } from "./job-finder-kept-routes";
 import {
   isRouteErrorResponse,
   useLocation,
@@ -71,7 +73,7 @@ function getRecoveryCopy(
     kicker: "Screen error",
     title: "This screen stopped responding",
     description:
-      "Job Finder recovered the rest of the app. Reload to try this screen again, or move to a stable view.",
+      "Try opening this screen again. Your other screens will stay open.",
     secondaryAction: {
       label: "Open profile",
       path: "/job-finder/profile",
@@ -108,6 +110,7 @@ export function JobFinderRouteErrorBoundary({
   const error = useRouteError();
   const location = useLocation();
   const navigate = useNavigate();
+  const retryKeptRoute = useContext(RetryKeptRoute);
   const isStaleBundle = isStaleBundleError(error);
   const copy = isStaleBundle
     ? getStaleBundleRecoveryCopy(scope)
@@ -175,10 +178,27 @@ export function JobFinderRouteErrorBoundary({
             </div>
 
             <div className="flex flex-wrap gap-3">
+              {isInline && !isStaleBundle ? (
+                <Button
+                  onClick={() => {
+                    if (retryKeptRoute) retryKeptRoute();
+                    else
+                      void navigate(location, {
+                        replace: true,
+                        state: location.state as unknown,
+                      });
+                  }}
+                  type="button"
+                >
+                  <RefreshCcw className="size-4" />
+                  Try again
+                </Button>
+              ) : null}
               <Button
                 className="normal-case tracking-normal"
                 onClick={() => window.location.reload()}
                 type="button"
+                variant={isInline && !isStaleBundle ? "outline" : "primary"}
               >
                 <RefreshCcw className="size-4" />
                 Reload app
@@ -238,13 +258,8 @@ export function JobFinderRouteErrorBoundary({
                   ) : (
                     <>
                       <p>
-                        The exception was isolated to the current route, so you
-                        do not have to restart the whole desktop shell unless
-                        reload fails.
-                      </p>
-                      <p>
-                        Use the fallback action to move back to a stable screen,
-                        then reopen the workflow when you are ready.
+                        If the problem continues, save any edits on other
+                        screens before reloading the app.
                       </p>
                     </>
                   )}

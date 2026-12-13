@@ -5,6 +5,8 @@ import {
 } from "./profile-commands";
 import { z } from "zod";
 import type { AppCommandDefinition } from "./app-commands";
+import type { DailyRunReport } from "./daily-run";
+import { ApplicationWorkStateSchema } from "./applications";
 
 import {
   JobFilterSchema,
@@ -15,12 +17,17 @@ import {
   type JobSearchSourcePage,
   MoveJobsInputSchema,
   RescoreSavedInputSchema,
+  SelectedFitIdsSchema,
+  SelectedFitPreviewSchema,
+  type SelectedFitPreview,
+  type JobFitHistoryEntry,
   UndoMoveInputSchema,
   type JobChange,
   type JobDetail,
   type JobListPage,
   type JobFitSummary,
   type JobSearchStatus,
+  type JobStage,
   type JobStageCounts,
   type MoveJobsResult,
   type RescoreSavedJobsPreview,
@@ -29,7 +36,12 @@ import {
 
 import {
   AddJobSitesInputSchema,
+  BatchJobSourceEntrySchema,
+  BatchManageJobSourcesInputSchema,
+  type BatchManageJobSourcesResult,
   JobSiteListQuerySchema,
+  JobSiteYieldQuerySchema,
+  type JobSiteYieldPage,
   JobSiteSchema,
   UpdateJobSiteInputSchema,
   SetJobSitesEnabledInputSchema,
@@ -50,13 +62,13 @@ export const JOB_COMMANDS = {
   list_jobs: {
     effect: "read",
     description:
-      "One page of jobs in one stage (found = Find jobs inbox, hidden, shortlisted, resume = ready to apply, applied), with filters, a sort, the matching total and every stage's count. Pass nextCursor back as cursor for the next page.",
+      "One page of jobs in one stage (found = Find jobs inbox, hidden, shortlisted, resume = ready to apply, applied), with filters, sort, total and stage counts. searchId matches jobs first saved in that search. posted filters the published date by since (inclusive) or before (exclusive), both UTC timestamps, or undated for missing dates. New finds can be older openings. In Found, review=all searches across fit levels, including full descriptions and previous fit explanations. Use changes for revised judgments, new_good for jobs crossing into Good fit, or unconfirmed for jobs whose latest saved fit leaves eligibility unclear, even at a high score. Pass nextCursor back for the next page.",
     input: JobListQuerySchema,
   },
   count_jobs: {
     effect: "read",
     description:
-      "Exactly how many jobs match a filter (stage, text, fit floor, work modes), with no cap: list_jobs stops counting at 1,000. Use it before a bulk move of every match.",
+      "Exactly how many jobs match a filter, including saved review. Ordinary filtered list_jobs pages stop counting at 1,000. Use this before a bulk move of every match.",
     input: JobFilterSchema,
   },
   fit_summary: {
@@ -100,6 +112,43 @@ export const JOB_COMMANDS = {
       "One indexed page of the person's job sites, with text and enabled/disabled/attention filters, matching counts and a next cursor. Use filter=enabled for search selection; pass sites:{ids:[...]} to start_search, or sites:{all:true,except:[...]} for all except a few.",
     input: JobSiteListQuerySchema,
   },
+  saved_jobs_by_url: {
+    effect: "read",
+    description:
+      "Look up posting URLs across saved jobs from every source. Returns matching URLs and job IDs, including known URL aliases. A missing match can still be the same vacancy at another address.",
+    input: z.object({ urls: z.array(JobSiteSchema.shape.url) }).strict(),
+  },
+  list_source_leads: {
+    effect: "read",
+    description:
+      "Unsaved employer boards from past jobs, excluding disabled sites. Historical evidence only. No current openings verified. Search text across boards, employers and past roles. Ranked by goodFits (saved scores ≥65), then distinct jobs. Pass nextCursor as cursor with the same text.",
+    input: JobSiteListQuerySchema.pick({
+      text: true,
+      cursor: true,
+      limit: true,
+    }),
+  },
+  preview_source_lead: {
+    effect: "read",
+    rendererOnly: true,
+    description:
+      "Preview published openings on one job site without saving it.",
+    input: BatchJobSourceEntrySchema.pick({ url: true }),
+  },
+  save_source_openings: {
+    effect: "local_write",
+    description:
+      "Save requested openings to Found by board url and exact openingUrls from published rows, inventory cards or posting links. Reads missing details on selected listings only. Reports missing and failed reads separately and preserves existing stages. No site addition, search or application.",
+    input: JobSiteSchema.pick({ url: true })
+      .extend({ openingUrls: z.array(JobSiteSchema.shape.url).min(1) })
+      .strict(),
+  },
+  list_site_yield: {
+    effect: "read",
+    description:
+      "Compare Profile job sites over windowDays (default 30), including disabled and zero-result sites. Filter by siteIds, text or status, sort by fit65_desc, spend_desc or label. Pass nextCursor as cursor with the same filters. jobsFound counts distinct jobs first saved in the window across all stages, fit65Found uses their current saved scores ≥65. Applications count attempted or non-queued records by submission or latest activity in the window, including older jobs. Each site with a sighting gets credit, so totals overlap. Use list_jobs with string sourceIds and get_job to inspect examples.",
+    input: JobSiteYieldQuerySchema,
+  },
   get_site: {
     effect: "read",
     description:
@@ -111,6 +160,30 @@ export const JOB_COMMANDS = {
     description:
       "Adds job-site URLs from pasted text and turns them on. Reports duplicates and invalid entries without changing existing sites.",
     input: AddJobSitesInputSchema,
+  },
+  match_recommended_sites: {
+    effect: "read",
+    rendererOnly: true,
+    description:
+      "Check saved and disabled sites for the recommendations on a card.",
+    input: z
+      .object({
+        urls: z.array(BatchJobSourceEntrySchema.shape.url),
+        examples: z.array(JobSiteSchema.shape.url.nullable()).optional(),
+      })
+      .strict(),
+  },
+  add_recommended_sites: {
+    effect: "local_write",
+    rendererOnly: true,
+    description: "Save job sites selected from a recommendation or prior jobs.",
+    input: z
+      .object({
+        sources: z.array(BatchJobSourceEntrySchema).min(1),
+        fromSavedJobs: z.literal(true).optional(),
+        requestSummary: BatchManageJobSourcesInputSchema.shape.requestSummary,
+      })
+      .strict(),
   },
   update_site: {
     effect: "local_write",
@@ -171,16 +244,48 @@ export const JOB_COMMANDS = {
       "Counts non-closed saved jobs in the chosen scope (found, or found_and_hidden) and estimates fit batches, token usage, list cost, and OpenCode Go allowance before starting an explicit re-score.",
     input: RescoreSavedInputSchema,
   },
+  fit_history: {
+    effect: "read",
+    description:
+      "Previous and new fit judgments for one saved job, most recent first.",
+    input: z.object({ id: JobIdSchema }).strict(),
+  },
+  rescore_selected_preview: {
+    effect: "read",
+    description:
+      "Count open Found jobs selected by ID or filter and exclusions. Returns their frozen IDs and the estimated cost of scoring them again.",
+    input: SelectedFitPreviewSchema,
+  },
+  rescore_selected_jobs: {
+    effect: "external",
+    description:
+      "Request fresh fit judgments for exactly the IDs from rescore_selected_preview that are still open in Found.",
+    input: SelectedFitIdsSchema,
+  },
   rescore_saved_jobs: {
     effect: "external",
     description:
       "Queues non-closed saved jobs in the chosen scope (found, or found_and_hidden) for an explicit fit re-score while keeping existing rankings visible until each new judgment arrives. Never includes applied or closed listings. Returns queued count and current status.",
     input: RescoreSavedInputSchema,
   },
+  daily_run_report: {
+    effect: "read",
+    description:
+      "Read a Daily run. Use previousCycleId or nextCycleId for another run. search.added counts newly saved jobs. Daily may shortlist older jobs too. preparation explains shortlisted jobs that did not reach Apply. Page its jobs with preparationOffset. 'current' is the latest evidence, not a recorded cause. missing counts jobs without details. appliedCount means queued. needsYouCount includes blocked and uncertain applications at the time. Page applications with offset. Check current for later outcomes. sentAfterRun is included in current.submitted. attention counts distinct open tasks across all pages, shared across forms. Parked forms have only parked steps. Counts do not measure interventions. Use cycle.searchId with list_search_sources for sites.",
+    input: z
+      .object({
+        cycleId: z.string().min(1).optional(),
+        preparationOffset: z.number().int().nonnegative().optional(),
+        state: ApplicationWorkStateSchema.or(z.literal("parked")).optional(),
+        offset: z.number().int().nonnegative().default(0),
+        limit: z.number().int().positive().default(25),
+      })
+      .strict(),
+  },
   list_search_sources: {
     effect: "read",
     description:
-      "One page of a search's per-site results and coverage, with a text or status filter. Does not load all sites into the screen.",
+      "Read one search's per-site results. Pass the attached searchId or omit for latest. overview aggregates every matching site before outcome filtering and pagination. outcome added or no_additions splits sites by new jobs. unfinished (partial, failed, stopped) can overlap both. A site with no additions can still have known listings or unfinished coverage. Pass nextCursor as after.",
     input: JobSearchSourceQuerySchema,
   },
   search_status: {
@@ -212,8 +317,54 @@ export interface JobCommandOutputs extends ProfileCommandOutputs {
   move_jobs: MoveJobsResult;
   undo_move: MoveJobsResult;
   list_sites: JobSitePage;
+  saved_jobs_by_url: { url: string; id: number }[];
+  list_source_leads: {
+    total: number;
+    nextCursor: string | null;
+    rows: {
+      url: string;
+      label: string;
+      jobs: number;
+      goodFits: number;
+      example: {
+        jobId: number;
+        title: string;
+        location: string | null;
+        fitScore: number | null;
+      };
+    }[];
+  };
+  preview_source_lead: {
+    checkedAt: string;
+    evidence: "feed" | "page" | null;
+    warning: string | null;
+    /** Observed records. Only a known empty list has count zero. */
+    count: number | null;
+    openings: {
+      title: string;
+      location: string | null;
+      url: string | null;
+      postedAt: string | null;
+      savedJobId: number | null;
+      /** An observed card or posting link, separate from the published count. */
+      unverified?: boolean;
+    }[];
+  };
+  save_source_openings: {
+    saved: { url: string; id: number; stage: JobStage; added: boolean }[];
+    missing: string[];
+    failed?: { url: string; reason: string }[];
+  };
+  list_site_yield: JobSiteYieldPage;
   get_site: JobSite | null;
   add_sites: AddJobSitesResult & SiteChange;
+  match_recommended_sites: {
+    url: string;
+    identity: string;
+    saved: Pick<JobSite, "id" | "label" | "enabled"> | null;
+    savedOpening?: { url: string; id: number };
+  }[];
+  add_recommended_sites: BatchManageJobSourcesResult & SiteChange;
   update_site: (JobSite & SiteChange) | null;
   remove_site: { removed: boolean } & SiteChange;
   set_sites_enabled: { changed: number } & SiteChange;
@@ -224,8 +375,12 @@ export interface JobCommandOutputs extends ProfileCommandOutputs {
   stop_search: JobSearchStatus;
   retry_fit: JobSearchStatus;
   rescore_saved_preview: RescoreSavedJobsPreview;
+  fit_history: JobFitHistoryEntry[];
+  rescore_selected_preview: SelectedFitPreview;
+  rescore_selected_jobs: RescoreSavedJobsResult;
   rescore_saved_jobs: RescoreSavedJobsResult;
   search_status: JobSearchStatus;
+  daily_run_report: DailyRunReport | null;
   list_search_sources: JobSearchSourcePage;
 }
 

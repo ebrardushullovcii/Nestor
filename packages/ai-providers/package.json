@@ -4,7 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./access-state": "./src/ai-provider-access-state.ts",
+    "./assistant-model-route": "./src/assistant-model-route.ts",
+    "./model-usage-scope": "./src/model-usage-scope.ts",
+    "./route-env": "./src/route-env.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ModelUsageTotalsSchema } from "./agent-timing";
-import type { ApplicationRow } from "./applications";
+import type { ApplicationRow, NeedsYouTask } from "./applications";
 import type {
   SubmissionOutcomeEvidenceEntry,
   SubmissionOutcomeRecord,
@@ -126,6 +126,15 @@ export interface CandidateApplicationHistory {
     applyUrl: string | null;
     /** Recorded form or confirmation URLs from application_details when present. */
     recordedUrls?: string[];
+    /** Unfinished steps on this attempt. These are neither answers nor proof of a send. */
+    openSteps?: {
+      taskId: number;
+      kind: NeedsYouTask["kind"];
+      siteOrigin: string | null;
+      prompt: string;
+      openedAt: string;
+      parked: boolean;
+    }[];
     /** Send facts for comparing postings. The full receipt is stored separately. */
     submissionOutcome:
       | (Pick<

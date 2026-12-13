@@ -5,6 +5,7 @@ import type {
   SourceInventory,
   WorkMode,
 } from "@nestor/contracts";
+import { publicationDate } from "./posting-date";
 import { htmlToPlainText } from "./listing-detail-extraction";
 import {
   collectAtsFeed,
@@ -15,7 +16,7 @@ import {
   type StructuredAtsPosting,
 } from "./ats-public-feed";
 import { postingUrlKey } from "./known-listings";
-import { fingerprint } from "./listing-html";
+import { fingerprint } from "./fingerprint";
 import {
   createPaginationWindowTracker,
   type PaginationProgressFact,
@@ -302,6 +303,7 @@ function formatPostalAddress(value: unknown): string {
 }
 
 function extractPostingLocations(job: Record<string, unknown>): {
+  jobLocations: string[];
   locationDetails: string[];
   locationHint: string;
   offices: Array<{ name: string; location: string }>;
@@ -331,10 +333,12 @@ function extractPostingLocations(job: Record<string, unknown>): {
   }
 
   const secondaryLabels: string[] = [];
+  const secondaryLocations: string[] = [];
   if (Array.isArray(job.secondaryLocations)) {
     for (const entry of job.secondaryLocations) {
       const row = object(entry);
       const label = string(row.location).trim();
+      if (label) secondaryLocations.push(label);
       const postal = formatPostalAddress(row.address);
       if (
         label &&
@@ -380,6 +384,13 @@ function extractPostingLocations(job: Record<string, unknown>): {
 
   const locationDetails = [...new Set(combined)];
   return {
+    jobLocations: [
+      ...new Set(
+        [primaryLocation, ...allCategoryLocations, ...secondaryLocations]
+          .map((place) => place.trim())
+          .filter(Boolean),
+      ),
+    ],
     locationDetails,
     locationHint: locationDetails.join(" / "),
     offices,
@@ -598,23 +609,14 @@ function extractPostingBody(job: Record<string, unknown>): string {
 }
 
 function extractStablePublishDate(job: Record<string, unknown>): string | null {
-  const firstPublished = Date.parse(string(job.first_published));
-  if (Number.isFinite(firstPublished)) {
-    return new Date(firstPublished).toISOString();
-  }
-  const publishedAt = string(job.publishedAt);
+  const publishedAt =
+    publicationDate(string(job.first_published)) ??
+    publicationDate(string(job.publishedAt));
   if (publishedAt) return publishedAt;
   if (typeof job.createdAt === "number" && Number.isFinite(job.createdAt)) {
     return new Date(job.createdAt).toISOString();
   }
   return null;
-}
-
-function extractPostingDate(job: Record<string, unknown>): string | null {
-  const published = extractStablePublishDate(job);
-  if (published) return published;
-  const updatedAt = Date.parse(string(job.updated_at));
-  return Number.isFinite(updatedAt) ? new Date(updatedAt).toISOString() : null;
 }
 
 function isProviderBrandName(value: string): boolean {
@@ -623,12 +625,13 @@ function isProviderBrandName(value: string): boolean {
 }
 
 const BOARD_LIST_CACHE_TTL_MS = 60_000;
+type BoardListResponse = { payload: unknown; finalUrl: string };
 type BoardListCacheEntry = {
   expiresAt: number;
-  payload: unknown;
+  response: BoardListResponse;
 };
 type InFlightBoardFetch = {
-  promise: Promise<unknown>;
+  promise: Promise<BoardListResponse>;
   waiters: number;
   settled: boolean;
   controller: AbortController;
@@ -678,7 +681,7 @@ function raceWithSignal<T>(
 async function readBoardListJsonCached(
   input: ListingSearchReader,
   apiUrl: string,
-): Promise<unknown> {
+): Promise<BoardListResponse> {
   let state = boardListCaches.get(input.readPage);
   if (!state) {
     state = { resolved: new Map(), inFlight: new Map() };
@@ -688,30 +691,27 @@ async function readBoardListJsonCached(
   const now = Date.now();
   const cached = cacheState.resolved.get(apiUrl);
   if (cached && cached.expiresAt > now) {
-    return cached.payload;
+    return cached.response;
   }
   cacheState.resolved.delete(apiUrl);
 
   let pending = cacheState.inFlight.get(apiUrl);
   if (!pending) {
     const controller = new AbortController();
-    const entry: InFlightBoardFetch = {
-      promise: Promise.resolve(),
-      waiters: 0,
-      settled: false,
-      controller,
-    };
     const promise = input
       .readPage(apiUrl, { signal: controller.signal })
       .then((page) => {
-        const parsed: unknown = JSON.parse(page.html);
+        const response: BoardListResponse = {
+          payload: JSON.parse(page.html),
+          finalUrl: page.finalUrl,
+        };
         if (!controller.signal.aborted) {
           cacheState.resolved.set(apiUrl, {
             expiresAt: Date.now() + BOARD_LIST_CACHE_TTL_MS,
-            payload: parsed,
+            response,
           });
         }
-        return parsed;
+        return response;
       })
       .finally(() => {
         entry.settled = true;
@@ -721,7 +721,12 @@ async function readBoardListJsonCached(
       });
     // Prevent unhandled rejections when all callers abort before the fetch settles.
     promise.catch(() => undefined);
-    entry.promise = promise;
+    const entry: InFlightBoardFetch = {
+      promise,
+      waiters: 0,
+      settled: false,
+      controller,
+    };
     pending = entry;
     cacheState.inFlight.set(apiUrl, pending);
   }
@@ -750,7 +755,7 @@ async function readBoardListJsonCached(
 export async function readStructuredAtsPosting(
   input: ListingSearchReader,
   url: string,
-  hints?: { companyHint?: string },
+  hints?: { companyHint?: string; singlePostingOnly?: boolean },
 ): Promise<StructuredAtsPosting | null> {
   const atsDetail = await readAtsPostingDetail(input, url, hints);
   if (atsDetail) return atsDetail;
@@ -760,8 +765,16 @@ export async function readStructuredAtsPosting(
 
   try {
     let rawPosting: unknown;
+    let observedUrl: string;
     if (matched.boardMode === "board_list") {
-      const payload = await readBoardListJsonCached(input, matched.apiUrl);
+      // Discovery can supplement a board read with one linked vacancy
+      // without downloading another employer's entire inventory.
+      if (hints?.singlePostingOnly) return null;
+      const { payload, finalUrl } = await readBoardListJsonCached(
+        input,
+        matched.apiUrl,
+      );
+      observedUrl = finalUrl;
       const rows = matched.adapter.items
         ? object(payload)[matched.adapter.items]
         : payload;
@@ -790,6 +803,7 @@ export async function readStructuredAtsPosting(
       const page = await input.readPage(matched.apiUrl, {
         signal: input.signal,
       });
+      observedUrl = page.finalUrl;
       rawPosting = JSON.parse(page.html);
     }
 
@@ -806,7 +820,7 @@ export async function readStructuredAtsPosting(
     const description = extractPostingBody(job).trim();
     if (!title || !description) return null;
 
-    const { locationDetails, locationHint, offices } =
+    const { jobLocations, locationDetails, locationHint, offices } =
       extractPostingLocations(job);
     const rawCanonical =
       string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
@@ -845,6 +859,7 @@ export async function readStructuredAtsPosting(
     return {
       provider: matched.adapter.provider,
       requestedUrl: url,
+      observedUrl,
       canonicalUrl,
       applicationUrl,
       sourceJobId,
@@ -852,13 +867,14 @@ export async function readStructuredAtsPosting(
       company,
       location: locationHint,
       locationDetails,
+      jobLocations,
       metadata: extractCustomMetadata(job, offices),
       workModes: feedWorkModes(job),
       employmentType,
       department,
       team,
       salaryText: feedSalary(job),
-      postedAt: extractPostingDate(job),
+      postedAt: extractStablePublishDate(job),
       description,
       providerClosed: false,
     };
@@ -1048,8 +1064,7 @@ function feedCards(
         string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
       const { locationHint } = extractPostingLocations(job);
       const salaryText = feedSalary(job);
-      const stablePublishedAt = extractStablePublishDate(job);
-      const postedAt = extractPostingDate(job);
+      const postedAt = extractStablePublishDate(job);
       const workModes = feedWorkModes(job);
       const department =
         string(job.department).trim() ||
@@ -1110,7 +1125,7 @@ function feedCards(
         department,
         team,
         employmentType,
-        stablePublishedAt,
+        stablePublishedAt: postedAt,
         applicationDeadline,
         salaryText,
         customMetadataLines: formatCustomMetadataLines(job),

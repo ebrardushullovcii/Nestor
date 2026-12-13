@@ -1,4 +1,6 @@
 import {
+  JobDetailSchema,
+  JobFilterSchema,
   JobListQuerySchema,
   type FoundJob,
   type JobChange,
@@ -11,9 +13,12 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
+import { createResumeStore } from "./resumes";
+import { createJobSitesStore } from "./job-sites";
 import { normalizeUrl } from "./found-jobs";
 import {
   belowFloorSql,
+  getJob,
   jobCountSql,
   jobPageSql,
   toWorkModeMask,
@@ -56,6 +61,254 @@ afterEach(() => {
 });
 
 describe("job store", () => {
+  it("keeps shortlist status totals, paging and actions on the same jobs, including previous posting checks", () => {
+    const store = open();
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 12 }, (_, i) => found(i + 1)),
+    });
+    store.setStage(added, "shortlisted");
+    const resumes = createResumeStore(store);
+    for (const id of added) {
+      resumes.startWriting(id, "original");
+      if (id <= 4) resumes.failWriting(id, "The posting is region-ineligible: Place", undefined,
+        id === 1 ? {} : { postingResult: { category: "place", reason: "Place" } });
+      else if (id === 5) resumes.failWriting(id, "Could not verify", undefined, { recoverableRead: true });
+      else if (id !== 6) resumes.finishWriting(id, null);
+    }
+    store.sql("UPDATE resumes SET posting_result_json=NULL,error=? WHERE job_id=2")
+      .run("The posting is excluded by employer history or cooldown: Already applied to this posting");
+    const addApplication = store.sql(
+      "INSERT INTO applications(job_id,mode,state,attempt,queued_at,updated_at) VALUES (?,'confirm_before_submit',?,1,1,1)",
+    );
+    for (const [i, state] of ["needs_you","ready","uncertain","failed","stopped"].entries())
+      addApplication.run(7 + i, state);
+    const query = {stage: "shortlisted", shortlistStatus: "place"} as const;
+    const first = store.listJobs({...query,limit:1});
+    expect(first.total).toBe(2);
+    expect(first.rows.map(r=>r.id)).toEqual([4]);
+    expect(store.listJobs({...query, cursor:first.nextCursor}).rows.map(r=>r.id)).toEqual([3]);
+    const counts = resumes.statusCounts(JobFilterSchema.parse(query));
+    expect(counts).toMatchObject({
+      place: 2, person_exclusion: 1, write_failed: 1, unverified: 1, writing: 1,
+      needs_you: 1, ready: 1, uncertain: 1, apply_failed: 1, stopped: 1, resume_ready: 1,
+      can_apply: 4,
+    });
+    for (const [shortlistStatus, count] of Object.entries(counts)) {
+      const filter = JobFilterSchema.parse({stage:"shortlisted",shortlistStatus});
+      expect(store.countJobs(filter)).toBe(count);
+      expect(store.listJobs(filter).rows).toHaveLength(count);
+    }
+    expect(store.listJobs({...query,text:"Berlin"}).total).toBe(1);
+    const moved=store.moveJobs({selection:{filter: JobFilterSchema.parse(query), except:[4]},to:"hidden"});
+    expect(moved.moved).toBe(1);
+    expect(store.getJob(3)?.stage).toBe("hidden");
+    expect(store.countJobs(JobFilterSchema.parse(query))).toBe(1);
+    store.undoMove(moved.moveId!);
+    expect(store.countJobs(JobFilterSchema.parse(query))).toBe(2);
+    const a=createApplicationStore(store);
+    const queued = a.applyJobs({selection:{filter:JobFilterSchema.parse({stage:"shortlisted",shortlistStatus:"unverified"}),except:[]},bulk:true});
+    expect(queued.queuedJobIds).toEqual([5]);
+    expect(store.countJobs({stage:"shortlisted",shortlistStatus:"unverified"})).toBe(0);
+    expect(store.countJobs({stage:"shortlisted",shortlistStatus:"applying"})).toBe(1);
+  });
+
+  it("keeps a linked job on page one without changing the filter, count or remaining order", () => {
+    const store = open();
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 17 }, (_, i) => found(i + 1)),
+    });
+    const firstJobId = added[0]!;
+    for (const limit of [1, 4, 17]) {
+      const query = { stage: "found", firstJobId, limit } as const;
+      const all: number[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = store.listJobs({ ...query, cursor });
+        expect(page.rows.length).toBeLessThanOrEqual(limit);
+        expect(page.total).toBe(17);
+        all.push(...page.rows.map((row) => row.id));
+        cursor = page.nextCursor;
+        expect(all.length).toBeLessThanOrEqual(17);
+      } while (cursor);
+      expect(all).toEqual([firstJobId, ...added.slice(1).reverse()]);
+    }
+    const filtered = store.listJobs({ stage: "found", text: "Berlin", firstJobId });
+    expect(filtered.total).toBe(8);
+    expect(filtered.rows.some((row) => row.id === firstJobId)).toBe(false);
+    store.setStage([firstJobId], "shortlisted");
+    expect(store.listJobs({ stage: "found", firstJobId }).rows.map((row) => row.id)).toEqual(added.slice(1).reverse());
+  });
+
+  it("reads every other saved employer/title match in one indexed detail query, outside Fit", () => {
+    const store = open();
+    const title = "Lead Software Engineer";
+    const roles = Array.from({ length: 21 }, (_, i) =>
+      found(i + 1, {
+        title,
+        company: i % 2 ? "Acme Ltd" : "Acme",
+        location: `Region ${i + 1}`,
+      }),
+    );
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        ...roles,
+        found(22, { title, company: "Elsewhere" }),
+        found(23, { title: title + " II", company: "Acme" }),
+      ],
+    });
+    expect(added).toHaveLength(23);
+    const id = added[0]!;
+    const other = added[1]!;
+    store.setFit([
+      { id: other, score: 0, summary: "Saved", reasons: [], gaps: [] },
+    ]);
+    store.moveJobs({ selection: { ids: [other] }, to: "hidden" });
+    const calls: string[] = [];
+    const read = (query: string) => {
+      calls.push(query);
+      return store.sql(query);
+    };
+    const fit = getJob(read, id, true);
+    expect(fit).toEqual(store.getJobForFit(id));
+    expect(fit).not.toBeNull();
+    expect(fit).not.toHaveProperty("relatedPostings");
+    expect(calls.join(" ")).not.toContain("job_keys");
+    const fitQueries = calls.length;
+    calls.length = 0;
+    const detail = getJob(read, id);
+    expect(calls).toHaveLength(fitQueries + 1);
+    const lookup = calls.find((query) => query.includes("job_keys"));
+    const plan = store.sql(`EXPLAIN QUERY PLAN ${lookup}`).all("a", "b", id);
+    expect(plan.map((step) => step.detail)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/SEARCH job_keys USING PRIMARY KEY/),
+        expect.stringMatching(/SEARCH jobs USING INTEGER PRIMARY KEY/),
+      ]),
+    );
+    const { relatedPostings, ...base } = JobDetailSchema.parse(detail);
+    expect(base).toEqual(fit);
+    expect(relatedPostings).toEqual(
+      roles.slice(1).map(({ title, company, location, url }, i) => ({
+        id: added[i + 1],
+        title,
+        company,
+        location,
+        url,
+        stage: i === 0 ? "hidden" : "found",
+        fitScore: i === 0 ? 0 : null,
+      })),
+    );
+    expect(store.getJob(id)).toEqual(detail);
+    expect(store.getJob(added[21]!)).not.toHaveProperty("relatedPostings");
+  });
+
+  it("reviews actual sightings once per saved job across pages, selection and site Undo", () => {
+    const store = open();
+    const sites = createJobSitesStore(store);
+    sites.add({ text: "https://other.example.test/jobs" });
+    const other = sites.list().rows[0]!;
+    const { added } = sites.batchManage({
+      action: "add",
+      sources: ["Alpha", "Beta", "Gamma"].map((label) => ({
+        url: `https://${label.toLowerCase()}.example.test/jobs`,
+        label,
+      })),
+    });
+    const undo = sites.takeUndo();
+    const sighting = (n: number, site: typeof other | (typeof added)[number]) =>
+      found(n, {
+        sourceId: String(site.id),
+        sourceLabel: site.label,
+        url: `${site.url}/${n}`,
+        description: "C++ systems",
+      });
+    const [shared, unrelated] = store.saveFoundJobs({
+      searchId: "older",
+      jobs: [sighting(1, other), sighting(2, other)],
+    }).added;
+    const batch = store.saveFoundJobs({
+      searchId: "batch",
+      jobs: [
+        sighting(1, added[0]!),
+        sighting(1, added[1]!),
+        sighting(3, added[2]!),
+      ],
+    });
+    expect(batch.added).toHaveLength(1);
+    const filter = JobFilterSchema.parse({
+      stage: "found",
+      review: "all",
+      text: "C++",
+      sourceIds: added.map((site) => String(site.id)),
+    });
+    const query = { ...filter, limit: 1 };
+    expect(store.countJobs({ ...filter, sourceIds: [] })).toBe(0);
+    expect(store.listJobs({ ...query, text: "missing" }).total).toBe(0);
+    const first = store.listJobs(query);
+    expect(first.total).toBe(2);
+    expect(first.rows[0]?.id).toBe(batch.added[0]);
+    expect(first.nextCursor).toBeTruthy();
+    const second = store.listJobs({ ...query, cursor: first.nextCursor });
+    expect(second.rows).toMatchObject([
+      {
+        id: shared,
+        sourceLabel: other.label,
+        matchingSourceLabels: ["Alpha", "Beta"],
+      },
+    ]);
+    expect(second.nextCursor).toBeNull();
+    expect(
+      store.listJobs({ ...query, sourceIds: [String(added[1]!.id)] }).rows,
+    ).toMatchObject([{ id: shared, matchingSourceLabels: ["Beta"] }]);
+    sites.record(added[0]!.id, { health: "healthy" });
+    expect(sites.undo(undo.undoId!).changed).toBe(3);
+    expect(sites.list().rows.map((site) => site.id)).toEqual([other.id]);
+    expect(store.countJobs(filter)).toBe(2);
+    expect(
+      store.previewSelectedFits({ filter, except: [shared!] }).ids,
+    ).toEqual(batch.added);
+    expect(
+      store.moveJobs({ selection: { filter, except: [] }, to: "hidden" }).moved,
+    ).toBe(2);
+    expect(
+      store.listJobs({ stage: "found" }).rows.map((row) => row.id),
+    ).toEqual([unrelated]);
+  });
+  it("keeps posting dates separate from first sightings through paging, review counts and bulk moves", () => {
+    const store = open();
+    const since = "2026-10-01T00:00:00.000Z";
+    const before = "2026-09-30T23:59:59.999Z";
+    const oldSearch = store.saveFoundJobs({ searchId: "initial", jobs: [found(90)] });
+    const [first, second, undated, older] = store.saveFoundJobs({
+      searchId: "last",
+      jobs: [
+        found(91, { postedAt: since }),
+        found(92),
+        found(93, { postedAt: null }),
+        found(94, { postedAt: before }),
+      ],
+    }).added;
+    const filter = JobFilterSchema.parse({
+      stage: "found", searchId: "last", posted: { since },
+    });
+    const page = store.listJobs({ ...filter, limit: 1, sort: "posted" });
+    expect(page.total).toBe(2);
+    expect(page.rows[0]?.id).toBe(second);
+    expect(page.nextCursor).toBeTruthy();
+    expect(store.listJobs({ ...filter, sort: "posted", cursor: page.nextCursor }).rows.map(r => r.id)).toEqual([first]);
+    expect(store.countJobs({ ...filter, searchId: null })).toBe(3);
+    expect(store.listJobs({ ...filter, posted: { before: since } }).rows.map(r => r.id)).toEqual([older]);
+    expect(store.listJobs({ ...filter, posted: "undated" }).rows.map(r => r.id)).toEqual([undated]);
+    const review = { ...filter, review: "all" as const, text: "Listing" };
+    expect(store.countJobs(review)).toBe(2);
+    expect(store.previewSelectedFits({ filter: review, except: [second!] }).ids).toEqual([first]);
+    expect(store.moveJobs({ selection: { filter, except: [] }, to: "hidden" }).moved).toBe(2);
+    expect(store.listJobs({ stage: "found" }).rows.map(r => r.id).sort()).toEqual([...oldSearch.added, undated, older].sort());
+  });
+
   it("repairs a crossed saved row on its own full reread, clears obsolete facts and apply keys, and keeps its stage", () => {
     const store = open();
     const wrongApply = "https://board.example.test/blog/applying";

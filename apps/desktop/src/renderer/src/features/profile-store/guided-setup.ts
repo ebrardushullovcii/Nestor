@@ -1,14 +1,13 @@
 import type { NavigateFunction } from "react-router-dom";
 import {
   evaluateProfileSetupReadiness,
-  getProfileSetupReadinessBlockers,
   type CandidateProfile,
   type JobSearchPreferences,
   type ProfileEditBatch,
   type ProfileSetupState,
   type ProfileSetupStep,
 } from "@nestor/contracts";
-import { isFinishBlockingReviewItem } from "@renderer/features/job-finder/components/profile/setup/profile-setup-screen-helpers";
+import { buildProfileSetupReadinessPresentation } from "@renderer/features/job-finder/components/profile/setup/profile-setup-screen-helpers";
 import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import type { ProfileWorkflow } from "./use-profile-workflow";
 
@@ -114,8 +113,8 @@ export function nextSetupState(input: {
   const completed =
     options.finishSetup === true &&
     readiness.materiallyComplete &&
-    getProfileSetupReadinessBlockers(readiness).length === 0 &&
-    !reviewItems.some(isFinishBlockingReviewItem);
+    buildProfileSetupReadinessPresentation({ readiness, reviewItems })
+      .remainingBlockerCount === 0;
   return {
     ...current,
     reviewItems,

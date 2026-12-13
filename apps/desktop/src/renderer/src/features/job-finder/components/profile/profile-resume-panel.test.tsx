@@ -1141,6 +1141,46 @@ describe("ProfileResumePanel", () => {
     expect(container?.textContent).toContain("Optional imported suggestions");
     expect(container?.textContent).not.toContain("Needs review");
   });
+  it("shows retained resume text even when the legacy file name is still a placeholder", () => {
+    const profile = CandidateProfileSchema.parse({
+      id: "text-only",
+      yearsExperience: null,
+      baseResume: {
+        id: "source",
+        fileName: "No resume imported yet",
+        uploadedAt: new Date(0).toISOString(),
+        extractionStatus: "ready",
+      },
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <ProfileResumePanelHarness
+          sourceInfo={{ hasResumeText: true, hasSavedResumeFile: false }}
+          importDisabledReason={null}
+          isAnalyzeProfilePending={false}
+          isImportResumePending={false}
+          latestResumeImportReviewCandidates={[]}
+          resumeImportProgress={null}
+          latestResumeImportRun={null}
+          onAnalyzeProfileFromResume={vi.fn()}
+          onApplyTimelineRepairAction={vi.fn()}
+          onImportResume={vi.fn()}
+          profile={profile}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Saved resume text");
+    expect(container.textContent).not.toMatch(
+      /Not imported|No resume imported yet|1970/,
+    );
+    expect(container.textContent).toContain(
+      "saved original resume cannot be verified",
+    );
+  });
+
   it("directs legacy or missing original files to replacement while preserving extracted details", () => {
     const profile = CandidateProfileSchema.parse({
       id: "candidate_missing_source",

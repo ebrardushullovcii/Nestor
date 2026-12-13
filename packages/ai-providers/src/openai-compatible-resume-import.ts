@@ -402,8 +402,10 @@ export async function fetchCompleteResumeImportJson(input: {
   };
   modelContextWindowTokens: number | null;
   chunkPath?: string;
+  signal?: AbortSignal | undefined;
   fetch: (prompt: string, payload: unknown) => Promise<unknown>;
 }): Promise<unknown> {
+  input.signal?.throwIfAborted();
   try {
     compactOpenAiCompatibleUserPayload({
       operation: input.operation,
@@ -541,6 +543,7 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
   const sharedLead = JSON.stringify(sharedPayload).slice(0, -1);
   const payload = await fetchCompleteResumeImportJson({
     operation: "extractResumeImportStage",
+    signal: input.stageInput.signal,
     modelContextWindowTokens: input.status.modelContextWindowTokens,
     fetch: (prompt, payload) => {
       const stableLead = JSON.stringify(payload).startsWith(sharedLead)
@@ -629,6 +632,7 @@ export async function adjudicateOpenAiCompatibleResumeImportCandidates(input: {
     userPayload: unknown,
     options?: {
       timeoutMs?: number | undefined;
+      signal?: AbortSignal;
       conversationKey?: string;
     },
   ) => Promise<unknown>;
@@ -642,13 +646,20 @@ export async function adjudicateOpenAiCompatibleResumeImportCandidates(input: {
   );
   const payload = await fetchCompleteResumeImportJson({
     operation: "adjudicateResumeImportCandidates",
+    signal: input.adjudicationInput.signal,
     modelContextWindowTokens: input.status.modelContextWindowTokens,
     fetch: (prompt, payload) =>
       input.fetchModelJson(
         "adjudicateResumeImportCandidates",
         prompt,
         payload,
-        { timeoutMs: input.timeoutMs, conversationKey },
+        {
+          timeoutMs: input.timeoutMs,
+          conversationKey,
+          ...(input.adjudicationInput.signal
+            ? { signal: input.adjudicationInput.signal }
+            : {}),
+        },
       ),
     systemPrompt: [
       "You adjudicate conflicting resume import candidates produced by document text extraction and visual scan extraction.",

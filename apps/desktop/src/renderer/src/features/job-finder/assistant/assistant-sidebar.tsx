@@ -50,10 +50,12 @@ import {
   AssistantMessageParts,
   type AssistantPartActions,
 } from "./assistant-message-parts";
+import type { RecommendationDrafts } from "./recommended-sources-card";
 import { AssistantMarkdown } from "./assistant-markdown";
 import {
   ASSISTANT_SIDEBAR_MAX_WIDTH,
   ASSISTANT_SIDEBAR_MIN_WIDTH,
+  type AssistantPrefill,
   useAssistant,
 } from "./assistant-provider";
 import { useAssistantConversation } from "./use-assistant-conversation";
@@ -77,8 +79,12 @@ function markThreadScrolled(thread: HTMLElement) {
 
 const NARROW_CONTENT_MIN_WIDTH = ASSISTANT_NARROW_CONTENT_MIN_WIDTH;
 
+const RESEARCH_STARTER =
+  "Research job sites for my profile and show current openings I can compare and save";
+
 const STARTERS: Record<string, string[]> = {
   profile: [
+    RESEARCH_STARTER,
     "What is weak or missing in my profile?",
     "Tighten my headline for the roles I target",
   ],
@@ -87,6 +93,7 @@ const STARTERS: Record<string, string[]> = {
     "Make this resume fit on two pages",
   ],
   discovery: [
+    RESEARCH_STARTER,
     "Which of these jobs fit me best, and why?",
     "Find remote roles that match my experience",
   ],
@@ -99,6 +106,7 @@ const STARTERS: Record<string, string[]> = {
     "Which applications need an answer from me?",
   ],
   home: [
+    RESEARCH_STARTER,
     "What's blocking my applications? Fix what you can.",
     "Find new jobs that match my profile",
   ],
@@ -355,6 +363,140 @@ function prefersReducedMotion(): boolean {
   }
 }
 
+interface ComposerDraft {
+  text: string;
+  suggestion?: AssistantPrefill | null;
+  mentions: AssistantEntityRef[];
+  attachments: AssistantAttachment[];
+  attachNote: string | null;
+  attaching: number;
+}
+
+function hasUnsentWork(draft: ComposerDraft) {
+  return Boolean(
+    draft.text.trim() ||
+    draft.mentions.length ||
+    draft.attachments.length ||
+    draft.attaching,
+  );
+}
+
+function mergeMentions(
+  first: AssistantEntityRef[],
+  more: AssistantEntityRef[],
+) {
+  const seen = new Set<string>();
+  return [...first, ...more].filter(({ kind, id }) => {
+    const key = kind + "_" + id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function insertSuggestion(draft: ComposerDraft, suggestion: AssistantPrefill) {
+  const text =
+    suggestion.text && draft.text.trim() !== suggestion.text.trim()
+      ? [draft.text.trimEnd(), suggestion.text].filter(Boolean).join("\n\n")
+      : draft.text;
+  return {
+    text,
+    suggestion: null,
+    mentions: mergeMentions(draft.mentions, suggestion.mentions),
+  };
+}
+
+function DraftMentions({
+  items,
+  onChange,
+}: {
+  items: AssistantEntityRef[];
+  onChange: (next: AssistantEntityRef[]) => void;
+}) {
+  const grouped = items.length > 3;
+  const chips = items.map((mention) => {
+    const label = mention.label ?? mention.id;
+    return (
+      <span
+        className={cn(
+          "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-(--surface-panel-raised) px-2 py-0.5 text-xs",
+          grouped && "w-full justify-between",
+        )}
+        key={`${mention.kind}_${mention.id}`}
+      >
+        <span className="truncate" title={label}>
+          @{label}
+        </span>
+        <button
+          aria-label={`Remove ${label}`}
+          className="focus-ring shrink-0 text-muted-foreground hover:text-foreground"
+          onClick={() => onChange(items.filter((entry) => entry !== mention))}
+          type="button"
+        >
+          <X aria-hidden="true" className="size-3" />
+        </button>
+      </span>
+    );
+  });
+  if (!grouped) return <>{chips}</>;
+  return (
+    <details className="w-full min-w-0 text-xs" data-draft-mentions>
+      <summary className="focus-ring w-fit cursor-pointer rounded-(--radius-small) py-1 font-medium">
+        {items.length.toLocaleString()}{" "}
+        {items.every((item) => item.kind === "job")
+          ? "jobs attached"
+          : "mentions"}{" "}
+        · Review
+      </summary>
+      <div className="grid max-h-36 gap-1 overflow-y-auto pr-1">{chips}</div>
+    </details>
+  );
+}
+
+function emptyDraft(): ComposerDraft {
+  return {
+    text: "",
+    mentions: [],
+    attachments: [],
+    attachNote: null,
+    attaching: 0,
+  };
+}
+
+/** Each chat keeps its unsent edits. A late file picker or failed send
+ * updates only its own chat, even while another one's composer is visible. */
+function useComposerDraft(conversationId: string | null, selection: number) {
+  const [draft, setDraft] = useState(emptyDraft);
+  const active = useRef({ id: conversationId, selection, draft });
+  const saved = useRef(new Map<string, typeof active.current>());
+  useLayoutEffect(() => {
+    const previous = active.current;
+    if (previous.id === conversationId) return;
+    if (previous.selection === selection) {
+      // Startup and sending from an archive can assign an id while the
+      // person is already typing their next message.
+      if (previous.id) saved.current.delete(previous.id);
+      previous.id = conversationId;
+      return;
+    }
+    if (previous.id) saved.current.set(previous.id, previous);
+    active.current = (conversationId && saved.current.get(conversationId)) || {
+      id: conversationId,
+      selection,
+      draft: emptyDraft(),
+    };
+    active.current.selection = selection;
+    setDraft(active.current.draft);
+  }, [conversationId, selection]);
+  const edit = (patch: Partial<ComposerDraft>, chat = active.current) => {
+    // Publish synchronously too: two submit events can share one render.
+    chat.draft = { ...chat.draft, ...patch };
+    if (chat === active.current) setDraft(chat.draft);
+    return chat.draft;
+  };
+  return { draft, active, edit };
+}
+
 export function AssistantSidebar() {
   // Without the provider (tests, other modules) there is no sidebar and
   // nothing to measure.
@@ -374,6 +516,7 @@ function AssistantSidebarPanel() {
   const contentWidth = useContentWidth();
   const {
     state,
+    selection,
     available,
     send,
     stop,
@@ -396,10 +539,11 @@ function AssistantSidebarPanel() {
       );
     },
   });
-  const [text, setText] = useState("");
-  const [mentions, setMentions] = useState<AssistantEntityRef[]>([]);
-  const [attachments, setAttachments] = useState<AssistantAttachment[]>([]);
-  const [attachNote, setAttachNote] = useState<string | null>(null);
+  const { draft, active, edit } = useComposerDraft(
+    state.conversationId,
+    selection,
+  );
+  const { text, mentions, attachments, attachNote, attaching } = draft;
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
@@ -554,19 +698,26 @@ function AssistantSidebarPanel() {
     if (!assistant?.prefill) return;
     const prefill = assistant.consumePrefill();
     if (!prefill) return;
-    if (prefill.mentions.length > 0) {
-      setMentions((current) => [
-        ...current,
-        ...prefill.mentions.filter(
-          (mention) => !current.some((entry) => entry.id === mention.id),
-        ),
-      ]);
+    const current = active.current.draft;
+    if (
+      prefill.text.trim() &&
+      hasUnsentWork(current) &&
+      (prefill.sendNow ||
+        prefill.text.trim() !== current.text.trim() ||
+        prefill.mentions.some((ref, index) => {
+          const existing = current.mentions[index];
+          return existing?.kind !== ref.kind || existing.id !== ref.id;
+        }) ||
+        current.mentions.length !== prefill.mentions.length)
+    ) {
+      edit({ suggestion: prefill });
+      return;
     }
     if (prefill.sendNow && prefill.text.trim()) {
       void submit(prefill.text, prefill.mentions);
-    } else if (prefill.text) {
-      setText(prefill.text);
+      return;
     }
+    edit(insertSuggestion(current, prefill));
   }, [assistant?.prefill]);
 
   // Screen readers hear status changes, not every token.
@@ -598,6 +749,7 @@ function AssistantSidebarPanel() {
   useLayoutEffect(() => {
     scrollToBottom();
     setAtBottom(true);
+    setMentionQuery(null);
     if (threadRef.current) markThreadScrolled(threadRef.current);
   }, [state.conversationId, scrollToBottom]);
 
@@ -645,17 +797,17 @@ function AssistantSidebarPanel() {
       .slice(0, caret)
       .replace(/@([^\s@]{0,40})$/u, `@${candidate.label} `);
     const next = `${before}${text.slice(caret)}`;
-    setText(next);
-    setMentions((current) =>
-      current.some(
+    edit({
+      text: next,
+      mentions: mentions.some(
         (entry) => entry.id === candidate.id && entry.kind === candidate.kind,
       )
-        ? current
+        ? mentions
         : [
-            ...current,
+            ...mentions,
             { kind: candidate.kind, id: candidate.id, label: candidate.label },
           ],
-    );
+    });
     setMentionQuery(null);
     requestAnimationFrame(() => {
       textarea?.focus();
@@ -664,46 +816,38 @@ function AssistantSidebarPanel() {
   };
 
   const submit = async (
-    value: string,
+    value = active.current.draft.text,
     extraMentions: AssistantEntityRef[] = [],
   ) => {
     const message = value.trim();
     if (!message || !assistant) return;
     // Too long to send: keep the text and say so, instead of losing it.
     if (message.length > ASSISTANT_MESSAGE_MAX_CHARS) return;
-    const allMentions = [...mentions, ...extraMentions].filter(
-      (mention, index, list) =>
-        list.findIndex(
-          (entry) => entry.id === mention.id && entry.kind === mention.kind,
-        ) === index,
-    );
-    const context = await assistant.captureContext({
-      mentions: allMentions,
-      attachments,
-    });
-    setText("");
-    setMentions([]);
-    setAttachments([]);
-    setAttachNote(null);
+    const chat = active.current;
+    const submitted = chat.draft;
+    if (submitted.attaching) return;
+    const allMentions = mergeMentions(submitted.mentions, extraMentions);
+    const cleared = edit(emptyDraft(), chat);
+    setMentionQuery(null);
     setAtBottom(true);
     const sent = await send({
       text: message,
-      mentions: allMentions,
-      attachments,
-      context,
+      captureContext: () =>
+        assistant.captureContext({
+          mentions: allMentions,
+          attachments: submitted.attachments,
+        }),
     });
-    // A message that did not reach the assistant goes back in the box.
-    if (!sent) {
-      setText((current) => (current.trim() ? current : value));
-      setMentions((current) => (current.length > 0 ? current : allMentions));
-      setAttachments((current) => (current.length > 0 ? current : attachments));
-    }
+    // Restore the whole draft only if the box is still the one we cleared.
+    if (!sent && chat.draft === cleared)
+      edit({ ...submitted, text: value, mentions: allMentions }, chat);
   };
 
   const attach = async (file?: File | null) => {
     const bridge = window.nestor?.assistant;
     if (!bridge) return;
-    setAttachNote("Attaching…");
+    const chat = active.current;
+    edit({ attaching: chat.draft.attaching + 1, attachNote: null }, chat);
     try {
       const result = await bridge.attachFile(file ?? null);
       const added =
@@ -712,19 +856,23 @@ function AssistantSidebarPanel() {
           : result.attachment
             ? [result.attachment]
             : [];
-      if (added.length > 0) {
-        setAttachments((current) => [...current, ...added].slice(0, 5));
-      }
       // A dropped file that did not attach says so; a closed picker says
       // nothing.
-      setAttachNote(
-        result.message ??
-          (added.length === 0 && file
-            ? "That file could not be attached."
-            : null),
+      edit(
+        {
+          attachments: [...chat.draft.attachments, ...added].slice(0, 5),
+          attachNote:
+            result.message ??
+            (added.length === 0 && file
+              ? "That file could not be attached."
+              : null),
+        },
+        chat,
       );
     } catch {
-      setAttachNote("That file could not be attached.");
+      edit({ attachNote: "That file could not be attached." }, chat);
+    } finally {
+      edit({ attaching: chat.draft.attaching - 1 }, chat);
     }
   };
 
@@ -766,7 +914,7 @@ function AssistantSidebarPanel() {
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void submit(text);
+      void submit();
     }
   };
 
@@ -802,7 +950,22 @@ function AssistantSidebarPanel() {
       ?.scrollIntoView({ block: "center" });
   }, [findIndex, findMatches]);
 
+  const [recommendationDrafts] = useState<RecommendationDrafts>(
+    () => new Map(),
+  );
+  useEffect(() => {
+    const chats = new Set(state.conversations.map((chat) => chat.id));
+    for (const [key, draft] of recommendationDrafts) {
+      if (
+        !chats.has(draft.conversationId) &&
+        draft.conversationId !== state.conversationId
+      )
+        recommendationDrafts.delete(key);
+    }
+  }, [recommendationDrafts, state.conversations, state.conversationId]);
+
   const actions: AssistantPartActions = {
+    recommendationDrafts,
     onUndo: async (receiptId) =>
       undo(
         receiptId,
@@ -822,17 +985,16 @@ function AssistantSidebarPanel() {
       const result = await bridge.run("undo_site_change", { undoId });
       return result.changed > 0;
     },
-    onCheckSitesExist: async (siteIds) => {
+    onReadSites: async (siteIds) => {
       const bridge = window.nestor?.jobs;
-      if (!bridge) return new Set(siteIds);
+      if (!bridge) throw new Error("Could not read Job sites.");
       const checked = await Promise.all(
-        siteIds.map(async (id) => ({
-          id,
-          site: await bridge.run("get_site", { id }),
-        })),
+        siteIds.map((id) => bridge.run("get_site", { id })),
       );
-      return new Set(
-        checked.filter((entry) => entry.site !== null).map((entry) => entry.id),
+      return new Map(
+        checked.flatMap((site) =>
+          site ? [[site.id, site.enabled] as const] : [],
+        ),
       );
     },
     onResolveProposal: resolveProposal,
@@ -842,7 +1004,10 @@ function AssistantSidebarPanel() {
         .captureContext({ mentions: [], attachments: [] })
         .then((context) => answerQuestion({ questionId, answer, context }));
     },
-    onOpenRoute: (route) => void navigate(route),
+    onOpenRoute: (route) => {
+      assistant?.setNarrowView("page");
+      void navigate(route, { state: ASSISTANT_NAVIGATION_STATE });
+    },
   };
 
   // Resizing from the left edge, within 320–480px.
@@ -1135,7 +1300,19 @@ function AssistantSidebarPanel() {
                   <button
                     className="rounded-full border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-primary/40 hover:bg-accent focus-ring"
                     key={starter}
-                    onClick={() => void submit(starter)}
+                    onClick={() => {
+                      if (hasUnsentWork(active.current.draft)) {
+                        edit({
+                          suggestion: {
+                            text: starter,
+                            mentions: [],
+                            sendNow: false,
+                          },
+                        });
+                      } else {
+                        void submit(starter);
+                      }
+                    }}
                     type="button"
                   >
                     {starter}
@@ -1296,7 +1473,7 @@ function AssistantSidebarPanel() {
           )}
           onSubmit={(event) => {
             event.preventDefault();
-            void submit(text);
+            void submit();
           }}
         >
           {mentionQuery !== null && mentionCandidates.length > 0 ? (
@@ -1332,30 +1509,57 @@ function AssistantSidebarPanel() {
               ))}
             </ul>
           ) : null}
-          {mentions.length > 0 || attachments.length > 0 || attachNote ? (
-            <div className="flex flex-wrap gap-1">
-              {mentions.map((mention) => (
-                <span
-                  className="inline-flex max-w-full items-center gap-1 rounded-full bg-(--surface-panel-raised) px-2 py-0.5 text-xs"
-                  key={`${mention.kind}_${mention.id}`}
-                >
-                  <span className="truncate">
-                    @{mention.label ?? mention.id}
-                  </span>
-                  <button
-                    aria-label={`Remove ${mention.label ?? mention.id}`}
-                    className="text-muted-foreground hover:text-foreground"
-                    onClick={() =>
-                      setMentions((current) =>
-                        current.filter((entry) => entry !== mention),
-                      )
-                    }
-                    type="button"
-                  >
-                    <X aria-hidden="true" className="size-3" />
-                  </button>
+          {draft.suggestion && (
+            <div
+              className="grid gap-1.5 rounded-(--radius-field) bg-(--surface-panel-raised) p-2 text-xs"
+              data-assistant-suggestion
+            >
+              <div className="flex items-center gap-2">
+                <span className="mr-auto font-medium" role="status">
+                  Suggested message
                 </span>
-              ))}
+                <button
+                  type="button"
+                  className="focus-ring text-(--link)"
+                  onClick={() => {
+                    const current = active.current.draft;
+                    if (current.suggestion)
+                      edit(insertSuggestion(current, current.suggestion));
+                    textareaRef.current?.focus();
+                  }}
+                >
+                  Add to draft
+                </button>
+                <button
+                  type="button"
+                  className="focus-ring"
+                  aria-label="Dismiss suggestion"
+                  onClick={() => edit({ suggestion: null })}
+                >
+                  <X aria-hidden className="size-4" />
+                </button>
+              </div>
+              <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere text-foreground-soft">
+                {draft.suggestion.text}
+              </p>
+              {draft.suggestion.mentions.length > 0 && (
+                <p className="max-h-20 overflow-y-auto wrap-anywhere text-foreground-muted">
+                  {draft.suggestion.mentions
+                    .map((mention) => `@${mention.label ?? mention.id}`)
+                    .join(" · ")}
+                </p>
+              )}
+            </div>
+          )}
+          {mentions.length > 0 ||
+          attachments.length > 0 ||
+          attaching ||
+          attachNote ? (
+            <div className="flex flex-wrap gap-1">
+              <DraftMentions
+                items={mentions}
+                onChange={(next) => edit({ mentions: next })}
+              />
               {attachments.map((attachment) => (
                 <span
                   className="inline-flex max-w-full items-center gap-1 rounded-full bg-(--surface-panel-raised) px-2 py-0.5 text-xs"
@@ -1367,11 +1571,11 @@ function AssistantSidebarPanel() {
                     aria-label={`Remove ${attachment.fileName}`}
                     className="text-muted-foreground hover:text-foreground"
                     onClick={() =>
-                      setAttachments((current) =>
-                        current.filter(
+                      edit({
+                        attachments: attachments.filter(
                           (entry) => entry.documentId !== attachment.documentId,
                         ),
-                      )
+                      })
                     }
                     type="button"
                   >
@@ -1379,9 +1583,9 @@ function AssistantSidebarPanel() {
                   </button>
                 </span>
               ))}
-              {attachNote ? (
+              {attaching || attachNote ? (
                 <span className="text-xs text-muted-foreground">
-                  {attachNote}
+                  {attaching ? "Attaching…" : attachNote}
                 </span>
               ) : null}
             </div>
@@ -1406,7 +1610,7 @@ function AssistantSidebarPanel() {
             className="max-h-[min(12rem,25vh)] min-h-[2.5rem] w-full resize-none rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 py-2 text-sm outline-none transition-[border-color,box-shadow] duration-(--duration-fast) placeholder:text-muted-foreground hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
             data-assistant-composer
             onChange={(event) => {
-              setText(event.target.value);
+              edit({ text: event.target.value });
               updateMentionQuery(
                 event.target.value,
                 event.target.selectionStart ?? event.target.value.length,
@@ -1457,7 +1661,9 @@ function AssistantSidebarPanel() {
               )}
               data-assistant-send
               disabled={
-                !text.trim() || text.trim().length > ASSISTANT_MESSAGE_MAX_CHARS
+                attaching > 0 ||
+                !text.trim() ||
+                text.trim().length > ASSISTANT_MESSAGE_MAX_CHARS
               }
               type="submit"
             >

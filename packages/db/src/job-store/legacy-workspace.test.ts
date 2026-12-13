@@ -244,6 +244,7 @@ test("imports the old format, verifies exports, keeps the source and reopens wit
   const store = f.open();
   expect(createProfileStore(store).read()).toMatchObject({
     fullName: f.profile.fullName,
+    applicationIdentity: f.profile.applicationIdentity,
     experiences: f.profile.experiences,
     education: f.profile.education,
     spokenLanguages: f.profile.spokenLanguages,

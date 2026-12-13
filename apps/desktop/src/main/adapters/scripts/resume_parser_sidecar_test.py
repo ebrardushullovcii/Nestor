@@ -84,6 +84,13 @@ class DocxBlockTextTests(unittest.TestCase):
         self.assertEqual(repair_pdf_token_wraps("https://example.test/jordan\nskills"), "https://example.test/jordan\nskills")
         self.assertEqual(repair_pdf_token_wraps("https://example.test\nnext"), "https://example.test\nnext")
 
+    def test_preserves_adjacent_contact_urls_and_repairs_a_wrap_in_the_second(self):
+        text = "Contact: code.example.test/alex\nnotes.example.test/project-exam\nple"
+        self.assertEqual(
+            repair_pdf_token_wraps(text),
+            "Contact: code.example.test/alex\nnotes.example.test/project-example",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

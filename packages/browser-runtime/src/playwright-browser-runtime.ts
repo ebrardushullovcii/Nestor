@@ -1504,6 +1504,8 @@ export function createBrowserAgentRuntime(
       saved?: PreparedApplicationForm;
       /** The caller can refill this form, so its page may close without a snapshot. */
       refillable?: boolean;
+      /** Live caller check: returns false if closing would lose unrecoverable or post-send state. */
+      canReclaim?: () => boolean;
     }
   >();
   const recoveryUnavailable = new Set<string>();
@@ -2834,6 +2836,7 @@ export function createBrowserAgentRuntime(
         page.isClosed() ||
         pagesInUse.has(page) ||
         !canDiscard() ||
+        (recovery.canReclaim && !recovery.canReclaim()) ||
         // A Ready form is handed to the person for their own Send as soon as
         // it is filled, which alone does not keep its page: Open hands it
         // over again. The person on the page keeps it (canDiscard), and so
@@ -2849,6 +2852,7 @@ export function createBrowserAgentRuntime(
         if (
           !recovery.refillable ||
           !canDiscard() ||
+          (recovery.canReclaim && !recovery.canReclaim()) ||
           page.isClosed() ||
           pagesInUse.has(page)
         )
@@ -2898,7 +2902,10 @@ export function createBrowserAgentRuntime(
           return closeForRefill();
         }
         const pageIsFree = () =>
-          canDiscard() && !page.isClosed() && !pagesInUse.has(page);
+          canDiscard() &&
+          (!recovery.canReclaim || recovery.canReclaim()) &&
+          !page.isClosed() &&
+          !pagesInUse.has(page);
         if (!pageIsFree()) return false;
         if (
           JSON.stringify(await capturePreparedForm(page).catch(() => null)) !==
@@ -3217,7 +3224,8 @@ export function createBrowserAgentRuntime(
           // from a listing through several wizard URLs before the checkpoint is
           // written. Requiring the binding also prevents restart recovery from
           // creating a fresh, empty same-URL form and calling it continuation.
-          const isContinuation = isHttpUrlLike(input.startingUrl ?? "");
+          const hasStartAddress = isHttpUrlLike(input.startingUrl ?? "");
+          const isContinuation = hasStartAddress && !input.reopenFromAddress;
           if (input.applicationPageBindingKey) {
             await rebindPreparedApplicationPage(
               input.applicationPageBindingKey,
@@ -3243,7 +3251,7 @@ export function createBrowserAgentRuntime(
             isHttpUrlLike(retainedContinuationPage.url())
               ? retainedContinuationPage.url()
               : null) ??
-            (isContinuation ? input.startingUrl : null) ??
+            (hasStartAddress ? input.startingUrl : null) ??
             input.job.applicationUrl ??
             input.job.canonicalUrl;
           await preparationLease.moveTo(targetUrl);
@@ -3736,9 +3744,17 @@ export function createBrowserAgentRuntime(
           recordExecutionTiming("total", executionStartedAtMs);
           const lastCheckpointIndex = executionResult.checkpoints.length - 1;
 
+          const liveReclaimCheck = input.canReclaimWaitingPage
+            ? () => input.canReclaimWaitingPage!(executionResult)
+            : undefined;
+          // Uncertain sends live in the ledger and are covered by the live
+          // caller check. Execution outcomes here are application stages.
+          const safeForWaitingRecovery = executionResult.outcome !== "submitted";
+
           if (
             input.applicationPageBindingKey &&
             executionResult.state === "ready" &&
+            safeForWaitingRecovery &&
             preparedApplicationPages.has(input.applicationPageBindingKey)
           ) {
             const resumeArtifact = input.resumeArtifact;
@@ -3779,6 +3795,7 @@ export function createBrowserAgentRuntime(
               ],
               attachments: available,
               guard: (page) => ensurePrepareOnlyMutationGuard(page, false),
+              ...(liveReclaimCheck ? { canReclaim: liveReclaimCheck } : {}),
             });
             recoveryUnavailable.delete(input.applicationPageBindingKey);
             if (preparedFormStore) {
@@ -3816,23 +3833,29 @@ export function createBrowserAgentRuntime(
           }
 
           // A Ready or Needs-you form the caller can refill may have its page
-          // closed to save memory, snapshot or not.
+          // closed to save memory only when no send outcome or live blocker is
+          // active and the live caller check confirms durable recoverable state.
           if (
             input.applicationPageBindingKey &&
             input.restorableByRefill === true &&
+            safeForWaitingRecovery &&
             (executionResult.state === "ready" ||
               executionResult.state === "paused") &&
             preparedApplicationPages.has(input.applicationPageBindingKey)
           ) {
             const recovery = formRecovery.get(input.applicationPageBindingKey);
-            if (recovery) recovery.refillable = true;
-            else
+            if (recovery) {
+              recovery.refillable = true;
+              if (liveReclaimCheck) recovery.canReclaim = liveReclaimCheck;
+            } else {
               formRecovery.set(input.applicationPageBindingKey, {
                 files: [],
                 attachments: [],
                 guard: (page) => ensurePrepareOnlyMutationGuard(page, false),
                 refillable: true,
+                ...(liveReclaimCheck ? { canReclaim: liveReclaimCheck } : {}),
               });
+            }
           }
 
           let retainFailedPage = false;

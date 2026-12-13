@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -14,22 +14,31 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import { createJobCommandRunner } from "@nestor/job-finder/job-commands";
+import { GOOGLE_SIGN_IN_URL } from "../../../screens/settings/settings-ai-behavior-section";
 import { SetupAgentPermissions } from "./setup-agent-permissions";
 
 let store: JobStore;
+let browserCommand: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   store = openJobStore(":memory:");
+  browserCommand = vi.fn(() => Promise.resolve({}));
   const run = createJobCommandRunner({ store });
   const jobs: DesktopJobsBridge = {
     run: (name, input) => run(name, input),
     onChange: (listener) => store.onChange(listener),
     onSearchStatus: () => () => {},
   };
-  Object.assign(window, { nestor: { jobs } });
+  Object.assign(window, {
+    nestor: {
+      jobs,
+      browser: { command: browserCommand },
+    },
+  });
 });
 afterEach(() => {
   cleanup();
   store.close();
+  Reflect.deleteProperty(window, "nestor");
 });
 
 test("Guided setup shows a new profile's full access, each switch on and each one saves alone", async () => {
@@ -81,4 +90,39 @@ test("Guided setup shows a new profile's full access, each switch on and each on
     googleSignIn: true,
     createAccounts: false,
   });
+});
+
+test("Guided setup shows the Google sign-in session hint, accurate password/code copy, and opens Google sign-in safely without changing permissions", async () => {
+  const preferences = createPreferencesStore(store);
+  render(<SetupAgentPermissions />);
+
+  expect(
+    await screen.findByText(/Sign in to Google in Nestor's browser first/i),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      /sees which Google accounts are signed in here and picks the one that fits the site/i,
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      /vault generates, stores, and types a private password for new accounts/i,
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getAllByText(/read emailed verification codes/i).length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(screen.queryByText(/Choosing a password/i)).toBeNull();
+
+  const before = preferences.settings.read().aiBehavior?.browserPermissions;
+  fireEvent.click(screen.getByRole("button", { name: "Open Google sign-in" }));
+  await waitFor(() =>
+    expect(browserCommand).toHaveBeenCalledWith({
+      type: "open",
+      url: GOOGLE_SIGN_IN_URL,
+    }),
+  );
+  expect(preferences.settings.read().aiBehavior?.browserPermissions).toEqual(
+    before,
+  );
 });

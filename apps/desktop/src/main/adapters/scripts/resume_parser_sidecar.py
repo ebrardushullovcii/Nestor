@@ -867,10 +867,10 @@ def extract_docx_text(file_path: str) -> Tuple[Optional[str], str, List[str]]:
 def repair_pdf_token_wraps(text: str) -> str:
     # A slash attached to the next year is still part of the same numeric date.
     text = re.sub(r"\b(\d{1,2})[ \t]*\n[ \t]*(/\d{4})\b", r"\1\2", text)
-    # Only a standalone lowercase path continuation can extend a URL. Do not
-    # consume the next heading or an ordinary sentence following a contact row.
+    # A second URL on its own row is not a continuation of the first path.
+    url_start = r"(?:https?://[^\s/]+/|www\.[^\s/]+/|[\w.-]+\.[a-z]{2,}/)"
     return re.sub(
-        r"((?:https?://[^\s/]+/|www\.[^\s/]+/|[\w.-]+\.[a-z]{2,}/)[^\s]*)\n([a-z0-9][a-z0-9_/?%&=+#.~-]*)(?=\n|$)",
+        rf"({url_start}\S*)\n(?!{url_start})([a-z0-9][a-z0-9_/?%&=+#.~-]*)(?=\n|$)",
         lambda match: match[0] if match[2].upper() in RESUME_HEADINGS else match[1] + match[2],
         text,
     )

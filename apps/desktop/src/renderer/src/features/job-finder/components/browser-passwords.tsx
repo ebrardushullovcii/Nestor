@@ -144,6 +144,9 @@ export function BrowserPasswordPanel({
   const passwordImportNote = sources.find(
     (source) => source.passwordImport.supported && source.passwordImport.note,
   )?.passwordImport.note;
+  const allDirectPasswordImportsDisabled =
+    sources.length > 0 &&
+    sources.every((source) => !source.passwordImport.supported);
   const refresh = () =>
     bridge.passwords.list(all || !tabId ? {} : { tabId }).then(setListed);
   useEffect(() => {
@@ -184,7 +187,9 @@ export function BrowserPasswordPanel({
       onClose={close}
       closeLabel="Close passwords"
       title="Saved passwords"
-      description="Encrypted on this device. Fill a saved login here, or let the agent use it when Sign in is enabled. Type missing logins on the site."
+      description={tabId
+        ? "Encrypted on this device. Fill a saved login here, or let the agent use it when Sign in is enabled. Type missing logins on the site."
+        : "Logins are encrypted on this device. Open a site in Nestor to fill a saved login."}
     >
       <div className="mx-1 grid min-w-0 gap-3">
         {listed?.message && (
@@ -196,13 +201,15 @@ export function BrowserPasswordPanel({
           </p>
         )}
         {importResult && <PasswordImportReceipt result={importResult} />}
-        <button
-          type="button"
-          className="browser-notice-action"
-          onClick={() => setAll((value) => !value)}
-        >
-          {all ? "Show this site's logins" : "Manage all saved logins"}
-        </button>
+        {tabId && (
+          <button
+            type="button"
+            className="justify-self-start text-sm text-foreground underline underline-offset-2"
+            onClick={() => setAll((value) => !value)}
+          >
+            {all ? "Show this site's logins" : "Manage all saved logins"}
+          </button>
+        )}
         <div className="browser-import-list">
           {listed?.credentials.map((credential) => (
             <div className="browser-password-row" key={credential.id}>
@@ -248,7 +255,7 @@ export function BrowserPasswordPanel({
           ))}
           {listed?.available && !listed.credentials.length && (
             <p className="browser-import-empty">
-              {all
+              {all || !tabId
                 ? "No saved logins yet."
                 : "No saved logins for this site. Enter a login on the site and choose Save when offered."}
             </p>
@@ -302,7 +309,7 @@ export function BrowserPasswordPanel({
                     <span>{source.browserLabel}</span>
                     <small>{source.profileLabel}</small>
                     {!source.passwordImport.supported && (
-                      <small>
+                      <small className="browser-import-source-note">
                         {source.passwordImport.note ??
                           "Export passwords to CSV instead."}
                       </small>
@@ -311,6 +318,16 @@ export function BrowserPasswordPanel({
                 </button>
               ))}
             </div>
+            {allDirectPasswordImportsDisabled && (
+              <p
+                className="browser-password-help"
+                data-browser-password-import-unavailable
+              >
+                Direct password import isn’t available for these browser
+                profiles on this device. Use Import password CSV above, or sign
+                in on the site in Nestor’s browser and choose Save when offered.
+              </p>
+            )}
             {passwordImportNote && (
               <p className="browser-password-help">{passwordImportNote}</p>
             )}

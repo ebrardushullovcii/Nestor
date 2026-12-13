@@ -15,6 +15,20 @@ import { AssistantToolError } from "./tool-kit";
 
 type Catalog = Record<string, AppCommandDefinition>;
 
+export function assistantToolParameters(
+  input: z.ZodType<unknown, z.ZodTypeDef, unknown>,
+): AssistantToolDefinition["parameters"] {
+  const derived = zodToJsonSchema(input, { $refStrategy: "none" }) as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...derived,
+    type: "object",
+    properties: (derived.properties ?? {}) as Record<string, unknown>,
+  };
+}
+
 /** Schemas and descriptions come from the commands the screens call. */
 export function assistantCommandTools<
   C extends Catalog,
@@ -54,9 +68,6 @@ export function assistantCommandTools<
     name: K,
   ): AssistantToolDefinition => {
     const command = catalog[name]!;
-    const derived = zodToJsonSchema(command.input, {
-      $refStrategy: "none",
-    }) as Record<string, unknown>;
     return {
       name,
       ...(options.replaces?.[name] ? { replaces: options.replaces[name] } : {}),
@@ -66,11 +77,7 @@ export function assistantCommandTools<
           : options.group,
       description: command.description,
       input: command.input,
-      parameters: {
-        ...derived,
-        type: "object",
-        properties: (derived.properties ?? {}) as Record<string, unknown>,
-      },
+      parameters: assistantToolParameters(command.input),
       effect: command.effect,
       label: () => name.replaceAll("_", " "),
       async execute(input: unknown, context) {
@@ -103,5 +110,7 @@ export function assistantCommandTools<
       },
     };
   };
-  return Object.keys(catalog).map(create);
+  return Object.keys(catalog)
+    .filter((name) => !catalog[name]!.rendererOnly)
+    .map(create);
 }

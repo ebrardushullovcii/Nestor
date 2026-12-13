@@ -10,10 +10,9 @@ import {
   type JobSearchStatus,
 } from "@nestor/contracts";
 import { createSearchSourcesStore } from "@nestor/db/job-store";
-import {
-  createJobCommandRunner,
-  type JobSearchControl,
-  type RunJobCommand,
+import type {
+  JobSearchControl,
+  RunJobCommand,
 } from "@nestor/job-finder/job-commands";
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 
@@ -22,6 +21,7 @@ import { registerServiceStopper } from "./service-stoppers";
 
 /** A search runner that also reports its progress. */
 export interface JobSearchService extends JobSearchControl {
+  refreshDailyFits(signal: AbortSignal): Promise<string>;
   scheduleProfileFit(): void;
   suspend?(): void;
   onStatus(listener: (status: JobSearchStatus) => void): () => void;
@@ -159,6 +159,11 @@ async function getSearchService(): Promise<JobSearchService> {
   }
 }
 
+export async function refreshDailyFits(signal: AbortSignal): Promise<string> {
+  const service = await getSearchService();
+  return service.refreshDailyFits(signal);
+}
+
 /** Scores new jobs and saved jobs that are due for a refresh. */
 export function scoreUnscoredJobs(): void {
   if (closing) return;
@@ -173,6 +178,36 @@ export function scoreUnscoredJobs(): void {
 }
 
 let runner: RunJobCommand | null = null;
+let runnerPromise: Promise<RunJobCommand> | null = null;
+
+async function getJobCommandRunner(): Promise<RunJobCommand> {
+  if (runner) return runner;
+  runnerPromise ??= import("@nestor/job-finder/job-commands").then(
+    ({ createJobCommandRunner }) => {
+      runner ??= createJobCommandRunner({
+        store: getJobStore(),
+        search: getSearchService,
+        currentSearch: () => searchService,
+        readScorerRoute: async () => {
+          // Fit may use a different model and price from the primary client.
+          const { resolveDesktopAiRouting } = await import(
+            "./ai-provider-control"
+          );
+          const routing = resolveDesktopAiRouting();
+          const route = routing.stages.fit ?? routing.primary;
+          return { model: route.model, provider: route.baseUrl };
+        },
+      });
+      return runner;
+    },
+  );
+  try {
+    return await runnerPromise;
+  } catch (error) {
+    runnerPromise = null;
+    throw error;
+  }
+}
 
 /** The same commands the screens use; the Assistant calls this directly. */
 export async function runJobCommand<K extends JobCommandName>(
@@ -187,22 +222,8 @@ export async function runJobCommand<K extends JobCommandName>(
     const { startJobFinderRuntime } = await import("./job-finder/runtime");
     await startJobFinderRuntime();
   }
-  runner ??= createJobCommandRunner({
-    store: getJobStore(),
-    search: getSearchService,
-    currentSearch: () => searchService,
-    readScorerRoute: async () => {
-      const { createDesktopJobFinderAiClient } = await import(
-        "./job-finder/runtime"
-      );
-      const status = createDesktopJobFinderAiClient().getStatus();
-      return {
-        model: status.model,
-        provider: status.baseUrl ?? status.label,
-      };
-    },
-  });
-  return runner(name, input);
+  const execute = await getJobCommandRunner();
+  return execute(name, input);
 }
 
 function fromMainFrame(event: IpcMainInvokeEvent): boolean {

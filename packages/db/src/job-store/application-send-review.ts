@@ -1,0 +1,172 @@
+import {
+  SubmissionOutcomeRecordSchema,
+  type ApplicationRow,
+  type SubmissionOutcomeRecord,
+} from "@nestor/contracts";
+import { effectiveLedgerOutcomes, sentPostingRevision } from "./sent-postings";
+import type { Statements } from "./statements";
+
+export function isOwnApplicationAttemptLineage(
+  row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
+  outcome: Pick<
+    SubmissionOutcomeRecord,
+    "jobId" | "applicationRecordId" | "runId" | "resultId"
+  >,
+): boolean {
+  if (
+    outcome.jobId !== String(row.jobId) ||
+    outcome.applicationRecordId !== `application_${row.id}` ||
+    outcome.runId !== `application_run_${row.id}`
+  ) {
+    return false;
+  }
+  const match = /^application_(\d+)_attempt_(\d+)$/u.exec(outcome.resultId);
+  if (!match) return false;
+  const attempt = Number(match[2]);
+  return (
+    Number(match[1]) === row.id &&
+    Number.isSafeInteger(attempt) &&
+    attempt >= 0 &&
+    attempt <= row.attempt
+  );
+}
+
+export interface SendReview {
+  id: number;
+  receipt: SubmissionOutcomeRecord | null;
+  others: SubmissionOutcomeRecord[];
+  uncertainCount: number;
+}
+
+const REVIEW_STATES = "('stopped','failed','uncertain')";
+export const REVIEWABLE_APPLICATION = `submitted_at IS NULL AND state IN ${REVIEW_STATES}`;
+
+/** Updating the running form's journal changes sent posting URLs, but cannot
+ * change which presses need review. Track just the review inputs. As with
+ * sentPostingRevision, TEMP writes roll back and data_version covers peers. */
+function reviewRevision(sql: Statements) {
+  if (
+    !sql(`SELECT 1 FROM sqlite_temp_master WHERE type='trigger'
+    AND name='send_review_applications_update'`).get()
+  ) {
+    // Raw ledger readers without store schema tracking always read through.
+    if (sentPostingRevision(sql) === undefined) return undefined;
+    sql(
+      "CREATE TEMP TABLE IF NOT EXISTS send_review_revision (revision INTEGER NOT NULL)",
+    ).run();
+    sql("DELETE FROM temp.send_review_revision").run();
+    sql(
+      "INSERT INTO temp.send_review_revision VALUES (total_changes()+1)",
+    ).run();
+    for (const table of ["send_keys", "send_outcomes", "applications"]) {
+      for (const event of ["insert", "delete", "update"]) {
+        const action =
+          table === "applications" && event === "update"
+            ? `UPDATE OF id, rowid, _rowid_, oid, job_id, attempt, state, submitted_at,
+              submission_outcome_id, submission_outcome_json ON main.applications
+            WHEN OLD.state IN ${REVIEW_STATES} OR NEW.state IN ${REVIEW_STATES}
+              OR OLD.id != NEW.id OR OLD.job_id != NEW.job_id
+              OR OLD.submission_outcome_id IS NOT NEW.submission_outcome_id`
+            : `${event} ON main.${table}`;
+        sql(`CREATE TEMP TRIGGER IF NOT EXISTS send_review_${table}_${event}
+          AFTER ${action} BEGIN
+            UPDATE send_review_revision SET revision = total_changes()+1;
+          END`).run();
+      }
+    }
+  }
+  return String(
+    sql(`SELECT revision || ':' || data_version AS version
+    FROM temp.send_review_revision, pragma_data_version`).get()!.version,
+  );
+}
+
+const cache = new WeakMap<
+  Statements,
+  {
+    version: string;
+    reviews: Map<number, SendReview>;
+  }
+>();
+
+/**
+ * Stop and Close describe the work, not the outcome of a previous press.
+ * Read one current revision per key, including Undo. The row is a fallback
+ * for sends without ledger records, never a second vote for a stale revision.
+ * Keep this projection separate from the queue and recovery state machines.
+ */
+export function applicationSendReviews(sql: Statements) {
+  const version = reviewRevision(sql);
+  const cached = cache.get(sql);
+  if (cached && cached.version === version) return cached.reviews;
+
+  const rows = sql(`SELECT id, job_id AS jobId, attempt, state,
+      CASE WHEN json_valid(submission_outcome_json) THEN submission_outcome_json END AS receipt
+    FROM applications WHERE ${REVIEWABLE_APPLICATION}`).all() as Array<{
+    id: number;
+    jobId: number;
+    attempt: number;
+    state: string;
+    receipt: string | null;
+  }>;
+  const byJob = new Map(rows.map((row) => [String(row.jobId), row]));
+  const receipts = new Map<number, Map<string, SubmissionOutcomeRecord>>();
+  for (const entry of rows.length ? effectiveLedgerOutcomes(sql) : []) {
+    const row = byJob.get(entry.jobId);
+    if (!row) continue;
+    const parsed = SubmissionOutcomeRecordSchema.safeParse(
+      JSON.parse(entry.value),
+    );
+    if (!parsed.success || !isOwnApplicationAttemptLineage(row, parsed.data))
+      continue;
+    const sends =
+      receipts.get(row.id) ?? new Map<string, SubmissionOutcomeRecord>();
+    sends.set(parsed.data.idempotencyKey, parsed.data);
+    receipts.set(row.id, sends);
+  }
+  const reviews = new Map<number, SendReview>();
+  for (const row of rows) {
+    const sends =
+      receipts.get(row.id) ?? new Map<string, SubmissionOutcomeRecord>();
+    const saved = row.receipt
+      ? SubmissionOutcomeRecordSchema.safeParse(JSON.parse(row.receipt)).data
+      : undefined;
+    if (saved && !sends.has(saved.idempotencyKey))
+      sends.set(saved.idempotencyKey, saved);
+    const all = [...sends.values()].sort((a, b) =>
+      b.attemptedAt.localeCompare(a.attemptedAt),
+    );
+    const uncertain = all.filter(
+      (r) =>
+        r.outcome === "outcome_uncertain" &&
+        r.browserAction?.reason !== "awaiting_email_verification",
+    );
+    const confirmed = all.find((r) => r.outcome === "submitted");
+    const current = saved && sends.get(saved.idempotencyKey);
+    const receipt = confirmed ?? uncertain[0] ?? current ?? all[0] ?? null;
+    // Interrupted legacy sends can have a state but no receipt at all.
+    const uncertainCount = confirmed
+      ? 0
+      : uncertain.length || Number(row.state === "uncertain" && !receipt);
+    if (receipt || uncertainCount)
+      reviews.set(row.id, {
+        id: row.id,
+        receipt,
+        uncertainCount,
+        others: all.filter((r) => r !== receipt),
+      });
+  }
+  if (version !== undefined) cache.set(sql, { version, reviews });
+  return reviews;
+}
+
+/** One action per application, even when several presses need checking. */
+export function reviewQueue(sql: Statements) {
+  const ids = [...applicationSendReviews(sql).values()]
+    .filter((review) => review.uncertainCount > 0)
+    .map((review) => review.id);
+  return JSON.stringify(ids);
+}
+
+export const IN_SEND_REVIEW = `a.id IN (SELECT value FROM json_each(?))
+  AND NOT EXISTS (SELECT 1 FROM tracker t WHERE t.job_id=a.job_id AND t.archived_at IS NOT NULL)`;

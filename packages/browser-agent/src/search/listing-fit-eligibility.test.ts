@@ -60,6 +60,58 @@ const job = JobDetailSchema.parse({
   summary: null,
 });
 
+test("fit preserves strict requirements and employer alternatives without assuming willingness", async () => {
+  const descriptions = [
+    "A degree or comparable experience is required.",
+    "Experience with the platform or willingness to learn it is required.",
+    "Both a degree and current platform certification are mandatory.",
+  ];
+  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>().mockResolvedValue({
+    content: JSON.stringify({
+      fits: descriptions.map((_, index) => ({
+        id: index + 1,
+        s: 50,
+        why: "Model assessment",
+        r: ["related", "Related duties"],
+        p: ["unknown", "Unknown terms"],
+        c: ["partial", "Some evidence"],
+      })),
+    }),
+  });
+  await fitJobs({
+    client: { chatWithTools },
+    profile,
+    goals: { targetRoles: [], locations: [] },
+    jobs: descriptions.map((description, i) => ({
+      ...job,
+      id: i + 1,
+      description,
+    })),
+  });
+  const [messages] = chatWithTools.mock.calls[0];
+  expect(JSON.parse(messages[1].content)).toMatchObject({
+    listings: descriptions.map((description) => ({ description })),
+  });
+  expect(messages[0].content).toContain(
+    "Keep mandatory qualifications separate from alternatives.",
+  );
+  expect(messages[0].content).toContain(
+    "When the employer accepts alternatives, one supported option suffices.",
+  );
+  expect(messages[0].content).toContain(
+    "Never report a missing preference or an unused option as a required gap.",
+  );
+  expect(messages[0].content).toContain(
+    "Weigh concrete transferable evidence when the employer explicitly accepts comparable education or experience, or willingness to learn or switch.",
+  );
+  expect(messages[0].content).toContain(
+    "Never assume willingness or current proficiency. In why, attribute material alternatives to the employer and say when the person's willingness is unknown.",
+  );
+  expect(messages[0].content).toContain(
+    "lacking a primary skill required from day one with no accepted alternative",
+  );
+});
+
 test("fit gets thin card evidence even when an older record says it was fully read", async () => {
   const description = "Software Engineer. Full posting text not yet read.";
   const chatWithTools = vi.fn<LLMClient["chatWithTools"]>(() =>
@@ -280,12 +332,12 @@ test("fit gets where the person lives, may work and would move, and the remote s
     },
   });
   expect(prompts[0]).toContain(
-    "Permission to work in a country does not establish residence there",
+    "authorization never satisfies current residence",
   );
   expect(prompts[0]).toContain(
     "When preferredRelocationRegions is non-empty, relocation covers only those places",
   );
-  expect(prompts[0]).toContain("Read hiring and residency scope");
+  expect(prompts[0]).toContain("Use title, listingUrl, sourceLabel");
   expect(prompts[0]).not.toContain("may still be Good or Strong");
   expect(prompts[0]).toContain("If goals.remoteCountsAsAnyLocation is false");
   expect(prompts[1]).toBe(prompts[0]);
@@ -295,6 +347,7 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
   const savedAnswers = [
     {
       question: "Are you legally authorized to work in the United States?*",
+      savedAt: 1750000000000,
       answer: "Yes",
     },
     {
@@ -304,48 +357,100 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
         "I am legally authorized to work in the US (Yes). I am not a US citizen or permanent resident.",
     },
   ];
-  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>(() =>
-    Promise.resolve({
-      content: JSON.stringify({
-        fits: [
-          {
-            id: 1,
-            s: 80,
-            why: "Your US authorization meets the residence requirement",
-            r: ["strong", "Requested work"],
-            p: ["aligned", "Remote"],
-            c: ["strong", "Direct evidence"],
-            e: [
-              "compatible",
-              "must reside in the United States",
-              "country_remote",
-              "US",
-            ],
-          },
-        ],
-      }),
+  const listings = [
+    {
+      title: "Software Engineer (US Remote)",
+      location: "Worldwide",
+      description: "Build APIs on a remote team.",
+    },
+    {
+      title: "Software Engineer",
+      location: "Anywhere in the World",
+      description:
+        "US or Canada residents required. Join monthly onsite sessions.",
+    },
+    {
+      title: "Software Engineer",
+      location: "US",
+      description: "Remote team. Occasional travel.",
+    },
+    {
+      title: "Software Engineer",
+      location: "US",
+      description: "We hire contractors worldwide, including across Europe.",
+    },
+    {
+      title: "Software Engineer (EMEA)",
+      location: "Remote",
+      description: "Work from anywhere in EMEA with CET overlap.",
+    },
+    {
+      title: "Software Engineer",
+      location: "United States / Canada",
+      description:
+        "Location: Remote. Most employees live in the US. Pay ranges for the US and Canada follow.",
+    },
+  ];
+  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>().mockResolvedValue({
+    content: JSON.stringify({
+      fits: listings.map((_, i) => ({
+        id: i + 1,
+        s: 50,
+        why: "Model assessment",
+        r: ["related", "Related duties"],
+        p: ["unknown", "Unknown terms"],
+        c: ["partial", "Some evidence"],
+      })),
     }),
-  );
+  });
   await fitJobs({
     client: { chatWithTools },
-    profile,
-    jobs: [{ ...job, location: "Anywhere in the World" }],
+    profile: {
+      ...profile,
+      workEligibility: {
+        ...profile.workEligibility,
+        requiresVisaSponsorship: false,
+        willingToTravel: true,
+        willingToRelocate: true,
+        preferredRelocationRegions: ["Spain", "Portugal"],
+      },
+    },
+    jobs: listings.map((listing, i) => ({ ...job, ...listing, id: i + 1 })),
     savedAnswers,
     goals: { targetRoles: [], locations: [] },
   });
   const [messages] = chatWithTools.mock.calls[0];
   expect(JSON.parse(messages[1].content)).toMatchObject({
-    savedAnswers,
-    listings: [
-      {
-        id: job.id,
-        location: "Anywhere in the World",
-        listingUrl: job.url,
-        sourceLabel: job.sourceLabel,
-        description: job.description,
+    person: {
+      currentCountry: "Kosovo",
+      workEligibility: {
+        requiresVisaSponsorship: false,
+        willingToTravel: true,
+        preferredRelocationRegions: ["Spain", "Portugal"],
       },
-    ],
+    },
+    savedAnswers,
+    listings: listings.map(({ location, ...listing }) => ({
+      ...listing,
+      savedLocationSummary: location,
+      listingUrl: job.url,
+      sourceLabel: job.sourceLabel,
+    })),
   });
+  expect(messages[0].content).toContain("'US Remote' means work from the US");
+  expect(messages[0].content).toContain(
+    "Where most employees live, regional pay tables and benefits can raise doubts but cannot establish a hiring boundary.",
+  );
+  expect(messages[0].content).toContain(
+    "Do not use savedLocationSummary as an employer quote or a hiring boundary.",
+  );
+  expect(messages[0].content).toContain(
+    "Check willingToTravel for trips separately from relocation and required recurring onsite attendance. Travel alone proves neither.",
+  );
+  expect(messages[0].content).toContain(
+    "keep otherwise Good or Strong work competitive",
+  );
+  expect(messages[0].content).not.toContain("existing residence/right to work");
   expect(messages[0].content).toContain(
     "Work authorization, citizenship, permanent residence, visas, sponsorship and clearance answers inform e and h",
   );
@@ -361,56 +466,54 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
   expect(messages[0].content).toContain(
     "A board label alone cannot confirm or exclude any country",
   );
+  expect(messages[0].content).toContain("hiring list even without 'only'");
   expect(messages[0].content).toContain(
-    "An employer's hiring locations are an offered_list even without 'only'",
+    "set e.status blocked even with authorization and no sponsorship needed.",
   );
   expect(messages[0].content).toContain(
-    "When every offered country excludes both where the person can work now and where they would move, set e.status blocked and use the explicit-blocker band.",
+    "Generic remote prose, global teams and travel do not broaden them.",
   );
   expect(messages[0].content).toContain(
-    "Global customers, collaboration, company-wide office or distributed-team descriptions, or generic remote language do not expand a requisition's own stated hiring location.",
+    "Board-only visa or relocation tags cannot prove an exception.",
   );
   expect(messages[0].content).toContain(
-    "A third-party board's 'Visa Sponsorship' or 'Relocation' tag alone does not confirm employer sponsorship or override an employer's country or EU/EEA restriction",
-  );
-  expect(messages[0].content).toContain(
-    "Distinguish learnable skills and preferred or bonus qualifications from requirements. Any listed alternative meets an either-or requirement. Never report a missing preference or one unmet alternative as a required gap.",
+    "Distinguish learnable skills and preferred or bonus qualifications from requirements.",
   );
   expect(messages[0].content).toContain(
     "A company site, its ATS, a founder/direct-employer platform or an employer header such as 'Hiring Remotely in <Country>' can establish scope.",
   );
   expect(messages[0].content).toContain(
-    "If the published locations all exclude home and preferred relocation regions without employer evidence of worldwide or home-region hiring, score in Stretch or Low, below Good.",
+    "A board-only country outside home and accepted destinations plus generic remote prose or travel remains review, below Good (Stretch or Low), never compatible.",
   );
   expect(messages[0].content).toContain(
-    "A potential move never satisfies a current-residence, physical-presence or existing right-to-work rule.",
+    "A move cannot satisfy residence required now or grant work permission.",
   );
   expect(messages[0].content).toContain(
     "Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.",
   );
   expect(messages[0].content).toContain(
-    "For a country-limited remote role (kind country_remote or remote offered_list) whose offered countries all exclude home, if the person's profile or saved answers show they lack authorization or require sponsorship in every offered country",
+    "For country-limited remote excluding home, also block if every reachable destination needs sponsorship or lacks authorization and the employer offers no solution.",
   );
   expect(messages[0].content).toContain(
-    "even when authorization in a preferred relocation country is genuinely unlisted, keep e.status review and score 40–48 (lower Stretch / Tradeoff), NEVER Good (65+)",
+    "For a chosen destination with genuinely unlisted remote authorization",
   );
   expect(messages[0].content).toContain(
-    "For an onsite or hybrid role whose offered countries exclude home with no existing authorization in any offered country, if the person would relocate to an offered country and sponsorship is genuinely unstated with no separate hard conflict, set e.status review (eligibility_unconfirmed) and score this relocation-and-permit uncertainty 40–48 (lower Stretch / Tradeoff)",
+    "onsite/hybrid relocation lacking existing authorization with sponsorship unstated, absent another blocker use review and score 40–48 (lower Stretch / Tradeoff)",
   );
   expect(messages[0].content).toContain(
     "Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good)",
   );
   expect(messages[0].content).toContain(
-    "This leniency NEVER applies to single-country-limited remote (kind country_remote) or narrow country-list remote (offered_list) postings excluding currentCountry.",
+    "This leniency does not apply to narrow country restrictions excluding home.",
   );
   expect(messages[0].content).toContain(
     "Evaluate named geographic regions and stated time-zone bands independently",
   );
   expect(messages[0].content).toContain(
-    "non-EU/EEA European countries are included in Europe or EMEA remote scopes",
+    "Europe and EMEA include non-EU/EEA European countries unless narrowed.",
   );
   expect(messages[0].content).toContain(
-    "do not speculate about unstated EOR/payroll coverage or penalize global/regional remote or contractor roles",
+    "Keep genuine worldwide or regional remote work covering home and eligible B2B/contractor work competitive",
   );
   expect(messages[0].content).toContain(
     "treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–39 (Poor / Blocker), naming the language conflict in why and w.",
@@ -426,7 +529,7 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "a prior application to a different role without an exhausted cap or cooldown",
   );
   expect(messages[0].content).toContain(
-    "an explicit employer country list (even under a region header such as 'Remote EMEA') is an offered_list, never broader_remote",
+    "An explicit employer country list (even under a region header such as 'Remote EMEA') is an offered_list, never broader_remote",
   );
   expect(messages[0].content).toContain("85–100 Strong:");
   expect(messages[0].content).toContain(
@@ -491,7 +594,7 @@ test("fit scoring and Apply share the exact same unified eligibility decision ru
     expect(applySystemPrompt).toContain(sharedRule);
   }
   const boardConfirmationRule =
-    "A board label alone cannot confirm or exclude any country — require employer confirmation before accepting a board's worldwide or region label.";
+    "A board label alone cannot confirm or exclude any country.";
   expect(fitSystemPrompt).toContain(boardConfirmationRule);
   expect(applySystemPrompt).toContain(boardConfirmationRule);
   expect(fitSystemPrompt).toContain(
@@ -576,6 +679,14 @@ test("different fit batches retain the exact context prefix and response schema"
     applyUrl: "https://ats.example.test/open-compute-payments/engineer",
   };
   const companyApplicationHistory = {
+    priorPostingReads: [
+      {
+        ...cloud,
+        category: "place" as const,
+        updatedAt: "2026-11-29T00:00:00.000Z",
+        reason: "The application lists three eligible countries.",
+      },
+    ],
     priorSends: [
       { ...cloud, submittedAt: "2026-11-29T00:00:00.000Z" },
       { ...fintech, submittedAt: "2026-11-20T00:00:00.000Z" },
@@ -651,6 +762,10 @@ test("different fit batches retain the exact context prefix and response schema"
     "organization in a shared ATS URL",
   );
   expect(requests[1][0][0].content).toContain("A card restriction");
+  expect(requests[1][0][0].content).toContain("priorPostingReads");
+  expect(requests[1][0][0].content).not.toContain(
+    companyApplicationHistory.priorPostingReads[0].reason,
+  );
   expect(JSON.parse(requests[1][0][1].content)).toMatchObject({
     listings: [
       {
@@ -810,7 +925,7 @@ test.each(["advertised window", "provider rejection"])(
       profile,
       jobs,
       // Leave room for the prompt and either listing, but not both together.
-      contextWindowTokens: limit === "advertised window" ? 8_400 : 64_000,
+      contextWindowTokens: limit === "advertised window" ? 9_000 : 64_000,
       goals: { targetRoles: [], locations: [] },
       client: {
         chatWithTools: (messages) => {

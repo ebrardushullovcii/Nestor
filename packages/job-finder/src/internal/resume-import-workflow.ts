@@ -309,6 +309,7 @@ async function attachImportedBaseResumeAfterStaleFinalization(input: {
 
 async function finalizeResumeImportRunAtRevision(input: {
   ctx: ProfileContext;
+  signal: AbortSignal | undefined;
   expectedProfileRevision: number;
   profile: CandidateProfile;
   searchPreferences: JobSearchPreferences;
@@ -336,6 +337,7 @@ async function finalizeResumeImportRunAtRevision(input: {
   run: ResumeImportRun;
   candidates: ResumeImportFieldCandidate[];
 }> {
+  throwIfImportStopped(input.signal);
   const outcome = await input.ctx.repository.finalizeResumeImportRun({
     savedAnswers: resumeImportSavedAnswers(input.fieldCandidates),
     profile: input.profile,
@@ -354,6 +356,7 @@ async function finalizeResumeImportRunAtRevision(input: {
     };
   }
 
+  throwIfImportStopped(input.signal);
   if (input.staleMode === "report_only") {
     return {
       ...outcome,
@@ -383,6 +386,7 @@ async function finalizeResumeImportRunAtRevision(input: {
     documentBundles: input.documentBundles,
     fieldCandidates: heldCandidates,
   });
+  throwIfImportStopped(input.signal);
   const attachedResume = await attachImportedBaseResumeAfterStaleFinalization({
     ctx: input.ctx,
     currentProfile: outcome.profile,
@@ -588,19 +592,25 @@ type PromiseSnapshot<T> =
 export const RESUME_IMPORT_CANCELLED_MESSAGE =
   "Import stopped. Your file is saved; continue manually or try it again later.";
 
+function throwIfImportStopped(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error(RESUME_IMPORT_CANCELLED_MESSAGE);
+}
+
 async function waitForImport<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) throw new Error(RESUME_IMPORT_CANCELLED_MESSAGE);
   let stop!: () => void;
   const cancelled = new Promise<never>((_resolve, reject) => {
     stop = () => reject(new Error(RESUME_IMPORT_CANCELLED_MESSAGE));
-    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
   });
   try {
-    return await Promise.race([promise, cancelled]);
+    const result = await Promise.race([promise, cancelled]);
+    throwIfImportStopped(signal);
+    return result;
   } finally {
     signal.removeEventListener("abort", stop);
   }
@@ -990,14 +1000,16 @@ async function completeDeferredVisionBranch(input: {
         adjudication: modelRolesFor(appliedTextStageRun).adjudication,
       },
     });
+    const fieldCandidates = await preserveLatestCandidateDecisions(
+      ctx,
+      runId,
+      candidates,
+    );
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run: supersededRun,
       documentBundles: [bundle],
-      fieldCandidates: await preserveLatestCandidateDecisions(
-        ctx,
-        runId,
-        candidates,
-      ),
+      fieldCandidates,
     });
   };
 
@@ -1095,14 +1107,16 @@ async function completeDeferredVisionBranch(input: {
       },
     });
 
+    const fieldCandidates = await preserveLatestCandidateDecisions(
+      ctx,
+      runId,
+      provisionalCandidates,
+    );
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
-      fieldCandidates: await preserveLatestCandidateDecisions(
-        ctx,
-        runId,
-        provisionalCandidates,
-      ),
+      fieldCandidates,
     });
 
     let reconciledCandidates = preserveCurrentCandidateDecisions(
@@ -1139,23 +1153,24 @@ async function completeDeferredVisionBranch(input: {
       runId,
       reconciledCandidates,
     );
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
       fieldCandidates: reconciledCandidates,
     });
 
-    // A stop never waits on the adjudicator: its answer is dropped.
-    const adjudicationResult = await waitForImport(
-      maybeAdjudicateResumeImportCandidates(ctx, {
+    const adjudicationResult = await maybeAdjudicateResumeImportCandidates(
+      ctx,
+      {
         profile: latestProfile,
         searchPreferences: latestSearchPreferences,
         bundle,
         runId,
         now,
         candidates: reconciledCandidates,
-      }),
-      input.signal,
+        signal: input.signal,
+      },
     );
     reconciledCandidates = preserveCurrentCandidateDecisions(
       promoteGroundedSharedMemoryCandidates(
@@ -1248,6 +1263,7 @@ async function completeDeferredVisionBranch(input: {
       const merged = keepConcurrentImportEdits(imported, current, edits);
       return finalizeResumeImportRunAtRevision({
         ctx,
+        signal: input.signal,
         expectedProfileRevision: latestProfileRevision,
         profile: merged.profile,
         searchPreferences: merged.searchPreferences,
@@ -1324,6 +1340,7 @@ async function completeDeferredVisionBranch(input: {
     });
     const currentCandidates =
       await ctx.repository.listResumeImportFieldCandidates({ runId });
+    if (input.signal?.aborted) return;
     await ctx.repository.replaceResumeImportRunArtifacts({
       run: failedRun,
       documentBundles: [bundle],
@@ -1392,6 +1409,7 @@ async function completeDeferredSharedMemoryStage(input: {
     const persistedRun =
       (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
       input.run;
+    if (input.signal?.aborted) return;
 
     if (!measured.outcome.ok) {
       await ctx.repository.upsertResumeImportRun(
@@ -1448,6 +1466,7 @@ async function completeDeferredSharedMemoryStage(input: {
       const latestRun =
         (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
         persistedRun;
+      if (input.signal?.aborted) return "skipped";
 
       if (
         !isSameStoredResumeDocument(
@@ -1522,6 +1541,7 @@ async function completeDeferredSharedMemoryStage(input: {
 
       const finalization = await finalizeResumeImportRunAtRevision({
         ctx,
+        signal: input.signal,
         expectedProfileRevision: latestProfileState.revision,
         profile: mergedWorkspace.profile,
         searchPreferences: mergedWorkspace.searchPreferences,
@@ -1541,6 +1561,7 @@ async function completeDeferredSharedMemoryStage(input: {
       const latestRun =
         (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
         persistedRun;
+      if (input.signal?.aborted) return;
       await ctx.repository.upsertResumeImportRun(
         withSharedMemoryTiming(latestRun, stageTiming, stageFallbackWarnings),
       );
@@ -1626,6 +1647,7 @@ function hasReviewableTextVisionConflict(
 async function maybeAdjudicateResumeImportCandidates(
   ctx: ProfileContext,
   input: {
+    signal: AbortSignal | undefined;
     profile: CandidateProfile;
     searchPreferences: JobSearchPreferences;
     bundle: ResumeDocumentBundle;
@@ -1640,6 +1662,7 @@ async function maybeAdjudicateResumeImportCandidates(
   providerLabel: string | null;
   errorMessage: string | null;
 }> {
+  throwIfImportStopped(input.signal);
   if (!hasReviewableTextVisionConflict(input.candidates)) {
     return {
       candidates: [...input.candidates],
@@ -1661,12 +1684,16 @@ async function maybeAdjudicateResumeImportCandidates(
   }
 
   try {
-    const result = await ctx.aiClient.adjudicateResumeImportCandidates({
-      existingProfile: input.profile,
-      existingSearchPreferences: input.searchPreferences,
-      documentBundle: input.bundle,
-      candidates: input.candidates,
-    });
+    const result = await waitForImport(
+      ctx.aiClient.adjudicateResumeImportCandidates({
+        existingProfile: input.profile,
+        existingSearchPreferences: input.searchPreferences,
+        documentBundle: input.bundle,
+        candidates: input.candidates,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+      input.signal,
+    );
     const adjudicatedCandidates = result.candidates.map((candidate, index) =>
       toCandidate(
         input.bundle,
@@ -1686,6 +1713,7 @@ async function maybeAdjudicateResumeImportCandidates(
       errorMessage: null,
     };
   } catch (error) {
+    throwIfImportStopped(input.signal);
     const message =
       error instanceof Error
         ? error.message
@@ -1983,6 +2011,7 @@ async function runResumeImportWorkflowInProcess(
     });
     const finalization = await finalizeResumeImportRunAtRevision({
       ctx,
+      signal: input.signal,
       expectedProfileRevision,
       profile: merged.profile,
       searchPreferences: merged.searchPreferences,
@@ -2003,7 +2032,8 @@ async function runResumeImportWorkflowInProcess(
       },
     });
     try {
-      await ctx.repository.upsertResumeImportRun(cachedRun);
+      if (!input.signal?.aborted)
+        await ctx.repository.upsertResumeImportRun(cachedRun);
     } catch (telemetryError) {
       console.warn(
         "Resume import cache timing could not be persisted after finalization.",
@@ -2057,6 +2087,7 @@ async function runResumeImportWorkflowInProcess(
     },
   });
 
+  throwIfImportStopped(input.signal);
   await ctx.repository.replaceResumeImportRunArtifacts({
     run,
     documentBundles: [bundle],
@@ -2064,6 +2095,7 @@ async function runResumeImportWorkflowInProcess(
   });
 
   try {
+    throwIfImportStopped(input.signal);
     const textStartedAt = new Date().toISOString();
     const textBranchStartedAtMs = performance.now();
     const visionArtifact = visionNeeded ? input.visionArtifact : null;
@@ -2116,6 +2148,7 @@ async function runResumeImportWorkflowInProcess(
       fieldCandidates: [],
     });
 
+    throwIfImportStopped(input.signal);
     const textBranchPromise: Promise<ResumeImportBranchResult> =
       (async (): Promise<ResumeImportBranchResult> => {
         const literalCandidates = readsWithoutModel(ctx)
@@ -2258,6 +2291,7 @@ async function runResumeImportWorkflowInProcess(
       canRunVision && visionArtifact && visionProvider
         ? visionProvider
             .extractResumeVision({
+              ...(input.signal ? { signal: input.signal } : {}),
               existingProfile: input.profile,
               existingSearchPreferences: input.searchPreferences,
               documentBundle: bundle,
@@ -2365,6 +2399,7 @@ async function runResumeImportWorkflowInProcess(
         ]),
       ),
     );
+    throwIfImportStopped(input.signal);
     await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
@@ -2425,7 +2460,7 @@ async function runResumeImportWorkflowInProcess(
         );
       return false;
     });
-    if (input.signal?.aborted) throw new Error(RESUME_IMPORT_CANCELLED_MESSAGE);
+    throwIfImportStopped(input.signal);
     if (!usableResumeDetails) {
       throw new Error(
         textStageTimings.some((stage) => stage.status !== "completed")
@@ -2456,16 +2491,17 @@ async function runResumeImportWorkflowInProcess(
       fieldCandidates: reconciledCandidates,
     });
 
-    const adjudicationResult = await waitForImport(
-      maybeAdjudicateResumeImportCandidates(ctx, {
+    const adjudicationResult = await maybeAdjudicateResumeImportCandidates(
+      ctx,
+      {
         profile: input.profile,
         searchPreferences: input.searchPreferences,
         bundle,
         runId,
         now,
         candidates: reconciledCandidates,
-      }),
-      input.signal,
+        signal: input.signal,
+      },
     );
     reconciledCandidates = promoteGroundedSharedMemoryCandidates(
       reconcileCandidates(
@@ -2574,6 +2610,7 @@ async function runResumeImportWorkflowInProcess(
     const atomicallyFinalizedRun = run;
     let finalization = await finalizeResumeImportRunAtRevision({
       ctx,
+      signal: input.signal,
       expectedProfileRevision,
       profile: merged.profile,
       searchPreferences: merged.searchPreferences,
@@ -2668,6 +2705,7 @@ async function runResumeImportWorkflowInProcess(
       });
       finalization = await finalizeResumeImportRunAtRevision({
         ctx,
+        signal: input.signal,
         expectedProfileRevision: retryState.revision,
         profile: retryMerged.profile,
         searchPreferences: retryMerged.searchPreferences,
@@ -2706,7 +2744,8 @@ async function runResumeImportWorkflowInProcess(
       },
     });
     try {
-      await ctx.repository.upsertResumeImportRun(measuredRun);
+      if (!input.signal?.aborted)
+        await ctx.repository.upsertResumeImportRun(measuredRun);
       run = measuredRun;
     } catch (telemetryError) {
       console.warn(

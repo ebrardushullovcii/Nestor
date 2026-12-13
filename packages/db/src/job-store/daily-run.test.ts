@@ -15,6 +15,8 @@ import {
   openJobStore,
   type JobStore,
 } from "./job-store";
+import { createResumeStore } from "./resumes";
+import { createTrackerStore } from "./tracker";
 
 const stores: JobStore[] = [];
 const tempDirs: string[] = [];
@@ -49,6 +51,353 @@ function makeJob(n: number): FoundJob {
 }
 
 describe("daily run SQLite store", () => {
+  it("keeps posting restrictions, closures and genuine writing failures distinct after restart and rechecks", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "daily-preparation-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "jobs.sqlite");
+    const store = openJobStore(file);
+    const daily = createDailyRunStore(store);
+    const cycle = daily.startCycle({ trigger: "manual", startedAtMs: 1 });
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 6 }, (_, i) => makeJob(i + 1)),
+    });
+    const [place, closed, failed, moved, queued, later] = added as [
+      number, number, number, number, number, number,
+    ];
+    daily.shortlistWave(cycle.id, added);
+    const resumes = createResumeStore(store);
+    for (const id of [place, closed, failed, queued]) {
+      const lease = resumes.startWritingLease(id, "original")!;
+      if (id === queued) resumes.finishWriting(id, null, lease);
+      else resumes.failWriting(
+        id,
+        id === place ? "The posting is region-ineligible: Only in Portugal"
+          : id === closed ? "The posting is closed: Intake ended" : "PDF error",
+        lease,
+        id === place
+          ? { postingResult: { category: "place", reason: "Only in Portugal" } }
+          : id === closed
+            ? { postingResult: { category: "closed", reason: "Intake ended" } }
+            : {},
+      );
+    }
+    store.setStage([closed, moved], "hidden");
+    daily.deferWave(cycle.id, [later]);
+    const applied = createApplicationStore(store).applyJobs(
+      { selection: { ids: [place, failed, queued] }, bulk: true, quietNeedsYou: true },
+      "confirm_before_submit",
+    );
+    expect(applied.queuedJobIds).toEqual([queued]);
+    daily.recordUnqueued(cycle.id, applied.skipped);
+    daily.updateCycle(cycle.id, { shortlistedCount: 5, appliedCount: 1 });
+    daily.finishCycle(cycle.id, { status: "completed", finishedAtMs: 2 });
+    store.sql("UPDATE resumes SET error = 'New error', posting_result_json = NULL").run();
+    store.setStage([failed], "found");
+    store.close();
+    const reopened = openJobStore(file);
+    stores.push(reopened);
+    const again = createDailyRunStore(reopened);
+    const report = again.readReport({ limit: 2 })!;
+    expect(report.total).toBe(1);
+    expect(report.preparation).toMatchObject({
+      total: 4,
+      missing: 0,
+      counts: { place: 1, closed: 1, resume_failed: 1, job_moved: 1 },
+      jobs: [
+        { jobId: place, reason: "place", detail: "Only in Portugal", source: "run" },
+        { jobId: closed, reason: "closed", detail: "Intake ended", stage: "hidden" },
+      ],
+    });
+    expect(again.readReport({ preparationOffset: 2 })?.preparation.jobs).toMatchObject([
+      { jobId: failed, reason: "resume_failed", detail: "PDF error", stage: "found" },
+      { jobId: moved, reason: "job_moved" },
+    ]);
+  });
+
+  it("keeps run totals separate from current applications after an answer, receipt and restart", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "daily-report-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "jobs.sqlite");
+    const store = openJobStore(file);
+    const daily = createDailyRunStore(store);
+    expect(daily.readReport()).toBeNull();
+    const time = Date.now();
+    const older = daily.startCycle({ trigger: "manual", startedAtMs: time });
+    daily.finishCycle(older.id, { status: "completed", finishedAtMs: time });
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 202 }, (_, i) => makeJob(i + 1)),
+    });
+    const cycle = daily.startCycle({ trigger: "scheduled", startedAtMs: time });
+    const ids = added.slice(0, 201);
+    daily.shortlistWave(cycle.id, ids);
+    const resumes = createResumeStore(store);
+    for (const id of ids) {
+      const lease = resumes.startWritingLease(id, "original")!;
+      resumes.finishWriting(id, null, lease);
+    }
+    approveOriginalResumesForTests(store, [added[201]!]);
+    const apps = createApplicationStore(store);
+    apps.applyJobs(
+      { selection: { ids: [added[201]!] } },
+      "confirm_before_submit",
+    );
+    const result = apps.applyJobs(
+      { selection: { ids }, bulk: true, quietNeedsYou: true },
+      "confirm_before_submit",
+    );
+    expect(result.queued).toBe(201);
+    expect(apps.forJobs(ids)).toHaveLength(201);
+    store
+      .sql("UPDATE applications SET state = 'needs_you' WHERE job_id = ?")
+      .run(ids[0]!);
+    daily.updateCycle(cycle.id, { appliedCount: 201, needsYouCount: 1 });
+    daily.finishCycle(cycle.id, {
+      status: "completed",
+      finishedAtMs: time + 1,
+    });
+    expect(daily.readReport()?.current).toEqual({ needs_you: 1, queued: 200 });
+    expect(daily.readReport()?.sentAfterRun).toBe(0);
+    store
+      .sql(
+        "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+      )
+      .run(time + 2, ids[0]!);
+    store
+      .sql(
+        "UPDATE applications SET state = 'stopped', posting_closed = 1 WHERE job_id = ?",
+      )
+      .run(ids[1]!);
+    store.close();
+
+    const db = openJobStore(file);
+    stores.push(db);
+    const reopened = createDailyRunStore(db);
+    const report = reopened.readReport({ limit: 2 })!;
+    expect(report.cycle).toMatchObject({
+      id: cycle.id,
+      appliedCount: 201,
+      needsYouCount: 1,
+      sentCount: 0,
+    });
+    expect(report.current).toEqual({ submitted: 1, closed: 1, queued: 199 });
+    expect(report.sentAfterRun).toBe(1);
+    expect(report.total).toBe(201);
+    const closed = reopened.readReport({ state: "closed" });
+    expect(closed?.total).toBe(201);
+    expect(closed?.applications.map((a) => a.jobId)).toEqual([ids[1]]);
+    expect(report.applications.map((a) => a.state)).toEqual([
+      "submitted",
+      "closed",
+    ]);
+    expect(
+      reopened
+        .readReport({ cycleId: cycle.id, offset: 200 })
+        ?.applications.map((a) => a.jobId),
+    ).toEqual([ids[200]]);
+    expect(report.previousCycleId).toBe(older.id);
+    expect(reopened.readReport({ cycleId: older.id })).toMatchObject({
+      nextCycleId: cycle.id,
+      previousCycleId: null,
+      total: 0,
+      applications: [],
+    });
+    expect(reopened.readReport({ cycleId: "deleted" })).toBeNull();
+  });
+
+  it("counts outstanding steps once across forms and pages, excluding unrelated work", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const time = Date.now();
+    const cycle = daily.startCycle({ trigger: "manual", startedAtMs: time });
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2, 3, 4].map((n) => makeJob(n)),
+    });
+    approveOriginalResumesForTests(store, added);
+    const apps = createApplicationStore(store);
+    apps.applyJobs({ selection: { ids: added } }, "confirm_before_submit");
+    const rows = apps.forJobs(added);
+    for (const { id } of rows.slice(0, 3)) {
+      store
+        .sql("INSERT INTO daily_run_applications VALUES (?, ?)")
+        .run(cycle.id, id);
+    }
+    store.sql("UPDATE applications SET state='needs_you'").run();
+    expect(apps.block(rows[1]!.id, 0, "Finish in your own browser")).toBe(true);
+    const link = (
+      n: number,
+      kind: string,
+      input: string,
+      indices: number[],
+      parked = false,
+    ) => {
+      store
+        .sql(
+          `INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,input,options_json,opened_at,parked_at)
+        VALUES(?,?,?,'','','Example',?,'[]',?,?)`,
+        )
+        .run(n, kind, String(n), input, time, parked ? time : null);
+      for (const i of indices)
+        store
+          .sql(
+            "INSERT INTO application_needs_you(application_id, attempt, field_key, task_id) VALUES(?,0,?,?)",
+          )
+          .run(rows[i]!.id, String(n), n);
+    };
+    link(1, "question", "text", [0, 1]);
+    link(2, "question", "file", [0]);
+    link(3, "mfa", "text", [1]);
+    link(4, "sign_in", "text", [2], true);
+    link(5, "question", "text", [3]);
+    expect(daily.readReport()?.current).toEqual({
+      needs_you: 1,
+      blocked: 1,
+      parked: 1,
+    });
+    expect(
+      daily.readReport({ state: "parked" })?.applications.map((a) => a.id),
+    ).toEqual([rows[2]!.id]);
+    expect(daily.readReport({ limit: 1, state: "blocked" })?.attention).toEqual(
+      {
+        applications: 2,
+        questions: 1,
+        files: 1,
+        browserSteps: 1,
+        parked: 1,
+      },
+    );
+    store
+      .sql("UPDATE needs_you SET resolved_at=? WHERE id IN (1,3)")
+      .run(time + 1);
+    expect(daily.readReport()?.attention).toEqual({
+      applications: 1,
+      questions: 0,
+      files: 1,
+      browserSteps: 0,
+      parked: 1,
+    });
+  });
+
+  it("reopens only deferred search hits, then honors the new verdicts", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: "old",
+      jobs: [1, 2, 3, 4].map(makeJob),
+    });
+    const [low, limited, unseen, old] = added as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    const judgments = added.map((id) => ({
+      id,
+      score: id === limited ? 91 : 14,
+      ...(id === limited
+        ? { limit: { kind: "eligibility" as const, countries: ["Canada"] } }
+        : {}),
+      summary: "Fit",
+      reasons: [],
+      gaps: [],
+    }));
+    store.sql("UPDATE jobs SET posted_at = 1 WHERE id = ?").run(old);
+    store.setFit(judgments);
+    store.syncFitContext("changed");
+    store.saveFoundJobs({ searchId: "daily", jobs: [1, 2, 4].map(makeJob) });
+    const input = { searchId: "daily", minFit: 75, postedAfterMs: 2 };
+    expect(daily.findEligibleFoundJobsForCycle(input)).toEqual([limited, low]);
+    expect(
+      store.requestDeferredFits([limited, low]).sort((a, b) => a - b),
+    ).toEqual([low, limited]);
+    store.setFit(judgments.filter(({ id }) => id === limited || id === low));
+    expect(daily.findEligibleFoundJobsForCycle(input)).toEqual([]);
+    expect(store.getJob(unseen)?.fitStale).toBe(true);
+  });
+
+  it("commits the move, ownership and count together or rolls the entire wave back", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(1)],
+    });
+    const cycle = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: Date.now(),
+    });
+    const observed: number[] = [];
+    store.onChange(({ cause }) => {
+      if (cause === "move") {
+        observed.push(daily.getCycle(cycle.id)!.shortlistedCount);
+        expect(daily.waveResumeWork(cycle.id, added).pending).toBe(1);
+      }
+    });
+    store.db
+      .exec(`CREATE TEMP TRIGGER fail_membership BEFORE INSERT ON daily_run_shortlist
+      BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
+    expect(() => daily.shortlistWave(cycle.id, added)).toThrow("write failed");
+    expect(store.getJob(added[0]!)?.stage).toBe("found");
+    expect(daily.getCycle(cycle.id)?.shortlistedCount).toBe(0);
+    expect(observed).toEqual([]);
+    store.db.exec("DROP TRIGGER fail_membership");
+    daily.shortlistWave(cycle.id, added);
+    expect(observed).toEqual([1]);
+  });
+
+  it("rechecks the send ledger and existing applications on a recovered wave", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2, 3, 4, 5].map(makeJob),
+    });
+    store.setFit(
+      added.map((id) => ({
+        id,
+        score: 90,
+        summary: "Fit",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+    const cycle = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: Date.now(),
+    });
+    daily.shortlistWave(cycle.id, added);
+    daily.recoverInterruptedCycles();
+    for (const [i, outcome] of ["submitted", "outcome_uncertain"].entries()) {
+      store
+        .sql("INSERT INTO send_outcomes(id,job_id,value) VALUES(?,?,?)")
+        .run(
+          outcome,
+          String(added[i]),
+          JSON.stringify({ outcome, idempotencyKey: outcome }),
+        );
+    }
+    store
+      .sql(
+        "INSERT INTO send_keys(id,idempotency_key,preflight_id,value) VALUES('key','armed','preflight',?)",
+      )
+      .run(JSON.stringify({ jobId: String(added[2]), status: "armed" }));
+    store
+      .sql(
+        "INSERT INTO applications(job_id,mode,state,queued_at,updated_at) VALUES(?, 'autonomous_submit', 'queued', 1, 1)",
+      )
+      .run(added[3]!);
+    expect(daily.findEligibleFoundJobsForCycle({ minFit: 65 })).toEqual([
+      added[4],
+    ]);
+    expect(daily.waveResumeWork(cycle.id, [added[3]!]).pending).toBe(0);
+  });
+
   it("persists schedule defaults and updates across database reopen", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-run-"));
     tempDirs.push(dir);
@@ -287,6 +636,49 @@ describe("daily run SQLite store", () => {
     expect(daily.countConfirmedSendsSince(dayStart)).toBe(1);
   });
 
+  it("counts a confirmation once across ledger revisions and application recovery", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(1), makeJob(2)],
+    });
+    const [sent, waiting] = added as [number, number];
+    const day = Date.UTC(2026, 11, 8);
+    const usage = () => daily.sendUsageSince(day);
+    const receipt = (outcome: string) =>
+      JSON.stringify({
+        outcome,
+        idempotencyKey: "send",
+        attemptedAt: new Date(day - 1).toISOString(),
+        verifiedAt: new Date(day).toISOString(),
+      });
+    const insert = store.sql("INSERT INTO send_outcomes VALUES (?,?,?)");
+    insert.run("yes", String(sent), receipt("submitted"));
+    expect(usage()).toEqual({ confirmed: 1, inFlight: 0 });
+    insert.run("no", String(sent), receipt("not_submitted"));
+    expect(usage()).toEqual({ confirmed: 0, inFlight: 0 });
+    store
+      .sql("INSERT INTO send_keys VALUES ('key','send','pf',?)")
+      .run(JSON.stringify({ outcomeId: "yes", outcome: "submitted" }));
+    for (const id of [sent, waiting])
+      store
+        .sql(
+          `INSERT INTO applications(job_id,mode,state,queued_at,updated_at)
+           VALUES(?, 'autonomous_submit', 'submitting', ?, ?)`,
+        )
+        .run(id, day, day);
+    expect(usage()).toEqual({ confirmed: 1, inFlight: 1 });
+    store
+      .sql(
+        "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+      )
+      .run(day, sent);
+    expect(usage()).toEqual({ confirmed: 1, inFlight: 1 });
+    expect(daily.countConfirmedSendsSince(day + 1)).toBe(0);
+  });
+
   it("upgrades an existing daily_run_schedule table lacking posted_within to default 'month'", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-run-upgrade-"));
     tempDirs.push(dir);
@@ -382,7 +774,13 @@ describe("daily run SQLite store", () => {
       .run(nowMs - 5 * dayMs, nowMs - 5 * dayMs, recentSameFit);
 
     store.setFit([
-      { id: oldGeneric, score: 98, summary: "Old generic", reasons: [], gaps: [] },
+      {
+        id: oldGeneric,
+        score: 98,
+        summary: "Old generic",
+        reasons: [],
+        gaps: [],
+      },
       { id: oldAts, score: 85, summary: "Old ATS", reasons: [], gaps: [] },
       { id: undated, score: 90, summary: "Undated", reasons: [], gaps: [] },
       {
@@ -405,5 +803,363 @@ describe("daily run SQLite store", () => {
     // oldGeneric excluded (>30d non-active-openings); recentSameFit beats undated (same fit 90, newer found_at),
     // followed by oldAts (fit 85, exempted by isActiveOpeningsJob).
     expect(eligible).toEqual([recentSameFit, undated, oldAts]);
+  });
+
+  it("recovers untouched quota-paused Daily siblings after cooldown expiry, stays gated during cooldown, and survives mid-wave defer and re-pause", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const applications = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+
+    const origin = "https://quota-site.example.test";
+    const day1Ms = Date.now() - 48 * 3_600_000;
+    const { added } = store.saveFoundJobs({
+      searchId: "search_day1",
+      jobs: [
+        {
+          ...makeJob(1),
+          company: "QuotaFirst Co",
+          url: "https://board-a.example.test/roles/1",
+          applyUrl: `${origin}/apply/1`,
+        },
+        {
+          ...makeJob(2),
+          company: "QuotaSibling Co",
+          url: "https://board-b.example.test/roles/2",
+          applyUrl: `${origin}/apply/2`,
+        },
+      ],
+    });
+    const [firstId, siblingId] = added as [number, number];
+    store.setFit([
+      { id: firstId, score: 95, summary: "Fit", reasons: [], gaps: [] },
+      { id: siblingId, score: 94, summary: "Fit", reasons: [], gaps: [] },
+    ]);
+
+    const cycle1 = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: day1Ms,
+    });
+    expect(daily.shortlistWave(cycle1.id, [firstId, siblingId])).toEqual([
+      firstId,
+      siblingId,
+    ]);
+    for (const id of [firstId, siblingId]) {
+      const lease = resumes.startWritingLease(id, "original")!;
+      resumes.finishWriting(id, null, lease);
+    }
+
+    const queued1 = applications.applyJobs(
+      {
+        selection: { ids: [firstId, siblingId] },
+        bulk: true,
+        skipEmployersWithOpenNeedsYou: true,
+        quietNeedsYou: true,
+      },
+      "autonomous_submit",
+    );
+    expect(queued1.queuedJobIds).toEqual([firstId, siblingId]);
+    expect(daily.readReport({ cycleId: cycle1.id })?.total).toBe(2);
+
+    // First job is claimed and hits site quota; sibling is paused before attempting.
+    const claimedFirst = applications.claimNext()!;
+    expect(claimedFirst.jobId).toBe(firstId);
+    const cooldown = applications.recordSiteQuotaCooldown({
+      origin,
+      quote: "Maximum 1 application per 24 hours.",
+      scope: "site",
+      resetHint: "Try again in 24 hours",
+      cooldownHours: 24,
+      sourceApplicationId: claimedFirst.id,
+      now: day1Ms,
+    });
+    expect(
+      applications.pauseQueuedForSiteQuota(
+        cooldown.origin,
+        'Paused by site application quota on quota-site.example.test: "Maximum 1 application per 24 hours." (Try again in 24 hours).',
+        claimedFirst.id,
+      ),
+    ).toBe(1);
+    applications.finishPreparation({
+      id: claimedFirst.id,
+      attempt: claimedFirst.attempt,
+      state: "stopped",
+      error:
+        "Site application quota reached: Maximum 1 application per 24 hours.",
+    });
+    daily.finishCycle(cycle1.id, {
+      status: "completed",
+      finishedAtMs: day1Ms + 1000,
+    });
+
+    // While cooldown is active (+12h), sibling is in intake (never attempted) but blocked by preGate;
+    // attempted first job is excluded from intake completely.
+    const candidatesDuringCooldown =
+      daily.findEligibleFoundJobCandidatesForCycle({ minFit: 70 });
+    expect(candidatesDuringCooldown.map((c) => c.id)).toEqual([siblingId]);
+    const activeGate = daily.createCyclePreGate({
+      nowMs: day1Ms + 12 * 3_600_000,
+    });
+    expect(activeGate.evaluate(candidatesDuringCooldown[0]!, true)).toBe(
+      "site_quota_cooldown",
+    );
+
+    // After cooldown expires (+25h), preGate allows sibling.
+    const expiredGate = daily.createCyclePreGate({
+      nowMs: day1Ms + 25 * 3_600_000,
+    });
+    expect(expiredGate.evaluate(candidatesDuringCooldown[0]!, true)).toBe(
+      "allow",
+    );
+
+    // Mid-wave deferWave releases daily_run_shortlist WITHOUT moving the quota-paused job to found
+    // or stripping its recoverability.
+    const cycle2 = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: day1Ms + 25 * 3_600_000,
+    });
+    expect(daily.shortlistWave(cycle2.id, [siblingId])).toEqual([siblingId]);
+    expect(daily.waveResumeWork(cycle2.id, [siblingId]).pending).toBe(0);
+    daily.deferWave(cycle2.id, [siblingId]);
+    expect(store.getJob(siblingId)?.stage).toBe("shortlisted");
+    expect(daily.findEligibleFoundJobsForCycle({ minFit: 70 })).toEqual([
+      siblingId,
+    ]);
+    daily.finishCycle(cycle2.id, {
+      status: "completed",
+      finishedAtMs: day1Ms + 25 * 3_600_000 + 1000,
+    });
+
+    // Next eligible cycle re-queues sibling cleanly under current mode, clears daily_run_shortlist,
+    // and preserves prior_verdict_json = null (never attempted before).
+    const cycle3 = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: day1Ms + 48 * 3_600_000,
+    });
+    expect(daily.shortlistWave(cycle3.id, [siblingId])).toEqual([siblingId]);
+    expect(
+      daily.findEligibleFoundJobsForCycle({
+        minFit: 70,
+        wave: { cycleId: cycle3.id, ids: [siblingId] },
+      }),
+    ).toEqual([siblingId]);
+    const queued3 = applications.applyJobs(
+      {
+        selection: { ids: [siblingId] },
+        bulk: true,
+        skipEmployersWithOpenNeedsYou: true,
+        quietNeedsYou: true,
+      },
+      "confirm_before_submit",
+    );
+    expect(queued3.queuedJobIds).toEqual([siblingId]);
+    expect(
+      store
+        .sql("SELECT 1 FROM daily_run_shortlist WHERE job_id = ?")
+        .get(siblingId),
+    ).toBeUndefined();
+    const requeuedApp = applications.forJobs([siblingId])[0]!;
+    expect(requeuedApp).toMatchObject({
+      state: "queued",
+      mode: "confirm_before_submit",
+      attempt: 0,
+      error: null,
+    });
+    expect(
+      store
+        .sql(
+          "SELECT prior_verdict_json, daily_run_owned, site_quota_paused FROM applications WHERE id = ?",
+        )
+        .get(requeuedApp.id),
+    ).toEqual({
+      prior_verdict_json: null,
+      daily_run_owned: 1,
+      site_quota_paused: 0,
+    });
+
+    // If a second quota hits while still unattempted in cycle 3, sibling stays recoverable again.
+    expect(
+      applications.pauseQueuedForSiteQuota(origin, "Paused by second quota."),
+    ).toBe(1);
+    expect(daily.findEligibleFoundJobsForCycle({ minFit: 70 })).toEqual([
+      siblingId,
+    ]);
+  });
+
+  it("never recovers attempted, uncertain, manual, cancelled, or user-modified jobs after site quota cooldown", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const applications = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+    const tracker = createTrackerStore(store);
+
+    const origin = "https://quota-guard.example.test";
+    const { added } = store.saveFoundJobs({
+      searchId: "search_guards",
+      jobs: Array.from({ length: 14 }, (_, idx) => ({
+        ...makeJob(idx + 1),
+        company: `GuardCo ${idx + 1}`,
+        url: `https://board.example.test/roles/${idx + 1}`,
+        applyUrl: `${origin}/apply/${idx + 1}`,
+      })),
+    });
+    const [
+      recoverable,
+      attempted,
+      uncertainLedger,
+      manualBulk,
+      stoppedWhileQueued,
+      stoppedDuringWriting,
+      movedToFound,
+      movedBackToShortlisted,
+      hiddenJob,
+      approvedResume,
+      rewrittenResume,
+      archivedTracker,
+      manuallyRetried,
+      draftEdited,
+    ] = added;
+
+    store.setFit(
+      added.map((id) => ({
+        id,
+        score: 90,
+        summary: "Fit",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+
+    const dailyIds = [
+      recoverable!,
+      attempted!,
+      uncertainLedger!,
+      stoppedWhileQueued!,
+      stoppedDuringWriting!,
+      movedToFound!,
+      movedBackToShortlisted!,
+      hiddenJob!,
+      approvedResume!,
+      rewrittenResume!,
+      archivedTracker!,
+      manuallyRetried!,
+      draftEdited!,
+    ];
+
+    const cycle1 = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: Date.now(),
+    });
+    daily.shortlistWave(cycle1.id, dailyIds);
+    // Manual job is shortlisted and bulk-applied outside Daily.
+    store.moveJobs({ selection: { ids: [manualBulk!] }, to: "shortlisted" });
+    for (const id of added) {
+      const lease = resumes.startWritingLease(id, "original")!;
+      resumes.finishWriting(id, null, lease);
+    }
+
+    applications.applyJobs(
+      {
+        selection: { ids: dailyIds },
+        bulk: true,
+        skipEmployersWithOpenNeedsYou: true,
+        quietNeedsYou: true,
+      },
+      "autonomous_submit",
+    );
+    applications.applyJobs(
+      { selection: { ids: [manualBulk!] }, bulk: true },
+      "autonomous_submit",
+    );
+
+    // 1. User/Daily cancels one queued job before quota hits.
+    const stoppedApp = applications.forJobs([stoppedWhileQueued!])[0]!;
+    expect(applications.stop(stoppedApp.id)).toBe(true);
+
+    // 2. One job is actually claimed/attempted (attempt=1) and finishes with quota error.
+    const attemptedApp = applications.forJobs([attempted!])[0]!;
+    store
+      .sql(
+        "UPDATE applications SET state = 'running', attempt = 1 WHERE id = ?",
+      )
+      .run(attemptedApp.id);
+    applications.finishPreparation({
+      id: attemptedApp.id,
+      attempt: 1,
+      state: "stopped",
+      error: "Site application quota reached.",
+    });
+
+    // Pause all remaining queued jobs for site quota.
+    applications.pauseQueuedForSiteQuota(
+      origin,
+      'Paused by site application quota on quota-guard.example.test: "Limit reached."',
+    );
+
+    // 3. Uncertain send recorded in durable send ledger.
+    store
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        "out_uncertain",
+        String(uncertainLedger!),
+        JSON.stringify({
+          outcome: "outcome_uncertain",
+          idempotencyKey: "k_uncertain",
+        }),
+      );
+
+    // 4. User moves jobs / edits resume / approves / archives tracker after quota pause.
+    store.moveJobs({ selection: { ids: [movedToFound!] }, to: "found" });
+    store.moveJobs({
+      selection: { ids: [movedBackToShortlisted!] },
+      to: "found",
+    });
+    store.moveJobs({
+      selection: { ids: [movedBackToShortlisted!] },
+      to: "shortlisted",
+    });
+    store.moveJobs({ selection: { ids: [hiddenJob!] }, to: "hidden" });
+    resumes.approve(approvedResume!, null);
+    resumes.setLevel(rewrittenResume!, "light");
+    tracker.setArchived([archivedTracker!], true);
+    // Explicit manual retry clears daily ownership even if paused again by site quota.
+    const manualRetryApp = applications.forJobs([manuallyRetried!])[0]!;
+    expect(
+      applications.retryPreparation(manualRetryApp.id, manualRetryApp.attempt),
+    ).toBe(true);
+    expect(
+      applications.pauseQueuedForSiteQuota(
+        origin,
+        "Paused after manual retry.",
+      ),
+    ).toBe(1);
+    // A resume draft edit (resume_changes trigger) removes the job from unattended Daily recovery.
+    store
+      .sql(
+        `INSERT INTO resume_changes (job_id, before_json, before_stage, after_stage, expected_updated_at)
+         VALUES (?, '{}', 'shortlisted', 'shortlisted', '2026-12-12T00:00:00.000Z')`,
+      )
+      .run(draftEdited!);
+
+    // 5. Another quota-paused job enters a later cycle's wave, then user stops Daily during writing_resumes.
+    const cycle2 = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: Date.now() + 1000,
+    });
+    expect(daily.shortlistWave(cycle2.id, [stoppedDuringWriting!])).toEqual([
+      stoppedDuringWriting!,
+    ]);
+    daily.updateCycle(cycle2.id, { phase: "stopping" });
+    daily.finishCycle(cycle2.id, {
+      status: "stopped",
+      finishedAtMs: Date.now() + 2000,
+    });
+
+    // Only the untouched Daily job remains eligible.
+    expect(daily.findEligibleFoundJobsForCycle({ minFit: 70 })).toEqual([
+      recoverable!,
+    ]);
   });
 });

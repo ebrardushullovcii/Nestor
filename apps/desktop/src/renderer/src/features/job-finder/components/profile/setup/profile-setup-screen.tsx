@@ -65,6 +65,8 @@ import {
   getUnreadImportSetupSteps,
 } from "./profile-setup-import-sections";
 import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
+import { AiConnectionStatus } from "../../ai-connection-status";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "../../../lib/job-finder-route-hrefs";
 
 // Guided setup is always one column: the step editor owns the full width and
 // the review queue renders full-width beneath it. A second column used to
@@ -580,6 +582,11 @@ export function ProfileSetupScreen(props: {
                 ? "Your profile is what Job Finder searches and applies with."
                 : "Work through each step; you can return to any step later."
             }
+          />
+
+          <AiConnectionStatus
+            onOpenSettings={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
+            surface="setup"
           />
 
           {isPristineSetup ? null : (

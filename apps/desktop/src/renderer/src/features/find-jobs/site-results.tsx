@@ -1,8 +1,12 @@
 import { siteDisplayName } from "./site-display-name";
 import { ChevronDown } from "lucide-react";
+import { Link } from "react-router-dom";
+import { sourceReviewHref } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import { AskAssistantButton } from "@renderer/features/job-finder/assistant/ask-assistant-button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   JobSearchSourcePage,
+  JobSearchSourceQuery,
   JobSearchSourceState,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -79,25 +83,56 @@ function failureReason(message: string | null): string {
   }).sentence;
 }
 
+interface PostingReads {
+  fullReads?: number | null | undefined;
+  partialReads?: number | null | undefined;
+  failedReads?: number;
+}
+
+function postingReads(source: PostingReads): string[] {
+  return [
+    ...(source.fullReads == null
+      ? []
+      : [`${plural(source.fullReads, "full posting")} read`]),
+    ...(source.partialReads
+      ? [`${plural(source.partialReads, "posting")} read in part`]
+      : []),
+    ...(source.failedReads
+      ? [`${plural(source.failedReads, "page")} couldn’t be read`]
+      : []),
+  ];
+}
+
 /**
  * Explicit read-vs-kept summary for one searched site row so scanning many
  * listings with zero matching jobs clearly shows what was read vs kept.
  */
-export function describeSiteSummaryCounts(source: {
-  cards: number;
-  added: number;
-  merged?: number | null | undefined;
-  related?: number;
-  hidden?: number;
-}): string {
+export function describeSiteSummaryCounts(
+  source: PostingReads & {
+    cards: number;
+    added: number;
+    seen?: number;
+    merged?: number | null | undefined;
+    related?: number;
+    hidden?: number;
+  },
+): string {
   const merged = source.merged ?? 0;
   const related = source.related ?? 0;
   return [
-    `${plural(source.cards, "listing")} read`,
+    ...(source.failedReads || source.partialReads
+      ? [`${plural(source.cards, "listing")} found`, ...postingReads(source)]
+      : [`${plural(source.cards, "listing")} read`]),
     ...(source.added > 0 ? [`${plural(source.added, "new job")} kept`] : []),
     ...(merged > 0 ? [`${merged.toLocaleString()} matching updated`] : []),
     ...(source.added === 0 && merged === 0
-      ? [related > 0 ? plural(related, "related listing") : "0 matching kept"]
+      ? [
+          related > 0
+            ? plural(related, "related listing")
+            : source.seen
+              ? `${source.seen.toLocaleString()} seen before`
+              : "0 matching kept",
+        ]
       : []),
     ...(source.hidden
       ? [`${source.hidden.toLocaleString()} hidden for you`]
@@ -121,15 +156,7 @@ export function describeCounts(source: {
     `${source.related.toLocaleString()} ${source.related === 1 ? "match" : "matches"} for your search`,
     `${source.unrelated.toLocaleString()} not a match`,
     `${source.seen.toLocaleString()} found before`,
-    ...(source.fullReads == null
-      ? []
-      : [`${plural(source.fullReads, "full posting")} read`]),
-    ...(source.partialReads
-      ? [`${plural(source.partialReads, "posting")} read in part`]
-      : []),
-    ...(source.failedReads
-      ? [`${plural(source.failedReads, "page")} couldn’t be read`]
-      : []),
+    ...postingReads(source),
   ].join(" · ");
 }
 
@@ -147,11 +174,14 @@ export function SiteResults(props: {
   const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
   const open = placement !== null;
   const [text, setText] = useState("");
+  const [outcome, setOutcome] = useState<JobSearchSourceQuery["outcome"]>(null);
   const [state, setState] = useState<JobSearchSourceState["state"] | null>(
     props.showFailures ? "failed" : null,
   );
   useEffect(() => {
     setState(props.showFailures ? "failed" : null);
+    setOutcome(null);
+    setText("");
   }, [props.searchId, props.showFailures]);
   useEffectWhileKeptRouteShown(() => () => setPlacement(null), []);
   useEffect(() => {
@@ -186,7 +216,7 @@ export function SiteResults(props: {
   useEffect(() => {
     setCursors([0]);
     setIndex(0);
-  }, [props.searchId, text, state]);
+  }, [props.searchId, text, state, outcome]);
   const after = cursors[index] ?? 0;
   useEffect(() => {
     if (!open) return;
@@ -196,6 +226,7 @@ export function SiteResults(props: {
         searchId: props.searchId,
         text,
         state,
+        outcome,
         after,
         limit: 25,
       })
@@ -216,7 +247,8 @@ export function SiteResults(props: {
     return () => {
       live = false;
     };
-  }, [open, props.searchId, props.revision, text, state, after]);
+  }, [open, props.searchId, props.revision, text, state, outcome, after]);
+  const summary = page.overview;
   return (
     <>
       <Button
@@ -259,6 +291,17 @@ export function SiteResults(props: {
           className="grid min-w-0 gap-3"
           aria-label="Per-site search results"
         >
+          <AskAssistantButton
+            className="w-fit max-w-full"
+            label="Explain my search results"
+            mention={{
+              kind: "run",
+              id: props.searchId,
+              label: "This job search",
+            }}
+            onOpen={() => setPlacement(null)}
+            prompt="Explain what limited this search and how I can find more good matches. Check which sites were fully read, what was new or already saved, and where the strong matches and applications came from over the last 30 days. Distinguish unclear eligibility from an actual conflict. Recommend concrete next steps without changing anything."
+          />
           <div className="flex gap-2">
             <Input
               aria-label="Find a searched site"
@@ -284,10 +327,55 @@ export function SiteResults(props: {
               <option value="needs_you">Needs you</option>
               <option value="failed">Could not read</option>
               <option value="partial">More to read</option>
+              <option value="stopped">Stopped</option>
+              <option value="waiting">Waiting</option>
               <option value="done">Done</option>
               <option value="searching">Working</option>
             </select>
           </div>
+          {summary && !error ? (
+            <div className="grid gap-2 text-xs" data-source-overview>
+              <p aria-live="polite">
+                <strong className="text-foreground">
+                  {plural(summary.newJobs, "new job")} from{" "}
+                  {summary.addingSites.toLocaleString()} of{" "}
+                  {plural(summary.sites, "site")}.
+                </strong>{" "}
+                {summary.seenWithoutAdditions > 0
+                  ? `${plural(summary.seenWithoutAdditions, "site")} had listings you’d seen before and no new jobs.`
+                  : null}
+              </p>
+              <div
+                role="group"
+                aria-label="Site outcomes"
+                className="flex flex-wrap gap-1"
+              >
+                {(
+                  [
+                    [null, "All", summary.sites],
+                    ["added", "Added jobs", summary.addingSites],
+                    [
+                      "no_additions",
+                      "No additions",
+                      summary.sites - summary.addingSites,
+                    ],
+                    ["unfinished", "Unfinished", summary.unfinishedSites],
+                  ] as const
+                ).map(([value, label, count]) => (
+                  <Button
+                    key={label}
+                    type="button"
+                    size="xs"
+                    variant={value === outcome ? "primary" : "outline"}
+                    aria-pressed={value === outcome}
+                    onClick={() => setOutcome(value)}
+                  >
+                    {label} {count.toLocaleString()}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           {error || more.error ? (
             <p role="alert">{error ?? more.error}</p>
           ) : null}
@@ -324,6 +412,18 @@ export function SiteResults(props: {
                     {source.url}
                   </p>
                   <p className="mt-1">{describeCounts(source)}</p>
+                  <Link
+                    className="mt-1 inline-block rounded-(--radius-small) font-medium text-(--link) hover:underline focus-ring"
+                    to={sourceReviewHref([
+                      {
+                        id: source.sourceId,
+                        label: siteDisplayName(source.label, source.url),
+                      },
+                    ])}
+                    onClick={() => setPlacement(null)}
+                  >
+                    Review saved jobs in Found · All dates
+                  </Link>
                   {source.state === "failed" ? (
                     <p className="mt-1">{failureReason(source.message)}</p>
                   ) : source.message ? (

@@ -1,16 +1,74 @@
-import { createConnectionIdleTimeout } from "@nestor/core";
+import type { AssistantHandleStore, AssistantTurnSession } from "../tool-kit";
 import {
+  hasStructuredAtsPostingAdapter,
+  listsOnlyActiveOpeningsForUrl,
+  readStructuredAtsPosting,
+} from "@nestor/browser-agent/public-board-feed";
+import {
+  extractListingDetailFromHtml,
+  htmlToPlainText,
+  publishedWorkFacts,
+} from "@nestor/browser-agent/listing-detail-extraction";
+import { createConnectionIdleTimeout } from "@nestor/core";
+import { normalizeJobIdentityUrl } from "@nestor/job-list-policy/identity";
+import {
+  DiscoveryPageReadError,
+  JobPostingSchema,
+  JobSiteSchema,
   canonicalJobSiteUrl,
   jobSiteLabel,
   siteComparisonKey,
   type JobDiscoveryTarget,
+  type JobPosting,
+  type ListingSearchReader,
 } from "@nestor/contracts";
 import {
   collectPublicProviderJobs,
   inferSourceIntelligenceFromTarget,
 } from "../../internal/workspace-source-intelligence";
 
-export interface JobSourceProbeResult {
+interface SourceJob {
+  title: string;
+  /** Published body retained separately from the list of openings. */
+  description?: string;
+  location: string | null;
+  url: string | null;
+  company: string | null;
+  postedAt?: string | null;
+  department?: string | null;
+  employmentType?: string | null;
+  /** Visible row accompanying a published record at the same address. */
+  pageContext?: string;
+  workFacts?: Record<string, unknown>;
+  sourceJobId?: string;
+  unverified?: boolean;
+}
+
+interface SourcePageLink {
+  kind: "inventory_card" | "portal" | "directory" | "link" | "iframe";
+  url: string;
+  label: string;
+  context?: string;
+  companyHint?: string;
+  locationHint?: string;
+  postedAt?: string;
+  providerTarget?: "posting" | "board";
+  sourceJobId?: string;
+  listingText?: string;
+}
+
+interface ProbeEvidence {
+  reusedThisTurn?: boolean;
+  evidence: "feed" | "page" | null;
+  feed?: {
+    url: string | null;
+    statusCode: number | null;
+    warning: string | null;
+  };
+  sampleJobs: SourceJob[];
+  pageLinks?: SourcePageLink[];
+  pageControls?: string[];
+  htmlTruncated?: boolean;
   url: string;
   canonicalUrl: string | null;
   reachable: boolean;
@@ -21,8 +79,12 @@ export interface JobSourceProbeResult {
   sampleLocations: string[];
   antiBotDetected: boolean;
   antiBotReason: string | null;
-  alreadyAdded: boolean;
   error: string | null;
+}
+
+export interface JobSourceProbeResult extends ProbeEvidence {
+  alreadyAdded: boolean;
+  existingUrls: string[];
 }
 
 export interface ProbedSourceFacts {
@@ -33,11 +95,6 @@ export interface ProbedSourceFacts {
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_PROBE_CONCURRENCY = 6;
-const MAX_HTML_PROBE_BYTES = 256 * 1024;
-const MAX_SAMPLE_ITEMS = 8;
-const MAX_CACHED_CONVERSATIONS = 50;
-const MAX_CACHED_URLS_PER_CONVERSATION = 200;
-
 const PROBE_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -90,29 +147,21 @@ const BLOCKED_STATUS_ANTI_BOT_PATTERNS: readonly {
   { reason: "body:recaptcha", pattern: /\bg-recaptcha\b/iu },
 ];
 
-const probeCacheByConversation = new Map<
-  string,
+// The host already owns one handle store per conversation. Expire facts
+// with that conversation, without evicting earlier URLs from a large batch.
+const probeCacheByConversation = new WeakMap<
+  AssistantHandleStore,
   Map<string, ProbedSourceFacts>
 >();
 
 export function rememberProbedJobSources(
-  conversationId: string,
+  handles: AssistantHandleStore,
   results: readonly JobSourceProbeResult[],
 ): void {
-  if (!conversationId) return;
-  let bucket = probeCacheByConversation.get(conversationId);
-  if (bucket) {
-    // Refresh conversation recency for LRU eviction.
-    probeCacheByConversation.delete(conversationId);
-    probeCacheByConversation.set(conversationId, bucket);
-  } else {
-    if (probeCacheByConversation.size >= MAX_CACHED_CONVERSATIONS) {
-      const oldestKey = probeCacheByConversation.keys().next().value;
-      if (oldestKey !== undefined) probeCacheByConversation.delete(oldestKey);
-    }
-    bucket = new Map();
-    probeCacheByConversation.set(conversationId, bucket);
-  }
+  const bucket =
+    probeCacheByConversation.get(handles) ??
+    new Map<string, ProbedSourceFacts>();
+  probeCacheByConversation.set(handles, bucket);
   for (const item of results) {
     if (!item.canonicalUrl) continue;
     const facts: ProbedSourceFacts = {
@@ -120,28 +169,20 @@ export function rememberProbedJobSources(
       detectedProvider: item.detectedProvider,
       sampleJobCount: item.sampleJobCount,
     };
-    const keys = new Set([
-      siteComparisonKey(item.canonicalUrl),
-      siteComparisonKey(item.url),
-    ]);
-    for (const key of keys) {
-      bucket.delete(key);
-      bucket.set(key, facts);
-      if (bucket.size > MAX_CACHED_URLS_PER_CONVERSATION) {
-        const oldest = bucket.keys().next().value;
-        if (oldest !== undefined) bucket.delete(oldest);
-      }
-    }
+    bucket.set(item.canonicalUrl, facts);
+    bucket.set(canonicalJobSiteUrl(item.url) ?? item.url, facts);
   }
 }
 
 export function lookupProbedJobSource(
-  conversationId: string,
+  handles: AssistantHandleStore,
   url: string,
 ): ProbedSourceFacts | null {
-  const bucket = probeCacheByConversation.get(conversationId);
-  if (!bucket) return null;
-  return bucket.get(siteComparisonKey(url)) ?? null;
+  return (
+    probeCacheByConversation
+      .get(handles)
+      ?.get(canonicalJobSiteUrl(url) ?? url) ?? null
+  );
 }
 
 function buildProbeTarget(canonicalUrl: string): JobDiscoveryTarget {
@@ -170,29 +211,22 @@ export function detectProviderKeyForUrl(canonicalUrl: string): string | null {
   return intelligence.provider?.key ?? null;
 }
 
-/**
- * Source-generic provider + board identifier key (e.g. `greenhouse:acme`)
- * derived from existing capability rules so host aliases for the same board
- * deduplicate cleanly.
- */
+/** Only collapse provider host aliases for the same feed and same page.
+ * The provider identifier alone can describe a whole platform or tenant. */
 export function providerBoardKeyForUrl(url: string): string | null {
   const canonical = canonicalJobSiteUrl(url);
   if (!canonical) return null;
-  const intelligence = inferSourceIntelligenceFromTarget({
+  const { provider } = inferSourceIntelligenceFromTarget({
     target: buildProbeTarget(canonical),
     currentArtifact: null,
   });
-  const provider = intelligence.provider;
-  if (!provider || provider.key === "other") return null;
-  const identifier = (
-    provider.boardToken ??
-    provider.boardSlug ??
-    provider.providerIdentifier
-  )
-    ?.trim()
-    .toLowerCase();
-  if (!identifier) return null;
-  return `${provider.key.toLowerCase()}:${identifier}`;
+  if (!provider?.publicApiUrlTemplate) return null;
+  const page = new URL(canonical);
+  page.hostname = "alias.invalid";
+  return JSON.stringify([
+    siteComparisonKey(provider.publicApiUrlTemplate),
+    siteComparisonKey(page.href),
+  ]);
 }
 
 function composeAbortSignals(
@@ -219,56 +253,40 @@ function composeAbortSignals(
   };
 }
 
-function uniqueLimited(
-  values: readonly (string | null | undefined)[],
-  limit: number,
-): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of values) {
-    const cleaned = raw?.replace(/\s+/gu, " ").trim() ?? "";
-    if (!cleaned || cleaned.toLowerCase() === "unknown") continue;
-    const key = cleaned.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(cleaned);
-    if (out.length >= limit) break;
-  }
-  return out;
+function jobSamples(sampleJobs: SourceJob[], sampleJobCount: number | null) {
+  return {
+    sampleJobCount,
+    sampleJobs,
+    sampleTitles: [...new Set(sampleJobs.map((job) => job.title))],
+    sampleLocations: [
+      ...new Set(
+        sampleJobs.flatMap((job) =>
+          job.location && job.location.toLowerCase() !== "unknown"
+            ? [job.location]
+            : [],
+        ),
+      ),
+    ],
+  };
 }
 
-async function readBoundedText(
+// Careers pages can put the entire list after large styles or hydration data.
+// Keep reporting connection progress through the last chunk.
+async function readPageText(
   response: Response,
-  maxBytes: number,
   onProgress: () => void,
 ): Promise<string> {
-  if (!response.body) {
-    const text = await response.text();
-    onProgress();
-    return text.slice(0, maxBytes);
-  }
+  if (!response.body) return response.text();
   const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: false });
-  let bytesRead = 0;
+  const decoder = new TextDecoder();
   let text = "";
   try {
     for (;;) {
       const chunk = await reader.read();
       onProgress();
-      if (chunk.done) break;
-      const value = chunk.value;
-      if (!value || value.byteLength === 0) continue;
-      const remaining = maxBytes - bytesRead;
-      if (value.byteLength >= remaining) {
-        text += decoder.decode(value.subarray(0, remaining), { stream: false });
-        await reader.cancel().catch(() => undefined);
-        return text;
-      }
-      bytesRead += value.byteLength;
-      text += decoder.decode(value, { stream: true });
+      if (chunk.done) return text + decoder.decode();
+      text += decoder.decode(chunk.value, { stream: true });
     }
-    text += decoder.decode();
-    return text;
   } finally {
     reader.releaseLock();
   }
@@ -340,27 +358,37 @@ function formatJsonLdLocation(node: Record<string, unknown>): string | null {
       parts.push(loc.name.trim());
     }
   }
-  if (/telecommute/iu.test(locationType)) {
-    const applicantLoc = asRecord(node.applicantLocationRequirements);
-    const region =
-      typeof applicantLoc?.name === "string" && applicantLoc.name.trim()
-        ? `Remote (${applicantLoc.name.trim()})`
-        : "Remote";
-    if (!parts.some((part) => /\bremote\b/iu.test(part))) {
-      parts.unshift(region);
-    }
+  const requirements = node.applicantLocationRequirements;
+  if (requirements || /telecommute/iu.test(locationType)) {
+    const regions = (
+      Array.isArray(requirements) ? requirements : [requirements]
+    )
+      .map((item) => (typeof item === "string" ? item : asRecord(item)?.name))
+      .filter(
+        (name): name is string => typeof name === "string" && !!name.trim(),
+      );
+    if (/telecommute/iu.test(locationType))
+      parts.unshift(
+        regions.length ? `Remote (${regions.join(", ")})` : "Remote",
+      );
+    else if (regions.length)
+      parts.push(`Applicant location requirements: ${regions.join(", ")}`);
   }
   return parts.length > 0 ? parts.join("; ") : null;
 }
 
+// Keep the original record for the listing reader without copying every
+// publisher field into the Assistant's index of openings.
+const publishedRecords = new WeakMap<SourceJob, Record<string, unknown>>();
+
 function collectJsonLdJobPostings(
   value: unknown,
-  out: { title: string; location: string | null }[],
-  depth = 0,
+  out: SourceJob[],
+  itemUrl?: string,
 ): void {
-  if (depth > 6 || !value) return;
+  if (!value) return;
   if (Array.isArray(value)) {
-    for (const entry of value) collectJsonLdJobPostings(entry, out, depth + 1);
+    for (const entry of value) collectJsonLdJobPostings(entry, out);
     return;
   }
   const node = asRecord(value);
@@ -374,26 +402,57 @@ function collectJsonLdJobPostings(
   if (types.some((type) => type.toLowerCase() === "jobposting")) {
     const title = typeof node.title === "string" ? node.title.trim() : "";
     if (title) {
-      out.push({ title, location: formatJsonLdLocation(node) });
+      const company =
+        asRecord(node.hiringOrganization)?.name ?? node.hiringOrganization;
+      const identifier = asRecord(node.identifier)?.value ?? node.identifier;
+      const workFacts = publishedWorkFacts(node);
+      const page = asRecord(node.mainEntityOfPage);
+      const address = [
+        node.url,
+        itemUrl,
+        page?.url,
+        page?.["@id"],
+        node.mainEntityOfPage,
+        node["@id"],
+      ].find(
+        (value): value is string =>
+          typeof value === "string" &&
+          !!value.trim() &&
+          !value.trim().startsWith("#"),
+      );
+      const job: SourceJob = {
+        title,
+        ...(Object.keys(workFacts).length ? { workFacts } : {}),
+        ...(typeof identifier === "number" || typeof identifier === "string"
+          ? { sourceJobId: String(identifier) }
+          : {}),
+        location: formatJsonLdLocation(node),
+        ...(typeof node.description === "string" && node.description.trim()
+          ? { description: node.description }
+          : {}),
+        company: typeof company === "string" ? company : null,
+        url: address?.trim() ?? null,
+        postedAt: typeof node.datePosted === "string" ? node.datePosted : null,
+      };
+      publishedRecords.set(job, node);
+      out.push(job);
     }
   }
-  if (node["@graph"]) {
-    collectJsonLdJobPostings(node["@graph"], out, depth + 1);
-  }
-  if (node.itemListElement) {
-    collectJsonLdJobPostings(node.itemListElement, out, depth + 1);
-  }
+  if (node.item)
+    collectJsonLdJobPostings(
+      node.item,
+      out,
+      typeof node.url === "string" ? node.url : undefined,
+    );
+  for (const key of ["@graph", "mainEntity", "itemListElement"])
+    if (node[key]) collectJsonLdJobPostings(node[key], out);
 }
 
 /** Extracts factual schema.org JobPosting items from HTML JSON-LD blocks when present. */
-export function extractJsonLdJobSamples(html: string): {
-  sampleJobCount: number | null;
-  sampleTitles: string[];
-  sampleLocations: string[];
-} {
-  const postings: { title: string; location: string | null }[] = [];
+export function extractJsonLdJobSamples(html: string, pageUrl?: string) {
+  const postings: SourceJob[] = [];
   const scriptPattern =
-    /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/giu;
+    /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script\s*>/giu;
   for (const match of html.matchAll(scriptPattern)) {
     const raw = match[1]?.trim();
     if (!raw) continue;
@@ -404,43 +463,158 @@ export function extractJsonLdJobSamples(html: string): {
       // Ignore malformed JSON-LD blocks on external pages.
     }
   }
-  if (postings.length === 0) {
-    return { sampleJobCount: null, sampleTitles: [], sampleLocations: [] };
+  for (const item of postings) {
+    if (!item.url || !pageUrl) continue;
+    try {
+      const { href } = new URL(item.url, pageUrl);
+      item.url = canonicalJobSiteUrl(href) ? href : null;
+    } catch {
+      item.url = null;
+    }
   }
+  return jobSamples(postings, postings.length || null);
+}
+
+async function pageEvidence(html: string, url: string) {
+  const samples = extractJsonLdJobSamples(html, url);
+  const { readSourcePageHtml } = await import("@nestor/browser-agent");
+  const { inventory, links, controls } = readSourcePageHtml(html, url);
+  // A link to a provider is evidence about that destination, not the host
+  // page's identity. Do not fetch it or merge its board with the input site.
+  const published = new Map(samples.sampleJobs.map((job) => [job.url, job]));
+  const destinations = new Map<string, SourcePageLink>();
+  const remember = (item: SourcePageLink) => {
+    if (
+      item.url === url ||
+      published.has(item.url) ||
+      !canonicalJobSiteUrl(item.url)
+    )
+      return;
+    const previous = destinations.get(item.url);
+    if (previous) {
+      if (!previous.label) previous.label = item.label;
+      if (!previous.context && item.context) previous.context = item.context;
+      return;
+    }
+    if (hasStructuredAtsPostingAdapter(item.url))
+      item.providerTarget = "posting";
+    else if (listsOnlyActiveOpeningsForUrl(item.url))
+      item.providerTarget = "board";
+    destinations.set(item.url, item);
+  };
+  for (const card of inventory.cards) {
+    const record = published.get(card.url);
+    if (record) {
+      record.location ??= card.locationHint ?? null;
+      record.company ??= card.companyHint ?? null;
+      record.postedAt ??= card.postedAt ?? null;
+      if (card.sourceJobId) record.sourceJobId ??= card.sourceJobId;
+      continue;
+    }
+    remember({
+      kind: "inventory_card",
+      url: card.url,
+      label: card.title,
+      ...(card.sourceJobId ? { sourceJobId: card.sourceJobId } : {}),
+      ...(card.listingText ? { listingText: card.listingText } : {}),
+      ...(card.companyHint ? { companyHint: card.companyHint } : {}),
+      ...(card.locationHint ? { locationHint: card.locationHint } : {}),
+      ...(card.postedAt ? { postedAt: card.postedAt } : {}),
+      ...(card.text !== card.title ? { context: card.text } : {}),
+    });
+  }
+  const portals = new Set(inventory.portals);
+  for (const { url, label } of links) {
+    if (portals.has(url)) remember({ kind: "portal", label, url });
+  }
+  for (const entry of inventory.directoryEntries)
+    remember({ kind: "directory", ...entry });
+  for (const { label, url, frame, context } of links) {
+    const record = published.get(url);
+    if (record && context) record.pageContext ??= context;
+    remember({
+      kind: frame ? "iframe" : "link",
+      label,
+      url,
+      ...(context ? { context } : {}),
+    });
+  }
+  const pageLinks = [...destinations.values()].sort(
+    (a, b) => Number(!!b.providerTarget) - Number(!!a.providerTarget),
+  );
   return {
-    sampleJobCount: postings.length,
-    sampleTitles: uniqueLimited(
-      postings.map((item) => item.title),
-      MAX_SAMPLE_ITEMS,
-    ),
-    sampleLocations: uniqueLimited(
-      postings.map((item) => item.location),
-      MAX_SAMPLE_ITEMS,
-    ),
+    ...jobSamples(samples.sampleJobs, samples.sampleJobCount),
+    pageLinks,
+    pageControls: controls,
   };
 }
 
-function isAlreadyAddedUrl(
-  existingKeys: ReadonlySet<string>,
-  existingBoardKeys: ReadonlySet<string>,
-  ...urls: readonly string[]
-): boolean {
-  for (const url of urls) {
-    if (existingKeys.has(siteComparisonKey(url))) return true;
-    const boardKey = providerBoardKeyForUrl(url);
-    if (boardKey && existingBoardKeys.has(boardKey)) return true;
-  }
-  return false;
+function sourceKeys(url: string) {
+  const board = providerBoardKeyForUrl(url);
+  return board ? [siteComparisonKey(url), board] : [siteComparisonKey(url)];
 }
 
-async function probePublicAtsFeed(input: {
+type PublicRead = (
+  kind: "feed" | "page",
+  url: string,
+  load: () => Promise<ProbeEvidence>,
+) => Promise<ProbeEvidence>;
+
+// A session belongs to one turn. The conversation's handles outlive it.
+// Store public observations only, before matching against the person's sites.
+const turnReads = new WeakMap<
+  AssistantTurnSession,
+  Map<string, Promise<ProbeEvidence>>
+>();
+
+function researchReader(
+  session: AssistantTurnSession,
+  refresh: boolean,
+): PublicRead {
+  const reads =
+    turnReads.get(session) ?? new Map<string, Promise<ProbeEvidence>>();
+  turnReads.set(session, reads);
+  const refreshed = new Set<string>();
+  return async (kind, url, load) => {
+    const key = `${kind}:${url}`;
+    const prior = reads.get(key);
+    if (prior && (!refresh || refreshed.has(key))) {
+      return { ...(await prior), reusedThisTurn: true };
+    }
+    refreshed.add(key);
+    const pending = load();
+    reads.set(key, pending);
+    let result: ProbeEvidence | undefined;
+    try {
+      result = await pending;
+      return result;
+    } finally {
+      // A failed or superseded request must never displace a newer refresh.
+      if (
+        reads.get(key) === pending &&
+        (!result?.reachable ||
+          result.antiBotDetected ||
+          result.feed?.warning ||
+          session.signal.aborted ||
+          result.evidence !== kind)
+      )
+        reads.delete(key);
+    }
+  };
+}
+
+interface ProbeInput {
+  read?: PublicRead | undefined;
   rawUrl: string;
-  canonicalUrl: string;
-  existingKeys: ReadonlySet<string>;
-  existingBoardKeys: ReadonlySet<string>;
   signal?: AbortSignal | undefined;
   timeoutMs: number;
-}): Promise<JobSourceProbeResult | null> {
+  /** Only a deliberate save requests records. Keep them out of probe JSON. */
+  selection?: Map<string, JobPosting | null>;
+}
+
+async function probePublicAtsFeed(
+  input: ProbeInput & { canonicalUrl: string },
+): Promise<ProbeEvidence | null> {
   const target = buildProbeTarget(input.canonicalUrl);
   const intelligence = inferSourceIntelligenceFromTarget({
     target,
@@ -450,93 +624,78 @@ async function probePublicAtsFeed(input: {
   if (!provider || provider.apiAvailability !== "available") {
     return null;
   }
-  const alreadyAdded = isAlreadyAddedUrl(
-    input.existingKeys,
-    input.existingBoardKeys,
-    input.canonicalUrl,
-    input.rawUrl,
-  );
-  const collected = await collectPublicProviderJobs({
-    target,
-    artifact: { intelligence },
-    source: "target_site",
-    ...(input.signal ? { signal: input.signal } : {}),
-    timeoutMs: input.timeoutMs,
-    prepareForDiscovery: false,
-  });
+  const collectFeed = async (): Promise<ProbeEvidence> => {
+    const collected = await collectPublicProviderJobs({
+      target,
+      artifact: { intelligence },
+      source: "target_site",
+      ...(input.signal ? { signal: input.signal } : {}),
+      timeoutMs: input.timeoutMs,
+      prepareForDiscovery: false,
+    });
 
-  if (typeof collected.httpStatus === "number") {
+    const feed = {
+      url: provider.publicApiUrlTemplate ?? null,
+      statusCode: collected.httpStatus ?? null,
+      warning: collected.warning,
+    };
+    // pagesCovered counts requests attempted, including failed fetches.
+    const failed = collected.warning !== null && collected.jobs.length === 0;
+    const jobs: SourceJob[] = [];
+    for (const job of collected.jobs) {
+      if (input.selection) {
+        if (input.selection.get(job.canonicalUrl) === null)
+          input.selection.set(job.canonicalUrl, job);
+        continue;
+      }
+      jobs.push({
+        title: job.title,
+        ...(job.description && job.description !== job.title
+          ? { description: job.description }
+          : {}),
+        location: job.location === "Unknown" ? null : job.location,
+        company: job.company,
+        postedAt: job.postedAt,
+        department: job.department,
+        employmentType: job.employmentType,
+        // Never infer a posting address from a feed or board URL.
+        url: JobSiteSchema.shape.url.safeParse(job.canonicalUrl).data ?? null,
+      });
+    }
     return {
       url: input.rawUrl,
       canonicalUrl: input.canonicalUrl,
-      reachable: false,
-      statusCode: collected.httpStatus,
+      evidence: "feed",
+      feed,
+      reachable: !failed,
+      statusCode: feed.statusCode,
       detectedProvider: provider.key,
-      sampleJobCount: null,
-      sampleTitles: [],
-      sampleLocations: [],
+      ...jobSamples(jobs, failed ? null : collected.jobs.length),
       antiBotDetected: false,
       antiBotReason: null,
-      alreadyAdded,
-      error: collected.warning ?? `HTTP ${collected.httpStatus}`,
+      error: failed ? collected.warning : null,
     };
-  }
-
-  if (
-    collected.warning &&
-    collected.jobs.length === 0 &&
-    (collected.pagesCovered ?? 0) === 0
-  ) {
-    return {
-      url: input.rawUrl,
-      canonicalUrl: input.canonicalUrl,
-      reachable: false,
-      statusCode: null,
-      detectedProvider: provider.key,
-      sampleJobCount: null,
-      sampleTitles: [],
-      sampleLocations: [],
-      antiBotDetected: false,
-      antiBotReason: null,
-      alreadyAdded,
-      error: collected.warning,
-    };
-  }
-
-  return {
-    url: input.rawUrl,
-    canonicalUrl: input.canonicalUrl,
-    reachable: true,
-    statusCode: 200,
-    detectedProvider: provider.key,
-    sampleJobCount: collected.jobs.length,
-    sampleTitles: uniqueLimited(
-      collected.jobs.map((job) => job.title),
-      MAX_SAMPLE_ITEMS,
-    ),
-    sampleLocations: uniqueLimited(
-      collected.jobs.map((job) => job.location),
-      MAX_SAMPLE_ITEMS,
-    ),
-    antiBotDetected: false,
-    antiBotReason: null,
-    alreadyAdded,
-    error: null,
   };
+
+  // A single-posting target changes the provider reader's ordering and URLs.
+  // Board aliases and filters can otherwise point at exactly the same feed.
+  const feedUrl = provider.publicApiUrlTemplate;
+  if (!input.read || !feedUrl) return collectFeed();
+  const key = hasStructuredAtsPostingAdapter(input.canonicalUrl)
+    ? input.canonicalUrl
+    : feedUrl;
+  const result = await input.read("feed", key, collectFeed);
+  return { ...result, url: input.rawUrl, canonicalUrl: input.canonicalUrl };
 }
 
-async function probeOneJobSource(input: {
-  rawUrl: string;
-  existingKeys: ReadonlySet<string>;
-  existingBoardKeys: ReadonlySet<string>;
-  signal?: AbortSignal | undefined;
-  timeoutMs: number;
-}): Promise<JobSourceProbeResult> {
+async function probeOneJobSource(input: ProbeInput): Promise<ProbeEvidence> {
   const canonical = canonicalJobSiteUrl(input.rawUrl);
   if (!canonical) {
     return {
       url: input.rawUrl,
       canonicalUrl: null,
+      evidence: null,
+      sampleJobs: [],
       reachable: false,
       statusCode: null,
       detectedProvider: null,
@@ -545,21 +704,30 @@ async function probeOneJobSource(input: {
       sampleLocations: [],
       antiBotDetected: false,
       antiBotReason: null,
-      alreadyAdded: false,
       error: "Invalid public http or https URL.",
     };
   }
 
   const directAts = await probePublicAtsFeed({
-    rawUrl: input.rawUrl,
+    ...input,
     canonicalUrl: canonical,
-    existingKeys: input.existingKeys,
-    existingBoardKeys: input.existingBoardKeys,
-    signal: input.signal,
-    timeoutMs: input.timeoutMs,
   });
-  if (directAts) return directAts;
+  if (directAts?.reachable) return directAts;
+  // A failed provider API is separate from the careers page itself.
+  if (input.read && !directAts) {
+    const page = await input.read("page", canonical, () =>
+      probePage(input, canonical),
+    );
+    return { ...page, url: input.rawUrl };
+  }
+  return probePage(input, canonical, directAts?.feed);
+}
 
+async function probePage(
+  input: ProbeInput,
+  canonical: string,
+  feed?: ProbeEvidence["feed"],
+): Promise<ProbeEvidence> {
   const initialProvider = detectProviderKeyForUrl(canonical);
   const timeout = createConnectionIdleTimeout(input.timeoutMs);
   const composed = composeAbortSignals(timeout.signal, input.signal);
@@ -579,6 +747,7 @@ async function probeOneJobSource(input: {
 
     const finalCanonical =
       (response.url ? canonicalJobSiteUrl(response.url) : null) ?? canonical;
+    const body = await readPageText(response, timeout.progress);
     if (
       siteComparisonKey(finalCanonical) !== siteComparisonKey(canonical) &&
       response.ok
@@ -589,24 +758,15 @@ async function probeOneJobSource(input: {
         currentArtifact: null,
       });
       if (redirectedIntelligence.provider?.apiAvailability === "available") {
-        await response.body?.cancel().catch(() => undefined);
         const redirectedAts = await probePublicAtsFeed({
-          rawUrl: input.rawUrl,
+          ...input,
           canonicalUrl: finalCanonical,
-          existingKeys: input.existingKeys,
-          existingBoardKeys: input.existingBoardKeys,
-          signal: input.signal,
-          timeoutMs: input.timeoutMs,
         });
-        if (redirectedAts) return redirectedAts;
+        if (redirectedAts?.reachable) return redirectedAts;
+        feed = redirectedAts?.feed ?? feed;
       }
     }
 
-    const body = await readBoundedText(
-      response,
-      MAX_HTML_PROBE_BYTES,
-      timeout.progress,
-    );
     const antiBot = detectAntiBotResponse(
       response.status,
       response.headers,
@@ -614,29 +774,22 @@ async function probeOneJobSource(input: {
     );
     const finalProvider =
       detectProviderKeyForUrl(finalCanonical) ?? initialProvider;
-    const alreadyAdded = isAlreadyAddedUrl(
-      input.existingKeys,
-      input.existingBoardKeys,
-      finalCanonical,
-      canonical,
-    );
-    const samples =
-      response.ok && !antiBot.detected
-        ? extractJsonLdJobSamples(body)
-        : { sampleJobCount: null, sampleTitles: [], sampleLocations: [] };
+    const samples = response.ok
+      ? await pageEvidence(body, finalCanonical)
+      : jobSamples([], null);
 
     return {
       url: input.rawUrl,
       canonicalUrl: finalCanonical,
+      evidence: "page",
+      ...(feed ? { feed } : {}),
+      htmlTruncated: false,
       reachable: response.ok,
       statusCode: response.status,
       detectedProvider: finalProvider,
-      sampleJobCount: samples.sampleJobCount,
-      sampleTitles: samples.sampleTitles,
-      sampleLocations: samples.sampleLocations,
+      ...samples,
       antiBotDetected: antiBot.detected,
       antiBotReason: antiBot.reason,
-      alreadyAdded,
       error: response.ok
         ? null
         : antiBot.detected
@@ -653,6 +806,9 @@ async function probeOneJobSource(input: {
     return {
       url: input.rawUrl,
       canonicalUrl: canonical,
+      evidence: "page",
+      ...(feed ? { feed } : {}),
+      sampleJobs: [],
       reachable: false,
       statusCode: null,
       detectedProvider: initialProvider,
@@ -661,11 +817,6 @@ async function probeOneJobSource(input: {
       sampleLocations: [],
       antiBotDetected: false,
       antiBotReason: null,
-      alreadyAdded: isAlreadyAddedUrl(
-        input.existingKeys,
-        input.existingBoardKeys,
-        canonical,
-      ),
       error: message,
     };
   } finally {
@@ -674,19 +825,290 @@ async function probeOneJobSource(input: {
   }
 }
 
+/** Keep visible inventory separate from counts of published records. */
+export function sourceOpeningRows(probe: ProbeEvidence): SourceJob[] {
+  const rows = [...probe.sampleJobs];
+  for (const link of probe.pageLinks ?? []) {
+    if (link.kind !== "inventory_card" && link.providerTarget !== "posting")
+      continue;
+    rows.push({
+      unverified: true,
+      title: link.label || link.url,
+      url: link.url,
+      location: link.locationHint ?? null,
+      company: link.companyHint ?? null,
+      postedAt: link.postedAt ?? null,
+      ...(link.sourceJobId ? { sourceJobId: link.sourceJobId } : {}),
+      ...(link.listingText ? { description: link.listingText } : {}),
+      ...(link.context ? { pageContext: link.context } : {}),
+    });
+  }
+  return rows;
+}
+
+type Opening = JobPosting & {
+  listingLocation?: string;
+  listingCardText?: string;
+};
+
+function publishedPosting(row: SourceJob, url: string): JobPosting {
+  // Use only this row. Nearby requisitions can have identical titles.
+  const record = publishedRecords.get(row);
+  const detail =
+    record &&
+    extractListingDetailFromHtml({
+      html: `<script type="application/ld+json">${JSON.stringify(record)}</script>`,
+      url,
+    });
+  const posted = Date.parse(row.postedAt ?? "");
+  return JobPostingSchema.parse({
+    source: "target_site",
+    sourceJobId: row.sourceJobId?.trim() || url,
+    collectionMethod: "careers_page",
+    canonicalUrl: url,
+    title: row.title,
+    company: detail?.company || row.company?.trim() || "Company not stated",
+    location: row.location || detail?.location || "Unknown",
+    workMode: detail?.workModeHints ?? [],
+    applyPath: "unknown",
+    applicationUrl: record?.directApply === true ? url : null,
+    easyApplyEligible: false,
+    postedAt: Number.isFinite(posted) ? new Date(posted).toISOString() : null,
+    discoveredAt: new Date().toISOString(),
+    salaryText: detail?.salaryText ?? null,
+    employmentType: detail?.employmentType ?? null,
+    description: detail?.description ?? row.description ?? "",
+  });
+}
+
+function hasBody(job: JobPosting) {
+  return !!job.description.trim() && job.description.trim() !== job.title;
+}
+
+async function readOpeningDetail(
+  reader: ListingSearchReader,
+  board: string,
+  job: JobPosting,
+  evidence: string[],
+  linkOnly: boolean,
+): Promise<JobPosting | null> {
+  const url = job.canonicalUrl;
+  const ats = await readStructuredAtsPosting(reader, url);
+  if (ats?.providerClosed) return null;
+  if (ats) {
+    evidence.push(
+      `Provider locations: ${JSON.stringify(ats.locationDetails)}`,
+      `Provider metadata: ${JSON.stringify(ats.metadata)}`,
+    );
+    return JobPostingSchema.parse({
+      ...job,
+      sourceJobId: ats.sourceJobId || job.sourceJobId,
+      canonicalUrl: ats.canonicalUrl,
+      applicationUrl: ats.applicationUrl ?? job.applicationUrl,
+      title: ats.title,
+      company: ats.company || job.company,
+      location: ats.location || job.location,
+      workMode: ats.workModes.length ? ats.workModes : job.workMode,
+      description: ats.description,
+      salaryText: ats.salaryText ?? job.salaryText,
+      employmentType: ats.employmentType ?? job.employmentType,
+      department: ats.department ?? job.department,
+      team: ats.team ?? job.team,
+      postedAt: ats.postedAt ?? job.postedAt,
+      atsProvider: ats.provider,
+    });
+  }
+  const { html, finalUrl } = await reader.readPage(url, {
+    signal: reader.signal,
+  });
+  const landed = normalizeJobIdentityUrl(finalUrl);
+  if (landed === normalizeJobIdentityUrl(board) && url !== board) return null;
+  const { sampleJobs } = extractJsonLdJobSamples(html, finalUrl);
+  const row =
+    sampleJobs.find((item) => item.url === finalUrl) ??
+    sampleJobs.find((item) => item.url === url) ??
+    sampleJobs.find(
+      (item) => item.url && normalizeJobIdentityUrl(item.url) === landed,
+    ) ??
+    (sampleJobs.length === 1 && !sampleJobs[0]?.url
+      ? sampleJobs[0]
+      : undefined);
+  // A link in Assistant research can lead to a real posting, but the text
+  // of an ordinary destination alone is not a published vacancy.
+  if (linkOnly && !row) return null;
+  if (sampleJobs.length && !row)
+    throw new Error(
+      "The page returned other postings instead of this opening.",
+    );
+  const detail = row && publishedPosting(row, finalUrl);
+  const visible = htmlToPlainText(html, { stripPageChrome: true });
+  const published = detail && hasBody(detail) ? detail.description : null;
+  if (!published && sampleJobs.length > 1)
+    throw new Error(
+      "The page showed several postings without a description for this opening.",
+    );
+  if (!published && detectAntiBotResponse(200, new Headers(), html).detected)
+    throw new Error("The listing showed a verification challenge.");
+  if (row?.workFacts)
+    evidence.push(`Detail JobPosting: ${JSON.stringify(row.workFacts)}`);
+  if (published && visible && visible !== published)
+    evidence.push(`Visible listing page: ${visible}`);
+  return {
+    ...job,
+    canonicalUrl: finalUrl,
+    sourceJobId: row?.sourceJobId || job.sourceJobId,
+    title: detail?.title ?? job.title,
+    company:
+      detail && detail.company !== "Company not stated"
+        ? detail.company
+        : job.company,
+    location:
+      detail && detail.location !== "Unknown" ? detail.location : job.location,
+    workMode: detail?.workMode.length ? detail.workMode : job.workMode,
+    salaryText: detail?.salaryText ?? job.salaryText,
+    employmentType: detail?.employmentType ?? job.employmentType,
+    postedAt: detail?.postedAt ?? job.postedAt,
+    applicationUrl: detail?.applicationUrl ?? job.applicationUrl,
+    description: published || visible,
+  };
+}
+
+/** Resolve only explicitly selected, freshly observed URLs. Keep each failure
+ * separate so a single inaccessible listing doesn't discard its neighbours. */
+export async function readSourceOpenings(input: {
+  url: string;
+  openingUrls: readonly string[];
+  signal?: AbortSignal;
+}) {
+  const selection = new Map<string, Opening | null>(
+    input.openingUrls.map((url) => [url, null]),
+  );
+  const failures = new Map<string, string>();
+  if (!selection.size) return { selection, failures };
+  const probe = await probeOneJobSource({
+    rawUrl: input.url,
+    signal: input.signal,
+    timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
+    selection,
+  });
+  input.signal?.throwIfAborted();
+  if (!probe.reachable) {
+    for (const url of selection.keys())
+      failures.set(url, probe.error ?? "Could not read the job site.");
+    return { selection, failures };
+  }
+  const rows = new Map<string, SourceJob>();
+  for (const row of sourceOpeningRows(probe)) {
+    if (!row.url || !selection.has(row.url)) continue;
+    const prior = rows.get(row.url);
+    if (!prior || (!prior.description && row.description))
+      rows.set(row.url, row);
+  }
+  const links = new Map(
+    probe.pageLinks
+      ?.filter((link) => link.kind === "link")
+      .map((link) => [link.url, link]),
+  );
+  let reader: ListingSearchReader | undefined;
+  for (const [url, feed] of selection) {
+    input.signal?.throwIfAborted();
+    const row = rows.get(url);
+    const link = links.get(url);
+    if (!row && !feed && !link) {
+      if (probe.antiBotDetected || probe.feed?.warning)
+        failures.set(
+          url,
+          "The site returned an incomplete list. Try checking again.",
+        );
+      continue;
+    }
+    selection.set(url, null);
+    try {
+      const card =
+        feed ??
+        publishedPosting(
+          row ?? {
+            url,
+            title: link?.label || url,
+            company: null,
+            location: null,
+          },
+          url,
+        );
+      const context = row?.pageContext || link?.context;
+      const evidence = [
+        ...(context ? [context] : []),
+        ...(row?.workFacts
+          ? [`Inventory JobPosting: ${JSON.stringify(row.workFacts)}`]
+          : []),
+      ];
+      let posting: JobPosting | null = card;
+      if (!hasBody(card)) {
+        if (!reader) {
+          const { createHttpPageReader } =
+            await import("@nestor/browser-runtime");
+          reader = {
+            readPage: createHttpPageReader(),
+            ...(input.signal ? { signal: input.signal } : {}),
+          };
+        }
+        posting = await readOpeningDetail(
+          reader,
+          probe.canonicalUrl ?? input.url,
+          card,
+          evidence,
+          !row && !feed,
+        );
+        if (!posting) continue;
+        if (!hasBody(posting))
+          throw new Error(
+            "The listing did not return a description. Open it or retry.",
+          );
+      }
+      selection.set(url, {
+        ...posting,
+        ...(card.location !== "Unknown"
+          ? { listingLocation: card.location }
+          : {}),
+        ...(evidence.length ? { listingCardText: evidence.join("\n\n") } : {}),
+      });
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      if (
+        error instanceof DiscoveryPageReadError &&
+        [404, 410].includes(error.status)
+      )
+        continue;
+      failures.set(
+        url,
+        error instanceof Error ? error.message : "Could not read the listing.",
+      );
+    }
+  }
+  input.signal?.throwIfAborted();
+  return { selection, failures };
+}
+
 export async function probeJobSources(input: {
   urls: readonly string[];
   existingSiteUrls: readonly string[];
   signal?: AbortSignal | undefined;
   timeoutMs?: number | undefined;
   concurrency?: number | undefined;
+  turn?: AssistantTurnSession;
+  refresh?: boolean | undefined;
 }): Promise<JobSourceProbeResult[]> {
-  const existingKeys = new Set(input.existingSiteUrls.map(siteComparisonKey));
-  const existingBoardKeys = new Set<string>();
-  for (const existingUrl of input.existingSiteUrls) {
-    const boardKey = providerBoardKeyForUrl(existingUrl);
-    if (boardKey) existingBoardKeys.add(boardKey);
+  const existing = new Map<string, string[]>();
+  for (const url of input.existingSiteUrls) {
+    for (const key of sourceKeys(url)) {
+      const matches = existing.get(key) ?? [];
+      matches.push(url);
+      existing.set(key, matches);
+    }
   }
+  const read = input.turn
+    ? researchReader(input.turn, input.refresh === true)
+    : undefined;
   const timeoutMs = input.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const concurrency = Math.max(
     1,
@@ -708,19 +1130,30 @@ export async function probeJobSources(input: {
       if (index >= input.urls.length) return;
       nextIndex += 1;
       const rawUrl = input.urls[index]!;
-      const canonical = canonicalJobSiteUrl(rawUrl);
-      const dedupeKey = canonical ? siteComparisonKey(canonical) : null;
+      const dedupeKey = canonicalJobSiteUrl(rawUrl);
       if (dedupeKey && inFlight.has(dedupeKey)) {
         const shared = await inFlight.get(dedupeKey)!;
         results[index] = { ...shared, url: rawUrl };
         continue;
       }
       const promise = probeOneJobSource({
+        read,
         rawUrl,
-        existingKeys,
-        existingBoardKeys,
         signal: input.signal,
         timeoutMs,
+      }).then((result) => {
+        const existingUrls = [
+          ...new Set(
+            [rawUrl, result.canonicalUrl]
+              .flatMap((url) => (url ? sourceKeys(url) : []))
+              .flatMap((key) => existing.get(key) ?? []),
+          ),
+        ];
+        return {
+          ...result,
+          existingUrls,
+          alreadyAdded: existingUrls.length > 0,
+        };
       });
       if (dedupeKey) inFlight.set(dedupeKey, promise);
       results[index] = await promise;

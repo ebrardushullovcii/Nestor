@@ -150,7 +150,7 @@ export type TrackerRow = z.infer<typeof TrackerRowSchema>;
 export interface TrackerPage {
   rows: TrackerRow[];
   nextCursor: string | null;
-  /** Rows matching the filter, counted up to 1000. */
+  /** Rows matching the full filter across all pages. */
   total: number;
   totalCapped: boolean;
   counts: TrackerStatusCounts;

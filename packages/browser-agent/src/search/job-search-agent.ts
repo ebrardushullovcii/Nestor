@@ -27,7 +27,10 @@ import {
 } from "@nestor/agent-runtime";
 import {
   AgentDebugFindingsSchema,
+  DeferredDiscoveryWorkSchema,
+  EmployerPageLocationQuoteSchema,
   JobPostingSchema,
+  postingDateEvidenceOf,
   SourceDebugPhaseEvidenceSchema,
   type AgentDebugFindings,
   type BrowserAgentRunCheckpoint,
@@ -52,6 +55,7 @@ import {
   applyExtractedSearchRejection,
   buildFallbackRejectedRequestedPosting,
   buildRequestedListingSelectionContextObject,
+  employerLocationQuoteProperty,
   requestedListingRejectionSchema,
   resolveExtractRejectionKey,
   validateDataJobRejection,
@@ -410,7 +414,7 @@ function serializeOrderedSelectionContext(
 /**
  * What a page read needs to decide which postings to keep: the request, the
  * saved goals, work eligibility and source notes. Fit is judged afterwards
- * from the full profile, so the resume, contact details, saved answers and
+ * from the full profile, so the resume, contact details and
  * work history stay out of every page read.
  */
 export function buildExtractionSelectionContext(
@@ -442,14 +446,13 @@ export function buildExtractionSelectionContext(
       sharedEligibilityRules: buildSharedEligibilityGuidance(),
       sourceInstructions: config.promptContext.siteInstructions ?? [],
     });
-  const profile = config.userProfile;
+  const { location: currentLocation, ...person } = wherePersonCanWork(config);
   return serializeOrderedSelectionContext({
     person: {
-      headline: profile.headline,
-      currentLocation: profile.currentLocation,
-      currentCountry: profile.currentCountry,
-      yearsExperience: profile.yearsExperience,
-      workEligibility: profile.workEligibility,
+      headline: config.userProfile.headline,
+      currentLocation,
+      ...person,
+      yearsExperience: config.userProfile.yearsExperience,
     },
     targetRoles: config.searchPreferences.targetRoles,
     locations: config.searchPreferences.locations,
@@ -463,6 +466,7 @@ export function buildExtractionSelectionContext(
     },
     remoteRule: describeRemoteHandling(config),
     eligibilityGuidance: SEARCH_ELIGIBILITY_GUIDANCE,
+    sharedEligibilityRules: buildSharedEligibilityGuidance(),
     sourceInstructions: config.promptContext.siteInstructions ?? [],
     pageDecisions,
   });
@@ -476,6 +480,33 @@ function jobKey(
 ): string {
   const url = job.canonicalUrl ? postingUrlKey(job.canonicalUrl) : null;
   return url ? `url:${url}` : `id:${job.source}:${job.sourceJobId}`;
+}
+
+function addsDateEvidence(previous: JobPosting, next: JobPosting) {
+  const before = postingDateEvidenceOf(previous);
+  const after = postingDateEvidenceOf(next);
+  return Boolean(
+    (next.postedAt && !previous.postedAt) ||
+    (after?.card && after.card.text !== before?.card?.text) ||
+    (after?.detail && after.detail.text !== before?.detail?.text),
+  );
+}
+
+function mergePostingDates(
+  previous: JobPosting,
+  next: JobPosting,
+  base = next,
+): JobPosting {
+  const before = postingDateEvidenceOf(previous);
+  const after = postingDateEvidenceOf(next);
+  return {
+    ...base,
+    postedAt: next.postedAt ?? previous.postedAt,
+    postedAtText: next.postedAtText ?? previous.postedAtText,
+    ...(before || after
+      ? { postingDateEvidence: { ...before, ...after } }
+      : {}),
+  };
 }
 
 function toBlockerReason(
@@ -937,14 +968,24 @@ async function runJobSearchAgentPrivate(
   const mechanicallyCollected: JobPosting[] = [];
   const pendingMechanical = new Set<string>();
   const collectionNotes: string[] = [];
+  let renderedPages: string[] = [];
+  let remainingWork = config.resumeCheckpoint?.remainingWork ?? [];
   if (
     config.inventoryOnly &&
     input.page &&
     !isSourceCheck &&
+    !config.resumeCheckpoint?.priorCoverage &&
+    !config.resumeCheckpoint?.deferredWork?.length &&
     !config.resumeCheckpoint?.remainingWork?.length &&
     !config.resumeCheckpoint?.unreadPages?.length
   ) {
     const postings = new Map<string, JobPosting>();
+    const safeAddresses = new Map<string, boolean>();
+    const safeAddress = (url: string) => {
+      if (!safeAddresses.has(url))
+        safeAddresses.set(url, traceSafe(url) === url);
+      return safeAddresses.get(url);
+    };
     // A mechanical read that fails (an ad frame detaching mid-read, a page
     // changing under the reader) is our failure, not the source's end: the
     // model observes the page itself next, and is told if that read fails.
@@ -1019,6 +1060,8 @@ async function runJobSearchAgentPrivate(
       ...(decideUndatedPagination ? { decideUndatedPagination } : {}),
       allowUrl: (url) => isAllowedUrl(url, config.navigationPolicy).valid,
       onPage: async (cards, { visitedUrls, pendingUrls, finished }) => {
+        renderedPages = visitedUrls.filter(safeAddress);
+        remainingWork = pendingUrls.filter(safeAddress);
         for (const card of cards) {
           const posting = JobPostingSchema.parse({
             source: config.source,
@@ -1032,7 +1075,8 @@ async function runJobSearchAgentPrivate(
             applyPath: "unknown",
             easyApplyEligible: false,
             salaryText: null,
-            discoveredAt: now().toISOString(),
+            discoveredAt: card.postedAtObservedAt ?? now().toISOString(),
+            postedAtText: card.postedAtText ?? null,
             ...(card.postedAt ? { postedAt: card.postedAt } : {}),
             detailQuality: "card_only",
             ...(card.closed
@@ -1052,15 +1096,19 @@ async function runJobSearchAgentPrivate(
         // any of their addresses can enter the detail-read queue.
         if (!finished) return;
         pendingMechanical.clear();
+        const address = input.page!.url();
+        const currentUrl = safeAddress(address)
+          ? address
+          : (renderedPages.at(-1) ?? "");
         await config.onCheckpoint?.({
           revision: postings.size,
           savedAt: now().toISOString(),
-          currentUrl: input.page!.url(),
-          lastStableUrl: input.page!.url(),
+          currentUrl,
+          lastStableUrl: currentUrl,
           stepCount: 0,
           collectedJobs: [...postings.values()],
-          visitedUrls,
-          remainingWork: pendingUrls,
+          visitedUrls: renderedPages,
+          remainingWork,
           phaseEvidence: SourceDebugPhaseEvidenceSchema.parse({}),
         });
       },
@@ -1178,8 +1226,9 @@ async function runJobSearchAgentPrivate(
   let checkpointRevision = config.resumeCheckpoint?.revision ?? 0;
 
   const notes: string[] = [...collectionNotes];
-  let remainingWork = config.resumeCheckpoint?.remainingWork ?? [];
-  const safeVisitedUrls = new Set<string>();
+  let deferredWork = config.resumeCheckpoint?.deferredWork ?? [];
+  const deferredSchema = z.array(DeferredDiscoveryWorkSchema).optional();
+  const safeVisitedUrls = new Set(renderedPages);
   let visitedChecked = 0;
   const resumeUrl = config.resumeCheckpoint?.lastStableUrl ?? "";
   let lastCheckpointUrl = traceSafe(resumeUrl) === resumeUrl ? resumeUrl : "";
@@ -1194,6 +1243,7 @@ async function runJobSearchAgentPrivate(
     AnnotatedKnownView
   >();
   const views = createSearchViewDescriber({
+    keepImageEvidence: Boolean(config.requestedListing),
     storeHiddenControls: storePageRead,
     ...(isSourceCheck ? { storeOversizedView: storePageRead } : {}),
     knownCoverageOf: (page) => knownViewAnnotations.get(page),
@@ -1364,6 +1414,8 @@ async function runJobSearchAgentPrivate(
         collectedJobs: collected.filter((job) => !mechanicallyPending(job)),
         visitedUrls: [...safeVisitedUrls],
         remainingWork: remainingWork.map((work) => String(traceSafe(work))),
+        deferredWork: traceSafe(deferredWork) as typeof deferredWork,
+        priorCoverage: config.resumeCheckpoint?.priorCoverage,
         unreadPages: [...pendingPageReads]
           .filter(([url]) => /^https?:/iu.test(url) && traceSafe(url) === url)
           .map(([url, parts]) => ({ url, parts })),
@@ -1436,6 +1488,24 @@ async function runJobSearchAgentPrivate(
     description:
       "Optional restart notes for unread in-scope work remaining in this collection. Record only the next observed page, query, filter, control or API cursor still left to read within the requested scope (never out-of-scope listings excluded by a date or filter window). When supplied, this replaces your previous restart notes.",
   };
+  const deferredWorkProperty = {
+    type: "array",
+    description:
+      "Replace the outstanding work with observations and a nextStep for each unread batch or button-only role. Keep the exact public pagination cursor, filters, observed links and control labels. Omit secrets and unknown fields. Save directly linked roles through save_jobs_from_data now. Send [] once resolved.",
+    items: {
+      type: "object",
+      properties: Object.fromEntries(
+        Object.keys(DeferredDiscoveryWorkSchema.shape).map((key) => [
+          key,
+          key === "filters"
+            ? { type: "array", items: { type: "string" } }
+            : { type: "string" },
+        ]),
+      ),
+      required: ["nextStep"],
+      additionalProperties: false,
+    },
+  };
   const isPreWriterVerification =
     config.requestedListing?.verifyEligibility === true;
   const { options: rejectionCategoryOptions, schema: rejectionCategorySchema } =
@@ -1458,7 +1528,10 @@ async function runJobSearchAgentPrivate(
           type: "object",
           properties: {
             ...(config.inventoryOnly
-              ? { remainingWork: remainingWorkProperty }
+              ? {
+                  remainingWork: remainingWorkProperty,
+                  deferredWork: deferredWorkProperty,
+                }
               : {}),
             pageType: {
               type: "string",
@@ -1469,6 +1542,9 @@ async function runJobSearchAgentPrivate(
               type: "number",
               description: "Requested extraction batch size. Default 20.",
             },
+            ...(isPreWriterVerification
+              ? { employerPageLocation: employerLocationQuoteProperty }
+              : {}),
             rejected: {
               type: "array",
               items: {
@@ -1494,12 +1570,21 @@ async function runJobSearchAgentPrivate(
     },
     execute: async (raw, context) => {
       const args = parseToolArguments(raw);
+      const deferred = deferredSchema.safeParse(args.deferredWork);
+      if (!deferred.success)
+        return { kind: "ok", content: deferred.error.message };
       const pageType =
         args.pageType === "job_detail" ? "job_detail" : "search_results";
       const observation = await pageTools.observe();
       if (!observation.url) {
         return { kind: "ok", content: "There is no page to read yet." };
       }
+      const employerLocation =
+        EmployerPageLocationQuoteSchema.optional().safeParse(
+          isPreWriterVerification ? args.employerPageLocation : undefined,
+        );
+      if (!employerLocation.success)
+        return { kind: "ok", content: employerLocation.error.message };
       const rejections = new Map<
         string,
         {
@@ -1676,8 +1761,13 @@ async function runJobSearchAgentPrivate(
       emit("extract_jobs", `Reading the jobs on ${pageUrl}.`);
       const retryingPage = pendingPageReads.has(pageUrl);
       pendingPageReads.set(pageUrl, 1);
-      // Make the in-flight page durable before extraction can refuse or abort.
-      if (config.inventoryOnly && !retryingPage) await checkpoint();
+      // Keep the observed next steps even if this extraction is interrupted.
+      if (config.inventoryOnly) {
+        const updatedWork = Array.isArray(args.remainingWork);
+        if (updatedWork) remainingWork = asStringList(args.remainingWork);
+        if (deferred.data) deferredWork = deferred.data;
+        if (!retryingPage || updatedWork || deferred.data) await checkpoint();
+      }
       // A rejection whose address matches nothing read here is reported back,
       // never a reason to drop the rest of the page's saves.
       const unmatchedRejections = new Set(rejections.keys());
@@ -1712,7 +1802,21 @@ async function runJobSearchAgentPrivate(
               explicitRejectionKeys.add(jobKey(posting));
             }
           }
-          if (posting) posting.producingPageUrl = pageUrl;
+          if (posting) {
+            posting.producingPageUrl = pageUrl;
+            const requested = config.requestedListing;
+            const isRequested =
+              requested &&
+              (posting.requestedListingMatch?.same ??
+                postingUrlKey(posting.canonicalUrl) ===
+                  postingUrlKey(requested.url));
+            const quote =
+              (isRequested ? employerLocation.data : undefined) ??
+              posting.employerPageLocation;
+            if (quote && posting.requestedListingMatch?.same !== false) {
+              posting.employerPageLocation = { ...quote, pageUrl };
+            }
+          }
           if (
             posting?.description &&
             !posting.needsRenderedPage &&
@@ -1762,23 +1866,28 @@ async function runJobSearchAgentPrivate(
                 posting.company !== previous.company ||
                 posting.location !== previous.location),
             );
-            if (
+            const replace =
               previous &&
               !protectsExplicitRejection &&
               (pendingMechanical.delete(key) ||
                 posting.listingDetailFetch?.outcome === "enriched" ||
                 lateRejectionApplied ||
                 factsChanged ||
-                (decision && rejectionChanged))
-            ) {
+                (decision && rejectionChanged));
+            if (previous && (replace || addsDateEvidence(previous, posting))) {
+              const updated = mergePostingDates(
+                previous,
+                posting,
+                replace ? posting : previous,
+              );
               if (config.requestedListing) {
                 collected.splice(index, 1);
-                collected.push(posting);
+                collected.push(updated);
               } else {
-                collected[index] = posting;
+                collected[index] = updated;
               }
               decisionRevision += 1;
-              added.push(posting);
+              added.push(updated);
               partAdded += 1;
               continue;
             }
@@ -1992,6 +2101,12 @@ async function runJobSearchAgentPrivate(
             if (fallbackPosting) {
               fallbackPosting.detailQuality = "card_only";
               fallbackPosting.producingPageUrl = pageUrl;
+              if (employerLocation.data && pageRead.found.length === 0) {
+                fallbackPosting.employerPageLocation = {
+                  ...employerLocation.data,
+                  pageUrl,
+                };
+              }
               const fallbackJobKey = jobKey(fallbackPosting);
               const existingIdx = collected.findIndex(
                 (entry) => jobKey(entry) === fallbackJobKey,
@@ -2047,11 +2162,7 @@ async function runJobSearchAgentPrivate(
           duplicateListingPageUrls.push(observation.url);
         }
       }
-      const updatedWork =
-        config.inventoryOnly && Array.isArray(args.remainingWork);
-      if (updatedWork) remainingWork = asStringList(args.remainingWork);
       const needsFinalCheckpoint =
-        updatedWork ||
         config.inventoryOnly ||
         added.length > lastCheckpointedAddedCount ||
         (lastCheckpointedAddedCount > 0 && unreadChanged);
@@ -2348,6 +2459,7 @@ async function runJobSearchAgentPrivate(
       preferredQualifications: postingTextList,
       benefits: postingTextList,
       postedAt: z.string().datetime().nullable().optional(),
+      postedAtText: z.string().trim().min(1).nullish(),
       closedReason: z.string().trim().min(1).optional(),
       rejection: z
         .object({
@@ -2355,6 +2467,9 @@ async function runJobSearchAgentPrivate(
           reason: z.string().trim().min(1),
         })
         .optional(),
+      employerPageLocation: EmployerPageLocationQuoteSchema.extend({
+        apiUrl: z.string().optional(),
+      }).optional(),
       requestedListingMatch: z
         .object({ same: z.boolean(), reason: z.string().trim().min(1) })
         .optional(),
@@ -2376,7 +2491,10 @@ async function runJobSearchAgentPrivate(
           type: "object",
           properties: {
             ...(config.inventoryOnly
-              ? { remainingWork: remainingWorkProperty }
+              ? {
+                  remainingWork: remainingWorkProperty,
+                  deferredWork: deferredWorkProperty,
+                }
               : {}),
             jobs: {
               type: "array",
@@ -2434,6 +2552,15 @@ async function runJobSearchAgentPrivate(
                     type: ["string", "null"],
                     format: "date-time",
                     pattern: "Z$",
+                    description:
+                      "Explicit publication date only. Leave null for relative ages, updates, first sightings and expiry.",
+                  },
+                  postedAtText: {
+                    type: ["string", "null"],
+                    minLength: 1,
+                    pattern: "\\S",
+                    description:
+                      "Quote the vacancy’s publication label exactly, including a relative age. Never calculate a timestamp from it.",
                   },
                   ...(!isPreWriterVerification
                     ? {
@@ -2463,6 +2590,21 @@ async function runJobSearchAgentPrivate(
                     },
                     required: ["category", "reason"],
                   },
+                  ...(isPreWriterVerification
+                    ? {
+                        employerPageLocation: {
+                          ...employerLocationQuoteProperty,
+                          properties: {
+                            ...employerLocationQuoteProperty.properties,
+                            apiUrl: {
+                              type: "string",
+                              description:
+                                "If quoting read_page_api, give its observed endpoint URL. Otherwise the current page is used.",
+                            },
+                          },
+                        },
+                      }
+                    : {}),
                   ...(config.requestedListing
                     ? {
                         requestedListingMatch: {
@@ -2503,6 +2645,7 @@ async function runJobSearchAgentPrivate(
         .object({
           jobs: z.array(dataJobSchema),
           remainingWork: z.array(z.string()).optional(),
+          deferredWork: deferredSchema,
         })
         .safeParse(parseToolArguments(raw));
       if (!parsed.success) return { kind: "ok", content: parsed.error.message };
@@ -2511,6 +2654,7 @@ async function runJobSearchAgentPrivate(
         closedReason,
         rejection,
         fullPostingText,
+        employerPageLocation,
         ...facts
       } of parsed.data.jobs) {
         const searchRejection =
@@ -2524,6 +2668,7 @@ async function runJobSearchAgentPrivate(
           workMode: facts.workMode ?? [],
           salaryText: facts.salaryText ?? null,
           postedAt: facts.postedAt ?? null,
+          postedAtText: facts.postedAtText ?? null,
           applicationUrl: facts.applicationUrl ?? null,
           summary: null,
           applyPath: "unknown",
@@ -2536,8 +2681,17 @@ async function runJobSearchAgentPrivate(
             content:
               "The listing did not match the posting schema. Correct its fields and try again.",
           };
-        posting.producingPageUrl =
-          pageTools.state.observation?.url ?? facts.canonicalUrl;
+        const observedUrl = pageTools.state.observation?.url;
+        posting.producingPageUrl = observedUrl ?? facts.canonicalUrl;
+        if (isPreWriterVerification && employerPageLocation) {
+          const { apiUrl, ...quote } = employerPageLocation;
+          const pageUrl = apiUrl
+            ? lastReadMovementByUrl.has(apiUrl)
+              ? apiUrl
+              : undefined
+            : observedUrl;
+          if (pageUrl) posting.employerPageLocation = { ...quote, pageUrl };
+        }
         // A card saved from data is not a read posting: it stays unread, so
         // the listing read opens its own URL before the posting is judged.
         if (fullPostingText)
@@ -2581,32 +2735,42 @@ async function runJobSearchAgentPrivate(
         ) {
           explicitRejectionKeys.add(key);
         }
-        if (
+        const replace =
           existing >= 0 &&
           (pendingMechanical.delete(key) ||
             (fullPostingText &&
               previous?.listingDetailFetch?.outcome !== "enriched") ||
             clearedRejection ||
+            (posting.employerPageLocation &&
+              JSON.stringify(previous?.employerPageLocation) !==
+                JSON.stringify(posting.employerPageLocation)) ||
             (searchRejection &&
               JSON.stringify(previous?.searchRejection ?? null) !==
                 JSON.stringify(searchRejection)) ||
             (posting.requestedListingMatch &&
               JSON.stringify(previous?.requestedListingMatch ?? null) !==
-                JSON.stringify(posting.requestedListingMatch)))
-        ) {
+                JSON.stringify(posting.requestedListingMatch)));
+        if (previous && (replace || addsDateEvidence(previous, nextPosting))) {
+          const updated = mergePostingDates(
+            previous,
+            nextPosting,
+            replace ? nextPosting : previous,
+          );
           if (config.requestedListing) {
             collected.splice(existing, 1);
-            collected.push(nextPosting);
+            collected.push(updated);
           } else {
-            collected[existing] = nextPosting;
+            collected[existing] = updated;
           }
           decisionRevision += 1;
-          added.push(nextPosting);
+          added.push(updated);
         } else if (keep(nextPosting)) added.push(nextPosting);
       }
       const updatedWork = config.inventoryOnly && parsed.data.remainingWork;
       if (updatedWork) remainingWork = updatedWork;
-      if (added.length || updatedWork) await checkpoint();
+      const updatedDeferred = config.inventoryOnly && parsed.data.deferredWork;
+      if (updatedDeferred) deferredWork = updatedDeferred;
+      if (added.length || updatedWork || updatedDeferred) await checkpoint();
       const observedDateSummary = !isSourceCheck
         ? summarizeObservedPageDates(
             parsed.data.jobs,
@@ -2635,30 +2799,6 @@ async function runJobSearchAgentPrivate(
       };
     },
   };
-  const signInTool: AgentLoopTool = {
-    definition: {
-      type: "function",
-      function: {
-        name: "prepare_saved_sign_in",
-        description:
-          "Have the vault type saved credentials into this page's sign-in fields without exposing secrets. Then inspect the page and press the sign-in control yourself. Use observed Google sign-in controls when offered. Report a missing secret or MFA only after attempting sign-in.",
-        parameters: { type: "object", properties: {} },
-      },
-    },
-    execute: async (_raw, context) => {
-      context.signal?.throwIfAborted();
-      const observation = await pageTools.observe();
-      const prepare =
-        config.prepareBrowserCredentials ?? hands.prepareBrowserCredentials;
-      const prepared =
-        observation.url && prepare ? await prepare(observation.url) : false;
-      return {
-        kind: "ok",
-        content: `${prepared ? "The vault filled saved sign-in fields." : "No saved credential was filled on this page. Try the site's Google sign-in or another observed sign-in route."}\n${await pageTools.observe().then(pageViews.describe)}`,
-      };
-    },
-  };
-
   const finishTool: AgentLoopTool = {
     definition: {
       type: "function",
@@ -2691,6 +2831,9 @@ async function runJobSearchAgentPrivate(
                     description: LISTING_INDEX_GUIDANCE,
                   },
                 }
+              : {}),
+            ...(config.inventoryOnly
+              ? { deferredWork: deferredWorkProperty }
               : {}),
             remainingWork: {
               type: "array",
@@ -2732,6 +2875,13 @@ async function runJobSearchAgentPrivate(
     },
     execute: (raw) => {
       const args = parseToolArguments(raw);
+      const deferred = deferredSchema.safeParse(args.deferredWork);
+      if (!deferred.success)
+        return Promise.resolve({
+          kind: "ok" as const,
+          content: deferred.error.message,
+        });
+      if (config.inventoryOnly && deferred.data) deferredWork = deferred.data;
       const reason =
         typeof args.reason === "string" && args.reason.trim()
           ? args.reason.trim()
@@ -2805,6 +2955,18 @@ async function runJobSearchAgentPrivate(
       });
     }
   }
+  if (collectionNotes.length || renderedPages.length) {
+    messages.push({
+      role: "user",
+      content: `The initial rendered read did not finish. Continue the unread work from these observations in this search. Pages opened do not prove coverage.\n${JSON.stringify(
+        {
+          opened: renderedPages,
+          pendingLinks: remainingWork,
+          observations: traceSafe(collectionNotes),
+        },
+      )}`,
+    });
+  }
   if (collected.length > 0) {
     messages.push({
       role: "user",
@@ -2855,6 +3017,9 @@ async function runJobSearchAgentPrivate(
     isSourceCheck ? `Checking ${siteLabel}.` : `Searching ${siteLabel}.`,
   );
 
+  const autofill = pageTools.tools.find(
+    (tool) => tool.definition.function.name === "fill_saved_credentials",
+  )!;
   const tools: AgentLoopTool[] = [
     ...pageTools.tools.map((tool) => {
       if (!["observe", "read_text"].includes(tool.definition.function.name))
@@ -2995,7 +3160,19 @@ async function runJobSearchAgentPrivate(
     savedTool,
     withBotCheckHandoff(pageApiTool),
     saveDataTool,
-    signInTool,
+    withBotCheckHandoff({
+      ...autofill,
+      definition: {
+        type: "function",
+        function: {
+          ...autofill.definition.function,
+          name: "prepare_saved_sign_in",
+          description:
+            "Alias for fill_saved_credentials. Both perform the same autofill attempt. " +
+            autofill.definition.function.description,
+        },
+      },
+    }),
     finishTool,
   ];
   // These tools report progress only for rows/details not previously read.
@@ -3111,10 +3288,12 @@ async function runJobSearchAgentPrivate(
 
   emit("finish", redactVerificationText(loop.reason));
   if (config.inventoryOnly && loop.finish) {
-    remainingWork =
-      loop.finish.data.coverageComplete === true
-        ? []
-        : asStringList(loop.finish.data.remainingWork);
+    if (loop.finish.data.coverageComplete === true) {
+      remainingWork = [];
+      deferredWork = [];
+    } else if (Array.isArray(loop.finish.data.remainingWork)) {
+      remainingWork = asStringList(loop.finish.data.remainingWork);
+    }
     await checkpoint();
   }
   const result = buildResult(loop);
@@ -3185,12 +3364,14 @@ async function runJobSearchAgentPrivate(
           : `title:${job.title}\n${job.company}`;
         const sig = JSON.stringify([
           job.searchRejection ?? null,
+          job.employerPageLocation ?? null,
           job.description,
           job.applicationUrl ?? null,
           job.title,
           job.company,
           job.location,
           job.postedAt ?? null,
+          job.postedAtText ?? null,
         ]);
         const prevSig = seenSignature.get(key);
         if (prevSig === sig) continue;
@@ -3391,8 +3572,9 @@ async function runJobSearchAgentPrivate(
           findings.warnings.length >
           0);
 
-    const workLeft =
-      finish?.data.coverageComplete === true
+    const workLeft = config.inventoryOnly
+      ? remainingWork
+      : finish?.data.coverageComplete === true
         ? []
         : asStringList(finish?.data.remainingWork);
     const finishedCleanly =
@@ -3401,6 +3583,7 @@ async function runJobSearchAgentPrivate(
       !finish.stuck &&
       !finish.needsPerson &&
       finish.data.coverageComplete !== false &&
+      (!config.inventoryOnly || deferredWork.length === 0) &&
       workLeft.length === 0;
     if (workLeft.length)
       notes.push(`Work left by the model: ${workLeft.join("; ")}`);

@@ -131,6 +131,8 @@ export interface ExtractedListingDetail {
   employmentType: string | null;
   /** ISO timestamp when the record carried a parseable posting date. */
   postedAt: string | null;
+  /** Original datePosted when the record supplied a label instead of an ISO date. */
+  postedAtText?: string;
   validThrough: string | null;
   workModeHints: string[];
   directApplyUrl: string | null;

@@ -32,6 +32,65 @@ function job(n: number): FoundJob {
   };
 }
 
+test("a locked employer location refresh waits for return to Found, then clears on scoring", () => {
+  const [id] = store.saveFoundJobs({ searchId: null, jobs: [job(1)] })
+    .added as [number];
+  const fit = { id, score: 18, summary: "Fit", reasons: [], gaps: [] };
+  store.setFit([fit]);
+  const move = store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+  const evidence = {
+    pageUrl: "https://employer.example.test/job",
+    quote: "Remote, Canada",
+  };
+  store.recordEmployerPageLocation(id, evidence);
+  expect(store.unscoredJobIds(10)).toEqual([]);
+  expect(store.getJob(id)?.fitStale).toBe(false);
+  store.undoMove(move.moveId!);
+  expect(store.getJobForFit(id)?.facts.employerPageLocation).toEqual(evidence);
+  store.setFit([{ ...fit, score: 83 }]);
+  store.setStage([id], "shortlisted");
+  store.recordEmployerPageLocation(id, evidence);
+  store.moveJobs({ selection: { ids: [id] }, to: "found" });
+  expect(store.unscoredJobIds(10)).toEqual([]);
+});
+
+test.each(["stage", "application", "removal"])(
+  "an employer location change becomes due only when the last lock clears (%s)",
+  (last) => {
+    const [id] = store.saveFoundJobs({ searchId: null, jobs: [job(1)] })
+      .added as [number];
+    store.setFit([{ id, score: 96, summary: "Fit", reasons: [], gaps: [] }]);
+    store.setStage([id], "shortlisted");
+    // Returning to Found stops ordinary running work. A submission in
+    // progress keeps the application lock until its outcome is recorded.
+    store
+      .sql(
+        `INSERT INTO applications (job_id,mode,state,queued_at,updated_at)
+         VALUES (?, 'autonomous_submit', 'submitting', 1, 1)`,
+      )
+      .run(id);
+    store.recordEmployerPageLocation(id, {
+      pageUrl: "https://employer.example.test/job",
+      quote: "Remote, Canada",
+    });
+    const releaseApplication = () =>
+      store
+        .sql(
+          last === "removal"
+            ? "DELETE FROM applications WHERE job_id = ?"
+            : "UPDATE applications SET state = 'stopped' WHERE job_id = ?",
+        )
+        .run(id);
+    if (last === "stage") releaseApplication();
+    else store.setStage([id], "found");
+    expect(store.getJob(id)?.fitStale).toBe(false);
+    expect(store.unscoredJobIds(10)).toEqual([]);
+    if (last === "stage") store.setStage([id], "found");
+    else releaseApplication();
+    expect(store.unscoredJobIds(10)).toEqual([id]);
+  },
+);
+
 test("scorer-version bump leaves shortlisted/resume locked and found/hidden cached (fit_stale=0), preserving existing listing-edit and unscored found rows", () => {
   const saved = store.saveFoundJobs({
     searchId: null,

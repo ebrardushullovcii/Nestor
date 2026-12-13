@@ -461,46 +461,34 @@ function readBackFilledValue(
     const observedItems = observedControl.selectedItems?.filter(
       (item) => item.trim().length > 0,
     );
-    if (proposal.tool === "select") {
-      if (observedControl.selectedItems !== undefined) {
-        return observedItems?.length ? formatReadbackItems(observedItems) : "";
-      }
-      if (!observedControl.answered) return "";
-      const observedLabel = observedControl.selectedOptionLabel.trim();
-      if (observedLabel) return observedLabel;
-      return readableValue(observedControl.value);
-    }
-    if (observedControl.selectedItems !== undefined) {
-      return observedItems?.length ? formatReadbackItems(observedItems) : "";
-    }
-    const observedValue = observedControl.value;
-    if (observedValue.trim()) {
-      if (
-        (observedControl.kind === "select" ||
-          observedControl.kind === "combobox") &&
-        isOpaqueControlValue(observedValue)
-      ) {
-        if (observedItems?.length) return formatReadbackItems(observedItems);
-        return observedControl.selectedOptionLabel.trim();
-      }
-      return observedValue;
-    }
-    if (observedItems?.length) return formatReadbackItems(observedItems);
+    if (observedItems)
+      return observedItems.length ? formatReadbackItems(observedItems) : "";
     const observedLabel = observedControl.selectedOptionLabel.trim();
-    if (observedLabel) return observedLabel;
-    return "";
+    if (proposal.tool === "select") {
+      if (!observedControl.answered) return "";
+      return observedLabel || readableValue(observedControl.value);
+    }
+    if (observedControl.kind === "combobox" && observedLabel)
+      return observedLabel;
+    const observedValue = observedControl.value;
+    if (
+      (observedControl.kind === "select" ||
+        observedControl.kind === "combobox") &&
+      isOpaqueControlValue(observedValue)
+    )
+      return observedLabel;
+    return observedValue.trim() ? observedValue : observedLabel;
   }
   const stateItems = result.controlState?.selectedItems?.filter(
     (item) => item.trim().length > 0,
   );
-  if (proposal.tool === "select") {
-    if (stateItems?.length) return formatReadbackItems(stateItems);
-    const stateOptions = result.controlState?.selectedOptions
-      ?.map((option) => option.trim())
-      .filter(Boolean);
-    if (stateOptions?.length) return formatReadbackItems(stateOptions);
-    return readableValue(result.observedValue);
-  }
+  if (stateItems)
+    return stateItems.length ? formatReadbackItems(stateItems) : "";
+  const stateOptions = result.controlState?.selectedOptions
+    ?.map((option) => option.trim())
+    .filter(Boolean);
+  if (stateOptions?.length) return formatReadbackItems(stateOptions);
+  if (proposal.tool === "select") return readableValue(result.observedValue);
   return result.observedValue;
 }
 
@@ -957,6 +945,23 @@ export async function executeApplyProposal(
         progress: true,
       };
     deps.guardState.lastFieldLabel = questionPrompt(control);
+    // A redraw can remove the editor before either read. The keystrokes
+    // alone cannot tell us which item, if any, the picker kept.
+    if (
+      proposal.tool === "type" &&
+      proposal.text.trim() &&
+      !observedControl &&
+      (control.selectedItems !== undefined ||
+        result.controlState?.selectedItems !== undefined) &&
+      !result.controlState?.selectedItems?.length &&
+      !result.controlState?.selectedOptions?.length
+    )
+      return {
+        kind: "moved",
+        note: "Entered search text. The picker changed before a selection could be read back.",
+        observation: after,
+        progress: true,
+      };
     const sourceId = proposal.storedFactId ?? `chosen.${control.ref}`;
     const saved = config.sources.reusableAnswers.find(
       (a) => `answerLibrary.${a.id}` === sourceId,

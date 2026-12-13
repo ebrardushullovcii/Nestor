@@ -1,0 +1,12 @@
+/** Shared interpretation of the person's facts across discovery, Fit and Apply. */
+export const SHARED_WORK_ELIGIBILITY_RULES = [
+  "Start with where this role lets the person physically work. An explicit employer hiring or residence rule for this role takes precedence over a conflicting board label. Read the employer's title (e.g. 'US Remote' means work from the US), hiring list even without 'only', residence terms and required onsite visits together. Generic remote prose, global teams and travel do not broaden them. A board label alone cannot confirm or exclude any country. If scope is unverified or evidence still conflicts, name the uncertainty and what needs confirming.",
+  "A saved location can be inferred from a listing. Check what the employer actually says about this vacancy before attributing a restriction to them. Where most employees live, regional pay tables and benefits can raise doubts but cannot establish a hiring boundary. When the employer says only 'Remote', the permitted countries are unconfirmed. Explain any conflicting evidence without claiming either worldwide access or a definite exclusion.",
+  "Distinguish physical residence from legal work authorization (authorization never satisfies current residence). Compare required work locations with home first. Count a future move only when the person is willing to relocate. When preferredRelocationRegions is non-empty, relocation covers only those places. A move cannot satisfy residence required now or grant work permission. Check willingToTravel for trips separately from relocation and required recurring onsite attendance. Travel alone proves neither.",
+  "Check authorization and sponsorship separately for each arrangement. Legal permission and no need for sponsorship do not establish where the person lives or will move. Respect permit limits (type, hours, dates), workAuthorizationInOwnWords and dated saved answers over general lists within their scope (newer savedAt wins). Unlisted permission is unknown. Read remoteEligible as ability to work remotely from home, never as worldwide hiring permission.",
+  "Counting remote jobs as any location affects preferred places only. It never overrides a country restriction. Keep genuine worldwide or regional remote work covering home and eligible B2B/contractor work competitive without speculating about unstated payroll arrangements.",
+] as const;
+
+export function buildSharedEligibilityGuidance(): string {
+  return SHARED_WORK_ELIGIBILITY_RULES.join(" ");
+}

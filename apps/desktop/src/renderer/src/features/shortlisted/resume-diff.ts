@@ -19,8 +19,6 @@ export const TAILOR_BASE_PREFIX = "tailor_base:";
 export const TAILOR_REWRITE_NOTE_SOURCE_ID = "tailor_rewrite_note";
 export const TAILOR_APPLIED_NOTE_SOURCE_ID = "tailor_applied_note";
 
-const MAX_NOTE_CHARS = 600;
-
 export interface TextFieldDiff {
   before: string;
   after: string;
@@ -247,7 +245,7 @@ export function computeResumeBaseDiff(
     }
   }
 
-  const firstRefs = draft.sections[0]?.sourceRefs;
+  const firstRefs = draft.sections.flatMap((section) => section.sourceRefs);
   const tailoredHeadline = draft.identity?.headline?.trim() ?? "";
   const baseHeadline =
     findRefSnippet(firstRefs, `${TAILOR_BASE_PREFIX}headline`) ??
@@ -257,10 +255,10 @@ export function computeResumeBaseDiff(
     `${TAILOR_REASON_PREFIX}headline`,
   );
   const headline: TextFieldDiff | null =
-    tailoredHeadline &&
+    draft.identity &&
     (baseHeadline
       ? normalizeCompare(tailoredHeadline) !== normalizeCompare(baseHeadline)
-      : Boolean(headlineReason))
+      : Boolean(tailoredHeadline && headlineReason))
       ? {
           before: baseHeadline,
           after: tailoredHeadline,
@@ -284,8 +282,9 @@ export function computeResumeBaseDiff(
       `${TAILOR_REASON_PREFIX}summary`,
     );
     if (
-      after &&
-      (before ? normalizeCompare(after) !== normalizeCompare(before) : Boolean(reason))
+      before
+        ? normalizeCompare(after) !== normalizeCompare(before)
+        : Boolean(after && reason)
     ) {
       summary = {
         sectionId: summarySection.id,
@@ -323,16 +322,20 @@ export function computeResumeBaseDiff(
         `${TAILOR_REASON_PREFIX}entry`,
       );
       const baseEntrySummary =
-        findRefSnippet(entry.sourceRefs, `${TAILOR_BASE_PREFIX}entry_summary`) ??
+        findRefSnippet(
+          entry.sourceRefs,
+          `${TAILOR_BASE_PREFIX}entry_summary`,
+        ) ??
         (baseExp?.summary ?? baseProj?.summary ?? "")?.trim() ??
         "";
       const afterSummary = entry.summary?.trim() ?? "";
       const summaryChange: TextFieldDiff | null =
+        section.included &&
         entry.included &&
-        afterSummary &&
         (baseEntrySummary
-          ? normalizeCompare(afterSummary) !== normalizeCompare(baseEntrySummary)
-          : Boolean(entryReason))
+          ? normalizeCompare(afterSummary) !==
+            normalizeCompare(baseEntrySummary)
+          : Boolean(afterSummary && entryReason))
           ? {
               before: baseEntrySummary,
               after: afterSummary,
@@ -349,13 +352,14 @@ export function computeResumeBaseDiff(
           bullet.sourceRefs,
           `${TAILOR_REASON_PREFIX}bullet`,
         );
+        if (!entry.included || !section.included) continue;
         if (!bullet.included) {
           bulletChanges.push({
             kind: "hidden",
             sectionId: section.id,
             entryId: entry.id,
             bulletId: bullet.id,
-            before: baseBullet || bullet.text,
+            before: bullet.text,
             after: "",
             reason: bulletReason,
           });
@@ -387,7 +391,7 @@ export function computeResumeBaseDiff(
         }
       }
 
-      const hidden = !entry.included;
+      const hidden = !section.included || !entry.included;
       if (hidden || summaryChange || bulletChanges.length > 0) {
         const { title, subtitle } = formatEntryTitle(entry);
         entries.push({
@@ -455,12 +459,7 @@ export function computeResumeBaseDiff(
           (skill, idx) =>
             baseSkills[idx]?.toLowerCase() !== skill.toLowerCase(),
         );
-      if (
-        addedSkills.length > 0 ||
-        trimmedSkills.length > 0 ||
-        reordered ||
-        skillsReason
-      ) {
+      if (addedSkills.length > 0 || trimmedSkills.length > 0 || reordered) {
         skills = {
           sectionId: skillsSection.id,
           visibleSkills,
@@ -569,6 +568,7 @@ export function setEntryIncludedInDraft(
         ? section
         : {
             ...section,
+            included: included || section.included,
             entries: section.entries.map((entry) =>
               entry.id === entryId ? { ...entry, included } : entry,
             ),
@@ -728,7 +728,7 @@ export function attachUserRewriteNoteToDraft(
   draft: ResumeDraft,
   note: string,
 ): ResumeDraft {
-  const trimmed = note.trim().slice(0, MAX_NOTE_CHARS);
+  const trimmed = note.trim();
   if (!trimmed || draft.sections.length === 0) return draft;
   return {
     ...draft,

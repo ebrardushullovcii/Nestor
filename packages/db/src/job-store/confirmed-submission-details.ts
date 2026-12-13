@@ -27,6 +27,7 @@ import {
   extractAuthoritativeSendUrl,
   isSpecificApplyUrl,
   normalizeUrl,
+  recordApplyTarget,
 } from "./found-jobs";
 import type { JobStore } from "./job-store";
 import { ACTIVE_OR_OPEN_APPLICATION, ALWAYS_TERMINAL_FIT_OUTCOME } from "./fit";
@@ -168,16 +169,36 @@ export function getResumeArtifactFromStore(
   applicationId: number,
   attempt?: number,
 ): ApplicationResumeArtifact | null {
+  if (attempt === undefined) {
+    const details = sql(
+      "SELECT attempt, resume_artifact_json, execution_json FROM application_details WHERE application_id = ?",
+    ).get(applicationId) as
+      | {
+          attempt: number;
+          resume_artifact_json: string;
+          execution_json: string | null;
+        }
+      | undefined;
+    if (details && isExecutionSubmitted(details.execution_json)) {
+      return parseRebasedResumeArtifact(details.resume_artifact_json, dataDir);
+    }
+    const latest = sql(`SELECT resume_artifact_json FROM (
+      SELECT attempt, resume_artifact_json FROM application_details WHERE application_id = ?
+      UNION ALL
+      SELECT attempt, resume_artifact_json FROM application_resume_archive WHERE application_id = ?
+    ) ORDER BY attempt DESC LIMIT 1`).get(applicationId, applicationId);
+    return latest
+      ? parseRebasedResumeArtifact(String(latest.resume_artifact_json), dataDir)
+      : null;
+  }
   const current = sql(
-    "SELECT resume_artifact_json FROM application_details WHERE application_id = ? AND (? IS NULL OR attempt = ?)",
-  ).get(applicationId, attempt ?? null, attempt ?? null);
+    "SELECT resume_artifact_json FROM application_details WHERE application_id = ? AND attempt = ?",
+  ).get(applicationId, attempt);
   const stored =
     current ??
-    (attempt === undefined
-      ? undefined
-      : sql(
-          "SELECT resume_artifact_json FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
-        ).get(applicationId, attempt));
+    sql(
+      "SELECT resume_artifact_json FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
+    ).get(applicationId, attempt);
   return stored
     ? parseRebasedResumeArtifact(String(stored.resume_artifact_json), dataDir)
     : null;
@@ -265,12 +286,7 @@ export function recordAppliedRequisitionUrlFromStore(
     );
   }
   const target = employerApplyTarget(job.url, authoritativeUrl);
-  if (target) {
-    sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)").run(
-      `url:${target}`,
-      jobId,
-    );
-  }
+  if (target) recordApplyTarget(sql, target, jobId);
 }
 
 function addUsage(
@@ -572,12 +588,24 @@ export function ensureConfirmedSubmissionDetails(input: {
   // When a prior attempt's send is confirmed while a newer attempt only saved
   // non-submitted work (or no work), archive the newer attempt's draft resume
   // separately and restore `application_details` for `targetAttempt`.
+  // Symmetrically, when a newer attempt staged its resume via `setResumeArtifact`
+  // (leaving an older non-submitted attempt in `application_details`) and then
+  // confirmed before `saveWork`, archive the older attempt's resume and promote
+  // `targetAttempt` into `application_details`.
   const replacingNewerNonSubmittedAttempt = Boolean(
     existing &&
     existing.attempt > targetAttempt &&
     archivedResume &&
     !isExecutionSubmitted(existing.execution_json),
   );
+  const replacingOlderNonSubmittedAttempt = Boolean(
+    existing &&
+    existing.attempt < targetAttempt &&
+    archivedResume &&
+    !isExecutionSubmitted(existing.execution_json),
+  );
+  const replacingNonSubmittedAttempt =
+    replacingNewerNonSubmittedAttempt || replacingOlderNonSubmittedAttempt;
   // Never pair a prior attempt's confirmed receipt with a newer attempt's
   // draft PDF when the prior attempt's own resume artifact is unavailable, and
   // never overwrite a newer attempt that is already submitted.
@@ -591,25 +619,28 @@ export function ensureConfirmedSubmissionDetails(input: {
   if (
     existing &&
     existing.attempt !== targetAttempt &&
-    !replacingNewerNonSubmittedAttempt &&
+    !replacingNonSubmittedAttempt &&
     existing.execution_json !== null &&
     existing.review_json !== null
   ) {
     return;
   }
-  if (replacingNewerNonSubmittedAttempt && existing) {
+  if (replacingNonSubmittedAttempt && existing) {
     sql(`INSERT OR IGNORE INTO application_resume_archive
       (application_id, attempt, resume_artifact_json) VALUES (?, ?, ?)`).run(
       applicationId,
       existing.attempt,
       existing.resume_artifact_json,
     );
+    sql(
+      "DELETE FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
+    ).run(applicationId, targetAttempt);
   }
 
   const preserveExistingAttempt = Boolean(
     existing &&
     existing.attempt !== targetAttempt &&
-    !replacingNewerNonSubmittedAttempt &&
+    !replacingNonSubmittedAttempt &&
     (existing.execution_json !== null ||
       existing.review_json !== null ||
       !archivedResume),
@@ -625,7 +656,7 @@ export function ensureConfirmedSubmissionDetails(input: {
     ? existing!.attempt
     : targetAttempt;
   const profileDigest = existing?.profile_digest ?? "";
-  const authorityEnvelopeId = replacingNewerNonSubmittedAttempt
+  const authorityEnvelopeId = replacingNonSubmittedAttempt
     ? (receipt.authorityEnvelopeId ?? null)
     : (existing?.authority_envelope_id ?? receipt.authorityEnvelopeId ?? null);
 
@@ -691,7 +722,7 @@ export function ensureConfirmedSubmissionDetails(input: {
       }));
   };
 
-  let reviewJson = replacingNewerNonSubmittedAttempt
+  let reviewJson = replacingNonSubmittedAttempt
     ? null
     : (existing?.review_json ?? null);
   let builtReviewCard: ApplicationReviewCard | null = null;
@@ -734,7 +765,7 @@ export function ensureConfirmedSubmissionDetails(input: {
     }
   }
 
-  let executionJson = replacingNewerNonSubmittedAttempt
+  let executionJson = replacingNonSubmittedAttempt
     ? null
     : (existing?.execution_json ?? null);
   let upgradedExistingExecution = false;
@@ -821,15 +852,15 @@ export function ensureConfirmedSubmissionDetails(input: {
     executionJson = JSON.stringify(execution);
   }
 
-  if (replacingNewerNonSubmittedAttempt || upgradedExistingExecution) {
+  if (replacingNonSubmittedAttempt || upgradedExistingExecution) {
     sql(`INSERT INTO application_details
       (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
       attempt = excluded.attempt,
       resume_artifact_json = excluded.resume_artifact_json,
       execution_json = excluded.execution_json,
-      review_json = ${replacingNewerNonSubmittedAttempt ? "excluded.review_json" : "COALESCE(application_details.review_json, excluded.review_json)"},
-      authority_envelope_id = ${replacingNewerNonSubmittedAttempt ? "excluded.authority_envelope_id" : "COALESCE(application_details.authority_envelope_id, excluded.authority_envelope_id)"}`).run(
+      review_json = ${replacingNonSubmittedAttempt ? "excluded.review_json" : "COALESCE(application_details.review_json, excluded.review_json)"},
+      authority_envelope_id = ${replacingNonSubmittedAttempt ? "excluded.authority_envelope_id" : "COALESCE(application_details.authority_envelope_id, excluded.authority_envelope_id)"}`).run(
       applicationId,
       detailAttempt,
       resumeArtifactJson,

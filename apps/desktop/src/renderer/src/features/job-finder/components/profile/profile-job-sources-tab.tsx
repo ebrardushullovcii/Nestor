@@ -25,6 +25,7 @@ import { useSiteDetail } from "@renderer/features/job-lists/use-site-detail";
 import { AddSites } from "@renderer/features/job-lists/add-sites";
 import { ListEmpty } from "@renderer/features/job-lists/list-empty";
 import { AskAssistantButton } from "../../assistant/ask-assistant-button";
+import { SourceLeadsButton } from "../source-leads";
 
 export interface FindJobSitesPromptContext {
   targetRoles?: readonly string[] | undefined;
@@ -38,48 +39,22 @@ export interface FindJobSitesPromptContext {
 export function buildFindJobSitesStarterPrompt(
   context?: FindJobSitesPromptContext,
 ): string {
-  const roles = (context?.targetRoles ?? [])
-    .map((role) => role.trim())
+  const listed = (values: readonly string[] = []) =>
+    [...new Set(values.map((v) => v.trim()).filter(Boolean))].join(" / ");
+  const roles = listed(context?.targetRoles) || context?.headline?.trim();
+  const home = context?.currentLocation?.trim();
+  const locations = listed(context?.locations);
+  const modes = listed(context?.workModes);
+  return [
+    "Read my profile and find new job sites that match it.",
+    roles && `My focus is ${roles}.`,
+    home && `I live in ${home}.`,
+    locations && `My preferred locations are ${locations}.`,
+    modes && `I prefer ${modes} work.`,
+    "Check where I can actually work, including remote hiring limits. Compare my current sites and recent results with direct employer pages and regional or specialist boards. Show new options with links to relevant openings and explain any uncertainty. Leave my sites unchanged.",
+  ]
     .filter(Boolean)
-    .slice(0, 3);
-  const headline = context?.headline?.trim() || null;
-  const roleLabel = roles.length > 0 ? roles.join(" / ") : headline;
-  const savedLocations = (context?.locations ?? [])
-    .map((place) => place.trim())
-    .filter(Boolean);
-  const currentLocation = context?.currentLocation?.trim() || null;
-  const dedupedLocations: string[] = [];
-  const addUniqueLocation = (place: string) => {
-    const normalized = place.toLowerCase();
-    const overlapsExisting = dedupedLocations.some((existing) => {
-      const existingLower = existing.toLowerCase();
-      return (
-        existingLower === normalized ||
-        existingLower.startsWith(`${normalized},`) ||
-        normalized.startsWith(`${existingLower},`)
-      );
-    });
-    if (!overlapsExisting) dedupedLocations.push(place);
-  };
-  for (const place of savedLocations) addUniqueLocation(place);
-  if (currentLocation) addUniqueLocation(currentLocation);
-  const locations = dedupedLocations.slice(0, 3);
-  const wantsRemote = (context?.workModes ?? []).some(
-    (mode) => mode.trim().toLowerCase() === "remote",
-  );
-
-  const scopeParts: string[] = [];
-  if (wantsRemote) scopeParts.push("remote");
-  if (locations.length > 0) scopeParts.push(locations.join(" / "));
-  const scopeText = scopeParts.length > 0 ? `${scopeParts.join(" and ")} ` : "";
-
-  if (roleLabel) {
-    return `Find and add verified job sites for my profile: direct company career boards (Greenhouse, Ashby, Lever) and ${scopeText}job boards for ${roleLabel} roles. Check each candidate first and skip anything unreachable or already in my list.`;
-  }
-  if (scopeParts.length > 0) {
-    return `Read my profile and find verified job sites to add: direct company career boards (Greenhouse, Ashby, Lever) and relevant ${scopeText}job boards for my roles. Check each candidate first and skip anything unreachable or already in my list.`;
-  }
-  return "Read my profile and find verified job sites to add: direct company career boards (Greenhouse, Ashby, Lever) and relevant regional or domain job boards for my target roles and area. Check each candidate first and skip anything unreachable or already in my list.";
+    .join(" ");
 }
 
 /** A source's health in a sentence-case word or two. */
@@ -211,7 +186,8 @@ export function ProfileJobSourcesTab(
             setActiveId(id);
           }}
         />
-        <div className="mt-2 sm:absolute sm:top-0 sm:right-0 sm:mt-0">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <SourceLeadsButton />
           <AskAssistantButton
             label="Find sites with Assistant"
             prompt={findSitesPrompt}

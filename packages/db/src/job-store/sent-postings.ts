@@ -1,4 +1,5 @@
 import {
+  extractAuthoritativeSendUrl,
   isNonPostingApplyUrl,
   normalizeUrl,
   roleRangeEnd,
@@ -28,16 +29,24 @@ function recordPages(record: SentRecord): string[] {
   const outcome = parse(record.outcome) as {
     evidence?: { destination?: { origin?: string; safePath?: string } }[];
   } | null;
-  for (const entry of outcome?.evidence ?? [])
-    if (entry.destination?.origin && entry.destination.safePath)
+  for (const entry of Array.isArray(outcome?.evidence) ? outcome.evidence : [])
+    if (entry?.destination?.origin && entry.destination.safePath)
       pages.push(`${entry.destination.origin}${entry.destination.safePath}`);
   const execution = parse(record.execution) as {
     stepReceipts?: { kind?: string; url?: string | null }[];
   } | null;
-  for (const receipt of execution?.stepReceipts ?? [])
-    if (receipt.kind === "final" && receipt.url) pages.push(receipt.url);
+  for (const receipt of Array.isArray(execution?.stepReceipts)
+    ? execution.stepReceipts
+    : [])
+    if (
+      receipt?.kind === "final" &&
+      typeof receipt.url === "string" &&
+      receipt.url
+    )
+      pages.push(receipt.url);
   const review = parse(record.review) as { pageUrl?: string } | null;
-  if (review?.pageUrl) pages.push(review.pageUrl);
+  if (typeof review?.pageUrl === "string" && review.pageUrl)
+    pages.push(review.pageUrl);
   return pages.filter((page) => !isNonPostingApplyUrl(page));
 }
 
@@ -387,8 +396,128 @@ export function effectiveSubmittedLedgerOutcomes(
   );
 }
 
+function trackChanges(table: string, columns: string): string {
+  return ["INSERT", "DELETE", "UPDATE"]
+    .map((event) => {
+      // UPDATE OF matches the spelling in SET, including when the rowid
+      // is also an INTEGER PRIMARY KEY (applications and their details).
+      const action =
+        event === "UPDATE"
+          ? `UPDATE OF ${columns}, rowid, _rowid_, oid`
+          : event;
+      return `CREATE TEMP TRIGGER IF NOT EXISTS sent_posting_${table}_${event}
+        AFTER ${action} ON main.${table}
+        BEGIN UPDATE sent_posting_revision SET revision = total_changes() + 1; END;`;
+    })
+    .join("\n");
+}
+
+/**
+ * Track same-connection changes, including direct SQL and nested writes.
+ * The TEMP row rolls back with the write. total_changes() keeps advancing
+ * across rollbacks, so a later write cannot reuse an abandoned revision.
+ * PRAGMA data_version covers commits from other connections. Install with
+ * the schema so Reset also replaces the revision and the dropped triggers.
+ */
+export const SENT_POSTING_INDEX_SCHEMA = `
+  CREATE TEMP TABLE IF NOT EXISTS sent_posting_revision(revision INTEGER NOT NULL);
+  DELETE FROM temp.sent_posting_revision;
+  INSERT INTO temp.sent_posting_revision VALUES (total_changes() + 1);
+  ${trackChanges("applications", "id, job_id, state, attempt, submitted_at, submission_outcome_json")}
+  ${trackChanges("application_details", "application_id, execution_json, review_json")}
+  ${trackChanges("send_outcomes", "id, job_id, value")}
+  ${trackChanges("send_keys", "idempotency_key, preflight_id, value")}
+`;
+
+interface SentPostingIndex {
+  revision: string;
+  jobsByUrl: Map<string, Set<number>>;
+  pagesByJob: Map<number, Set<string>>;
+}
+
+const indexes = new WeakMap<Statements, SentPostingIndex>();
+
+export function sentPostingRevision(sql: Statements): string | undefined {
+  // Raw connections have no TEMP triggers. Read through without caching.
+  if (
+    !indexes.has(sql) &&
+    !sql(
+      "SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='sent_posting_revision'",
+    ).get()
+  )
+    return undefined;
+  const row = sql(`SELECT revision || ':' || data_version AS version
+    FROM temp.sent_posting_revision, pragma_data_version`).get();
+  return row && String(row.version);
+}
+
+function buildSentPostingIndex(sql: Statements): {
+  jobsByUrl: Map<string, Set<number>>;
+  pagesByJob: Map<number, Set<string>>;
+} {
+  const jobsByUrl = new Map<string, Set<number>>();
+  const pagesByJob = new Map<number, Set<string>>();
+  const add = (id: number, record: SentRecord, includePages: boolean) => {
+    const url = extractAuthoritativeSendUrl({
+      outcomeJson: record.outcome,
+      executionJson: record.execution,
+      reviewJson: record.review,
+    });
+    if (url) {
+      const normalized = normalizeUrl(url);
+      const ids = jobsByUrl.get(normalized) ?? new Set<number>();
+      ids.add(id);
+      jobsByUrl.set(normalized, ids);
+    }
+    if (includePages) {
+      const pages = pagesByJob.get(id) ?? new Set<string>();
+      for (const page of recordPages(record)) pages.add(normalizeUrl(page));
+      pagesByJob.set(id, pages);
+    }
+  };
+  const rows = sql(
+    `SELECT a.job_id, a.state, a.submission_outcome_json AS outcome,
+            d.execution_json AS execution, d.review_json AS review
+     FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
+     WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL`,
+  ).all() as unknown as (SentRecord & { job_id: number; state: string })[];
+  for (const row of rows) add(row.job_id, row, row.state === "submitted");
+  for (const row of effectiveSubmittedLedgerOutcomes(sql)) {
+    const id = parseCanonicalJobId(row.jobId);
+    if (id !== null)
+      add(id, { outcome: row.value, execution: null, review: null }, true);
+  }
+  return { jobsByUrl, pagesByJob };
+}
+
+function loadSentPostingIndex(sql: Statements): SentPostingIndex | undefined {
+  const version = sentPostingRevision(sql);
+  if (version === undefined) return undefined;
+  const existing = indexes.get(sql);
+  if (existing && existing.revision === version) return existing;
+  const built: SentPostingIndex = {
+    revision: version,
+    ...buildSentPostingIndex(sql),
+  };
+  indexes.set(sql, built);
+  return built;
+}
+
+/** Keep only normalized URLs and IDs. Listing ownership and employer names
+ * are read from jobs at match time, including changes earlier in this batch. */
+export function sentJobIdsForUrl(
+  sql: Statements,
+  target: string,
+): ReadonlySet<number> | undefined {
+  const indexed = loadSentPostingIndex(sql);
+  if (indexed) return indexed.jobsByUrl.get(target);
+  return buildSentPostingIndex(sql).jobsByUrl.get(target);
+}
+
 /** The employer pages this job's sent applications went through, normalized. */
 export function sentPages(sql: Statements, id: number): Set<string> {
+  const indexed = loadSentPostingIndex(sql);
+  if (indexed) return new Set(indexed.pagesByJob.get(id));
   const records = sql(
     `SELECT a.submission_outcome_json AS outcome, d.execution_json AS execution, d.review_json AS review
      FROM applications a LEFT JOIN application_details d ON d.application_id = a.id

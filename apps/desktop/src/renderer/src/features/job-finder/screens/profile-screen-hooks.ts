@@ -1,6 +1,7 @@
 import { useSitePage } from "@renderer/features/job-lists/use-site-page";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
+import { evaluateProfileSetupReadiness } from "@nestor/contracts";
 import type {
   CandidateProfile,
   JobSearchPreferences,
@@ -836,6 +837,13 @@ export function useProfileScreenForms(input: {
         );
         // Canonical contact following belongs to this save too. Adopt it before
         // keeping focused inputs, so old hidden values cannot become new edits.
+        // The read-only location line must track the saved parts even
+        // while keepValues protects the input that still has focus.
+        profileForm.setValue(
+          "identity.currentLocation",
+          incoming.identity.currentLocation,
+          { shouldDirty: false },
+        );
         profileForm.setValue(
           "applicationIdentity.preferredEmail",
           incoming.applicationIdentity.preferredEmail,
@@ -1153,9 +1161,26 @@ export function useProfileScreenForms(input: {
     projectArray: wrapUserFieldArray(projectArray),
   };
   const siteCounts = useSitePage({ limit: 1 }).counts;
-  const { overviewProfile, sections } = useMemo(
+  const readiness = useMemo(
+    () =>
+      evaluateProfileSetupReadiness(
+        draftProfileResult.payload ?? currentProfileBaseline,
+        draftSearchPreferencesResult.payload ??
+          currentSearchPreferencesBaseline,
+        siteCounts.enabled,
+      ),
+    [
+      currentProfileBaseline,
+      currentSearchPreferencesBaseline,
+      draftProfileResult.payload,
+      draftSearchPreferencesResult.payload,
+      siteCounts.enabled,
+    ],
+  );
+  const { sections } = useMemo(
     () =>
       buildProfileScreenViewModel({
+        readiness,
         applicationIdentityValues,
         certificationValues,
         companyBlacklist,
@@ -1173,7 +1198,6 @@ export function useProfileScreenForms(input: {
         locations,
         minimumSalaryUsd,
         narrativeValues,
-        profile: currentProfileBaseline,
         profileSkillValues,
         proofBankValues,
         projectValues,
@@ -1192,6 +1216,7 @@ export function useProfileScreenForms(input: {
       certificationValues,
       companyBlacklist,
       companyWhitelist,
+      readiness,
       siteCounts,
       educationValues,
       eligibilityValues,
@@ -1199,7 +1224,6 @@ export function useProfileScreenForms(input: {
       excludedLocations,
       experienceValues,
       identityValues,
-      currentProfileBaseline,
       jobFamilies,
       languageValues,
       linkValues,
@@ -1278,11 +1302,11 @@ export function useProfileScreenForms(input: {
     hasBackgroundConflict,
     hasUnsavedChanges,
     hasUserDraftChanges,
-    overviewProfile,
+    overviewProfile: draftProfileResult.payload ?? currentProfileBaseline,
     preferencesForm,
     profileForm,
     sections,
-    enabledSiteCount: siteCounts.enabled,
+    readiness,
     setValidationMessage,
     validationMessage,
   };

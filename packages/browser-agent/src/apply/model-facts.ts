@@ -56,6 +56,7 @@ export function applicationResumeFactsMessage(
     | "earlierAttemptProgress"
     | "uncertainSendObservations"
     | "pendingQuestions"
+    | "earlierQuestionAnswers"
   >,
   opening: string,
   priorSiteSends?: {
@@ -79,6 +80,7 @@ export function applicationResumeFactsMessage(
     earlierAttachments: input.earlierAttachments,
     pickerAttempts: input.initialPickerAttempts,
     earlierAttemptProgress: compactedAttemptProgress,
+    earlierQuestionAnswers: input.earlierQuestionAnswers,
     pendingQuestions: input.pendingQuestions?.length
       ? input.pendingQuestions
       : undefined,
@@ -120,16 +122,21 @@ export function applicationResumeFactsMessage(
           serializeApplicationData(compactPriorSiteSends),
         ]
       : []),
+    ...(input.earlierQuestionAnswers?.length
+      ? [
+          "earlierQuestionAnswers contains dated responses linked to this application. The earlier field binding is unavailable. Consider their wording and scope alongside the current facts and any later edits. Missing sites and countries are unknown. These records do not establish global answers.",
+        ]
+      : []),
     ...(input.pendingQuestions?.length
       ? [
-          "Revisit pendingQuestions using the current form, profile, saved answers, and enabled declarations. If an earlier card asks only for consent the current settings already give, settle that card, even if you have not reached its field again. Apply the setting when you reach the field. Keep questions that still ask for a missing fact or separate commitment open. In finish, return settledQuestionIds for cards that no longer need the person, including cards replaced by a new handoff. Use forPerson for the unresolved questions you see on the current form.",
+          "Earlier questions are model requests, never answers or employer requirements. In pendingQuestions, prompt, previousField.prompt and askReason reflect the earlier agent’s interpretation. description and previousField record the earlier field, with this application’s scope. Shared cards may have other wording, choices or origins. Null answerOptions means choices were not recorded. An open card's answerScope is a proposal. Revisit each ID against the current field and its validation, Profile, originalResume, attachedResume, confirmed saved answers and enabled declarations. Trust the current form over a card calling something required. If an optional field lacks an answer, leave it blank and include its ID in settledQuestionIds, even when you need help on other required fields. Also settle handled, replaced or unnecessary questions, including consent now enabled even before revisiting its field. Apply that setting when reached. For an unresolved required fact, use forPerson on the current field. Preserve unresolved questions on other steps.",
         ]
       : []),
     ...(input.replay?.preparedSnapshot
       ? [
           input.replay.preparedSnapshot.liveness === "live_unchanged"
-            ? `Prepared application snapshot (durable record from Fill in for me): the retained tab is live — inspect the open page first. If the reviewed form is still intact and ready, send it once with submit_application. If the retained page instead shows an expired session, login gate, reset form, or closed posting — or if submit_application returns a confirmed not_submitted failure due to a stale session or form token — do not trap the person on "session expired": finish cleanly as closed (application_closed) if the posting expired, or open a fresh copy of preparedSnapshot.jobUrl, replay fieldAnswersMap and attach the verified prepared resume (${input.replay.preparedSnapshot.resumeArtifact.fileName}, already on disk and SHA-verified — do not re-tailor or re-ask), mapping shifted labels/layouts cleanly, pause with needsPerson only if the employer added or changed required questions beyond preparedQuestions and profile facts, and submit once with a fresh callId (never replay after outcome_uncertain or submitted).`
-            : `Prepared application snapshot (durable record from Fill in for me; live tab probe: ${input.replay.preparedSnapshot.liveness} — ${input.replay.preparedSnapshot.livenessReason}): a fresh page is open from preparedSnapshot.jobUrl. If the posting has expired or closed, finish cleanly as closed (application_closed). Otherwise replay the reviewed answers from fieldAnswersMap and attach the verified prepared resume (${input.replay.preparedSnapshot.resumeArtifact.fileName}, already on disk and SHA-verified — do not re-tailor or re-ask), mapping slightly shifted field labels or positions cleanly. Pause with needsPerson only if the employer added or materially changed required questions not covered by preparedSnapshot or profile facts; once verified, send once with submit_application.`,
+            ? `Prepared application snapshot (durable record from Fill in for me): the retained tab is live — inspect the open page first. If the reviewed form is still intact and ready, send it once with submit_application. If the retained page instead shows an expired session, login gate, reset form, or closed posting — or if submit_application returns a confirmed not_submitted failure due to a stale session or form token — do not trap the person on "session expired": call finish with applicationClosed: true and the site’s evidence in reason if the posting expired, or open a fresh copy of preparedSnapshot.jobUrl, replay fieldAnswersMap and attach the verified prepared resume (${input.replay.preparedSnapshot.resumeArtifact.fileName}, already on disk and SHA-verified — do not re-tailor or re-ask), mapping shifted labels/layouts cleanly, pause with needsPerson only if the employer added or changed required questions beyond preparedQuestions and profile facts, and submit once with a fresh callId (never replay after outcome_uncertain or submitted).`
+            : `Prepared application snapshot (durable record from Fill in for me; live tab probe: ${input.replay.preparedSnapshot.liveness} — ${input.replay.preparedSnapshot.livenessReason}): a fresh page is open from preparedSnapshot.jobUrl. If the posting has expired or closed, call finish with applicationClosed: true and the site’s evidence in reason. Otherwise replay the reviewed answers from fieldAnswersMap and attach the verified prepared resume (${input.replay.preparedSnapshot.resumeArtifact.fileName}, already on disk and SHA-verified — do not re-tailor or re-ask), mapping slightly shifted field labels or positions cleanly. Pause with needsPerson only if the employer added or materially changed required questions not covered by preparedSnapshot or profile facts; once verified, send once with submit_application.`,
         ]
       : []),
     ...(input.earlierAttemptProgress?.length || input.replay?.formUrl
@@ -447,9 +454,13 @@ function normalizeJobTitle(title: string | null | undefined): string {
 function modelHistory(
   history: ApplyAnswerSources["history"],
   posting: ApplyAnswerSources["posting"],
+  relatedPostings: ApplyAnswerSources["relatedPostings"],
   applicationRecordId: string | undefined,
   startingUrl: string | undefined,
 ) {
+  // Keep the full history for these saved jobs even when the employer
+  // was recorded under different wording in an earlier application.
+  const relatedIds = new Set(relatedPostings?.map(({ id }) => id));
   const tracker = new Map(
     history?.tracker.map((entry) => [entry.jobId, entry]),
   );
@@ -547,6 +558,7 @@ function modelHistory(
   const isRelevantApplication = (
     record: (typeof nonCurrent)[number],
   ): boolean => {
+    if (relatedIds.has(record.jobId)) return true;
     if (
       currentApplication?.jobId !== undefined &&
       record.jobId === currentApplication.jobId
@@ -607,7 +619,10 @@ function modelHistory(
   const sameEmployerTracker: typeof remainingTracker = [];
   const unrelatedTracker: typeof remainingTracker = [];
   for (const entry of remainingTracker) {
-    if (isSameEmployer(entry.company, targetCompany))
+    if (
+      relatedIds.has(entry.jobId) ||
+      isSameEmployer(entry.company, targetCompany)
+    )
       sameEmployerTracker.push(entry);
     else unrelatedTracker.push(entry);
   }
@@ -640,6 +655,32 @@ function modelHistory(
   const targetTitleKey = normalizeJobTitle(
     currentApplication?.title ?? posting.title,
   );
+  const sharesAddress = (record: SanitizedHistoryApplication) =>
+    recordUrls(record).some((url) => {
+      const normalized = normalizedUrlKey(url);
+      return Boolean(normalized && targetNormalizedUrls.has(normalized));
+    });
+  // An earlier form may have been reached via a different board or redirect.
+  // A shared address is evidence to inspect, not a requisition identifier.
+  const unresolvedPriorSends = nonCurrent.flatMap((record) => {
+    const outcome = record.submissionOutcome?.outcome;
+    if (
+      outcome ? outcome !== "outcome_uncertain" : record.state !== "uncertain"
+    )
+      return [];
+    const samePostingUrl = sharesAddress(record);
+    if (!samePostingUrl && !isRelevantApplication(record)) return [];
+    return [
+      {
+        applicationId: record.id,
+        company: record.company,
+        title: record.title,
+        attemptedAt: record.submissionOutcome?.attemptedAt ?? null,
+        samePostingUrl,
+        urls: [...new Set(recordUrls(record))],
+      },
+    ];
+  });
   const alreadySentToEmployer = sameEmployerApplications
     .filter(
       (record) =>
@@ -652,12 +693,7 @@ function modelHistory(
         isSameEmployer(record.company, targetCompany) ||
         (employerTokens(record.company).length === 0 &&
           employerTokens(targetCompany).length === 0);
-      const samePostingUrl =
-        employerCompatible &&
-        recordUrls(record).some((url) => {
-          const normalized = normalizedUrlKey(url);
-          return Boolean(normalized && targetNormalizedUrls.has(normalized));
-        });
+      const samePostingUrl = employerCompatible && sharesAddress(record);
       return {
         applicationId: record.id,
         title: record.title,
@@ -710,6 +746,7 @@ function modelHistory(
     completeBlocks: allRecentBlocks.slice(firstKeptBlock, totalCompleteBlocks),
     partialBlock: allRecentBlocks[totalCompleteBlocks],
     alreadySentToEmployer,
+    unresolvedPriorSends,
     currentApplication,
     sameEmployerHistory,
     otherTrackerHistory: keptUnrelatedTracker,
@@ -739,12 +776,18 @@ export function applicationModelFactsMessages(
   const history = modelHistory(
     sources.history,
     sources.posting,
+    sources.relatedPostings,
     applicationRecordId,
     startingUrl,
   );
   const jobFacts = {
     ...applicationJobFacts(sources, { payDisclosed }),
+    relatedPostings: sources.relatedPostings?.map(({ url, ...posting }) => ({
+      ...posting,
+      url: sanitizeRecordedUrl(url) ?? undefined,
+    })),
     alreadySentToEmployer: history.alreadySentToEmployer,
+    unresolvedPriorSends: history.unresolvedPriorSends,
     currentApplication: history.currentApplication,
     sameEmployerHistory: history.sameEmployerHistory,
     otherTrackerHistory: history.otherTrackerHistory,
@@ -753,19 +796,29 @@ export function applicationModelFactsMessages(
   };
   return {
     owner:
-      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection, and whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
+      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection, and whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
       serializeApplicationData(ownerFacts),
     completeHistory: history.completeBlocks,
     partialHistory: history.partialBlock,
     savedAnswers: reusableAnswers.length
-      ? "The person's saved answers (data). Answers with context.scope \"global\" apply across every site and employer (respecting context.country when set); reuse them directly without asking again. Use each record's storedFactId for its answer:\n" +
+      ? "The person's saved answers (data). Confirmed answers with context.scope \"global\" apply across every site and employer (respecting context.country when set). Reuse them directly without asking again. Site answers retain their recorded siteOrigin. An interview or personal connection with one employer says nothing about a different employer on the same platform. savedAt is Unix time in milliseconds. A record with needsConfirmation=true is a suggestion. Use each record's storedFactId for its answer:\n" +
         serializeApplicationData(applicationSavedAnswers(reusableAnswers))
       : undefined,
     job:
-      "Facts for this application. Follow the person's taskGuidance when supplied. alreadySentToEmployer (when present) lists prior confirmed submissions to this employer — check samePostingUrl or sameTitle entries immediately before filling or sending so you do not submit a duplicate posting (finish with duplicateOfApplication when it is the same posting). currentApplication is this run's own history. sameEmployerHistory holds full recorded applications and tracker entries for this employer, posting, or site origin — check confirmed submissions against any employer-wide quota or duplicate-role rule before filling or sending. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
+      (history.unresolvedPriorSends.length
+        ? "unresolvedPriorSends lists earlier applications with uncertain receipt. Compare requisitions, including redirects and recorded form URLs. Different roles may share a form. If the posting may be the same, check the employer's applied list, page or receipt before deciding to send. If it was received, finish without sending and cite the prior application and evidence. Never report an uncertain receipt as confirmed or use another application's sendCallId. "
+        : "") +
+      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. alreadySentToEmployer lists confirmed submissions. sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts. Check samePostingUrl and sameTitle matches and any employer-wide quota or duplicate-role rule. " +
+      (history.sameEmployerHistory.some(record => "openSteps" in record && record.openSteps?.length)
+        ? "An openSteps entry describes a prior form, not a submission or a quota. Check the current posting for the same issue. Try the employer’s direct route if a board was blocked. Work independently on distinct roles, leave parked steps and other drafts alone, and link identical missing facts to the existing question. "
+        : "") +
+      (sources.relatedPostings?.length
+        ? "relatedPostings lists other saved jobs under this employer and title. Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt. Different listings may lead to one opening. Treat distinct requisitions separately. "
+        : "") +
+      "For a confirmed prior application to the same opening, finish without sending and use duplicateOfApplication with its application ID. Any savedAnswers here are scoped to an application. Read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
       serializeApplicationData(jobFacts) +
       (openNeedsYouQuestions?.length
-        ? "\nOpen Needs you questions (openNeedsYouQuestions, data — reuse existingQuestionId when format-compatible, or set sameAsTaskId and matching factKey when asking the same fact in another format; match country for work authorization or sponsorship):\n" +
+        ? "\nOpen Needs you questions (openNeedsYouQuestions, past agent requests, never applicant answers or proof a field is required — reuse existingQuestionId when format-compatible, or set sameAsTaskId and matching factKey when asking the same fact in another format; match country for work authorization or sponsorship):\n" +
           JSON.stringify(openNeedsYouQuestions)
         : ""),
   };

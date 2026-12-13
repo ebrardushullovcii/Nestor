@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 
 import { createResumeImportFixtureBundle } from "./resume-import-fixtures";
+import { withModelProviderProgress } from "./model-request-events";
 import {
   createProfile,
   createPreferences,
@@ -48,6 +49,84 @@ describe("resume vision provider", () => {
     // Individual mocks restore fetch explicitly; this keeps tests isolated when assertions fail early.
     vi.restoreAllMocks();
     delete process.env.NESTOR_RESUME_VISION_API_KEY;
+  });
+
+  function createTwoBatchScan() {
+    const provider = createOpenAiCompatibleResumeVisionProvider({
+      apiKey: "test-key",
+      baseUrl: "https://vision.example.test/v1",
+      model: "muse-ember-1.1-free",
+      apiMode: "responses",
+      reasoningEffort: "high",
+      maxPagesPerBatch: 1,
+      retryBaseDelayMs: 100,
+    });
+    const artifact = createVisionArtifactFixture();
+    const input = {
+      existingProfile: createProfile(),
+      existingSearchPreferences: createPreferences(),
+      documentBundle: createResumeImportFixtureBundle({
+        id: "two_pages",
+        pageTexts: ["Page one", "Page two"],
+        blocks: [],
+      }),
+      visionArtifact: {
+        ...artifact,
+        pages: [1, 2].map((pageNumber) => ({
+          ...artifact.pages[0]!,
+          id: "page_" + pageNumber,
+          pageNumber,
+        })),
+      },
+    };
+    return { provider, input };
+  }
+
+  test("aborting a vision request stops later batches and leaves the next import usable", async () => {
+    const { provider, input } = createTwoBatchScan();
+    const stop = new AbortController();
+    const response = () =>
+      Response.json({ output_text: JSON.stringify({ candidates: [] }) });
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(() => {
+        stop.abort();
+        return Promise.resolve(response());
+      })
+      .mockImplementation(() => Promise.resolve(response()));
+
+    await expect(
+      provider.extractResumeVision({ ...input, signal: stop.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(provider.extractResumeVision(input)).resolves.toMatchObject({
+      fallbackUsed: false,
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  test("stop interrupts a visual scan reconnect after malformed SSE data", async () => {
+    const { provider, input } = createTwoBatchScan();
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response('data: {"broken":\n\ndata: [DONE]\n\n', {
+          headers: { "content-type": "text/event-stream" },
+        }),
+      )
+      .mockImplementation(() =>
+        Promise.resolve(Response.json({ output_text: '{"candidates":[]}' })),
+      );
+    const stop = new AbortController();
+    const scan = withModelProviderProgress(
+      (waiting) => {
+        if (waiting) stop.abort();
+      },
+      () => provider.extractResumeVision({ ...input, signal: stop.signal }),
+    );
+    await expect(scan).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledOnce();
   });
 
   test("normalizes model candidates and preserves visual evidence", async () => {

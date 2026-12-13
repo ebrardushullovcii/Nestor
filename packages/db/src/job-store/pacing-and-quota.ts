@@ -46,6 +46,7 @@ export function readEmployerPacingUsageMap(
   sql: (query: string) => StatementSync,
   nowMs: number = Date.now(),
   windowMs: number = EMPLOYER_PACING_WINDOW_MS,
+  queuedThisCycle: readonly number[] = [],
 ): Map<string, number> {
   const usedByEmployer = new Map<string, number>();
   const cutoff = nowMs - windowMs;
@@ -54,8 +55,9 @@ export function readEmployerPacingUsageMap(
      FROM applications a JOIN jobs j ON j.id = a.job_id
      WHERE (a.state = 'submitted' AND COALESCE(a.submitted_at, a.updated_at) >= ?)
         OR (a.state = 'uncertain' AND a.updated_at >= ?)
-        OR a.state IN ('queued', 'running', 'submitting')`,
-  ).all(cutoff, cutoff) as Array<{
+        OR a.state IN ('queued', 'running', 'submitting')
+        OR a.job_id IN (SELECT value FROM json_each(?))`,
+  ).all(cutoff, cutoff, JSON.stringify(queuedThisCycle)) as Array<{
     company: string;
     state: string;
     submitted_at: number | null;
@@ -200,7 +202,9 @@ export function createPacingAndQuotaMethods(
           if (options?.bulkOnly && row.queued_in_bulk !== 1) continue;
           if (normalizeEmployerKey(row.company) !== key) continue;
           const res = sql(
-            `UPDATE applications SET state = 'stopped', error = ?, updated_at = ?, answer_recheck_at = NULL
+            `UPDATE applications
+             SET state = 'stopped', error = ?, updated_at = ?, answer_recheck_at = NULL,
+                 site_quota_paused = 0
              WHERE id = ? AND state = 'queued'`,
           ).run(reason, now, row.id);
           if (res.changes) pausedJobIds.push(row.job_id);
@@ -353,13 +357,87 @@ export function createPacingAndQuotaMethods(
             normalizeHttpOrigin(row.apply_url) ?? normalizeHttpOrigin(row.url);
           if (row.has_origin !== 1 && targetOrigin !== normalized) continue;
           const res = sql(
-            `UPDATE applications SET state = 'stopped', error = ?, updated_at = ?, answer_recheck_at = NULL
+            `UPDATE applications
+             SET state = 'stopped',
+                 error = ?,
+                 updated_at = ?,
+                 answer_recheck_at = NULL,
+                 site_quota_paused = CASE
+                   WHEN attempt = 0
+                     AND submitted_at IS NULL
+                     AND submission_outcome_json IS NULL
+                     AND disposition IS NULL
+                     AND posting_closed = 0
+                     AND person_send = 0
+                     AND review_refill = 0
+                     AND send_request IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM application_details d WHERE d.application_id = applications.id)
+                     AND NOT EXISTS (SELECT 1 FROM application_attempt_progress p WHERE p.application_id = applications.id)
+                     AND NOT EXISTS (SELECT 1 FROM application_needs_you n WHERE n.application_id = applications.id)
+                     AND NOT EXISTS (SELECT 1 FROM application_resume_archive r WHERE r.application_id = applications.id)
+                     AND NOT EXISTS (SELECT 1 FROM application_origins o WHERE o.application_id = applications.id)
+                   THEN 1
+                   ELSE 0
+                 END
              WHERE id = ? AND state = 'queued'`,
           ).run(reason, now, row.id);
           if (res.changes) pausedJobIds.push(row.job_id);
         }
         if (pausedJobIds.length > 0) changed(pausedJobIds);
         return pausedJobIds.length;
+      });
+    },
+
+    /**
+     * Pauses a claimed application that hit an active site-quota cooldown before
+     * any browser/model attempt began. Restores `attempt = 0` and marks
+     * `site_quota_paused = 1` only when no prior attempt or work exists.
+     */
+    pauseRunningForSiteQuota(
+      id: number,
+      attempt: number,
+      reason: string,
+    ): boolean {
+      return store.transaction(() => {
+        const untouched = Boolean(
+          sql(
+            `SELECT 1 FROM applications a
+             WHERE a.id = ? AND a.attempt = ? AND a.state = 'running'
+               AND a.attempt = 1
+               AND a.submitted_at IS NULL
+               AND a.submission_outcome_json IS NULL
+               AND a.disposition IS NULL
+               AND a.posting_closed = 0
+               AND a.person_send = 0
+               AND a.review_refill = 0
+               AND a.send_request IS NULL
+               AND NOT EXISTS (SELECT 1 FROM application_details d WHERE d.application_id = a.id)
+               AND NOT EXISTS (SELECT 1 FROM application_attempt_progress p WHERE p.application_id = a.id)
+               AND NOT EXISTS (SELECT 1 FROM application_needs_you n WHERE n.application_id = a.id)
+               AND NOT EXISTS (SELECT 1 FROM application_resume_archive r WHERE r.application_id = a.id)
+               AND NOT EXISTS (SELECT 1 FROM application_origins o WHERE o.application_id = a.id)`,
+          ).get(id, attempt),
+        );
+        const row = sql(
+          `UPDATE applications
+           SET state = 'stopped',
+               attempt = CASE WHEN ? = 1 THEN 0 ELSE attempt END,
+               error = ?,
+               updated_at = ?,
+               answer_recheck_at = NULL,
+               site_quota_paused = CASE WHEN ? = 1 THEN 1 ELSE 0 END
+           WHERE id = ? AND attempt = ? AND state = 'running'
+           RETURNING job_id`,
+        ).get(
+          untouched ? 1 : 0,
+          reason,
+          Date.now(),
+          untouched ? 1 : 0,
+          id,
+          attempt,
+        ) as { job_id: number } | undefined;
+        if (row) changed([row.job_id]);
+        return !!row;
       });
     },
   };

@@ -373,6 +373,8 @@ describe("reading the choices of lists the page draws itself", () => {
         native.controls.map((control, index) => ({
           ...control,
           ref: `c${index}`,
+          // Only the automated reader binds event counters to live nodes.
+          interaction: { editRevision: 0, focused: false },
           scopeKey: undefined,
         })),
       ).toEqual(

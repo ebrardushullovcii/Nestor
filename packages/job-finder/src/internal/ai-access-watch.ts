@@ -8,7 +8,7 @@ import {
   onAiAccessRefused,
   type AiAccessBlock,
   type AiAccessStatus,
-} from "@nestor/ai-providers";
+} from "@nestor/ai-providers/access-state";
 
 /**
  * What work that waits on the AI account hears about it: whether calls go

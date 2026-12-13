@@ -3,10 +3,8 @@ import { afterFirstScreen } from "../lib/after-first-screen";
 import type {
   AssistantActivity,
   AssistantNavigationDisplay,
-  AssistantAttachment,
   AssistantContextReference,
   AssistantConversation,
-  AssistantEntityRef,
   AssistantEvent,
   AssistantMessage,
   AssistantStatus,
@@ -14,6 +12,8 @@ import type {
   AssistantTurn,
 } from "@nestor/contracts";
 import { describeFailure } from "../lib/describe-failure";
+import { forgetAnswerReviews } from "./suggested-answer-draft";
+import { restoreCardReviews } from "./card-review";
 
 /**
  * The sidebar's view of the main-owned conversation. It reads the
@@ -184,6 +184,9 @@ export function useAssistantConversation(options: {
   const [state, setState] = useState<AssistantConversationState>(initialState);
   const stateRef = useRef(state);
   stateRef.current = state;
+  // A user selection wins over a slow initial read or send acknowledgement.
+  const selection = useRef(0);
+  const selectedId = useRef<string | null>(null);
   const cursor = useRef(0);
   const replaying = useRef(false);
   const loadingOlder = useRef(new Set<string>());
@@ -191,8 +194,8 @@ export function useAssistantConversation(options: {
   onOpenRoute.current = options.onOpenRoute;
 
   const loadConversation = useCallback(
-    async (conversationId: string | null) => {
-      if (!bridge) return;
+    async (conversationId: string | null, request = selection.current) => {
+      if (!bridge || request !== selection.current) return;
       if (!conversationId) {
         cursor.current = 0;
         setState((current) => ({
@@ -205,12 +208,17 @@ export function useAssistantConversation(options: {
           plans: [],
           progress: [],
           stall: null,
+          hasOlder: false,
+          pendingMessageIds: [],
+          error: null,
           loading: false,
         }));
         return;
       }
       try {
         const view = await bridge.readConversation({ conversationId });
+        if (request !== selection.current) return;
+        restoreCardReviews(view);
         cursor.current = view.lastSequence;
         setState((current) => ({
           ...current,
@@ -228,6 +236,7 @@ export function useAssistantConversation(options: {
           loading: false,
         }));
       } catch (error) {
+        if (request !== selection.current) return;
         setState((current) => ({
           ...current,
           error: describeError(error),
@@ -240,6 +249,7 @@ export function useAssistantConversation(options: {
 
   const replayFromCursor = useCallback(async () => {
     const conversationId = stateRef.current.conversationId;
+    const request = selection.current;
     if (!bridge || !conversationId || replaying.current) return;
     replaying.current = true;
     try {
@@ -247,8 +257,13 @@ export function useAssistantConversation(options: {
         conversationId,
         afterSequence: cursor.current,
       });
+      if (
+        request !== selection.current ||
+        conversationId !== stateRef.current.conversationId
+      )
+        return;
       if (result.reset) {
-        await loadConversation(conversationId);
+        await loadConversation(conversationId, request);
         return;
       }
       for (const event of result.events) {
@@ -266,7 +281,15 @@ export function useAssistantConversation(options: {
       return undefined;
     }
     let disposed = false;
+    const initialSelection = selection.current;
     const unsubscribe = bridge.onEvent((event) => {
+      if (event.payload.type === "conversation_deleted") {
+        forgetAnswerReviews(event.conversationId);
+        if (event.conversationId === stateRef.current.conversationId) {
+          selection.current++;
+          selectedId.current = null;
+        }
+      }
       if (
         event.payload.type === "open_route" &&
         event.conversationId === stateRef.current.conversationId
@@ -325,7 +348,7 @@ export function useAssistantConversation(options: {
                 entry.id === list.currentConversationId &&
                 entry.status === "active",
             );
-            await loadConversation(current?.id ?? null);
+            await loadConversation(current?.id ?? null, initialSelection);
           } catch (error) {
             if (!disposed) {
               setState((current) => ({
@@ -346,21 +369,40 @@ export function useAssistantConversation(options: {
   const send = useCallback(
     async (input: {
       text: string;
-      mentions: AssistantEntityRef[];
-      attachments: AssistantAttachment[];
-      context: AssistantContextReference;
+      captureContext: () => Promise<AssistantContextReference>;
     }): Promise<boolean> => {
       if (!bridge) return false;
+      const request = selection.current;
+      const { conversationId } = stateRef.current;
       const clientMessageId = `client_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       try {
+        const context = await input.captureContext();
+        // Null means "current" to main. Never resolve that against a
+        // different chat, or recreate a chat deleted during capture.
+        if (
+          request !== selection.current &&
+          (!conversationId ||
+            !stateRef.current.conversations.some(
+              (entry) => entry.id === conversationId,
+            ))
+        )
+          return false;
         const result = await bridge.sendMessage({
-          conversationId: stateRef.current.conversationId,
+          conversationId,
           clientMessageId,
           text: input.text,
-          context: input.context,
+          context,
         });
+        if (request !== selection.current) {
+          // Main remembers the last send. Keep the person's later choice
+          // on restart too, without loading the old transcript here.
+          const selected = selectedId.current;
+          if (selected && selected !== result.conversationId)
+            await bridge.selectConversation(selected).catch(() => undefined);
+          return true;
+        }
         if (result.conversationId !== stateRef.current.conversationId) {
-          await loadConversation(result.conversationId);
+          await loadConversation(result.conversationId, request);
         } else {
           setState((current) => ({
             ...current,
@@ -373,7 +415,8 @@ export function useAssistantConversation(options: {
         }
         return true;
       } catch (error) {
-        setState((current) => ({ ...current, error: describeError(error) }));
+        if (request === selection.current)
+          setState((current) => ({ ...current, error: describeError(error) }));
         return false;
       }
     },
@@ -388,8 +431,12 @@ export function useAssistantConversation(options: {
 
   const newChat = useCallback(async () => {
     if (!bridge) return;
+    const request = ++selection.current;
+    selectedId.current = null;
     try {
       const conversation = await bridge.createConversation();
+      if (request !== selection.current) return;
+      selectedId.current = conversation.id;
       setState((current) => ({
         ...current,
         conversations: [
@@ -399,8 +446,9 @@ export function useAssistantConversation(options: {
           ),
         ],
       }));
-      await loadConversation(conversation.id);
+      await loadConversation(conversation.id, request);
     } catch (error) {
+      if (request !== selection.current) return;
       setState((current) => ({ ...current, error: describeError(error) }));
     }
   }, [bridge, loadConversation]);
@@ -408,8 +456,10 @@ export function useAssistantConversation(options: {
   const selectConversation = useCallback(
     async (conversationId: string) => {
       if (!bridge) return;
+      const request = ++selection.current;
+      selectedId.current = conversationId;
       await bridge.selectConversation(conversationId).catch(() => undefined);
-      await loadConversation(conversationId);
+      await loadConversation(conversationId, request);
     },
     [bridge, loadConversation],
   );
@@ -417,7 +467,13 @@ export function useAssistantConversation(options: {
   const deleteConversation = useCallback(
     async (conversationId: string) => {
       if (!bridge) return;
+      if (stateRef.current.conversationId === conversationId) {
+        selection.current++;
+        selectedId.current = null;
+      }
+      const request = selection.current;
       await bridge.deleteConversation(conversationId);
+      forgetAnswerReviews(conversationId);
       setState((current) => ({
         ...current,
         conversations: current.conversations.filter(
@@ -425,7 +481,7 @@ export function useAssistantConversation(options: {
         ),
       }));
       if (stateRef.current.conversationId === conversationId)
-        await loadConversation(null);
+        await loadConversation(null, request);
     },
     [bridge, loadConversation],
   );
@@ -516,6 +572,8 @@ export function useAssistantConversation(options: {
         conversationId,
         beforeMessageId: oldest.id,
       });
+      if (stateRef.current.conversationId !== conversationId) return;
+      restoreCardReviews(view);
       setState((previous) => {
         if (previous.conversationId !== conversationId) return previous;
         const existingIds = new Set(
@@ -550,6 +608,7 @@ export function useAssistantConversation(options: {
 
   return {
     state,
+    selection: selection.current,
     available: Boolean(bridge),
     send,
     stop,

@@ -1,7 +1,13 @@
 import { z } from "zod";
-import { NeedsYouAnswerScopeSchema, NeedsYouTaskSchema } from "./applications";
+import {
+  NeedsYouAnswerScopeSchema,
+  NeedsYouTaskSchema,
+  WorkbenchDraftSchema,
+  type WorkbenchDraft,
+} from "./applications";
 import { IsoDateTimeSchema } from "./base";
 import { ProfileAnswerTargetSchema } from "./profile";
+import { WaitingQuestionSchema } from "./needs-you-commands";
 
 export { NEEDS_YOU_TRIAGE_CHANNEL } from "./ipc-channels";
 
@@ -20,21 +26,44 @@ export const NeedsYouBucketSchema = z.enum([
 ]);
 export type NeedsYouBucket = z.infer<typeof NeedsYouBucketSchema>;
 
+const WaitingApplicationSchema = z.object({
+  id: z.number().int().positive(),
+  jobId: z.number().int().positive(),
+  company: z.string(),
+  title: z.string(),
+  location: z.string(),
+});
+
 export const NeedsYouTriageItemSchema = z.object({
   task: NeedsYouTaskSchema,
+  draft: WorkbenchDraftSchema.optional(),
   bucket: NeedsYouBucketSchema,
   /** Applications whose current attempt waits on this item. */
   waiting: z.number().int().nonnegative(),
   /** Employers waiting, most applications first. */
   companies: z.array(z.string()),
+  applications: z.array(WaitingApplicationSchema),
   /** Every waiting posting is closed, or nothing live waits on it. */
   closed: z.boolean(),
   /** A CAPTCHA, or a site that refused Nestor's browser. */
   antiBot: z.boolean(),
+  /** State of the check for this step, even if its browser tab has closed. */
+  accessCheck: z.enum(["queued", "checking"]).optional(),
+  /** A check failed inside Apply. It is not a request to repeat the page step. */
+  failedChecks: z
+    .array(
+      z.object({
+        id: z.number().int().positive(),
+        jobId: z.number().int().positive(),
+        reason: z.string().nullable(),
+      }),
+    )
+    .optional(),
 });
 export type NeedsYouTriageItem = z.infer<typeof NeedsYouTriageItemSchema>;
 
 export const NeedsYouAnswerGroupSchema = z.object({
+  draft: WorkbenchDraftSchema.optional(),
   /** Stable while the same items stay open. */
   key: z.string().min(1),
   taskIds: z.array(z.number().int().positive()).min(1),
@@ -45,6 +74,7 @@ export const NeedsYouAnswerGroupSchema = z.object({
   /** Applications waiting on it, including ones also waiting on other items. */
   waiting: z.number().int().nonnegative(),
   companies: z.array(z.string()),
+  applications: z.array(WaitingApplicationSchema),
   /** What the scope pill starts on. */
   suggestedScope: NeedsYouAnswerScopeSchema,
   profileTarget: ProfileAnswerTargetSchema.optional(),
@@ -63,7 +93,16 @@ export const NeedsYouPageGroupSchema = z.object({
 });
 export type NeedsYouPageGroup = z.infer<typeof NeedsYouPageGroupSchema>;
 
+const AnswerProgressSchema = z.array(
+  WaitingApplicationSchema.omit({ location: true }).extend({
+    progressId: z.number().int().positive(),
+    /** The actual worker claim. Queuing or a later manual retry is insufficient. */
+    startedAttempt: z.number().int().positive().nullable(),
+  }),
+);
+
 export const NeedsYouTriageSchema = z.object({
+  answerProgress: AnswerProgressSchema.optional(),
   answerOnce: z.array(NeedsYouAnswerGroupSchema),
   onPage: z.array(NeedsYouPageGroupSchema),
   writeUpload: z.array(NeedsYouTriageItemSchema),
@@ -73,10 +112,47 @@ export const NeedsYouTriageSchema = z.object({
 });
 export type NeedsYouTriage = z.infer<typeof NeedsYouTriageSchema>;
 
+/** A single-role editor must never display or consume a broader draft. */
+export function isRoleAnswerDraft(
+  draft: WorkbenchDraft,
+  row: { applicationId: number; taskId: number },
+): boolean {
+  const target = draft.workbench;
+  return (
+    !draft.remember &&
+    target?.profileTarget === null &&
+    target.applicationIds.length === 1 &&
+    target.applicationIds[0] === row.applicationId &&
+    (!target.taskIds ||
+      (target.taskIds.length === 1 && target.taskIds[0] === row.taskId))
+  );
+}
+
 const TaskIdsSchema = z.array(z.number().int().positive()).min(1).max(2000);
-const UndoSchema = z.object({ undoId: z.number().int().positive().nullable() });
+const ApplyStartSchema = z.object({
+  /** The local change committed, but the application runner could not start. */
+  applyStartError: z.string().optional(),
+});
+const UndoSchema = ApplyStartSchema.extend({
+  undoId: z.number().int().positive().nullable(),
+});
 
 export const NEEDS_YOU_TRIAGE_COMMANDS = {
+  answer_progress: {
+    effect: "read",
+    description: "Read the applications that continued after an answer.",
+    input: z.object({}).strict(),
+    output: AnswerProgressSchema,
+  },
+  dismiss_answer_progress: {
+    effect: "local_write",
+    description:
+      "Dismiss the displayed progress rows without changing any application.",
+    input: z
+      .object({ progressIds: z.array(z.number().int().positive()).min(1) })
+      .strict(),
+    output: z.object({ dismissed: z.number().int().nonnegative() }),
+  },
   needs_you_triage: {
     effect: "read",
     description:
@@ -87,15 +163,20 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
   answer_needs_you_group: {
     effect: "local_write",
     description:
-      "Answer a group of open questions at once. A global answer is saved for every site (and the Profile field, when named) and continues every open item linked to the same fact.",
+      "Answer a group of open questions at once. Choose global only for reuse across sites within the question's country. Job-specific or unresolved work permission stays with the waiting applications. Name a Profile field only when the person requests it.",
     input: z
       .object({
         taskIds: TaskIdsSchema,
         answer: z.string().trim().min(1).max(20000),
         answerScope: NeedsYouAnswerScopeSchema,
+        /** The displayed question's last draft, including edits made just before Save. */
+        draftRevision: z.number().int().nonnegative().optional(),
+        /** Exact waiting roles at one company for an employer-only answer. */
+        applicationIds: z.array(z.number().int().positive()).min(1).optional(),
         /**
          * The Profile field a global answer fills. null: saved answers only.
-         * Omitted: the field the model named, else a standing fact.
+         * Omitted uses the suggested field or a standing fact for general
+         * answers. Eligibility stays in dated saved answers by default.
          */
         profileTarget: ProfileAnswerTargetSchema.nullable().optional(),
       })
@@ -103,9 +184,38 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
     output: UndoSchema.extend({
       resolved: z.number().int().nonnegative(),
       queued: z.number().int().nonnegative(),
+      rechecking: z.number().int().nonnegative(),
       /** Items the answer does not fit (another site's options); still open. */
       leftOpen: z.array(z.number().int().positive()),
       savedToProfile: z.boolean(),
+    }),
+  },
+  answer_reviewed_questions: {
+    effect: "local_write",
+    description:
+      "Use the answers selected by the person for exactly the roles they reviewed. One Undo, with no writes to Profile or saved answers.",
+    input: z
+      .object({
+        answers: z
+          .array(
+            z
+              .object({
+                question: WaitingQuestionSchema,
+                answer: z.string().trim().min(1).max(20000),
+                /** Set only by the person's single-application draft editor. */
+                draftRevision: z.number().int().positive().optional(),
+                /** Additional roles explicitly selected for this answer at Save. */
+                alsoFor: z.array(WaitingQuestionSchema).optional(),
+              })
+              .strict(),
+          )
+          .min(1),
+      })
+      .strict(),
+    output: UndoSchema.extend({
+      saved: z.array(z.string()),
+      changed: z.array(z.string()),
+      queued: z.number().int().nonnegative(),
     }),
   },
   skip_needs_you: {
@@ -144,6 +254,7 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
     input: z.object({ ids: TaskIdsSchema }).strict(),
     output: UndoSchema.extend({
       promoted: z.number().int().nonnegative(),
+      rechecking: z.number().int().nonnegative(),
       queued: z.number().int().nonnegative(),
     }),
   },
@@ -152,7 +263,7 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
     description:
       "Undo one workbench action, keeping anything changed since then.",
     input: z.object({ undoId: z.number().int().positive() }).strict(),
-    output: z.object({
+    output: ApplyStartSchema.extend({
       changed: z.number().int().nonnegative(),
       skipped: z.number().int().nonnegative(),
     }),

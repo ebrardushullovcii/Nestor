@@ -52,6 +52,34 @@ const resumeFile = {
 };
 
 const pages: Record<string, string> = {
+  "/repair/apply/1": `<!doctype html><title>Upload repair</title>
+    <form method="post" enctype="multipart/form-data">
+      <label>First name<input name="first" value="Unchanged"></label>
+      <div><span>On file: ${resumeFile.name}</span>
+        <label for="resume">Resume</label>
+        <input id="resume" name="resume" type="file" hidden>
+      </div>
+      <button type="button" onclick="document.getElementById('resume').click()">Choose file</button>
+    </form>
+    <script>
+      let changes = 0;
+      document.addEventListener('change', event => {
+        const input = event.target;
+        document.body.dataset.changes = String(++changes);
+        if (changes === 1) {
+          input.value = '';
+          const fresh = document.createElement('input');
+          fresh.type = 'file';
+          fresh.id = fresh.name = 'resume';
+          fresh.hidden = true;
+          input.replaceWith(fresh);
+        } else if (!event.isTrusted) {
+          input.setCustomValidity('Select this document using the file picker');
+        } else {
+          input.setCustomValidity('');
+        }
+      });
+    </script>`,
   "/deferred-dropzone/apply/1": `<!doctype html>
     <title>Custom Dropzone Application</title>
     <h1>Software Engineer application, step 1 of 4</h1>
@@ -614,6 +642,72 @@ test("deferred custom dropzone unmounts input on upload, evicts in-run on Remove
     ]);
   } finally {
     await submitRun.context.close();
+  }
+}, 30_000);
+
+test("an unchanged saved filename cannot confirm a new PDF; the native picker repairs a redrawn field on the same form", async () => {
+  const { context, page, session, url } = await openReplica("/repair/apply/1");
+  try {
+    const initial = await session.readPage();
+    const original = initial.controls.find((entry) => entry.id === "resume")!;
+    const ref = original.ref ?? `c${original.index}`;
+    const config = buildAgentConfig(url, session);
+    const views: string[] = [];
+    const result = await runApplyAgent(config, {
+      chatWithTools: async (messages) => {
+        views.push(JSON.stringify(messages));
+        const current = (await session.readPage()).controls.find(
+          (entry) => entry.id === "resume",
+        )!;
+        const currentRef = current.ref ?? `c${current.index}`;
+        const finish = views.length === 4;
+        return {
+          toolCalls: [
+            {
+              id: "repair-" + views.length,
+              type: "function",
+              function: {
+                name: finish ? "finish" : "upload",
+                arguments: JSON.stringify(
+                  finish
+                    ? { reason: "Read the retained file." }
+                    : {
+                        ref: currentRef,
+                        documentId: "document_resume_synthetic",
+                        method: views.length === 3 ? "chooser" : "input",
+                      },
+                ),
+              },
+            },
+          ],
+        };
+      },
+    });
+    expect(views).toHaveLength(4);
+    expect(views[1]).toContain(`The page replaced ${ref} with`);
+    expect(views[1]).toContain("filename was already present");
+    expect(views[1]).not.toContain(`Attached ${resumeFile.name} to`);
+    expect(views[2]).toContain("Select this document using the file picker");
+    expect(views[2]).not.toContain(`Attached ${resumeFile.name} to`);
+    expect(views[3]).toContain(
+      "native file input holds the file for submission",
+    );
+    expect(views.join("")).not.toMatch(/nestor-selection-|fakepath/iu);
+    expect(result.reviewAttachments).toMatchObject([
+      { fileName: resumeFile.name, savedSha256: syntheticPdfSha },
+    ]);
+    expect(page.url()).toBe(url);
+    expect(await page.locator("body").getAttribute("data-changes")).toBe("3");
+    expect(await page.locator('[name="first"]').inputValue()).toBe("Unchanged");
+    const sentBytes = await page
+      .locator("form")
+      .evaluate(async (form: HTMLFormElement) => {
+        const file = new FormData(form).get("resume") as File;
+        return Array.from(new Uint8Array(await file.arrayBuffer()));
+      });
+    expect(sentBytes).toEqual([...syntheticPdfBytes]);
+  } finally {
+    await context.close();
   }
 }, 30_000);
 

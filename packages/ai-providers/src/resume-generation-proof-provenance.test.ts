@@ -173,6 +173,33 @@ describe("resume generation proof-bank employer provenance", () => {
     ]);
   });
 
+  it("keeps summary and revision guidance consistent with full drafts at every level", () => {
+    for (const mode of ["conservative", "balanced", "aggressive"] as const) {
+      for (const revising of [false, true]) {
+        const prompt = buildResumeRewriteProposalPrompt(mode, revising);
+        expect(prompt).toContain("Pick the clearest single example");
+        expect(prompt).toContain("what this employer needs the person to own");
+        expect(prompt).toContain("keep the official title alongside it");
+        expect(prompt).toContain("who used the work and which decision mattered");
+        expect(prompt).toContain("would fit an unrelated vacancy");
+        expect(prompt).toContain("solved that problem and what changed");
+        expect(prompt).toContain(
+          "Save the other achievements and detailed metrics for the experience section",
+        );
+        expect(prompt).toContain("Keep the list of tools in skills");
+        expect(prompt).toContain("reserve the strongest results for the bullets");
+        expect(prompt).toContain("a different example");
+        expect(prompt).toContain("the same achievement in different words");
+        expect(prompt).toContain(
+          "consistent resume voice in the summary, bullets and targeted edits",
+        );
+        expect(prompt).toContain(
+          "‘build’ for ongoing work and ‘built’ for a completed project",
+        );
+      }
+    }
+  });
+
   it("applies employer-scoped proof provenance guidance uniformly across all tailoring modes (ADR 0018)", () => {
     for (const mode of ["conservative", "balanced", "aggressive"] as const) {
       const prompt = buildResumeRewriteProposalPrompt(mode);

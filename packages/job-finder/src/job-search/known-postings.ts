@@ -212,6 +212,12 @@ function normalizeText(value: string): string {
     .trim();
 }
 
+/** Placeholder text from a partial listing cannot name a saved site. */
+export function hasListingName(value: string): boolean {
+  const name = normalizeText(value);
+  return name !== "" && !UNSTATED.has(name);
+}
+
 function employerName(value: string): string {
   const words = normalizeText(value).split(" ").filter(Boolean);
   while (words.length > 1 && LEGAL_FORMS.has(words.at(-1)!)) {
@@ -911,6 +917,7 @@ export function partitionBrowserReadCards(
           const candidate = loadJobState(store, byApply.job_id, stateCache);
           if (
             candidate &&
+            normalizeText(candidate.title) === normalizeText(card.title) &&
             sameEmployer(candidate.company, card.providerFacts.company)
           ) {
             state = candidate;

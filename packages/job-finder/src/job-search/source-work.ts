@@ -38,7 +38,8 @@ export interface SourceWork {
   failure: string | null;
   /** Why the attempt before this run failed, kept for the site's message. */
   earlierFailure: string | null;
-  completeAccess?: () => void;
+  completeAccess?: () => boolean;
+  finishCheck?: (result: "resolved" | "sign_in" | "unconfirmed") => void;
 }
 /** Keep reading reads the whole site, as a Thorough search does. */
 export function sourceSettings(

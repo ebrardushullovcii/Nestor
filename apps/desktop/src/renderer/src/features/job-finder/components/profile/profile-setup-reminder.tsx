@@ -1,16 +1,16 @@
 import { useState } from "react";
-import type { ProfileSetupState, ProfileSetupStep } from "@nestor/contracts";
+import {
+  normalizeProfileSetupStep,
+  profileSetupVisibleStepValues,
+  type ProfileSetupState,
+} from "@nestor/contracts";
 
-import { buildProfileSetupReadinessPresentation } from "./setup/profile-setup-screen-helpers";
+import {
+  buildProfileSetupReadinessPresentation,
+  isFinishBlockingReviewItem,
+  isReadinessCoveredSetupReviewItem,
+} from "./setup/profile-setup-screen-helpers";
 import type { PageStatusItem } from "../page-status-line";
-
-const GUIDED_SETUP_STEP_ORDER: readonly ProfileSetupStep[] = [
-  "import",
-  "essentials",
-  "background",
-  "targeting",
-  "extras",
-];
 
 const PROFILE_SETUP_REMINDER_DISMISSED_KEY =
   "nestor.profile-setup-reminder-dismissed-v1";
@@ -53,7 +53,6 @@ export function useProfileSetupStatusItem(
   props: {
     currentStep: ProfileSetupState["currentStep"];
     enabled: boolean;
-    fieldsToFill: number;
     isResumePending: boolean;
     onResume: (step: ProfileSetupState["currentStep"]) => void;
   } & Parameters<typeof buildProfileSetupReadinessPresentation>[0],
@@ -66,32 +65,27 @@ export function useProfileSetupStatusItem(
 
   const { blockers, remainingBlockerCount: count } =
     buildProfileSetupReadinessPresentation(props);
-  const firstRemainingStep =
-    blockers.length > 0
-      ? blockers
-          .map((blocker) => blocker.step)
-          .sort(
-            (left, right) =>
-              GUIDED_SETUP_STEP_ORDER.indexOf(left) -
-              GUIDED_SETUP_STEP_ORDER.indexOf(right),
-          )[0]
-      : undefined;
-  const resumeStep = firstRemainingStep ?? props.currentStep;
+  const steps = new Set([
+    ...blockers.map(({ step }) => normalizeProfileSetupStep(step)),
+    ...props.reviewItems.flatMap((item) =>
+      item.step &&
+      isFinishBlockingReviewItem(item) &&
+      !isReadinessCoveredSetupReviewItem(item)
+        ? [normalizeProfileSetupStep(item.step)]
+        : [],
+    ),
+  ]);
+  const resumeStep =
+    profileSetupVisibleStepValues.find((step) => steps.has(step)) ??
+    normalizeProfileSetupStep(props.currentStep);
   const step = PROFILE_SETUP_STEP_LABELS[resumeStep];
   return {
     id: "profile-setup",
     tone: "info",
-    text: [
+    text:
       count > 0
-        ? `Guided setup has ${count} required item${count === 1 ? "" : "s"} left.`
-        : "Setup in progress.",
-      ...(props.fieldsToFill && props.fieldsToFill !== count
-        ? [
-            `Profile tabs have ${props.fieldsToFill} field${props.fieldsToFill === 1 ? "" : "s"} to fill.`,
-          ]
-        : []),
-      `Continue from ${step}.`,
-    ].join(" "),
+        ? `Guided setup has ${count} required item${count === 1 ? "" : "s"} left. Continue from ${step}.`
+        : `Everything required is in. Resume at ${step} to finish setup.`,
     action: {
       kind: "button",
       label: "Resume guided setup",

@@ -24,8 +24,16 @@ import type {
   SubmissionOutcomeResolutionResult,
 } from "./application-authority-repository-types";
 
+/** Optional indexed narrowing for reads only. Mutations always see full collections. */
+export interface SendGuardReadScope {
+  id?: string;
+  idempotencyKey?: string;
+  preflightId?: string;
+  jobId?: string;
+}
+
 export interface SendGuardStateStore {
-  read(): SendGuardState;
+  read(scope?: SendGuardReadScope): SendGuardState;
   mutate<T>(operation: (state: SendGuardState) => T): T;
 }
 
@@ -300,6 +308,14 @@ function sortById<T extends { id: string }>(values: readonly T[]): T[] {
   return [...values].sort((left, right) => left.id.localeCompare(right.id));
 }
 
+// History is publicly sorted by ID. Keep each listed receipt's relative
+// append order for revision ties without adding fields to the strict DTO.
+const appendOrder = new WeakMap<object, number>();
+
+export function submissionOutcomeOrder(record: object): number | undefined {
+  return appendOrder.get(record);
+}
+
 export function createApplicationAuthorityRepositoryMethods(
   store: SendGuardStateStore,
   projectRevisedOutcome?: (
@@ -487,7 +503,7 @@ export function createApplicationAuthorityRepositoryMethods(
       return structuredClone(
         sortById(
           store
-            .read()
+            .read(options)
             .submissionPreflights.filter(
               (value) =>
                 (options?.id === undefined || value.id === options.id) &&
@@ -508,8 +524,9 @@ export function createApplicationAuthorityRepositoryMethods(
     async getSubmissionPreflightRecord(id) {
       await Promise.resolve();
       return structuredClone(
-        store.read().submissionPreflights.find((value) => value.id === id) ??
-          null,
+        store
+          .read({ id })
+          .submissionPreflights.find((value) => value.id === id) ?? null,
       );
     },
     async commitSubmissionPreflight(input) {
@@ -680,7 +697,7 @@ export function createApplicationAuthorityRepositoryMethods(
       return structuredClone(
         sortById(
           store
-            .read()
+            .read(options)
             .submissionIdempotencyRecords.filter(
               (value) =>
                 (options?.id === undefined || value.id === options.id) &&
@@ -698,7 +715,7 @@ export function createApplicationAuthorityRepositoryMethods(
       await Promise.resolve();
       return structuredClone(
         store
-          .read()
+          .read({ idempotencyKey })
           .submissionIdempotencyRecords.find(
             (value) => value.idempotencyKey === idempotencyKey,
           ) ?? null,
@@ -858,34 +875,32 @@ export function createApplicationAuthorityRepositoryMethods(
 
     async listSubmissionOutcomeRecords(options) {
       await Promise.resolve();
-      return structuredClone(
-        sortById(
-          store
-            .read()
-            .submissionOutcomeRecords.filter(
-              (value) =>
-                (options?.id === undefined || value.id === options.id) &&
-                (options?.preflightId === undefined ||
-                  value.preflightId === options.preflightId) &&
-                (options?.idempotencyKey === undefined ||
-                  value.idempotencyKey === options.idempotencyKey) &&
-                (options?.runId === undefined ||
-                  value.runId === options.runId) &&
-                (options?.jobId === undefined ||
-                  value.jobId === options.jobId) &&
-                (options?.resultId === undefined ||
-                  value.resultId === options.resultId) &&
-                (options?.applicationRecordId === undefined ||
-                  value.applicationRecordId === options.applicationRecordId),
-            ),
-        ),
+      const records = structuredClone(
+        store
+          .read(options)
+          .submissionOutcomeRecords.filter(
+            (value) =>
+              (options?.id === undefined || value.id === options.id) &&
+              (options?.preflightId === undefined ||
+                value.preflightId === options.preflightId) &&
+              (options?.idempotencyKey === undefined ||
+                value.idempotencyKey === options.idempotencyKey) &&
+              (options?.runId === undefined || value.runId === options.runId) &&
+              (options?.jobId === undefined || value.jobId === options.jobId) &&
+              (options?.resultId === undefined ||
+                value.resultId === options.resultId) &&
+              (options?.applicationRecordId === undefined ||
+                value.applicationRecordId === options.applicationRecordId),
+          ),
       );
+      records.forEach((record, index) => appendOrder.set(record, index));
+      return sortById(records);
     },
     async getSubmissionOutcomeRecord(id) {
       await Promise.resolve();
       return structuredClone(
         store
-          .read()
+          .read({ id })
           .submissionOutcomeRecords.find((value) => value.id === id) ?? null,
       );
     },

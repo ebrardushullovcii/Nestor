@@ -20,6 +20,7 @@ import type { LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
 import { useDismissToastsOnScreenChange } from "@renderer/components/ui/toast";
 import { JobFinderWindowCloseGuard } from "./job-finder-window-close-guard";
 import { JobFinderKeptRoutesOutlet } from "./job-finder-kept-routes";
@@ -194,6 +195,10 @@ export function JobFinderPage() {
   }, []);
 
   useEffect(() => {
+    // A deep link already chose the first screen. Going Home after that
+    // is deliberate, even if Home has never mounted in this session.
+    if (!["/job-finder", "/job-finder/", "/job-finder/home"].includes(location.pathname))
+      markGuidedSetupAutoOpenSpent();
     markJobFinderTiming(`job-finder:route:${location.pathname}:committed`);
   }, [location.pathname]);
 

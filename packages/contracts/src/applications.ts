@@ -15,7 +15,7 @@ import {
   ApplyEmployerNeedsYouNoticeSchema,
   EmployerNeedsYouSummarySchema,
 } from "./employer-needs-you";
-import { ResumeLevelSchema } from "./resumes";
+import { ResumeLevelSchema, ResumePostingResultSchema } from "./resumes";
 import { IsoDateTimeSchema } from "./base";
 import { JobIdSchema, JobSelectionSchema } from "./jobs";
 import { ApplicationReviewCardSchema } from "./apply";
@@ -97,6 +97,7 @@ const ApplyJobSkipSchema = z.object({
     "site_quota_cooldown",
   ]),
   applicationState: ApplicationWorkStateSchema.nullable(),
+  postingResult: ResumePostingResultSchema.optional(),
   detail: z.string().nullable(),
 });
 export type ApplyJobSkip = z.infer<typeof ApplyJobSkipSchema>;
@@ -120,6 +121,8 @@ export const ApplicationRowSchema = z.object({
   company: z.string(),
   location: z.string(),
   state: ApplicationWorkStateSchema,
+  /** Number of unresolved presses for this application in the review queue. */
+  uncertainSendCount: z.number().int().positive().optional(),
   attempt: z.number().int().nonnegative(),
   queuedAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -232,6 +235,8 @@ export const ApplicationDetailsSchema = z.object({
    * attach it when they finish the application in their own browser.
    */
   resumeFilePath: z.string().nullable().optional(),
+  /** Entries in reviewCard.attachments linked to the prepared résumé by bytes or document identity. */
+  resumeAttachmentIndexes: z.array(z.number().int().nonnegative()).optional(),
   sentResume: SentResumeSchema.nullish(),
   /** A recorded upload on an earlier send attempt, separate from this receipt. */
   earlierPdfUpload: z
@@ -243,6 +248,7 @@ export const ApplicationDetailsSchema = z.object({
     .optional(),
   reviewCard: ApplicationReviewCardSchema.nullable(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
+  otherSendReceipts: z.array(SubmissionOutcomeRecordSchema).optional(),
   /** The employer site showed a prior submission for this posting. */
   alreadyApplied: ApplyAlreadyAppliedSchema.optional(),
   /** Recorded form work from the earlier attempt that pressed an unconfirmed Send. */
@@ -281,7 +287,12 @@ export const ApplicationListQuerySchema = z
   .strict();
 export type ApplicationListQuery = z.input<typeof ApplicationListQuerySchema>;
 export const ApplicationListPageSchema = z.object({
-  rows: z.array(ApplicationRowSchema),
+  rows: z.array(
+    ApplicationRowSchema.extend({
+      /** Ready list only. The recorded attempt has no filled form to review. */
+      unfilledReady: z.literal(true).optional(),
+    }),
+  ),
   nextCursor: z.string().nullable(),
 });
 export type ApplicationListPage = z.infer<typeof ApplicationListPageSchema>;
@@ -361,6 +372,18 @@ export const NeedsYouTaskSchema = z.object({
 });
 export type NeedsYouTask = z.infer<typeof NeedsYouTaskSchema>;
 
+/** Empty means unrestricted by country. Null means the answer belongs to the
+ * waiting application(s) because a country alone cannot express its scope. */
+export function reusableAnswerCountry(
+  task: Pick<NeedsYouTask, "scope" | "askReason">,
+): string | null {
+  const eligibility = task.askReason?.eligibilityContext;
+  if (eligibility?.jobId != null) return null;
+  return (
+    eligibility?.country || task.scope.country || (eligibility ? null : "")
+  );
+}
+
 /**
  * The chosen options of a "select all that apply" answer, or null when the
  * text is not one. A lone option counts as a one-option selection.
@@ -396,6 +419,9 @@ export function formatMultiChoiceAnswer(
 }
 
 export const NeedsYouCountsSchema = z.object({
+  // Per-kind totals include parked items so All items can still page them.
+  parked: z.number().int().nonnegative().optional(),
+  applicationActions: z.number().int().nonnegative().optional(),
   question: z.number().int().nonnegative(),
   sign_in: z.number().int().nonnegative(),
   captcha: z.number().int().nonnegative(),
@@ -404,6 +430,25 @@ export const NeedsYouCountsSchema = z.object({
   saved: z.number().int().nonnegative(),
 });
 export type NeedsYouCounts = z.infer<typeof NeedsYouCountsSchema>;
+/** Unfiltered Workbench totals. Parked items stay in All items and the
+ * application list supplies the ready and uncertain rows separately. */
+export function needsYouWorkload(counts: NeedsYouCounts) {
+  const parked = counts.parked ?? 0;
+  const applicationActions = counts.applicationActions ?? 0;
+  const activeTasks =
+    counts.question +
+    counts.sign_in +
+    counts.captcha +
+    counts.mfa +
+    counts.other -
+    parked;
+  return {
+    activeTasks,
+    parked,
+    applicationActions,
+    total: activeTasks + applicationActions,
+  };
+}
 export const NeedsYouPageSchema = z.object({
   rows: z.array(NeedsYouTaskSchema),
   nextCursor: z.number().int().positive().nullable(),
@@ -470,11 +515,14 @@ export const AnswerNeedsYouInputSchema = z
     answer: z.string().min(1).max(20000),
     remember: z.boolean(),
     /**
-     * `global` saves the answer for every site and employer (and the
+     * `global` saves across sites within the question's country (and the
      * Profile when `profileTarget` is given) and continues every open item
-     * linked to the same fact. Omitted keeps `remember`'s own scope.
+     * linked to the same fact. Job-specific or unresolved eligibility stays
+     * with the waiting applications. Omitted keeps `remember`'s own scope.
      */
     answerScope: NeedsYouAnswerScopeSchema.optional(),
+    /** The exact waiting roles at one company that get the answer. */
+    applicationIds: z.array(z.number().int().positive()).min(1).optional(),
     profileTarget: ProfileAnswerTargetSchema.optional(),
   })
   .strict();
@@ -506,7 +554,18 @@ export const NeedsYouDraftSchema = z.object({
   revision: z.number().int().nonnegative(),
 });
 export type NeedsYouDraft = z.infer<typeof NeedsYouDraftSchema>;
-export const SaveNeedsYouDraftInputSchema = NeedsYouDraftSchema.extend({
+/** Which roles and destination the person was editing. Never an answer or authorization. */
+export const WorkbenchDraftSchema = NeedsYouDraftSchema.extend({
+  workbench: z
+    .object({
+      applicationIds: z.array(z.number().int().positive()),
+      taskIds: z.array(z.number().int().positive()).min(1).optional(),
+      profileTarget: ProfileAnswerTargetSchema.nullable(),
+    })
+    .optional(),
+});
+export type WorkbenchDraft = z.infer<typeof WorkbenchDraftSchema>;
+export const SaveNeedsYouDraftInputSchema = WorkbenchDraftSchema.extend({
   id: z.number().int().positive(),
 }).strict();
 export type SaveNeedsYouDraftInput = z.infer<
@@ -520,6 +579,8 @@ export type SaveNeedsYouDraftResult = z.infer<
   typeof SaveNeedsYouDraftResultSchema
 >;
 export const NeedsYouDetailsSchema = z.object({
+  /** A handback has been requested but the worker has yet to claim it. */
+  checkPending: z.boolean().optional(),
   task: NeedsYouTaskSchema,
   applications: z.array(
     ApplicationRowSchema.pick({
@@ -531,7 +592,7 @@ export const NeedsYouDetailsSchema = z.object({
       state: true,
     }),
   ),
-  draft: NeedsYouDraftSchema.nullable(),
+  draft: WorkbenchDraftSchema.nullable(),
 });
 export type NeedsYouDetails = z.infer<typeof NeedsYouDetailsSchema>;
 export const SavedFormAnswerSummarySchema = z.object({
@@ -615,6 +676,8 @@ export type RememberFormAnswerInput = z.input<
 >;
 export interface FormAnswerLookup {
   key: string;
+  /** Hiring country for the exact question, when known. */
+  country?: string | undefined;
   prompt: string;
   reusePrompt: boolean;
   kind?: z.infer<typeof CandidateAnswerKindSchema>;

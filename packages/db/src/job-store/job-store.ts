@@ -1,5 +1,8 @@
 import {
   JobFilterSchema,
+  JobFitHistoryEntrySchema,
+  type JobFitHistoryEntry,
+  type JobFit,
   JobListQuerySchema,
   type EmployerPageLocationEvidence,
   type FoundJob,
@@ -15,6 +18,7 @@ import {
   type JobStageCounts,
   type MoveJobsResult,
   type RescoreSavedJobsPreview,
+  type SelectedFitPreview,
   type RescoreSavedScope,
   type SaveFoundJobsResult,
   type SeenListingCard,
@@ -27,7 +31,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { isSpecificApplyUrl, normalizeUrl, writeFoundJobs } from "./found-jobs";
+import { normalizeSyncedEmployerLocation } from "./listing-text-normalize";
 import { countJobs, getJob, listJobs, readStageCounts } from "./job-list";
+import { readFitHistory, recordFitChange } from "./fit-history";
+import { selectedFitIds } from "./selected-fit";
+import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
+import { registerShortlistReads } from "./shortlist-status";
 import {
   CHANGE_ID_LIMIT,
   writeMove,
@@ -49,6 +58,7 @@ import { createStatements, type Statements } from "./statements";
 import { lookupSeenCards, rememberSeenCards } from "./seen-cards";
 import {
   prepareListingCards,
+  rememberClosedCards,
   rememberListingCardReads,
   syncListingCardRecordFingerprint,
 } from "./listing-card-evidence";
@@ -57,6 +67,7 @@ import {
   syncFitContext,
   fitCounts,
   fitSummary,
+  hasSavedJobsToRescore,
   previewSavedJobsRescore,
   queueSavedJobsRescore,
   restoreAgeHidden,
@@ -124,47 +135,6 @@ export {
   type RebaseProfileDocumentPathOptions,
 } from "./document-paths";
 
-const LOCATION_LABEL_PREFIX =
-  /^(?:(?:work|office|job|role|hiring)\s+)?locations?\s*(?::|\s+-\s+|\s+(?=\S))/iu;
-const EMPLOYER_LOCATION_PROSE =
-  /\b(?:candidates?|applicants?|employees?|individuals?|must|please note|this role|this position|we are|you must|legally reside|located anywhere|work physically|no exceptions|authorized to work|eligible to work|right to work)\b/iu;
-
-function normalizeSyncedEmployerLocation(
-  evidence: Pick<EmployerPageLocationEvidence, "quote" | "location">,
-): string | null {
-  const cleanLabel = (raw: string): string =>
-    raw
-      .replace(/\s+/gu, " ")
-      .trim()
-      .replace(LOCATION_LABEL_PREFIX, "")
-      .replace(/\.+$/u, "")
-      .trim();
-
-  if (evidence.location?.trim()) {
-    const cleaned = cleanLabel(evidence.location);
-    if (cleaned) {
-      return cleaned.length <= 120
-        ? cleaned
-        : `${
-            cleaned
-              .slice(0, 117)
-              .replace(/\s+\S*$/u, "")
-              .trimEnd() || cleaned.slice(0, 117).trimEnd()
-          }…`;
-    }
-  }
-  const cleanedQuote = cleanLabel(evidence.quote);
-  if (!cleanedQuote) return null;
-  if (
-    cleanedQuote.length > 80 ||
-    EMPLOYER_LOCATION_PROSE.test(cleanedQuote) ||
-    /[.!?]\s+\S/u.test(cleanedQuote)
-  ) {
-    return null;
-  }
-  return cleanedQuote;
-}
-
 export interface JobStore {
   /** For tables that live beside `jobs`; see `schema.ts`. */
   readonly db: DatabaseSync;
@@ -174,8 +144,8 @@ export interface JobStore {
   transaction<T>(write: () => T): T;
   /** Called after each committed write. Returns the unsubscribe. */
   onChange(listener: (change: JobChange) => void): () => void;
-  /** Tells listeners about a write made through `db` directly. */
-  notify(change: JobChange): void;
+  /** Setup progress refreshes Profile views without changing applicant facts. */
+  notify(change: JobChange, options?: { profileSetupOnly: true }): void;
 
   /** Saves what a search found: new jobs start in `found`, others merge. */
   saveFoundJobs(input: {
@@ -189,6 +159,9 @@ export interface JobStore {
    */
   mergeSamePostings(): SamePostingMergeReport;
   setFit(updates: readonly JobFitUpdate[]): void;
+  fitHistory(jobId: number): JobFitHistoryEntry[];
+  /** Import completed refreshes without replacing the current judgment. */
+  recordFitHistory(entries: readonly JobFitHistoryEntry[]): number;
   recordEmployerPageLocation(
     jobId: number,
     evidence: EmployerPageLocationEvidence,
@@ -202,6 +175,15 @@ export interface JobStore {
   fitCounts(): { checking: number; rechecking: number };
   fitRevision(): string;
   fitSummary(minFit: number): JobFitSummary;
+  hasSavedJobsToRescore(
+    scope: RescoreSavedScope,
+    ids?: readonly number[],
+  ): boolean;
+  previewSelectedFits(
+    selection: JobSelection,
+    route?: RescorePreviewRouteInfo,
+  ): SelectedFitPreview;
+  queueSelectedFits(ids: readonly number[]): number[];
   previewSavedJobsRescore(
     scope?: RescoreSavedScope,
     route?: RescorePreviewRouteInfo,
@@ -231,7 +213,7 @@ export interface JobStore {
     urls: readonly string[],
   ): Map<string, { id: number; foundBy: string | null; postedAtMs: number }>;
   /** Listing-card closure evidence can retire an existing Found job without another detail read. */
-  closeFoundUrls(urls: readonly string[]): number;
+  closeFoundUrls(urls: readonly string[], cards?: readonly ListingCard[]): number;
   lookupSeenCards(
     cards: readonly Pick<SeenListingCard, "url" | "cardFingerprint">[],
     roleGoalsKey: string,
@@ -399,6 +381,8 @@ export function openJobStore(
       }
     }
     const statements = createStatements(db);
+    registerReviewCache(statements, db);
+    registerShortlistReads(db);
     migrateHideOwners(statements);
     return statements;
   });
@@ -409,7 +393,13 @@ export function openJobStore(
   let fitEvidenceRevision = 0;
   let pending: JobChange[] = [];
 
-  const notify = (change: JobChange) => {
+  const publish = (change: JobChange) => {
+    if (change.cause === "application_fit" || change.cause === "saved_answers")
+      fitEvidenceRevision++;
+    for (const listener of listeners) listener(change);
+  };
+
+  const notify: JobStore["notify"] = (change, options) => {
     if (
       change.stages.length === 0 &&
       ![
@@ -422,7 +412,9 @@ export function openJobStore(
       ].includes(change.cause)
     )
       return;
-    if (change.cause === "profile")
+    // Record facts with the write. Publishing after commit must not advance
+    // the revision again or restart the quiet period for parked questions.
+    if (change.cause === "profile" && !options?.profileSetupOnly)
       sql(`UPDATE application_facts_revision SET revision=revision+1, changed_at=?
         WHERE id=1`).run(Date.now());
     if (depth > 0) {
@@ -434,9 +426,7 @@ export function openJobStore(
       pending.push(change);
       return;
     }
-    if (change.cause === "application_fit" || change.cause === "saved_answers")
-      fitEvidenceRevision++;
-    for (const listener of listeners) listener(change);
+    publish(change);
   };
 
   const transaction = <T>(write: () => T): T => {
@@ -456,7 +446,7 @@ export function openJobStore(
     }
     const changes = pending;
     pending = [];
-    for (const change of changes) notify(change);
+    for (const change of changes) publish(change);
     return result;
   };
 
@@ -560,7 +550,7 @@ export function openJobStore(
       });
     },
 
-    closeFoundUrls(urls) {
+    closeFoundUrls(urls, cards = []) {
       if (!urls.length) return 0;
       return transaction(() => {
         const rows =
@@ -568,13 +558,16 @@ export function openJobStore(
           WHERE (j.stage = 'found' OR (j.stage='hidden' AND j.hide_owner='age_retention')) AND s.url IN (SELECT value FROM json_each(?))`).all(
             JSON.stringify(urls),
           ) as { id: number }[];
-        if (!rows.length) return 0;
         const ids = rows.map((row) => row.id);
-        sql(`UPDATE jobs SET closed_from_stage = 'found', stage = 'hidden', hide_owner='closed_listing', stage_at = ?, stage_note = 'Closed: this vacancy is no longer accepting applications.'
-          WHERE id IN (SELECT value FROM json_each(?)) AND (stage = 'found' OR hide_owner='age_retention')`).run(
-          Date.now(),
-          JSON.stringify(ids),
-        );
+        if (ids.length) {
+          sql(`UPDATE jobs SET closed_from_stage = 'found', stage = 'hidden', hide_owner='closed_listing', stage_at = ?, stage_note = 'Closed: this vacancy is no longer accepting applications.'
+            WHERE id IN (SELECT value FROM json_each(?)) AND (stage = 'found' OR hide_owner='age_retention')`).run(
+            Date.now(),
+            JSON.stringify(ids),
+          );
+        }
+        if (cards.length) rememberClosedCards(sql, urls, cards);
+        if (!ids.length) return 0;
         notify({
           cause: "stage",
           stages: ["found", "hidden"],
@@ -584,13 +577,34 @@ export function openJobStore(
         return ids.length;
       });
     },
+    fitHistory: (jobId) => readFitHistory(sql, jobId),
+    recordFitHistory(entries) {
+      return transaction(() => {
+        let inserted = 0;
+        for (const entry of entries)
+          inserted += recordFitChange(
+            sql,
+            JobFitHistoryEntrySchema.parse(entry),
+          );
+        if (inserted)
+          notify({
+            cause: "fit",
+            stages: ["found", "hidden"],
+            ids: null,
+            searchId: null,
+          });
+        return inserted;
+      });
+    },
     setFit(updates) {
       if (updates.length === 0) return;
       transaction(() => {
         const now = new Date().toISOString();
-        const stageOf = sql("SELECT stage FROM jobs WHERE id = ?");
+        const stageOf = sql(
+          "SELECT stage, fit_json FROM jobs JOIN job_details ON job_id=id WHERE id = ?",
+        );
         const setRow = sql(
-          "UPDATE jobs SET fit_score = ?, fit_summary = ?, fit_short = ?, fit_stale=0 WHERE id = ?",
+          "UPDATE jobs SET fit_score = ?, fit_summary = ?, fit_short = ?, fit_stale=0, location_fit_pending=0 WHERE id = ?",
         );
         const setDetail = sql(
           "UPDATE job_details SET fit_json = ? WHERE job_id = ?",
@@ -598,8 +612,20 @@ export function openJobStore(
         const stages = new Set<JobStage>();
         const ids: number[] = [];
         for (const { id, scoredAt, ...fit } of updates) {
-          const row = stageOf.get(id) as { stage: JobStage } | undefined;
+          const row = stageOf.get(id) as
+            | { stage: JobStage; fit_json: string | null }
+            | undefined;
           if (!row) continue;
+          const serialized = JSON.stringify({
+            ...fit,
+            scoredAt: scoredAt ?? now,
+          });
+          if (row.fit_json)
+            recordFitChange(sql, {
+              jobId: id,
+              before: JSON.parse(row.fit_json) as JobFit,
+              after: JSON.parse(serialized) as JobFit,
+            });
           setRow.run(
             fit.score,
             fit.summary || null,
@@ -607,10 +633,7 @@ export function openJobStore(
             fit.summary && fit.short ? fit.short : null,
             id,
           );
-          setDetail.run(
-            JSON.stringify({ ...fit, scoredAt: scoredAt ?? now }),
-            id,
-          );
+          setDetail.run(serialized, id);
           stages.add(row.stage);
           ids.push(id);
         }
@@ -656,18 +679,17 @@ export function openJobStore(
           WHEN fit_stale = 5 THEN 5
           ELSE 1
         END`;
-        const { stage } = syncedLocation
-          ? (sql(
-              `UPDATE jobs
-               SET location = ?,
-                   fit_stale = ${fitStaleExpr}
-               WHERE id = ? RETURNING stage`,
-            ).get(syncedLocation, jobId) as { stage: JobStage })
-          : (sql(
-              `UPDATE jobs
-               SET fit_stale = ${fitStaleExpr}
-               WHERE id = ? RETURNING stage`,
-            ).get(jobId) as { stage: JobStage });
+        // A replacement quote without a concise label retires the previous
+        // employer label. The listing evidence remains independently available.
+        const { stage } = sql(
+          `UPDATE jobs
+           SET location = coalesce(?, (
+                 SELECT json_extract(facts_json, '$.listingLocation')
+                 FROM job_details WHERE job_id = jobs.id
+               ), location),
+               location_fit_pending = 1, fit_stale = ${fitStaleExpr}
+           WHERE id = ? RETURNING stage`,
+        ).get(syncedLocation, jobId) as { stage: JobStage };
         syncListingCardRecordFingerprint(sql, jobId);
         notify({ cause: "fit", stages: [stage], ids: [jobId], searchId: null });
       });
@@ -700,6 +722,28 @@ export function openJobStore(
       return `${String(profileRevision ?? "")}:${fitEvidenceRevision}`;
     },
     fitSummary: (floor) => fitSummary(sql, floor),
+    hasSavedJobsToRescore: (scope, ids) =>
+      hasSavedJobsToRescore(sql, scope, ids),
+    previewSelectedFits(selection, route) {
+      const ids = selectedFitIds(sql, selection);
+      return { ...previewSavedJobsRescore(sql, "found", route, ids), ids };
+    },
+    queueSelectedFits(ids) {
+      return transaction(() => {
+        const eligible = selectedFitIds(sql, { ids: [...ids] });
+        if (eligible.length) {
+          const result = queueSavedJobsRescore(sql, "found", eligible);
+          if (result.stages.length)
+            notify({
+              cause: "fit",
+              stages: result.stages,
+              ids: null,
+              searchId: null,
+            });
+        }
+        return eligible;
+      });
+    },
     previewSavedJobsRescore: (scope = "found", route) =>
       previewSavedJobsRescore(sql, scope, route),
     queueSavedJobsRescore(scope = "found") {
@@ -800,11 +844,13 @@ export function openJobStore(
     },
 
     releaseMemory() {
+      releaseReviewCache(sql);
       if (db.isOpen && !db.isTransaction) db.exec("PRAGMA shrink_memory");
     },
 
     close() {
       listeners.clear();
+      releaseReviewCache(sql);
       if (db.isOpen) db.close();
     },
   };
@@ -833,6 +879,7 @@ export { approveOriginalResumesForTests, seedTrackerDemo } from "./test-seeds";
 
 export { createProfileEditDraftStore } from "./profile-edit-draft";
 export { createSendGuards, type SendGuards } from "./send-guards";
+export { submissionOutcomeOrder } from "../application-authority-repository";
 export {
   selectEffectiveSendOutcomes,
   type SendKeyPointerForSelection,

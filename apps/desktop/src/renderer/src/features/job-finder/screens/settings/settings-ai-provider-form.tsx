@@ -40,9 +40,21 @@ const EFFORT_OPTIONS: readonly { value: AiReasoningEffort; label: string }[] = [
 function keyStatusLabel(
   state: AiProviderControlState,
   providerId: AiProviderPresetId,
+  model: string,
 ) {
   const entry = state.keys.find((item) => item.providerId === providerId);
   if (!entry || entry.source === "none") {
+    if (
+      providerId === "opencode_go" &&
+      state.effective.source === "default" &&
+      model.trim().endsWith("-free")
+    ) {
+      return {
+        text: "Optional for bundled route",
+        tone: "active" as const,
+        hasSavedKey: false,
+      };
+    }
     return {
       text: "No API key configured",
       tone: "warning" as const,
@@ -80,6 +92,7 @@ interface SettingsAiProviderFormProps {
   onSaveKeyOnly: () => void;
   onClearKey: () => void;
   onSaveSettings: () => void;
+  onDiscardChanges?: () => void;
   onTestConnection: () => void;
   onResetToEnv: () => void;
 }
@@ -101,11 +114,14 @@ export function SettingsAiProviderForm({
   onSaveKeyOnly,
   onClearKey,
   onSaveSettings,
+  onDiscardChanges,
   onTestConnection,
   onResetToEnv,
 }: SettingsAiProviderFormProps) {
   const activePreset = getAiProviderPreset(draft.providerId);
-  const activeKeyInfo = keyStatusLabel(state, draft.providerId);
+  const activeKeyInfo = keyStatusLabel(state, draft.providerId, draft.model);
+  const hasPendingApiKey = Boolean(apiKeyInput.trim());
+  const hasUnsavedChanges = dirty || hasPendingApiKey;
 
   return (
     <article
@@ -304,12 +320,26 @@ export function SettingsAiProviderForm({
       <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-(--surface-panel-border) pt-3">
         <Button
           size="sm"
-          disabled={saving || (!dirty && !apiKeyInput.trim())}
+          disabled={
+            saving ||
+            !hasUnsavedChanges ||
+            (hasPendingApiKey && !state.encryptionAvailable)
+          }
           pending={saving}
           onClick={onSaveSettings}
         >
           Save AI settings
         </Button>
+        {hasUnsavedChanges && onDiscardChanges ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={saving || savingKey}
+            onClick={onDiscardChanges}
+          >
+            Discard changes
+          </Button>
+        ) : null}
         <Button
           size="sm"
           variant="outline"
@@ -328,6 +358,16 @@ export function SettingsAiProviderForm({
           >
             Use .env.local defaults
           </Button>
+        ) : null}
+        {hasUnsavedChanges && !saving ? (
+          <span
+            className="text-xs text-foreground-soft"
+            data-testid="settings-ai-provider-unsaved"
+          >
+            {hasPendingApiKey && !dirty
+              ? "API key not saved yet — click Save key or Save AI settings."
+              : "Unsaved changes — click Save AI settings to apply."}
+          </span>
         ) : null}
       </div>
 

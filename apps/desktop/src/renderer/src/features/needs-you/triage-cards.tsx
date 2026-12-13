@@ -6,6 +6,7 @@ import {
   isUploadRepairPrompt,
   PROFILE_ANSWER_TARGETS,
   profileTargetFitsInput,
+  reusableAnswerCountry,
   STEP_PRESSED_ANSWER,
   UPLOAD_ATTACHED_ANSWER,
   type NeedsYouAnswerGroup,
@@ -15,11 +16,13 @@ import {
   type ProfileAnswerTarget,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { openPreparedApplication } from "@renderer/features/applications/open-application";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { describeError } from "./task-pane";
 import { InlineAnswer } from "./inline-answer";
+import { useWorkbenchDraft } from "./use-workbench-draft";
 import { companiesLine, itemDetailsRoute, plural } from "./triage-format";
 
 export function Bucket(props: {
@@ -69,6 +72,88 @@ export const savesOnClick = (task: Pick<NeedsYouTask, "input" | "options">) =>
   task.input === "boolean" ||
   (task.input === "choice" && task.options.length <= 8);
 
+/** Store the exact role IDs shown, so a newly arriving role cannot silently
+ * join a company selection between choosing the scope and saving. */
+function useRolePicker(
+  roles: NeedsYouAnswerGroup["applications"],
+  busy: boolean,
+  singleRole = false,
+  restored?: number[],
+  onPick?: (ids: number[]) => void,
+) {
+  const [choice, setChoice] = useState(() =>
+    restored?.length
+      ? restored.join(",")
+      : roles.length === 1
+        ? String(roles[0]!.id)
+        : "",
+  );
+  const companies = new Map<string, typeof roles>();
+  for (const role of roles) {
+    const company = role.company;
+    const group = companies.get(company) ?? [];
+    group.push(role);
+    companies.set(company, group);
+  }
+  const options = [...companies].flatMap(([company, group]) => [
+    ...(!singleRole && group.length > 1 && company.trim()
+      ? [
+          {
+            label: `${company} · All ${group.length} waiting roles`,
+            ids: group.map((role) => role.id),
+          },
+        ]
+      : []),
+    ...group.map((role) => ({
+      label: [
+        company || "Unknown company",
+        role.title,
+        role.location,
+        `#${role.id}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      ids: [role.id],
+    })),
+  ]);
+  // An incoming refresh must never redirect an in-progress answer to the
+  // last remaining role if the chosen role disappeared.
+  const selected =
+    !choice && options.length === 1
+      ? options[0]
+      : options.find((o) => o.ids.join(",") === choice);
+  const picker =
+    roles.length > 1 || (roles.length === 1 && !selected) ? (
+      <label className="grid min-w-0 gap-1 text-(length:--text-small) text-foreground-soft">
+        {singleRole ? "Role" : "Company or role"}
+        <select
+          className="h-9 min-w-0 max-w-full rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2 text-foreground"
+          disabled={busy}
+          onChange={(event) => {
+            const next = event.target.value;
+            setChoice(next);
+            onPick?.(options.find((o) => o.ids.join(",") === next)?.ids ?? []);
+          }}
+          value={selected?.ids.join(",") ?? ""}
+        >
+          <option value="">Choose who gets this answer</option>
+          {options.map(({ label, ids }) => (
+            <option key={ids.join(",")} value={ids.join(",")}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+    ) : (
+      <p className="text-(length:--text-small) text-foreground-soft">
+        {selected
+          ? `Only for ${selected.label}`
+          : "No role waiting for this answer."}
+      </p>
+    );
+  return { picker, ids: selected?.ids ?? [], clear: () => setChoice("") };
+}
+
 export function AnswerCard(props: {
   group: NeedsYouAnswerGroup;
   busy: boolean;
@@ -79,13 +164,26 @@ export function AnswerCard(props: {
     answer: string,
     scope: NeedsYouAnswerScope,
     target: ProfileAnswerTarget | null,
+    applicationIds: number[],
+    draftRevision: number,
   ) => Promise<boolean>;
   onSkip: () => void;
 }) {
-  const { group, busy } = props;
+  const { group } = props;
   const lead = group.lead;
-  const [value, setValue] = useState("");
-  const [scope, setScope] = useState<NeedsYouAnswerScope>(group.suggestedScope);
+  const draft = useWorkbenchDraft(lead.id, group.draft, group.taskIds);
+  const { value } = draft;
+  const busy = props.busy || draft.saving;
+  const country = reusableAnswerCountry(lead);
+  const [scope, setScope] = useState<NeedsYouAnswerScope>(
+    group.draft?.workbench
+      ? group.draft.remember
+        ? "global"
+        : "employer"
+      : group.draft || lead.askReason?.eligibilityContext
+        ? "employer"
+        : group.suggestedScope,
+  );
   const targets = useMemo(
     () =>
       (Object.keys(PROFILE_ANSWER_TARGETS) as ProfileAnswerTarget[]).filter(
@@ -93,16 +191,42 @@ export function AnswerCard(props: {
       ),
     [lead.input],
   );
-  const [target, setTarget] = useState<ProfileAnswerTarget | null>(() =>
+  const [target, setTarget] = useState<ProfileAnswerTarget | null>(() => {
+    if (group.draft) {
+      const prior = group.draft.workbench?.profileTarget;
+      return prior &&
+        !lead.askReason?.eligibilityContext &&
+        targets.includes(prior)
+        ? prior
+        : null;
+    }
     // A field that cannot hold this answer is never preselected.
-    group.profileTarget && targets.includes(group.profileTarget)
+    return !lead.askReason?.eligibilityContext &&
+      group.profileTarget &&
+      targets.includes(group.profileTarget)
       ? group.profileTarget
-      : null,
-  );
+      : null;
+  });
   const instant = savesOnClick(lead);
+  const roles = useRolePicker(
+    group.applications,
+    busy,
+    false,
+    group.draft?.workbench?.applicationIds,
+    (ids) => draft.change(value, scope === "global", ids, target),
+  );
+  const disabled = busy || (scope === "employer" && !roles.ids.length);
   const save = (answer: string) => {
-    if (busy || !answer.trim()) return;
-    void props.onSave(answer.trim(), scope, target);
+    if (disabled || !answer.trim()) return;
+    void draft
+      .commit((revision) =>
+        props.onSave(answer.trim(), scope, target, roles.ids, revision),
+      )
+      .then((saved) => {
+        if (saved) {
+          roles.clear();
+        }
+      });
   };
   const companyText = companiesLine(group.companies);
   return (
@@ -110,6 +234,7 @@ export function AnswerCard(props: {
       aria-label={lead.prompt}
       className={CARD_CLASS}
       data-answer-group={group.key}
+      onBlur={draft.persist}
       // A one-click choice takes focus on its card, never on a chip: a
       // second Enter must not answer the next question by itself.
       ref={instant ? props.inputRef : undefined}
@@ -147,14 +272,18 @@ export function AnswerCard(props: {
               className="rounded-full bg-accent-tint px-2.5 py-0.5 font-medium text-foreground"
               data-unlocks
               title={
-                group.waiting > group.unlocks
+                group.unlocks > 0 && group.waiting > group.unlocks
                   ? `${plural(group.waiting, "application waits", "applications wait")} on it; ${group.unlocks.toLocaleString()} need nothing else.`
                   : undefined
               }
             >
-              {group.waiting
-                ? `Unlocks ${group.unlocks.toLocaleString()}`
-                : "No application waiting now"}
+              {scope === "employer"
+                ? `${group.waiting} waiting`
+                : group.unlocks
+                  ? `${plural(group.unlocks, "application", "applications")} can continue`
+                  : group.waiting
+                    ? `${group.waiting} waiting · More steps after this`
+                    : "No application waiting now"}
               {companyText ? ` · ${companyText}` : ""}
             </span>
             {group.taskIds.length > 1 ? (
@@ -167,10 +296,10 @@ export function AnswerCard(props: {
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1 basis-64" data-inline-answer>
           <InlineAnswer
-            disabled={busy}
+            disabled={disabled}
             onChange={(next) => {
-              setValue(next);
               if (instant) save(next);
+              else draft.change(next, scope === "global", roles.ids, target);
             }}
             question={lead}
             ref={instant ? undefined : props.inputRef}
@@ -180,12 +309,12 @@ export function AnswerCard(props: {
         {instant ? null : (
           <Button
             aria-label="Save answer"
-            disabled={busy || !value.trim()}
+            disabled={disabled || !value.trim()}
             onClick={() => save(value)}
-            size="icon"
-            variant="outline"
+            size="sm"
+            variant="primary"
           >
-            <Check />
+            <Check /> Save answer
           </Button>
         )}
       </div>
@@ -197,8 +326,15 @@ export function AnswerCard(props: {
         >
           {(
             [
-              ["global", "Profile & all sites"],
-              ["employer", "This company only"],
+              [
+                "global",
+                country === null
+                  ? "Waiting applications only"
+                  : country
+                    ? `Every site · ${country}`
+                    : "All sites",
+              ],
+              ["employer", "Company or role only"],
             ] as const
           ).map(([option, label]) => (
             <button
@@ -210,27 +346,33 @@ export function AnswerCard(props: {
               )}
               disabled={busy}
               key={option}
-              onClick={() => setScope(option)}
+              onClick={() => {
+                setScope(option);
+                draft.change(value, option === "global", roles.ids, target);
+              }}
               type="button"
             >
               {label}
             </button>
           ))}
         </div>
-        {scope === "global" && targets.length ? (
+        {scope === "global" &&
+        !lead.askReason?.eligibilityContext &&
+        targets.length ? (
           <label className="inline-flex items-center gap-1.5 text-foreground-soft">
-            Profile field
+            Also add to Profile
             <select
               className="h-7 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2"
               disabled={busy}
-              onChange={(event) =>
-                setTarget(
-                  (event.target.value || null) as ProfileAnswerTarget | null,
-                )
-              }
+              onChange={(event) => {
+                const next = (event.target.value ||
+                  null) as ProfileAnswerTarget | null;
+                setTarget(next);
+                draft.change(value, true, roles.ids, next);
+              }}
               value={target ?? ""}
             >
-              <option value="">Saved answers only</option>
+              <option value="">No</option>
               {targets.map((option) => (
                 <option key={option} value={option}>
                   {PROFILE_ANSWER_TARGETS[option].label}
@@ -246,9 +388,11 @@ export function AnswerCard(props: {
           size="sm"
           variant="ghost"
         >
-          Skip
+          {group.waiting > 1 ? "Skip all waiting" : "Skip"}
         </Button>
       </div>
+      {scope === "employer" ? roles.picker : null}
+      {draft.status}
     </article>
   );
 }
@@ -259,27 +403,91 @@ export function WriteCard(props: {
   busy: boolean;
   selected: boolean;
   onSelect: (on: boolean) => void;
-  onAnswer: (answer: string) => Promise<boolean>;
+  onAnswer: (
+    answer: string,
+    applicationIds: number[],
+    draftRevision?: number,
+  ) => Promise<boolean>;
   onSkip: () => void;
 }) {
   const { task } = props.item;
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const [value, setValue] = useState("");
+  const draft = useWorkbenchDraft(task.id, props.item.draft);
+  const { value } = draft;
   const pagePress = isStepHandoverPrompt(task.prompt);
   const upload = task.input === "file";
   const onPage = pagePress || upload;
   const instant = !onPage && savesOnClick(task);
+  const [working, setWorking] = useState<"open" | "file" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const fileName =
+    upload && value
+      ? value.replace(/^Use /u, "").replace(/ \(saved file .*\)\.$/u, "")
+      : null;
+  const roles = useRolePicker(
+    props.item.applications,
+    props.busy || !!working || draft.saving || !!fileName,
+    onPage,
+    props.item.draft?.workbench?.applicationIds,
+    (ids) => draft.change(value, false, ids, null),
+  );
+  const disabled = props.busy || !!working || draft.saving || !roles.ids.length;
+  const applicationId = roles.ids[0];
   const save = (answer: string) => {
-    if (props.busy || !answer.trim()) return;
-    void props.onAnswer(answer.trim());
+    if (disabled || !answer.trim()) return;
+    void draft
+      .commit((revision) => props.onAnswer(answer.trim(), roles.ids, revision))
+      .then((saved) => {
+        if (saved) {
+          roles.clear();
+        }
+      });
   };
-  const openPage = async () => {
+  const onSite = async (action: "open" | "file") => {
+    if (!applicationId || disabled) return;
+    setWorking(action);
+    setError(null);
     try {
-      if (!(await window.nestor.needsYou.run("open_need", { id: task.id })))
-        throw new Error("This page could not be opened. Open Details.");
+      if (action === "open") {
+        if (!(await openPreparedApplication(applicationId, showToast)))
+          throw new Error(
+            "This page could not be opened. Try again or open Details.",
+          );
+        return;
+      }
+      const details = await window.nestor.needsYou.run("get_need", {
+        id: task.id,
+      });
+      const application = details?.applications.find(
+        (row) => row.id === applicationId,
+      );
+      if (!application)
+        throw new Error("This role is no longer waiting for this file.");
+      const result = await window.nestor.jobFinder.importCandidateAsset({
+        kind: task.askReason?.selectedDocument?.kind ?? "other",
+        consentScope: "job_application_attachment",
+        forJob: {
+          jobId: String(application.jobId),
+          title: application.title,
+          company: application.company,
+        },
+      });
+      if (result.status !== "imported") return;
+      const name = result.asset.originalName;
+      const answer = `Use ${name} (saved file ${result.asset.id}).`;
+      draft.change(answer, false, [applicationId], null);
+      if (
+        await draft.commit((revision) =>
+          props.onAnswer(answer, [applicationId], revision),
+        )
+      ) {
+        roles.clear();
+      }
     } catch (reason) {
-      showToast({ title: describeError(reason), tone: "warning" });
+      setError(describeError(reason));
+    } finally {
+      setWorking(null);
     }
   };
   return (
@@ -287,6 +495,7 @@ export function WriteCard(props: {
       aria-label={task.prompt}
       className={CARD_CLASS}
       data-write-item={task.id}
+      onBlur={draft.persist}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.nativeEvent.isComposing || instant)
           return;
@@ -309,7 +518,7 @@ export function WriteCard(props: {
           <h3 className="whitespace-pre-wrap break-words font-medium [overflow-wrap:anywhere]">
             {task.prompt}
           </h3>
-          {props.item.companies.length ? (
+          {props.item.applications.length > 1 && props.item.companies.length ? (
             <p className="text-(length:--text-small) text-foreground-soft">
               {companiesLine(props.item.companies)}
               {props.item.closed ? " · Posting closed" : ""}
@@ -317,14 +526,47 @@ export function WriteCard(props: {
           ) : null}
         </div>
       </div>
+      {roles.picker}
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
       {onPage ? (
         <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={props.busy} onClick={() => void openPage()}>
-            Open page
+          {upload ? (
+            <Button disabled={disabled} onClick={() => void onSite("file")}>
+              {working === "file" ? "Choosing…" : "Choose a file"}
+            </Button>
+          ) : null}
+          {fileName && !working ? (
+            <>
+              <Button
+                disabled={disabled}
+                onClick={() => save(value)}
+                variant="outline"
+              >
+                Retry with {fileName}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={props.busy || draft.saving}
+                onClick={() => draft.change("", false, [], null)}
+              >
+                Clear selection
+              </Button>
+            </>
+          ) : null}
+          <Button
+            disabled={disabled}
+            onClick={() => void onSite("open")}
+            variant={upload ? "outline" : "primary"}
+          >
+            {working === "open" ? "Opening…" : "Open page"}
           </Button>
           {pagePress ? (
             <Button
-              disabled={props.busy}
+              disabled={disabled}
               onClick={() => save(STEP_PRESSED_ANSWER)}
               variant="outline"
             >
@@ -332,7 +574,7 @@ export function WriteCard(props: {
             </Button>
           ) : isUploadRepairPrompt(task.prompt) ? (
             <Button
-              disabled={props.busy}
+              disabled={disabled}
               onClick={() => save(UPLOAD_ATTACHED_ANSWER)}
               variant="outline"
             >
@@ -344,11 +586,11 @@ export function WriteCard(props: {
         <div className="flex min-w-0 flex-wrap items-end gap-2">
           <div className="min-w-0 flex-1 basis-64" data-inline-answer>
             <InlineAnswer
-              disabled={props.busy}
+              disabled={disabled}
               long
               onChange={(next) => {
-                setValue(next);
                 if (instant) save(next);
+                else draft.change(next, false, roles.ids, null);
               }}
               question={task}
               value={value}
@@ -356,7 +598,7 @@ export function WriteCard(props: {
           </div>
           {instant ? null : (
             <Button
-              disabled={props.busy || !value.trim()}
+              disabled={disabled || !value.trim()}
               onClick={() => save(value)}
             >
               Save
@@ -364,17 +606,22 @@ export function WriteCard(props: {
           )}
         </div>
       )}
+      {draft.status}
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          disabled={props.busy}
+          disabled={props.busy || !!working || draft.saving}
           onClick={props.onSkip}
           size="sm"
           variant="ghost"
         >
-          Skip
+          {props.item.waiting > 1 ? "Skip all waiting" : "Skip"}
         </Button>
         <Button
-          onClick={() => void navigate(itemDetailsRoute(task.id))}
+          onClick={() =>
+            void navigate(
+              itemDetailsRoute(task.id, onPage ? applicationId : undefined),
+            )
+          }
           size="sm"
           variant="ghost"
         >

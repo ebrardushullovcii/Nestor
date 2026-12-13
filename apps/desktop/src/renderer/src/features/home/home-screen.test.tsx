@@ -2,6 +2,8 @@
 
 import {
   JobSearchSettingsSchema,
+  type AiProviderControlState,
+  type DesktopAiBridge,
   type FoundJob,
   type HomeSummaryInput,
   type JobSearchStatus,
@@ -23,9 +25,10 @@ import {
   within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { HomeScreen } from "./home-screen";
+import { describeApply, HomeScreen } from "./home-screen";
+import { countNeedsYouActions, countOpenNeedsYouTasks } from "../needs-you/use-needs-you-count";
 
 const DAY = 86_400_000;
 let store: JobStore;
@@ -94,6 +97,10 @@ function NeedsYouProbe() {
   return <p>Needs you opened at {useLocation().search}</p>;
 }
 
+function SettingsProbe() {
+  return <p>Settings opened at {useLocation().hash}</p>;
+}
+
 function renderHome() {
   render(
     <MemoryRouter initialEntries={["/job-finder/home"]}>
@@ -105,6 +112,7 @@ function renderHome() {
         />
         <Route element={<p>Find jobs opened</p>} path="/job-finder/discovery" />
         <Route element={<NeedsYouProbe />} path="/job-finder/actions" />
+        <Route element={<SettingsProbe />} path="/job-finder/settings" />
       </Routes>
     </MemoryRouter>,
   );
@@ -183,6 +191,19 @@ describe("Home", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Follow up/ }));
     expect(await screen.findByText("Applications opened")).toBeTruthy();
+  });
+
+  it("keeps parked applications out of the active work and the reminder badge", () => {
+    const summary = createHomeStore(store).summary({ utcOffsetMinutes: 0 });
+    expect(describeApply({
+      ...summary, applyWorking: 1, applyWaiting: { needsYou: 1, ready: 0, parked: 1 },
+    })).toBe("1 application parked.");
+    const counts = {
+      question: 1, sign_in: 1, captcha: 0, mfa: 0, other: 0, saved: 8,
+      parked: 1, applicationActions: 2,
+    };
+    expect(countNeedsYouActions(counts)).toBe(3);
+    expect(countOpenNeedsYouTasks(counts)).toBe(2);
   });
 
   it("says Apply is working only while an application is unfinished", async () => {
@@ -444,6 +465,172 @@ describe("Home", () => {
       expect(
         within(path).getByText("Paused: Nestor sent an invalid AI request."),
       ).toBeTruthy();
+    });
+
+    function makeAiBridge(state: AiProviderControlState) {
+      const getState = vi.fn(() => Promise.resolve(state));
+      const updateSettings = vi.fn();
+      const testConnection = vi.fn();
+      const bridge: DesktopAiBridge = {
+        getState,
+        updateSettings,
+        saveApiKey: vi.fn(),
+        clearApiKey: vi.fn(),
+        testConnection,
+        getUsageSummary: vi.fn(),
+        getSearchUsage: vi.fn(),
+        getSiteYieldMetrics: vi.fn(),
+      };
+      return { bridge, getState, updateSettings, testConnection };
+    }
+
+    it("shows the free bundled AI connection state on first-run Home and routes to Settings > AI", async () => {
+      setupFirstRun(
+        {
+          search: null,
+          sources: [],
+          progress: null,
+          parked: null,
+          sourceRevision: 1,
+        },
+        0,
+      );
+      const { bridge: ai, testConnection, updateSettings } = makeAiBridge({
+        settings: {
+          configuredInApp: false,
+          providerId: "opencode_go",
+          baseUrl: "https://opencode.ai/zen/go/v1",
+          apiMode: "responses",
+          model: "muse-ember-1.1-free",
+          reasoningEffort: "high",
+          stageOverrides: {},
+          updatedAt: null,
+        },
+        effective: {
+          providerId: "opencode_go",
+          baseUrl: "https://opencode.ai/zen/go/v1",
+          apiMode: "responses",
+          model: "muse-ember-1.1-free",
+          reasoningEffort: "high",
+          source: "default",
+          hasApiKey: false,
+          keySource: "none",
+          maskedKey: null,
+        },
+        encryptionAvailable: true,
+        keys: [],
+        envSummary: {
+          hasApiKey: false,
+          baseUrl: null,
+          model: null,
+          apiMode: null,
+          reasoningEffort: null,
+        },
+      });
+      Object.assign(window.nestor, { ai });
+
+      renderHome();
+      expect(
+        await screen.findByText(
+          /OpenCode Go \(muse-ember-1\.1-free\) — free bundled provider, no API key needed/i,
+        ),
+      ).toBeTruthy();
+      const status = document.querySelector("[data-ai-connection-status]");
+      expect(status?.getAttribute("data-ai-connection-surface")).toBe("home");
+      expect(status?.getAttribute("data-ai-connection-status")).toBe("bundled_free");
+      expect(testConnection).not.toHaveBeenCalled();
+      expect(updateSettings).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Settings > AI" }));
+      expect(
+        await screen.findByText("Settings opened at #settings-ai-behavior"),
+      ).toBeTruthy();
+    });
+
+    it("shows missing credentials on first-run Home and avoids duplicating an active AI account refusal", async () => {
+      setupFirstRun(
+        {
+          search: null,
+          sources: [],
+          progress: null,
+          parked: null,
+          sourceRevision: 1,
+        },
+        0,
+      );
+      const { bridge: ai } = makeAiBridge({
+        settings: {
+          configuredInApp: true,
+          providerId: "anthropic",
+          baseUrl: "https://api.anthropic.com/v1",
+          apiMode: "messages",
+          model: "claude-opus-5-5",
+          reasoningEffort: "high",
+          stageOverrides: {},
+          updatedAt: "2026-12-12T10:00:00.000Z",
+        },
+        effective: {
+          providerId: "anthropic",
+          baseUrl: "https://api.anthropic.com/v1",
+          apiMode: "messages",
+          model: "claude-opus-5-5",
+          reasoningEffort: "high",
+          source: "in_app",
+          hasApiKey: false,
+          keySource: "none",
+          maskedKey: null,
+        },
+        encryptionAvailable: true,
+        keys: [],
+        envSummary: {
+          hasApiKey: false,
+          baseUrl: null,
+          model: null,
+          apiMode: null,
+          reasoningEffort: null,
+        },
+      });
+      Object.assign(window.nestor, { ai });
+
+      renderHome();
+      expect(
+        await screen.findByText(
+          /AI needs an API key: Anthropic \(claude-opus-5-5\)/i,
+        ),
+      ).toBeTruthy();
+      expect(
+        document
+          .querySelector("[data-ai-connection-status]")
+          ?.getAttribute("data-ai-connection-tone"),
+      ).toBe("warning");
+      cleanup();
+
+      // When Needs you already holds an active AI account refusal, Home shows
+      // that next step without duplicating the pre-work AI connection notice.
+      Object.assign(window.nestor, {
+        ai,
+        needsYou: {
+          aiAccount: {
+            list: () =>
+              Promise.resolve([
+                {
+                  id: "auth:1",
+                  owner: "person",
+                  reason: "authentication",
+                  provider: "https://api.anthropic.com",
+                  providerMessage: "Invalid key",
+                  actionUrl: null,
+                },
+              ]),
+            onChanged: () => () => {},
+          },
+        },
+      });
+      renderHome();
+      expect(
+        await screen.findByText("Fix the API key for your AI account"),
+      ).toBeTruthy();
+      expect(document.querySelector("[data-ai-connection-status]")).toBeNull();
     });
   });
 });

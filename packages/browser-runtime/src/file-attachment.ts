@@ -1,4 +1,5 @@
 import { withNavigationLiveness } from "./browser-navigation";
+import { selectNativeFile } from "./native-file-selection";
 import type { ApplyUploadFile } from "@nestor/contracts";
 import type { ElementHandle, FileChooser, Locator, Page } from "playwright";
 
@@ -19,32 +20,6 @@ export interface AttachFileOutcome {
 }
 
 const CHOOSER_EVENT_WAIT_MS = 2_000;
-
-function validateFileAccept(
-  accept: string | null,
-  file: ApplyUploadFile,
-): void {
-  const accepted = (accept ?? "")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-  if (
-    accepted.length &&
-    !accepted.some(
-      (type) =>
-        type === "*/*" ||
-        (type.startsWith(".")
-          ? file.name.toLowerCase().endsWith(type)
-          : type.endsWith("/*")
-            ? file.mimeType.toLowerCase().startsWith(type.slice(0, -1))
-            : type === file.mimeType.toLowerCase()),
-    )
-  ) {
-    throw new Error(
-      `This file input accepts ${accepted.join(", ")}; ${file.name} (${file.mimeType}) was not selected.`,
-    );
-  }
-}
 
 type InputFileSnapshot = readonly { name: string; size: number }[];
 
@@ -193,7 +168,6 @@ async function waitForFileChooserOnTrigger(
   page: Page,
   triggerClick: () => Promise<void>,
   file: ApplyUploadFile,
-  payload: { name: string; mimeType: string; buffer: Buffer },
   ownership: ChooserOwnership,
 ): Promise<AttachFileOutcome> {
   // Snapshot pre-existing connected file inputs before clicking so dynamically
@@ -323,6 +297,13 @@ async function waitForFileChooserOnTrigger(
                 ) {
                   return true;
                 }
+                // A flat form can put a custom trigger and its hidden input
+                // directly beside each other, without a field wrapper.
+                if (
+                  target.nextElementSibling === node ||
+                  target.previousElementSibling === node
+                )
+                  return true;
                 const root = target.getRootNode();
                 if (
                   node instanceof Element &&
@@ -396,11 +377,7 @@ async function waitForFileChooserOnTrigger(
             : "This control opened a file chooser for a different field.",
         );
       }
-      const chooserAccept = await chooserElement
-        .getAttribute("accept")
-        .catch(() => null);
-      validateFileAccept(chooserAccept, file);
-      await chooser.setFiles(payload, { timeout: 0 });
+      await selectNativeFile(page, chooser, file);
       const state = await readPostInputState(chooserElement, file.name);
       outcome = {
         methodUsed: "chooser",
@@ -562,8 +539,6 @@ export async function confirmSyntheticDropEffect(input: {
   if (outcome.methodUsed !== "drop") return true;
   if (outcome.fileStateChanged || outcome.targetDisconnected) return true;
   if (hasCorrelatedRequest()) return true;
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  if (hasCorrelatedRequest()) return true;
   const after = await readUploadTargetSnapshot(locator, fileName);
   if (after.boxText === null) return true;
   if (after.boxText !== before.boxText) return true;
@@ -577,11 +552,6 @@ export async function attachFileViaClosedShadowTrigger(
   triggerClick: () => Promise<{ ok: boolean; error?: string }>,
   file: ApplyUploadFile,
 ): Promise<AttachFileOutcome> {
-  const payload = {
-    name: file.name,
-    mimeType: file.mimeType,
-    buffer: Buffer.from(file.bytes),
-  };
   return waitForFileChooserOnTrigger(
     page,
     async () => {
@@ -591,7 +561,6 @@ export async function attachFileViaClosedShadowTrigger(
       }
     },
     file,
-    payload,
     { kind: "closedShadow" },
   );
 }
@@ -618,15 +587,14 @@ export async function attachFile(
     .catch(() => false);
 
   if (isNativeFileInput) {
-    const accept = await input.getAttribute("accept");
-    validateFileAccept(accept, file);
     if (!file.method || file.method === "input") {
+      // HTML accept is a picker hint, already exposed in the page read.
+      // Use the exact selected document and read the site's own validation.
       const handle = await input.elementHandle().catch(() => null);
+      if (!handle) throw new Error("Stale control; observe again.");
       try {
-        await input.setInputFiles(payload, { timeout: 0 });
-        const state = handle
-          ? await readPostInputState(handle, file.name)
-          : await readPostInputState(input, file.name);
+        await handle.setInputFiles(payload, { timeout: 0 });
+        const state = await readPostInputState(handle, file.name);
         return {
           methodUsed: "input",
           heldInInput: state.heldInInput,
@@ -636,7 +604,7 @@ export async function attachFile(
           boundInputNodeRef: state.boundInputNodeRef,
         };
       } finally {
-        await handle?.dispose().catch(() => undefined);
+        await handle.dispose().catch(() => undefined);
       }
     }
     // Bind to this input's own field, including a frame or open shadow root.
@@ -756,8 +724,10 @@ export async function attachFile(
           ).find((node) => node.htmlFor === element.id && visible(node));
           if (hostLabel) return hostLabel;
         }
-        return null;
       }
+      // The native control can open its own chooser without a separate
+      // label or button, including when CSS hides it.
+      if (method === "chooser") return element;
       if (method !== "drop" || !box) return null;
       // Drop where a person would: on whatever shows at the middle of the
       // field's box, so the event bubbles through the zone's own listener
@@ -783,19 +753,22 @@ export async function attachFile(
       return box;
     }, file.method);
     try {
-      const element = target.asElement();
+      const element: ElementHandle<Element> | null = target.asElement();
       if (!element)
         throw new Error("This field has no reachable attachment target.");
       if (file.method === "chooser") {
         return await waitForFileChooserOnTrigger(
           page,
           async () => {
-            // The label or button was found shown; a click that waited for it
-            // to stop moving or be uncovered would never end on a still page.
-            await element.click({ timeout: 0, force: true });
+            const openedNative = await element.evaluate((node) => {
+              if (!(node instanceof HTMLInputElement) || node.type !== "file")
+                return false;
+              node.click();
+              return true;
+            });
+            if (!openedNative) await element.click({ timeout: 0, force: true });
           },
           file,
-          payload,
           { kind: "nativeInput", input },
         );
       }
@@ -1056,8 +1029,6 @@ export async function attachFile(
     try {
       const fileInput = associated.asElement();
       if (fileInput) {
-        const accept = await fileInput.getAttribute("accept").catch(() => null);
-        validateFileAccept(accept, file);
         await fileInput.setInputFiles(payload, { timeout: 0 });
         const state = await readPostInputState(fileInput, file.name);
         return {
@@ -1082,7 +1053,6 @@ export async function attachFile(
       await input.click({ timeout: 0, force: true });
     },
     file,
-    payload,
     { kind: "customTrigger", trigger: input },
   );
 }

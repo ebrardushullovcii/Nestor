@@ -16,15 +16,14 @@ import type {
   AssistantReadCommand,
   AssistantReadInput,
   AssistantReadOutput,
-} from "@nestor/job-finder";
+} from "@nestor/job-finder/assistant-host";
 import { runJobCommand } from "../job-commands";
 import { runResumeCommand } from "../../routes/resumes";
 import { runApplicationCommand } from "../application-commands";
 import { runNeedsYouCommand } from "../../routes/needs-you";
 import { runTrackerCommand } from "../../routes/tracker";
 import { readPersonalWorkspaceState } from "@nestor/db";
-import { isDesktopResumeImportActive } from "../job-finder/import-resume";
-import { listLocalResumeTemplates } from "../../../shared/job-finder-resume-renderer";
+import { isDesktopResumeImportActive } from "../job-finder/import-resume-state";
 
 const catalog = {
   ...JOB_COMMANDS,
@@ -57,10 +56,13 @@ export const readAssistantPersonalState: AssistantHostPorts["readPersonalState"]
     const { getProfileService } = await import("../job-finder/runtime");
     await (await getProfileService()).refreshProfileSetup();
     const personal = readPersonalWorkspaceState(getJobStore());
-    const sites = await runJobCommand("list_sites", {
-      filter: "enabled",
-      limit: 1,
-    });
+    const [{ listLocalResumeTemplates }, sites] = await Promise.all([
+      import("../../../shared/job-finder-resume-renderer"),
+      runJobCommand("list_sites", {
+        filter: "enabled",
+        limit: 1,
+      }),
+    ]);
     return {
       ...personal,
       enabledSiteCount: sites.enabledTotal,

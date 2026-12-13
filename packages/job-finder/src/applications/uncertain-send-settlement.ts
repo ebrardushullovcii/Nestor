@@ -23,6 +23,7 @@ type SendSettlementReader = {
     jobId?: string;
   }) => Promise<readonly ListedSendOutcomeRecord[]>;
   getSubmissionIdempotencyRecord?: SendGuards["getSubmissionIdempotencyRecord"];
+  listSubmissionIdempotencyRecords?: SendGuards["listSubmissionIdempotencyRecords"];
 };
 
 type SendSettlementRepository = SendSettlementReader & {
@@ -142,6 +143,12 @@ export async function readPartitionedApplicationSends(
     {
       getSubmissionIdempotencyRecord:
         repository.getSubmissionIdempotencyRecord.bind(repository),
+      ...(repository.listSubmissionIdempotencyRecords
+        ? {
+            listSubmissionIdempotencyRecords:
+              repository.listSubmissionIdempotencyRecords.bind(repository),
+          }
+        : {}),
     },
     await repository.listSubmissionOutcomeRecords({ jobId: input.jobId }),
   );

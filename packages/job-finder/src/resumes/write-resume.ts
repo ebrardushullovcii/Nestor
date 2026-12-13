@@ -23,21 +23,24 @@ import {
   buildResumeDraftFromTailoredDraft,
   buildResumeRenderDocument,
   sanitizeResumeDraft,
-  validateResumeDraft,
 } from "../internal/resume-workspace-helpers";
 import {
+  applyResumeFieldEdits,
   applyResumeLanguage,
   collectResumeLanguageFields,
+  collectResumeRevisionFields,
   hasUntranslatedResumeSourceProse,
   ResumeTighteningOutputError,
   tightenLocalizedResumeLanguage,
   writeResumeLanguage,
 } from "../internal/resume-workspace-language";
+import { buildResumeWriterReview } from "./resume-writer-review";
 import { extractCleanRoleTitle } from "../internal/resume-workspace-structure";
 import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
 import {
   annotateDraftWithChangeReasons,
   buildAllModesResumeCraftContext,
+  recordAppliedRevision,
 } from "./resume-change-diff";
 
 /** What every resume is written from: the person's profile and settings. */
@@ -197,6 +200,7 @@ type WriteResumeInput = ResumeWriterInputs & {
   bypassPrefixWarm?: boolean;
   /** Optional direct instruction from the candidate ("Regenerate with note"). */
   rewriteNote?: string | null;
+  currentDraft?: ResumeDraft | null | undefined;
 };
 
 /**
@@ -235,11 +239,22 @@ async function writeJobResume(
   const templates = deps.documentManager.listResumeTemplates();
   const now = () => new Date().toISOString();
   const headline = headlineFor(input.level, job, profile);
+  const revisionBase = input.rewriteNote ? input.currentDraft : null;
   const assemble = (
     draft: Parameters<typeof buildResumeDraftFromTailoredDraft>[0]["draft"],
     templateId: ResumeDraft["templateId"],
   ) => {
     const at = now();
+    if (draft.revision && revisionBase) {
+      const revised = applyResumeFieldEdits(revisionBase, draft.revision.edits);
+      return {
+        ...revised,
+        templateId,
+        updatedAt: at,
+        approvedAt: null,
+        approvedExportId: null,
+      };
+    }
     const resolvedHeadline =
       extractDirectWriterHeadline(draft) ??
       extractTranslatedWriterHeadline(draft) ??
@@ -309,6 +324,9 @@ async function writeJobResume(
     generationMethod: "ai",
     headline: null,
   });
+  const previous = revisionBase
+    ? buildResumeRenderDocument(profile, revisionBase)
+    : null;
   const request: Parameters<JobFinderAiClient["createResumeDraft"]>[0] = {
     ...(signal ? { signal } : {}),
     ...(input.bypassPrefixWarm ? { bypassPrefixWarm: true } : {}),
@@ -319,13 +337,24 @@ async function writeJobResume(
     resumeText,
     resumeHeadline: headline ?? ownHeadline(profile),
     availableTemplates: templates,
-    selectedTemplateId: settings.resumeTemplateId,
+    selectedTemplateId: revisionBase?.templateId ?? settings.resumeTemplateId,
     templateSelectionLocked: false,
     language: null,
     languageFields: collectResumeLanguageFields(baseDraft),
     profileLanguageFields: collectResumeLanguageFields(profileLanguageDraft),
-    targetPageCount: baseDraft.targetPageCount,
-    layoutSource: buildResumeRenderDocument(profile, baseDraft),
+    targetPageCount: revisionBase?.targetPageCount ?? baseDraft.targetPageCount,
+    layoutSource: previous ?? buildResumeRenderDocument(profile, baseDraft),
+    ...(previous && revisionBase
+      ? {
+          currentResume: {
+            headline: previous.headline,
+            sections: previous.sections,
+            editableFieldIds: collectResumeRevisionFields(revisionBase).map(
+              ({ id }) => id,
+            ),
+          },
+        }
+      : {}),
     researchContext: buildAllModesResumeCraftContext(job, input.rewriteNote),
     renderPreview: async ({ draft, templateId, signal: previewSignal }) => {
       const template = templates.find((entry) => entry.id === templateId);
@@ -346,14 +375,7 @@ async function writeJobResume(
         settings,
       });
       await deps.documentManager.discardResumeArtifact?.(rendered);
-      // Facts are checked once, after writing; here the writer only learns
-      // whether the draft is well formed and fits its pages.
-      const validation = validateResumeDraft({
-        draft: preview,
-        job,
-        profile,
-        pageCount: rendered.pageCount ?? null,
-      });
+      // Return render and layout facts to the writer.
       return {
         templateId: template.id,
         pageCount: rendered.pageCount ?? null,
@@ -362,9 +384,6 @@ async function writeJobResume(
         targetPageCount: preview.targetPageCount,
         warnings: rendered.warnings ?? [],
         fileName: rendered.fileName,
-        requiredModelRepairs: validation.issues.filter(
-          (issue) => issue.severity === "error",
-        ),
         languageFields: collectResumeLanguageFields(preview),
       };
     },
@@ -374,7 +393,9 @@ async function writeJobResume(
   const sanitized = sanitize(
     assemble(
       written,
-      written.recommendedTemplateId ?? settings.resumeTemplateId,
+      written.recommendedTemplateId ??
+        revisionBase?.templateId ??
+        settings.resumeTemplateId,
     ),
     written.coreSkills,
   );
@@ -384,7 +405,12 @@ async function writeJobResume(
   // Translate any remaining source-language fields through the existing
   // whole-document translator. Same-language writes keep the one writer call.
   let localized = finalDraft;
-  if (hasUntranslatedResumeSourceProse(finalDraft, profile)) {
+  // A targeted edit already replaces the requested fields in their final
+  // language. Whole-document translation would change unrelated wording.
+  if (
+    !written.revision &&
+    hasUntranslatedResumeSourceProse(finalDraft, profile)
+  ) {
     localized = await writeResumeLanguage({
       aiClient: deps.aiClient,
       draft: finalDraft,
@@ -465,15 +491,24 @@ async function writeJobResume(
       rendered = nextRendered;
     }
   }
-  const annotated = annotateDraftWithChangeReasons({
-    draft: localized,
-    baseDraft,
-    profile,
-    job,
-    rewriteNote: input.rewriteNote ?? null,
-  });
+  const annotated =
+    written.revision && revisionBase
+      ? recordAppliedRevision(localized, input.rewriteNote ?? "")
+      : annotateDraftWithChangeReasons({
+          draft: localized,
+          baseDraft,
+          profile,
+          job,
+          rewriteNote: input.rewriteNote ?? null,
+        });
   return {
     ...annotated,
+    writerReview: buildResumeWriterReview(
+      request,
+      written,
+      localized,
+      revisionBase,
+    ),
     status: "draft",
     writerVersion: RESUME_WRITER_VERSION,
   };

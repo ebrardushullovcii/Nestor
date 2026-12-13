@@ -9,10 +9,12 @@ import {
   MATCH_ASSESSMENT_POSTING_INPUT_FIELDS,
   type MatchAssessmentPostingInput,
 } from "./match-assessment-posting-input";
+import { jobNeedsFitJudgment } from "./fit-judgment";
 import { createMatchAssessment } from "./matching";
 import { prepareDiscoveryPosting } from "./discovery-posting-preparation";
 import {
   MATCH_ASSESSMENT_SCORER_VERSION,
+  createFitVerdictFingerprint,
   createMatchAssessmentPostingFingerprint,
   createMatchAssessmentSession,
 } from "./match-assessment-session";
@@ -141,6 +143,37 @@ const postingInputMutations = {
 } satisfies Record<keyof MatchAssessmentPostingInput, PostingMutation>;
 
 describe("match assessment session", () => {
+  test("a full verdict stays stored when a time zone makes it due for reassessment", () => {
+    const { profile, searchPreferences, savedJobs } = createSeed();
+    const posting = savedJobs[0]!;
+    const fingerprint = (timeZone: string | null) =>
+      createFitVerdictFingerprint({ ...profile, timeZone }, searchPreferences);
+    const previous = {
+      ...posting.matchAssessment,
+      judgment: FitJudgmentSchema.parse({
+        source: "full",
+        judgedAt: "2026-10-03T10:00:00Z",
+        contextFingerprint: fingerprint(null),
+        postingFingerprint: createMatchAssessmentPostingFingerprint(posting),
+        score: 80,
+        recommendation: "strong_fit",
+        role: "exact",
+        preferences: "aligned",
+        locationReach: "in_area",
+      }),
+    };
+    const job = { ...posting, matchAssessment: previous };
+    expect(jobNeedsFitJudgment(job, fingerprint(null))).toBe(false);
+    const session = createMatchAssessmentSession({
+      profile: { ...profile, timeZone: "UTC" },
+      searchPreferences,
+      calculate: createMatchAssessment,
+    });
+    expect(jobNeedsFitJudgment(job, session.verdictFingerprint)).toBe(true);
+    expect(session.verdictFingerprint).not.toBe(fingerprint("UTC+1"));
+    expect(session.assessPersisted(posting, previous)).toBe(previous);
+  });
+
   test("a lost symbol carrier recomputes the same fit fingerprint from the full body", () => {
     const posting = prepareDiscoveryPosting(createSeed().savedJobs[0]!);
     const expected = createMatchAssessmentPostingFingerprint(posting);

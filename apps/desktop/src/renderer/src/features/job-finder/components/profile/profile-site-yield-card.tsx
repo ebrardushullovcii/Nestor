@@ -1,4 +1,6 @@
 import type { JobSiteYieldMetrics } from "@nestor/contracts";
+import { Link } from "react-router-dom";
+import { sourceReviewHref } from "../../lib/job-finder-route-hrefs";
 
 function formatSpend(amount: number): string {
   if (!Number.isFinite(amount) || amount <= 0) return "$0.00";
@@ -49,6 +51,7 @@ export function formatSiteYieldRowLine(
 
 export function ProfileSiteYieldCard(props: {
   metrics: JobSiteYieldMetrics | undefined;
+  siteLabel: string;
 }) {
   const { metrics } = props;
   if (!metrics) return null;
@@ -130,6 +133,12 @@ export function ProfileSiteYieldCard(props: {
           </strong>
         </div>
       </div>
+      <Link
+        className="justify-self-start rounded-(--radius-small) text-(length:--text-small) font-medium text-(--link) hover:underline focus-ring"
+        to={sourceReviewHref([{ id: metrics.siteId, label: props.siteLabel }])}
+      >
+        Review saved jobs in Found · All dates
+      </Link>
     </section>
   );
 }

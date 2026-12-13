@@ -18,10 +18,8 @@ describe("buildResumeProposalReplyContent", () => {
       ],
     });
 
-    expect(content).not.toContain("new wording is not supported");
-    expect(content).toContain(
-      "The edit adds nothing that blocks approval, but the resume as a whole still does: This preview-derived resume",
-    );
+    expect(content).toContain("the resume as a whole");
+    expect(content).not.toMatch(/approve|approval/i);
   });
 
   test("a blocker on the proposed wording still says so", () => {
@@ -39,16 +37,11 @@ describe("buildResumeProposalReplyContent", () => {
       ],
     });
 
-    expect(content).toContain(
-      "1 of them would block approval: your saved evidence does not back the new wording.",
-    );
-    // The way out is one the Assistant can take, not "rewrite it yourself".
-    expect(content).toContain(
-      "If it is true, accept it and approve it as accurate in the resume checks; otherwise ask me to reword it from your saved evidence.",
-    );
+    expect(content).toContain("no saved evidence for “Led 40 engineers”");
+    expect(content).not.toMatch(/approve|approval|confirm/i);
   });
 
-  test("a stretch that goes to Lines to confirm is not called a blocker, and the model's note stays", () => {
+  test("a stretch is context and the model’s note stays", () => {
     const content = buildResumeProposalReplyContent({
       changeCount: 1,
       assistantNote: "GraphQL comes from the posting, not your profile.",
@@ -65,9 +58,9 @@ describe("buildResumeProposalReplyContent", () => {
       ],
     });
 
-    expect(content).not.toContain("block approval");
-    expect(content).toBe(
-      "I prepared 1 resume edit for your review. 1 of them stretches past your saved evidence, so after you accept, it is listed under Lines to confirm for you to keep or remove. Nothing changed yet. GraphQL comes from the posting, not your profile.",
+    expect(content).not.toMatch(/approve|approval|confirm/i);
+    expect(content).toContain(
+      "GraphQL comes from the posting, not your profile.",
     );
   });
 });

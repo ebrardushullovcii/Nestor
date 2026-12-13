@@ -200,7 +200,11 @@ it.each([
               name: "compose_resume_proposal",
               arguments: JSON.stringify({
                 proposal: {
-                  summary: profile.summary,
+                  summary: {
+                    text: "Built accessible design systems.",
+                    evidenceRefs: ["profile:summary"],
+                    jobRef: "keySkills:0",
+                  },
                 },
               }),
             },
@@ -215,6 +219,7 @@ it.each([
           request,
           substantivePrompt: buildResumeRewriteProposalPrompt(
             request.searchPreferences.tailoringMode,
+            Boolean(request.currentResume),
           ),
         }),
     );
@@ -259,7 +264,7 @@ it.each([
       }),
     );
     for (const job of jobs) {
-      await writeResume(
+      const draft = await writeResume(
         {
           aiClient: { ...agent, createResumeDraft },
           documentManager: {
@@ -275,6 +280,11 @@ it.each([
           settings: { ...seed.settings, resumeTemplateId: templateId },
         },
       );
+      expect(draft?.writerReview?.lines[0]).toMatchObject({
+        writtenText: "Built accessible design systems.",
+        jobRefs: ["keySkills:0"],
+        evidenceRefs: ["profile:summary"],
+      });
     }
     expect(chatWithTools).toHaveBeenCalledTimes(2);
     expect(renderResumeArtifact).toHaveBeenCalledTimes(2);
@@ -292,7 +302,18 @@ it.each([
       expect(options?.stableSystem).toContain(
         "78–82% of the combined printable height",
       );
-      expect(options?.stableSystem).toContain("28–42 words");
+      expect(options?.stableSystem).toContain(
+        "lengthBudget.targetSummaryWords",
+      );
+      expect(options?.stableSystem).toContain("Never pad the opening");
+      expect(options?.stableSystem).toContain(
+        "Resolve unsupported wording yourself",
+      );
+      expect(options?.stableSystem).not.toMatch(
+        /person confirmations|Lines to confirm/,
+      );
+      expect(options?.stableSystem).toContain("jobRef");
+      expect(opening).not.toContain("currentResume");
       expect(options?.stableSystem).toContain(
         "you may omit languagePresentation",
       );
@@ -319,6 +340,7 @@ it.each([
         lengthBudget: {
           approximateWords: 320,
           firstDraftTargetLines: 68,
+          targetSummaryWords: { min: 28, max: 42, maxRenderedLines: 3 },
         },
         targetJob: { title: jobs[index]!.title },
         templateLayout: {

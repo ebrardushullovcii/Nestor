@@ -1,4 +1,5 @@
 import {
+  completeTailoredResumeDraft,
   createDeterministicJobFinderAiClient,
   ModelRequestHttpError,
   runResumeGenerationAgentTask,
@@ -12,6 +13,7 @@ import {
   JobSearchSettingsSchema,
   type FoundJob,
   type JobPosting,
+  type ResumeRenderDocument,
 } from "@nestor/contracts";
 import type { AgentDiscoveryOptions } from "@nestor/browser-runtime";
 import {
@@ -25,6 +27,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createSeed } from "../test-fixtures";
 import { createResumeService, type ResumeServiceDeps } from "./resume-service";
+import { resumeWriterWaitingForProfile } from "./resume-writer-profile-wait";
 import {
   assistantJobListPage,
   assistantJobCounts,
@@ -889,6 +892,29 @@ describe("resumes on the store", () => {
     expect(skills).toContain("SCORM 1.2");
   });
 
+  it("shares the writer's paused state with Daily until the profile changes", async () => {
+    vi.useFakeTimers();
+    const seed = createSeed();
+    const { store, id, service } = setup({
+      readInputs: () =>
+        Promise.resolve({
+          ...seed,
+          profile: createFreshStartCandidateProfile(),
+        }),
+    });
+    try {
+      store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+      expect(resumeWriterWaitingForProfile(store)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(resumeWriterWaitingForProfile(store)).toBe(true);
+      createProfileStore(store).patch({ fields: { headline: "Designer" } });
+      expect(resumeWriterWaitingForProfile(store)).toBe(false);
+    } finally {
+      service.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["profile facts", "resume source"] as const)(
     "keeps revoked drafts queued through an empty Profile cutover, then wakes on %s",
     async (recovery) => {
@@ -945,6 +971,177 @@ describe("resumes on the store", () => {
       expect(readInputs.mock.calls.length).toBeGreaterThan(1);
     },
   );
+
+  it("keeps cleared header and role fields through a targeted rewrite, reopen, another edit and export", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "resume-edits-"));
+    cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+    const file = path.join(directory, "jobs.sqlite");
+    const documents: ResumeRenderDocument[] = [];
+    const seed = createSeed();
+    const profile = {
+      ...seed.profile,
+      headline: "Profile headline",
+      currentLocation: "Profile city",
+      summary: "First source.",
+    };
+    const role = profile.experiences[0]!;
+    const deps: Partial<ResumeServiceDeps> = {
+      readInputs: () =>
+        Promise.resolve({
+          profile,
+          settings: seed.settings,
+          searchPreferences: seed.searchPreferences,
+        }),
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        createResumeDraft: (request) =>
+          Promise.resolve(
+            completeTailoredResumeDraft(
+              request.currentResume
+                ? {
+                    edits: [
+                      {
+                        fieldId: "section_summary:text",
+                        text: "New opening.",
+                        evidenceRefs: ["profile:summary"],
+                      },
+                    ],
+                  }
+                : {
+                    summary: {
+                      text: "My opening.",
+                      evidenceRefs: ["profile:summary"],
+                    },
+                    experienceEntries: [
+                      {
+                        profileRecordId: role.id,
+                        bullets: [
+                          {
+                            text: "Built an accessible editor.",
+                            evidenceRefs: ["profile:summary"],
+                            jobRef: "description",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+              request,
+            ),
+          ),
+      },
+      documentManager: {
+        listResumeTemplates: () => [],
+        renderResumePreview: ({ renderDocument }) => {
+          documents.push(renderDocument);
+          return Promise.resolve({ html: "<p>Preview</p>" });
+        },
+        renderResumeArtifact: ({ renderDocument, targetPath }) => {
+          documents.push(renderDocument);
+          return Promise.resolve({
+            format: "pdf",
+            fileName: "resume.pdf",
+            storagePath: targetPath ?? "/exports/resume.pdf",
+            sha256: "a".repeat(64),
+          });
+        },
+      },
+    };
+    const { service, store, id, close } = setup(deps, file);
+    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+    await waitFor(() => expect(service.get(id).resume?.state).toBe("ready"));
+    const approved = await service.approve(id);
+    const roles = approved.draft!.sections.find(
+      (s) => s.kind === "experience",
+    )!;
+    const entry = roles.entries.find((r) => r.profileRecordId === role.id)!;
+    const bullet = entry.bullets[0]!;
+    const first = service.edit({
+      jobId: id,
+      expectedUpdatedAt: approved.updatedAt,
+      identity: {
+        location: null,
+        headline: null,
+        email: "chosen@example.test",
+      },
+      sections: [
+        { id: "section_summary", fields: { text: "My edited opening." } },
+        {
+          id: roles.id,
+          entries: [
+            {
+              id: entry.id,
+              fields: { startDate: "2024", title: "Edited title" },
+              bullets: [
+                { id: bullet.id, fields: { text: "Edited accomplishment." } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(first.approvedAt).toBeNull();
+    expect(first.pdfPath).toBeNull();
+    expect
+      .soft(
+        first
+          .draft!.sections.find((s) => s.id === roles.id)!
+          .entries.find((r) => r.id === entry.id)!.dateRange,
+      )
+      .toBeNull();
+    profile.summary = "New source.";
+    service.rewriteWithNote(id, "Rewrite the opening only.");
+    await waitFor(() => expect(service.get(id).resume?.state).toBe("ready"));
+    close();
+    const reopened = setup(deps, file).service;
+    const saved = reopened.get(id).resume!;
+    const next = reopened.edit({
+      jobId: id,
+      expectedUpdatedAt: saved.updatedAt,
+      identity: { phone: "555-0100" },
+    }).draft!;
+    expect(next.writerReview?.lastRevision).toEqual([
+      {
+        fieldId: "section_summary:text",
+        before: "My edited opening.",
+        after: "New opening.",
+      },
+    ]);
+    const review = next.writerReview!;
+    const oldLine = review.lines.find((line) => line.fieldId === bullet.id)!;
+    expect(
+      review.sources.find((source) => source.id === oldLine.evidenceRefs[0])
+        ?.text,
+    ).toBe("First source.");
+    expect(
+      review.sources.find((source) => source.id === "profile:summary")?.text,
+    ).toBe("New source.");
+    expect
+      .soft(
+        next.sections
+          .find((s) => s.kind === "summary")!
+          .sourceRefs.find((ref) => ref.sourceId === "tailor_base:summary")
+          ?.snippet,
+      )
+      .toBe("First source.");
+    await reopened.preview(id, next);
+    await reopened.exportPdf(id, "/exports/latest.pdf");
+    expect(documents.at(-1)).toEqual(documents.at(-2));
+    const document = documents.at(-1)!;
+    expect.soft(document).toMatchObject({ location: null, headline: null });
+    expect(document.contactItems.map((item) => item.text)).toEqual(
+      expect.arrayContaining(["555-0100", "chosen@example.test"]),
+    );
+    expect(
+      document.sections
+        .find((s) => s.id === roles.id)!
+        .entries.find((r) => r.id === entry.id),
+    ).toMatchObject({
+      title: "Edited title",
+      startDate: "2024",
+      bullets: [{ id: bullet.id, text: "Edited accomplishment." }],
+    });
+    expect(JSON.stringify(document)).not.toContain("First source.");
+  });
 
   it("edits one summary without reproducing or dropping the rest, with an exact Undo", async () => {
     const { store, service, id } = setup();
@@ -1305,6 +1502,173 @@ it.each(["light", "tailored", "aggressive"] as const)(
     expect(checkResumeClaims).not.toHaveBeenCalled();
   },
 );
+
+it("recovers a 183-job shortlist after a startup read error, interruption and isolated writer failures", async () => {
+  vi.useFakeTimers();
+  try {
+    const seed = createSeed();
+    const base = createDeterministicJobFinderAiClient();
+    const attempts = new Map<number, number>();
+    const readInputs = vi
+      .fn(() => Promise.resolve(seed))
+      .mockRejectedValueOnce(
+        new Error("Profile store temporarily unavailable"),
+      );
+    const createResumeDraft = vi.fn(
+      async (input: Parameters<typeof base.createResumeDraft>[0]) => {
+        const n = Number(input.job.sourceJobId);
+        attempts.set(n, (attempts.get(n) ?? 0) + 1);
+        if (n === 7 || n === 156)
+          throw new Error("Could not render this job's PDF");
+        if (n === 54 && attempts.get(n) === 1) {
+          throw new ModelRequestHttpError("Overloaded", 503, null);
+        }
+        if (n === 12 && attempts.get(n) === 1) {
+          await new Promise<void>((resolve) =>
+            input.signal!.addEventListener("abort", () => resolve(), {
+              once: true,
+            }),
+          );
+        }
+        return base.createResumeDraft(input);
+      },
+    );
+    const { store, service, id } = setup({
+      readInputs,
+      aiClient: { ...base, createResumeDraft },
+    });
+    const ids = [
+      id,
+      ...store.saveFoundJobs({
+        searchId: null,
+        jobs: Array.from({ length: 182 }, (_, i) => found(i + 2)),
+      }).added,
+    ];
+    expect(ids).toHaveLength(183);
+    store.moveJobs({ selection: { ids }, to: "shortlisted" });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(service.get(12).resume?.state).toBe("writing");
+    expect(service.get(7).resume?.state).toBe("failed");
+    expect(service.get(183).resume?.state).not.toBe("ready");
+    service.stop();
+    service.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const statuses = createResumeStore(store).statuses(ids);
+    expect(
+      ids.filter((jobId) => statuses.get(jobId)?.state === "ready"),
+    ).toHaveLength(181);
+    expect(
+      ids.filter((jobId) => statuses.get(jobId)?.state === "failed"),
+    ).toEqual([7, 156]);
+    expect(attempts.size).toBe(183);
+    expect([...attempts].filter(([, count]) => count > 1)).toEqual([
+      [12, 2],
+      [54, 2],
+    ]);
+    expect(service.get(183).resume?.draft?.jobId).toBe("183");
+  } finally {
+    vi.useRealTimers();
+  }
+}, 30_000);
+
+it("retries an explicit write after overload even with automatic writing off", async () => {
+  vi.useFakeTimers();
+  try {
+    const seed = createSeed();
+    seed.settings.writeResumesOnShortlist = false;
+    const base = createDeterministicJobFinderAiClient();
+    const createResumeDraft = vi
+      .fn(base.createResumeDraft.bind(base))
+      .mockRejectedValueOnce(
+        new ModelRequestHttpError("Overloaded", 503, null),
+      );
+    const { store, service, id } = setup({
+      readInputs: () => Promise.resolve(seed),
+      aiClient: { ...base, createResumeDraft },
+    });
+    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+    service.rewrite(id);
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(service.get(id).resume?.state).toBe("ready");
+    expect(createResumeDraft).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("recovers a requested write after a profile read fails before taking a lease", async () => {
+  vi.useFakeTimers();
+  try {
+    const seed = createSeed();
+    seed.settings.writeResumesOnShortlist = false;
+    const readInputs = vi.fn(() => Promise.resolve(seed));
+    const { store, service, id } = setup({ readInputs });
+    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+    await vi.advanceTimersByTimeAsync(0);
+    readInputs.mockRejectedValueOnce(
+      new Error("Transient profile read failure"),
+    );
+    service.rewrite(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.get(id).resume).toBeNull();
+    store.notify({ cause: "settings", stages: [], ids: null, searchId: null });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(service.get(id).resume?.state).toBe("ready");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("retries a parked rewrite without replacing its Undo or carrying the note across a level change", async () => {
+  vi.useFakeTimers();
+  try {
+    const base = createDeterministicJobFinderAiClient();
+    const createResumeDraft = vi.fn(base.createResumeDraft.bind(base));
+    const { store, service, id } = setup({
+      aiClient: { ...base, createResumeDraft },
+    });
+    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+    service.setLevel(id, "tailored");
+    await vi.advanceTimersByTimeAsync(0);
+    createResumeDraft.mockRejectedValueOnce(
+      new ModelRequestHttpError("Request rejected", 422, null),
+    );
+    const first = service.rewriteWithNote(id, "Shorten the summary.");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.get(id).resume).toMatchObject({
+      state: "queued",
+      levelChangeId: first!.levelChangeId,
+    });
+    createResumeDraft.mockRejectedValueOnce(
+      new Error("Isolated render failure"),
+    );
+    service.rewrite(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.get(id).resume).toMatchObject({
+      state: "failed",
+      levelChangeId: first!.levelChangeId,
+    });
+    expect(
+      createResumeDraft.mock.calls.at(-1)?.[0].currentResume,
+    ).toBeDefined();
+    service.setLevel(id, "light");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.get(id).resume).toMatchObject({
+      level: "light",
+      state: "ready",
+    });
+    expect(
+      createResumeDraft.mock.calls.at(-1)?.[0].currentResume,
+    ).toBeUndefined();
+    expect(
+      createResumeDraft.mock.calls
+        .at(-1)?.[0]
+        .researchContext?.companyNotes.join(" "),
+    ).not.toContain("Shorten the summary");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("caps automatic background resume writers to bounded overlap while a job search is running, without blocking explicit rewrites", async () => {
   const releases: Array<() => void> = [];

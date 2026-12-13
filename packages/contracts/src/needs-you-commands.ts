@@ -46,6 +46,45 @@ export type NeedsYouSelectionQuery = z.input<
   typeof NeedsYouSelectionQuerySchema
 >;
 
+/** One live role and the exact question it is waiting for. Draft text stays
+ * in its editor. Several fields can share a question on the same form. */
+export const WaitingQuestionSchema = z.object({
+  taskId: z.number().int().positive(),
+  openedAt: NeedsYouTaskSchema.shape.openedAt,
+  applicationId: z.number().int().positive(),
+  attempt: z.number().int().positive(),
+  jobId: z.number().int().positive(),
+  company: z.string(),
+  title: z.string(),
+  location: z.string(),
+  prompt: z.string(),
+  fieldPrompts: z.array(z.string()),
+  input: NeedsYouTaskSchema.shape.input,
+  options: NeedsYouTaskSchema.shape.options,
+  scope: NeedsYouTaskSchema.shape.scope,
+  askReason: NeedsYouTaskSchema.shape.askReason,
+  hasDraft: z.boolean(),
+});
+export type WaitingQuestion = z.infer<typeof WaitingQuestionSchema>;
+
+export function waitingQuestionKey(
+  question: Pick<WaitingQuestion, "taskId" | "applicationId">,
+) {
+  return `${question.taskId}/${question.applicationId}`;
+}
+
+/** The person approves the role and form they actually saw. A subsequent
+ * attempt, edited wording, or a new draft needs a fresh view. */
+export function sameWaitingQuestion(
+  shown: WaitingQuestion,
+  current: WaitingQuestion,
+) {
+  return (
+    JSON.stringify(WaitingQuestionSchema.parse(shown)) ===
+    JSON.stringify(WaitingQuestionSchema.parse(current))
+  );
+}
+
 export const NEEDS_YOU_COMMANDS = {
   validate_needs_you_selection: {
     effect: "read",
@@ -65,6 +104,15 @@ export const NEEDS_YOU_COMMANDS = {
       "The current questions and browser steps for one exact application work id.",
     input: ApplicationTargetSchema,
     output: z.array(NeedsYouTaskSchema),
+  },
+  read_need_questions: {
+    effect: "read",
+    description:
+      "Read open written questions with exact taskId, applicationId, jobId, employer, options, scope and form wording. Omit taskIds for all active questions. Parked steps, closed roles, uploads and browser actions stay out. hasDraft means the person has work in progress. Use these pairs in suggest_need_answers for review.",
+    input: z
+      .object({ taskIds: z.array(z.number().int().positive()).optional() })
+      .strict(),
+    output: z.array(WaitingQuestionSchema),
   },
   list_needs_you: {
     effect: "read",
@@ -90,16 +138,18 @@ export const NEEDS_YOU_COMMANDS = {
   save_need_draft: {
     effect: "local_write",
     description:
-      "Save a draft for this exact question. Pass its last revision; a stale write cannot replace a newer draft.",
+      "Save the person's draft in their editor when explicitly requested. Pass its last revision. To offer answers for review without changing the editor, use suggest_need_answers.",
     input: SaveNeedsYouDraftInputSchema,
     output: SaveNeedsYouDraftResultSchema,
   },
   answer_need: {
     effect: "local_write",
     description:
-      "Save the person's answer to one question and continue every application it unblocks. A multi_choice question takes a JSON array of its chosen options. Remember it only when the person asks.",
+      "Save the person's answer and continue the applications it unblocks. For one employer or role, use answerScope employer and pass the exact waiting applicationIds from get_need. A multi_choice question takes a JSON array of its chosen options. Remember it only when the person asks. For reuse on every site set remember true and answerScope global. The question's hiring country still applies. Omit answerScope for site-only reuse. Job-specific or unresolved work permission stays with the waiting applications.",
     input: AnswerNeedsYouInputSchema,
-    output: AnswerNeedsYouResultSchema.merge(AnswerChangeSchema),
+    output: AnswerNeedsYouResultSchema.merge(AnswerChangeSchema).extend({
+      applyStartError: z.string().optional(),
+    }),
   },
   open_need: {
     effect: "local_write",
@@ -113,7 +163,7 @@ export const NEEDS_YOU_COMMANDS = {
   check_need: {
     effect: "local_write",
     description:
-      "Check the exact application page after the person completed a browser step. A remaining wall keeps it open. Source items use retry_source instead.",
+      "Ask Apply to check the exact application page after a browser step. A queued check can still be running while the item stays open. Use retry_need for a job site.",
     input: ApplicationTargetSchema,
     output: z.boolean(),
   },

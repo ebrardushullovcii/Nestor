@@ -122,6 +122,7 @@ describe("withEmbeddedBrowserActivity", () => {
     { state: "failed", retain: true, live: false, kept: false },
     { state: "failed", retain: false, live: true, kept: false },
     { state: "submitted", retain: true, live: true, kept: false },
+    { state: "unsupported", retain: false, live: false, kept: false },
   ] as const)(
     "native terminal cleanup respects only a live confirmed failed-page retention: $state / $retain / $live",
     async ({ state, retain, live, kept }) => {
@@ -716,7 +717,7 @@ describe("withEmbeddedBrowserActivity", () => {
           new AbortController().signal,
           () => undefined,
           () => undefined,
-          () => Promise.resolve([]),
+          () => Promise.resolve(["tab_verification"]),
         ),
     } as unknown as EmbeddedBrowser;
     const wrapped = withEmbeddedBrowserActivity(runtime, browser);
@@ -996,4 +997,129 @@ test("does not send a prepared form while its exact tab is lent for editing", as
     wrapped.executeExactlyOneFinalAction!("target_site", input),
   ).rejects.toThrow("Wait for the turn to finish before sending");
   expect(execute).not.toHaveBeenCalled();
+});
+
+test("waiting-form page pressure blocks reclamation for unrecoverable paused or post-send verification tabs and allows recoverable ready forms", async () => {
+  const base = createStubBrowserSessionRuntime({ sessions: [], catalog: [] });
+  let registeredReclaimer:
+    | ((owner: string, canDiscard: () => boolean) => Promise<boolean>)
+    | null = null;
+  const hibernate = vi.fn(
+    (
+      _source: string,
+      _owner: string,
+      canDiscard: () => boolean,
+    ): Promise<boolean> => Promise.resolve(canDiscard()),
+  );
+  const executeApplicationFlow = vi.fn(
+    (
+      _source: string,
+      input: Parameters<BrowserSessionRuntime["executeApplicationFlow"]>[1],
+    ) => {
+      const key = input.applicationPageBindingKey;
+      if (key === "paused_blocker") {
+        return Promise.resolve({
+          state: "paused",
+          outcome: null,
+          blocker: {
+            code: "security_challenge",
+            summary: "Solve challenge",
+            detail: "Solve challenge",
+            questionIds: [],
+            sourceDebugEvidenceRefIds: [],
+            url: null,
+          },
+        } as never);
+      }
+      if (key === "post_send_verify") {
+        return Promise.resolve({
+          state: "paused",
+          outcome: null,
+          blocker: null,
+        } as never);
+      }
+      return Promise.resolve({
+        state: "ready",
+        outcome: null,
+        blocker: null,
+      } as never);
+    },
+  );
+  const browser = {
+    setPreparedFormReclaimer: vi.fn(
+      (fn: (owner: string, canDiscard: () => boolean) => Promise<boolean>) => {
+        registeredReclaimer = fn;
+      },
+    ),
+    setApplicationTabsClosedHandler: vi.fn(),
+    runAutomation: async (
+      _label: string,
+      _signal: AbortSignal | undefined,
+      work: (
+        signal: AbortSignal,
+        update: () => void,
+        claim: () => void,
+        tabs: () => Promise<string[]>,
+      ) => Promise<unknown>,
+    ) =>
+      work(new AbortController().signal, vi.fn(), vi.fn(), () =>
+        Promise.resolve(["tab-1"]),
+      ),
+    setApplicationTabLabel: vi.fn(),
+    markFinishedTabs: vi.fn(),
+    markPreparedForm: vi.fn(() => true),
+    requestAttention: vi.fn(),
+  } as unknown as EmbeddedBrowser;
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...base,
+      executeApplicationFlow,
+      hibernateApplicationPageBinding: hibernate,
+    },
+    browser,
+  );
+  const commonJob = {
+    title: "Engineer",
+    company: "Acme",
+    location: "Remote",
+  };
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "paused_blocker",
+    job: commonJob,
+    restorableByRefill: true,
+    canReclaimWaitingPage: () => false,
+  } as never);
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "post_send_verify",
+    job: commonJob,
+    restorableByRefill: true,
+    canReclaimWaitingPage: () => false,
+  } as never);
+  let readyStillClean = true;
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "ready_recoverable",
+    job: commonJob,
+    restorableByRefill: true,
+    canReclaimWaitingPage: () => readyStillClean,
+  } as never);
+
+  expect(registeredReclaimer).not.toBeNull();
+  expect(await registeredReclaimer!("paused_blocker", () => true)).toBe(false);
+  expect(await registeredReclaimer!("post_send_verify", () => true)).toBe(
+    false,
+  );
+  expect(hibernate).not.toHaveBeenCalled();
+
+  // Recoverable inactive ready page reclaims cleanly under pressure.
+  expect(await registeredReclaimer!("ready_recoverable", () => true)).toBe(
+    true,
+  );
+  expect(hibernate).toHaveBeenCalledTimes(1);
+
+  // If the same ready page later enters an uncertain/post-send state, live check blocks reclamation.
+  readyStillClean = false;
+  expect(await registeredReclaimer!("ready_recoverable", () => true)).toBe(
+    false,
+  );
+  expect(hibernate).toHaveBeenCalledTimes(1);
 });

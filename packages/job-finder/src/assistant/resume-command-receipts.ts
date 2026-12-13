@@ -4,6 +4,7 @@ import type {
   ResumeCommandOutput,
   StoredResume,
   ResumeChangeResult,
+  ResumeDraftSourceRef,
 } from "@nestor/contracts";
 import { diffValues } from "./change-diff";
 import { AssistantToolError, type AssistantToolContext } from "./tool-kit";
@@ -25,6 +26,66 @@ export function resumeResultData(value: StoredResume) {
   };
   const { draft, ...metadata } = value;
   return { ...metadata, draft: content(draft) };
+}
+
+/** The active draft is editable by field ID. Keep the complete writer evidence
+ * available by that ID, without repeating source snippets on every bullet. */
+export function resumeReadResult(
+  { job, resume, templates }: ResumeCommandOutput<"get_resume">,
+  _input: ResumeCommandInput<"get_resume">,
+  { session }: AssistantToolContext,
+) {
+  const sources = new Map<
+    string,
+    { ref: ResumeDraftSourceRef; targetIds: string[] }
+  >();
+  const include = (item: {
+    id: string;
+    sourceRefs: ResumeDraftSourceRef[];
+  }) => {
+    for (const ref of item.sourceRefs) {
+      const key = JSON.stringify(ref);
+      const stored = sources.get(key);
+      if (stored) stored.targetIds.push(item.id);
+      else sources.set(key, { ref, targetIds: [item.id] });
+    }
+  };
+  for (const section of resume?.draft?.sections ?? []) {
+    include(section);
+    section.bullets.forEach(include);
+    for (const entry of section.entries) {
+      include(entry);
+      entry.bullets.forEach(include);
+    }
+  }
+  const evidence = sources.size
+    ? session.handles.put(`Writing sources for job ${job.id}`, [
+        ...sources.values(),
+      ])
+    : null;
+  return {
+    summary:
+      `${job.title} at ${job.company}: ${resume?.state ?? "no resume yet"}. Edit with edit_resume using resume.updatedAt.` +
+      (evidence
+        ? " Read the original sources with read_result using readSources. Each targetIds list identifies the sections, entries or bullets using that source."
+        : ""),
+    data: {
+      job: {
+        id: job.id,
+        title: job.title,
+        company: job.company,
+        stage: job.stage,
+      },
+      resume: resume ? resumeResultData(resume) : null,
+      templates,
+      ...(evidence
+        ? {
+            readSources: { handle: evidence.handle, cursor: 0, limit: 10 },
+            sourceCount: evidence.total,
+          }
+        : {}),
+    },
+  };
 }
 
 /** The editor publishes this when sending a message or pressing an Undo card. */

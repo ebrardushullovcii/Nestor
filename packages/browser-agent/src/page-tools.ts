@@ -11,6 +11,7 @@ import { createTabTools } from "./tab-tools";
 import {
   createAccountCredentialTools,
   createSavedLoginTools,
+  createVaultPageReader,
 } from "./account-credential-tool";
 import {
   rememberVerificationSecret,
@@ -117,6 +118,7 @@ export function createPageTools(
     );
   };
 
+  const refreshVaultPage = createVaultPageReader(observe, describe);
   const tools: AgentLoopTool[] = [
     ...createVisualPageTools(hands, observe, describe),
     ...createKeyboardTools(hands, observe, describe).map((tool) =>
@@ -147,18 +149,21 @@ export function createPageTools(
         function: {
           name: "fill_saved_credentials",
           description:
-            "Ask the vault to fill saved credentials on this page. Secrets never enter model context. An absent login is a fact for your next decision.",
+            "Try saved username and password autofill for this form without submitting or returning secrets. Check the returned page. To choose a login or fill a password alone, use list_saved_logins and fill_saved_login.",
           parameters: { type: "object", properties: {} },
         },
       },
-      execute: async () => {
+      describeError: () => "The vault could not prepare this sign-in form.",
+      execute: async (_raw, context) => {
+        context.signal?.throwIfAborted();
         const current = await observe();
+        context.signal?.throwIfAborted();
         const filled =
           current.url && hands.prepareBrowserCredentials
             ? await hands.prepareBrowserCredentials(current.url)
             : false;
         return ok(
-          `${filled ? "The vault filled saved credentials." : "The vault has no usable credentials."}\n${describe(await observe())}`,
+          `${filled ? "The vault filled saved sign-in fields." : "Autofill did not complete. A saved login may still be available through list_saved_logins."}\n${await refreshVaultPage()}`,
         );
       },
     },
@@ -537,13 +542,15 @@ export function createPageTools(
     tools: [
       ...tools,
       ...createTabTools(hands, remember, describe),
-      ...createAccountCredentialTools(hands),
-      ...createSavedLoginTools(hands),
+      ...createAccountCredentialTools(hands, refreshVaultPage),
+      ...createSavedLoginTools(hands, refreshVaultPage),
     ].map((tool) => ({
       ...tool,
       failureKind: "browser" as const,
-      describeError: (error: unknown) =>
-        describeBrowserError(error, "The browser did not respond."),
+      describeError:
+        tool.describeError ??
+        ((error: unknown) =>
+          describeBrowserError(error, "The browser did not respond.")),
     })),
     state,
     observe,

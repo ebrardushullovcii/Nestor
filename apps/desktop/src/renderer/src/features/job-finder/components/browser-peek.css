@@ -513,6 +513,12 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   );
   background: color-mix(in srgb, var(--warning-text) 10%, var(--secondary));
 }
+.browser-notice-text {
+  min-width: 0;
+  max-height: 6em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
 .browser-notice strong {
   font-weight: 620;
 }
@@ -833,6 +839,12 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.browser-import-source-text > small.browser-import-source-note {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.4;
+}
 .browser-brand-mark {
   display: grid;
   place-items: center;
@@ -925,8 +937,35 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   text-align: right;
   color: var(--foreground);
 }
+.browser-import-unavailable {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--control-border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.browser-import-unavailable h4 {
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.browser-import-unavailable p {
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.5;
+}
+.browser-import-unavailable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
 .browser-import-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;

@@ -1,11 +1,14 @@
 import {
   NEEDS_YOU_COMMANDS,
+  needsYouWorkload,
   type NeedsYouCommandName,
   type NeedsYouCommandInput,
   type NeedsYouCommandOutput,
   type NeedsYouCommandOutputs,
 } from "@nestor/contracts";
 import { assistantCommandTools } from "./command-tools";
+import { savedAnswerFacts, waitingQuestionFacts } from "./answer-facts";
+import { suggestNeedAnswersTool } from "./tools/suggest-need-answers";
 import type { AssistantToolContext } from "./tool-kit";
 
 async function answerChange<
@@ -44,7 +47,7 @@ export type RunNeedsYouCommand = <K extends NeedsYouCommandName>(
 
 /** Expose the row commands in chat and record undo receipts for answer changes. */
 export function needsYouCommandTools(run: RunNeedsYouCommand) {
-  return assistantCommandTools<
+  const tools = assistantCommandTools<
     typeof NEEDS_YOU_COMMANDS,
     NeedsYouCommandOutputs
   >(NEEDS_YOU_COMMANDS, run, {
@@ -53,18 +56,27 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
       answer_need: ["resolve_needs_you", "answer_application_question"],
     },
     results: {
-      list_needs_you: (page) => ({
-        summary: page.total
-          ? `${page.total} items need you.`
-          : "Nothing is waiting on the person.",
-        data: page,
-      }),
+      list_needs_you: (page) => {
+        const workload = needsYouWorkload(page.counts);
+        return {
+          summary: `Matching items including parked: ${page.total}${page.totalCapped ? "+" : ""}. Across Needs you: ${workload.activeTasks} active steps, ${workload.applicationActions} ready or uncertain applications, ${workload.parked} parked.`,
+          data: { ...page, workload },
+        };
+      },
+      read_need_questions: (rows, _input, { session }) =>
+        waitingQuestionFacts(rows, session.handles, session.readPageChars),
+      list_form_answers: (page, _input, { session }) =>
+        savedAnswerFacts(page, session.handles, session.readPageChars),
       answer_need: (value, _input, context) =>
         answerChange(
           value,
-          value.resolved
-            ? `Answer saved. ${value.queued} applications can continue.`
-            : "That question was already answered or is no longer needed.",
+          !value.resolved
+            ? "That question was already answered or is no longer needed."
+            : value.applyStartError
+              ? `Answer saved. Apply could not start. ${value.applyStartError}`
+              : value.queued
+                ? `Answer saved. Queued ${value.queued} for Apply.`
+                : "Answer saved. No applications queued. Check remaining steps before reporting progress.",
           context,
         ),
       create_form_answer: (value, _input, context) =>
@@ -87,12 +99,38 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
             : "That saved answer no longer exists.",
           context,
         ),
-      check_need: (value) => ({
-        summary: value
-          ? "The browser step is complete. Applications continue."
-          : "The step is still waiting. Finish it in the browser, then check again.",
-        data: value,
-      }),
+      check_need: async (complete, { id }) => {
+        const need = complete ? null : await run("get_need", { id });
+        const states = need?.applications.map(({ state }) => state) ?? [];
+        const status = complete
+          ? "resolved"
+          : !need
+            ? "no_longer_open"
+            : states.includes("running")
+              ? "checking"
+              : need.checkPending || states.includes("queued")
+                ? "queued"
+                : states.includes("failed")
+                  ? "failed"
+                  : "open";
+        const messages = {
+          resolved:
+            "The browser step is resolved. Check the application for its next state.",
+          no_longer_open:
+            "This step is no longer open. Check the application for its current state.",
+          checking:
+            "Apply is checking the page. No further action is needed while it checks.",
+          queued:
+            "Apply has queued the page check. The person can leave the page open and continue other work.",
+          failed:
+            "Apply could not check the page. Inspect the application error before offering a retry.",
+          open: "The step remains open. Inspect the current page and application before asking for anything else.",
+        };
+        return {
+          summary: messages[status],
+          data: { complete, status, applications: need?.applications ?? [] },
+        };
+      },
       open_need: (value) => ({
         summary: value
           ? "Opened the browser."
@@ -117,4 +155,5 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
       }),
     },
   });
+  return [...tools, suggestNeedAnswersTool(run)];
 }

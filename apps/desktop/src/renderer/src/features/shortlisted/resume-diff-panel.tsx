@@ -1,6 +1,12 @@
-import type { ResumeDraft } from "@nestor/contracts";
+import type { ResumeDraft, ResumeWriterReview } from "@nestor/contracts";
 import { Pencil, RotateCcw, Sparkles, X } from "lucide-react";
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
@@ -92,18 +98,111 @@ function InlineTextEditor(props: InlineTextEditorProps) {
   );
 }
 
-/**
- * Calm deterministic diff beside the resume preview: shows what changed from
- * the candidate's base profile, 1-line reasons, quick inline edit/revert, and
- * direct `Regenerate with note`.
- */
+function WriterSources({
+  review,
+  fieldId,
+  text,
+  onRevise,
+  disabled,
+}: {
+  review: ResumeWriterReview | undefined;
+  fieldId: string;
+  text: string;
+  onRevise?: (text: string) => void;
+  disabled: boolean;
+}) {
+  const line = review?.lines.find((item) => item.fieldId === fieldId);
+  const sources = (ids: string[], kind: "job" | "profile") =>
+    ids.map((id) => {
+      const key = kind === "job" ? `job:${id}` : id;
+      const source = review?.sources.find(
+        (item) =>
+          item.id === key && (kind === "job" || !item.id.startsWith("job:")),
+      );
+      return (
+        <div key={key} className="grid gap-0.5">
+          <span className="font-medium text-foreground-soft">
+            {source?.label ??
+              (kind === "job"
+                ? "Listing reference unavailable"
+                : "Source unavailable")}
+          </span>
+          <p className="whitespace-pre-wrap leading-relaxed text-foreground">
+            {source?.text ?? id}
+          </p>
+        </div>
+      );
+    });
+  const edited = line && line.writtenText !== text;
+  return (
+    <div className="grid min-w-0 gap-1 text-xs">
+      {line ? (
+        <details className="rounded-(--radius-field) bg-muted/40 px-2 py-1.5">
+          <summary className="cursor-pointer font-medium text-foreground-soft">
+            {edited ? "Original writer sources" : "Writer sources"}
+            {line.inferred ? " · AI inference" : ""}
+          </summary>
+          <div className="mt-2 grid gap-2">
+            {edited && (
+              <div>
+                <span className="font-medium">Earlier wording</span>
+                <p>{line.writtenText}</p>
+              </div>
+            )}
+            {sources(line.jobRefs, "job")}
+            {line.evidenceRefs.length ? (
+              sources(line.evidenceRefs, "profile")
+            ) : (
+              <p>No candidate source cited.</p>
+            )}
+          </div>
+        </details>
+      ) : null}
+      {text && onRevise && (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onRevise(text)}
+          className="justify-self-start rounded py-0.5 text-foreground-soft hover:text-foreground hover:underline disabled:opacity-50"
+        >
+          Request a revision
+        </button>
+      )}
+    </div>
+  );
+}
+
+function revisionLabel(draft: ResumeDraft, fieldId: string) {
+  if (fieldId === "headline") return "Headline";
+  for (const section of draft.sections) {
+    if (
+      fieldId === `${section.id}:text` ||
+      fieldId === `${section.id}:label` ||
+      section.bullets.some((bullet) => bullet.id === fieldId)
+    )
+      return section.label;
+    const entry = section.entries.find(
+      (item) =>
+        fieldId.startsWith(`${item.id}:`) ||
+        item.bullets.some((bullet) => bullet.id === fieldId),
+    );
+    if (entry)
+      return [section.label, entry.title, entry.subtitle]
+        .filter(Boolean)
+        .join(" · ");
+  }
+  return fieldId;
+}
+
 export function ResumeDiffPanel(props: {
   draft: ResumeDraft;
   baseProfile?: ResumeBaseProfile | null;
   disabled: boolean;
   regenerating: boolean;
   onChange: (draft: ResumeDraft) => void;
-  onRegenerateWithNote: (note: string) => Promise<boolean | void> | boolean | void;
+  onRegenerateWithNote: (
+    note: string,
+  ) => Promise<boolean | void> | boolean | void;
   className?: string;
 }) {
   const { draft, baseProfile, disabled, regenerating, onChange } = props;
@@ -111,8 +210,35 @@ export function ResumeDiffPanel(props: {
     () => computeResumeBaseDiff(draft, baseProfile),
     [draft, baseProfile],
   );
+  const revision = draft.writerReview?.lastRevision;
+  // Titles, dates and other fields without a base comparison still have
+  // citations. Show them with the revision, once per field.
+  const comparedFields = new Set<string>();
+  if (diff.headline) comparedFields.add("headline");
+  if (diff.summary) comparedFields.add(`${diff.summary.sectionId}:text`);
+  for (const group of diff.entries) {
+    if (group.summaryChange) comparedFields.add(`${group.entryId}:summary`);
+    for (const bullet of group.bulletChanges)
+      if (bullet.kind !== "hidden") comparedFields.add(bullet.bulletId);
+  }
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const noteInput = useRef<HTMLTextAreaElement>(null);
+  const reviewLine = (fieldId: string, text: string) => (
+    <WriterSources
+      review={draft.writerReview}
+      fieldId={fieldId}
+      text={text}
+      disabled={disabled || regenerating}
+      onRevise={(passage) => {
+        setNote(
+          (current) =>
+            `${current.trim() ? current.trim() + "\n" : ""}Revise “${passage}” — `,
+        );
+        noteInput.current?.focus();
+      }}
+    />
+  );
 
   const submitNote = (event: FormEvent) => {
     event.preventDefault();
@@ -139,26 +265,73 @@ export function ResumeDiffPanel(props: {
           </h3>
           <p className="text-xs text-foreground-muted">
             {diff.totalChanges === 0
-              ? "Matches your base profile"
-              : `${diff.totalChanges.toLocaleString()} ${diff.totalChanges === 1 ? "change" : "changes"} tailored for this role`}
+              ? revision?.length
+                ? "Latest edits shown below"
+                : "No recorded changes"
+              : `${diff.totalChanges.toLocaleString()} ${diff.totalChanges === 1 ? "change" : "changes"} in this draft`}
           </p>
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs [overflow-wrap:anywhere]">
         {diff.appliedNote ? (
           <div
             className="rounded-(--radius-field) border border-(--surface-panel-border) bg-muted/40 px-2.5 py-1.5 text-xs text-foreground-soft"
             data-applied-rewrite-note
           >
-            <span className="font-medium text-foreground">Applied note:</span>{" "}
+            <span className="font-medium text-foreground">
+              Your rewrite request
+            </span>{" "}
             {diff.appliedNote}
           </div>
         ) : null}
 
-        {diff.totalChanges === 0 ? (
+        {revision ? (
+          <details
+            open
+            className="grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) px-2.5 py-2"
+            data-last-resume-revision
+          >
+            <summary className="cursor-pointer font-medium text-foreground">
+              Last revision ·{" "}
+              {revision.length === 0
+                ? "No wording changed"
+                : `${revision.length} ${revision.length === 1 ? "field" : "fields"} changed`}
+            </summary>
+            {revision.map((edit) => (
+              <div
+                key={edit.fieldId}
+                className="mt-2 grid gap-1 leading-relaxed"
+              >
+                <p className="font-medium text-foreground-soft">
+                  {revisionLabel(draft, edit.fieldId)}
+                </p>
+                <p className="whitespace-pre-wrap text-foreground-muted">
+                  Before · {edit.before}
+                </p>
+                <p className="whitespace-pre-wrap text-foreground">
+                  After · {edit.after}
+                </p>
+                {!comparedFields.has(edit.fieldId) && (
+                  <WriterSources
+                    review={draft.writerReview}
+                    fieldId={edit.fieldId}
+                    text={edit.after}
+                    disabled={disabled}
+                  />
+                )}
+              </div>
+            ))}
+          </details>
+        ) : diff.appliedNote && draft.writerReview ? (
+          <p className="text-foreground-soft">
+            The writer composed a full resume for this request.
+          </p>
+        ) : null}
+
+        {diff.totalChanges === 0 && !revision?.length ? (
           <p className="py-2 text-xs text-foreground-muted">
-            No wording changes from your base profile yet. Add a note below to
+            No differences found in the available source text. Add a note to
             steer the next rewrite.
           </p>
         ) : null}
@@ -217,13 +390,11 @@ export function ResumeDiffPanel(props: {
                 value={diff.headline.after}
               />
             ) : (
-              <p className="text-foreground">{diff.headline.after}</p>
-            )}
-            {diff.headline.reason ? (
-              <p className="text-xs text-foreground-soft">
-                {diff.headline.reason}
+              <p className="text-foreground">
+                {diff.headline.after || "Headline cleared"}
               </p>
-            ) : null}
+            )}
+            {reviewLine("headline", diff.headline.after)}
           </section>
         ) : null}
 
@@ -294,14 +465,10 @@ export function ResumeDiffPanel(props: {
               />
             ) : (
               <p className="leading-relaxed text-foreground">
-                {diff.summary.after}
+                {diff.summary.after || "Summary cleared"}
               </p>
             )}
-            {diff.summary.reason ? (
-              <p className="text-xs text-foreground-soft">
-                {diff.summary.reason}
-              </p>
-            ) : null}
+            {reviewLine(`${diff.summary.sectionId}:text`, diff.summary.after)}
           </section>
         ) : null}
 
@@ -346,7 +513,9 @@ export function ResumeDiffPanel(props: {
                       }
                       type="button"
                     >
-                      Restore role
+                      {group.sectionLabel === "Projects"
+                        ? "Restore project"
+                        : "Restore role"}
                     </button>
                   ) : null}
                 </div>
@@ -361,7 +530,9 @@ export function ResumeDiffPanel(props: {
                   <div className="grid gap-1 border-t border-(--surface-panel-border)/60 pt-1.5">
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-xs text-foreground-muted">
-                        Role summary
+                        {group.sectionLabel === "Projects"
+                          ? "Project summary"
+                          : "Role summary"}
                       </span>
                       <div className="flex items-center gap-1">
                         <button
@@ -428,14 +599,13 @@ export function ResumeDiffPanel(props: {
                       />
                     ) : (
                       <p className="leading-relaxed text-foreground">
-                        {group.summaryChange.after}
+                        {group.summaryChange.after || "Summary cleared"}
                       </p>
                     )}
-                    {group.summaryChange.reason ? (
-                      <p className="text-xs text-foreground-soft">
-                        {group.summaryChange.reason}
-                      </p>
-                    ) : null}
+                    {reviewLine(
+                      `${group.entryId}:summary`,
+                      group.summaryChange.after,
+                    )}
                   </div>
                 ) : null}
 
@@ -543,7 +713,7 @@ export function ResumeDiffPanel(props: {
                         </div>
                       </div>
                       {item.before ? (
-                        <p className="text-xs leading-relaxed text-foreground-muted line-through decoration-foreground-muted/60">
+                        <p className="whitespace-pre-line text-xs leading-relaxed text-foreground-muted">
                           {item.before}
                         </p>
                       ) : null}
@@ -573,11 +743,8 @@ export function ResumeDiffPanel(props: {
                           </p>
                         )
                       ) : null}
-                      {item.reason ? (
-                        <p className="text-xs text-foreground-soft">
-                          {item.reason}
-                        </p>
-                      ) : null}
+                      {item.kind !== "hidden" &&
+                        reviewLine(item.bulletId, item.after)}
                     </div>
                   );
                 })}
@@ -594,15 +761,10 @@ export function ResumeDiffPanel(props: {
             <span className="text-xs font-medium text-foreground-muted">
               Skills
             </span>
-            {diff.skills.reason ? (
-              <p className="text-xs text-foreground-soft">
-                {diff.skills.reason}
-              </p>
-            ) : null}
             {diff.skills.addedSkills.length > 0 ? (
               <div className="grid gap-1">
                 <span className="text-xs text-foreground-muted">
-                  Added for this role
+                  Added to the skills list
                 </span>
                 <div className="flex flex-wrap gap-1">
                   {diff.skills.addedSkills.map((skill) => (
@@ -624,7 +786,10 @@ export function ResumeDiffPanel(props: {
                       type="button"
                     >
                       <span>+ {skill}</span>
-                      <X className="size-2.5 text-foreground-muted" aria-hidden />
+                      <X
+                        className="size-2.5 text-foreground-muted"
+                        aria-hidden
+                      />
                     </button>
                   ))}
                 </div>
@@ -675,20 +840,19 @@ export function ResumeDiffPanel(props: {
         data-rewrite-note-form
         onSubmit={submitNote}
       >
-        <label
-          className="text-xs font-medium text-foreground-soft"
-          htmlFor={`rewrite-note-${draft.id}`}
-        >
-          Regenerate with note
+        <label className="sr-only" htmlFor={`rewrite-note-${draft.id}`}>
+          Describe the changes to your resume
         </label>
-        <div className="flex items-center gap-1.5">
-          <Input
+        <div className="grid min-w-0 gap-1.5">
+          <textarea
+            ref={noteInput}
+            rows={2}
             aria-label="Rewrite note"
-            className="h-8 min-w-0 flex-1 text-xs"
+            className="min-w-0 resize-y rounded-(--radius-field) border border-(--control-border) bg-card px-2 py-1 text-xs text-foreground focus:ring-1 focus:ring-ring"
             disabled={disabled || regenerating}
             id={`rewrite-note-${draft.id}`}
             onChange={(event) => setNote(event.target.value)}
-            placeholder="e.g. emphasize distributed systems, trim older roles"
+            placeholder="What should change? For example, shorten only the summary."
             value={note}
           />
           <Button
@@ -699,7 +863,7 @@ export function ResumeDiffPanel(props: {
             variant="outline"
           >
             <Sparkles aria-hidden />
-            Regenerate with note
+            Revise draft
           </Button>
         </div>
       </form>

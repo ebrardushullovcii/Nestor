@@ -101,7 +101,11 @@ CREATE TABLE IF NOT EXISTS applications (
   -- 1 when queued as part of a bulk/filter wave (vs an explicit single-job Apply/Retry).
   queued_in_bulk INTEGER NOT NULL DEFAULT 0,
   -- 1 when queued by an unattended wave (Daily run) that must not steal focus on Needs you.
-  quiet_needs_you INTEGER NOT NULL DEFAULT 0
+  quiet_needs_you INTEGER NOT NULL DEFAULT 0,
+  -- 1 when queued directly from an untouched Daily run shortlist.
+  daily_run_owned INTEGER NOT NULL DEFAULT 0,
+  -- 1 when an untouched application was paused before attempting due to a site quota cooldown.
+  site_quota_paused INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);
@@ -198,7 +202,8 @@ CREATE TRIGGER IF NOT EXISTS needs_you_count_delete AFTER DELETE ON needs_you WH
 END;
 CREATE TABLE IF NOT EXISTS needs_you_drafts (
   task_id INTEGER PRIMARY KEY REFERENCES needs_you(id) ON DELETE CASCADE,
-  answer TEXT NOT NULL, remember INTEGER NOT NULL, revision INTEGER NOT NULL
+  answer TEXT NOT NULL, remember INTEGER NOT NULL, revision INTEGER NOT NULL,
+  workbench_json TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS needs_you_text USING fts5(prompt, content='needs_you', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS needs_you_text_insert AFTER INSERT ON needs_you BEGIN
@@ -222,6 +227,35 @@ CREATE TABLE IF NOT EXISTS application_needs_you (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS application_needs_you_by_task
   ON application_needs_you(task_id, application_id);
+-- One queue transition caused by an answer. No copy of the answer. An
+-- application can acquire a new queue time or attempt for other reasons.
+CREATE TABLE IF NOT EXISTS application_answer_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+  task_id INTEGER NOT NULL REFERENCES needs_you(id) ON DELETE CASCADE,
+  origin TEXT NOT NULL,
+  answered_attempt INTEGER NOT NULL,
+  queued_at INTEGER NOT NULL,
+  started_at INTEGER,
+  cancelled_at INTEGER,
+  dismissed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS answer_runs_for_application ON application_answer_runs(application_id,id);
+CREATE INDEX IF NOT EXISTS answer_runs_for_task ON application_answer_runs(task_id);
+CREATE INDEX IF NOT EXISTS answer_runs_visible ON application_answer_runs(id) WHERE dismissed=0;
+-- The queue worker increments the attempt when claiming it. Stop followed
+-- by a manual retry must never look like the answer started that retry.
+CREATE TRIGGER IF NOT EXISTS answer_run_dequeued AFTER UPDATE OF state,queued_at ON applications
+WHEN OLD.state='queued' AND (NEW.state<>'queued' OR NEW.queued_at<>OLD.queued_at) BEGIN
+  UPDATE application_answer_runs SET
+    started_at = CASE WHEN NEW.state='running' AND NEW.attempt=OLD.attempt+1 THEN NEW.updated_at END,
+    cancelled_at = CASE WHEN NEW.state<>'running' OR NEW.attempt<>OLD.attempt+1 THEN NEW.updated_at END
+  WHERE application_id=OLD.id AND answered_attempt=OLD.attempt AND started_at IS NULL AND cancelled_at IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS answer_run_undone AFTER UPDATE OF resolved_at ON needs_you
+WHEN NEW.resolved_at IS NULL AND OLD.resolved_at IS NOT NULL BEGIN
+  DELETE FROM application_answer_runs WHERE task_id=OLD.id AND started_at IS NULL;
+END;
 DROP TRIGGER IF EXISTS application_needs_you_delete;
 CREATE TRIGGER application_needs_you_delete AFTER DELETE ON application_needs_you BEGIN
   UPDATE needs_you SET resolved_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
@@ -253,6 +287,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS applications_person_send_done AFTER UPDATE OF state ON applications
 WHEN NEW.person_send = 1 AND NEW.state NOT IN ('queued', 'running') BEGIN
   UPDATE applications SET person_send = 0 WHERE id = NEW.id;
+END;
+
+-- Site-quota pause applies only while the row remains stopped and unattempted.
+DROP TRIGGER IF EXISTS applications_site_quota_paused_done;
+CREATE TRIGGER applications_site_quota_paused_done AFTER UPDATE OF state, attempt, submitted_at, disposition, posting_closed ON applications
+WHEN NEW.site_quota_paused = 1
+  AND (NEW.state <> 'stopped' OR NEW.attempt <> 0 OR NEW.submitted_at IS NOT NULL
+    OR NEW.disposition IS NOT NULL OR NEW.posting_closed <> 0)
+BEGIN
+  UPDATE applications SET site_quota_paused = 0 WHERE id = NEW.id;
 END;
 
 -- Apply stops when the person takes the job out of Shortlisted (back to Find

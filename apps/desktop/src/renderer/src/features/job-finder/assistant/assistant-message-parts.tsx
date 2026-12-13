@@ -13,6 +13,11 @@ import type { AssistantMessage, AssistantMessagePart } from "@nestor/contracts";
 
 import { cn } from "@renderer/lib/cn";
 import { AddedSourcesCard } from "./added-sources-card";
+import {
+  RecommendedSourcesCard,
+  type RecommendationDrafts,
+} from "./recommended-sources-card";
+import { SuggestedAnswersCard } from "./suggested-answers-card";
 import { AssistantMarkdown } from "./assistant-markdown";
 
 /**
@@ -27,12 +32,14 @@ export type AssistantSiteRemoveResult =
   | { status: "unavailable" };
 
 export interface AssistantPartActions {
+  recommendationDrafts?: RecommendationDrafts;
   onUndo: (receiptId: string) => Promise<string | null>;
   onRemoveSite?: (siteId: number) => Promise<AssistantSiteRemoveResult>;
   onUndoSiteChange?: (undoId: number) => Promise<boolean>;
-  onCheckSitesExist?: (
+  /** Saved site ID to enabled state. Missing IDs were removed. */
+  onReadSites?: (
     siteIds: readonly number[],
-  ) => Promise<ReadonlySet<number>>;
+  ) => Promise<ReadonlyMap<number, boolean>>;
   onResolveProposal: (input: {
     messageId: string;
     proposalId: string;
@@ -541,6 +548,32 @@ export function AssistantMessageParts(props: {
                 {part.attachment.fileName}
               </span>
             );
+          case "suggested_answers":
+          case "recommended_sources": {
+            // Earlier job lists can collapse in the rendered message.
+            const address = {
+              conversationId: message.conversationId,
+              messageId: message.id,
+              partIndex: message.parts.indexOf(part),
+            };
+            const cardId = JSON.stringify([address, part]);
+            return part.type === "suggested_answers" ? (
+              <SuggestedAnswersCard
+                key={cardId}
+                cardId={cardId}
+                address={address}
+                part={part}
+              />
+            ) : (
+              <RecommendedSourcesCard
+                actions={props.actions}
+                key={cardId}
+                cardId={cardId}
+                address={address}
+                part={part}
+              />
+            );
+          }
           case "added_sources":
             return (
               <AddedSourcesCard actions={props.actions} key={key} part={part} />

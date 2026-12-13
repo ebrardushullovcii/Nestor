@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  canReclaimWaitingForm,
   measureWaitingFormMemory,
   waitingFormsHaveCapacity,
   WAITING_FORM_MEMORY_BUDGET,
@@ -55,4 +56,64 @@ test("waiting forms over the budget have no capacity and are over budget", () =>
     waitingFormsHaveCapacity(measure(WAITING_FORM_MEMORY_BUDGET + 1024)),
   ).toBe(false);
   expect(measure(WAITING_FORM_MEMORY_BUDGET + 1024).overBudget).toBe(true);
+});
+
+test("reclamation protects post-send verification, uncertain sends, live blockers, and unrecoverable paused tabs while bounding recoverable inactive pages", () => {
+  expect(
+    canReclaimWaitingForm({
+      state: "ready",
+      sendOutcome: null,
+      hasPostSendVerification: false,
+      hasUnrecoverableBlocker: false,
+      hasRecoverableState: true,
+    }),
+  ).toBe(true);
+  expect(
+    canReclaimWaitingForm({
+      state: "paused",
+      sendOutcome: null,
+      hasPostSendVerification: false,
+      hasUnrecoverableBlocker: false,
+      hasRecoverableState: true,
+    }),
+  ).toBe(true);
+  // Paused tab without durable recoverable state cannot be reclaimed.
+  expect(
+    canReclaimWaitingForm({
+      state: "paused",
+      sendOutcome: null,
+      hasRecoverableState: false,
+    }),
+  ).toBe(false);
+  // Paused tab with a live blocker (sign-in, CAPTCHA, MFA, upload repair) cannot be reclaimed.
+  expect(
+    canReclaimWaitingForm({
+      state: "paused",
+      sendOutcome: null,
+      hasUnrecoverableBlocker: true,
+      hasRecoverableState: true,
+    }),
+  ).toBe(false);
+  // Post-send verification and uncertain/submitted send tabs cannot be reclaimed.
+  expect(
+    canReclaimWaitingForm({
+      state: "paused",
+      hasPostSendVerification: true,
+      hasRecoverableState: true,
+    }),
+  ).toBe(false);
+  expect(
+    canReclaimWaitingForm({
+      state: "ready",
+      sendOutcome: "outcome_uncertain",
+      hasRecoverableState: true,
+    }),
+  ).toBe(false);
+  expect(
+    canReclaimWaitingForm({
+      state: "ready",
+      sendOutcome: "submitted",
+      hasRecoverableState: true,
+    }),
+  ).toBe(false);
 });

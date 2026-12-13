@@ -2,6 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  AssistantMessageSchema,
+  type AssistantAnswerReview,
+} from "@nestor/contracts";
 
 import { createAssistantRepository } from "./assistant-repository";
 
@@ -49,6 +53,86 @@ describe("assistant repository", () => {
   const cleanups: (() => Promise<void>)[] = [];
   afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  it("reopens an exact answer review independently of the transcript and drops it with the conversation", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "assistant-review-"),
+    );
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const filePath = path.join(directory, "assistant.sqlite");
+    const first = createAssistantRepository({ filePath });
+    const card = (prompt: string) =>
+      AssistantMessageSchema.parse(
+        message("m", "a", at(1), {
+          role: "assistant",
+          parts: [
+            { type: "text", text: "Inspect the suggestion" },
+            {
+              type: "suggested_answers",
+              suggestions: [
+                {
+                  taskId: 1,
+                  applicationId: 11,
+                  attempt: 1,
+                  jobId: 10,
+                  openedAt: at(0),
+                  company: "Synthetic",
+                  title: "Engineer",
+                  location: "Remote",
+                  prompt,
+                  fieldPrompts: [prompt],
+                  input: "text",
+                  options: [],
+                  scope: {},
+                  hasDraft: false,
+                  answer: "Two weeks",
+                  evidence: "Profile",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+    const original = card("Notice?");
+    await first.upsertConversation(conversation("a", at(1)));
+    await first.upsertMessage(original);
+    const review: AssistantAnswerReview = {
+      type: "suggested_answers",
+      conversationId: "a",
+      messageId: "m",
+      partIndex: 1,
+      selected: ["1/11"],
+      edits: [
+        ["shared/1/11", "A month"],
+        ["1/11", ""],
+      ],
+      batches: [{ undoId: 17, saved: ["1/12"] }],
+    };
+    await first.saveCardReview(review);
+    await first.close();
+    const second = createAssistantRepository({ filePath });
+    cleanups.push(() => second.close());
+    const read = () => second.listCardReviews("a", [original]);
+    expect(await read()).toEqual([review]);
+    expect(await second.listTranscript("a")).toEqual([]);
+    expect(await second.getMessage("m")).toEqual(original);
+    expect(await second.listCardReviews("b", [original])).toEqual([]);
+    expect(await second.listCardReviews("a", [card("New question")])).toEqual(
+      [],
+    );
+    expect(await second.listCardReviews("a", [])).toEqual([]);
+    await second.saveCardReview({
+      ...review,
+      selected: [],
+      edits: [],
+      batches: [],
+    });
+    expect(await read()).toEqual([]);
+    await second.saveCardReview(review);
+    await second.deleteConversation("a");
+    await second.saveCardReview(review);
+    expect(await read()).toEqual([]);
   });
 
   it("orders conversations by latest message and messages by time", async () => {

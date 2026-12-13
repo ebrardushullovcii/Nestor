@@ -117,6 +117,8 @@ export interface AssistantTurnSession {
   now(): string;
   createId(prefix: string): string;
   handles: AssistantHandleStore;
+  /** Page size for reading structured records on the current model route. */
+  readonly readPageChars?: number;
   createResultSet(input: {
     kind: AssistantResultSet["kind"];
     label: string;
@@ -337,9 +339,20 @@ export function describeZodIssues(error: z.ZodError): string {
     .join("; ");
 }
 
-const RESULT_DATA_LIMIT_CHARS = 12_000;
+export const RESULT_DATA_LIMIT_CHARS = 12_000;
 
-function renderResult(result: AssistantToolResult): string {
+// The original page size suits a small window. Let a larger window read
+// complete records and leave space for the conversation and other tool results.
+// In either case read_result retains every remaining character.
+export function readPageCharacters(contextMaxChars: number) {
+  return Math.max(RESULT_DATA_LIMIT_CHARS, Math.floor(contextMaxChars / 16));
+}
+
+function renderResult(
+  result: AssistantToolResult,
+  handles: AssistantHandleStore,
+  pageChars = RESULT_DATA_LIMIT_CHARS,
+): string {
   const lines = [result.summary];
   const changes = result.parts?.flatMap((part) =>
     part.type === "change"
@@ -363,8 +376,18 @@ function renderResult(result: AssistantToolResult): string {
   if (changes?.length) lines.push(JSON.stringify({ changes }));
   if (result.data !== undefined) {
     let data = JSON.stringify(result.data);
-    if (data.length > RESULT_DATA_LIMIT_CHARS) {
-      data = `${data.slice(0, RESULT_DATA_LIMIT_CHARS)}… (cut; ask for a smaller page)`;
+    if (data.length > pageChars) {
+      // Some long results are writes. Keep the entire response available
+      // without asking the model to repeat the action to recover the tail.
+      const chunks = data.match(/[\s\S]{1,4000}/gu) ?? [];
+      const stored = handles.put(result.summary, chunks);
+      data = JSON.stringify({
+        preview: chunks[0],
+        instructions:
+          "The result is paged JSON text. Continue with read_result using nextRead and follow next, keeping limit 1. Do not repeat the action.",
+        nextRead: { handle: stored.handle, cursor: 1, limit: 1 },
+        chunks: stored.total,
+      });
     }
     lines.push(data);
   }
@@ -560,7 +583,7 @@ export function toConversationTool(
             kind: "finish",
             finish: {
               reason: result.summary,
-              output: renderResult(result),
+              output: renderResult(result, context.session.handles),
               stuck: false,
               needsPerson: false,
               data: {},
@@ -569,7 +592,13 @@ export function toConversationTool(
         }
         return {
           kind: "ok",
-          content: renderResult(result),
+          content: renderResult(
+            result,
+            context.session.handles,
+            definition.effect === "read"
+              ? context.session.readPageChars
+              : undefined,
+          ),
           ...(result.images ? { images: result.images } : {}),
           progress: definition.effect !== "read",
           status: result.status ?? "done",

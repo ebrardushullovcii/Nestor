@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
-// Retires previous judgments when the listing-fit instructions change.
-export const LISTING_FIT_SCORER_VERSION = 22;
+// A rubric-only bump keeps saved scores until an explicit rescore.
+export const LISTING_FIT_SCORER_VERSION = 25;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -105,7 +105,11 @@ export function fitInputFingerprint(
     salaryText: job.salaryText,
     seniority: job.seniority,
     postedAt: job.postedAt,
+    // A new observation time alone should never invalidate a saved assessment.
+    cardDateLabel: job.facts.postingDateEvidence?.card?.text,
+    detailDateLabel: job.facts.postingDateEvidence?.detail?.text,
     fullListingRead: job.facts.fullListingRead ?? null,
+    employerPosting: job.facts.employerPosting,
     listingLocation: job.facts.listingLocation,
     listingCardText: job.facts.listingCardText,
     employerPageLocation: job.facts.employerPageLocation,

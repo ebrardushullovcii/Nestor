@@ -1,3 +1,4 @@
+import { buildSharedEligibilityGuidance } from "@nestor/core";
 import {
   FitRecommendationSchema,
   formatProofBankForModel,
@@ -11,7 +12,11 @@ import {
   type ModelProofBankProvenance,
 } from "@nestor/contracts";
 
-import type { AssessJobFitInput, JobFitJudgmentResult } from "./shared";
+import type {
+  AssessJobFitInput,
+  JobFitJudgmentResult,
+  JudgeJobFitsInput,
+} from "./shared";
 
 /**
  * The model judges how well each job fits the person (ADR 0041). Many jobs go
@@ -37,18 +42,18 @@ export function buildFitEvidenceInstructions(): string {
     "Use the person's plain labels in explanations. Write Yes and No facts as ordinary sentences, never field names, key=value text or true/false flags.",
     "Read Limited work permissions by country: Conditions describe present permission, and Will need sponsorship later describes future work, not necessarily the present job. Compare the job type, hours and dates with every permit condition. Limited permission is neither unrestricted authorization nor absent permission. Unresolved conditions require review_before_applying with a clear question for the person.",
     "The person's rule in their own words, when present, is their own statement of where and how they may work, for example remote from their home country without sponsorship but needing sponsorship to work inside another country. It is the country-specific condition for every country or work arrangement it names and wins over the general country list and sponsorship answer there; judge the job by its actual arrangement.",
-    "Compare country-limited remote work with the person's current location, countries where they can work, sponsorship needs and saved eligibility answers. Remote does not mean worldwide: Accepting remote work outside preferred places never overrides a country restriction or work permission. Do not infer authorization from residence, education or past employers.",
-    "Attribute material location evidence in your explanation to the employer's text or the job board's label. An explicit employer hiring or residence rule for this role takes precedence over a conflicting board label. If the only evidence is a job board or unattributed location label such as Anywhere in the World, say that the hiring scope is unverified and weigh that uncertainty in the score. Distinguish absent or generic scope (an unspecified remote region or unconfirmed work permission inside a reachable place) from a listing whose only published location names countries or regions excluding both where the person lives and where they would relocate with no body evidence of worldwide or home-region hiring: even when unverified from an aggregator board, that country mismatch is a material eligibility tradeoff (apply step 5, never apply_with_original or strong_fit). Work authorization for a country alone does not satisfy a residence or country-remote location label when the person lives elsewhere and would not relocate there unless the employer confirms international remote work. Give verified-location credit only where the supplied evidence supports it.",
-    "Read location alongside the listing's canonicalUrl, producingPageUrl when supplied, source and description. An employer's own posting can be hosted by its application system, a founder- or direct-employer posting platform, or state an explicit employer hiring-scope header such as 'Hiring Remotely in <Country>'. The employer's list of this role's hiring locations applies even in the posting header or a required work-location question and needs no word like 'only'. If every offered country excludes both where the person can work now and where they would move, that is a confirmed non-negotiable place conflict: apply step 2. Generic worldwide collaboration, international customers or remote work do not expand the offered locations. An office address or a board label with unclear scope remains unverified.",
-    "When the employer's hiring-country list excludes the person's current country and requires existing right to work in the offered countries, and the person's work-eligibility facts show no existing authorization in any offered country, use the eligibility-conflict band unless a confirmed single-country relocation exception permits this person to apply. For that conflict use step 2 (skip) even when the work is an excellent match — hard country or residency restrictions incompatible with the person's current location and work-authorization facts must never be scored as a strong match or apply_with_original. A place the person would move to does not satisfy an existing right-to-work requirement.",
-    "Respect Remote work can be outside preferred places: when No, remote alone does not match a preferred place. A different listed place is a preferences conflict and lowers an otherwise matching job's score. When Yes, remote work available in the person's country or region can match their preferred places. Hiring restrictions and work permission always apply.",
-    "For hybrid or onsite work, compare the actual office city and required attendance with saved locations and relocation facts. Willingness to relocate is not permission to work there. A material place or eligibility mismatch must appear in preferencesExplanation, gaps and summary and prevent an unqualified strong_fit or apply_with_original recommendation. If eligibility is not known, say what must be confirmed.",
+    buildSharedEligibilityGuidance(),
+    "Attribute material location evidence in your explanation to the employer's text or the job board's label. Compare title, location, canonicalUrl, producingPageUrl, source, description and required work-location questions. The employer can publish on its ATS, a founder- or direct-employer posting platform, or state an explicit employer hiring-scope header. Do not infer authorization from residence, education or past employers.",
+    "If every employer location excludes home and accepted moves, or requires unmet residence or presence, apply step 2 even with work authorization and no sponsorship needed. Also use step 2 when existing permission is required and there is no existing authorization in any offered country, unless a confirmed single-country relocation exception permits this person to apply. Apply exceptions only to the requirement they address.",
+    "For board-only or unattributed scope, say that the hiring scope is unverified and weigh that uncertainty in the score. If the only named countries exclude home and accepted moves without employer evidence of broader hiring, that country mismatch is a material eligibility tradeoff (apply step 5, never apply_with_original or strong_fit). Unresolved conflicting location evidence also needs review.",
+    "For the location preference 'Reachable remote work matches any preferred place', Yes accepts remote work from a reachable location. With No, compare remote with saved places and lower the score for a different place. For hybrid or onsite work, compare the actual office city and required attendance. Report material place or eligibility mismatches in preferencesExplanation, gaps and summary. Say what must be confirmed.",
     "Compare the pay basis: base salary (also the default when absent) means guaranteed pay, and total on-target earnings means pay including commission. Keep base and OTE amounts separate. An 80,000 base / 160,000 OTE listing meets a 160,000 total on-target earnings floor, but not a 160,000 base salary floor. Normalize the person's interval and listing pay to the same yearly basis and currency; compare the advertised minimum of the matching band, not its maximum. If the currency is unstated or the symbol is ambiguous, infer the posting country's local currency when the posting makes that the natural reading, and state the assumption in preferencesExplanation. If the currencies differ, use a reasonable approximate exchange rate and state the rate and converted amount as estimates in preferencesExplanation. Unclear basis or interval needs review; never count OTE as guaranteed pay. Never assume billable hours or days for an hourly or daily contract rate: if conversion to a monthly or yearly minimum needs a workload the listing does not state, the comparison is unresolved. Explain the comparison.",
     "Compare Shift preference (day or night means only those shifts; any or absent means flexible) and Weekly hours Minimum/Maximum with the listing's schedule. Explain conflicting shifts or weekly hours in preferencesExplanation, gaps and summary and avoid an unqualified strong_fit. Missing schedule evidence is unknown, not alignment.",
     "Compare the listing's start date, immediate-start requirement, hours and availability window with Available start date and Notice period in days using assessmentDate. An ambiguous month without a year is uncertain: name the possible conflict and ask the person to confirm the year rather than claiming alignment.",
     "Title similarity is preliminary evidence, not checked requirements. With card-only or incomplete text, use review_before_applying and a provisional score; do not claim strong fit, a credible original resume or confirmed requirements. Name decisive unknowns. When the full text is provided, read all of it, including the final requirements, before recommending.",
     "Check every explicit language and proficiency level, specialist skill (including named programming languages), portfolio, licence, education and required experience against confirmed profile facts, projects and imported resume evidence. Distinguish direct support, transferable experience, partial support and missing evidence. Do not treat an unconfirmed generated resume claim as a fact.",
-    "Benefits, training offered, equipment and employer culture are not candidate requirements. Compare capabilities by meaning, not exact keyword spelling. For a compound requirement, show partial support when only part is evidenced and name the unsupported part; never mark the whole requirement supported by one phrase.",
+    "Benefits, training offered, equipment and employer culture are not candidate requirements. Compare capabilities by meaning, not exact keyword spelling. When all parts are required, show partial support if only some are evidenced and name the missing parts.",
+    "When the employer accepts alternatives, one supported option suffices. Weigh concrete transferable evidence when the employer explicitly accepts comparable education or experience, or willingness to learn or switch. Never assume willingness or current proficiency. In your reasons, attribute material alternatives to the employer and say when the person's willingness is unknown. Do not list an unused option as a required gap.",
     "Missing seniority means level not confirmed. A plain role title without scope or experience requirements is not evidence that it is junior or below the person's level.",
   ].join(" ");
 }
@@ -87,7 +92,7 @@ export function buildJobFitJudgingPrompt(structured = false): string {
     }`,
     'role: "exact" when the job is the kind of work the person is looking for, in any wording or language; "adjacent" when it is related work they could credibly do; "conflict" when it is a different occupation, or a level far from theirs; "unknown" when the listing says too little.',
     'preferences: compare the job\'s place, work mode, level, employment type and pay with the person\'s goals: "aligned", "mixed", "conflict" when it contradicts a goal the person set, "unknown" when the listing is silent, "not_configured" when the person set no goals.',
-    'locationReach: "in_area" when the job is in or near one of the person\'s places, "remote_preferred" when it is remote and the person accepts remote work from where they are (when Remote work can be outside preferred places is No, a remote job counts only when it is open to people in one of their places), "outside_area" when it needs presence outside their places or is remote only for other countries, "unknown" otherwise. Read place names and country codes in context: "Berlin, DE" is Germany.',
+    'locationReach: "in_area" when the job is in or near one of the person\'s places, "remote_preferred" when the employer allows remote work from where the person lives (when the location preference is No, the job must also be open in a preferred place), "outside_area" when it needs presence outside their places or is remote only for other countries, "unknown" otherwise. Read place names and country codes in context: "Berlin, DE" is Germany.',
     "roleExplanation and preferencesExplanation: one plain sentence each, addressed to the person. reasons: up to 3 short reasons it fits. gaps: up to 3 short gaps, such as a required language, licence, level or skill the person does not show. summary: one plain sentence, addressed to the person, giving the main reason for the recommendation, such as the place, the level or the kind of work; give only the reason, without restating the recommendation (not 'Skip this one because ...').",
     "A general application or talent pool, a listing that says it is closed or no longer accepting applications, and a sign-in or account page are not current vacancies: recommendation skip, and say so in gaps.",
     "listingClosed: true only when the listing itself says it is closed, filled or no longer accepting applications, and listingClosedEvidence quotes those words; a deadline that has not passed or a sentence about what happens once the role is filled is not closed.",
@@ -187,7 +192,7 @@ function plainEligibility(profile: CandidateProfile) {
   const yesNo = (value: boolean | null) =>
     value === null ? "Not known" : value ? "Yes" : "No";
   return {
-    "Countries where the person is legally allowed to work (citizenship, residence, visa or permit)":
+    "Countries with legal work authorization (independent of physical location)":
       facts.authorizedWorkCountries,
     // Left out when empty, so other profiles' requests stay as they were.
     ...(profile.citizenshipCountries.length
@@ -205,11 +210,10 @@ function plainEligibility(profile: CandidateProfile) {
     ),
     "Need visa sponsorship": yesNo(facts.requiresVisaSponsorship),
     "Willing to relocate": yesNo(facts.willingToRelocate),
-    "Preferred places to relocate": facts.preferredRelocationRegions,
+    "Accepted destinations if willing to relocate":
+      facts.preferredRelocationRegions,
     "Willing to travel": yesNo(facts.willingToTravel),
-    "Legally allowed to work remotely from where they live": yesNo(
-      facts.remoteEligible,
-    ),
+    "Remote eligible from home": yesNo(facts.remoteEligible),
     "Notice period in days": facts.noticePeriodDays,
     "Available start date": facts.availableStartDate,
     "Security clearance": facts.securityClearance,
@@ -244,6 +248,10 @@ function compactPerson(profile: CandidateProfile) {
     headline: profile.headline,
     summary: profile.summary ? boundedText(profile.summary, 1200) : null,
     currentLocation: profile.currentLocation,
+    currentCity: profile.currentCity,
+    currentRegion: profile.currentRegion,
+    currentCountry: profile.currentCountry,
+    ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
     yearsExperience: profile.yearsExperience,
     workEligibility: plainEligibility(profile),
     savedEligibilityAnswers: {
@@ -342,7 +350,7 @@ function compactGoals(preferences: JobSearchPreferences) {
       "Currency confirmed":
         preferences.compensation.currencyStatus === "explicit" ? "Yes" : "No",
     },
-    "Remote work can be outside preferred places":
+    "Reachable remote work matches any preferred place":
       preferences.discovery.remoteCountsAsAnyLocation !== false ? "Yes" : "No",
     ...(preferences.discovery.collectOnlyHardCriteriaMatches === true
       ? { "Only jobs matching hard criteria": "Yes" }
@@ -353,8 +361,8 @@ function compactGoals(preferences: JobSearchPreferences) {
 /**
  * The person as a full listing read sees them: every fact a requirement can
  * be checked against, with ids to cite, and the imported resume. Contact
- * details, links, saved application answers and file metadata are left out:
- * no requirement is checked against them.
+ * details, links and file metadata stay out. Confirmed dated answers travel
+ * separately from the profile when supplied.
  */
 export function buildFullFitPerson(profile: CandidateProfile) {
   return {
@@ -364,6 +372,7 @@ export function buildFullFitPerson(profile: CandidateProfile) {
     currentCity: profile.currentCity,
     currentRegion: profile.currentRegion,
     currentCountry: profile.currentCountry,
+    ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
     yearsExperience: profile.yearsExperience,
     workEligibility: plainEligibility(profile),
     // Preserve the released fit-input shape. The authoritative Profile store
@@ -618,16 +627,17 @@ function compactJob(
   };
 }
 
-export function buildJobFitJudgingPayload(input: {
-  assessmentDate: string;
-  postedWithin?: "week" | "month" | "any";
-  profile: CandidateProfile;
-  searchPreferences: JobSearchPreferences;
-  jobs: ReadonlyArray<{ jobId: string; posting: JobPosting }>;
-}) {
+export function buildJobFitJudgingPayload(
+  input: Omit<JudgeJobFitsInput, "signal"> & {
+    postedWithin?: "week" | "month" | "any";
+  },
+) {
   return {
     person: canonicalizeStableValue(compactPerson(input.profile)),
     goals: canonicalizeStableValue(compactGoals(input.searchPreferences)),
+    ...(input.savedAnswers?.length
+      ? { savedAnswers: canonicalizeStableValue(input.savedAnswers) }
+      : {}),
     assessmentDate: input.assessmentDate,
     ...(input.postedWithin ? { postedWithin: input.postedWithin } : {}),
     jobs: input.jobs.map((job) =>

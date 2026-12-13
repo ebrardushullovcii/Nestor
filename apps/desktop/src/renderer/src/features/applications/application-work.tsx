@@ -3,7 +3,6 @@ import { Disclosure } from "@renderer/components/ui/disclosure";
 import type {
   ApplicationDetails,
   ApplicationWorkState,
-  AssistantNeedsView,
   NeedsYouTask,
 } from "@nestor/contracts";
 import {
@@ -32,6 +31,7 @@ import {
   type ActionNeeded,
 } from "./action-needed";
 import { ActionNeededLine } from "./action-needed-line";
+import { applicationNeedRoute } from "../needs-you/triage-format";
 import { describeError } from "./use-application";
 
 const SEND_TOAST_ID = "application-send-result";
@@ -55,16 +55,16 @@ export function postSendToast(
       };
     case "failed":
       return {
-        title: "Send failed — check the details below.",
+        title: "Apply couldn’t finish. Check the application details.",
         tone: "warning",
       };
     case "uncertain":
       return {
-        title: "Send recorded; receipt is not confirmed yet.",
+        title: "Send unconfirmed. Check the employer’s site or your email.",
         tone: "warning",
       };
     case "stopped":
-      return { title: "Stopped before sending." };
+      return { title: "Apply stopped. Check the application details." };
     default:
       return {
         title: "The application has not been confirmed sent.",
@@ -159,6 +159,7 @@ export function ApplicationWork(props: {
   const stopped = details.application.state === "stopped";
   const unfilledDeclined = isUnfilledDeclinedReady(details);
   const detail =
+    details.alreadyApplied?.evidence ||
     details.detail ||
     (skipped || stopped || unfilledDeclined
       ? details.application.error
@@ -183,6 +184,7 @@ export function ApplicationWork(props: {
         </p>
       ) : null}
       {details.application.state === "blocked" &&
+        details.receipt?.outcome !== "not_submitted" &&
         details.reviewCard?.waitingOnYou
           .filter((item) => item !== details.application.error)
           .map((item) => (
@@ -233,7 +235,7 @@ export function StopApply(props: { details: ApplicationDetails | null }) {
       });
       showToast(
         done
-          ? { title: "Stopped. Apply won't send it." }
+          ? { title: "Stop requested." }
           : { title: "It had already moved on.", tone: "warning" },
       );
     } catch (error) {
@@ -257,12 +259,6 @@ export function StopApply(props: { details: ApplicationDetails | null }) {
   );
 }
 
-/** Needs you, opened on one of its items. */
-function needsYouPath(focusId: number) {
-  const view: AssistantNeedsView = { tab: "tasks", focusId };
-  return `/job-finder/actions?needs=${encodeURIComponent(JSON.stringify(view))}`;
-}
-
 /**
  * The first open item an application waiting on the person waits for, and
  * how many it waits on: the step its status names, so its filled action
@@ -270,10 +266,13 @@ function needsYouPath(focusId: number) {
  */
 function useWaitingTask(application: ApplicationDetails["application"]) {
   const [waiting, setWaiting] = useState<{
+    applicationId: number;
+    route: string;
     task: NeedsYouTask;
     count: number;
   } | null>(null);
-  const isWaiting = application.state === "needs_you";
+  const isWaiting =
+    application.state === "needs_you" || application.state === "blocked";
   useEffect(() => {
     setWaiting(null);
     if (!isWaiting) return;
@@ -283,15 +282,18 @@ function useWaitingTask(application: ApplicationDetails["application"]) {
         window.nestor.needsYou.run("application_needs", { id: application.id }),
       )
       .then((tasks) => {
-        const first = tasks[0];
-        if (live && first) setWaiting({ task: first, count: tasks.length });
+        const open = tasks.filter((task) => !task.parkedAt);
+        const first = open[0] ?? tasks[0];
+        const route = applicationNeedRoute(tasks, application.id);
+        if (live && first && route)
+          setWaiting({ applicationId: application.id, route, task: first, count: open.length || tasks.length });
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
   }, [application.id, application.attempt, isWaiting]);
-  return isWaiting ? waiting : null;
+  return isWaiting && waiting?.applicationId === application.id ? waiting : null;
 }
 
 /**
@@ -302,15 +304,18 @@ function useWaitingTask(application: ApplicationDetails["application"]) {
 function applicationActionLine(
   details: ApplicationDetails,
   waiting: { task: NeedsYouTask; count: number } | null,
+  unconfirmed: boolean,
+  canCheck: boolean,
 ): ActionNeeded | null {
   const { application } = details;
   const done = doneSoFar(details);
   const sent = sentStatus(details);
-  if (application.state === "uncertain")
+  if (unconfirmed && !waiting)
     return {
       site: application.company,
-      action:
-        "Check your account on the employer’s site, then press “It went through” or “It didn’t go through”.",
+      action: canCheck
+        ? "Use “Check with AI” to look for confirmation without resending. You can also check the employer’s site or your email."
+        : "Check the employer’s site and your email. Only mark an outcome you can verify.",
       done,
       sent,
     };
@@ -345,15 +350,32 @@ function ApplyActions(props: {
   >(null);
   const { application, receipt } = props.details;
   const confirmedSent = isConfirmedSent(props.details);
+  // A later failure or handoff can still carry an unsettled earlier attempt.
+  const unconfirmed =
+    !confirmedSent &&
+    ((application.state === "uncertain" && !receipt) ||
+      (receipt?.outcome === "outcome_uncertain" &&
+        [
+          "uncertain",
+          "failed",
+          "stopped",
+          "closed",
+          "blocked",
+          "needs_you",
+          "skipped",
+        ].includes(application.state)));
+  const canCheck =
+    unconfirmed &&
+    typeof window.nestor.jobFinder?.checkUncertainSend === "function";
   const waitingOn = useWaitingTask(application);
   const waiting = waitingOn?.task ?? null;
   const line = confirmedSent
     ? null
-    : applicationActionLine(props.details, waitingOn);
+    : applicationActionLine(props.details, waitingOn, unconfirmed, canCheck);
   const unfilledDeclined = isUnfilledDeclinedReady(props.details);
   const canOpen =
     !unfilledDeclined &&
-    ["ready", "needs_you", "uncertain"].includes(application.state);
+    (unconfirmed || ["ready", "needs_you"].includes(application.state));
   const canStop = props.showStop && canStopApply(props.details);
   // Any attempt whose send the site did not take can start a new run; its
   // old send stays in the ledger. An unsettled send is settled first.
@@ -366,10 +388,9 @@ function ApplyActions(props: {
     (application.state !== "skipped" || !!props.details.alreadyApplied);
   const canSend =
     !confirmedSent && application.state === "ready" && !unfilledDeclined;
-  // A failed run offers both ways on, as its row says ("Try again or apply
-  // by hand") and as Shortlisted does.
+  // An unresolved attempt needs a check before suggesting a fresh application.
   const byHand =
-    application.state === "failed" && props.applyUrl ? props.applyUrl : null;
+    application.state === "failed" && canRetry ? props.applyUrl : null;
   // A line only leads a handoff (needs you, or an unconfirmed send), and
   // both always offer an action below it.
   if (!canOpen && !canStop && !canRetry && !canSettle && !byHand) return null;
@@ -377,7 +398,10 @@ function ApplyActions(props: {
   const settle = async (sent: boolean) => {
     setBusy(sent ? "sent" : "not_sent");
     try {
-      const done = await window.nestor.jobFinder.reportApplicationSend({
+      const report =
+        (unconfirmed && window.nestor.jobFinder.resolveUncertainSend) ||
+        window.nestor.jobFinder.reportApplicationSend;
+      const done = await report({
         id: application.id,
         sent,
       });
@@ -387,7 +411,6 @@ function ApplyActions(props: {
             ? { title: "Moved to Applied", tone: "success" }
             : {
                 title: "Marked as not sent",
-                description: "Apply won't send it again by itself.",
                 tone: "success",
               }
           : { title: "It had already moved on.", tone: "warning" },
@@ -413,12 +436,12 @@ function ApplyActions(props: {
                   ? "Applying again"
                   : "Trying again",
               description:
-                "Apply fills the form in again with your saved answers.",
+                "Apply will use your saved answers on a new attempt.",
             }
           : {
               title: "It couldn't start again",
               description:
-                "Check that this job has a ready resume and has not already been sent.",
+                "Check the latest application status and resume in Shortlisted.",
               tone: "warning",
             },
       );
@@ -448,17 +471,17 @@ function ApplyActions(props: {
                   ? !opened?.retained
                     ? "The earlier page is gone. Opened the application URL."
                     : "Opened the application page"
-                  : "Stopped. Apply won't send it.",
+                  : "Stop requested.",
             }
           : {
               title:
                 kind === "open"
                   ? "The application page isn't open any more."
                   : "It had already moved on.",
-              ...(kind === "open" && canSettle
+              ...(kind === "open" && unconfirmed
                 ? {
                     description:
-                      "Check your account on the employer's site before settling this outcome. Nestor has not reopened or resent the application.",
+                      "Check your email or the employer’s site before marking the outcome.",
                   }
                 : {}),
               tone: "warning",
@@ -528,7 +551,11 @@ function ApplyActions(props: {
         };
         showToast({
           id: SEND_TOAST_ID,
-          ...postSendToast(next?.application.state),
+          ...postSendToast(
+            next?.receipt?.outcome === "outcome_uncertain"
+              ? "uncertain"
+              : next?.application.state,
+          ),
         });
       }
     } catch (error) {
@@ -553,6 +580,15 @@ function ApplyActions(props: {
 
   return (
     <>
+      {unconfirmed &&
+      (application.state === "closed" || application.state === "stopped") ? (
+        <p className="text-sm text-foreground-soft">
+          {application.state === "closed"
+            ? "Posting closed."
+            : "Apply stopped."}{" "}
+          Checking an earlier send won’t restart Apply.
+        </p>
+      ) : null}
       {line ? <ActionNeededLine line={line} /> : null}
       <div className="flex flex-wrap gap-2">
         {canSend ? (
@@ -580,24 +616,25 @@ function ApplyActions(props: {
         ) : null}
         {byHand ? (
           <Button
+            disabled={busy !== null}
             onClick={() => openUrlInJobFinderBrowser(byHand)}
             size="toolbar"
             title="Open the application page and apply yourself"
-            variant={canRetry ? "outline" : "primary"}
+            variant="outline"
           >
             <ExternalLink aria-hidden />
             Apply by hand
           </Button>
         ) : null}
-        {canSettle && application.state === "uncertain" ? (
+        {unconfirmed ? (
           <>
-            {typeof window.nestor.jobFinder?.checkUncertainSend ===
-            "function" ? (
+            {canCheck ? (
               <Button
                 disabled={busy !== null}
                 onClick={() => void checkWithAi()}
                 pending={busy === "check_ai"}
                 size="toolbar"
+                variant={waiting ? "outline" : "primary"}
               >
                 <Sparkles aria-hidden />
                 Check with AI
@@ -605,15 +642,20 @@ function ApplyActions(props: {
             ) : null}
             <Button
               disabled={busy !== null}
+              onClick={() => void act("open")}
+              pending={busy === "open"}
+              size="toolbar"
+              variant={canCheck || waiting ? "outline" : "primary"}
+            >
+              <ExternalLink aria-hidden />
+              Check site
+            </Button>
+            <Button
+              disabled={busy !== null}
               onClick={() => void settle(true)}
               pending={busy === "sent"}
               size="toolbar"
-              variant={
-                typeof window.nestor.jobFinder?.checkUncertainSend ===
-                "function"
-                  ? "outline"
-                  : "primary"
-              }
+              variant="outline"
             >
               <Check aria-hidden />
               It went through
@@ -630,9 +672,9 @@ function ApplyActions(props: {
             </Button>
           </>
         ) : null}
-        {waiting ? (
+        {waiting && waitingOn ? (
           <Button
-            onClick={() => void navigate(needsYouPath(waiting.id))}
+            onClick={() => void navigate(waitingOn.route)}
             size="toolbar"
           >
             <ArrowRight aria-hidden />
@@ -641,7 +683,7 @@ function ApplyActions(props: {
               : "Finish in Needs you"}
           </Button>
         ) : null}
-        {canOpen ? (
+        {canOpen && !unconfirmed ? (
           <Button
             onClick={() => void act("open")}
             pending={busy === "open"}
@@ -649,9 +691,7 @@ function ApplyActions(props: {
             variant={waiting || canSend ? "outline" : "primary"}
           >
             <ExternalLink aria-hidden />
-            {application.state === "uncertain"
-              ? "Check site"
-              : "Open application"}
+            Open application
           </Button>
         ) : null}
         {canStop ? (
@@ -666,7 +706,7 @@ function ApplyActions(props: {
           </Button>
         ) : null}
       </div>
-      {canSettle && application.state !== "uncertain" ? (
+      {canSettle && !unconfirmed ? (
         <Disclosure
           className="text-sm"
           contentClassName="flex flex-wrap gap-2 pl-7.5"

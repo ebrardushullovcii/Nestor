@@ -1,5 +1,12 @@
 import { z } from "zod";
+import { WaitingQuestionSchema } from "./needs-you-commands";
 import { IsoDateTimeSchema, NonEmptyStringSchema } from "./base";
+import {
+  BatchAddedJobSiteSchema,
+  BatchJobSourceEntrySchema,
+  BatchManageJobSourcesInputSchema,
+  JobSiteSchema,
+} from "./job-sites";
 
 /**
  * The one Job Finder assistant (ADR 0037).
@@ -176,7 +183,7 @@ export const AssistantContextReferenceSchema = z
     editor: AssistantEditorSnapshotSchema.nullable().default(null),
     browser: AssistantBrowserContextSchema.nullable().default(null),
     selectedText: z.string().max(4000).nullable().default(null),
-    mentions: z.array(AssistantEntityRefSchema).max(20).default([]),
+    mentions: z.array(AssistantEntityRefSchema).default([]),
     attachments: z.array(AssistantAttachmentSchema).max(5).default([]),
     capturedAt: IsoDateTimeSchema,
   })
@@ -241,7 +248,7 @@ export const AssistantAddedSourceItemSchema = z
   .object({
     id: z.number().int().positive(),
     label: NonEmptyStringSchema.max(300),
-    url: NonEmptyStringSchema.max(2000),
+    url: NonEmptyStringSchema,
     detectedProvider: z.string().trim().max(100).nullable().default(null),
     sampleJobCount: z.number().int().nonnegative().nullable().default(null),
     reason: z.string().trim().max(500).nullable().default(null),
@@ -254,8 +261,8 @@ export type AssistantAddedSourceItem = z.infer<
 
 export const AssistantSkippedSourceItemSchema = z
   .object({
-    url: NonEmptyStringSchema.max(2000),
-    canonicalUrl: NonEmptyStringSchema.max(2000),
+    url: NonEmptyStringSchema,
+    canonicalUrl: NonEmptyStringSchema,
     label: NonEmptyStringSchema.max(300),
     existingId: z.number().int().positive().nullable().default(null),
   })
@@ -263,6 +270,47 @@ export const AssistantSkippedSourceItemSchema = z
 export type AssistantSkippedSourceItem = z.infer<
   typeof AssistantSkippedSourceItemSchema
 >;
+
+export const AssistantRecommendedSourceSchema =
+  BatchJobSourceEntrySchema.extend({
+    url: JobSiteSchema.shape.url,
+    example: z
+      .object({
+        title: NonEmptyStringSchema,
+        url: JobSiteSchema.shape.url,
+        location: NonEmptyStringSchema.optional(),
+      })
+      .strict()
+      .optional(),
+  });
+export type AssistantRecommendedSource = z.infer<
+  typeof AssistantRecommendedSourceSchema
+>;
+
+export const AssistantRecommendedSourcesPartSchema = z
+  .object({
+    type: z.literal("recommended_sources"),
+    summary: BatchManageJobSourcesInputSchema.shape.requestSummary.unwrap(),
+    sources: z.array(AssistantRecommendedSourceSchema).min(1),
+  })
+  .strict();
+
+export const AssistantSuggestedAnswersPartSchema = z
+  .object({
+    type: z.literal("suggested_answers"),
+    suggestions: z
+      .array(
+        WaitingQuestionSchema.extend({
+          answer: z.string(),
+          evidence: z.string(),
+          /** The first role on a proposal the Assistant explicitly shared.
+           * This identifies a common editor, never a recipient to select. */
+          sharedFromApplicationId: z.number().int().positive().optional(),
+        }),
+      )
+      .min(1),
+  })
+  .strict();
 
 export const AssistantMessagePartSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }).strict(),
@@ -416,13 +464,12 @@ export const AssistantMessagePartSchema = z.discriminatedUnion("type", [
       status: z
         .enum(["applied", "undone", "partially_undone"])
         .default("applied"),
-      added: z.array(AssistantAddedSourceItemSchema).max(50).default([]),
-      skippedDuplicates: z
-        .array(AssistantSkippedSourceItemSchema)
-        .max(50)
-        .default([]),
+      added: z.array(AssistantAddedSourceItemSchema).default([]),
+      skippedDuplicates: z.array(AssistantSkippedSourceItemSchema).default([]),
     })
     .strict(),
+  AssistantRecommendedSourcesPartSchema,
+  AssistantSuggestedAnswersPartSchema,
 ]);
 export type AssistantMessagePart = z.infer<typeof AssistantMessagePartSchema>;
 
@@ -573,7 +620,7 @@ export const AssistantChangeReceiptSchema = z
     targetId: IdSchema.nullable().default(null),
     summary: NonEmptyStringSchema,
     fieldLabels: z.array(NonEmptyStringSchema.max(160)).max(60).default([]),
-    entries: z.array(AssistantChangeEntrySchema).max(600),
+    entries: z.array(AssistantChangeEntrySchema),
     undoCommand: z
       .object({
         name: NonEmptyStringSchema.max(100),
@@ -950,10 +997,57 @@ export type AssistantConversationList = z.infer<
   typeof AssistantConversationListSchema
 >;
 
+/** Pending choices belong to a single sidebar card. They never enter the
+ * model transcript, profile, or approved answers. */
+const ReviewAddressSchema = z.object({
+  conversationId: IdSchema,
+  messageId: IdSchema,
+  partIndex: z.number().int().nonnegative(),
+});
+const ReviewUndoSchema = z.number().int().positive().nullable();
+export const AssistantAnswerReviewSchema = ReviewAddressSchema.extend({
+  type: z.literal("suggested_answers"),
+  selected: z.array(z.string()),
+  edits: z.array(z.tuple([z.string(), z.string()])),
+  batches: z.array(z.object({
+    undoId: ReviewUndoSchema,
+    saved: z.array(z.string()),
+  }).strict()),
+}).strict();
+export type AssistantAnswerReview = z.infer<typeof AssistantAnswerReviewSchema>;
+
+// Only the picked rows survive, never an entire board, a running check or
+// an assumed saved job id. A new visit resolves current jobs locally.
+const AssistantSourceReviewSchema = ReviewAddressSchema.extend({
+  type: z.literal("recommended_sources"),
+  choices: z.array(z.tuple([z.string(), z.boolean()])),
+  comparing: z.array(z.string()).nullable(),
+  picks: z.array(z.object({
+    board: z.string(),
+    url: z.string(),
+    title: z.string(),
+    location: z.string().nullable(),
+    postedAt: z.string().nullable(),
+    checked: z.number(),
+    problem: z.string().optional(),
+  }).strict()),
+  batches: z.array(z.object({
+    undoId: ReviewUndoSchema,
+    added: z.array(BatchAddedJobSiteSchema).min(1),
+  }).strict()),
+}).strict();
+export type AssistantSourceReview = z.infer<typeof AssistantSourceReviewSchema>;
+export const AssistantCardReviewSchema = z.discriminatedUnion("type", [
+  AssistantAnswerReviewSchema,
+  AssistantSourceReviewSchema,
+]);
+export type AssistantCardReview = z.infer<typeof AssistantCardReviewSchema>;
+
 export const AssistantConversationViewSchema = z
   .object({
     conversation: AssistantConversationSchema,
     messages: z.array(AssistantMessageSchema),
+    cardReviews: z.array(AssistantCardReviewSchema).optional(),
     hasOlderMessages: z.boolean().default(false),
     activeTurn: AssistantTurnSchema.nullable().default(null),
     activity: AssistantActivitySchema.nullable().default(null),
@@ -1168,6 +1262,7 @@ export interface DesktopAssistantBridge {
   readConversation(
     input: AssistantReadConversationInput,
   ): Promise<AssistantConversationView>;
+  saveCardReview(input: AssistantCardReview): Promise<void>;
   sendMessage(
     input: AssistantSendMessageInput,
   ): Promise<AssistantSendMessageResult>;

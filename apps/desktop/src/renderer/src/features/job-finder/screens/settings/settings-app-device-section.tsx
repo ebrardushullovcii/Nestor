@@ -114,8 +114,8 @@ export function SettingsAppDeviceSection({
     [],
   );
 
-  const saveTheme = (theme: AppearanceTheme) => {
-    void runSectionSave({
+  const saveTheme = (theme: AppearanceTheme): Promise<boolean> =>
+    runSectionSave({
       execute: async () => {
         try {
           const saved = await onUpdateAppearanceTheme(theme);
@@ -134,7 +134,6 @@ export function SettingsAppDeviceSection({
         "Appearance was not saved. Retry before leaving this page.",
       savedMessage: "Appearance saved.",
     });
-  };
   // A theme is one click: it shows and saves at once, like the switch below.
   // Picking one used to wait for a separate Save appearance press.
   const updateSelectedTheme = (theme: AppearanceTheme) => {
@@ -144,7 +143,7 @@ export function SettingsAppDeviceSection({
     setSelectedTheme(theme);
     applyAppearancePreference(theme, getSystemPrefersDark());
     resetSectionSave();
-    if (theme !== settings.appearanceTheme) saveTheme(theme);
+    if (theme !== settings.appearanceTheme) void saveTheme(theme);
   };
   // A switch acts when flipped: this layout choice saves at once instead of
   // waiting for Save appearance, and goes back if the save fails.
@@ -168,11 +167,11 @@ export function SettingsAppDeviceSection({
     }
   };
   // Retry after a failed save.
-  const saveAppearanceTheme = () => {
+  const saveAppearanceTheme = (): Promise<boolean> => {
     if (!hasUnsavedChanges || isSavePending) {
-      return;
+      return Promise.resolve(true);
     }
-    saveTheme(selectedTheme);
+    return saveTheme(selectedTheme);
   };
 
   useRegisterSettingsDirtySection({
@@ -200,7 +199,7 @@ export function SettingsAppDeviceSection({
         </div>
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={saveAppearanceTheme}
+          onSave={() => void saveAppearanceTheme()}
           saveState={saveState}
           subject="appearance"
         />

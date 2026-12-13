@@ -75,7 +75,7 @@ const ROUTE_SHAPES: ReadonlyArray<{
     path: "/job-finder/settings",
     shape: "settings",
     description:
-      "Everything saves as you go: a choice when you pick it, typed text when you pause or leave the field.",
+      "Most settings save as you go. AI provider and key changes apply when you save them.",
   },
 ];
 

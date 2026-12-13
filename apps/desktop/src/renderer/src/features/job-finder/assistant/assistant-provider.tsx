@@ -91,6 +91,7 @@ interface AssistantProviderValue {
   openWith: (options?: {
     text?: string;
     mention?: AssistantEntityRef;
+    mentions?: AssistantEntityRef[];
     sendNow?: boolean;
   }) => void;
   registerContext: (
@@ -252,6 +253,12 @@ export function AssistantProvider(props: { children: ReactNode }) {
   const captureContext = useCallback<AssistantProviderValue["captureContext"]>(
     async (extra) => {
       const patches = collectPatches();
+      // The route and selection belong to this send, even if the browser
+      // read finishes after the person navigates or selects more text.
+      const { pathname, search } = locationRef.current;
+      const now = Date.now();
+      const held = lastSelection.current;
+      lastSelection.current = null;
       let browser: AssistantContextReference["browser"] = null;
       try {
         const state = await window.nestor?.browser?.getState();
@@ -273,19 +280,16 @@ export function AssistantProvider(props: { children: ReactNode }) {
         browser = null;
       }
       // A selection older than ten minutes is not what "this" means now.
-      const held = lastSelection.current;
-      const selectedText =
-        held && Date.now() - held.at < 600_000 ? held.text : null;
-      lastSelection.current = null;
+      const selectedText = held && now - held.at < 600_000 ? held.text : null;
       return composeContextReference({
-        pathname: locationRef.current.pathname,
-        search: locationRef.current.search,
+        pathname,
+        search,
         patches,
         browser,
         selectedText,
         mentions: extra.mentions,
         attachments: extra.attachments,
-        now: new Date().toISOString(),
+        now: new Date(now).toISOString(),
       });
     },
     [collectPatches],
@@ -293,10 +297,13 @@ export function AssistantProvider(props: { children: ReactNode }) {
 
   const openWith = useCallback<AssistantProviderValue["openWith"]>(
     (options) => {
-      if (options?.text || options?.mention) {
+      if (options?.text || options?.mention || options?.mentions?.length) {
         setPrefill({
           text: options.text ?? "",
-          mentions: options.mention ? [options.mention] : [],
+          mentions: [
+            ...(options.mention ? [options.mention] : []),
+            ...(options.mentions ?? []),
+          ],
           sendNow: options.sendNow === true,
         });
       }

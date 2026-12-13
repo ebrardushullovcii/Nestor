@@ -233,7 +233,7 @@ export async function controlResultState(
         .filter((item) => item.length > 0),
     ),
   ];
-  if (mergedItems.length > 0) {
+  if (ownListboxItems !== null || custom?.hasSeparateSelection) {
     result.selectedItems = mergedItems;
   }
 

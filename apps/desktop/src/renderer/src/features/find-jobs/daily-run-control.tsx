@@ -4,6 +4,7 @@ import {
   DEFAULT_DAILY_RUN_POSTED_WITHIN,
   DailyRunTimeLocalSchema,
   JOB_FIT_BANDS,
+  legacyResumePostingResult,
   type DailyRunCycle,
   type DailyRunPostedWithin,
   type DailyRunState,
@@ -27,6 +28,7 @@ import { Switch } from "@renderer/components/ui/switch";
 import { useToast } from "@renderer/components/ui/toast";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { cn } from "@renderer/lib/cn";
+import { DailyRunHistory } from "./daily-run-history";
 
 const POPOVER_WIDTH = 352;
 
@@ -128,7 +130,7 @@ export function formatDailyRunInlinePhase(
       const parts: string[] = [];
       if (cycle.sentCount > 0) parts.push(`${cycle.sentCount} sent`);
       if (cycle.needsYouCount > 0)
-        parts.push(`${cycle.needsYouCount} needs you`);
+        parts.push(`${cycle.needsYouCount} needing attention`);
       return parts.length > 0 ? `Applying · ${parts.join(", ")}` : "Applying…";
     }
     case "stopping":
@@ -141,9 +143,10 @@ export function formatDailyRunInlinePhase(
 function formatLastCycleSummary(cycle: DailyRunCycle): string {
   const parts: string[] = [];
   if (cycle.sentCount > 0) parts.push(`${cycle.sentCount} sent`);
-  if (cycle.needsYouCount > 0) parts.push(`${cycle.needsYouCount} needs you`);
+  if (cycle.needsYouCount > 0)
+    parts.push(`${cycle.needsYouCount} needed attention at the time`);
   if (parts.length === 0 && cycle.appliedCount > 0) {
-    parts.push(`${cycle.appliedCount} applied`);
+    parts.push(`${cycle.appliedCount} queued`);
   }
   if (parts.length === 0 && cycle.shortlistedCount > 0) {
     parts.push(`${cycle.shortlistedCount} shortlisted`);
@@ -184,6 +187,7 @@ export function DailyRunControl() {
 
   const [state, setState] = useState<DailyRunState | null>(null);
   const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const [historyId, setHistoryId] = useState<string | null>(null);
   const [timeDraft, setTimeDraft] = useState("09:00");
   const [capDraft, setCapDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -191,7 +195,13 @@ export function DailyRunControl() {
   const lastPersistedCapRef = useRef<number | null | undefined>(undefined);
 
   const open = placement !== null;
-  useEffectWhileKeptRouteShown(() => () => setPlacement(null), []);
+  useEffectWhileKeptRouteShown(
+    () => () => {
+      setPlacement(null);
+      setHistoryId(null);
+    },
+    [],
+  );
 
   const syncDrafts = useCallback((next: DailyRunState, force = false) => {
     if (force || next.schedule.timeLocal !== lastPersistedTimeRef.current) {
@@ -625,7 +635,7 @@ export function DailyRunControl() {
                     className="inline-flex items-center gap-1 rounded-(--radius-small) px-1 py-0.5 text-(length:--text-small) font-medium text-(--link) hover:text-(--link-hover) focus-ring"
                     onClick={() => {
                       setPlacement(null);
-                      void navigate("/job-finder/needs-you");
+                      void navigate("/job-finder/actions");
                     }}
                     type="button"
                   >
@@ -653,7 +663,7 @@ export function DailyRunControl() {
                   `${activeCycle.shortlistedCount} shortlisted`,
                   `${activeCycle.sentCount} sent`,
                   ...(activeCycle.needsYouCount > 0
-                    ? [`${activeCycle.needsYouCount} needs you`]
+                    ? [`${activeCycle.needsYouCount} needing attention`]
                     : []),
                 ].join(" · ")}
               </p>
@@ -707,12 +717,35 @@ export function DailyRunControl() {
                 )}
               >
                 {formatLastCycleSummary(lastCycle)}
-                {lastCycle.error ? ` — ${lastCycle.error}` : ""}
+                {lastCycle.error &&
+                (lastCycle.status !== "completed" || !legacyResumePostingResult(lastCycle.error))
+                  ? ` — ${lastCycle.error}`
+                  : ""}
               </p>
             ) : null}
           </div>
         )}
+        {activeCycle || lastCycle ? (
+          <Button
+            data-daily-run-history
+            onClick={() => {
+              setPlacement(null);
+              setHistoryId(activeCycle?.id ?? lastCycle?.id ?? null);
+            }}
+            size="sm"
+            variant="outline"
+            type="button"
+          >
+            View run history
+          </Button>
+        ) : null}
       </Popover>
+      {historyId && (
+        <DailyRunHistory
+          initialCycleId={historyId}
+          onClose={() => setHistoryId(null)}
+        />
+      )}
     </div>
   );
 }

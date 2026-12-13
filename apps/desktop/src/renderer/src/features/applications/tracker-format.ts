@@ -2,6 +2,7 @@ import {
   CLOSED_TRACKER_STATUSES,
   TRACKER_STATUS_LABEL,
   type ApplicationWorkState,
+  type JobChange,
   type TrackerFilterStatus,
   type TrackerRow,
   type TrackerStatus,
@@ -15,6 +16,18 @@ import {
 import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
 import { effectiveApplicationWorkState } from "@renderer/features/job-finder/lib/application-work-state";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
+
+/** The tracker includes queued/unsent applications as well as sent ones. */
+export function affectsTracker(change: JobChange): boolean | "immediate" {
+  // Keep a person's edit or Undo in sync across both views. Background
+  // Apply events still use the normal coalesced refresh.
+  if (change.cause === "tracker") return "immediate";
+  return (
+    change.cause === "application" ||
+    change.stages.includes("resume") ||
+    change.stages.includes("applied")
+  );
+}
 
 /** The board's columns and the list's status chips, in pipeline order. */
 export const STAGE_GROUPS: readonly {
@@ -37,8 +50,7 @@ export const STAGE_GROUPS: readonly {
     statuses: ["needs_you"],
     onlyWhenAny: true,
   },
-  // Apply could not finish it and nothing was sent: its own place, never
-  // counted as "Applying".
+  // Terminal attempts have their own place, separate from active work.
   {
     id: "not_sent",
     label: "Could not apply",
@@ -174,8 +186,9 @@ const WORK_LABEL: Record<ApplicationWorkState, string> = {
   submitting: "Sending",
   submitted: "Applied",
   stopped: "Stopped",
-  // Apply's model found this posting already sent and did not send it.
-  skipped: "Already applied",
+  // A skip can also mean the posting was ineligible. Only the detail
+  // record has evidence of a previous application.
+  skipped: "Skipped",
   blocked: "Blocked",
   failed: "Could not apply",
   closed: "Posting closed",
@@ -191,7 +204,7 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
   submitting: "Apply is sending it.",
   submitted: "Sent. It moves to Applied.",
   stopped: "Apply stopped.",
-  skipped: "Apply found an existing submission for this posting.",
+  skipped: "Apply skipped this posting.",
   blocked:
     "The site blocked this browser. Your card is waiting in Needs you with the application link and resume file to finish in your browser.",
   failed: "Apply couldn’t finish this application.",
@@ -260,10 +273,10 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
     ready: { text: "Review it and send", act: true },
     submitting: { text: "Apply is sending it", act: false },
     submitted: { text: "Moves to Applied", act: false },
-    stopped: { text: "Stopped before sending", act: false },
-    skipped: { text: "Already applied to this posting", act: false },
+    stopped: { text: "Review details", act: true },
+    skipped: { text: "Review details", act: false },
     blocked: { text: "Finish in your browser from Needs you", act: true },
-    failed: { text: "Try again or apply by hand", act: true },
+    failed: { text: "Review details", act: true },
     closed: { text: "Posting closed", act: false },
     uncertain: { text: "Check the site", act: true },
   };

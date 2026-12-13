@@ -1,5 +1,6 @@
 import type { ApplicationDetails, NeedsYouTask } from "@nestor/contracts";
 
+import { formProgress } from "./form-progress";
 import { formatWhen } from "./tracker-format";
 
 /**
@@ -281,17 +282,23 @@ export function doneSoFar(details: ApplicationDetails): string {
         ? `filled ${plural(filledFieldCount, "field", "fields")}`
         : null,
       attachedFileNames.length > 0
-        ? `attached ${[...new Set(attachedFileNames)].join(", ")}`
+        ? `had ${[...new Set(attachedFileNames)].join(", ")} on the form`
         : null,
     ].filter(Boolean);
     return `the attempt that pressed Send ${parts.join(" and ")}.`;
   }
   if (!card) return "nothing is recorded on the form yet.";
   const parts: string[] = [];
-  if (card.answers.length > 0)
-    parts.push(`filled ${plural(card.answers.length, "field", "fields")}`);
-  const files = [...new Set(card.attachments.map((file) => file.fileName))];
-  if (files.length > 0) parts.push(`attached ${files.join(", ")}`);
+  const { answers } = formProgress(card);
+  if (answers.length > 0)
+    parts.push(`filled ${plural(answers.length, "field", "fields")}`);
+  const attached = new Set<string>();
+  const retained = new Set<string>();
+  for (const file of card.attachments)
+    (file.retained ? retained : attached).add(file.fileName);
+  if (attached.size) parts.push(`attached ${[...attached].join(", ")}`);
+  if (retained.size)
+    parts.push(`already on the form: ${[...retained].join(", ")}`);
   if (card.letter) parts.push("added a cover letter");
   return parts.length > 0
     ? `${parts.join(", ")} (${formatWhen(card.preparedAt)}).`
@@ -305,7 +312,10 @@ export function doneSoFar(details: ApplicationDetails): string {
  */
 export function sentStatus(details: ApplicationDetails): string {
   const { application, receipt, reviewCard: card } = details;
-  if (receipt?.outcome === "submitted" || application.submittedAt) {
+  if (
+    receipt?.outcome === "submitted" ||
+    (!receipt && application.submittedAt)
+  ) {
     const by = receipt?.evidence.some(
       (entry) => entry.kind === "operator_confirmation",
     )
@@ -318,7 +328,7 @@ export function sentStatus(details: ApplicationDetails): string {
     receipt?.outcome === "outcome_uncertain" ||
     application.state === "uncertain"
   )
-    return `unknown. Nestor pressed send${receipt ? ` (${formatWhen(receipt.attemptedAt)})` : ""}, but the site has not confirmed receipt. Nestor will not send it again by itself.`;
+    return "unknown. There’s no confirmation from the employer.";
   if (receipt?.outcome === "not_submitted")
     return `no, the application was not sent${receipt.verifiedAt ? ` (checked ${formatWhen(receipt.verifiedAt)})` : ""}.`;
   if (card?.intermediateSaved)

@@ -126,7 +126,8 @@ export function buildResumeContactItems(
     );
 }
 
-/** Sections are saved text; only these header fallbacks can change with Profile. */
+/** Only drafts without a saved header follow Profile. A blank in a saved
+ * header is part of the reviewed document, including when checking approval. */
 export function buildResumeRenderHeader(
   profile: ResumeRenderProfile,
   draft: Pick<ResumeDraft, "identity">,
@@ -136,9 +137,9 @@ export function buildResumeRenderHeader(
 > {
   const identity = draft.identity ?? buildResumeDraftIdentity(profile);
   return {
-    fullName: identity.fullName ?? profile.fullName ?? "",
-    headline: identity.headline ?? profile.headline ?? null,
-    location: identity.location ?? profile.currentLocation ?? null,
+    fullName: identity.fullName ?? "",
+    headline: identity.headline,
+    location: identity.location,
     contactItems: buildResumeContactItems(identity),
   };
 }

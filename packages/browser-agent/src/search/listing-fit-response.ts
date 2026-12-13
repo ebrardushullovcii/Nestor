@@ -56,39 +56,34 @@ export const fitSchema = z.object({
     .optional(),
   e: z
     .union([
+      z.object({
+        quote: z.string(),
+        explanation: z.string().optional(),
+        status: z.enum(eligibilityStates),
+        kind: z.enum(fitLocationKinds),
+        countries: z.string(),
+      }),
       z
-        .object({
-          status: z.enum(eligibilityStates),
-          quote: z.string(),
-          kind: z.enum(fitLocationKinds),
-          countries: z.string(),
-        })
-        .transform(
-          ({
-            status,
-            quote,
-            kind,
-            countries,
-          }): [typeof status, string, typeof kind, string] => [
-            status,
-            quote,
-            kind,
-            countries,
-          ],
-        ),
-      z.tuple([
-        z.enum(eligibilityStates),
-        z.string(),
-        z.enum(fitLocationKinds),
-        z.string(),
-      ]),
+        .tuple([
+          z.enum(eligibilityStates),
+          z.string(),
+          z.enum(fitLocationKinds),
+          z.string(),
+        ])
+        .transform(([status, quote, kind, countries]) => ({
+          status,
+          quote,
+          kind,
+          countries,
+          explanation: undefined,
+        })),
     ])
-    .default([
-      "review",
-      "Your work location or permission needs checking.",
-      "unknown",
-      "",
-    ]),
+    .default({
+      status: "review",
+      quote: "Your work location or permission needs checking.",
+      kind: "unknown",
+      countries: "",
+    }),
 });
 
 const string = { type: "string" };
@@ -118,8 +113,9 @@ export function fitResponseSchema() {
         items: object({
           id: { type: "integer", minimum: 1 },
           e: object({
-            status: enumeration(eligibilityStates),
             quote: string,
+            explanation: string,
+            status: enumeration(eligibilityStates),
             kind: enumeration(fitLocationKinds),
             countries: string,
           }),

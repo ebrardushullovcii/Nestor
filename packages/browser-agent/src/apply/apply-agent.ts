@@ -21,6 +21,8 @@ import { createTabTools, signInSessionFacts } from "../tab-tools";
 import {
   accountDraftFacts,
   createAccountCredentialTools,
+  createSavedLoginTools,
+  createVaultPageReader,
 } from "../account-credential-tool";
 import {
   createContextParts,
@@ -101,6 +103,7 @@ import {
   buildTrackedAttemptedAttachment,
   clearDeferredPostSendInvalidations,
   clearSupersededAttachmentsOnUpload,
+  currentUploadControl,
   describeUnconfirmedUploadResult,
   flushDeferredPostSendInvalidations,
   headingSignatureOf,
@@ -185,6 +188,7 @@ import {
   createStepReceiptTracker,
   isApplicantAnswerControl,
   isBackingChoiceControl,
+  observedControlValue,
 } from "./step-receipts";
 import type {
   ApplyAgentConfig,
@@ -854,6 +858,9 @@ async function runApplyAgentPrivate(
   let priorOriginFailedSends = 0;
   type UploadAttemptRecord = {
     field: string;
+    ref: string;
+    fileInputRef: string | undefined;
+    currentFileInputRef: string | undefined;
     documentId: string;
     method: string | undefined;
     result: string;
@@ -867,14 +874,15 @@ async function runApplyAgentPrivate(
     Boolean(
       attempt &&
       (attempt.network === "rejected" ||
-        attempt.requests?.some(
-          (req) =>
-            (req.status !== null &&
-              req.status !== undefined &&
-              req.status >= 400) ||
-            req.blocked ||
-            Boolean(req.guardRefusal),
-        )),
+        (attempt.network !== "accepted" &&
+          attempt.requests?.some(
+            (req) =>
+              (req.status !== null &&
+                req.status !== undefined &&
+                req.status >= 400) ||
+              req.blocked ||
+              Boolean(req.guardRefusal),
+          ))),
     );
   const uploadAttempts = new Map<string, UploadAttemptRecord[]>();
   let lastUploadFactsSignature: string | null = null;
@@ -1964,6 +1972,138 @@ async function runApplyAgentPrivate(
     if (!beforeControl || fp !== beforeFp)
       fieldWrites.remember(screen, key, afterControl, beforeControl);
   };
+  const recordFormWrite = (
+    write: Omit<
+      Parameters<typeof recordBucketFilledWrite>[0],
+      "bucket" | "filledLog" | "onWriteAccepted"
+    >,
+  ) => {
+    const activeAux = auxiliaryTab(write.observation);
+    if (activeAux && isPrivateAuxTab(write.observation, activeAux.id)) return;
+    const aux = activeAux ? getOrCreateAuxTabForm(activeAux.id) : null;
+    recordBucketFilledWrite({
+      ...write,
+      bucket: aux ?? primaryBucket,
+      filledLog: aux?.filled ?? filled,
+      onWriteAccepted: () => {
+        if (!aux) {
+          sendingForm = null;
+          lastClosedAuxPreActionSnapshot = null;
+          receipts.wrote(write.observation, write.entry.ref);
+        } else {
+          if (sendingAuxiliaryTab?.tabId === aux.tabId)
+            sendingAuxiliaryTab = null;
+          aux.hasFormWork = true;
+          aux.lastWorkOrder = ++auxWorkOrder;
+        }
+      },
+    });
+  };
+
+  // Low-level gestures have no proposed answer. Keep only committed values on
+  // the bound controls that received edits, never the key, query or coordinates.
+  const recordInteractionWrites = (
+    before: ApplyFormObservation,
+    after: ApplyFormObservation,
+    targetRef?: string,
+    typedNonEmpty?: boolean,
+  ) => {
+    const activeAux = auxiliaryTab(after);
+    if (
+      tabScreenKey(before) !== tabScreenKey(after) ||
+      (activeAux &&
+        (isPrivateAuxTab(before, activeAux.id) ||
+          isPrivateAuxTab(after, activeAux.id)))
+    )
+      return false;
+    const prior = new Map(before.controls.map((c) => [c.ref, c]));
+    const written = new Set<string>();
+    for (const control of after.controls) {
+      const prev = prior.get(control.ref);
+      if (
+        !prev ||
+        prev.kind !== control.kind ||
+        prev.nativeIdentity !== control.nativeIdentity ||
+        control.kind === "file" ||
+        !control.visible ||
+        control.visibility?.ariaHidden ||
+        !isApplicantAnswerControl(prev) ||
+        !isApplicantAnswerControl(control) ||
+        control.valueReadability === "opaque" ||
+        control.valueReadability === "unreadable" ||
+        isBackingChoiceControl(control, after.controls)
+      )
+        continue;
+      const event =
+        prev.interaction &&
+        control.interaction &&
+        control.interaction.editRevision > prev.interaction.editRevision;
+      const targeted = control.ref === targetRef;
+      // Enter can replace a search with a single choice or a chip without
+      // firing input on the editor. The picker may also move focus away.
+      const selection =
+        prev.selectedItems !== undefined ||
+        control.selectedItems !== undefined ||
+        control.selectedOptionLabel !== prev.selectedOptionLabel;
+      if (
+        !event &&
+        !(
+          targeted &&
+          (typedNonEmpty !== undefined || selection || !prev.interaction)
+        )
+      )
+        continue;
+      if (controlValueFingerprint(prev) === controlValueFingerprint(control))
+        continue;
+      const fieldKey = fieldKeyFor(after, control);
+      if (written.has(fieldKey)) continue;
+      const multi =
+        control.kind === "checkbox" &&
+        control.answerControlType === "multi_choice";
+      if (control.kind === "radio" && !control.checked) continue;
+      const unchecked = control.kind === "checkbox" && !control.checked;
+      const value =
+        multi || control.answered
+          ? observedControlValue(control, after.controls)
+          : unchecked
+            ? "No"
+            : "";
+      const cleared = multi ? value === "[]" : unchecked || !value.trim();
+      const label = questionPrompt(control);
+      if (!reviewLabel(control) || isPrivateReviewValue(value, label)) continue;
+      // A rejected non-empty write is not an intentional clear. Preserve
+      // the pre-send answer for handoff just as the form tools do.
+      if (cleared && (typedNonEmpty || !controlValueFingerprint(prev)))
+        continue;
+      written.add(fieldKey);
+      recordAgentControlWrite(before, after, control.ref);
+      recordFormWrite({
+        observation: after,
+        control,
+        fieldKey,
+        nonReadable: false,
+        deliberatelyCleared: cleared,
+        entry: {
+          fieldKey,
+          ref: control.ref,
+          label,
+          control: control.kind,
+          questionKind: control.questionKind,
+          at: now().toISOString(),
+          answer: {
+            value: multi && cleared ? "" : value,
+            kind: control.questionKind,
+            sourceId: `chosen.${control.ref}`,
+            sourceKind: "generated",
+            provenanceLabel: "chosen for this application",
+            groundedIn: [],
+          },
+        },
+      });
+    }
+    if (written.size) saveProgress(after);
+    return written.size > 0;
+  };
   const computeControlProvenance = (
     observation: ApplyFormObservation,
   ): ReadonlyMap<string, "agent-set" | "page-prefilled"> | undefined => {
@@ -2127,11 +2267,11 @@ async function runApplyAgentPrivate(
   ) => isCoverLetterControl(control);
   const refreshAnswers = async () => {
     if (input.readReusableAnswers) {
-      const shared = await input.readReusableAnswers([]);
+      // The service reads the complete library and this application's local
+      // answers. Merging the opening snapshot would resurrect deleted facts.
+      const current = await input.readReusableAnswers([]);
       runConfig.sources.reusableAnswers = [
-        ...new Map(
-          [...input.sources.reusableAnswers, ...shared].map((a) => [a.id, a]),
-        ).values(),
+        ...new Map(current.map((answer) => [answer.id, answer])).values(),
       ];
     }
   };
@@ -3123,11 +3263,6 @@ async function runApplyAgentPrivate(
             "Updated the auxiliary tab field; its contents are not saved as application answers.";
           break;
         }
-        const auxTabState = activeAux
-          ? getOrCreateAuxTabForm(activeAux.id)
-          : null;
-        const targetBucket: ReviewFormBucket = auxTabState ?? primaryBucket;
-        const targetFilledLog = auxTabState ? auxTabState.filled : filled;
         const control = before.controls.find(
           (c) => c.ref === outcome.filled.ref,
         );
@@ -3135,31 +3270,28 @@ async function runApplyAgentPrivate(
           ? fieldKeyFor(before, control)
           : outcome.filled.ref;
         const entry = { ...outcome.filled, fieldKey };
-        const nonReadable =
-          outcome.valueReadability === "opaque" ||
-          outcome.valueReadability === "unreadable";
-        recordBucketFilledWrite({
-          bucket: targetBucket,
-          filledLog: targetFilledLog,
-          before,
-          control,
-          fieldKey,
-          entry,
-          proposal,
-          nonReadable,
-          onWriteAccepted: () => {
-            if (!auxTabState) {
-              sendingForm = null;
-              lastClosedAuxPreActionSnapshot = null;
-            } else {
-              if (sendingAuxiliaryTab?.tabId === auxTabState.tabId) {
-                sendingAuxiliaryTab = null;
-              }
-              auxTabState.hasFormWork = true;
-              auxTabState.lastWorkOrder = ++auxWorkOrder;
-            }
-          },
-        });
+        const afterControl = outcome.observation.controls.find(
+          (c) => c.ref === entry.ref,
+        );
+        const searchQueryOnly =
+          proposal.tool === "type" &&
+          !!proposal.text.trim() &&
+          afterControl?.selectedItems?.length === 0 &&
+          afterControl.value.trim().length > 0;
+        if (!searchQueryOnly) {
+          recordFormWrite({
+            observation: before,
+            control,
+            fieldKey,
+            entry,
+            deliberatelyCleared:
+              (proposal.tool === "type" && !proposal.text.trim()) ||
+              (proposal.tool === "set_checkbox" && !proposal.checked),
+            nonReadable:
+              outcome.valueReadability === "opaque" ||
+              outcome.valueReadability === "unreadable",
+          });
+        }
         // The write supplies provenance. The ensuing observation can still
         // reflect a different value if the site changed or cleared the field.
         observe(outcome.observation);
@@ -3173,15 +3305,6 @@ async function runApplyAgentPrivate(
           requestedValue !== undefined && requestedValue !== entry.answer.value
             ? ` (requested ${JSON.stringify(requestedValue)})`
             : "";
-        const afterControl =
-          "ref" in proposal
-            ? outcome.observation.controls.find((c) => c.ref === proposal.ref)
-            : undefined;
-        const searchQueryOnly =
-          proposal.tool === "type" &&
-          afterControl?.selectedItems !== undefined &&
-          afterControl.selectedItems.length === 0 &&
-          afterControl.value.trim().length > 0;
         // Exact sameness only: the write left the field as it was.
         const unchangedFp =
           control && afterControl ? controlValueFingerprint(afterControl) : "";
@@ -3377,20 +3500,29 @@ async function runApplyAgentPrivate(
             retainedAttachmentsSeen,
           });
         }
-        const afterFileControl = outcome.observation.controls.find(
-          (candidate) =>
-            candidate.kind === "file" &&
-            (control?.fileControlKey
-              ? candidate.fileControlKey === control.fileControlKey
-              : candidate.ref === control?.ref),
+        const afterFileControl = currentUploadControl(
+          outcome.observation,
+          control,
         );
+        const held = afterFileControl?.upload;
+        const selectionDetail =
+          held?.network === "accepted"
+            ? " The site accepted the upload request."
+            : held?.fileName === entry.fileName
+              ? held.formSubmits
+                ? " The native file input holds the file for submission with the form."
+                : " The browser holds the selected file. No separate upload receipt was observed."
+              : "";
         content = attachedThisUpload
-          ? `Attached ${entry.fileName} to ${entry.controlLabel}.`
+          ? `Attached ${entry.fileName} to ${entry.controlLabel}.${selectionDetail}`
           : describeUnconfirmedUploadResult({
               fileName: entry.fileName,
               controlLabel: entry.controlLabel,
               observation: outcome.observation,
               afterControl: afterFileControl,
+              beforeControl: control,
+              method: proposal.tool === "upload" ? proposal.method : undefined,
+              existingName: Boolean(sameNameReplacementBaseline),
             });
         break;
       }
@@ -4118,25 +4250,16 @@ async function runApplyAgentPrivate(
               (control) => control.kind === "file" && control.ref === boundRef,
             )
           : undefined);
-      const fileControls = outcome.observation.controls.filter(
-        (control) => control.kind === "file",
-      );
-      const exactCurrent =
-        original &&
-        fileControls.find((control) =>
-          original.fileControlKey
-            ? control.fileControlKey === original.fileControlKey
-            : control.ref === original.ref && control.label === original.label,
-        );
-      const samePromptMatches =
-        !exactCurrent && original && !original.fileControlKey
-          ? fileControls.filter(
-              (control) => questionPrompt(control) === questionPrompt(original),
-            )
-          : [];
-      const current =
-        exactCurrent ??
-        (samePromptMatches.length === 1 ? samePromptMatches[0] : undefined);
+      const current = currentUploadControl(outcome.observation, original);
+      const selectedName =
+        outcome.kind === "attached"
+          ? outcome.attachment.fileName.toLowerCase()
+          : undefined;
+      const requestOutcome = selectedName
+        ? outcome.observation.uploads
+            ?.filter((upload) => upload.fileName.toLowerCase() === selectedName)
+            .at(-1)
+        : undefined;
       const targetLabel =
         (original ? questionPrompt(original) : undefined) ??
         [...before.actions, ...before.clickables, ...before.links]
@@ -4145,11 +4268,14 @@ async function runApplyAgentPrivate(
         proposal.ref;
       const attempt: UploadAttemptRecord = {
         field: targetLabel,
+        ref: proposal.ref,
+        fileInputRef: original?.ref,
+        currentFileInputRef: current?.ref,
         documentId: proposal.documentId,
-        method: proposal.method,
+        method: proposal.method ?? "input",
         result: content,
         siteMessage: current?.upload?.error,
-        network: current?.upload?.network,
+        network: current?.upload?.network ?? requestOutcome?.network,
         requests: current?.upload?.requests,
       };
       onUploadAttempt?.(attempt);
@@ -4319,10 +4445,15 @@ async function runApplyAgentPrivate(
         proposal.tool === "click") &&
       (outcome.kind === "filled" || outcome.kind === "moved")
     ) {
-      recordAgentControlWrite(before, outcome.observation, proposal.ref, {
-        requireChange: proposal.tool === "click" || outcome.kind === "moved",
-        fromClick: proposal.tool === "click",
-      });
+      if (
+        proposal.tool !== "click" ||
+        !recordInteractionWrites(before, outcome.observation)
+      ) {
+        recordAgentControlWrite(before, outcome.observation, proposal.ref, {
+          requireChange: proposal.tool === "click" || outcome.kind === "moved",
+          fromClick: proposal.tool === "click",
+        });
+      }
     }
     saveProgress(page ?? outcome.observation);
     const selectResult = readLatestSelectResult();
@@ -4384,6 +4515,7 @@ async function runApplyAgentPrivate(
       },
       onPointer: (input, result, after) => {
         const before = visualBefore ?? after;
+        if (result.ok) recordInteractionWrites(before, after);
         if (isTrackedFormPage(before)) {
           challengeAttempts.recordPointer(
             tabScreenKey(before),
@@ -4404,16 +4536,13 @@ async function runApplyAgentPrivate(
       },
     },
   );
-  let keyboardBefore: ApplyFormObservation | null = null;
   const keyboardTools = createKeyboardTools(
     config.hands,
     readPage,
     describeView,
     storeContextPart,
-    (after, ref, before) => {
-      recordAgentControlWrite(before ?? keyboardBefore, after, ref, {
-        requireChange: true,
-      });
+    (after, ref, before, typedNonEmpty) => {
+      recordInteractionWrites(before, after, ref, typedNonEmpty);
     },
   );
   const domainTools: AgentLoopTool[] = getApplyToolDefinitions().map(
@@ -4431,10 +4560,10 @@ async function runApplyAgentPrivate(
               tool.definition.function.name === definition.function.name,
           );
           if (visual) {
-            const beforeTool = page;
+            const pointer = definition.function.name === "pointer";
+            const beforeTool = pointer ? await readPage() : page;
             visualBefore = beforeTool;
-            keyboardBefore = beforeTool;
-            if (definition.function.name === "press_key") {
+            if (pointer || definition.function.name === "press_key") {
               capturePreActionSnapshot(beforeTool);
             }
             const toolResult = await visual.execute(raw, context);
@@ -4488,9 +4617,10 @@ async function runApplyAgentPrivate(
       },
     ),
   );
+  const refreshVaultPage = createVaultPageReader(readPage, describeView);
   domainTools.push(
     verificationLookup.tool,
-    ...createAccountCredentialTools(vaultHands),
+    ...createAccountCredentialTools(vaultHands, refreshVaultPage),
   );
   domainTools.push({
     definition: FILL_FIELDS_TOOL_DEFINITION,
@@ -4942,7 +5072,7 @@ async function runApplyAgentPrivate(
       function: {
         name: "record_send_outcome",
         description:
-          "Record a send you observed. Use waiting when the site asks for an emailed code after Send; retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error, a Turnstile/verification-blocked press, or if checking the employer's applied list and mailbox via record_send_investigation confirms this posting was not submitted. A company-wide duplicate refusal or HTTP 422/429 rejecting a new submission does not confirm an earlier uncertain send; require an employer-page or mailbox receipt identifying this posting. Quote page and response when they disagree, without codes or mailbox text. Never sends or retries. For other-tool sends, use that tool call ID.",
+          "Record a send you observed. Confirm only with evidence of submission or receipt for this role. If the only result is “Application scheduled” or a future send, delivery is still pending even when the form disappears or an optional step appears. Record uncertain, quote the status and finish without resending. A scheduled interview or review after an explicit receipt still counts as confirmed. Use waiting when the site asks for an emailed code after Send; retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error, a Turnstile/verification-blocked press, or if checking the employer's applied list and mailbox via record_send_investigation confirms this posting was not submitted. A company-wide duplicate refusal or HTTP 422/429 rejecting a new submission does not confirm an earlier uncertain send; require an employer-page or mailbox receipt identifying this posting. Quote page and response when they disagree, without codes or mailbox text. Never sends or retries. For other-tool sends, use that tool call ID.",
         parameters: {
           type: "object",
           properties: {
@@ -5112,63 +5242,7 @@ async function runApplyAgentPrivate(
     },
   });
 
-  domainTools.push({
-    definition: {
-      type: "function",
-      function: {
-        name: "list_saved_logins",
-        description:
-          "Read saved-login metadata for the current site: account IDs, usernames, origins and saved times. No passwords are returned. Choose a record yourself, then use fill_saved_login on the password field.",
-        parameters: { type: "object", properties: {} },
-      },
-    },
-    execute: async () => ({
-      kind: "ok",
-      content: JSON.stringify(
-        (await vaultHands.listSavedCredentials?.()) ?? {
-          available: false,
-          credentials: [],
-          message: "Login metadata is unavailable in this browser.",
-        },
-      ),
-    }),
-  });
-  domainTools.push({
-    definition: {
-      type: "function",
-      function: {
-        name: "fill_saved_login",
-        description:
-          "Have the vault type the password from the saved login you choose into the observed password field. Type the username yourself from the safe metadata. No password enters model context.",
-        parameters: {
-          type: "object",
-          properties: {
-            ref: { type: "string" },
-            credentialId: { type: "string" },
-          },
-          required: ["ref", "credentialId"],
-        },
-      },
-    },
-    execute: async (raw) => {
-      const args = parseToolArguments(raw);
-      if (typeof args.ref !== "string" || typeof args.credentialId !== "string")
-        return {
-          kind: "ok",
-          status: "failed",
-          content: "fill_saved_login requires ref and credentialId strings.",
-        };
-      const ok = await vaultHands.fillSavedCredential?.(
-        args.ref,
-        args.credentialId,
-      );
-      await readPage();
-      return {
-        kind: "ok",
-        content: `${ok ? "The vault filled the selected password field." : "The vault could not fill that field; inspect the current page and saved login metadata."}\n${page ? describeView(page) : ""}`,
-      };
-    },
-  });
+  domainTools.push(...createSavedLoginTools(vaultHands, refreshVaultPage));
   try {
     const signInSessions = await signInSessionFacts(config.hands);
     const drafts = await accountDraftFacts(vaultHands);
@@ -5216,13 +5290,22 @@ async function runApplyAgentPrivate(
             sentAnswers = new Map(initialAnswers);
           }
           historyLength = messages.length;
-          const changed = answerSnapshot().filter((answer) => {
+          const current = answerSnapshot();
+          const removed = new Set(sentAnswers.keys());
+          const changed = current.filter((answer) => {
+            removed.delete(answer.storedFactId);
             const serialized = serializeApplicationData(answer);
             if (sentAnswers.get(answer.storedFactId) === serialized)
               return false;
             sentAnswers.set(answer.storedFactId, serialized);
             return true;
           });
+          for (const id of removed) sentAnswers.delete(id);
+          if (removed.size)
+            answerUpdates.push({
+              after: messages.length,
+              content: `Saved answers removed. These storedFactIds are no longer available. Disregard their earlier saved values, including in the opening facts and any updates. Check any fields you filled from them against the current facts.\n${serializeApplicationData([...removed])}`,
+            });
           if (changed.length)
             answerUpdates.push({
               after: messages.length,

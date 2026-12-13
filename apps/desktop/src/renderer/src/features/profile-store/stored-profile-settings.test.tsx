@@ -163,6 +163,51 @@ test("Profile saves an edited field without loading or sending unseen work histo
   });
   expect(JSON.stringify(save?.input)).not.toContain("Synthetic Employer");
 });
+test("a single saved name is visible and clearing the only city clears the displayed location", async () => {
+  const profile = createProfileStore(store);
+  profile.patch({
+    fields: {
+      firstName: null,
+      lastName: null,
+      currentCity: "Berlin",
+      currentLocation: "Berlin 10115",
+    },
+  });
+  profileScreen();
+  await screen.findByText(/Your saved name is Synthetic Candidate/);
+  const city = screen.getByLabelText("City");
+  fireEvent.input(city, { target: { value: "" } });
+  await screen.findByText("Profile saved.");
+  expect(screen.queryByText(/Berlin 10115/)).toBeNull();
+  expect(profile.read()).toMatchObject({
+    fullName: "Synthetic Candidate",
+    currentLocation: null,
+    currentCity: null,
+  });
+});
+
+test("continued typing shows the committed value while the field still has focus", async () => {
+  profileScreen();
+  const headline = await screen.findByLabelText(/^Headline/u);
+  headline.focus();
+  fireEvent.input(headline, { target: { value: "Senior" } });
+  fireEvent.input(headline, { target: { value: "Senior engineer" } });
+  await waitFor(() =>
+    expect(createProfileStore(store).overview().fields.headline).toBe(
+      "Senior engineer",
+    ),
+  );
+  expect(document.activeElement).toBe(headline);
+  await screen.findByText("Profile saved.");
+  expect(screen.queryByText(/Not saved yet/)).toBeNull();
+
+  const item = screen.getByPlaceholderText("Add a skill");
+  fireEvent.input(item, { target: { value: "New skill" } });
+  expect(screen.getByText(/Not saved yet/)).toBeTruthy();
+  fireEvent.keyDown(item, { key: "Enter" });
+  expect(screen.queryByText(/Not saved yet/)).toBeNull();
+});
+
 test("work-history pages keep unseen records and lock paging until edits save", async () => {
   profileScreen("experience");
   await screen.findByText("1–25 of 30");
@@ -284,6 +329,39 @@ test("a competing Assistant record edit is kept; the blocked draft survives leav
   expect(profile.records.get("experiences", "work-1")?.record).toMatchObject({
     title: "Analyst 1",
   });
+});
+
+test("Not set clears saved pay details through Profile autosave and reopening", async () => {
+  const { goals } = createPreferencesStore(store);
+  goals.patch({
+    fields: {
+      "compensation.taxBasis": "after_tax",
+      "compensation.currency": "EUR",
+      "compensation.currencyStatus": "explicit",
+      "compensation.interval": "month",
+    },
+  });
+  profileScreen("preferences");
+  const tax = await screen.findByLabelText("Before or after tax");
+  expect(tax).toHaveProperty("value", "after_tax");
+  fireEvent.change(tax, { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Compensation currency"), {
+    target: { value: "" },
+  });
+  await waitFor(() => expect(goals.read().compensation.currency).toBeNull());
+  expect(goals.read().compensation).not.toHaveProperty("taxBasis");
+  expect(goals.read().compensation.interval).toBe("month");
+  await screen.findByText("Profile saved.");
+  cleanup();
+  profileScreen("preferences");
+  expect(await screen.findByLabelText("Before or after tax")).toHaveProperty(
+    "value",
+    "",
+  );
+  expect(screen.getByLabelText("Compensation currency")).toHaveProperty(
+    "value",
+    "",
+  );
 });
 
 test("Profile autosaves later edits to shifts and weekly hours", async () => {

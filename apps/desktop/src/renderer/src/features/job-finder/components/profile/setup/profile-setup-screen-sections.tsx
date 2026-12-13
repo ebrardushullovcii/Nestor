@@ -123,14 +123,12 @@ export function ProfileSetupSummaryCards(props: {
       <Card className="min-w-0 overflow-hidden border-(--surface-panel-border) bg-(--surface-panel)">
         <CardHeader className="gap-3 border-b border-border/30 pb-5">
           <CardTitle>Start with the resume you already have.</CardTitle>
-          <CardDescription className="max-w-[70ch]">
-            Job Finder fills in your profile from it and asks only about the
-            gaps. The file stays on this device. The text read from it is sent
-            to Job Finder&apos;s AI to fill in your profile; nothing is sent
-            anywhere else.
+          <CardDescription className="max-w-[90ch]">
+            Job Finder reads your resume and asks only about the gaps.
+            Resume text or scanned pages are sent to Job Finder&apos;s AI to fill in your profile.
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-5 pt-6">
+        <CardContent className="grid gap-4 pt-4">
           {props.interruptedImportMessage ? (
             <div
               className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) p-3 text-sm leading-6 text-(--warning-text)"
@@ -255,7 +253,7 @@ export function ProfileSetupSummaryCards(props: {
                 {props.isImportResumePending &&
                 props.resumeImportProgress === null
                   ? "If the file browser does not return, continue here with contact details and target roles."
-                  : "Begin with contact details and target roles; add the rest when it becomes useful."}
+                  : "Start with contact details and target roles. Fill in the rest later."}
               </span>
               {/* Both paths carry a real button face; a text link beside a
                   filled card made the second path read as an afterthought. */}
@@ -286,21 +284,15 @@ export function ProfileSetupSummaryCards(props: {
               scale in the softest text colour, which made the one list that
               explains the whole flow the least legible block on the screen.
               It reads at the body scale in the body colour now. */}
-          <div className="border-t border-(--surface-panel-border) pt-5">
+          <div className="border-t border-(--surface-panel-border) pt-4">
             <p className="text-(length:--text-body) font-semibold text-(--text-headline)">
               What guided setup will ask for
             </p>
             <ul className="mt-2 grid max-w-prose list-disc gap-1 pl-5 text-(length:--text-body) leading-6 text-foreground">
               <li>Your resume, or the same details entered by hand.</li>
               <li>At least one contact method, such as an email address.</li>
-              <li>
-                Where you can work, and whether you would need visa sponsorship:
-                application forms ask both.
-              </li>
-              <li>
-                One public job page for Job Finder to search — for example, a
-                job board you already browse.
-              </li>
+              <li>Where you can work and whether you need visa sponsorship.</li>
+              <li>One public job page for Job Finder to search.</li>
             </ul>
             <p className="mt-3 max-w-[70ch] text-sm leading-6 text-foreground-soft">
               Five short steps, saved as you go. Stop after any step and pick up

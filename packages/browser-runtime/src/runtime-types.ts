@@ -139,6 +139,13 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    */
   restorableByRefill?: boolean;
   /**
+   * Live eligibility check consulted when waiting-form reclamation considers
+   * closing or snapshotting this page under memory/cap pressure. Must return
+   * false for post-send verification / uncertain-send tabs, live site blockers
+   * or upload repairs, and paused tabs without durable recoverable state.
+   */
+  canReclaimWaitingPage?: (result: ApplyExecutionResult) => boolean;
+  /**
    * The caller may keep this exact bound page after a retryable preparation
    * failure. Evaluated before terminal cleanup, while the run still owns it.
    * Never applies to an unbound, submitted, cancelled or unsupported run and
@@ -154,6 +161,9 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    * what they ticked there is still ticked. Omitted means the job's link.
    */
   startingUrl?: string;
+  /** A known-lost form can be visited again at the recorded URL. Otherwise
+   * startingUrl with a binding key requires the original live page. */
+  reopenFromAddress?: boolean;
   /**
    * Stable logical execution key for a retry that may be recovered after a
    * process restart. Runtimes may use it to deduplicate safe intermediate

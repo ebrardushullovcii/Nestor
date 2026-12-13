@@ -922,6 +922,9 @@ describe("Messages agent turns through the client", () => {
         origin: "transport_idle",
         idleReason: "no_model_progress",
       });
+      // The client loads on the first Messages attempt. Start counting
+      // simulated stream time only once it has reached the mock transport.
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
       for (let tick = 0; tick < 2; tick++) {
         await vi.advanceTimersByTimeAsync(60_000);
         stream.enqueue(encoder.encode(heartbeat));

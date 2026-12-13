@@ -477,6 +477,24 @@ export function resetModelCredentialRejections(): void {
   for (const block of blocks.values()) block.rejections = new WeakMap();
 }
 
+/**
+ * Check the refused AI account again now, without waiting for the
+ * transport's pause: the person says they topped it up or fixed the key.
+ * True when waiting work started a call to find out.
+ */
+export function checkAiAccessAgain(): boolean {
+  resetModelCredentialRejections();
+  return runAiAccessRechecks();
+}
+
+/**
+ * The person started work again themselves: let its calls reach the
+ * service now instead of answering from the transport's pause.
+ */
+export function letAiCallsThroughNow(): void {
+  resetModelCredentialRejections();
+}
+
 /** A model call the account refused. `retryAt` is when the transport tries it again. */
 export function noteAiProviderAccessFailure(input: {
   credentials: string;

@@ -17,7 +17,10 @@ import {
   createStageCandidate,
   createTestBundle,
 } from "../resume-import.test-support";
-import { RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE } from "./resume-import-workflow";
+import {
+  RESUME_IMPORT_CANCELLED_MESSAGE,
+  RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE,
+} from "./resume-import-workflow";
 import { interruptedTextImportMessage } from "./resume-import-recovery";
 
 const RESUME_ID = "resume_vision_race";
@@ -84,7 +87,7 @@ function createTextStageAiClient() {
   };
 }
 
-function createSlowVisionProvider(): ResumeVisionProvider {
+function createSlowVisionProvider(delayMs = 50): ResumeVisionProvider {
   return {
     getStatus() {
       return {
@@ -101,7 +104,7 @@ function createSlowVisionProvider(): ResumeVisionProvider {
       };
     },
     async extractResumeVision() {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
       return {
         analysisProviderKind: "openai_compatible_vision" as const,
         analysisProviderLabel: "Slow successful vision",
@@ -568,6 +571,50 @@ describe("resume import multi-stage revision race", () => {
 });
 
 describe("resume import while the deferred visual scan runs", () => {
+  test("stop during a deferred candidate read prevents stale writes and allows a new service to import", async () => {
+    const seed = createFreshStartSeed();
+    const repository = await createSeededRepository(seed);
+    const vision = createSlowVisionProvider(0);
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const service = createService(repository, {
+      ...vision,
+      async extractResumeVision(input) {
+        await waiting;
+        return vision.extractResumeVision(input);
+      },
+    });
+    await runImport(service, seed);
+    const replace = vi.spyOn(repository, "replaceResumeImportRunArtifacts");
+    const finalize = vi.spyOn(repository, "finalizeResumeImportRun");
+    const read = repository.listResumeImportFieldCandidates.bind(repository);
+    let stopped!: Promise<void>;
+    vi.spyOn(
+      repository,
+      "listResumeImportFieldCandidates",
+    ).mockImplementationOnce((query) => {
+      stopped = service.stop();
+      return read(query);
+    });
+    release();
+    await vi.waitFor(() => expect(stopped).toBeDefined());
+    await stopped;
+    expect(replace).not.toHaveBeenCalled();
+    expect(finalize).not.toHaveBeenCalled();
+    const next = createService(repository, vision);
+    const snapshot = await runImport(
+      next,
+      seed,
+      "Jamie Rivers\nnew@example.test",
+    );
+    expect(snapshot.profile.baseResume.textContent).toContain(
+      "new@example.test",
+    );
+    await next.stop();
+  });
+
   test("a snapshot read during the visual scan keeps the applied text import", async () => {
     const seed = createFreshStartSeed();
     const base = await createSeededRepository(seed);
@@ -669,7 +716,7 @@ describe("resume import while the deferred visual scan runs", () => {
 });
 
 describe("stopping an import whose visual scan waits on the adjudicator", () => {
-  test("returns at once when the adjudicator never answers, and writes nothing after", async () => {
+  async function startConflict(deferred: boolean) {
     // A person whose saved headline differs from both readings.
     const fresh = createFreshStartSeed();
     const seed = {
@@ -678,12 +725,19 @@ describe("stopping an import whose visual scan waits on the adjudicator", () => 
     };
     const repository = await createSeededRepository(seed);
     const textClient = createTextStageAiClient();
-    let adjudicating = false;
+    const adjudicating = vi.fn();
+    const scan = vi.fn();
     // The visual scan reads a different headline, just as confidently.
-    const slowVision = createSlowVisionProvider();
+    const slowVision = createSlowVisionProvider(0);
+    let release!: () => void;
+    const waitForText = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const confidentVision: ResumeVisionProvider = {
       ...slowVision,
       async extractResumeVision(input) {
+        scan(input.signal);
+        if (deferred) await waitForText;
         const result = await slowVision.extractResumeVision(input);
         return {
           ...result,
@@ -731,21 +785,49 @@ describe("stopping an import whose visual scan waits on the adjudicator", () => 
             ],
           };
         },
-        adjudicateResumeImportCandidates: () => {
-          adjudicating = true;
+        adjudicateResumeImportCandidates: (input) => {
+          adjudicating(input.signal);
           return new Promise(() => undefined);
         },
       },
     });
-    await runImport(
+    const importing = runImport(
       withProfileView(service, repository),
       seed,
       "Jamie Rivers\nData Scientist\nStaff Platform Engineer\njamie@example.com",
     );
-    await vi.waitFor(() => expect(adjudicating).toBe(true), {
+    if (deferred) {
+      await importing;
+      release();
+    }
+    await vi.waitFor(() => expect(adjudicating).toHaveBeenCalledOnce(), {
       timeout: 2000,
       interval: 10,
     });
+    return { service, repository, importing, adjudicating, scan };
+  }
+
+  test("stop reaches the foreground vision and reconciliation providers", async () => {
+    const { service, repository, importing, adjudicating, scan } =
+      await startConflict(false);
+    const cancelled = expect(importing).rejects.toThrow(
+      RESUME_IMPORT_CANCELLED_MESSAGE,
+    );
+    await service.stop();
+    await cancelled;
+    expect(scan).toHaveBeenCalledWith(
+      expect.objectContaining({ aborted: true }),
+    );
+    expect(adjudicating).toHaveBeenCalledWith(
+      expect.objectContaining({ aborted: true }),
+    );
+    expect((await repository.getLatestResumeImportRun())?.failureKind).toBe(
+      "cancelled",
+    );
+  });
+
+  test("returns at once when the deferred adjudicator never answers, and writes nothing after", async () => {
+    const { service, repository, adjudicating } = await startConflict(true);
     const before = await repository.getLatestResumeImportRun();
 
     await expect(
@@ -756,6 +838,9 @@ describe("stopping an import whose visual scan waits on the adjudicator", () => 
         ),
       ]),
     ).resolves.toBe("stopped");
+    expect(adjudicating).toHaveBeenCalledWith(
+      expect.objectContaining({ aborted: true }),
+    );
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await repository.getLatestResumeImportRun()).toEqual(before);
   });

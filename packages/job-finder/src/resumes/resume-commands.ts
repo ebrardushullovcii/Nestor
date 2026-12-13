@@ -162,7 +162,8 @@ export function createResumeCommandRunner(
       (await service()).setLevel(jobId, level),
     undo_resume_level: async ({ jobId, changeId }) =>
       (await service()).undoLevel(jobId, changeId),
-    rewrite_resume: async ({ jobId }) => (await service()).rewrite(jobId),
+    rewrite_resume: async ({ jobId, expectedFailedAt }) =>
+      (await service()).rewrite(jobId, expectedFailedAt),
     approve_resume: async ({ jobId }) => (await service()).approve(jobId),
     export_resume_pdf: async ({ jobId }) => {
       if (!exportPdf)
@@ -229,7 +230,9 @@ export function createResumeCommandReads(
       );
       return {
         ...page,
+        statusCounts: resumes.statusCounts(query),
         readyResumeCount: resumes.countReady(query),
+        resumeRetryCounts: resumes.retryCounts(query),
         bulkApplyReadyCount: bulkReadyCompanies.length,
         bulkApplyReadyWithoutEmployerBlockersCount: unblockedBulkCount,
         ...(employerNeedsYouBlockers.length > 0

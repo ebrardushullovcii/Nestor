@@ -131,6 +131,7 @@ export function ProfileListEditor({
       <div className="grid grid-cols-[minmax(0,1fr)_5rem] gap-3">
         <Input
           className={profileInputClassName}
+          data-profile-list-input
           id={resolvedInputId}
           onBlur={commitPendingDraft}
           onChange={(event) => setDraft(event.target.value)}

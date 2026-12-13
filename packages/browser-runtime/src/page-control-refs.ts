@@ -45,6 +45,62 @@ interface Entry {
   ref?: string;
 }
 
+/** Self-contained browser script. Only count events on bound nodes, never
+ * their data or key values. A replacement node starts with its own count. */
+function readControlInteraction(element: Element) {
+  const root = element.getRootNode() as Document | ShadowRoot;
+  const key = Symbol.for("nestor.controlEdits.v1");
+  const host = root as typeof root & { [key]?: WeakMap<Node, number> };
+  const edits = (host[key] ??= new WeakMap<Node, number>());
+  if (!edits.has(element)) {
+    edits.set(element, 0);
+    const changed = (event: Event) => {
+      if (event.composedPath()[0] === element)
+        edits.set(element, (edits.get(element) ?? 0) + 1);
+    };
+    element.addEventListener("input", changed, true);
+    element.addEventListener("change", changed, true);
+  }
+  // A custom picker may remove its popup on pointerdown, update its chips
+  // and never dispatch input. Capture the DOM relationship before that.
+  if (!edits.has(root)) {
+    edits.set(root, 0);
+    const activated = (event: Event) => {
+      const path = event.composedPath();
+      const direct = path.find(
+        (node) => node instanceof Element && edits.has(node),
+      );
+      const mark = (node: Element) =>
+        edits.set(node, (edits.get(node) ?? 0) + 1);
+      if (direct instanceof Element) mark(direct);
+      for (const owner of root.querySelectorAll(
+        "[aria-controls],[aria-owns]",
+      )) {
+        if (owner === direct || !edits.has(owner)) continue;
+        const ids = [
+          owner.getAttribute("aria-controls"),
+          owner.getAttribute("aria-owns"),
+        ]
+          .join(" ")
+          .split(/\s+/u);
+        if (
+          ids.some((id) => {
+            const popup = id && root.getElementById(id);
+            return popup && path.includes(popup);
+          })
+        )
+          mark(owner);
+      }
+    };
+    root.addEventListener("pointerdown", activated, true);
+    root.addEventListener("click", activated, true);
+  }
+  return {
+    editRevision: edits.get(element) ?? 0,
+    focused: root.activeElement === element,
+  };
+}
+
 /** Capture the element identity in the same evaluation as its page facts. */
 export function controlSnapshot(
   root: Page | Frame,
@@ -96,7 +152,10 @@ export function controlSnapshot(
             if(element){
               const interaction=(${readPressability.toString()})(element);
               entry.disabled ||= interaction.disabled || interaction.inert;
-              if(kind==='c')Object.assign(entry,(${readFieldValidation.toString()})(element,${visiblePageText.toString()}));
+              if(kind==='c'){
+                Object.assign(entry,(${readFieldValidation.toString()})(element,${visiblePageText.toString()}));
+                entry.interaction=(${readControlInteraction.toString()})(element);
+              }
               if(kind!=='c')entry.label=(${pressableLabel.toString()}).call(element);
               entry.ref=(entry.ref??kind+entry.index)+':'+identify(element);
               const scope=element.form??element.closest('form,[role="form"],[role="dialog"],dialog');

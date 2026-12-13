@@ -356,21 +356,27 @@ export function ProfileResumePanel({
     sourceInfo?.hasResumeText ??
     Boolean(profile.baseResume.textContent?.trim());
   const rawFileName = profile.baseResume.fileName.trim();
-  const hasImportedResume =
+  // Older workspaces can retain extracted text without a file name.
+  // The editor receives presence flags instead of the private source body.
+  const hasFileName =
     rawFileName.length > 0 &&
     rawFileName.toLowerCase() !== RESUME_PLACEHOLDER_FILE_NAME.toLowerCase();
-  const showResumeTextRecovery = hasImportedResume && !resumeTextReadyToAnalyze;
-  const resumeFileName = hasImportedResume
-    ? rawFileName
-    : RESUME_PLACEHOLDER_FILE_NAME;
-  const originalFileNeedsReimport =
-    hasImportedResume &&
-    !(
-      sourceInfo?.hasSavedResumeFile ??
-      Boolean(
-        profile.baseResume.storagePath?.trim() && profile.baseResume.sha256,
-      )
+  const hasOriginalFile =
+    sourceInfo?.hasSavedResumeFile ??
+    Boolean(
+      profile.baseResume.storagePath?.trim() && profile.baseResume.sha256,
     );
+  const hasImportedResume =
+    hasFileName || resumeTextReadyToAnalyze || hasOriginalFile;
+  const showResumeTextRecovery = hasImportedResume && !resumeTextReadyToAnalyze;
+  const resumeFileName = hasFileName
+    ? rawFileName
+    : hasOriginalFile
+      ? "Saved resume file"
+      : resumeTextReadyToAnalyze
+        ? "Saved resume text"
+        : RESUME_PLACEHOLDER_FILE_NAME;
+  const originalFileNeedsReimport = hasImportedResume && !hasOriginalFile;
   const { headline: panelHeadline, description: panelDescription } =
     getResumePanelCopy({
       extractionStatus: profile.baseResume.extractionStatus,
@@ -380,9 +386,11 @@ export function ProfileResumePanel({
       resumeTextReadyToAnalyze,
     });
   const uploadedLabel =
-    hasImportedResume && profile.baseResume.uploadedAt
+    hasImportedResume && Date.parse(profile.baseResume.uploadedAt) > 0
       ? `Imported ${formatDateOnly(profile.baseResume.uploadedAt)}`
-      : "Import your resume to fill in this profile faster.";
+      : hasImportedResume
+        ? null
+        : "Import your resume to fill in this profile faster.";
   const resumeStripStatus = resolveResumeStripStatus({
     extractionStatus: profile.baseResume.extractionStatus,
     hasImportedResume,

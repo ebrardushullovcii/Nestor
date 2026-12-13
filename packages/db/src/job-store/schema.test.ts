@@ -18,9 +18,13 @@ import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
  */
 const RELEASED_COLUMNS: Record<string, string> = {
   fit_context: "id fingerprint",
+  job_fit_history:
+    "id job_id scored_at before_score after_score changed before_json after_json",
   legacy_workspace_imports: "source completed_at counts_json",
   legacy_workspace_jobs: "old_id job_id",
   activity_control: "id paused paused_at reason pause_behavior",
+  application_answer_runs:
+    "id application_id task_id origin answered_attempt queued_at started_at cancelled_at dismissed",
   application_attempt_progress: "application_id attempt progress_json",
   application_details:
     "application_id attempt resume_artifact_json execution_json review_json authority_envelope_id profile_digest access_recheck",
@@ -133,6 +137,9 @@ const RELEASED_COLUMNS: Record<string, string> = {
     "id enabled cadence time_local daily_send_cap next_run_at last_run_at active_cycle_id updated_at",
   daily_run_cycles:
     "id trigger status phase started_at finished_at search_id found_count shortlisted_count applied_count sent_count needs_you_count skipped_blocked_employers_count skipped_cap_count error",
+  daily_run_shortlist: "job_id cycle_id",
+  daily_run_applications: "cycle_id application_id",
+  daily_run_preparations: "cycle_id job_id reason detail",
   ai_usage:
     "id request_id attempt created_at purpose provider model reasoning_effort input_tokens cached_input_tokens output_tokens reasoning_tokens estimated_cost_usd search_id site_id job_id application_id status",
   ai_provider_settings:
@@ -386,7 +393,7 @@ describe("job store schema", () => {
         INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,input,options_json,opened_at)
           VALUES (10,'question','notice','','','Notice period?','text','[]',1),
                  (20,'captcha','deleted','','https://example.test','Challenge','text','[]',1);
-        INSERT INTO needs_you_drafts VALUES (10,'Two weeks',0,1);
+        INSERT INTO needs_you_drafts(task_id,answer,remember,revision) VALUES (10,'Two weeks',0,1);
         DELETE FROM needs_you WHERE id=20;
       `);
       old.close();
@@ -681,6 +688,63 @@ it("reclassifies only legacy automated postedWithin-window hides to age_retentio
 });
 
 describe("legacy state startup reconciliation", () => {
+  it("repairs apply URLs on every open and protects canonical url and alias keys", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      try {
+        store.db.exec(`
+          INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url, apply_url)
+          VALUES (1, 'found', 1, 'Analyst', 'Spool', 'Remote', 1, 1, 'Board',
+                  ' HTTPS://Board.Example.Test/Login/ ', ' https://board.example.test/LOGin?next=/jobs/1#apply ');
+          INSERT INTO job_sightings (job_id, url, site, source_id, source_label, seen_at, apply_url)
+          VALUES (1, 'a', 'board', 'board', 'Board', 1, 'auth.example.test/start?redirect_uri=/jobs/1'),
+                 (1, 'b', 'board', 'board', 'Board', 1, 'https://board.example.test/jobs/1?next=/login/#/404');
+          INSERT INTO job_keys (key, job_id) VALUES
+            ('url:board.example.test/login', 1), ('alias:board.example.test/login', 1),
+            ('url:board.example.test/404', 1), ('alias:auth.example.test/start?next=/jobs/1', 1),
+            ('url:board.example.test/jobs/1', 1), ('alias:board.example.test/login-engineer', 1);
+        `);
+      } finally {
+        store.close();
+      }
+
+      for (let pass = 0; pass < 3; pass++) {
+        const reopened = openJobStore(file);
+        try {
+          expect(reopened.sql("SELECT apply_url FROM jobs").all()).toEqual([
+            { apply_url: null },
+          ]);
+          expect(
+            reopened
+              .sql("SELECT apply_url FROM job_sightings ORDER BY url")
+              .all(),
+          ).toEqual([
+            { apply_url: null },
+            {
+              apply_url: "https://board.example.test/jobs/1?next=/login/#/404",
+            },
+          ]);
+          expect(
+            reopened.sql("SELECT key FROM job_keys ORDER BY key").all(),
+          ).toEqual([
+            { key: "alias:board.example.test/login" },
+            { key: "alias:board.example.test/login-engineer" },
+            { key: "url:board.example.test/jobs/1" },
+            { key: "url:board.example.test/login" },
+          ]);
+          // A later write must still be repaired, then stay repaired.
+          if (pass === 0)
+            reopened.db.exec(`
+              UPDATE jobs SET apply_url = 'http://board.example.test/jobs/1?not_found=1';
+              INSERT INTO job_keys (key, job_id) VALUES ('alias:board.example.test/blog/1', 1);
+            `);
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  });
+
   it("preserves SPA route keys and rebuilds ordinary anchors on startup", () => {
     withFile((file) => {
       const host = "board.example.test";
@@ -2278,6 +2342,35 @@ describe("legacy state startup reconciliation", () => {
         } finally {
           reopened.close();
         }
+      }
+    });
+  });
+
+  it("upgrades the location trigger without expiring existing scores", () => {
+    withFile((file) => {
+      const initial = openJobStore(file);
+      const [id] = initial.saveFoundJobs({
+        searchId: null, jobs: [foundJob(91)],
+      }).added as [number];
+      initial.setFit([{ id, score: 75, summary: "Cached", reasons: [], gaps: [] }]);
+      const { sql } = initial.db.prepare(
+        "SELECT sql FROM sqlite_master WHERE name='listing_card_fit_stale'",
+      ).get() as {sql:string};
+      const original = sql.split("\n").filter(line=>!line.includes("employerPosting")).join("\n");
+      expect(original).not.toBe(sql);
+      initial.db.exec("DROP TRIGGER listing_card_fit_stale");
+      initial.db.exec(original);
+      initial.close();
+      const reopened = openJobStore(file);
+      try {
+        expect(reopened.getJob(id)).toMatchObject({fitStale:false,fitScore:75});
+        const posting = {title: "Data analyst", pageUrl: "https://example.test/listing", jobLocations:["Spain"]};
+        reopened.db.prepare(
+          "UPDATE job_details SET facts_json=json_set(facts_json,'$.employerPosting',json(?)) WHERE job_id=?"
+        ).run(JSON.stringify(posting),id);
+        expect(reopened.getJob(id)).toMatchObject({fitStale:true,fitScore:75});
+      } finally {
+        reopened.close();
       }
     });
   });

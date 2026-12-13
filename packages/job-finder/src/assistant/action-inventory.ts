@@ -138,13 +138,18 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
   {
     id: "profile.sources",
     screen: "Profile › Job sites",
-    action: "Add sites, turn them on or off",
+    action: "Compare recommendations, add sites, turn them on or off",
     channels: ["jobs:run"],
     coverage: tools(
       "list_sites",
+      "list_site_yield",
+      "list_source_leads",
       "get_site",
       "add_sites",
       "probe_job_sources",
+      "saved_jobs_by_url",
+      "recommend_job_sources",
+      "save_source_openings",
       "batch_manage_job_sources",
       "update_site",
       "remove_site",
@@ -182,14 +187,14 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     screen: "Find jobs",
     action: "Browse and filter found, hidden and shortlisted jobs",
     channels: [],
-    coverage: tools("list_jobs", "get_job"),
+    coverage: tools("list_jobs", "get_job", "read_job_locations"),
   },
   {
     id: "discovery.search",
     screen: "Find jobs",
     action: "Search with a few choices, and follow it",
     channels: [],
-    coverage: tools("start_search", "search_status"),
+    coverage: tools("start_search", "search_status", "daily_run_report"),
   },
   {
     id: "discovery.keep_reading",
@@ -280,7 +285,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     id: "apply.work",
     screen: "Shortlisted / Applications",
     action:
-      "Apply to one, selected, page or all shortlisted jobs with a ready resume; read, open or stop work",
+      "Apply to one, selected, page or all shortlisted jobs with ready or on-demand resumes, and read, open or stop work",
     channels: [
       "job-finder:apply-jobs",
       "job-finder:list-applications",
@@ -358,7 +363,13 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     screen: "Needs you",
     action: "Answer once, open the page and check completed browser steps",
     channels: ["needs-you:run"],
-    coverage: tools("answer_need", "open_need", "check_need"),
+    coverage: tools(
+      "answer_need",
+      "open_need",
+      "check_need",
+      "read_need_questions",
+      "suggest_need_answers",
+    ),
   },
 
   // Store commands are shared with Applications; their runtime tests exercise them over MCP.

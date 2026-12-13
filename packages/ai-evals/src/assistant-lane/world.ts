@@ -16,6 +16,7 @@ import { createApplicationStore } from "@nestor/db/applications";
 import { createNeedsYouCommandRunner } from "@nestor/job-finder/applications";
 import {
   needsYouCommandTools,
+  resumeReadResult,
   decideUnderGrants,
   AssistantToolError,
   type RunNeedsYouCommand,
@@ -604,6 +605,7 @@ function recordingPorts(
             approve_resume: ["action_approve_resumes"],
           },
           results: {
+            get_resume: resumeReadResult,
             list_shortlisted: (_page, input) => ({
               summary: "Matching shortlisted jobs.",
               data: assistantJobListPage(

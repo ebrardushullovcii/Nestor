@@ -410,171 +410,198 @@ async function setupUnmockedEnv(options: {
   };
 }
 
-it("P0 receipt-only check through real createApplyFormPreparer + runApplyAgent blocks waiting arming, fresh submit, and continuation click", async () => {
-  const verifyUrl = "https://replica.test/jobs/0/verify";
-  const rawPage = makeRawPage({
-    url: verifyUrl,
-    bodyText: "Enter the emailed code and press Verify & Submit.",
-    controls: [
-      {
-        index: 0,
-        tagName: "input",
-        inputType: "text",
-        role: "",
-        id: "otp",
-        name: "otp",
-        label: "Verification code",
-        groupLabel: "",
-        placeholder: "",
-        autocomplete: "one-time-code",
-        required: true,
-        invalid: false,
-        validationMessage: "",
-        disabled: false,
-        readOnly: false,
-        visible: true,
-        value: "123456",
-        checked: false,
-        multiple: false,
-        options: [],
-        selectedOptionLabel: "",
-        formIndex: 0,
-      },
-    ],
-    actions: [
-      {
-        index: 0,
-        label: "Verify & Submit",
-        submitsForm: true,
-        formIndex: 0,
-        disabled: false,
-        visible: true,
-      },
-    ],
-  });
-
-  const aiClient = scriptedAiClient([
-    // Try arming waiting continuation first.
-    {
-      name: "record_send_outcome",
-      args: {
-        sendCallId: "real_check_key_1",
-        outcome: "waiting",
-        evidence: "Verification input visible.",
-      },
-    },
-    // Try submit_application continuation press.
-    { name: "submit_application", id: "repress-check", args: { ref: "a0" } },
-    // Try raw click continuation press on verification submit button.
-    { name: "click", id: "click-verify-check", args: { ref: "a0" } },
-    // Now perform legitimate receipt-only check and settle to failed.
-    {
-      name: "record_send_investigation",
-      args: { channel: "employer_site", result: "no_receipt_observed" },
-    },
-    {
-      name: "record_send_outcome",
-      args: {
-        sendCallId: "real_check_key_1",
-        outcome: "failed",
-        evidence: "Employer applied list shows no submission.",
-      },
-    },
-    {
-      name: "finish",
-      args: {
-        reason: "Verified no submission on employer portal.",
-      },
-    },
-  ]);
-
-  const env = await setupUnmockedEnv({ rawPage, aiClient });
-  env.applications.applyJobs({ selection: { ids: [env.ids[0]!] } });
-  const row = env.applications.claimNext()!;
-  const identity = applicationIdentity(row.id, row.attempt);
-  const at = "2026-12-01T10:00:00.000Z";
-  const uncertain = SubmissionOutcomeRecordSchema.parse({
-    id: "out_real_check_1",
-    preflightId: "pf_real_check_1",
-    idempotencyKey: "real_check_key_1",
-    authorityEnvelopeId: "env_real_check_1",
-    authorityRevision: 1,
-    ...identity,
-    jobId: String(row.jobId),
-    outcome: "outcome_uncertain",
-    attemptedAt: at,
-    verifiedAt: null,
-    evidence: [
-      {
-        id: "ev_real_check_1",
-        kind: "employer_site_state",
-        observedAt: at,
-        destination: {
-          origin: "https://replica.test",
-          safePath: "/jobs/0/apply",
+it.each(["uncertain", "stopped", "closed"] as const)(
+  "P0 receipt-only check on %s through real createApplyFormPreparer + runApplyAgent blocks waiting arming, fresh submit, and continuation click",
+  async (state) => {
+    const verifyUrl = "https://replica.test/jobs/0/verify";
+    const rawPage = makeRawPage({
+      url: verifyUrl,
+      bodyText: "Enter the emailed code and press Verify & Submit.",
+      controls: [
+        {
+          index: 0,
+          tagName: "input",
+          inputType: "text",
+          role: "",
+          id: "otp",
+          name: "otp",
+          label: "Verification code",
+          groupLabel: "",
+          placeholder: "",
+          autocomplete: "one-time-code",
+          required: true,
+          invalid: false,
+          validationMessage: "",
+          disabled: false,
+          readOnly: false,
+          visible: true,
+          value: "123456",
+          checked: false,
+          multiple: false,
+          options: [],
+          selectedOptionLabel: "",
+          formIndex: 0,
         },
-        artifactRefId: null,
-        summary: "Uncertain initial send.",
+      ],
+      actions: [
+        {
+          index: 0,
+          label: "Verify & Submit",
+          submitsForm: true,
+          formIndex: 0,
+          disabled: false,
+          visible: true,
+        },
+      ],
+    });
+
+    const aiClient = scriptedAiClient([
+      // Try arming waiting continuation first.
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "real_check_key_1",
+          outcome: "waiting",
+          evidence: "Verification input visible.",
+        },
       },
-    ],
-    retry: { eligible: false, blockReason: "outcome_uncertain" },
-  });
-  // Seed real SQLite send_keys + send_outcomes via jobs.sql so guards resolves it.
-  const keyRecord = SubmissionIdempotencyRecordSchema.parse({
-    id: "sk_real_check_1",
-    idempotencyKey: uncertain.idempotencyKey,
-    preflightId: uncertain.preflightId,
-    authorityEnvelopeId: uncertain.authorityEnvelopeId,
-    authorityRevision: 1,
-    ...identity,
-    jobId: String(row.jobId),
-    status: "outcome_uncertain",
-    revision: 1,
-    createdAt: at,
-    updatedAt: at,
-    armedAt: at,
-    outcomeId: uncertain.id,
-    outcome: "outcome_uncertain",
-    revokedAt: null,
-  });
-  env.jobs
-    .sql(
-      `INSERT INTO send_keys (id, idempotency_key, preflight_id, value)
-       VALUES (?, ?, ?, ?)`,
-    )
-    .run(
-      keyRecord.id,
-      keyRecord.idempotencyKey,
-      keyRecord.preflightId,
-      JSON.stringify(keyRecord),
-    );
-  env.jobs
-    .sql(
-      `INSERT INTO send_outcomes (id, job_id, value)
-       VALUES (?, ?, ?)`,
-    )
-    .run(uncertain.id, String(row.jobId), JSON.stringify(uncertain));
-  env.applications.beginSubmission(row.id, row.attempt);
-  env.applications.recordSubmission(row.id, row.attempt, uncertain);
+      // Try submit_application continuation press.
+      { name: "submit_application", id: "repress-check", args: { ref: "a0" } },
+      // Try raw click continuation press on verification submit button.
+      { name: "click", id: "click-verify-check", args: { ref: "a0" } },
+      // Now perform legitimate receipt-only check and settle to failed.
+      {
+        name: "record_send_investigation",
+        args: { channel: "employer_site", result: "no_receipt_observed" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "real_check_key_1",
+          outcome: "failed",
+          evidence: "Employer applied list shows no submission.",
+        },
+      },
+      {
+        name: "finish",
+        args: {
+          reason: "Verified no submission on employer portal.",
+        },
+      },
+    ]);
 
-  const checkResult = await env.service.checkUncertainSend(row.id);
-
-  // Real browser session clickElement MUST NEVER have fired!
-  expect(env.clickElement).not.toHaveBeenCalled();
-  expect(env.authorizeSending).not.toHaveBeenCalled();
-  expect(checkResult).toMatchObject({
-    checked: true,
-    state: "failed",
-    outcome: "not_submitted",
-  });
-  const effective = await currentSendOutcomes(
-    env.guards,
-    await env.guards.listSubmissionOutcomeRecords({
+    const env = await setupUnmockedEnv({ rawPage, aiClient });
+    env.applications.applyJobs({ selection: { ids: [env.ids[0]!] } });
+    const row = env.applications.claimNext()!;
+    const identity = applicationIdentity(row.id, row.attempt);
+    const at = "2026-12-01T10:00:00.000Z";
+    const uncertain = SubmissionOutcomeRecordSchema.parse({
+      id: "out_real_check_1",
+      preflightId: "pf_real_check_1",
+      idempotencyKey: "real_check_key_1",
+      authorityEnvelopeId: "env_real_check_1",
+      authorityRevision: 1,
+      ...identity,
       jobId: String(row.jobId),
-    }),
-  );
-  expect(effective.map((o) => o.outcome)).toEqual(["not_submitted"]);
-});
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [
+        {
+          id: "ev_real_check_1",
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: {
+            origin: "https://replica.test",
+            safePath: "/jobs/0/apply",
+          },
+          artifactRefId: null,
+          summary: "Uncertain initial send.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    // Seed real SQLite send_keys + send_outcomes via jobs.sql so guards resolves it.
+    const keyRecord = SubmissionIdempotencyRecordSchema.parse({
+      id: "sk_real_check_1",
+      idempotencyKey: uncertain.idempotencyKey,
+      preflightId: uncertain.preflightId,
+      authorityEnvelopeId: uncertain.authorityEnvelopeId,
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      status: "outcome_uncertain",
+      revision: 1,
+      createdAt: at,
+      updatedAt: at,
+      armedAt: at,
+      outcomeId: uncertain.id,
+      outcome: "outcome_uncertain",
+      revokedAt: null,
+    });
+    env.jobs
+      .sql(
+        `INSERT INTO send_keys (id, idempotency_key, preflight_id, value)
+       VALUES (?, ?, ?, ?)`,
+      )
+      .run(
+        keyRecord.id,
+        keyRecord.idempotencyKey,
+        keyRecord.preflightId,
+        JSON.stringify(keyRecord),
+      );
+    env.jobs
+      .sql(
+        `INSERT INTO send_outcomes (id, job_id, value)
+       VALUES (?, ?, ?)`,
+      )
+      .run(uncertain.id, String(row.jobId), JSON.stringify(uncertain));
+    env.applications.beginSubmission(row.id, row.attempt);
+    env.applications.recordSubmission(row.id, row.attempt, uncertain);
+
+    if (state !== "uncertain") {
+      env.jobs
+        .sql(
+          "UPDATE applications SET state='stopped', posting_closed=? WHERE id=?",
+        )
+        .run(Number(state === "closed"), row.id);
+      env.jobs
+        .sql("UPDATE tracker SET archived_at=123 WHERE job_id=?")
+        .run(row.jobId);
+    }
+    const checkResult = await env.service.checkUncertainSend(row.id);
+    if (state !== "uncertain") {
+      expect(
+        env.jobs
+          .sql("SELECT archived_at FROM tracker WHERE job_id=?")
+          .get(row.jobId),
+      ).toEqual({ archived_at: 123 });
+      expect(env.applications.getApplication(row.id)).toMatchObject({
+        state,
+        attempt: row.attempt,
+      });
+      expect((await env.service.checkUncertainSend(row.id)).checked).toBe(
+        false,
+      );
+    }
+
+    // Real browser session clickElement MUST NEVER have fired!
+    expect(env.clickElement).not.toHaveBeenCalled();
+    expect(env.authorizeSending).not.toHaveBeenCalled();
+    expect(checkResult).toMatchObject({
+      checked: true,
+      state: state === "uncertain" ? "failed" : state,
+      outcome: "not_submitted",
+    });
+    const effective = await currentSendOutcomes(
+      env.guards,
+      await env.guards.listSubmissionOutcomeRecords({
+        jobId: String(row.jobId),
+      }),
+    );
+    expect(effective.map((o) => o.outcome)).toEqual(["not_submitted"]);
+  },
+);
 
 it("P1 end-to-end scripted flow: uncertain press -> record_send_investigation -> record_send_outcome(failed) -> finish(own_browser) leaves 0 uncertain keys, state=needs_you/blocked, and Profile Name+Email on reviewCard", async () => {
   // Form has ONLY Location input (no editable Full Name / Email inputs, simulating OAuth pre-fill).

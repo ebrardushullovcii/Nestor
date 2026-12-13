@@ -296,7 +296,10 @@ export function ProfileDiscoveryTargetRow(
             {error}
           </p>
         ) : null}
-        <ProfileSiteYieldCard metrics={props.yieldMetrics} />
+        <ProfileSiteYieldCard
+          metrics={props.yieldMetrics}
+          siteLabel={site.label}
+        />
         <div
           className="min-w-0"
           onBlur={() => {

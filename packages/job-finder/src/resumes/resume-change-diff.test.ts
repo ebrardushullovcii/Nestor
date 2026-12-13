@@ -1,10 +1,15 @@
 import {
+  buildGroundedResumeRewriteModelPayload,
   completeTailoredResumeDraft,
   createDeterministicJobFinderAiClient,
+  createJobFinderAiClientFromEnvironment,
+  createOpenAiCompatibleJobFinderAiClient,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
+  CandidateProjectSchema,
   JobDetailSchema,
+  ResumeDraftSchema,
   ResumeTemplateDefinitionSchema,
   type FoundJob,
   type ResumeLevel,
@@ -12,6 +17,7 @@ import {
 import { createResumeStore, openJobStore } from "@nestor/db/job-store";
 import { describe, expect, it, vi } from "vitest";
 
+import { buildResumeRenderDocument } from "../internal/resume-workspace-helpers";
 import { createSeed } from "../test-fixtures";
 import {
   TAILOR_APPLIED_NOTE_SOURCE_ID,
@@ -71,10 +77,7 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
       applyEligible: true,
     });
 
-    const contextsByMode = new Map<
-      Exclude<ResumeLevel, "original">,
-      unknown
-    >();
+    const contextsByMode = new Map<Exclude<ResumeLevel, "original">, unknown>();
     const reasonCountsByMode = new Map<
       Exclude<ResumeLevel, "original">,
       number
@@ -181,6 +184,493 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
     expect(reasonCountsByMode.get("aggressive")).toBeGreaterThanOrEqual(3);
   });
 
+  it.each(["light", "tailored", "aggressive"] as const)(
+    "%s keeps short edits, distinct lines with shared sources, and review citations out of the PDF",
+    async (level) => {
+      const seed = createSeed();
+      const job = makeTestJob(seed);
+      const role = seed.profile.experiences[0]!;
+      role.summary = "A longer baseline summary for this role.";
+      role.ownershipScope = "Owned the retry service.";
+      role.peopleManagementScope = "Individual contributor.";
+      role.achievements = [
+        "Cut retries by 8%.",
+        "Cut latency by 15%.",
+        "Wrote documentation.",
+      ];
+      const ids = role.achievements.map(
+        (_, i) => `experience:${role.id}:achievement:${i}`,
+      );
+      seed.profile.projects = [
+        CandidateProjectSchema.parse({
+          id: "show",
+          name: "Trace Viewer",
+          summary: "Traced retries.",
+          outcome: "In pilot.",
+          skills: ["Go"],
+        }),
+        CandidateProjectSchema.parse({
+          id: "hide",
+          name: "Old project",
+          summary: "Saved for later.",
+          skills: [],
+        }),
+      ];
+      const template = ResumeTemplateDefinitionSchema.parse({
+        id: seed.settings.resumeTemplateId,
+        label: "Classic",
+        description: "Classic layout",
+        density: "balanced",
+        applyEligible: true,
+      });
+      const shortSummary = "Built retry tooling.";
+      const result = await writeResume(
+        {
+          aiClient: {
+            ...createDeterministicJobFinderAiClient(),
+            createResumeDraft: (request) => {
+              const sparse = completeTailoredResumeDraft(
+                {
+                  experienceEntries: [
+                    {
+                      profileRecordId: role.id,
+                      summary: { text: shortSummary, evidenceRefs: [ids[0]] },
+                    },
+                  ],
+                },
+                request,
+              );
+              expect(
+                sparse.experienceEntries.find(
+                  (entry) => entry.profileRecordId === role.id,
+                )?.summary,
+              ).toBe(shortSummary);
+              return Promise.resolve(
+                completeTailoredResumeDraft(
+                  {
+                    summary: {
+                      text: "Engineer building reliable services.",
+                      jobRef: "keySkills:0",
+                      evidenceRefs: [
+                        "profile:summary",
+                        `experience:${role.id}:ownershipScope`,
+                        `experience:${role.id}:peopleManagementScope`,
+                      ],
+                    },
+                    experienceEntries: [
+                      {
+                        profileRecordId: role.id,
+                        summary: { text: shortSummary, evidenceRefs: [ids[0]] },
+                        bullets: [
+                          {
+                            text: "Reduced retries by 8% and latency by 15%.",
+                            jobRef: "responsibilities:0",
+                            evidenceRefs: ids.slice(0, 2),
+                            sourceAchievementIds: ids.slice(0, 2),
+                            inferred: true,
+                          },
+                          {
+                            text: "Instrumented retry paths.",
+                            jobRef: "responsibilities:99",
+                            evidenceRefs: ["unresolved"],
+                            sourceAchievementIds: [ids[0]],
+                          },
+                        ],
+                      },
+                    ],
+                    projectEntries: [
+                      {
+                        profileRecordId: "show",
+                        outcome: {
+                          text: "Piloted the viewer.",
+                          evidenceRefs: ["project:show:outcome"],
+                        },
+                      },
+                      { profileRecordId: "hide", hidden: true },
+                    ],
+                  },
+                  request,
+                ),
+              );
+            },
+          },
+          documentManager: {
+            listResumeTemplates: () => [template],
+            renderResumeArtifact: () =>
+              Promise.resolve({
+                format: "pdf",
+                fileName: "resume.pdf",
+                storagePath: null,
+                pageCount: 1,
+              }),
+          },
+        },
+        {
+          profile: seed.profile,
+          settings: seed.settings,
+          searchPreferences: seed.searchPreferences,
+          level,
+          job,
+        },
+      );
+      const draft = ResumeDraftSchema.parse(JSON.parse(JSON.stringify(result)));
+      const entry = draft.sections
+        .find((s) => s.kind === "experience")!
+        .entries.find((item) => item.profileRecordId === role.id)!;
+      expect(entry.summary).toBe(shortSummary);
+      expect(entry.bullets.map((bullet) => bullet.included)).toEqual([
+        true,
+        true,
+        false,
+      ]);
+      expect(new Set(entry.bullets.map((bullet) => bullet.id)).size).toBe(3);
+      const line = draft.writerReview!.lines.find(
+        (item) => item.fieldId === entry.bullets[0]!.id,
+      );
+      expect(line).toMatchObject({
+        inferred: true,
+        evidenceRefs: ids.slice(0, 2),
+        jobRefs: ["responsibilities:0"],
+      });
+      expect(
+        entry.bullets[0]!.sourceRefs.find(
+          (ref) => ref.sourceId === "tailor_base:bullet",
+        )?.snippet,
+      ).toBe(role.achievements.slice(0, 2).join("\n"));
+      expect(draft.writerReview!.sources.map((item) => item.text)).toEqual(
+        expect.arrayContaining([
+          role.achievements[0],
+          role.achievements[1],
+          job.facts.responsibilities[0],
+          "In pilot.",
+          "Owned the retry service.",
+          "Individual contributor.",
+        ]),
+      );
+      expect(
+        draft.writerReview!.sources.some((item) => item.id === "unresolved"),
+      ).toBe(false);
+      const projects = draft.sections.find(
+        (s) => s.kind === "projects",
+      )!.entries;
+      expect(
+        projects.find((item) => item.profileRecordId === "hide"),
+      ).toMatchObject({ included: false, summary: "Saved for later." });
+      const visible = projects.find((item) => item.profileRecordId === "show")!;
+      expect(visible.summary).toContain("Piloted the viewer.");
+      expect(
+        visible.sourceRefs.find(
+          (ref) => ref.sourceId === "tailor_base:entry_summary",
+        )?.snippet,
+      ).toBe("Traced retries.\nIn pilot.\nGo");
+      const pdf = JSON.stringify(
+        buildResumeRenderDocument(seed.profile, draft),
+      );
+      expect(pdf).toContain("Instrumented retry paths.");
+      expect(pdf).not.toContain("Saved for later.");
+      expect(pdf).not.toContain("writerReview");
+      expect(pdf).not.toContain("responsibilities:0");
+    },
+  );
+
+  it.each(["production", "direct"] as const)(
+    "%s writer changes only the named field on a manually edited draft",
+    async (path) => {
+      const seed = createSeed();
+      const job = makeTestJob(seed);
+      const inputs = {
+        profile: seed.profile,
+        job,
+        level: "tailored" as const,
+        settings: seed.settings,
+        searchPreferences: seed.searchPreferences,
+      };
+      const template = ResumeTemplateDefinitionSchema.parse({
+        id: seed.settings.resumeTemplateId,
+        label: "Classic",
+        description: "Classic layout",
+        density: "balanced",
+        applyEligible: true,
+      });
+      const renderResumeArtifact = vi
+        .fn<ResumeWriterDeps["documentManager"]["renderResumeArtifact"]>()
+        .mockResolvedValue({
+          format: "pdf",
+          fileName: "synthetic.pdf",
+          storagePath: null,
+          pageCount: 1,
+        });
+      const documentManager = {
+        listResumeTemplates: () => [template],
+        renderResumeArtifact,
+      };
+      const role = seed.profile.experiences[0]!;
+      const currentDraft = (await writeResume(
+        {
+          aiClient: {
+            ...createDeterministicJobFinderAiClient(),
+            createResumeDraft: (input) =>
+              Promise.resolve(
+                completeTailoredResumeDraft(
+                  {
+                    summary: {
+                      text: "Old opening.",
+                      evidenceRefs: ["profile:summary"],
+                    },
+                    experienceEntries: [
+                      {
+                        profileRecordId: role.id,
+                        bullets: [
+                          {
+                            text: "A selected accomplishment.",
+                            evidenceRefs: ["profile:summary"],
+                          },
+                        ],
+                      },
+                    ],
+                    coreSkills: ["TypeScript", "Kubernetes"],
+                  },
+                  input,
+                ),
+              ),
+          },
+          documentManager,
+        },
+        inputs,
+      ))!;
+      currentDraft.identity!.headline = "My chosen headline";
+      currentDraft.sections.find(
+        (s) => s.kind === "experience",
+      )!.entries[0]!.bullets[0]!.text = "Kept my manual edit.";
+      currentDraft.sections.find((s) => s.kind === "skills")!.bullets[0]!.text =
+        "Manually edited skill";
+      currentDraft.writtenLanguage = "English";
+      const before = buildResumeRenderDocument(seed.profile, currentDraft);
+      const expected = structuredClone(before);
+      const replacement =
+        "Built reliable backend services. Reduced retry load.";
+      expected.sections.find((s) => s.kind === "summary")!.text = replacement;
+      const requests: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_url: unknown, init: RequestInit) => {
+          if (typeof init.body !== "string")
+            throw new Error("Expected a JSON request");
+          requests.push(init.body);
+          const fieldId =
+            path === "production" && requests.length === 1
+              ? "stale_field"
+              : "section_summary:text";
+          const args = JSON.stringify({
+            edits: [
+              {
+                fieldId,
+                text: replacement,
+                jobRef: "responsibilities:0",
+                evidenceRefs: ["profile:summary"],
+              },
+            ],
+          });
+          const message =
+            path === "direct"
+              ? { content: args }
+              : {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: `revision_${requests.length}`,
+                      type: "function",
+                      function: {
+                        name: "edit_current_resume",
+                        arguments: args,
+                      },
+                    },
+                  ],
+                };
+          return Promise.resolve(Response.json({ choices: [{ message }] }));
+        }),
+      );
+      try {
+        const aiClient =
+          path === "direct"
+            ? createOpenAiCompatibleJobFinderAiClient({
+                apiKey: "synthetic-key",
+                baseUrl: "https://model.example.test/v1",
+                model: "test-model",
+                label: "Writer",
+              })
+            : createJobFinderAiClientFromEnvironment({
+                NESTOR_AI_API_KEY: "synthetic-key",
+                NESTOR_AI_BASE_URL: "https://model.example.test/v1",
+                NESTOR_AI_MODEL: "test-model",
+                NESTOR_AI_API_MODE: "chat_completions",
+              });
+        const result = (await writeResume(
+          { aiClient, documentManager },
+          {
+            ...inputs,
+            currentDraft,
+            rewriteNote:
+              "Keep all other sections and my headline. Rewrite only the summary.",
+          },
+        ))!;
+        expect(requests[0]).toContain("Kept my manual edit.");
+        expect(requests[0]).toContain("edit_current_resume");
+        expect(requests[0]).toContain(
+          "Match the language and voice of the surrounding resume",
+        );
+        expect(requests[0]).toContain("drop secondary examples and setup");
+        expect(requests[0]).toContain(
+          `Choose the strongest accomplishments for ${job.title}`,
+        );
+        expect(requests[0]).not.toContain("writerReview");
+        if (path === "production") {
+          expect(requests[0]).toContain(
+            "Never pad the opening or pack separate achievements",
+          );
+          expect(requests[1]).toContain("Unknown resume field");
+          expect(requests).toHaveLength(2);
+          expect(renderResumeArtifact).toHaveBeenCalledOnce();
+          expect(renderResumeArtifact.mock.calls[0]![0].renderDocument).toEqual(
+            expected,
+          );
+          const names = (
+            JSON.parse(requests[0]!) as {
+              tools: Array<{ function: { name: string } }>;
+            }
+          ).tools.map((t) => t.function.name);
+          expect(names).toContain("edit_current_resume");
+          expect(names).toContain("compose_resume_proposal");
+        }
+        expect(buildResumeRenderDocument(seed.profile, result)).toEqual(
+          expected,
+        );
+        expect(result.writerReview?.lastRevision).toEqual([
+          {
+            fieldId: "section_summary:text",
+            before: "Old opening.",
+            after: replacement,
+          },
+        ]);
+        expect(buildResumeRenderDocument(seed.profile, currentDraft)).toEqual(
+          before,
+        );
+        expect(result.writerReview?.lines).toContainEqual(
+          expect.objectContaining({
+            fieldId: "section_summary:text",
+            writtenText: replacement,
+          }),
+        );
+        expect(result.writerReview?.lines).toContainEqual(
+          expect.objectContaining({
+            writtenText: "A selected accomplishment.",
+          }),
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("can fill fields cleared in the editor, edit the printed date and keep original citations across another revision", async () => {
+    const seed = createSeed();
+    const inputs = {
+      ...seed,
+      job: makeTestJob(seed),
+      level: "tailored" as const,
+    };
+    const roleId = `experience_${seed.profile.experiences[0]!.id}`;
+    const deps: ResumeWriterDeps = {
+      documentManager: {
+        listResumeTemplates: () => [],
+        renderResumeArtifact: vi.fn(),
+      },
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        createResumeDraft: (request) => {
+          const proposal = request.currentResume
+            ? {
+                edits: [
+                  { fieldId: "headline", text: "New headline" },
+                  { fieldId: "section_summary:text", text: "New summary." },
+                  { fieldId: `${roleId}:summary`, text: "A revised role." },
+                  { fieldId: `${roleId}:dateRange`, text: "2020 – present" },
+                ],
+              }
+            : {
+                summary: {
+                  text: "Original opening.",
+                  evidenceRefs: ["profile:summary"],
+                  jobRef: "description",
+                },
+              };
+          if (request.currentResume) {
+            expect
+              .soft(request.currentResume.editableFieldIds)
+              .toEqual(
+                expect.arrayContaining([
+                  "headline",
+                  "section_summary:text",
+                  `${roleId}:summary`,
+                  `${roleId}:dateRange`,
+                ]),
+              );
+          }
+          return Promise.resolve(
+            completeTailoredResumeDraft(proposal, request),
+          );
+        },
+      },
+    };
+    const currentDraft = (await writeResume(deps, inputs))!;
+    currentDraft.identity!.headline = null;
+    currentDraft.sections.find((s) => s.kind === "summary")!.text = null;
+    const role = currentDraft.sections
+      .flatMap((s) => s.entries)
+      .find((r) => r.id === roleId)!;
+    role.summary = null;
+    role.dateRange = null;
+    const revised = ResumeDraftSchema.parse(
+      await writeResume(deps, {
+        ...inputs,
+        currentDraft,
+        rewriteNote: "Fill the empty fields and format the date.",
+      }),
+    );
+    const rendered = buildResumeRenderDocument(seed.profile, revised);
+    expect(rendered.headline).toBe("New headline");
+    expect(rendered.sections.find((s) => s.kind === "summary")!.text).toBe(
+      "New summary.",
+    );
+    expect(
+      rendered.sections.flatMap((s) => s.entries).find((r) => r.id === roleId),
+    ).toMatchObject({
+      summary: "A revised role.",
+      dateRange: "2020 – present",
+    });
+    expect(revised.writerReview?.lastRevision).toHaveLength(4);
+    expect(revised.writerReview?.lines).toContainEqual(
+      expect.objectContaining({
+        writtenText: "Original opening.",
+        evidenceRefs: ["profile:summary"],
+        jobRefs: ["description"],
+      }),
+    );
+    const again = ResumeDraftSchema.parse(
+      await writeResume(deps, {
+        ...inputs,
+        currentDraft: revised,
+        rewriteNote: "Keep this wording.",
+      }),
+    );
+    expect(again.writerReview?.lastRevision).toEqual([]);
+    expect(again.writerReview?.sources).toEqual(revised.writerReview?.sources);
+    expect(again.sections.flatMap((section) => section.entries)).toEqual(
+      revised.sections.flatMap((section) => section.entries),
+    );
+    expect(buildResumeRenderDocument(seed.profile, again)).toEqual(rendered);
+  });
+
   it("forwards Regenerate with note straight to the writer via persisted draft_json and clears it after finish", async () => {
     const store = openJobStore(":memory:");
     const seed = createSeed();
@@ -218,12 +708,18 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
     const createResumeDraft = vi.fn<JobFinderAiClient["createResumeDraft"]>(
       (request) => {
         receivedNotes.push(request.researchContext?.priorityThemes as string[]);
-        const base = completeTailoredResumeDraft({}, request);
-        return Promise.resolve({
-          ...base,
-          summary:
-            "Staff engineer specializing in Kubernetes reliability and concise executive communication.",
-        });
+        return Promise.resolve(
+          completeTailoredResumeDraft(
+            {
+              summary: {
+                text: "Staff engineer specializing in Kubernetes reliability and concise executive communication.",
+                evidenceRefs: ["profile:summary"],
+                jobRef: "description",
+              },
+            },
+            request,
+          ),
+        );
       },
     );
 
@@ -294,7 +790,13 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
       resumes.finishWriting(jobId!, initialDraft, lease);
 
       const stored = service.get(jobId!).resume!;
-      const note = "Emphasize Kubernetes reliability and keep it to one page.";
+      const note = "Emphasize Kubernetes reliability and keep it to one page. "
+        .repeat(14)
+        .trim();
+      const manual = "Retain this manual correction.";
+      stored.draft!.sections.find(
+        (section) => section.kind === "summary",
+      )!.text = manual;
       const notedDraft = attachUserRewriteNoteToDraft(stored.draft!, note);
       expect(extractUserRewriteNoteFromDraft(notedDraft)).toBe(note);
       service.saveDraft(jobId!, notedDraft, stored.updatedAt, true);
@@ -309,7 +811,29 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
       });
 
       expect(receivedNotes[0]?.[0]).toContain(note);
+      const revision = createResumeDraft.mock.calls.at(-1)![0];
+      expect(
+        revision.currentResume?.sections.find(
+          (section) => section.kind === "summary",
+        )?.text,
+      ).toBe(manual);
+      const payload = buildGroundedResumeRewriteModelPayload(revision);
+      expect(payload.currentResume).toEqual(revision.currentResume);
+      expect(JSON.stringify(payload.groundingEvidence)).not.toContain(manual);
+      expect(JSON.stringify(payload.currentResume)).not.toContain("sourceRefs");
+      expect(createResumeDraft.mock.calls[0]![0].currentResume).toBeUndefined();
       const finished = service.get(jobId!).resume!.draft!;
+      expect(finished.writerReview?.lines[0]).toMatchObject({
+        fieldId: "section_summary:text",
+        jobRefs: ["description"],
+        evidenceRefs: ["profile:summary"],
+      });
+      expect(finished.writerReview?.sources).toContainEqual(
+        expect.objectContaining({
+          id: "job:description",
+          text: found.description,
+        }),
+      );
       // Pending rewrite note is consumed; applied note is recorded cleanly.
       expect(extractUserRewriteNoteFromDraft(finished)).toBeNull();
       const appliedRef = finished.sections[0]?.sourceRefs.find(
@@ -345,6 +869,12 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
     );
     expect(context.companyNotes[0]).toContain(
       "Trim the 2019 internship to 1 bullet.",
+    );
+    expect(context.priorityThemes.slice(1).join(" ")).toContain(
+      "a different example",
+    );
+    expect(context.priorityThemes.slice(1).join(" ")).toContain(
+      "work this employer needs done",
     );
     expect(context.domainVocabulary).toEqual(["Go", "PostgreSQL"]);
   });

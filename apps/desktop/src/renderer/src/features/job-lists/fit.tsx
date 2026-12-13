@@ -11,13 +11,18 @@ const METER_STEPS = [1, 2, 3, 4] as const;
  * ●○○○ weak. A filled mark is a pine dot and an empty one a ring, so the
  * step reads by shape and count in grayscale, never by hue.
  */
-export function FitMeter(props: { level: FitLevel; size?: "row" | "detail" }) {
+export function FitMeter(props: {
+  level: FitLevel;
+  size?: "row" | "detail";
+  className?: string;
+}) {
   return (
     <span
       aria-hidden="true"
       className={cn(
         "inline-flex shrink-0 items-center",
         props.size === "detail" ? "gap-1" : "gap-0.5",
+        props.className,
       )}
       data-fit-meter={props.level}
     >
@@ -54,6 +59,9 @@ export function Fit(props: {
   const fit = describeFit(props.score, props.stage);
   const label = props.stale ? "Earlier score" : fit.label;
   const detail = props.size === "detail";
+  // A previous score must stay visibly qualified even where the row has
+  // room for only two words. Drop the dots before losing that distinction.
+  const earlierInRow = props.stale && !detail && props.labelClassName;
   if (props.score === null)
     return (
       <span
@@ -89,7 +97,11 @@ export function Fit(props: {
       </span>
       {/* Heard as "92, Strong fit", not "92Strong fit". */}
       <span className="sr-only">, </span>
-      <FitMeter level={fit.level} size={props.size ?? "row"} />
+      <FitMeter
+        className={cn(earlierInRow && "hidden @xs/row:inline-flex")}
+        level={fit.level}
+        size={props.size ?? "row"}
+      />
       <span
         className={cn(
           "text-foreground-soft",
@@ -97,9 +109,16 @@ export function Fit(props: {
             ? "text-(length:--text-description) font-medium"
             : "text-(length:--text-small)",
           !props.stale && props.labelClassName,
+          earlierInRow && "order-first @xs/row:order-none",
         )}
       >
-        {label}
+        {earlierInRow ? (
+          <>
+            Earlier<span className={props.labelClassName}> score</span>
+          </>
+        ) : (
+          label
+        )}
       </span>
     </span>
   );

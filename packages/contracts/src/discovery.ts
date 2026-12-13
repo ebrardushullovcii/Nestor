@@ -1,3 +1,7 @@
+import {
+  EmployerPageLocationEvidenceSchema,
+  PostingDateEvidenceSchema,
+} from "./jobs";
 import { CurrentApplicationFieldBindingSchema } from "./profile";
 import {
   ApplyAgentTimingSchema,
@@ -1164,7 +1168,13 @@ export const RejectedListingSchema = z.object({
   category: ListingRejectionCategorySchema,
   reason: NonEmptyStringSchema,
 });
+/** The reader supplies the words. The browser or HTTP reader supplies the observed URL. */
+export const EmployerPageLocationQuoteSchema =
+  EmployerPageLocationEvidenceSchema.omit({
+    pageUrl: true,
+  });
 export const JobPostingSchema = z.object({
+  employerPageLocation: EmployerPageLocationEvidenceSchema.optional(),
   needsRenderedPage: z.boolean().optional(),
   searchRejection: z
     .object({
@@ -1197,6 +1207,7 @@ export const JobPostingSchema = z.object({
   easyApplyEligible: z.boolean(),
   postedAt: IsoDateTimeSchema.nullable().default(null),
   postedAtText: NonEmptyStringSchema.nullable().default(null),
+  postingDateEvidence: PostingDateEvidenceSchema.optional(),
   providerUpdatedAt: IsoDateTimeSchema.nullable().default(null),
   discoveredAt: IsoDateTimeSchema,
   firstSeenAt: IsoDateTimeSchema.nullable().default(null),
@@ -1236,6 +1247,18 @@ export const JobPostingSchema = z.object({
   benefits: z.array(NonEmptyStringSchema).default([]),
 });
 export type JobPosting = z.infer<typeof JobPostingSchema>;
+
+/** A detail read may replace an earlier card for the same URL in a checkpoint. */
+export function postingDateEvidenceOf(
+  job: JobPosting,
+): JobPosting["postingDateEvidence"] {
+  if (job.postingDateEvidence || !job.postedAtText)
+    return job.postingDateEvidence;
+  const quote = { text: job.postedAtText, observedAt: job.discoveredAt };
+  return job.listingDetailFetch?.outcome === "enriched"
+    ? { detail: quote }
+    : { card: quote };
+}
 
 // ---------------------------------------------------------------------------
 // Listing evidence depth
@@ -2639,6 +2662,38 @@ export type DiscoverySourceHealthSummary = z.infer<
   typeof DiscoverySourceHealthSummarySchema
 >;
 
+/** Observations the navigator can use again, including cards without a URL. */
+export const DeferredDiscoveryWorkSchema = z
+  .object({
+    nextStep: z.string(),
+    url: z.string().optional(),
+    cursor: z.string().optional(),
+    filters: z.array(z.string()).optional(),
+    control: z.string().optional(),
+    title: z.string().optional(),
+    company: z.string().optional(),
+    location: z.string().optional(),
+    sourceJobId: z.string().optional(),
+    covered: z.string().optional(),
+  })
+  .strict();
+export type DeferredDiscoveryWork = z.infer<typeof DeferredDiscoveryWorkSchema>;
+
+/** Historical facts only. Never feed these pages to the current run's skip log. */
+export const PriorSearchCoverageSchema = z.object({
+  savedAt: z.string(),
+  currentUrl: z.string(),
+  visitedUrls: z.array(z.string()),
+  collected: z.number(),
+  pagesRead: z.number().optional(),
+  notes: z.array(z.string()),
+  indexPages: z.array(
+    z.object({ url: z.string(), links: z.array(z.string()) }),
+  ),
+  unreadPages: z.array(z.object({ url: z.string(), parts: z.number() })),
+});
+export type PriorSearchCoverage = z.infer<typeof PriorSearchCoverageSchema>;
+
 export interface BrowserAgentRunCheckpoint {
   revision: number;
   savedAt: string;
@@ -2653,6 +2708,8 @@ export interface BrowserAgentRunCheckpoint {
   collectedEarlier?: number | undefined;
   visitedUrls: string[];
   remainingWork?: string[] | undefined;
+  deferredWork?: DeferredDiscoveryWork[] | undefined;
+  priorCoverage?: PriorSearchCoverage | undefined;
   unreadPages?: { url: string; parts: number }[] | undefined;
   phaseEvidence: z.infer<typeof SourceDebugPhaseEvidenceSchema>;
 }
@@ -2671,6 +2728,8 @@ export const BrowserAgentRunCheckpointSchema: z.ZodType<
   collectedEarlier: z.number().int().nonnegative().optional(),
   visitedUrls: z.array(UrlStringSchema).default([]),
   remainingWork: z.array(z.string()).optional(),
+  deferredWork: z.array(DeferredDiscoveryWorkSchema).optional(),
+  priorCoverage: PriorSearchCoverageSchema.optional(),
   unreadPages: z
     .array(
       z.object({ url: UrlStringSchema, parts: z.number().int().positive() }),

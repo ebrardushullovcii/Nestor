@@ -212,6 +212,107 @@ it("executes a Needs you answer directly through the shared command runner", asy
   }
 });
 
+it("presents proposed answers against live question and role pairs without writing anything", async () => {
+  const question = {
+    taskId: 2,
+    applicationId: 3,
+    attempt: 1,
+    jobId: 4,
+    openedAt: "2026-01-01T00:00:00.000Z",
+    title: "Designer",
+    company: "North",
+    location: "Remote",
+    prompt: "Notice?",
+    fieldPrompts: ["Notice?"],
+    input: "text",
+    options: [],
+    scope: { country: "", siteOrigin: "" },
+    hasDraft: false,
+  };
+  const second = {
+    ...question,
+    applicationId: 6,
+    jobId: 12,
+    title: "Developer",
+  };
+  const omitted = { ...question, applicationId: 7, jobId: 14 };
+  const run = vi.fn(() => Promise.resolve([question, second, omitted]));
+  const ctx = context();
+  const mcp = await connectAssistantMcp(
+    needsYouCommandTools(run as unknown as RunNeedsYouCommand),
+    ctx,
+  );
+  try {
+    const tool = mcp.tools.find((t) => t.name === "suggest_need_answers")!;
+    const suggestion = {
+      taskId: 2,
+      applicationId: 3,
+      answer: "One month",
+      evidence: "Profile availability",
+    };
+    const result = await tool.execute(
+      { suggestions: [{ ...suggestion, additionalApplicationIds: [6, 3, 8] }] },
+      ctx,
+    );
+    expect(run).toHaveBeenCalledExactlyOnceWith("read_need_questions", {
+      taskIds: [2],
+    });
+    expect(result.parts).toEqual([
+      {
+        type: "suggested_answers",
+        suggestions: [
+          { ...question, ...suggestion, sharedFromApplicationId: 3 },
+          {
+            ...second,
+            answer: suggestion.answer,
+            evidence: suggestion.evidence,
+            sharedFromApplicationId: 3,
+          },
+        ],
+      },
+    ]);
+    expect(result.data).toMatchObject({
+      offered: 2,
+      unavailable: [{ taskId: 2, applicationId: 8 }],
+    });
+  } finally {
+    await mcp.close();
+  }
+});
+
+it.each([
+  ["needs_you", true, "queued"],
+  ["running", false, "checking"],
+  ["failed", false, "failed"],
+  ["needs_you", false, "open"],
+] as const)(
+  "describes a %s browser step with pending=%s without asking for another check",
+  async (state, checkPending, status) => {
+    const run = vi.fn((name: string) =>
+      Promise.resolve(
+        name === "check_need"
+          ? false
+          : { checkPending, applications: [{ id: 2, state }] },
+      ),
+    );
+    const ctx = context();
+    const mcp = await connectAssistantMcp(
+      needsYouCommandTools(run as unknown as RunNeedsYouCommand),
+      ctx,
+    );
+    try {
+      const result = await mcp.tools
+        .find((t) => t.name === "check_need")!
+        .execute({ id: 4 }, ctx);
+      expect(run).toHaveBeenLastCalledWith("get_need", { id: 4 });
+      expect(result.data).toMatchObject({ status });
+      expect(result.summary).not.toContain("then check again");
+    } finally {
+      await mcp.close();
+    }
+  },
+);
+
 function context(): AssistantToolContext {
   return {
     session: { assertCurrent: vi.fn(), signal: new AbortController().signal },

@@ -13,6 +13,8 @@ import {
   CandidateExperienceSchema,
   ProfileSetupStateSchema,
   ResumeImportRunSchema,
+  type AiProviderControlState,
+  type DesktopAiBridge,
   type DesktopJobsBridge,
   type DesktopProfileWorkflowBridge,
   type ProfileWorkflowCommand,
@@ -124,6 +126,7 @@ function renderSetup() {
         element: <StoredProfileSetupScreen />,
       },
       { path: "/job-finder/discovery", element: <FindJobsScreen /> },
+      { path: "/job-finder/settings", element: <p>Settings opened</p> },
       { path: "*", element: <p>Elsewhere</p> },
     ],
     { initialEntries: ["/job-finder/profile/setup"] },
@@ -446,4 +449,157 @@ test("a failed first read shows the framed read error under the page header, the
   refuse = false;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByLabelText(/^Headline/u)).toBeTruthy();
+});
+
+test("fresh profile setup shows AI connection state and routes to Settings > AI without gating setup or probing the network", async () => {
+  stubRouterRequest();
+  state = {
+    ...state,
+    profileSetupState: {
+      status: "not_started",
+      currentStep: "import",
+      completedAt: null,
+      lastResumedAt: null,
+      reviewItems: [],
+    },
+  };
+  const controlState: AiProviderControlState = {
+    settings: {
+      configuredInApp: false,
+      providerId: "opencode_go",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "responses",
+      model: "muse-ember-1.1-free",
+      reasoningEffort: "high",
+      stageOverrides: {},
+      updatedAt: null,
+    },
+    effective: {
+      providerId: "opencode_go",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "responses",
+      model: "muse-ember-1.1-free",
+      reasoningEffort: "high",
+      source: "default",
+      hasApiKey: false,
+      keySource: "none",
+      maskedKey: null,
+    },
+    encryptionAvailable: true,
+    keys: [],
+    envSummary: {
+      hasApiKey: false,
+      baseUrl: null,
+      model: null,
+      apiMode: null,
+      reasoningEffort: null,
+    },
+  };
+  const updateSettings = vi.fn();
+  const testConnection = vi.fn();
+  const ai: DesktopAiBridge = {
+    getState: vi.fn(() => Promise.resolve(controlState)),
+    updateSettings,
+    saveApiKey: vi.fn(),
+    clearApiKey: vi.fn(),
+    testConnection,
+    getUsageSummary: vi.fn(),
+    getSearchUsage: vi.fn(),
+    getSiteYieldMetrics: vi.fn(),
+  };
+  Object.assign(window.nestor, { ai });
+
+  const router = renderSetup();
+  expect(
+    await screen.findByText(/OpenCode Go \(muse-ember-1\.1-free\) — free bundled provider, no API key needed/i),
+  ).toBeTruthy();
+  const statusEl = document.querySelector("[data-ai-connection-status]");
+  expect(statusEl?.getAttribute("data-ai-connection-status")).toBe("bundled_free");
+  expect(statusEl?.getAttribute("data-ai-connection-surface")).toBe("setup");
+  // Setup entry paths remain completely ungated.
+  expect(
+    screen.getByRole("button", { name: /Choose my resume file/i }).hasAttribute("disabled"),
+  ).toBe(false);
+  expect(
+    screen.getByRole("button", { name: /Enter details manually/i }).hasAttribute("disabled"),
+  ).toBe(false);
+  expect(testConnection).not.toHaveBeenCalled();
+  expect(updateSettings).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings > AI" }));
+  await waitFor(() => {
+    expect(router.state.location.pathname).toBe("/job-finder/settings");
+    expect(router.state.location.hash).toBe("#settings-ai-behavior");
+  });
+});
+
+test("fresh profile setup warns about missing personal provider credentials without disabling setup paths", async () => {
+  state = {
+    ...state,
+    profileSetupState: {
+      status: "not_started",
+      currentStep: "import",
+      completedAt: null,
+      lastResumedAt: null,
+      reviewItems: [],
+    },
+  };
+  const controlState: AiProviderControlState = {
+    settings: {
+      configuredInApp: true,
+      providerId: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiMode: "responses",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+      stageOverrides: {},
+      updatedAt: "2026-12-12T10:00:00.000Z",
+    },
+    effective: {
+      providerId: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiMode: "responses",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+      source: "in_app",
+      hasApiKey: false,
+      keySource: "none",
+      maskedKey: null,
+    },
+    encryptionAvailable: true,
+    keys: [],
+    envSummary: {
+      hasApiKey: false,
+      baseUrl: null,
+      model: null,
+      apiMode: null,
+      reasoningEffort: null,
+    },
+  };
+  const testConnection = vi.fn();
+  const ai: DesktopAiBridge = {
+    getState: vi.fn(() => Promise.resolve(controlState)),
+    updateSettings: vi.fn(),
+    saveApiKey: vi.fn(),
+    clearApiKey: vi.fn(),
+    testConnection,
+    getUsageSummary: vi.fn(),
+    getSearchUsage: vi.fn(),
+    getSiteYieldMetrics: vi.fn(),
+  };
+  Object.assign(window.nestor, { ai });
+
+  renderSetup();
+  expect(
+    await screen.findByText(/AI needs an API key: OpenAI \(gpt-6\.2-sol\)/i),
+  ).toBeTruthy();
+  const statusEl = document.querySelector("[data-ai-connection-status]");
+  expect(statusEl?.getAttribute("data-ai-connection-status")).toBe(
+    "missing_credentials",
+  );
+  expect(statusEl?.getAttribute("data-ai-connection-tone")).toBe("warning");
+  expect(
+    screen.getByRole("button", { name: /Choose my resume file/i }).hasAttribute("disabled"),
+  ).toBe(false);
+  expect(testConnection).not.toHaveBeenCalled();
 });

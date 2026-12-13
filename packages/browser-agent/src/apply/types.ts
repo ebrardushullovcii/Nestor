@@ -40,6 +40,7 @@ import type {
   CandidateApplicationHistory,
   CandidateReusableAnswer,
   CoverLetterPreference,
+  JobDetail,
   JobSearchPreferences,
   NeedsYouTask,
   RawApplyPage,
@@ -86,6 +87,7 @@ export type ApplyAnswerEvidencePolicy =
   | "eligibility";
 
 export interface ApplyFormControl {
+  interaction?: RawApplyControl["interaction"];
   visibility?: RawApplyControl["visibility"];
   /** Native identity behind this page-local ref. */
   nativeIdentity?: string;
@@ -429,6 +431,7 @@ export interface ApplyAnswer {
 
 export interface ApplyAnswerSources {
   history?: CandidateApplicationHistory;
+  relatedPostings?: JobDetail["relatedPostings"];
   applicationAutomationMode?: ApplicationAutomationMode;
   /** Person-owned task/site notes, never text read from the employer page. */
   taskInstructions?: readonly string[] | undefined;
@@ -794,11 +797,40 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
     | ReadonlyArray<
         Pick<
           NeedsYouTask,
-          "id" | "prompt" | "input" | "options" | "askReason"
+          | "id"
+          | "prompt"
+          | "input"
+          | "options"
+          | "askReason"
+          | "scope"
+          | "openedAt"
         > & {
           description: string | null;
+          previousField?: Pick<
+            ApplicationAttemptQuestion,
+            | "prompt"
+            | "answerControlType"
+            | "inputConstraints"
+            | "isRequired"
+            | "kind"
+          > & {
+            siteOrigin?: string;
+            /** Null means no choices were recorded on this field. */
+            answerOptions: string[] | null;
+          };
         }
       >
+    | undefined;
+  /** Answers linked to this application without a surviving field or scope binding. */
+  earlierQuestionAnswers?:
+    | readonly {
+        prompt: string;
+        answer: string;
+        options: string[];
+        siteOrigin: string;
+        country: string;
+        savedAt: number;
+      }[]
     | undefined;
   /** Existing local checkpoints retained when this application is continued. */
   earlierActivity?: readonly ApplicationAttemptCheckpoint[];
@@ -910,7 +942,7 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   modelQuestionClassification?: boolean;
   /** Reuse complete, identical model question reads within this AI client. */
   questionReadCacheScope?: object;
-  /** Latest saved answers while other applications in this batch are open. */
+  /** With no questions, returns the complete current library and application answers, including edits and excluding deletions. */
   readReusableAnswers?: (
     questions: readonly Pick<
       ApplicationAttemptQuestion,

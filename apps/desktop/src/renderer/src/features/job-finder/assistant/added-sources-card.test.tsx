@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { AssistantMessageSchema } from "@nestor/contracts";
+import {
+  AssistantMessageSchema,
+  JobSearchSettingsSchema,
+} from "@nestor/contracts";
 import {
   cleanup,
   fireEvent,
@@ -12,7 +15,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatSourceFeedType } from "./added-sources-card";
 import { AssistantMessageParts } from "./assistant-message-parts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  Reflect.deleteProperty(window, "nestor");
+});
 
 function makeAddedSourcesMessage(overrides: Record<string, unknown> = {}) {
   return AssistantMessageSchema.parse({
@@ -73,6 +79,105 @@ function makeAddedSourcesMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("AddedSourcesCard", () => {
+  it("searches only the three new sites, never the duplicate or a stale selection", async () => {
+    const settings = JobSearchSettingsSchema.parse({
+      sites: { ids: [4] },
+      note: "Old search",
+      depth: "thorough",
+    });
+    const run = vi.fn((name: string, input: unknown) =>
+      Promise.resolve({
+        search: {
+          state: "done",
+          settings: name === "start_search" ? input : settings,
+        },
+      }),
+    );
+    Object.assign(window, {
+      nestor: { jobs: { run, onChange: () => () => {} } },
+    });
+    const onOpenRoute = vi.fn<(route: string) => void>();
+    const sites = new Map([
+      [11, true],
+      [12, true],
+      [13, true],
+      [4, true],
+    ]);
+    const onReadSites = vi.fn(() => Promise.resolve(sites));
+    const actions = {
+      onUndo: vi.fn(),
+      onReadSites,
+      onOpenRoute,
+      onResolveProposal: vi.fn(),
+      onAnswer: vi.fn(),
+    };
+    const view = render(
+      <AssistantMessageParts
+        message={makeAddedSourcesMessage()}
+        actions={actions}
+      />,
+    );
+    const search = await screen.findByRole("button", {
+      name: "Search these 3 sites",
+    });
+    fireEvent.click(search);
+    await waitFor(() => expect(onOpenRoute).toHaveBeenCalledTimes(1));
+    expect(run.mock.calls).toEqual([
+      ["search_status", {}],
+      ["start_search", { ...settings, note: "", sites: { ids: [11, 12, 13] } }],
+    ]);
+    const route = () =>
+      new URL(onOpenRoute.mock.lastCall![0], "https://app.test");
+    expect(route().pathname).toBe("/job-finder/discovery");
+    expect(route().searchParams.getAll("source")).toEqual(["11", "12", "13"]);
+
+    run.mockClear();
+    run.mockResolvedValueOnce({ search: { state: "running", settings } });
+    fireEvent.click(search);
+    await screen.findByText(/A search is in progress/);
+    expect(run.mock.calls).toEqual([["search_status", {}]]);
+    expect(onOpenRoute).toHaveBeenCalledTimes(1);
+    run.mockRejectedValueOnce(new Error("ECONNRESET at local bridge"));
+    fireEvent.click(search);
+    await screen.findByText(/Could not start the search/);
+    const details = screen.getByText("Technical details").closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("ECONNRESET");
+    expect(onOpenRoute).toHaveBeenCalledTimes(1);
+
+    // Profile changes can race the click, even before the next change event.
+    sites.delete(11);
+    sites.set(12, false);
+    run.mockClear();
+    fireEvent.click(search);
+    await waitFor(() =>
+      expect(run).toHaveBeenCalledWith("start_search", {
+        ...settings,
+        note: "",
+        sites: { ids: [13] },
+      }),
+    );
+    expect(route().searchParams.getAll("source")).toEqual(["13"]);
+    sites.delete(13);
+    run.mockClear();
+    fireEvent.click(search);
+    await screen.findByText("None of these sites are still enabled.");
+    expect(run).not.toHaveBeenCalled();
+
+    view.rerender(
+      <AssistantMessageParts
+        message={makeAddedSourcesMessage({ status: "undone" })}
+        actions={actions}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /^Search/ })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review saved jobs in Found/ }),
+    );
+    expect(route().searchParams.getAll("source")).toEqual(["11", "12", "13"]);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("formats provider/feed types cleanly", () => {
     expect(formatSourceFeedType("greenhouse")).toBe("Greenhouse JSON");
     expect(formatSourceFeedType("ashby")).toBe("Ashby JSON");
@@ -163,13 +268,13 @@ describe("AddedSourcesCard", () => {
 
   it("hides Undo batch on partially_undone and reconciles live site existence on mount", async () => {
     // Only site 12 still exists in SQLite; 11 and 13 were undone/removed.
-    const onCheckSitesExist = vi.fn().mockResolvedValue(new Set([12]));
+    const onReadSites = vi.fn().mockResolvedValue(new Map([[12, true]]));
     render(
       <AssistantMessageParts
         message={makeAddedSourcesMessage({ status: "partially_undone" })}
         actions={{
           onUndo: vi.fn().mockResolvedValue(null),
-          onCheckSitesExist,
+          onReadSites,
           onRemoveSite: vi
             .fn()
             .mockResolvedValue({ status: "removed", undoId: 2 }),
@@ -181,9 +286,7 @@ describe("AddedSourcesCard", () => {
     );
 
     expect(screen.queryByRole("button", { name: "Undo batch" })).toBeNull();
-    await waitFor(() =>
-      expect(onCheckSitesExist).toHaveBeenCalledWith([11, 12, 13]),
-    );
+    await waitFor(() => expect(onReadSites).toHaveBeenCalledWith([11, 12, 13]));
     await waitFor(() => {
       expect(
         screen.queryByRole("button", { name: "Remove Acme AI" }),

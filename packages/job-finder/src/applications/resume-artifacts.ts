@@ -20,13 +20,13 @@ export async function loadOriginalResumeBytes(
   resume: CandidateProfile["baseResume"],
 ): Promise<Uint8Array> {
   if (!resume.id || !resume.storagePath || !resume.sha256)
-    throw new Error("Original resume unavailable. Import it again.");
+    throw new Error("Original resume unavailable — import it again in Profile.");
   const bytes = await readFile(resume.storagePath);
   if (
     createHash("sha256").update(bytes).digest("hex") !==
     resume.sha256.toLowerCase()
   )
-    throw new Error("Original resume changed. Import it again.");
+    throw new Error("Original resume changed — import it again in Profile.");
   return bytes;
 }
 

@@ -18,6 +18,7 @@ import { resolveBrandIconPaths } from "./setup/brand-icons";
 import { createMainWindow } from "./setup/window-shell";
 import { registerFinishedWorkWindow } from "./setup/finished-work-notifier-instance";
 import { createDeferredBackgroundInitController } from "./setup/deferred-background-init";
+import { importJobFinderServices } from "./setup/import-job-finder-services";
 import { createQuitLifecycleController } from "./setup/quit-lifecycle";
 import { getMainWindowCloseGuard } from "./setup/main-window-close-guard";
 import { closeJobStore, getJobStore } from "./services/job-store";
@@ -43,7 +44,6 @@ import { stopRegisteredServices } from "./services/service-stoppers";
 import type * as InterviewOverlayApi from "./setup/interview-overlay-windows";
 import type * as InterviewSessionControlsApi from "./setup/interview-session-controls";
 import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-asset-library-instance";
-import type * as JobFinderServicesApi from "./services/job-finder";
 import type * as LiveAssistantApi from "./services/live-assistant";
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
 
@@ -82,13 +82,14 @@ function recordStartupDiagnostic(message: string, error?: unknown) {
 const jobFinderShutdownTimeoutMs = 15_000;
 const advancedInterviewSurfacesEnabled = areAdvancedInterviewSurfacesEnabled();
 
-type JobFinderServices = typeof JobFinderServicesApi;
 type CandidateAssetLibraryModule = typeof CandidateAssetLibraryApi;
 type LiveAssistantModule = typeof LiveAssistantApi;
 type InterviewOverlayModule = typeof InterviewOverlayApi;
 type InterviewSessionControlsModule = typeof InterviewSessionControlsApi;
 
-let jobFinderServicesPromise: Promise<JobFinderServices> | null = null;
+let jobFinderServicesPromise: ReturnType<
+  typeof importJobFinderServices
+> | null = null;
 let candidateAssetLibraryModulePromise: Promise<CandidateAssetLibraryModule> | null =
   null;
 let liveAssistantModulePromise: Promise<LiveAssistantModule> | null = null;
@@ -98,7 +99,7 @@ let interviewSessionControlsModulePromise: Promise<InterviewSessionControlsModul
   null;
 
 function loadJobFinderServices() {
-  jobFinderServicesPromise ??= import("./services/job-finder");
+  jobFinderServicesPromise ??= importJobFinderServices();
   return jobFinderServicesPromise;
 }
 

@@ -10,7 +10,10 @@ import {
 
 import { createApplicationAnswerSnapshotRepositoryMethods } from "../application-answer-snapshot-repository";
 import type { ApplicationAnswerSnapshotRepository } from "../application-answer-snapshot-repository-types";
-import { createApplicationAuthorityRepositoryMethods } from "../application-authority-repository";
+import {
+  createApplicationAuthorityRepositoryMethods,
+  type SendGuardReadScope,
+} from "../application-authority-repository";
 import type {
   ApplicationAuthorityRepository,
   SendGuardState,
@@ -117,26 +120,49 @@ export type SendGuards = ApplicationAuthorityRepository &
 export function createSendGuards(store: JobStore): SendGuards {
   const { sql } = store;
 
-  function load<K extends Collection>(key: K): Map<string, string> {
-    const rows = sql(`SELECT id,value FROM ${TABLES[key].name} ORDER BY id`)
-      .all()
-      .map((row) => {
-        const value = TABLES[key].parse(JSON.parse(String(row.value)));
-        if (value.id !== row.id)
-          throw new Error("A send record's id does not match its row.");
-        return [value.id, JSON.stringify(value)] as const;
-      });
+  function load<K extends Collection>(
+    key: K,
+    scope?: SendGuardReadScope,
+  ): Map<string, string> {
+    const spec = TABLES[key];
+    let index: [column: string, value: string] | undefined;
+    if (scope?.id !== undefined) index = ["id", scope.id];
+    else if (
+      scope?.idempotencyKey !== undefined &&
+      spec.columns.includes("idempotency_key")
+    )
+      index = ["idempotency_key", scope.idempotencyKey];
+    else if (
+      scope?.preflightId !== undefined &&
+      spec.columns.includes("preflight_id")
+    )
+      index = ["preflight_id", scope.preflightId];
+    else if (scope?.jobId !== undefined && key === "submissionOutcomeRecords")
+      index = ["job_id", scope.jobId];
+    const order = key === "submissionOutcomeRecords" ? "rowid" : "id";
+    const query = sql(
+      `SELECT id,value FROM ${spec.name}${index ? ` WHERE ${index[0]} = ?` : ""} ORDER BY ${order}`,
+    );
+    const rows = (index ? query.all(index[1]) : query.all()).map((row) => {
+      const value = spec.parse(JSON.parse(String(row.value)));
+      if (value.id !== row.id)
+        throw new Error("A send record's id does not match its row.");
+      return [value.id, JSON.stringify(value)] as const;
+    });
     return new Map(rows);
   }
 
   /** The state with each collection loaded on first use. */
-  function lazyState(loaded: Map<Collection, Map<string, string>>) {
+  function lazyState(
+    loaded: Map<Collection, Map<string, string>>,
+    scope?: SendGuardReadScope,
+  ) {
     const values = new Map<Collection, unknown[]>();
     const state = {} as SendGuardState;
     for (const key of Object.keys(TABLES) as Collection[]) {
       const read = () => {
         if (!values.has(key)) {
-          const rows = load(key);
+          const rows = load(key, scope);
           loaded.set(key, rows);
           values.set(
             key,
@@ -201,7 +227,7 @@ export function createSendGuards(store: JobStore): SendGuards {
   }
 
   const stateStore = {
-    read: () => lazyState(new Map()),
+    read: (scope?: SendGuardReadScope) => lazyState(new Map(), scope),
     mutate<T>(operation: (state: SendGuardState) => T): T {
       return store.transaction(() => {
         const loaded = new Map<Collection, Map<string, string>>();
@@ -217,14 +243,48 @@ export function createSendGuards(store: JobStore): SendGuards {
     ...createApplicationAuthorityRepositoryMethods(
       stateStore,
       (state, previous, outcome, updatedAt) => {
-        const application = sql(`SELECT id, job_id, attempt FROM applications
-          WHERE 'application_' || id = ? AND CAST(job_id AS TEXT) = ?
-            AND submission_outcome_id = ? AND state IN ('submitted', 'uncertain', 'failed')`).get(
-          outcome.applicationRecordId,
-          outcome.jobId,
-          previous.id,
-        ) as { id: number; job_id: number; attempt: number } | undefined;
-        if (!application) return;
+        // Verification may finish while the form is handed off, before the
+        // agent returns. A confirmation settles that attempt even when a
+        // sibling uncertain call is the one displayed on the application.
+        // Use the job index, retaining exact text identity for legacy IDs.
+        // A stop ends browser work, not a send already in flight. Only
+        // settle a stopped row still pointing at the receipt being resolved.
+        const application =
+          sql(`SELECT id, job_id, attempt, state FROM applications
+          WHERE job_id = ? AND CAST(job_id AS TEXT) = ? AND 'application_' || id = ?
+            AND ((submission_outcome_id = ? AND (state IN ('submitted', 'uncertain', 'failed')
+              OR (state = 'stopped' AND submitted_at IS NULL AND ? = 'outcome_uncertain')))
+              OR (state = 'needs_you' AND posting_closed = 0 AND submitted_at IS NULL
+                AND ? = 'submitted' AND ? = 'application_run_' || id
+                AND ? = 'application_' || id || '_attempt_' || attempt))`).get(
+            outcome.jobId,
+            outcome.jobId,
+            outcome.applicationRecordId,
+            previous.id,
+            previous.outcome,
+            outcome.outcome,
+            outcome.runId,
+            outcome.resultId,
+          ) as
+            | { id: number; job_id: number; attempt: number; state: string }
+            | undefined;
+        if (!application) {
+          // An older key can be settled or undone while the application
+          // retains a separate receipt. Refresh the projected list and badge.
+          const historical = sql(`SELECT job_id FROM applications
+            WHERE job_id=? AND 'application_' || id=? AND state IN ('stopped','failed','uncertain')`).get(
+            outcome.jobId,
+            outcome.applicationRecordId,
+          );
+          if (historical)
+            store.notify({
+              cause: "application",
+              stages: ["shortlisted", "resume", "applied"],
+              ids: [Number(historical.job_id)],
+              searchId: null,
+            });
+          return;
+        }
         const otherConfirmation = state.submissionIdempotencyRecords.find(
           (key) =>
             key.applicationRecordId === outcome.applicationRecordId &&
@@ -241,18 +301,26 @@ export function createSendGuards(store: JobStore): SendGuards {
         const stateAfter =
           receipt.outcome === "submitted"
             ? "submitted"
-            : receipt.outcome === "outcome_uncertain"
-              ? "uncertain"
-              : "failed";
+            : application.state === "stopped"
+              ? "stopped"
+              : receipt.outcome === "outcome_uncertain"
+                ? "uncertain"
+                : "failed";
         const submittedAtMs =
           stateAfter === "submitted"
             ? Date.parse(receipt.verifiedAt ?? receipt.attemptedAt)
             : null;
         sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
+          disposition = CASE WHEN state = 'needs_you' OR ? THEN NULL ELSE disposition END,
+          error = CASE WHEN state = 'needs_you' OR ? THEN NULL ELSE error END,
+          posting_closed = CASE WHEN ? THEN 0 ELSE posting_closed END,
           submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?`).run(
           stateAfter,
           submittedAtMs,
           Date.parse(updatedAt),
+          Number(stateAfter === "submitted"),
+          Number(stateAfter === "submitted"),
+          Number(stateAfter === "submitted"),
           receipt.id,
           JSON.stringify(receipt),
           application.id,

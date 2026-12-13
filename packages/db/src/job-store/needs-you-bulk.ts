@@ -12,13 +12,16 @@ import {
   NEEDS_YOU_TRIAGE_COMMANDS,
   PROFILE_ANSWER_TARGETS,
   ProfileAnswerTargetSchema,
+  WorkbenchDraftSchema,
   cleanFormQuestionPrompt,
+  isRoleAnswerDraft,
   isStepHandoverPrompt,
   isUploadRepairPrompt,
   normalizeFormQuestionPrompt,
   profileTargetFitsInput,
-  type AnswerNeedsYouInput,
-  type AnswerNeedsYouResult,
+  reusableAnswerCountry,
+  waitingQuestionKey,
+  sameWaitingQuestion,
   type NeedsYouAnswerGroup,
   type NeedsYouAnswerScope,
   type NeedsYouBucket,
@@ -31,6 +34,7 @@ import {
   type ProfileAnswerTarget,
   type ProfileFields,
   type RememberFormAnswerInput,
+  type WaitingQuestion,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 
@@ -42,6 +46,20 @@ import { effectiveTaskCountryScope, type Task } from "./needs-you";
 import { createProfileStore } from "./profile-store";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
+// A Workbench editor stores one draft for all of the questions it covers.
+// All items can store just a "save for next time" preference. That is not
+// text to overwrite when the person explicitly reviews a role-only answer.
+const DRAFTED_QUESTION_IDS = `WITH drafts AS (
+  SELECT d.task_id, d.workbench_json FROM needs_you_drafts d
+  JOIN needs_you lead ON lead.id=d.task_id
+  WHERE lead.resolved_at IS NULL AND trim(d.answer)<>''
+)
+SELECT task_id AS id FROM drafts
+UNION SELECT member.value AS id FROM drafts, json_each(drafts.workbench_json,'$.taskIds') member`;
+// Automatic reuse also respects an editor opened to change only its scope.
+export const SHARED_ANSWER_TARGET = `t.parked_at IS NULL AND t.id NOT IN (${DRAFTED_QUESTION_IDS})
+  AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id)`;
+
 /** The country or job-conditional eligibility scope a question is asked for. */
 const EFFECTIVE_COUNTRY = `CASE
   WHEN json_valid(t.ask_reason_json)
@@ -121,10 +139,14 @@ function createJournal(store: JobStore) {
         filter: string;
         params: SQLInputValue[];
       }> = [];
-      const capture = (table: UndoTable, key: Row) => {
+      const capture = (table: UndoTable, key: Row, inserted = false) => {
         const id = JSON.stringify([table, key]);
         if (!items.has(id))
-          items.set(id, { table, key, before: read(table, key) });
+          items.set(id, {
+            table,
+            key,
+            before: inserted ? null : read(table, key),
+          });
       };
       return {
         capture,
@@ -151,7 +173,12 @@ function createJournal(store: JobStore) {
             }
           const changed = [...items.values()]
             .map((item) => ({ ...item, after: read(item.table, item.key) }))
-            .filter((item) => !same(item.before, item.after));
+            // A split also depends on the original shared question and the
+            // selected application, even when neither row itself changed.
+            .filter(
+              (item) =>
+                action === "scoped_answer" || !same(item.before, item.after),
+            );
           if (!changed.length) return null;
           return Number(
             sql(
@@ -163,12 +190,30 @@ function createJournal(store: JobStore) {
     },
     undo(undoId: number) {
       const saved = sql(
-        "SELECT items_json FROM needs_you_bulk_undo WHERE id = ?",
-      ).get(undoId) as { items_json: string } | undefined;
+        "SELECT action, items_json FROM needs_you_bulk_undo WHERE id = ?",
+      ).get(undoId) as { action: string; items_json: string } | undefined;
       const items = saved ? (JSON.parse(saved.items_json) as UndoItem[]) : [];
       const tables = new Set<UndoTable>();
       let changed = 0;
       let skipped = 0;
+      // A split is atomic. The application and link snapshots must still
+      // match, including the attempt. A task with only retired siblings
+      // may already be closed by the unlink trigger. Check for a competing
+      // open task now, then check for waiters after restoring the links.
+      if (
+        saved?.action === "scoped_answer" &&
+        items.some(
+          (item) =>
+            !same(read(item.table, item.key), item.after) ||
+            (item.before &&
+              item.table === "needs_you" &&
+              item.before.resolved_at === null &&
+              hasOpenTwin(item.before)),
+        )
+      ) {
+        sql("DELETE FROM needs_you_bulk_undo WHERE id = ?").run(undoId);
+        return { changed: 0, skipped: items.length, tables };
+      }
       // Parents before the rows that point at them; an item reopens last,
       // once its applications and links are back.
       const ordered = [...items].sort(
@@ -180,6 +225,7 @@ function createJournal(store: JobStore) {
           .map((item) => [Number(item.key.id), item.before]),
       );
       for (const item of ordered) {
+        if (same(item.before, item.after)) continue;
         if (!same(read(item.table, item.key), item.after)) {
           skipped++;
           continue;
@@ -207,6 +253,18 @@ function createJournal(store: JobStore) {
       return { changed, skipped, tables };
     },
   };
+  function hasOpenTwin(before: Row) {
+    return !!sql(
+      "SELECT 1 FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ? AND site_origin = ? AND resolved_at IS NULL AND id <> ?",
+    ).get(
+      before.kind!,
+      before.answer_key!,
+      before.country!,
+      before.site_origin!,
+      before.id!,
+    );
+  }
+
   /**
    * A restored row may not take another row's unique place, point at a row
    * that is gone, tie an item to an application that has moved on, or
@@ -240,15 +298,7 @@ function createJournal(store: JobStore) {
       );
     if (table === "needs_you" && before.resolved_at === null)
       return (
-        !!sql(
-          "SELECT 1 FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ? AND site_origin = ? AND resolved_at IS NULL AND id <> ?",
-        ).get(
-          before.kind!,
-          before.answer_key!,
-          before.country!,
-          before.site_origin!,
-          before.id!,
-        ) ||
+        hasOpenTwin(before) ||
         !sql(`SELECT 1 WHERE EXISTS (SELECT 1 FROM application_needs_you n
             JOIN applications a ON a.id = n.application_id
             WHERE n.task_id = ? AND n.attempt <= a.attempt
@@ -266,6 +316,14 @@ function createJournal(store: JobStore) {
 
 interface Link {
   task_id: number;
+  attempt: number;
+  field_prompt: string | null;
+  field_origin: string;
+  field_country: string;
+  field_reason: string | null;
+  job_id: number;
+  error: string | null;
+  access_recheck: number | null;
   kind: string;
   application_id: number;
   state: string;
@@ -274,6 +332,20 @@ interface Link {
   submitted_at: number | null;
   hide_owner: string | null;
   company: string;
+  title: string;
+  location: string;
+  field_key: string;
+}
+
+function waitingApplications(links: readonly Link[]) {
+  return [
+    ...new Map(
+      links.map(
+        ({ application_id: id, job_id: jobId, company, title, location }) =>
+          [id, { id, jobId, company, title, location }] as const,
+      ),
+    ).values(),
+  ];
 }
 
 /** A posting that closed, or that the app hid as closed. */
@@ -309,13 +381,26 @@ export interface NeedsYouBulkDeps {
   toTask: (row: Task) => NeedsYouTask;
   inputOf: (row: Task) => string;
   validateAnswer: (task: Task, answer: string) => string;
-  resolve: (task: Task, answer: string | null) => number;
+  resolve: (
+    task: Task,
+    answer: string | null,
+    origin?: "reply" | "reuse",
+  ) => number;
   writeAnswer: (input: RememberFormAnswerInput) => number;
   /** Removes the copies kept to one site (recorded for the answer-change undo too). */
   forgetSiteAnswers: (key: string, country: string) => void;
-  answerOne: (input: AnswerNeedsYouInput) => AnswerNeedsYouResult;
-  bumpFactsRevision: () => void;
   savedAnswersChanged: () => void;
+}
+
+export function readNeedsYouDraft(row: Record<string, unknown>) {
+  return WorkbenchDraftSchema.parse({
+    answer: row.answer,
+    remember: row.remember === 1,
+    revision: row.revision,
+    ...(typeof row.workbench_json === "string"
+      ? { workbench: JSON.parse(row.workbench_json) as unknown }
+      : {}),
+  });
 }
 
 export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
@@ -336,18 +421,118 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         ORDER BY a.id LIMIT 1)
       WHERE t.resolved_at IS NULL ORDER BY t.id`).all() as Task[];
   /** Each open item's applications in their current attempt. */
-  const openLinks = () =>
-    sql(`SELECT n.task_id, t.kind, a.id AS application_id, a.state, a.posting_closed,
-        a.disposition, a.submitted_at, j.hide_owner, j.company
+  const openLinks = (taskIds?: number[], withQuestions = false) =>
+    sql(`SELECT n.task_id, t.kind, a.id AS application_id, a.job_id, a.error, a.state, a.posting_closed, d.access_recheck,
+        n.attempt, ${
+          withQuestions
+            ? `
+        json_extract(n.question_context_json,'$.prompt') AS field_prompt,
+        COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin) AS field_origin,
+        COALESCE(json_extract(n.question_context_json,'$.country'), t.country) AS field_country,
+        CASE WHEN json_type(n.question_context_json,'$.askReasonJson') IS NULL THEN t.ask_reason_json
+          ELSE json_extract(n.question_context_json,'$.askReasonJson') END AS field_reason,`
+            : ""
+        }
+        a.disposition, a.submitted_at, j.hide_owner, j.company, j.title, j.location, n.field_key
       FROM application_needs_you n
       JOIN needs_you t ON t.id = n.task_id
       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+      LEFT JOIN application_details d ON d.application_id=a.id AND d.attempt=a.attempt
       JOIN jobs j ON j.id = a.job_id
       WHERE t.resolved_at IS NULL
-      ORDER BY n.task_id, a.id`).all() as unknown as Link[];
+      ${taskIds ? "AND n.task_id IN (SELECT value FROM json_each(?))" : ""}
+      ORDER BY n.task_id, a.id, n.field_key`).all(
+      ...(taskIds ? [JSON.stringify(taskIds)] : []),
+    ) as unknown as Link[];
+
+  function waitingQuestions(taskIds?: number[]): WaitingQuestion[] {
+    const drafts = new Set(
+      sql(DRAFTED_QUESTION_IDS)
+        .all()
+        .map((row) => Number(row.id)),
+    );
+    const tasks = new Map<number, Task>();
+    const selected = taskIds && new Set(taskIds);
+    for (const row of sql(
+      "SELECT * FROM needs_you WHERE kind='question' AND resolved_at IS NULL AND parked_at IS NULL AND input<>'file'",
+    ).all() as Task[]) {
+      if (selected && !selected.has(row.id)) continue;
+      if (perApplicationPrompt(row.prompt)) continue;
+      tasks.set(row.id, row);
+    }
+    if (!tasks.size) return [];
+    const rows: WaitingQuestion[] = [];
+    for (const link of openLinks([...tasks.keys()], true)) {
+      if (!isLive(link)) continue;
+      const source = tasks.get(link.task_id)!;
+      const prompt = link.field_prompt ?? source.prompt;
+      const last = rows.at(-1);
+      if (
+        last?.taskId === source.id &&
+        last.applicationId === link.application_id
+      ) {
+        if (!last.fieldPrompts.includes(prompt)) last.fieldPrompts.push(prompt);
+        continue;
+      }
+      const task = deps.toTask({
+        ...source,
+        prompt,
+        site_origin: link.field_origin,
+        country: link.field_country,
+        ask_reason_json: link.field_reason,
+      });
+      rows.push({
+        taskId: task.id,
+        openedAt: task.openedAt,
+        applicationId: link.application_id,
+        attempt: link.attempt,
+        jobId: link.job_id,
+        company: link.company,
+        title: link.title,
+        location: link.location,
+        prompt: task.prompt,
+        fieldPrompts: [prompt],
+        input: task.input,
+        options: task.options,
+        scope: task.scope,
+        ...(task.askReason ? { askReason: task.askReason } : {}),
+        hasDraft: drafts.has(task.id),
+      });
+    }
+    return rows;
+  }
+
+  function answerProgress(): NeedsYouTriageCommandOutput<"answer_progress"> {
+    // A dismissed newer answer must not uncover an older update for that role.
+    return sql(`SELECT r.id AS progressId, a.id, j.id AS jobId, j.company, j.title,
+        CASE WHEN r.started_at IS NOT NULL THEN r.answered_attempt + 1 END AS startedAttempt
+      FROM application_answer_runs r
+      JOIN applications a ON a.id=r.application_id JOIN jobs j ON j.id=a.job_id
+      WHERE r.dismissed=0 AND NOT EXISTS (
+        SELECT 1 FROM application_answer_runs newer
+        WHERE newer.application_id=r.application_id AND newer.id>r.id
+      ) ORDER BY r.id DESC`).all() as NeedsYouTriageCommandOutput<"answer_progress">;
+  }
+
+  function dismissAnswerProgress(ids: number[]) {
+    return Number(
+      sql(`UPDATE application_answer_runs SET dismissed=1
+        WHERE dismissed=0 AND id IN (SELECT value FROM json_each(?))`).run(
+        JSON.stringify(ids),
+      ).changes,
+    );
+  }
 
   function triage(): NeedsYouTriage {
     const tasks = openTasks();
+    // One read for the entire Workbench. Keep drafts out of the question facts
+    // supplied to Apply, including when the person reopens a parked card.
+    const drafts = new Map(
+      sql(`SELECT d.* FROM needs_you_drafts d JOIN needs_you t ON t.id=d.task_id
+        WHERE t.resolved_at IS NULL AND t.kind='question'`)
+        .all()
+        .map((row) => [Number(row.task_id), readNeedsYouDraft(row)] as const),
+    );
     const links = openLinks();
     const linksByTask = new Map<number, Link[]>();
     const openByApplication = new Map<number, Set<number>>();
@@ -374,11 +559,47 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     const item = (task: Task, bucket: NeedsYouBucket): NeedsYouTriageItem => {
       const all = linksByTask.get(task.id) ?? [];
       const live = all.filter(isLive);
+      const checkable =
+        task.kind !== "question" && task.source_id == null && !task.blocked_url;
+      const failedChecks = checkable
+        ? [
+            ...new Map(
+              live
+                .filter((link) => link.state === "failed")
+                .map(
+                  (link) =>
+                    [
+                      link.application_id,
+                      {
+                        id: link.application_id,
+                        jobId: link.job_id,
+                        reason: link.error,
+                      },
+                    ] as const,
+                ),
+            ).values(),
+          ]
+        : [];
+      const accessCheck = !checkable
+        ? undefined
+        : live.some((link) => link.state === "running")
+          ? "checking"
+          : live.some(
+                (link) =>
+                  link.state === "queued" ||
+                  (link.state === "needs_you" && link.access_recheck === 2),
+              )
+            ? "queued"
+            : undefined;
       return {
         task: deps.toTask(task),
+        ...(drafts.has(task.id) ? { draft: drafts.get(task.id) } : {}),
+        ...(accessCheck ? { accessCheck } : {}),
+        ...(failedChecks.length ? { failedChecks } : {}),
         bucket,
         waiting: new Set(live.map((link) => link.application_id)).size,
         companies: rankCompanies(live.length ? live : all),
+        applications: waitingApplications(live),
         closed: closedItem([task.id]),
         antiBot: task.kind === "captcha" || Boolean(task.blocked_url),
       };
@@ -443,7 +664,19 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     const parked: NeedsYouTriageItem[] = [];
     const writeUpload: NeedsYouTriageItem[] = [];
     const answerOnce: NeedsYouAnswerGroup[] = [];
-    for (const members of groups.values()) {
+    // A question may acquire a sibling after the person starts typing. Keep
+    // their editor as the lead and never combine two independent drafts.
+    const cards = [...groups.values()].flatMap((members) => {
+      const editing = members.filter(
+        (m) => !m.parked_at && drafts.get(m.id)?.answer.trim(),
+      );
+      if (!editing.length) return [members];
+      return [
+        [editing[0]!, ...members.filter((m) => !editing.includes(m))],
+        ...editing.slice(1).map((m) => [m]),
+      ];
+    });
+    for (const members of cards) {
       const lead = members[0]!;
       const companies = rankCompanies(liveLinks(members.map((m) => m.id)));
       const linked = members.some(
@@ -456,6 +689,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       // A lone free-text question for one employer is that employer's to
       // answer; anything linked, structured or asked more widely is a fact.
       const fact =
+        !!deps.toTask(lead).askReason?.eligibilityContext ||
         linked ||
         deps.inputOf(lead) !== "text" ||
         members.length > 1 ||
@@ -498,9 +732,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         key: `group:${head.id}`,
         taskIds: active.map((m) => m.id),
         lead: deps.toTask(head),
+        ...(drafts.has(head.id) ? { draft: drafts.get(head.id) } : {}),
         unlocks,
         waiting: waiting.size,
         companies: rankCompanies(live),
+        applications: waitingApplications(live),
         suggestedScope:
           declared ??
           (profileTarget ||
@@ -567,7 +803,9 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     );
     writeUpload.sort((a, b) => b.waiting - a.waiting || a.task.id - b.task.id);
     parked.sort((a, b) => a.task.id - b.task.id);
+    const progress = answerProgress();
     return NEEDS_YOU_TRIAGE_COMMANDS.needs_you_triage.output.parse({
+      ...(progress.length ? { answerProgress: progress } : {}),
       answerOnce,
       onPage,
       writeUpload,
@@ -666,10 +904,14 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
    * Open questions the model linked to the same fact as any of `ids`, for
    * the same country: a work permit for one country never answers another's.
    */
-  function linkedQuestions(ids: readonly number[]): Task[] {
+  function linkedQuestions(
+    ids: readonly number[],
+    purpose: "answer" | "recheck",
+  ): Task[] {
     return sql(`WITH RECURSIVE
       open AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
         WHERE t.kind = 'question' AND t.input <> 'file'
+          ${purpose === "answer" ? `AND ${SHARED_ANSWER_TARGET}` : ""}
           AND COALESCE(t.answer_scope, '') <> 'employer'
           AND t.resolved_at IS NULL),
       seed AS (SELECT t.*, ${EFFECTIVE_COUNTRY} AS effective FROM needs_you t
@@ -686,7 +928,6 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           OR r.same_as_task_id = o.id
           OR (r.same_as_task_id IS NOT NULL AND r.same_as_task_id = o.same_as_task_id)
         )
-        WHERE NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id = o.id)
       )
       SELECT o.* FROM open o
       WHERE o.id IN (SELECT id FROM reached)
@@ -694,13 +935,230 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       ORDER BY o.id`).all(JSON.stringify(ids)) as Task[];
   }
 
+  // A shared task stays open with its original ID and draft. Only the
+  // chosen links move to an answered copy, so all field readers see it.
+  function answeredCopy(entry: Journal, source: Task, answer: string) {
+    const id = Number(
+      sql(`INSERT INTO needs_you
+        (kind, answer_key, country, site_origin, prompt, prompt_key, reuse_prompt,
+         input, multiple, options_json, opened_at, ask_reason_json, fact_key,
+         profile_target, same_as_task_id, resolved_at, answer, answer_scope)
+      SELECT kind, answer_key, country, site_origin, prompt, prompt_key, reuse_prompt,
+         input, multiple, options_json, opened_at, ask_reason_json, fact_key,
+         profile_target, same_as_task_id, ?, ?, 'employer'
+      FROM needs_you WHERE id = ?`).run(Date.now(), answer, source.id)
+        .lastInsertRowid,
+    );
+    entry.capture("needs_you", { id }, true);
+    return id;
+  }
+
+  function recheck(entry: Journal | null, ids: Set<number>) {
+    if (!ids.size) return 0;
+    const list = JSON.stringify([...ids]);
+    entry?.captureWhere(
+      "applications",
+      "id IN (SELECT value FROM json_each(?))",
+      [list],
+    );
+    return Number(
+      sql(`UPDATE applications SET answer_recheck_at = ?
+      WHERE id IN (SELECT value FROM json_each(?)) AND state = 'needs_you'
+        AND posting_closed = 0 AND disposition IS NULL AND submitted_at IS NULL`).run(
+        Date.now(),
+        list,
+      ).changes,
+    );
+  }
+
+  // A saved key can belong to a consolidated field or to a question the
+  // model already linked to another format. Follow those links even after
+  // the original question was resolved. Never broadcast a saved-answer edit
+  // as a change to every applicant fact.
+  function recheckLinked(
+    entry: Journal | null,
+    keys: Iterable<{ answer_key: string; country: string }>,
+    taskIds: readonly number[] = [],
+    siteOrigin = "",
+    options: { crossSiteExactKey?: boolean } = {},
+  ) {
+    const exactSiteOrigin = options.crossSiteExactKey ? "" : siteOrigin;
+    const direct = sql(`WITH saved AS (
+        SELECT json_extract(value,'$[0]') AS key, json_extract(value,'$[1]') AS country FROM json_each(?)
+      )
+      SELECT DISTINCT t.id, t.site_origin,
+        EXISTS (
+          SELECT 1 FROM application_needs_you n WHERE n.task_id = t.id
+            AND COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin) = ?
+        ) AS on_site
+      FROM needs_you t
+      JOIN saved s ON (${EFFECTIVE_COUNTRY}) = s.country
+      WHERE t.kind = 'question' AND t.input <> 'file'
+        AND COALESCE(t.answer_scope,'') <> 'employer'
+        AND (? = '' OR ? = t.site_origin OR EXISTS (
+          SELECT 1 FROM application_needs_you n WHERE n.task_id = t.id
+            AND COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin) = ?
+        ))
+        AND (t.answer_key = s.key OR EXISTS (
+          SELECT 1 FROM application_needs_you n WHERE n.task_id = t.id
+            AND json_extract(n.question_context_json,'$.key') = s.key
+        ))`).all(
+      JSON.stringify([...keys].map((k) => [k.answer_key, k.country])),
+      siteOrigin,
+      exactSiteOrigin,
+      exactSiteOrigin,
+      exactSiteOrigin,
+    ) as Array<{ id: number; site_origin: string; on_site: number }>;
+    const directIds = direct.map((row) => row.id);
+    const sameSiteDirectIds =
+      siteOrigin && options.crossSiteExactKey
+        ? direct
+            .filter(
+              (row) => row.site_origin === siteOrigin || row.on_site === 1,
+            )
+            .map((row) => row.id)
+        : directIds;
+    const seeds = [...taskIds, ...sameSiteDirectIds];
+    // Record a pending recheck even during a draft or a park. claimNext holds
+    // it until the person releases the work, including across a restart.
+    const linkedIds = seeds.length
+      ? linkedQuestions(seeds, "recheck").map((t) => t.id)
+      : [];
+    const exactIds = options.crossSiteExactKey ? directIds : [];
+    const scopedIds = [
+      ...taskIds,
+      ...(options.crossSiteExactKey ? [] : directIds),
+      ...linkedIds,
+    ];
+    if (!exactIds.length && !scopedIds.length) return 0;
+    const rows =
+      sql(`SELECT DISTINCT n.application_id FROM application_needs_you n
+      JOIN needs_you t ON t.id = n.task_id
+      JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+      WHERE t.resolved_at IS NULL AND t.kind = 'question' AND t.input <> 'file'
+        AND a.state = 'needs_you' AND COALESCE(t.answer_scope,'') <> 'employer'
+        AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id AND trim(d.answer)='')
+        AND (
+          n.task_id IN (SELECT value FROM json_each(?))
+          OR (
+            n.task_id IN (SELECT value FROM json_each(?))
+            AND (? = '' OR ? = COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin))
+          )
+        )`).all(
+        JSON.stringify(exactIds),
+        JSON.stringify(scopedIds),
+        siteOrigin,
+        siteOrigin,
+      ) as { application_id: number }[];
+    return recheck(entry, new Set(rows.map((row) => row.application_id)));
+  }
+
+  function answerReviewedQuestions(
+    input: NeedsYouTriageCommandInput<"answer_reviewed_questions">,
+  ): NeedsYouTriageCommandOutput<"answer_reviewed_questions"> {
+    const { answers } =
+      NEEDS_YOU_TRIAGE_COMMANDS.answer_reviewed_questions.input.parse(input);
+    return store.transaction(() => {
+      const waiting = new Map(
+        waitingQuestions(answers.map(({ question }) => question.taskId)).map(
+          (row) => [waitingQuestionKey(row), row],
+        ),
+      );
+      const journalEntry = journal.begin();
+      const saved: string[] = [];
+      const changed: string[] = [];
+      let queued = 0;
+      for (const { question, answer, draftRevision, alsoFor = [] } of answers) {
+        const key = waitingQuestionKey(question);
+        const row = waiting.get(key);
+        // Suggestions cannot consume drafts. Only the editor of the original
+        // role can explicitly include other recipients when it saves.
+        const ownsDraft =
+          draftRevision !== undefined &&
+          row?.hasDraft &&
+          matchesRoleDraft(row, answer, draftRevision);
+        if (
+          !row ||
+          ((row.hasDraft || draftRevision !== undefined) && !ownsDraft) ||
+          !sameWaitingQuestion(
+            ownsDraft ? { ...question, hasDraft: true } : question,
+            row,
+          )
+        ) {
+          changed.push(key);
+          continue;
+        }
+        const recipients = new Map([[key, row]]);
+        for (const shown of alsoFor) {
+          const recipientKey = waitingQuestionKey(shown);
+          const live = waiting.get(recipientKey);
+          if (
+            !ownsDraft ||
+            !live ||
+            live.taskId !== row.taskId ||
+            !sameWaitingQuestion({ ...shown, hasDraft: true }, live)
+          )
+            break;
+          recipients.set(recipientKey, live);
+        }
+        // A changed form must not take the draft away from its editor or
+        // move it to a newly arrived role in the same employer's group.
+        if (recipients.size !== 1 + alsoFor.length) {
+          changed.push(key);
+          continue;
+        }
+        for (const [recipientKey, recipient] of recipients) {
+          waiting.delete(recipientKey);
+          const result = answerGroup(
+            {
+              taskIds: [row.taskId],
+              applicationIds: [recipient.applicationId],
+              answerScope: "employer",
+              answer,
+              ...(recipientKey === key && draftRevision !== undefined
+                ? { draftRevision }
+                : {}),
+            },
+            { entry: journalEntry, recipientKey },
+          );
+          queued += result.queued;
+          saved.push(recipientKey);
+        }
+      }
+      return {
+        saved,
+        changed,
+        queued,
+        undoId: journalEntry.finish("reviewed_answers"),
+      };
+    });
+  }
+
+  function matchesRoleDraft(
+    row: WaitingQuestion,
+    answer: string,
+    revision: number,
+  ) {
+    const saved = sql(
+      "SELECT * FROM needs_you_drafts WHERE task_id=? AND revision=?",
+    ).get(row.taskId, revision);
+    if (!saved) return false;
+    const draft = readNeedsYouDraft(saved);
+    return draft.answer.trim() === answer && isRoleAnswerDraft(draft, row);
+  }
+
   function answerGroup(
     input: NeedsYouTriageCommandInput<"answer_needs_you_group">,
+    batch?: { entry: Journal; recipientKey: string },
   ): NeedsYouTriageCommandOutput<"answer_needs_you_group"> {
     const value =
       NEEDS_YOU_TRIAGE_COMMANDS.answer_needs_you_group.input.parse(input);
+    if (value.answerScope === "global" && value.applicationIds)
+      throw new Error(
+        "Choose company or role only to answer selected applications.",
+      );
     return store.transaction(() => {
-      const chosen = value.taskIds
+      const chosen = [...new Set(value.taskIds)]
         .map((id) => deps.get(id))
         .filter(
           (task): task is Task =>
@@ -709,41 +1167,148 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       const lead = chosen[0];
       if (!lead)
         throw new Error("These questions were already answered or closed.");
+      if (value.draftRevision !== undefined) {
+        const draft = sql(
+          "SELECT revision FROM needs_you_drafts WHERE task_id=?",
+        ).get(lead.id);
+        const editedSibling =
+          sql(`SELECT 1 FROM needs_you_drafts WHERE task_id IN
+          (SELECT value FROM json_each(?)) AND task_id<>? AND trim(answer)<>'' LIMIT 1`).get(
+            JSON.stringify(value.taskIds),
+            lead.id,
+          );
+        if (
+          lead.id !== value.taskIds[0] ||
+          (draft?.revision ?? 0) !== value.draftRevision ||
+          editedSibling
+        )
+          throw new Error(
+            "This question changed in another window. Reopen Needs you to review the saved draft.",
+          );
+      }
       // Refuses an answer that does not fit the question shown.
-      const answer = deps.validateAnswer(lead, value.answer);
-      const entry = journal.begin();
+      let answer: string;
+      try {
+        answer = deps.validateAnswer(lead, value.answer);
+      } catch (error) {
+        // Electron forwards the message only. Identify the failed review row
+        // without putting the person's answer or the form text in the error.
+        if (
+          batch &&
+          error instanceof Error &&
+          error.message === "Choose a valid answer for this question."
+        )
+          throw new Error(
+            `Choose a valid answer for reviewed question ${batch.recipientKey}.`,
+            { cause: error },
+          );
+        throw error;
+      }
+      const entry = batch?.entry ?? journal.begin();
       const leftOpen: number[] = [];
       let resolved = 0;
       let queued = 0;
+      let rechecking = 0;
       let savedToProfile = false;
 
       if (value.answerScope === "employer") {
-        captureTasks(
-          entry,
-          chosen.map((task) => task.id),
+        const live = openLinks(chosen.map((task) => task.id)).filter(isLive);
+        const roles = waitingApplications(live);
+        const selected = new Set(
+          value.applicationIds ?? (roles.length === 1 ? [roles[0]!.id] : []),
         );
+        const targets = roles.filter((role) => selected.has(role.id));
+        if (
+          !selected.size ||
+          targets.length !== selected.size ||
+          new Set(targets.map((role) => role.company)).size !== 1 ||
+          (targets.length > 1 && !targets[0]?.company.trim())
+        )
+          throw new Error("Choose a waiting role or the roles at one company.");
+        const pending = new Set<number>();
+        for (const id of selected) entry.capture("applications", { id });
         for (const task of chosen) {
+          const links = live.filter(
+            (link) =>
+              link.task_id === task.id && selected.has(link.application_id),
+          );
+          if (!links.length) continue;
+          entry.capture("needs_you", { id: task.id });
           let fitted: string;
           try {
             fitted = deps.validateAnswer(task, answer);
           } catch {
+            // Keep the person's original words as a fact. Leave this
+            // different-format control open for the model to interpret.
+            const copy = answeredCopy(entry, lead, answer);
+            for (const link of links) {
+              const field = `${link.field_key}:answered:${copy}`;
+              entry.capture("application_needs_you", {
+                application_id: link.application_id,
+                field_key: field,
+              });
+              sql(`INSERT INTO application_needs_you(application_id, attempt, field_key, task_id)
+                SELECT id, attempt, ?, ? FROM applications WHERE id = ?`).run(
+                field,
+                copy,
+                link.application_id,
+              );
+              pending.add(link.application_id);
+            }
             leftOpen.push(task.id);
             continue;
           }
-          // "This company only": the answer goes to the applications
-          // waiting on this item, never into the answers every form reads.
-          const outcome = deps.answerOne({
-            id: task.id,
-            answer: fitted,
-            remember: false,
-          });
-          if (outcome.resolved) resolved++;
-          queued += outcome.queued;
+          const shared = sql(
+            "SELECT count(*) AS n FROM application_needs_you WHERE task_id = ?",
+          ).get(task.id) as { n: number };
+          if (shared.n > links.length) {
+            const copy = answeredCopy(entry, task, fitted);
+            for (const { application_id, field_key } of links) {
+              entry.capture("application_needs_you", {
+                application_id,
+                field_key,
+              });
+              sql(
+                "UPDATE application_needs_you SET task_id = ? WHERE application_id = ? AND field_key = ?",
+              ).run(copy, application_id, field_key);
+            }
+            queued += deps.resolve(deps.get(copy)!, fitted);
+          } else {
+            entry.capture("needs_you_drafts", { task_id: task.id });
+            sql(
+              "UPDATE needs_you SET answer_scope = 'employer' WHERE id = ?",
+            ).run(task.id);
+            queued += deps.resolve(task, fitted);
+          }
+          resolved++;
         }
-        return { ...result(), undoId: entry.finish("answer") };
+        // A scoped answer can resolve a copy, leaving the original open
+        // for a different role. Its editor must not inherit the used draft.
+        if (
+          resolved &&
+          value.draftRevision &&
+          deps.get(lead.id)?.resolved_at === null
+        ) {
+          entry.capture("needs_you_drafts", { task_id: lead.id });
+          sql(
+            "DELETE FROM needs_you_drafts WHERE task_id=? AND revision=? AND workbench_json IS NOT NULL",
+          ).run(lead.id, value.draftRevision);
+        }
+        rechecking = recheck(entry, pending);
+        if (pending.size) deps.changed();
+        return {
+          ...result(),
+          undoId: batch ? null : entry.finish("scoped_answer"),
+        };
       }
 
-      const all = [...chosen, ...linkedQuestions(chosen.map((t) => t.id))];
+      const all = [
+        ...chosen,
+        ...linkedQuestions(
+          chosen.map((t) => t.id),
+          "answer",
+        ),
+      ];
       captureTasks(
         entry,
         all.map((task) => task.id),
@@ -755,35 +1320,26 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         } catch {
           leftOpen.push(task.id);
         }
-      // One answer for every site: saved under each key the forms used,
-      // replacing any copy kept to one site. Country-scoped eligibility rows
-      // keep their site_origin so distinct employers in the same country are
-      // each persisted without clobbering one another.
+      // Save once per key and hiring country across sites. A job condition
+      // or an unresolved jurisdiction cannot be represented by country alone.
+      // Those answers stay dated on the application links below.
       const keys = new Map<string, Task>();
       for (const task of all)
         if (fitted.has(task.id) && task.input !== "file") {
-          const eligibility = deps.toTask(task).askReason?.eligibilityContext;
-          keys.set(
-            JSON.stringify([
-              task.answer_key,
-              task.country,
-              eligibility ? task.site_origin : "",
-            ]),
-            task,
-          );
+          const country = reusableAnswerCountry(deps.toTask(task));
+          if (country === null) continue;
+          keys.set(JSON.stringify([task.answer_key, country]), {
+            ...task,
+            country,
+          });
         }
       for (const task of keys.values()) {
         captureAnswers(entry, task.answer_key, task.country);
         const eligibility = deps.toTask(task).askReason?.eligibilityContext;
-        // A work-eligibility answer belongs to its hiring country, which the
-        // saved-answer scope cannot name: it stays where the form asked it.
-        if (!eligibility) deps.forgetSiteAnswers(task.answer_key, task.country);
+        deps.forgetSiteAnswers(task.answer_key, task.country);
         deps.writeAnswer({
           key: task.answer_key,
-          scope: {
-            country: task.country,
-            siteOrigin: eligibility ? task.site_origin : "",
-          },
+          scope: { country: task.country },
           prompt: task.prompt,
           input: deps.inputOf(task) as NeedsYouTask["input"],
           options: JSON.parse(task.options_json) as string[],
@@ -803,16 +1359,12 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       }
       // null: saved answers only. Unset: the field the model named (when its
       // value type fits this card's input and answer), else a standing fact.
-      // Country-less or job-conditional eligibility answers stay in form_answers
-      // unless the person explicitly chooses a Profile target.
+      // Duplicating a dated permit answer into standing facts would leave
+      // an undated copy behind when the person edits or forgets the answer.
       const leadEligibility = deps.toTask(lead).askReason?.eligibilityContext;
-      const skipAutoProfileForConditionalEligibility =
-        value.profileTarget === undefined &&
-        leadEligibility !== undefined &&
-        (leadEligibility.country === null || leadEligibility.jobId !== null);
       if (
         value.profileTarget !== null &&
-        !skipAutoProfileForConditionalEligibility
+        (!leadEligibility || value.profileTarget !== undefined)
       ) {
         const leadInput = deps.inputOf(lead) as NeedsYouTask["input"];
         const fallbackTarget = all
@@ -848,14 +1400,14 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         queued += deps.resolve(task, text);
         resolved++;
       }
-      // Every other paused form reads the new fact on its next check.
-      deps.bumpFactsRevision();
+      // Profile.patch already advances the profile revision when edited.
+      rechecking = recheckLinked(entry, keys.values(), leftOpen);
       deps.savedAnswersChanged();
       deps.changed();
       return { ...result(), undoId: entry.finish("answer") };
 
       function result() {
-        return { resolved, queued, leftOpen, savedToProfile };
+        return { resolved, queued, rechecking, leftOpen, savedToProfile };
       }
     });
   }
@@ -1029,18 +1581,20 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         country: string;
         site_origin: string;
       }>;
-      if (!rows.length) return { promoted: 0, queued: 0, undoId: null };
+      if (!rows.length)
+        return { promoted: 0, queued: 0, rechecking: 0, undoId: null };
       const entry = journal.begin();
       for (const row of rows)
         captureAnswers(entry, row.answer_key, row.country);
       const waiting = sql(`SELECT t.* FROM needs_you t JOIN json_each(?) k
           ON json_extract(k.value, '$[0]') = t.answer_key AND json_extract(k.value, '$[1]') = t.country
         WHERE t.kind = 'question' AND t.resolved_at IS NULL
+          AND COALESCE(t.answer_scope, '') <> 'employer'
           AND (t.reuse_prompt = 1 OR t.ask_reason_json IS NULL)
           -- A hiring country's question waits for its form's own check.
           AND NOT (json_valid(t.ask_reason_json)
             AND json_extract(t.ask_reason_json, '$.eligibilityContext') IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id = t.id)`).all(
+          AND ${SHARED_ANSWER_TARGET}`).all(
         JSON.stringify(rows.map((row) => [row.answer_key, row.country])),
       ) as Task[];
       captureTasks(
@@ -1076,15 +1630,29 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         ).get(task.answer_key, task.country) as { answer: string } | undefined;
         if (!saved) continue;
         try {
-          queued += deps.resolve(task, deps.validateAnswer(task, saved.answer));
+          queued += deps.resolve(
+            task,
+            deps.validateAnswer(task, saved.answer),
+            "reuse",
+          );
         } catch {
           /* Another site's options: the form's next check decides. */
         }
       }
-      deps.bumpFactsRevision();
+      const confirmed = rows.filter((row) =>
+        sql(
+          "SELECT 1 FROM form_answers WHERE answer_key = ? AND country = ? AND site_origin = '' AND needs_confirmation = 0",
+        ).get(row.answer_key, row.country),
+      );
+      const rechecking = recheckLinked(entry, confirmed);
       deps.savedAnswersChanged();
       deps.changed();
-      return { promoted: rows.length, queued, undoId: entry.finish("promote") };
+      return {
+        promoted: rows.length,
+        queued,
+        rechecking,
+        undoId: entry.finish("promote"),
+      };
     });
   }
 
@@ -1095,10 +1663,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       NEEDS_YOU_TRIAGE_COMMANDS.undo_needs_you_bulk.input.parse(input);
     return store.transaction(() => {
       const { changed, skipped, tables } = journal.undo(undoId);
-      if (tables.has("form_answers")) {
-        deps.savedAnswersChanged();
-        deps.bumpFactsRevision();
-      }
+      if (tables.has("form_answers")) deps.savedAnswersChanged();
       if (tables.has("profile") || tables.has("profile_items"))
         store.notify({ cause: "profile", stages: [], ids: [], searchId: null });
       if (changed) deps.changed();
@@ -1108,6 +1673,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
 
   return {
     triage,
+    answerProgress,
+    dismissAnswerProgress,
+    waitingQuestions,
+    answerReviewedQuestions,
+    recheckLinked,
     answerGroup,
     skip,
     park,

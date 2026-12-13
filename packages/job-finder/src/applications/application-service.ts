@@ -10,6 +10,7 @@ import {
   withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
+import { applicationIdentity } from "./application-identity";
 import {
   buildConfirmedSubmissionDetails,
   parseReceiptAttemptNumber,
@@ -93,6 +94,7 @@ import {
   type JobFinderSettings,
   type JobSearchPreferences,
   type NeedsYouKind,
+  type NeedsYouTask,
   type OpenApplicationResult,
   type ReadDiscoveryPostingPage,
   type SourceInstructionArtifact,
@@ -111,6 +113,7 @@ import {
   createJobSitesStore,
   createResumeStore,
   selectEffectiveSendOutcomes,
+  submissionOutcomeOrder,
   type JobStore,
   type ResumeWriteLease,
   type SendGuards,
@@ -250,6 +253,18 @@ export interface ApplicationServiceDeps {
     jobId: number;
     mode: ApplicationAutomationMode;
   }): Promise<ApplicationAutomationMode | null>;
+  /** Bind a retained handoff, or reopen its own page if the tab was lost. */
+  presentAccessPage?(input: {
+    application: ApplicationRow;
+    pageKey: string;
+    task: NeedsYouTask;
+    reopenUrl?: string;
+  }): void;
+  claimReopenedAccessPage?(
+    application: ApplicationRow,
+    taskId: number,
+    owner: string,
+  ): Promise<boolean>;
   onError?: (error: unknown) => void;
   /**
    * The person's own Send went through and the site confirmed it. Called just
@@ -282,11 +297,7 @@ const WATCH_CLOSE_MS = 2_000;
 const WATCH_CLOSE_FOR_MS = 120_000;
 const APPLICATION_FACTS_QUIET_MS = 10_000;
 
-export const applicationIdentity = (id: number, attempt: number) => ({
-  applicationRecordId: `application_${id}`,
-  runId: `application_run_${id}`,
-  resultId: `application_${id}_attempt_${attempt}`,
-});
+export { applicationIdentity };
 
 function traceVerificationOutcome(
   receipt: SubmissionOutcomeRecord,
@@ -460,7 +471,10 @@ async function selectEffectivePriorOutcomes(
       "listSubmissionIdempotencyRecords" | "getSubmissionIdempotencyRecord"
     >
   >,
-  parsedOutcomes: readonly SubmissionOutcomeRecord[],
+  parsedOutcomes: readonly {
+    record: SubmissionOutcomeRecord;
+    rowOrder: number;
+  }[],
 ): Promise<SubmissionOutcomeRecord[]> {
   if (parsedOutcomes.length === 0) return [];
 
@@ -477,7 +491,7 @@ async function selectEffectivePriorOutcomes(
     const distinctKeys = [
       ...new Set(
         parsedOutcomes
-          .map((record) => record.idempotencyKey.trim())
+          .map(({ record }) => record.idempotencyKey.trim())
           .filter((key) => key.length > 0),
       ),
     ];
@@ -501,7 +515,8 @@ async function selectEffectivePriorOutcomes(
   }
 
   return selectEffectiveSendOutcomes(
-    parsedOutcomes.map((record) => ({
+    parsedOutcomes.map(({ record, rowOrder }) => ({
+      rowOrder,
       id: record.id,
       jobId: record.jobId,
       outcome: record.outcome,
@@ -542,24 +557,31 @@ export async function readPriorSiteSendOutcomes(
   const byJobId = new Map(
     knownApplications.map((app) => [String(app.jobId), app]),
   );
-  const allParsedOutcomes = outcomes.flatMap((entry) => {
+  const allParsedOutcomes = outcomes.flatMap((entry, index) => {
     const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
+    return parsed.success
+      ? [
+          {
+            record: parsed.data,
+            rowOrder: submissionOutcomeOrder(entry) ?? index,
+          },
+        ]
+      : [];
   });
   const parsedOutcomes = await selectEffectivePriorOutcomes(
     repository,
     allParsedOutcomes,
   );
 
-  const preflightOriginById = new Map<string, string | null>();
-  const getPreflightOrigin = async (
-    preflightId: string,
-  ): Promise<string | null> => {
-    if (!preflightOriginById.has(preflightId)) {
-      const record = await repository.getSubmissionPreflightRecord(preflightId);
-      preflightOriginById.set(preflightId, record?.origin ?? null);
-    }
-    return preflightOriginById.get(preflightId) ?? null;
+  const preflightOriginById = new Map<string, Promise<string | null>>();
+  const getPreflightOrigin = (preflightId: string): Promise<string | null> => {
+    const existing = preflightOriginById.get(preflightId);
+    if (existing) return existing;
+    const origin = repository
+      .getSubmissionPreflightRecord(preflightId)
+      .then((record) => record?.origin ?? null);
+    preflightOriginById.set(preflightId, origin);
+    return origin;
   };
 
   // Pre-collect ALL employers observed on `origin` (target company, known
@@ -839,6 +861,7 @@ function matchesApplicationAttemptLineage(
 export async function recordedSend(
   ledger: SendLedger,
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
+  currentAttemptOnly = false,
 ): Promise<SubmissionOutcomeRecord | null> {
   const sends = (
     await currentSendOutcomes(
@@ -850,6 +873,9 @@ export async function recordedSend(
     .filter(
       (outcome) =>
         matchesApplicationAttemptLineage(row, outcome) &&
+        (!currentAttemptOnly ||
+          outcome.resultId ===
+            applicationIdentity(row.id, row.attempt).resultId) &&
         ["submitted", "outcome_uncertain"].includes(outcome.outcome),
     )
     .sort(compareSendAttempts);
@@ -862,21 +888,29 @@ export async function recordedSend(
  * uncertain send (from this attempt or any prior attempt, including armed sends
  * converted by recoverArmedSubmissionAttempts) settles truthfully to submitted
  * or uncertain so it is never automatically re-queued into a fresh Apply/Send
- * attempt (ADR 0079 Mechanic #4).
+ * attempt (ADR 0079 Mechanic #4). A handoff (including blocked) stays
+ * open unless this exact attempt has a confirmed receipt.
  */
 export async function followRecordedSends(
   applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger">,
   ledger: SendLedger,
 ): Promise<number[]> {
   const healed: number[] = [];
-  for (const state of ["failed", "running", "queued", "stopped"] as const) {
+  for (const state of [
+    "failed",
+    "running",
+    "queued",
+    "stopped",
+    "needs_you",
+  ] as const) {
     // The send may belong to any row, including one outside the default page.
     for (const row of applications.listWorkInState(state, -1)) {
       if (!row.attempt) continue;
-      const sent = await recordedSend(ledger, row);
+      const sent = await recordedSend(ledger, row, state === "needs_you");
       if (
         sent &&
-        (state !== "stopped" || sent.outcome === "submitted") &&
+        (sent.outcome === "submitted" ||
+          (state !== "stopped" && state !== "needs_you")) &&
         applications.followSendLedger(row.id, row.attempt, sent)
       )
         healed.push(row.id);
@@ -960,17 +994,18 @@ export function jobFitFactsInstruction(
     parts.push(`fitShort=${JSON.stringify(job.fitShort.trim())}`);
   if (job.fitSummary?.trim())
     parts.push(`fitSummary=${JSON.stringify(job.fitSummary.trim())}`);
-  const employerLocation = job.facts?.employerPageLocation;
-  if (employerLocation) {
+  const { listingLocation, listingCardText, employerPageLocation, employerPosting } =
+    job.facts ?? {};
+  if (listingLocation || listingCardText)
     parts.push(
-      `employerPageLocation=${JSON.stringify({
-        pageUrl: employerLocation.pageUrl,
-        quote: employerLocation.quote,
-      })}`,
+      `boardListing=${JSON.stringify({ listingLocation, listingCardText })}`,
     );
-  }
+  if (employerPageLocation)
+    parts.push(`employerPageLocation=${JSON.stringify(employerPageLocation)}`);
+  if (employerPosting)
+    parts.push(`employerPosting=${JSON.stringify(employerPosting)}`);
   if (parts.length === 0) return null;
-  return `Stored job fit and location facts (prior assessment; verify against the live employer page): ${parts.join("; ")}.`;
+  return `Stored job fit and location facts (data from a prior assessment, board and employer; verify against the live posting). Distinguish workplace, hiring area and remote schedule. ${parts.join("; ")}.`;
 }
 
 export function createApplicationService(deps: ApplicationServiceDeps) {
@@ -1004,7 +1039,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const watchPlan = new Map<number, { next: number; closeUntil: number }>();
   const watchClosely = (id: number) =>
     watchPlan.set(id, { next: 0, closeUntil: Date.now() + WATCH_CLOSE_FOR_MS });
-  const opening = new Map<number, Promise<OpenApplicationResult>>();
+  const opening = new Map<string, Promise<OpenApplicationResult>>();
   const checkingUncertain = new Map<
     number,
     Promise<CheckUncertainSendResult>
@@ -1197,6 +1232,55 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     );
   }
 
+  /**
+   * Release the current attempt's binding and any live earlier attempt's
+   * binding for this application (e.g. when a later attempt failed before
+   * transferring the tab and the application is now stopped or submitted).
+   */
+  async function closeAllPages(id: number, maxAttempt: number): Promise<void> {
+    await closePage(id, maxAttempt);
+    if (maxAttempt <= 1 || !browser.hasApplicationPageBinding) return;
+    for (let attempt = maxAttempt - 1; attempt >= 1; attempt -= 1) {
+      const key = applicationIdentity(id, attempt).resultId;
+      const live = await browser
+        .hasApplicationPageBinding("target_site", key)
+        .catch(() => false);
+      if (live) {
+        await browser
+          .releaseApplicationPageBinding?.("target_site", key)
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Locate the live retained attempt binding for this application that has not
+   * been superseded by newer non-failed work (e.g. when a later attempt failed
+   * or crashed before transferring ownership of the retained tab).
+   */
+  async function findLiveRetainedAttempt(
+    row: Pick<ApplicationRow, "id" | "attempt">,
+    work: ReturnType<ApplicationStore["getWork"]>,
+    maxAttempt = row.attempt,
+  ): Promise<number | null> {
+    if (maxAttempt < 1 || !browser.hasApplicationPageBinding) return null;
+    for (let attempt = maxAttempt; attempt >= 1; attempt -= 1) {
+      const live = await browser
+        .hasApplicationPageBinding(
+          "target_site",
+          applicationIdentity(row.id, attempt).resultId,
+        )
+        .catch(() => false);
+      if (!live) continue;
+      const superseded =
+        work !== null &&
+        work.attempt > attempt &&
+        !["failed", "unsupported"].includes(work.execution.state);
+      return superseded ? null : attempt;
+    }
+    return null;
+  }
+
   async function leaveForPerson(
     row: ApplicationRow,
     reason?: string,
@@ -1222,8 +1306,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       "target_site",
       applicationIdentity(row.id, row.attempt).resultId,
     );
-    if (handoff && !handoff.ok)
+    if (handoff && !handoff.ok) {
       applications.submissionRefused(row.id, row.attempt, handoff.error);
+      return;
+    }
     waiting.set(row.id, row.attempt);
   }
 
@@ -1241,8 +1327,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         "target_site",
         key,
       );
-      if (handoff && !handoff.ok)
+      if (!current(row)) return;
+      if (handoff && !handoff.ok) {
         applications.submissionRefused(row.id, row.attempt, handoff.error);
+        return;
+      }
+      const task = applications.needsYou
+        .accessForApplication(row.id)
+        .find((item) => !item.blockedUrl);
+      if (task)
+        deps.presentAccessPage?.({ application: row, pageKey: key, task });
       watchClosely(row.id);
     } catch (error) {
       onError(error);
@@ -1408,12 +1502,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       (queuedInBulk ||
         Date.parse(row.queuedAt) <= Date.parse(earlySiteCooldown.recordedAt))
     ) {
-      applications.finishPreparation({
-        id: row.id,
-        attempt: row.attempt,
-        state: "stopped",
-        error: formatSiteQuotaPauseReason(earlySiteCooldown),
-      });
+      applications.pauseRunningForSiteQuota(
+        row.id,
+        row.attempt,
+        formatSiteQuotaPauseReason(earlySiteCooldown),
+      );
       return;
     }
     const employerWeeklyLimit = behavior.maxApplicationsPerEmployerPerWeek;
@@ -1922,26 +2015,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       )
     )
       return;
-    // `setResumeArtifact` clears `execution_json` and `review_json` while a new
-    // attempt runs. On a person-confirmed Send backed by a durable snapshot,
-    // immediately restore the snapshot + review card in SQLite so a crash,
-    // abort, or provider failure mid-replay never loses the prepared snapshot.
-    if (preparedSnapshot && previous) {
-      applications.saveWork(row.id, {
-        attempt: row.attempt,
-        resumeArtifact: artifact,
-        execution: {
-          ...previous.execution,
-          checkpoints: embedPreparedApplicationSnapshotCheckpoint(
-            previous.execution.checkpoints,
-            preparedSnapshot,
-          ),
-        },
-        reviewCard: previous.reviewCard,
-        authorityEnvelopeId: null,
-        profileDigest,
-      });
-    }
     // An email apply link has no site; the run starts on the listing.
     const target = applicationPageUrl(job);
     applications.recordOrigin(row.id, new URL(target).origin);
@@ -1973,13 +2046,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const siteStep = previous?.accessRecheck
       ? applications.needsYou
           .accessForApplication(row.id)
-          .find(
-            (task) =>
-              (task.kind === "other" || task.kind === "captcha") &&
-              Boolean(task.pageUrl),
-          )
+          .find((task) => !task.blockedUrl)
       : undefined;
-    let startingUrl = siteStep?.pageUrl ?? undefined;
+    // Without a bound tab, expired sign-in and MFA addresses are poor entry
+    // points. Use the posting for a fresh visit, preserving recorded form steps.
+    let startingUrl =
+      siteStep && (siteStep.kind === "other" || siteStep.kind === "captcha")
+        ? (siteStep.pageUrl ??
+          previous?.execution.replay.lastUrl ??
+          previous?.execution.blocker?.url ??
+          previous?.reviewCard?.pageUrl ??
+          target)
+        : undefined;
+    let reopenFromAddress = false;
     // A continue keeps the page, and with it the files already attached.
     let keptPage = false;
     let transferredPage: Awaited<
@@ -2015,15 +2094,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     while (sourceAttempt !== null) {
       const sourceKey = applicationIdentity(row.id, sourceAttempt).resultId;
       const receipt = applications.getSubmissionReceipt(row.id);
-      const older = sourceAttempt < row.attempt - 1;
+      const supersededByNewerWork =
+        previous !== null &&
+        previous.attempt > sourceAttempt &&
+        !["failed", "unsupported"].includes(previous.execution.state);
       if (
         receipt?.outcome === "submitted" ||
         previous?.execution.state === "submitted" ||
-        (older &&
-          !(
-            previous?.attempt === row.attempt - 1 &&
-            ["failed", "unsupported"].includes(previous.execution.state)
-          ))
+        supersededByNewerWork
       ) {
         applications.finishPreparation({
           id: row.id,
@@ -2097,8 +2175,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         return;
       }
       if (!current(row) || signal.aborted) return;
-      // N-1 was a different, failed page. Its replay and attachment claims cannot describe this tab.
-      if (transferred && older) previous = null;
+      // A newer failed attempt ran on a different page. Its replay and attachment claims cannot describe this older live tab.
+      if (transferred && previous && previous.attempt > sourceAttempt)
+        previous = null;
       if (transferred) {
         transferredPage =
           (await browser
@@ -2106,19 +2185,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             .catch(() => null)) ?? null;
         startingUrl = transferredPage?.url ?? startingUrl;
       }
-      const reenterForAccess =
-        previous?.accessRecheck &&
-        !siteStep &&
-        receipt?.browserAction?.reason !== "awaiting_email_verification";
-      if (transferred && reenterForAccess)
-        await browser.reloadApplicationPageBinding?.(
-          "target_site",
-          identity.resultId,
-          target,
-        );
-      if (transferred && reenterForAccess) startingUrl = target;
-      keptPage = Boolean(transferred) && !reenterForAccess;
+      // The person may already have advanced past verification and edited
+      // the form. A GET here would discard that document before observation.
+      keptPage = Boolean(transferred);
+      if (keptPage && siteStep) startingUrl ??= target;
       break;
+    }
+    if (siteStep && !keptPage && !personSend) {
+      // A task reopened by the person can carry their completed challenge,
+      // but never proves earlier files and answers survived. A recorded
+      // address alone is a fresh visit and has no page binding to require.
+      const claimed = await deps.claimReopenedAccessPage?.(
+        row,
+        siteStep.id,
+        identity.resultId,
+      );
+      if (!current(row) || signal.aborted) return;
+      if (claimed) startingUrl ??= target;
+      reopenFromAddress = !claimed && !!startingUrl;
+      instructions.push(
+        claimed
+          ? "The person reopened this step and handed this tab back. Inspect the current page for their changes. Earlier answers and uploads may be missing."
+          : "The earlier tab is gone. This is a fresh visit. Check what the page retained before continuing.",
+      );
+    }
+    if (siteStep && keptPage && !personSend) {
+      instructions.push(
+        "Inspect this application’s current tab before navigating. The person may have completed the step here or signed in on another tab at this site. Preserve edits and uploads. If this tab still shows an old sign-in screen, check the session from this job’s own posting as needed.",
+      );
     }
     let preparedSnapshotProbe: PreparedTabLivenessProbe | null = null;
     if (personSend && preparedSnapshot) {
@@ -2134,6 +2228,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
         keptPage = false;
         startingUrl = preparedSnapshot.jobUrl;
+        reopenFromAddress = true;
       }
       instructions.push(
         buildPreparedSnapshotSendInstruction(
@@ -2202,17 +2297,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         },
       });
     }
-    const letterAnswers = readSavedApplicationAnswers(
-      jobs,
-      [
-        "self_intro",
-        "career_transition",
-        "availability",
-        "notice_period",
-        "travel",
-      ],
-      origin,
-    );
     const savedAnswers = readSavedApplicationAnswers(jobs, undefined, origin);
     const answerDependencies = applicationAnswerDependencies(
       applications.needsYou,
@@ -2337,10 +2421,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       submitAuthorized: sends && envelope !== null,
       applicationPageBindingKey: identity.resultId,
       // The review card keeps what each run filled: a closed page comes back
-      // from it (no model call when the form still matches).
-      restorableByRefill: true,
+      // from it only when durable recoverable state exists and no post-send
+      // verification or uncertain send is active.
+      restorableByRefill: !priorWaitingSend && earlierSend.length === 0,
       idempotencyKey: identity.resultId,
       ...(startingUrl ? { startingUrl } : {}),
+      ...(reopenFromAddress ? { reopenFromAddress: true } : {}),
       accountCreationAuthorized:
         browserAgentPermissionsOf(settings).createAccounts,
       readIntendedAccountEmail: async () =>
@@ -2593,40 +2679,115 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         )
       );
     };
-    const localAnswers = () =>
-      (previous?.execution.questions ?? []).flatMap((question) => {
-        const answer = applications.needsYou.fieldAnswer(row.id, question.id);
-        return answer
-          ? [
-              {
-                ...toKnownFormAnswer(
-                  {
-                    id: `${row.id}_${question.id}`,
-                    prompt: question.prompt,
-                    answer: answer.answer,
-                    local: true,
-                  },
-                  question,
-                  job.location,
-                  row.id,
-                ),
-                context: {
-                  options: question.answerOptions,
-                  ...(question.description
-                    ? { formContext: question.description }
-                    : {}),
-                  siteOrigin: origin,
-                  company: job.company,
-                  givenBy: "person",
-                },
-              },
-            ]
-          : [];
-      });
+    const canReclaimWaitingPage = (
+      executionResult: ApplyExecutionResult,
+    ): boolean => {
+      // Never reclaim a tab holding a post-send verification step, an
+      // uncertain/submitted send, or a live site blocker / upload repair.
+      if (
+        sentDuringPreparation !== null ||
+        preparationSends.size > 0 ||
+        priorWaitingSend !== undefined ||
+        earlierSend.length > 0 ||
+        executionResult.outcome !== null ||
+        executionResult.blocker !== null
+      ) {
+        return false;
+      }
+      const liveRow = applications.getApplication(row.id);
+      if (!liveRow || liveRow.attempt !== row.attempt) return false;
+      if (liveRow.state !== "ready" && liveRow.state !== "needs_you") {
+        return false;
+      }
+      const liveReceipt = applications.getSubmissionReceipt(row.id);
+      if (
+        liveReceipt &&
+        (liveReceipt.outcome === "outcome_uncertain" ||
+          liveReceipt.outcome === "submitted" ||
+          liveReceipt.browserAction?.reason === "awaiting_email_verification")
+      ) {
+        return false;
+      }
+      if (
+        applications.needsYou.accessForApplication(row.id).length > 0 ||
+        applications.waitsOnFile(row.id)
+      ) {
+        return false;
+      }
+      // Require committed durable work for this exact attempt before allowing
+      // waiting-form memory to close the tab.
+      const savedWork = applications.getWork(row.id);
+      if (!savedWork || savedWork.attempt !== row.attempt) return false;
+      if (savedWork.execution.blocker !== null) return false;
+      if (liveRow.state === "ready") {
+        return Boolean(
+          savedWork.reviewCard ||
+          readPreparedApplicationSnapshot(savedWork, job),
+        );
+      }
+      const card = savedWork.reviewCard;
+      if (!card) return false;
+      return (
+        card.answers.length > 0 ||
+        card.attachments.length > 0 ||
+        card.letter !== null ||
+        Boolean(card.pageUrl)
+      );
+    };
     const openQuestions = applications.needsYou.openFactQuestions(row.id);
     const previousQuestions = new Map(
       previous?.execution.questions.map((question) => [question.id, question]),
     );
+    const readLinkedAnswers = () => {
+      const localAnswers = [];
+      const earlierQuestionAnswers = [];
+      for (const field of applications.needsYou.answeredFields(row.id)) {
+        const question = previousQuestions.get(field.fieldKey);
+        const { prompt, answer, options, siteOrigin, country, savedAt } = field;
+        if (!field.scoped && !question && !field.eligibilityKind) {
+          // A later attempt can lose the field. Preserve the dated response
+          // as history without inventing a binding, site or jurisdiction.
+          earlierQuestionAnswers.push({
+            prompt,
+            answer,
+            options,
+            siteOrigin,
+            country,
+            savedAt,
+          });
+          continue;
+        }
+        localAnswers.push({
+          ...toKnownFormAnswer(
+            {
+              id: `${row.id}_${field.fieldKey}`,
+              prompt,
+              answer,
+              local: true,
+            },
+            question ?? { kind: field.eligibilityKind ?? "other" },
+            job.location,
+            row.id,
+          ),
+          context: {
+            options: question?.answerOptions ?? options,
+            ...(question?.description
+              ? { formContext: question.description }
+              : {}),
+            siteOrigin,
+            country,
+            savedAt,
+            company: job.company,
+            givenBy: "person",
+          },
+        });
+      }
+      return { localAnswers, earlierQuestionAnswers };
+    };
+    // Apply and its document writer start with the same application-local
+    // facts. The live reader below refreshes them from the durable links.
+    const { localAnswers, earlierQuestionAnswers } = readLinkedAnswers();
+    const initialAnswers = [...savedAnswers, ...localAnswers];
     const executeApplicationFlow: BrowserSessionRuntime["executeApplicationFlow"] =
       (...args) =>
         withModelUsageContext(
@@ -2889,22 +3050,50 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         {
           ...facts,
           shouldRetainFailedApplicationPage,
+          canReclaimWaitingPage,
           prepareApplicationForm: createApplyFormPreparer({
             history: applications.history(),
+            relatedPostings: job.relatedPostings,
             onProgress: () => {
               captureMailboxProvenance();
               persistProgressAndConfirmedUsage();
             },
-            reusableAnswers: [...savedAnswers, ...localAnswers()],
+            reusableAnswers: initialAnswers,
             openNeedsYouQuestions: applications.needsYou.openQuestions(),
-            pendingQuestions: openQuestions.map(({ fieldKey, task }) => ({
-              id: task.id,
-              prompt: task.prompt,
-              input: task.input,
-              options: task.options,
-              askReason: task.askReason,
-              description: previousQuestions.get(fieldKey)?.description ?? null,
-            })),
+            earlierQuestionAnswers,
+            pendingQuestions: openQuestions.map(({ fieldKey, task }) => {
+              // A shared card can use different wording, choices and even a
+              // different origin from this application's previous field.
+              const field = previousQuestions.get(fieldKey);
+              const page = field?.currentFieldBinding?.pageUrl;
+              return {
+                id: task.id,
+                prompt: task.prompt,
+                input: task.input,
+                options: task.options,
+                askReason: task.askReason,
+                openedAt: task.openedAt,
+                scope: task.scope,
+                description: field?.description ?? null,
+                ...(field
+                  ? {
+                      previousField: {
+                        prompt: field.prompt,
+                        kind: field.kind,
+                        isRequired: field.isRequired,
+                        answerControlType: field.answerControlType,
+                        answerOptions: field.answerOptions.length
+                          ? field.answerOptions
+                          : null,
+                        inputConstraints: field.inputConstraints,
+                        ...(page && isWebPageUrl(page)
+                          ? { siteOrigin: new URL(page).origin }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              };
+            }),
             initialUnansweredPickerQuestions:
               previous?.execution.questions
                 .filter(
@@ -2965,7 +3154,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               profile,
               settings,
               searchPreferences,
-              reusableAnswers: letterAnswers,
+              reusableAnswers: initialAnswers,
             }),
             uploadsConfirmedByPerson: confirmedUploadFields(row),
             earlierAttachments: retainedReview?.attachments ?? [],
@@ -3072,7 +3261,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 ...answerDependencies.includeContext(
                   readSavedApplicationAnswers(jobs),
                 ),
-                ...localAnswers(),
+                ...readLinkedAnswers().localAnswers,
               ]),
             submitApplication: async (
               decision,
@@ -4005,7 +4194,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           );
         }
       }
-      await closePage(row.id, row.attempt);
+      await closeAllPages(row.id, row.attempt);
       return;
     }
     if (effectiveUnsettledNonWaiting) {
@@ -4670,7 +4859,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     active.get(id)?.abort();
     uncertainCheckControllers.get(id)?.abort();
     for (const controller of personSends.get(id) ?? []) controller.abort();
-    await closePage(id, row.attempt);
+    await closeAllPages(id, row.attempt);
     return true;
   }
 
@@ -5023,9 +5212,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         return;
       }
     }
-    if (applications.getApplication(row.id)?.state === "submitting")
+    if (applications.getApplication(row.id)?.state === "submitting") {
       applications.submissionUnknown(row.id, row.attempt);
-    else if (requestRejected) {
+      waiting.delete(row.id);
+      return;
+    } else if (requestRejected) {
       parkRejectedRequest(row);
       return;
     } else
@@ -5071,38 +5262,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         now: new Date().toISOString(),
       });
       for (const row of applications.listWorkInState("submitting", null)) {
-        const outcomes =
+        const outcomes = await currentSendOutcomes(
+          deps.authorityRepository,
           await deps.authorityRepository.listSubmissionOutcomeRecords({
             jobId: String(row.jobId),
-          });
+          }),
+        );
         const identity = applicationIdentity(row.id, row.attempt);
-        const bySend = new Map<string, SubmissionOutcomeRecord>();
-        for (const outcome of outcomes) {
-          const receipt = SubmissionOutcomeRecordSchema.parse(outcome);
-          if (
-            receipt.runId !== identity.runId ||
-            receipt.resultId !== identity.resultId
+        const [saved] = outcomes
+          .map((outcome) => SubmissionOutcomeRecordSchema.parse(outcome))
+          .filter(
+            (receipt) =>
+              receipt.runId === identity.runId &&
+              receipt.resultId === identity.resultId,
           )
-            continue;
-          const previous = bySend.get(receipt.idempotencyKey);
-          // A revision can keep the original press timestamp. Resolve each
-          // call before comparing it with other presses in this attempt.
-          const order = previous
-            ? compareSendResolutions(receipt, previous) ||
-              Date.parse(previous.attemptedAt) - Date.parse(receipt.attemptedAt)
-            : -1;
-          if (
-            order < 0 ||
-            (order === 0 &&
-              (
-                await deps.authorityRepository.getSubmissionIdempotencyRecord(
-                  receipt.idempotencyKey,
-                )
-              )?.outcomeId === receipt.id)
-          )
-            bySend.set(receipt.idempotencyKey, receipt);
-        }
-        const [saved] = [...bySend.values()].sort(compareSendAttempts);
+          .sort(compareSendAttempts);
         if (saved) applications.recordSubmission(row.id, row.attempt, saved);
         else applications.submissionUnknown(row.id, row.attempt);
       }
@@ -5263,8 +5437,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           taskId,
         )) {
           watchClosely(app.id);
-          // Each application re-enters at its own address with GET. An account
-          // session can carry across pages, but each run observes its own result.
+          // An account session may carry across pages. Each application
+          // observes its own tab and falls back to its own posting if lost.
           if (applications.retryAccessForPerson(app.id, app.attempt))
             retrying = true;
         }
@@ -5329,7 +5503,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       ) {
         applications.followSendLedger(row.id, row.attempt, sent);
       }
-      await closePage(id, row.attempt);
+      await closeAllPages(id, row.attempt);
       return true;
     },
     continueBindings(owners: readonly string[]): void {
@@ -5342,41 +5516,85 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       }
       wake();
     },
-    open(id: number): Promise<OpenApplicationResult> {
-      const pending = opening.get(id);
+    open(id: number, taskId?: number): Promise<OpenApplicationResult> {
+      const key = `${id}:${taskId ?? ""}`;
+      const pending = opening.get(key);
       if (pending) return pending;
-      const operation = open(id).finally(() => opening.delete(id));
-      opening.set(id, operation);
+      const operation = open(id, taskId).finally(() => opening.delete(key));
+      opening.set(key, operation);
       return operation;
     },
   };
 
-  async function open(id: number): Promise<OpenApplicationResult> {
+  async function open(
+    id: number,
+    taskId?: number,
+  ): Promise<OpenApplicationResult> {
     const row = applications.getApplication(id);
     if (!row) return { opened: false, retained: false };
-    const key = applicationIdentity(id, row.attempt).resultId;
+    let retainedAttempt = row.attempt;
+    let key = applicationIdentity(id, retainedAttempt).resultId;
     // Focus only a live retained page. Snapshot restoration can refill fields;
     // Open must never run preparation, replay answers or change the saved mode.
-    const retained = await browser
+    let retained = await browser
       .focusRetainedApplicationPage?.("target_site", key)
       .catch((error: unknown) => {
         onError(error);
         return false;
       });
+    if (!retained && row.attempt > 1) {
+      const earlierAttempt = await findLiveRetainedAttempt(
+        row,
+        applications.getWork(id),
+        row.attempt - 1,
+      );
+      if (earlierAttempt !== null) {
+        const earlierKey = applicationIdentity(id, earlierAttempt).resultId;
+        retained = await browser
+          .focusRetainedApplicationPage?.("target_site", earlierKey)
+          .catch((error: unknown) => {
+            onError(error);
+            return false;
+          });
+        if (retained) {
+          retainedAttempt = earlierAttempt;
+          key = earlierKey;
+        }
+      }
+    }
+    const access =
+      row.state === "needs_you" || row.state === "blocked"
+        ? applications.needsYou
+            .accessForApplication(id)
+            .filter((task) => taskId === undefined || task.id === taskId)
+        : [];
+    const task = access.find((item) => !item.blockedUrl);
     if (retained) {
       if (["ready", "needs_you"].includes(row.state)) {
-        await browser.handApplicationPageToPerson?.("target_site", key);
-        waiting.set(id, row.attempt);
-        watchClosely(id);
+        const handoff = await browser.handApplicationPageToPerson?.(
+          "target_site",
+          key,
+        );
+        if (handoff && !handoff.ok)
+          throw new Error(
+            handoff.error || "Could not hand off the application page.",
+          );
+        const live = applications.getApplication(id);
+        if (
+          live &&
+          live.attempt === row.attempt &&
+          ["ready", "needs_you"].includes(live.state)
+        ) {
+          if (task)
+            deps.presentAccessPage?.({ application: live, pageKey: key, task });
+          waiting.set(id, retainedAttempt);
+          watchClosely(id);
+        }
       }
       return { opened: true, retained: true };
     }
     const job = jobs.getJob(row.jobId);
     const work = applications.getWork(id);
-    const access =
-      row.state === "needs_you" || row.state === "blocked"
-        ? applications.needsYou.accessForApplication(id)
-        : [];
     const accessPage = access.length
       ? (access.find(
           (task) =>
@@ -5391,7 +5609,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       work?.reviewCard?.pageUrl ??
       (job ? applicationPageUrl(job) : null);
     if (!url) return { opened: false, retained: false };
-    await browser.openSession("target_site", { targetUrl: url });
+    if (task && deps.presentAccessPage)
+      deps.presentAccessPage({
+        application: row,
+        pageKey: key,
+        task,
+        reopenUrl: url,
+      });
+    else await browser.openSession("target_site", { targetUrl: url });
     return { opened: true, retained: false };
   }
 
@@ -5458,21 +5683,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           jobId: String(row.jobId),
         }),
       );
-    const earlierSend = [
-      ...partitionEffectiveApplicationSends(
-        await readSendHistory(),
-        identity.applicationRecordId,
-      ).unsettled,
-    ];
+    const before = partitionEffectiveApplicationSends(
+      await readSendHistory(),
+      identity.applicationRecordId,
+    );
+    const earlierSend = [...before.unsettledNonWaiting];
     if (
       previousReceipt?.outcome === "outcome_uncertain" &&
-      !earlierSend.some(
+      !isWaitingSendOutcome(previousReceipt) &&
+      !before.all.some(
         (send) => send.idempotencyKey === previousReceipt.idempotencyKey,
       )
     ) {
       earlierSend.unshift(previousReceipt);
     }
-    if (row.state !== "uncertain" && earlierSend.length === 0) {
+    if (
+      earlierSend.length === 0 &&
+      (row.state !== "uncertain" || previousReceipt || before.all.length)
+    ) {
       return {
         checked: false,
         state: row.state,
@@ -5513,15 +5741,27 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const target = applicationPageUrl(job);
     const origin = new URL(target).origin;
     const allowedOrigins = new Set([origin, new URL(job.url).origin]);
-    const hadRetainedPage = Boolean(
-      await browser
-        .hasApplicationPageBinding?.("target_site", identity.resultId)
-        .catch(() => false),
-    );
+    let retainedAttempt: number | null = (await browser
+      .hasApplicationPageBinding?.("target_site", identity.resultId)
+      .catch(() => false))
+      ? row.attempt
+      : null;
+    if (retainedAttempt === null && row.attempt > 1) {
+      retainedAttempt = await findLiveRetainedAttempt(
+        row,
+        work,
+        row.attempt - 1,
+      );
+    }
+    const hadRetainedPage = retainedAttempt !== null;
+    const retainedKey =
+      retainedAttempt !== null
+        ? applicationIdentity(row.id, retainedAttempt).resultId
+        : identity.resultId;
     const retainedUrl = hadRetainedPage
       ? (
           await browser
-            .readApplicationPageBinding?.("target_site", identity.resultId)
+            .readApplicationPageBinding?.("target_site", retainedKey)
             .catch(() => null)
         )?.url
       : undefined;
@@ -5589,8 +5829,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       mode: "prepare_only",
       applyAutomationMode: "confirm_before_submit",
       submitAuthorized: false,
-      applicationPageBindingKey: hadRetainedPage ? identity.resultId : checkKey,
+      applicationPageBindingKey: hadRetainedPage ? retainedKey : checkKey,
       restorableByRefill: !hadRetainedPage,
+      ...(hadRetainedPage ? { canReclaimWaitingPage: () => false } : {}),
       idempotencyKey: checkKey,
       // An explicit starting URL tells the runtime to resume the bound page.
       ...(hadRetainedPage
@@ -5639,6 +5880,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   ...facts,
                   prepareApplicationForm: createApplyFormPreparer({
                     history: applications.history(),
+                    relatedPostings: job.relatedPostings,
                     executionInput: facts,
                     applicationRecordId: identity.applicationRecordId,
                     searchPreferences,
@@ -5900,6 +6142,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         },
                       });
                       retainCheckedReceipt(receipt);
+                      // A row-only legacy send has no ledger revision to
+                      // project if the check is interrupted after this tool.
+                      const current = applications.getApplication(row.id);
+                      if (
+                        outcome === "submitted" &&
+                        (current?.state === "needs_you" ||
+                          current?.state === "blocked")
+                      ) {
+                        applications.recordSubmission(
+                          row.id,
+                          row.attempt,
+                          receipt,
+                        );
+                      }
                       checkedSummary = sanitizedEvidence;
                       if (
                         outcome === "submitted" ||
@@ -5945,16 +6201,28 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         await readSendHistory(),
         identity.applicationRecordId,
       );
+      const checked = checkedReceipt as SubmissionOutcomeRecord | null;
       const receiptToRecord =
         effectiveAfterCheck.submitted[0] ??
-        (checkedReceipt as SubmissionOutcomeRecord | null);
-      if (receiptToRecord) {
+        effectiveAfterCheck.unsettledNonWaiting[0] ??
+        effectiveAfterCheck.all.find(
+          (send) => send.idempotencyKey === checked?.idempotencyKey,
+        ) ??
+        checked;
+      // A check with no recorded decision may still report the remaining
+      // uncertainty, but leaves the existing handoff and receipt untouched.
+      if (receiptToRecord && (checked || receiptToRecord.outcome === "submitted")) {
         jobs.transaction(() => {
           const latest = applications.getApplication(id);
           if (
             !latest ||
+            latest.attempt !== row.attempt ||
             latest.state === "submitted" ||
             latest.submittedAt !== null
+          )
+            return;
+          if (
+            applications.recordStoppedCheck(id, latest.attempt, receiptToRecord)
           )
             return;
           if (
@@ -5976,8 +6244,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const settled =
         receiptToRecord?.outcome === "submitted" ||
         receiptToRecord?.outcome === "not_submitted";
-      if (settled && hadRetainedPage) {
-        await closePage(id, row.attempt).catch(onError);
+      if (settled && hadRetainedPage && retainedAttempt !== null) {
+        await closePage(id, retainedAttempt).catch(onError);
       }
       return {
         checked: true,

@@ -108,6 +108,7 @@ export function buildRoleScreenWorkPlaces(input: {
     authorizedWorkCountries: [...eligibility.authorizedWorkCountries],
     requiresVisaSponsorship: eligibility.requiresVisaSponsorship,
     willingToRelocate: eligibility.willingToRelocate,
+    willingToTravel: eligibility.willingToTravel,
     preferredRelocationRegions: [...eligibility.preferredRelocationRegions],
     remoteEligible: eligibility.remoteEligible,
     ...("workAuthorizationInOwnWords" in eligibility &&
@@ -134,6 +135,7 @@ export function buildRoleScreenWorkPlaces(input: {
     ...(profile.currentCountry
       ? { currentCountry: profile.currentCountry }
       : {}),
+    ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
     ...(profile.citizenshipCountries.length
       ? { citizenshipCountries: [...profile.citizenshipCountries] }
       : {}),
@@ -179,6 +181,6 @@ export function screeningInstructions(hasWorkPlaces: boolean): string {
   return [
     'Classify each card against the requested work and goals.workPlaces. Return {"keep":[{"index":0,"verdict":1},{"index":1,"verdict":0}]} with one row per input title. Copy each title index exactly. Use verdict 1 for requested work, substantially overlapping duties or genuinely ambiguous professions that are not explicitly excluded by goals.workPlaces, and 0 for clearly different functions OR cards whose own text explicitly restricts hiring to an unreachable country, region, physical-presence requirement, excluded location, or work-authorization requirement.',
     buildSharedEligibilityGuidance(),
-    "Explicit place screening on cards: return 0 ONLY when the card itself clearly names an incompatible location or eligibility restriction — for example, a single-country onsite, hybrid, or country-limited remote role in a country that is neither where the person currently lives/can work from nor in preferredRelocationRegions (when willingToRelocate is true), an explicit excludedLocations match, or a country-limited remote card in a country where the person holds no work authorization and the card states no relocation or sponsorship offer. Keep cards whose location is unstated, generic ('Remote', 'Europe', 'EMEA', 'Worldwide', '2 Locations', '4 Locations'), multi-region, or in an eligible/relocation country where sponsorship is not ruled out on the card. Read the request as additional goals and constraints. Shared industry, technology or a broad word is not shared professional duties. Never discard for pay, hours, contract, seniority or low expected fit. Judge languages naturally. No explanations.",
+    "Explicit place screening on cards: return 0 for a confirmed unreachable requirement or an explicit excludedLocations match. Keep ambiguous or board-only scope for the full read, including generic remote, broad regions, or an accepted destination where permission or sponsorship is unclear. Read the request as additional goals and constraints. Shared industry, technology or a broad word is not shared professional duties. Never discard for pay, hours, contract, seniority or low expected fit. Judge languages naturally. No explanations.",
   ].join(" ");
 }

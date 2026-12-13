@@ -30,19 +30,14 @@ import {
 import { readApplicationRecord } from "./application-record";
 import { shell, type IpcMain } from "electron";
 
-import {
-  readPartitionedApplicationSends,
-  settleAllUnsettledApplicationSends,
-} from "@nestor/job-finder/applications";
 import { getApplicationStore } from "../services/job-finder/application-store";
 import { getJobStore } from "../services/job-store";
 import { getSendGuards } from "../services/send-guards";
 import { isDesktopTestApiEnabled } from "../services/job-finder/test-api";
-import { getApplicationService } from "../services/applications";
-import {
-  noteExplicitUserStart,
-  startJobFinderRuntime,
-} from "../services/job-finder/runtime";
+
+const loadApplicationService = () =>
+  import("../services/applications").then((m) => m.getApplicationService());
+const loadJobFinderRuntime = () => import("../services/job-finder/runtime");
 
 /** The registered Assistant actions and preload bridge execute the same commands. */
 export async function executeApplicationStoreCommand(
@@ -58,6 +53,8 @@ export async function executeApplicationStoreCommand(
   switch (actionId) {
     case "apply-jobs": {
       const value = ApplyJobsInputSchema.parse(input);
+      const { noteExplicitUserStart, startJobFinderRuntime } =
+        await loadJobFinderRuntime();
       const { repository } = await startJobFinderRuntime();
       const settings = await repository.getSettings();
       traceEvent("application_requested", {
@@ -119,28 +116,36 @@ export async function executeApplicationStoreCommand(
         error ? "failed" : "opened",
       );
     }
-    case "stop-application":
+    case "stop-application": {
+      const { startJobFinderRuntime } = await loadJobFinderRuntime();
       await startJobFinderRuntime();
       return ApplicationCommandResultSchema.parse(
         await (
-          await getApplicationService()
+          await loadApplicationService()
         ).stopApplication(ApplicationTargetSchema.parse(input).id),
       );
-    case "send-application":
+    }
+    case "send-application": {
+      const { noteExplicitUserStart, startJobFinderRuntime } =
+        await loadJobFinderRuntime();
       await startJobFinderRuntime();
       noteExplicitUserStart();
-      return (await getApplicationService()).sendPrepared(
+      return (await loadApplicationService()).sendPrepared(
         ApplicationTargetSchema.parse(input).id,
         instruction?.callId,
       );
-    case "retry-application":
+    }
+    case "retry-application": {
+      const { noteExplicitUserStart, startJobFinderRuntime } =
+        await loadJobFinderRuntime();
       await startJobFinderRuntime();
       noteExplicitUserStart();
       return ApplicationCommandResultSchema.parse(
-        (await getApplicationService()).retryPreparation(
+        (await loadApplicationService()).retryPreparation(
           ApplicationTargetSchema.parse(input).id,
         ),
       );
+    }
     case "report-application-send":
     case "resolve-uncertain-send": {
       const { id, sent } = (
@@ -153,17 +158,25 @@ export async function executeApplicationStoreCommand(
       const receipt = store.getSubmissionReceipt(id);
       const guards = getSendGuards();
       const applicationRecordId = `application_${id}`;
+      const {
+        readPartitionedApplicationSends,
+        settleAllUnsettledApplicationSends,
+      } = await import("@nestor/job-finder/applications");
       const effectiveBefore = await readPartitionedApplicationSends(guards, {
         jobId: String(row.jobId),
         applicationRecordId,
       });
       const hasUnsettledLedgerKeys =
-        receipt?.outcome === "outcome_uncertain" ||
-        effectiveBefore.unsettled.length > 0;
+        effectiveBefore.unsettledNonWaiting.length > 0 ||
+        (receipt?.outcome === "outcome_uncertain" &&
+          receipt.browserAction?.reason !== "awaiting_email_verification" &&
+          !effectiveBefore.all.some(
+            (entry) => entry.idempotencyKey === receipt.idempotencyKey,
+          ));
       if (
         actionId === "resolve-uncertain-send" &&
-        row.state !== "uncertain" &&
-        !hasUnsettledLedgerKeys
+        !hasUnsettledLedgerKeys &&
+        (row.state !== "uncertain" || receipt || effectiveBefore.all.length > 0)
       )
         return false;
       const resolveFallbackDestination = () => {
@@ -205,9 +218,10 @@ export async function executeApplicationStoreCommand(
         if (typeof store.reportSendByPerson === "function") {
           return store.reportSendByPerson(id, alreadySubmitted);
         }
+        const { startJobFinderRuntime } = await loadJobFinderRuntime();
         await startJobFinderRuntime();
         return ApplicationCommandResultSchema.parse(
-          await (await getApplicationService()).reportSendByPerson(id, true),
+          await (await loadApplicationService()).reportSendByPerson(id, true),
         );
       }
       // A send the app made keeps authority records, settled with the row.
@@ -216,7 +230,7 @@ export async function executeApplicationStoreCommand(
       // closed if any sibling write fails or is skipped.
       if (receipt?.outcome === "outcome_uncertain") {
         const { getJobFinderApplicationAuthorityService } =
-          await import("../services/job-finder");
+          await import("../services/job-finder/application-authority-service");
         const nonWaitingSiblings = effectiveBefore.unsettledNonWaiting.filter(
           (entry) => entry.id !== receipt.id,
         );
@@ -266,25 +280,30 @@ export async function executeApplicationStoreCommand(
           return true;
         }
       }
+      const { startJobFinderRuntime } = await loadJobFinderRuntime();
       await startJobFinderRuntime();
       return ApplicationCommandResultSchema.parse(
-        await (await getApplicationService()).reportSendByPerson(id, sent),
+        await (await loadApplicationService()).reportSendByPerson(id, sent),
       );
     }
     case "check-uncertain-send": {
+      const { noteExplicitUserStart, startJobFinderRuntime } =
+        await loadJobFinderRuntime();
       await startJobFinderRuntime();
       noteExplicitUserStart();
       return CheckUncertainSendResultSchema.parse(
         await (
-          await getApplicationService()
+          await loadApplicationService()
         ).checkUncertainSend(ApplicationTargetSchema.parse(input).id),
       );
     }
     case "open-application": {
+      const { noteExplicitUserStart, startJobFinderRuntime } =
+        await loadJobFinderRuntime();
       await startJobFinderRuntime();
       noteExplicitUserStart();
       const opened = await (
-        await getApplicationService()
+        await loadApplicationService()
       ).open(ApplicationTargetSchema.parse(input).id);
       return OpenApplicationResultSchema.parse(opened);
     }

@@ -141,6 +141,104 @@ async function run(
 }
 
 describe("page tools", () => {
+  test.each([
+    ["fill_saved_login", "fillSavedCredential", true],
+    ["fill_account_draft", "fillAccountDraft", false],
+  ] as const)(
+    "%s shares the resulting page with the next click",
+    async (name, method, filled) => {
+      const pages = { current: rawPage() };
+      const after = rawPage({
+        url: "https://jobs.example.test/continue",
+        actions: [
+          { index: 7, label: "Continue", visible: true, disabled: false },
+        ],
+      });
+      const fill = vi.fn(() => {
+        pages.current = after;
+        return Promise.resolve(filled);
+      });
+      const tools = createPageTools(
+        { ...hands(pages), [method]: fill },
+        { describe: (page) => `Current action: ${page.actions[0]?.ref}` },
+      );
+      await tools.observe();
+      const result = await run(tools, name, {
+        ref: "c2",
+        credentialId: "chosen",
+      });
+      expect(fill).toHaveBeenCalledExactlyOnceWith("c2", "chosen");
+      expect(result).toMatchObject({
+        status: filled ? "done" : "failed",
+        content: expect.stringContaining("Current action: a7") as string,
+      });
+      expect(tools.state.observation?.url).toBe(after.url);
+      expect(tools.state.visitedUrls).toContain(after.url);
+      expect(await run(tools, "click", { ref: "a7" })).toMatchObject({
+        content: expect.stringContaining('Pressed "Continue"') as string,
+      });
+    },
+  );
+
+  test("a partial account fill keeps its draft ID and updated refs in the JSON result", async () => {
+    const pages = { current: rawPage() };
+    const tools = createPageTools({
+      ...hands(pages),
+      generateAccountCredential: ({ username }) => {
+        pages.current = rawPage({
+          actions: [
+            { index: 4, label: "Review signup", visible: true, disabled: true },
+          ],
+        });
+        return Promise.resolve({
+          ok: false,
+          credentialId: "draft-id",
+          username,
+          origin: "https://jobs.example.test",
+          message: "Confirmation field changed.",
+        });
+      },
+    });
+    await tools.observe();
+    const result = await run(tools, "generate_account_login", {
+      username: "alex@example.test",
+      passwordRefs: ["c1", "c2"],
+    });
+    if (result.kind !== "ok") throw new Error("Expected a draft receipt");
+    expect(result.status).toBe("failed");
+    expect(JSON.parse(result.content)).toMatchObject({
+      credentialId: "draft-id",
+      message: "Confirmation field changed.",
+      page: expect.stringContaining("Review signup") as string,
+    });
+    expect(tools.state.observation?.actions[0]?.ref).toBe("a4");
+  });
+
+  test("a failed page read preserves the vault receipt without exposing browser errors", async () => {
+    const tools = createPageTools({
+      ...hands({ current: rawPage() }),
+      observe: () => Promise.reject(new Error("private diagnostic")),
+      generateAccountCredential: ({ username }) =>
+        Promise.resolve({
+          ok: true,
+          credentialId: "kept-draft",
+          origin: "https://jobs.example.test",
+          username,
+          message: "Draft filled.",
+        }),
+    });
+    const result = await run(tools, "generate_account_login", {
+      username: "alex@example.test",
+      passwordRefs: ["c1"],
+    });
+    if (result.kind !== "ok") throw new Error("Expected a draft receipt");
+    expect(JSON.parse(result.content)).toMatchObject({
+      credentialId: "kept-draft",
+      page: expect.stringContaining("Use observe") as string,
+    });
+    expect(result.content).not.toContain("private diagnostic");
+  });
+
   test("a press that opens a new tab is brought into this tab and reported", async () => {
     const pages = { current: rawPage() };
     const pageHands = hands(pages);

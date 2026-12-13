@@ -41,17 +41,19 @@ export function useSettingsSectionSave() {
       execute: () => boolean | Promise<boolean | void> | void;
       failedMessage: string;
       savedMessage: string;
-    }) => {
+    }): Promise<boolean> => {
       setSaveState({ message: null, status: "saving" });
       try {
         const result = await request.execute();
         if (result === false) {
           setSaveState({ message: request.failedMessage, status: "failed" });
-          return;
+          return false;
         }
         setSaveState({ message: request.savedMessage, status: "saved" });
+        return true;
       } catch {
         setSaveState({ message: request.failedMessage, status: "failed" });
+        return false;
       }
     },
     [],

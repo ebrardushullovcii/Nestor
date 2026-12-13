@@ -1,11 +1,11 @@
 import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
-import {
-  isNonApplicationFormNoiseAnswer,
-  type ApplicationAttachmentReceipt,
-  type ApplicationDetails,
-  type ApplicationReviewAnswer,
-  type ApplicationReviewCard,
-  type SentResume,
+import type {
+  ApplicationAttachmentReceipt,
+  ApplicationDetails,
+  ApplicationReviewAttachment,
+  ApplicationReviewAnswer,
+  ApplicationReviewCard,
+  SentResume,
 } from "@nestor/contracts";
 import {
   ExternalLink,
@@ -34,6 +34,7 @@ import {
   formatReviewLabel,
 } from "@renderer/features/needs-you/handoff-text";
 import { cn } from "@renderer/lib/cn";
+import { formProgress } from "./form-progress";
 import { formatWhen } from "./tracker-format";
 
 const ArchivedPdfPreview = lazy(() => import("./archived-pdf-preview"));
@@ -90,20 +91,75 @@ const SHOW_FILE_LABEL =
     : "Show in folder";
 
 const RESUME_PROVENANCE_LABEL = {
-  verified_sent_pdf: "Verified sent PDF",
+  verified_sent_pdf: "Archived PDF matches the form attachment",
   archived_attachment_unconfirmed: "Archived résumé — attachment unconfirmed",
-  archived_no_pdf_upload_recorded:
-    "Archived résumé — no PDF upload recorded on the confirmed send",
-  unavailable: "Unavailable",
+  archived_no_pdf_upload_recorded: "Archived résumé — no PDF upload recorded",
+  unavailable: "Archived PDF unavailable",
 } satisfies Record<SentResume["provenance"], string>;
+
+function AttachmentEvidence({ file }: { file: ApplicationReviewAttachment }) {
+  const status = file.retained
+    ? "retained"
+    : file.uploadedAt || file.savedSha256
+      ? "uploaded"
+      : "recorded";
+  return (
+    <span
+      className="block break-words text-xs text-foreground-soft"
+      data-attachment-status={status}
+    >
+      {status === "retained"
+        ? "Already on the form"
+        : status === "uploaded"
+          ? "Uploaded"
+          : "Attachment recorded"}
+      {!file.retained && file.uploadedAt ? (
+        <time dateTime={file.uploadedAt}> {formatWhen(file.uploadedAt)}</time>
+      ) : null}
+      {" · "}
+      {file.field}
+    </span>
+  );
+}
+
+function AttachmentNote({
+  receipt,
+}: {
+  receipt: ApplicationAttachmentReceipt | undefined;
+}) {
+  if (!receipt || receipt.mode === "file_uploaded") return null;
+  let note: string;
+  switch (receipt.mode) {
+    case "stored_profile":
+      note = receipt.selectedResumeLabel
+        ? `Saved resume selected on the site · ${receipt.selectedResumeLabel}`
+        : "A saved profile resume was selected on the site.";
+      break;
+    case "no_file_input":
+      note = "Nestor saw no file upload field and recorded no PDF upload.";
+      break;
+    case "upload_unconfirmed":
+      note = receipt.uploadsAttempted
+        ? `${receipt.uploadsAttempted} upload ${receipt.uploadsAttempted === 1 ? "attempt" : "attempts"} recorded. No upload was confirmed.`
+        : "No upload was confirmed.";
+      break;
+  }
+  return (
+    <p
+      className="break-words text-xs text-foreground-soft"
+      data-attachment-receipt-mode={receipt.mode}
+    >
+      {note}
+    </p>
+  );
+}
 
 function ResumeFile(props: {
   resume: SentResume | null | undefined;
   attachmentReceipt?: ApplicationAttachmentReceipt | undefined;
   earlierPdfUpload: ApplicationDetails["earlierPdfUpload"];
   id: number;
-  /** The form's names for the upload, e.g. "CV" and "Resume". */
-  fields: string[];
+  attachment: ApplicationReviewAttachment | undefined;
 }) {
   const { resume, attachmentReceipt, id } = props;
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -111,10 +167,8 @@ function ResumeFile(props: {
   const [busy, setBusy] = useState<"open" | "reveal" | null>(null);
   const markUnavailable = useCallback(() => setUnavailable(true), []);
   const { showToast } = useToast();
-  const provenance = unavailable
-    ? "unavailable"
-    : (resume?.provenance ?? "unavailable");
-  const available = provenance !== "unavailable";
+  const provenance = resume?.provenance ?? "unavailable";
+  const available = !unavailable && provenance !== "unavailable";
   async function act(action: "open" | "reveal") {
     setBusy(action);
     try {
@@ -139,6 +193,7 @@ function ResumeFile(props: {
       aria-label="Archived resume"
       className="grid min-w-0 gap-2"
       data-record-section="resume"
+      data-resume-provenance={provenance}
     >
       <Subheading>Resume</Subheading>
       {/* A quiet well, not a third box: the panel is the only frame. */}
@@ -175,38 +230,15 @@ function ResumeFile(props: {
             >
               {RESUME_PROVENANCE_LABEL[provenance]}
             </StatusBadge>
-            {provenance === "verified_sent_pdf" && props.fields.length > 0 ? (
-              <p className="text-xs text-foreground-soft">
-                Attached as {props.fields.join(", ")}
-              </p>
+            {props.attachment ? (
+              <AttachmentEvidence file={props.attachment} />
             ) : null}
-            {provenance === "archived_no_pdf_upload_recorded" &&
-            attachmentReceipt?.mode === "stored_profile" ? (
-              <p
-                className="text-xs text-foreground-soft"
-                data-attachment-receipt-mode="stored_profile"
-              >
-                {attachmentReceipt.selectedResumeLabel
-                  ? `Submitted with stored profile resume (${attachmentReceipt.selectedResumeLabel}) — no file upload was requested.`
-                  : "Submitted with your stored profile resume — no file upload was requested."}
-              </p>
-            ) : null}
-            {provenance === "archived_no_pdf_upload_recorded" &&
-            attachmentReceipt?.mode === "no_file_input" ? (
-              <p
-                className="text-xs text-foreground-soft"
-                data-attachment-receipt-mode="no_file_input"
-              >
-                Submitted on a form with no file upload input (stored profile or
-                quick apply).
-              </p>
-            ) : null}
-            {available &&
-            resume &&
+            <AttachmentNote receipt={attachmentReceipt} />
+            {resume &&
             "matchesPreflightHash" in resume &&
             resume.matchesPreflightHash ? (
               <p className="text-xs text-foreground-soft">
-                Matches the SHA-256 recorded before sending.
+                This PDF matches the resume selected before submission.
               </p>
             ) : null}
             {!available ? (
@@ -265,7 +297,7 @@ function ResumeFile(props: {
       {resume?.textContent ? (
         <Disclosure
           // Without the PDF, the saved words are the record: open them.
-          key={provenance}
+          key={String(available)}
           defaultOpen={!available}
           summary="Resume text"
           summaryClassName="-ml-2"
@@ -328,6 +360,7 @@ function AnswerRow(props: {
   answer: ApplicationReviewAnswer;
   details: ApplicationDetails;
   sent: boolean;
+  profileOnly?: boolean;
 }) {
   const { answer, details } = props;
   const text = reviewAnswerText(answer.answer);
@@ -343,7 +376,8 @@ function AnswerRow(props: {
         "group/copy grid min-w-0 gap-0.5 pr-8",
         props.sent && "py-2.5 first:pt-0 last:pb-0",
       )}
-      data-answer
+      data-answer={props.profileOnly ? undefined : true}
+      data-profile-detail={props.profileOnly || undefined}
     >
       <dt className="text-foreground-soft">{question}</dt>
       <dd className="relative whitespace-pre-wrap break-words text-foreground">
@@ -402,7 +436,7 @@ function RecordedAnswers({
     .join("\n\n");
   return (
     <section
-      aria-label={sent ? "Submitted answers" : "Recorded answers"}
+      aria-label="Recorded answers"
       className="grid min-w-0 gap-2"
       data-record-section="answers"
     >
@@ -424,7 +458,7 @@ function RecordedAnswers({
                 : String(answers.length)
             }
           >
-            Submitted answers
+            Recorded answers
           </Subheading>
           {answers.length > 3 ? (
             <label className="relative min-w-0">
@@ -433,7 +467,7 @@ function RecordedAnswers({
                 className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-foreground-muted"
               />
               <Input
-                aria-label="Search submitted answers"
+                aria-label="Search recorded answers"
                 className="h-8 pl-8"
                 type="search"
                 placeholder="Search questions or answers"
@@ -473,7 +507,7 @@ function RecordedAnswers({
 }
 
 const OUTCOME_LABEL = {
-  submitted: "Sent",
+  submitted: "Submitted",
   not_submitted: "Not sent",
   outcome_uncertain: "Not sure it went through",
 } as const;
@@ -484,31 +518,6 @@ const OUTCOME_TONE = {
   outcome_uncertain: "warning",
 } as const;
 
-const SEND_MUTATION_METHODS = new Set(["POST", "PUT", "PATCH"]);
-const TELEMETRY_PATH_RE =
-  /(?:^|\/)(?:telemetry|analytics|metrics|beacon|track(?:ing)?|events?|log(?:s|ging)?|rum|sentry|datadog|segment|amplitude|mixpanel|posthog|heap|fullstory|hotjar|gtag|collect|pixel|ping)(?:\/|$|\.)/iu;
-const TELEMETRY_HOST_RE =
-  /(?:^|\.)(?:google-analytics\.com|analytics\.google\.com|googletagmanager\.com|doubleclick\.net|segment\.(?:io|com)|amplitude\.com|mixpanel\.com|sentry\.io|datadoghq\.(?:com|eu)|posthog\.com|hotjar\.(?:com|io)|fullstory\.com|heapanalytics\.com|clarity\.ms|nr-data\.net|newrelic\.com|intercom\.io|bugsnag\.com|logrocket\.(?:com|io)|plausible\.io|statsig\.com|launchdarkly\.com|facebook\.(?:com|net)|ads\.|px\.|pixel\.)/iu;
-
-function isObservedSendRequest(request: {
-  method: string;
-  host: string;
-  path: string;
-  status: number | null;
-  finalSubmit: boolean;
-}): boolean {
-  if (request.finalSubmit) return true;
-  if (!SEND_MUTATION_METHODS.has(request.method.toUpperCase())) return false;
-  if (request.status === null || request.status < 200 || request.status >= 300)
-    return false;
-  if (
-    TELEMETRY_HOST_RE.test(request.host) ||
-    TELEMETRY_PATH_RE.test(request.path)
-  )
-    return false;
-  return true;
-}
-
 /**
  * Whether the record shows at all, and whether it is a send. Shared with the
  * detail, whose jump links name only the sections the record draws.
@@ -516,6 +525,8 @@ function isObservedSendRequest(request: {
 export function describeRecord(details: ApplicationDetails): {
   sent: boolean;
   card: ApplicationReviewCard | null;
+  profileDetails: ApplicationReviewAnswer[];
+  hasFormContent: boolean;
 } | null {
   const { reviewCard: card, receipt, application } = details;
   // Only what reached a form: before any page was filled (a run that could
@@ -528,23 +539,78 @@ export function describeRecord(details: ApplicationDetails): {
     !application.submittedAt
   )
     return null;
-  const hasFilledContent = Boolean(
-    card?.answers.length || card?.attachments.length || card?.letter,
-  );
+  const { answers, profileDetails, hasFormContent } = formProgress(card);
   if (
     (application.state === "skipped" ||
       application.state === "blocked" ||
       application.state === "stopped" ||
       isUnfilledDeclinedApplication(details)) &&
     !receipt &&
-    !hasFilledContent
+    !hasFormContent &&
+    !profileDetails.length
   )
     return null;
   const sent =
     receipt?.outcome === "submitted" ||
     (!receipt &&
       (application.state === "submitted" || application.submittedAt !== null));
-  return { sent, card };
+  return {
+    sent,
+    card: card ? { ...card, answers } : null,
+    profileDetails,
+    hasFormContent,
+  };
+}
+
+function SendReceipt({
+  receipt,
+}: {
+  receipt: NonNullable<ApplicationDetails["receipt"]>;
+}) {
+  const personConfirmed = receipt.evidence.some(
+    (entry) => entry.kind === "operator_confirmation",
+  );
+
+  return (
+    <div
+      className="grid min-w-0 gap-1.5"
+      data-submission-receipt
+      data-outcome={receipt.outcome}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <StatusBadge tone={OUTCOME_TONE[receipt.outcome]}>
+          {OUTCOME_LABEL[receipt.outcome]}
+        </StatusBadge>
+        <span className="text-xs text-foreground-soft">
+          {`Tried ${formatWhen(receipt.attemptedAt)}`}
+          {receipt.verifiedAt
+            ? ` · ${personConfirmed ? "you confirmed" : "verified"} ${formatWhen(receipt.verifiedAt)}`
+            : ""}
+        </span>
+      </div>
+      {receipt.outcome === "outcome_uncertain" &&
+      receipt.browserAction?.requestsAfterClick?.some(
+        (request) => request.finalSubmit,
+      ) ? (
+        <p className="text-xs text-foreground-soft">
+          The browser recorded a submission request. Receipt is unconfirmed.
+        </p>
+      ) : null}
+      {receipt.evidence.length > 0 ? (
+        <ul className="grid gap-0.5 border-l-2 border-(--surface-panel-border) pl-3">
+          {receipt.evidence.map((entry) => (
+            <li
+              className="break-words text-xs text-foreground-soft"
+              key={entry.id}
+              data-evidence-kind={entry.kind}
+            >
+              {entry.summary}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -554,73 +620,64 @@ export function describeRecord(details: ApplicationDetails): {
 export function SentReview(props: { details: ApplicationDetails }) {
   const record = describeRecord(props.details);
   if (!record) return null;
-  const { sent, card } = record;
+  const { sent, card, profileDetails, hasFormContent } = record;
   const { receipt } = props.details;
-  // One line per file: a form that asks for the same PDF twice ("Resume"
-  // and "Your CV") lists it once, under both of the form's names.
-  const files: { fileName: string; labels: string[] }[] = [];
-  for (const { label, fileName } of card?.attachments ?? []) {
-    const same = files.find((entry) => entry.fileName === fileName);
-    if (!same) files.push({ fileName, labels: [label] });
-    else if (!same.labels.includes(label)) same.labels.push(label);
-  }
+  const files = card?.attachments ?? [];
   const resume = props.details.sentResume;
-  const verifiedFileName =
-    resume?.provenance === "verified_sent_pdf" ? resume.fileName : null;
-  const resumeFields =
-    files.find((file) => file.fileName === verifiedFileName)?.labels ?? [];
-  const otherFiles = files.filter((file) => file.fileName !== verifiedFileName);
-  const personConfirmed =
-    sent &&
-    receipt?.evidence.some((entry) => entry.kind === "operator_confirmation");
-
+  // Only the main process verifies the archive. If multiple fields share
+  // the filename, the public record doesn't tell us which one matched.
+  const matches =
+    resume?.provenance === "verified_sent_pdf"
+      ? files.filter((file) => file.fileName === resume.fileName)
+      : [];
+  const resumeAttachment = matches.length === 1 ? matches[0] : undefined;
+  const otherFiles = files.filter((file) => file !== resumeAttachment);
+  const others = props.details.otherSendReceipts ?? [];
+  const receipts = receipt ? [receipt, ...others] : [];
+  const unresolved = receipts.filter(
+    (entry) =>
+      entry.outcome === "outcome_uncertain" &&
+      entry.browserAction?.reason !== "awaiting_email_verification",
+  );
   const receiptBlock = receipt ? (
-    <div className="grid min-w-0 gap-1.5" data-submission-receipt>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <StatusBadge tone={OUTCOME_TONE[receipt.outcome]}>
-          {OUTCOME_LABEL[receipt.outcome]}
-        </StatusBadge>
-        <span className="text-xs text-foreground-soft">
-          {`Tried ${formatWhen(receipt.attemptedAt)}`}
-          {receipt.verifiedAt
-            ? ` · ${personConfirmed ? "you confirmed" : "site confirmed"} ${formatWhen(receipt.verifiedAt)}`
-            : ""}
-        </span>
-      </div>
-      {receipt.outcome === "outcome_uncertain" ? (
-        <p className="text-xs text-foreground-soft">
-          {receipt.browserAction
-            ? receipt.browserAction.requestsAfterClick?.some(
-                isObservedSendRequest,
-              )
-              ? "A send request was observed, but the site has not confirmed receipt. Nestor will not send it again automatically."
-              : "No application request or receipt was confirmed after the press. Nestor will not send it again automatically."
-            : "A press was recorded, but receipt is unconfirmed. Check the site before marking the outcome."}
+    <div className="grid gap-3">
+      {unresolved.length > 1 ? (
+        <p
+          className="text-sm font-medium"
+          data-unconfirmed-send-count={unresolved.length}
+        >
+          {unresolved.length} unconfirmed sends for this application. Your
+          answer applies to all of them.
         </p>
       ) : null}
-      {receipt.evidence.length > 0 ? (
-        <ul className="grid gap-0.5 border-l-2 border-(--surface-panel-border) pl-3">
-          {receipt.evidence.map((entry) => (
-            <li className="text-xs text-foreground-soft" key={entry.id}>
-              {entry.summary}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {receipts.map((entry, index) => (
+        <div key={entry.id ?? index} className="grid gap-1">
+          {others.length > 0 ? (
+            <span className="text-xs text-foreground-soft">
+              Send {index + 1} of {receipts.length}
+            </span>
+          ) : null}
+          <SendReceipt receipt={entry} />
+        </div>
+      ))}
     </div>
   ) : null;
 
-  const filledLine = card ? (
-    <p className="text-xs text-foreground-soft">
-      {`Filled on ${card.siteLabel} · ${formatWhen(card.preparedAt)}`}
-    </p>
-  ) : null;
+  const filledLine =
+    card && hasFormContent ? (
+      <p className="text-xs text-foreground-soft">
+        {`Form recorded on ${card.siteLabel} · ${formatWhen(card.preparedAt)}`}
+      </p>
+    ) : null;
 
   const otherFilesList =
     otherFiles.length > 0 ? (
       <ul className="grid min-w-0 gap-1.5">
-        {otherFiles.map((file) => (
-          <li className="flex min-w-0 items-baseline gap-2" key={file.fileName}>
+        {otherFiles.map((file, index) => (
+          <li
+            className="flex min-w-0 items-baseline gap-2"
+            key={`${file.fileName}:${index}`}
+          >
             <Paperclip
               aria-hidden
               className="size-3.5 shrink-0 translate-y-0.5 text-foreground-muted"
@@ -629,12 +686,12 @@ export function SentReview(props: { details: ApplicationDetails }) {
               <span className="min-w-0 break-words text-foreground">
                 {file.fileName}
               </span>
-              <span className="text-xs text-foreground-soft">
-                {file.labels.join(", ")}
-                {sent && /\.pdf$/iu.test(file.fileName)
-                  ? " · No archived copy linked to this attachment."
-                  : ""}
-              </span>
+              {file.label !== file.field ? (
+                <span className="break-words text-xs text-foreground-soft">
+                  {file.label}
+                </span>
+              ) : null}
+              <AttachmentEvidence file={file} />
             </span>
           </li>
         ))}
@@ -660,9 +717,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
       </ul>
     ) : null;
 
-  const visibleAnswers = (card?.answers ?? []).filter(
-    (item) => !isNonApplicationFormNoiseAnswer(item, card?.pageUrl),
-  );
+  const visibleAnswers = card?.answers ?? [];
   if (!sent)
     return (
       // The detail's one disclosure style for work in progress: the same
@@ -672,28 +727,32 @@ export function SentReview(props: { details: ApplicationDetails }) {
         contentClassName="grid gap-3 pl-7.5"
         defaultOpen
         key="filled"
-        summary="What Apply filled in"
+        summary={
+          profileDetails.length
+            ? "Details for your browser"
+            : hasFormContent
+              ? "What Apply filled in"
+              : "Application record"
+        }
       >
         {props.details.application.state === "ready" &&
         card?.intermediateSaved ? (
           <p className="text-foreground-soft">
             Earlier answers or attachments were saved on the employer’s site.
-            This application has not been sent. Review it before you send.
+            Review the form before you send.
           </p>
         ) : null}
         {receiptBlock}
         {filledLine}
-        {files.length > 0 ? (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-            {files.map((file) => (
-              <div className="contents" key={file.fileName}>
-                <dt className="text-foreground-soft">
-                  {file.labels.join(", ")}
-                </dt>
-                <dd className="min-w-0 break-words">{file.fileName}</dd>
-              </div>
-            ))}
-          </dl>
+        {otherFilesList}
+        {profileDetails.length && props.details.resumeFileName ? (
+          <p className="break-words text-foreground-soft" data-selected-resume>
+            Selected resume · {props.details.resumeFileName}
+          </p>
+        ) : null}
+        {profileDetails.length ||
+        card?.attachmentReceipt?.mode !== "no_file_input" ? (
+          <AttachmentNote receipt={card?.attachmentReceipt} />
         ) : null}
         {waiting}
         {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
@@ -703,6 +762,26 @@ export function SentReview(props: { details: ApplicationDetails }) {
             details={props.details}
             sent={false}
           />
+        ) : null}
+        {profileDetails.length ? (
+          <div className="grid gap-2" data-profile-details>
+            <p className="font-medium">Profile details to copy</p>
+            <p className="text-xs text-foreground-soft">
+              These details come from your profile. Nestor didn’t record them as
+              form answers.
+            </p>
+            <dl className="grid gap-2">
+              {profileDetails.map((answer) => (
+                <AnswerRow
+                  answer={answer}
+                  details={props.details}
+                  key={answer.fieldKey}
+                  profileOnly
+                  sent={false}
+                />
+              ))}
+            </dl>
+          </div>
         ) : null}
       </Disclosure>
     );
@@ -720,12 +799,12 @@ export function SentReview(props: { details: ApplicationDetails }) {
           id={`sent-record-${props.details.application.id}`}
           tabIndex={-1}
         >
-          What was sent
+          Submission record
         </h3>
         {receiptBlock}
         {!receipt ? (
           <p className="text-xs text-foreground-soft">
-            No submission receipt was recorded.
+            Marked as submitted. No submission receipt was recorded.
           </p>
         ) : null}
         {filledLine}
@@ -733,7 +812,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
       <ResumeFile
         key={props.details.application.id}
         attachmentReceipt={card?.attachmentReceipt}
-        fields={resumeFields}
+        attachment={resumeAttachment}
         id={props.details.application.id}
         resume={resume}
         earlierPdfUpload={props.details.earlierPdfUpload}
@@ -741,7 +820,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
       {otherFilesList ? (
         <div className="grid min-w-0 gap-1.5">
           <Subheading>
-            {verifiedFileName ? "Other attachments" : "Attachments"}
+            {resumeAttachment ? "Other attachments" : "Attachments"}
           </Subheading>
           {otherFilesList}
         </div>
@@ -756,13 +835,13 @@ export function SentReview(props: { details: ApplicationDetails }) {
         />
       ) : (
         <section
-          aria-label="Submitted answers"
+          aria-label="Recorded answers"
           className="grid min-w-0 gap-1"
           data-record-section="answers"
         >
-          <Subheading>Submitted answers</Subheading>
+          <Subheading>Recorded answers</Subheading>
           <p className="text-sm text-foreground-soft">
-            Submitted answers were not recorded for this application.
+            No form answers were recorded for this application.
           </p>
         </section>
       )}

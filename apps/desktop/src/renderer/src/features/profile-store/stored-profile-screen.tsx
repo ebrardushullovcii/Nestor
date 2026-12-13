@@ -329,10 +329,11 @@ export function StoredProfileScreen() {
   if (
     setupState &&
     getDefaultProfileRoute(setupState, {
-      forceFullProfile: Boolean(
+      forceFullProfile:
+        params.has("section") ||
+        params.has("focus") ||
         (location.state as { forceFullProfile?: boolean } | null)
-          ?.forceFullProfile,
-      ),
+          ?.forceFullProfile === true,
     }) !== "/job-finder/profile"
   )
     return <Navigate replace to="/job-finder/profile/setup" />;

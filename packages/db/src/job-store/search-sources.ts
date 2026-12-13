@@ -10,6 +10,7 @@ import {
   type JobSearchSourceRow,
   type JobSearchProgress,
 } from "@nestor/contracts";
+import { sanitizeRecordedUrl, traceSafe } from "@nestor/core/run-trace";
 import type { JobStore } from "./job-store";
 
 export const SEARCH_SOURCES_SCHEMA = `
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS search_source_queue (
   failure TEXT,
   PRIMARY KEY(search_id, source_id)
 );
+CREATE INDEX IF NOT EXISTS search_source_history ON search_source_queue(source_id);
 CREATE TABLE IF NOT EXISTS search_listing_queue (
   id INTEGER PRIMARY KEY,
   search_id TEXT NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
@@ -81,6 +83,13 @@ END;
 `;
 const COLUMNS = `source_id AS sourceId, label, url, state, lane, phase, cards, related, unrelated, seen,
  failed_reads AS failedReads, full_reads AS fullReads, partial_reads AS partialReads, found, added, merged, hidden, message`;
+
+const unfinished = "state IN ('partial', 'failed', 'stopped')";
+const outcomeConditions = {
+  added: "added > 0",
+  no_additions: "added = 0",
+  unfinished,
+};
 
 function withMergedCount(row: JobSearchSourceRow): JobSearchSourceRow {
   if (row.merged != null) return row;
@@ -117,19 +126,79 @@ type CardOutcome =
   | "removed"
   | "related_removed"
   | "outside_window";
+
+// A completed walk leaves observations only. An archived directory is
+// available if encountered again, but never queues itself for another visit.
+type StoredNavigation = SourceNavigationProgress & { historyOnly?: true };
+
+function completedHistory(
+  startUrl: string,
+  progress: StoredNavigation,
+): StoredNavigation | null {
+  if (progress.historyOnly) return progress;
+  const visits = [
+    ...new Set([
+      ...(progress.priorCoverage?.visitedUrls ?? []),
+      ...progress.visitedUrls,
+      progress.currentUrl,
+    ]),
+  ];
+  // Keep exact observed addresses. A stripped or redacted URL may no longer
+  // lead to the same results, and the key itself can be a signed directory.
+  const safe = traceSafe([...visits, startUrl]) as string[];
+  const publicAddress = (address: string, i: number) =>
+    safe[i] === address && sanitizeRecordedUrl(address) === URL.parse(address)?.href;
+  if (!publicAddress(startUrl, visits.length)) return null;
+  const visitedUrls = visits.filter(publicAddress);
+  // A visit only to the configured entry adds no information and should
+  // not switch an ordinary HTTP refresh to the browser.
+  if (!visitedUrls.some((url) => url !== startUrl)) return null;
+  return {
+    historyOnly: true,
+    savedAt: progress.savedAt,
+    currentUrl: startUrl,
+    collected: 0,
+    visitedUrls: [],
+    stepCount: 0,
+    priorCoverage: {
+      savedAt: progress.savedAt,
+      currentUrl: visitedUrls.includes(progress.currentUrl)
+        ? progress.currentUrl
+        : visitedUrls.at(-1)!,
+      visitedUrls,
+      collected: progress.collected,
+      ...(progress.outcome ? { pagesRead: progress.outcome.pagesRead } : {}),
+      notes: [],
+      indexPages: [],
+      unreadPages: [],
+    },
+  };
+}
+
 export function createSearchSourcesStore(store: JobStore) {
   const { sql } = store;
-  /** Drops a source's queued cards and where its collection had got to. */
-  const clearProgress = (searchId: string, sourceId: string): void => {
-    for (const table of [
-      "search_listing_queue",
-      "search_source_pages",
-      "search_source_navigation",
-    ])
+  const navigationRows = (searchId: string, sourceId: string) =>
+    sql(
+      `SELECT start_url,progress_json FROM search_source_navigation
+       WHERE search_id=? AND source_id=? AND start_url<>?`,
+    ).all(searchId, sourceId, RATE_LIMIT_CONTINUATION_KEY) as {
+      start_url: string;
+      progress_json: string;
+    }[];
+  const clearCollection = (searchId: string, sourceId: string): void => {
+    for (const table of ["search_source_pages", "search_source_navigation"])
       sql(`DELETE FROM ${table} WHERE search_id=? AND source_id=?`).run(
         searchId,
         sourceId,
       );
+  };
+  /** Drops a source's queued cards and where its collection had got to. */
+  const clearProgress = (searchId: string, sourceId: string): void => {
+    clearCollection(searchId, sourceId);
+    sql("DELETE FROM search_listing_queue WHERE search_id=? AND source_id=?").run(
+      searchId,
+      sourceId,
+    );
   };
   return {
     get(searchId: string, sourceId: string): JobSearchSourceRow | null {
@@ -160,7 +229,18 @@ export function createSearchSourcesStore(store: JobStore) {
       failure: string | null = null,
       keepProgress = failure !== null,
     ): boolean {
-      if (!keepProgress) clearProgress(searchId, sourceId);
+      if (!keepProgress) {
+        const rows = navigationRows(searchId, sourceId);
+        clearProgress(searchId, sourceId);
+        for (const { start_url, progress_json } of rows) {
+          const history = completedHistory(
+            start_url,
+            JSON.parse(progress_json) as StoredNavigation,
+          );
+          if (history)
+            this.saveNavigation(searchId, sourceId, start_url, history);
+        }
+      }
       return (
         Number(
           sql(`UPDATE search_source_queue SET completed=1, failure=?
@@ -173,6 +253,141 @@ export function createSearchSourcesStore(store: JobStore) {
       );
     },
     clearProgress,
+    clearCollection,
+    /** A regular search refreshes the entry page. Only unfinished detail
+     * reads become queue rows. Earlier coverage is evidence for navigation,
+     * never a reason to skip a page or count a card in the new search. */
+    carryProgress(
+      to: string,
+      target: JobDiscoveryTarget,
+      continuing = false,
+    ): void {
+      const previous = sql(
+        `SELECT q.search_id, s.state, s.lane, s.message, s.cards, r.started_at
+         FROM search_source_queue q JOIN searches r ON r.id=q.search_id
+         LEFT JOIN search_sources s ON s.search_id=q.search_id AND s.source_id=q.source_id
+         WHERE q.source_id=? AND q.search_id<>?
+           AND json_extract(q.target_json, '$.startingUrl')=?
+         ORDER BY q.rowid DESC LIMIT 1`,
+      ).get(target.id, to, target.startingUrl) as
+        | {
+            search_id: string;
+            state: string | null;
+            lane: string | null;
+            message: string | null;
+            cards: number | null;
+            started_at: number;
+          }
+        | undefined;
+      if (!previous) return;
+      const from = previous.search_id;
+      if (previous.state === "done") {
+        sql(
+          `INSERT INTO search_source_navigation(search_id, source_id, start_url, progress_json)
+           SELECT ?, source_id, start_url, progress_json FROM search_source_navigation
+           WHERE search_id=? AND source_id=? AND json_extract(progress_json,'$.historyOnly')=1`,
+        ).run(to, from, target.id);
+        return;
+      }
+      if (continuing) {
+        this.copyProgress(from, to, target.id);
+        return;
+      }
+      const pending = sql(
+        `INSERT INTO search_listing_queue(search_id,source_id,url,card_json,browser_read)
+         SELECT ?,source_id,url,card_json,browser_read FROM search_listing_queue
+         WHERE search_id=? AND source_id=? AND completed_as IS NULL ORDER BY id`,
+      ).run(to, from, target.id).changes;
+      const pages = this.pageLog(from, target.id);
+      const indexPages = [...pages.urls()].map((url) => ({
+        url,
+        links: [...pages.links(url)!],
+      }));
+      const rows = navigationRows(from, target.id);
+      const checkpoints = new Map(
+        rows.map((row) => [
+          row.start_url,
+          JSON.parse(row.progress_json) as StoredNavigation,
+        ]),
+      );
+      if (pending && rows.some((row) => row.start_url !== target.startingUrl)) {
+        // Older queues did not distinguish root and directory cards. Preserve
+        // unknown origins even when a completed directory isn't carried over.
+        sql(
+          `UPDATE search_listing_queue SET card_json=json_set(card_json,'$.nested',1)
+           WHERE search_id=? AND source_id=? AND json_type(card_json,'$.nested') IS NULL`,
+        ).run(to, target.id);
+      }
+      // Older browser walks may only have a report. HTTP page logs also
+      // contain deliberate Quick boundaries and cannot establish a browser lane.
+      if (
+        previous.lane === "browser" &&
+        !checkpoints.size &&
+        !pending &&
+        ((previous.state === "partial" && previous.message) ||
+          indexPages.some((page) =>
+            page.links.some((link) => !pages.links(link)),
+          ))
+      ) {
+        checkpoints.set(target.startingUrl, {
+          currentUrl: target.startingUrl,
+          visitedUrls: [],
+          stepCount: 0,
+          savedAt: new Date(previous.started_at).toISOString(),
+          collected: previous.cards ?? 0,
+        });
+      }
+      for (const [startUrl, progress] of checkpoints) {
+        if (progress.historyOnly || progress.outcome?.complete) {
+          const history = completedHistory(startUrl, progress);
+          if (history) this.saveNavigation(to, target.id, startUrl, history);
+          continue;
+        }
+        const prior = progress.priorCoverage;
+        // A failed attempt may have an outcome but no new observations.
+        const unchanged =
+          prior &&
+          !progress.collected &&
+          (progress.outcome
+            ? progress.outcome.pagesRead === 0
+            : !progress.visitedUrls.length && !progress.stepCount);
+        const savedAt = unchanged ? prior.savedAt : progress.savedAt;
+        this.saveNavigation(to, target.id, startUrl, {
+          currentUrl: startUrl,
+          visitedUrls: [],
+          stepCount: 0,
+          collected: 0,
+          savedAt,
+          remainingWork: progress.remainingWork ?? [],
+          deferredWork: progress.deferredWork ?? [],
+          priorCoverage: unchanged
+            ? prior
+            : {
+                savedAt,
+                currentUrl: progress.currentUrl,
+                visitedUrls: [
+                  ...new Set([
+                    ...(prior?.visitedUrls ?? []),
+                    ...progress.visitedUrls,
+                  ]),
+                ],
+                collected: progress.collected,
+                ...(progress.outcome
+                  ? { pagesRead: progress.outcome.pagesRead }
+                  : {}),
+                notes: progress.outcome?.notes.length
+                  ? progress.outcome.notes
+                  : previous.message
+                    ? [previous.message]
+                    : (prior?.notes ?? []),
+                indexPages: indexPages.length
+                  ? indexPages
+                  : (prior?.indexPages ?? []),
+                unreadPages: progress.unreadPages ?? prior?.unreadPages ?? [],
+              },
+        });
+      }
+    },
     copyProgress(from: string, to: string, sourceId: string): void {
       // Editing a site's address keeps its id. Its previous cards and cursors
       // only belong to the address the original search used.
@@ -316,65 +531,24 @@ export function createSearchSourcesStore(store: JobStore) {
     },
     pruneRetiredProgress(latestSearchId: string): void {
       store.transaction(() => {
-        // Retire continuation markers whose pending cards already settled or
-        // whose source was taken over by the latest search (after copyProgress).
-        sql(
-          `DELETE FROM search_source_navigation
-           WHERE start_url = ? AND search_id <> ?
-             AND (
-               NOT EXISTS (
-                 SELECT 1 FROM search_listing_queue q
-                 WHERE q.search_id = search_source_navigation.search_id
-                   AND q.source_id = search_source_navigation.source_id
-                   AND q.completed_as IS NULL
-               )
-               OR EXISTS (
-                 SELECT 1 FROM search_source_queue newer
-                 WHERE newer.search_id = ?
-                   AND newer.source_id = search_source_navigation.source_id
-               )
-             )`,
-        ).run(RATE_LIMIT_CONTINUATION_KEY, latestSearchId, latestSearchId);
-        const activeContinuations = sql(
-          `SELECT search_id, source_id FROM search_source_navigation
-           WHERE start_url = ? AND search_id <> ?`,
-        ).all(RATE_LIMIT_CONTINUATION_KEY, latestSearchId) as {
+        // Drive indexed deletes from the entries just planned. An unrelated
+        // search should never walk every queued listing in the database.
+        const previous = sql(
+          `SELECT q.search_id, q.source_id,
+             json_extract(q.target_json,'$.startingUrl') =
+             json_extract(next.target_json,'$.startingUrl') AS same_address
+           FROM search_source_queue next
+           JOIN search_source_queue q ON q.source_id=next.source_id AND q.rowid<next.rowid
+           JOIN searches s ON s.id=q.search_id
+           WHERE next.search_id=? AND s.state<>'running'`,
+        ).all(latestSearchId) as {
           search_id: string;
           source_id: string;
+          same_address: number;
         }[];
-        const protectedSources = new Set(
-          activeContinuations.map(
-            (row) => `${row.search_id}\n${row.source_id}`,
-          ),
-        );
-        for (const table of [
-          "search_listing_queue",
-          "search_source_pages",
-          "search_source_navigation",
-        ]) {
-          if (protectedSources.size === 0) {
-            sql(
-              `DELETE FROM ${table} WHERE search_id IN (
-                SELECT id FROM searches WHERE id<>? AND state<>'running'
-              )`,
-            ).run(latestSearchId);
-          } else {
-            const pairs = sql(
-              `SELECT DISTINCT t.search_id, t.source_id FROM ${table} t
-               JOIN searches s ON s.id = t.search_id
-               WHERE s.id <> ? AND s.state <> 'running'`,
-            ).all(latestSearchId) as {
-              search_id: string;
-              source_id: string;
-            }[];
-            const del = sql(
-              `DELETE FROM ${table} WHERE search_id=? AND source_id=?`,
-            );
-            for (const pair of pairs) {
-              if (!protectedSources.has(`${pair.search_id}\n${pair.source_id}`))
-                del.run(pair.search_id, pair.source_id);
-            }
-          }
+        for (const row of previous) {
+          if (row.same_address) clearProgress(row.search_id, row.source_id);
+          else this.clearRateLimitContinuation(row.search_id, row.source_id);
         }
       });
     },
@@ -421,6 +595,26 @@ export function createSearchSourcesStore(store: JobStore) {
         target: JobDiscoveryTargetSchema.parse(JSON.parse(row.target_json)),
         full: Boolean(row.full),
       }));
+    },
+    /** Restore distinct sightings even after a completed site's queue was cleared. */
+    knownSightings(searchId: string): number[] {
+      return (
+        sql(
+          "SELECT id FROM jobs WHERE last_seen_by=? AND found_by IS NOT ?",
+        ).all(searchId, searchId) as { id: number }[]
+      ).map((row) => row.id);
+    },
+    /** Known cards can skip saveFoundJobs. Keep their sighting after the
+     * source queue is cleared, without touching the original found_by. */
+    recordKnownSightings(searchId: string, ids: readonly number[]): void {
+      if (!ids.length) return;
+      sql(`UPDATE jobs SET last_seen_by = ?, seen_at = max(seen_at, ?)
+           WHERE id IN (SELECT value FROM json_each(?)) AND last_seen_by IS NOT ?`).run(
+        searchId,
+        Date.now(),
+        JSON.stringify(ids),
+        searchId,
+      );
     },
     cardUrls(searchId: string, sourceId: string): string[] {
       return (
@@ -496,6 +690,37 @@ export function createSearchSourcesStore(store: JobStore) {
         },
       };
     },
+    directories(searchId: string, target: JobDiscoveryTarget) {
+      return sql(
+        `SELECT start_url AS url, json_extract(progress_json,'$.outcome.complete') AS complete
+         FROM search_source_navigation WHERE search_id=? AND source_id=? AND start_url NOT IN (?,?)
+           AND json_extract(progress_json,'$.historyOnly') IS NULL`,
+      ).all(
+        searchId,
+        target.id,
+        target.startingUrl,
+        RATE_LIMIT_CONTINUATION_KEY,
+      ) as {
+        url: string;
+        complete: number | null;
+      }[];
+    },
+    hasUnfinishedDirectory(
+      searchId: string,
+      target: JobDiscoveryTarget,
+    ): boolean {
+      return this.directories(searchId, target).some((row) => !row.complete);
+    },
+    restoredCards(searchId: string, sourceId: string) {
+      return sql(
+        `SELECT url, completed_as IS NULL AS pending, json_extract(card_json,'$.nested') AS nested
+         FROM search_listing_queue WHERE search_id=? AND source_id=? ORDER BY id`,
+      ).all(searchId, sourceId) as {
+        url: string;
+        pending: number;
+        nested: number | null;
+      }[];
+    },
     /** Where a browser collection that started at startUrl had got to. */
     navigation(
       searchId: string,
@@ -503,13 +728,17 @@ export function createSearchSourcesStore(store: JobStore) {
       startUrl: string,
     ): SourceNavigationProgress | null {
       const row = sql(
-        "SELECT progress_json FROM search_source_navigation WHERE search_id=? AND source_id=? AND start_url=?",
+        `SELECT n.progress_json, q.completed FROM search_source_navigation n
+         LEFT JOIN search_source_queue q USING(search_id, source_id)
+         WHERE n.search_id=? AND n.source_id=? AND n.start_url=?`,
       ).get(searchId, sourceId, startUrl) as
-        | { progress_json: string }
+        | { progress_json: string; completed: number | null }
         | undefined;
-      return row
-        ? (JSON.parse(row.progress_json) as SourceNavigationProgress)
-        : null;
+      if (!row) return null;
+      const { historyOnly, ...progress } = JSON.parse(
+        row.progress_json,
+      ) as StoredNavigation;
+      return historyOnly && row.completed ? null : progress;
     },
     saveNavigation(
       searchId: string,
@@ -525,7 +754,7 @@ export function createSearchSourcesStore(store: JobStore) {
         JSON.stringify(progress),
       );
     },
-    cardQueue(searchId: string) {
+    cardQueue(searchId: string, isNested?: (card: ListingCard) => boolean) {
       // A new process owns no old in-flight wave. Completed addresses stay
       // until source settlement so re-collection cannot enqueue them again.
       sql(
@@ -538,7 +767,36 @@ export function createSearchSourcesStore(store: JobStore) {
           ).all(searchId) as { source_id: string; n: number }[]
         ).map((row) => [row.source_id, row.n]),
       );
+      // -1 reserves restored rows while a fresh inventory is in flight.
+      // New arrivals (0) still stream, and leased reads (1) stay untouched.
+      // A restart releases both reservations and leases above.
+      const reserve = (sourceId: string, hold: boolean) => {
+        const count = Number(
+          sql(
+            "UPDATE search_listing_queue SET leased=? WHERE search_id=? AND source_id=? AND leased=? AND completed_as IS NULL",
+          ).run(hold ? -1 : 0, searchId, sourceId, hold ? 0 : -1).changes,
+        );
+        const left = (pending.get(sourceId) ?? 0) + (hold ? -count : count);
+        if (left > 0) pending.set(sourceId, left);
+        else pending.delete(sourceId);
+      };
       return {
+        // A settled source can be retried while other sites or Fit are
+        // still running. Its failed reads are leased by the previous attempt.
+        reopen(sourceId: string) {
+          sql(
+            "UPDATE search_listing_queue SET leased=0 WHERE search_id=? AND source_id=? AND leased<>0 AND completed_as IS NULL",
+          ).run(searchId, sourceId);
+          // The site may also have been edited since restart, invalidating
+          // queued listings that were counted when this queue was created.
+          const { count } = sql(
+            "SELECT count(*) AS count FROM search_listing_queue WHERE search_id=? AND source_id=? AND completed_as IS NULL",
+          ).get(searchId, sourceId) as { count: number };
+          if (count) pending.set(sourceId, count);
+          else pending.delete(sourceId);
+        },
+        hold: (sourceId: string) => reserve(sourceId, true),
+        release: (sourceId: string) => reserve(sourceId, false),
         push(cards: readonly ListingCard[]): void {
           store.transaction(() => {
             for (const card of cards) {
@@ -548,7 +806,9 @@ export function createSearchSourcesStore(store: JobStore) {
                   searchId,
                   card.sourceId,
                   card.url,
-                  JSON.stringify(card),
+                  JSON.stringify(
+                    isNested ? { ...card, nested: isNested(card) } : card,
+                  ),
                 );
               if (Number(inserted.changes) > 0)
                 pending.set(
@@ -576,7 +836,13 @@ export function createSearchSourcesStore(store: JobStore) {
             const left = (pending.get(sourceId) ?? 0) - rows.length;
             if (left > 0) pending.set(sourceId, left);
             else pending.delete(sourceId);
-            return rows.map((row) => JSON.parse(row.card_json) as ListingCard);
+            return rows.map((row) => {
+              const card = JSON.parse(row.card_json) as ListingCard & {
+                nested?: boolean;
+              };
+              delete card.nested;
+              return card;
+            });
           });
         },
         complete(): void {
@@ -585,15 +851,17 @@ export function createSearchSourcesStore(store: JobStore) {
         },
         drop(sourceId: string, urls: readonly string[]): string[] {
           return store.transaction(() => {
-            const removed = urls.filter(
-              (url) =>
-                Number(
-                  sql(
-                    "DELETE FROM search_listing_queue WHERE search_id=? AND source_id=? AND url=? AND leased=0 AND completed_as IS NULL",
-                  ).run(searchId, sourceId, url).changes,
-                ) > 0,
+            const remove = sql(
+              "DELETE FROM search_listing_queue WHERE search_id=? AND source_id=? AND url=? AND leased<=0 AND completed_as IS NULL RETURNING leased",
             );
-            const left = (pending.get(sourceId) ?? 0) - removed.length;
+            let left = pending.get(sourceId) ?? 0;
+            const removed = urls.filter((url) => {
+              const row = remove.get(searchId, sourceId, url) as
+                | { leased: number }
+                | undefined;
+              if (row?.leased === 0) left--;
+              return Boolean(row);
+            });
             if (left > 0) pending.set(sourceId, left);
             else pending.delete(sourceId);
             return removed;
@@ -637,13 +905,19 @@ export function createSearchSourcesStore(store: JobStore) {
       const pattern = `%${q.text.replace(/[\\%_]/gu, "\\$&")}%`;
       const where = `search_id = ? AND (? IS NULL OR state = ?) AND (label LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')`;
       const args = [searchId, q.state, q.state, pattern, pattern];
-      const total = (
-        sql(`SELECT count(*) AS n FROM search_sources WHERE ${where}`).get(
-          ...args,
-        ) as { n: number }
-      ).n;
+      const overview = sql(
+        `SELECT COUNT(*) AS sites, COALESCE(SUM(added), 0) AS newJobs,
+          COUNT(*) FILTER (WHERE ${outcomeConditions.added}) AS addingSites,
+          COUNT(*) FILTER (WHERE ${unfinished}) AS unfinishedSites,
+          COUNT(*) FILTER (WHERE added = 0 AND (seen > 0 OR merged > 0)) AS seenWithoutAdditions
+         FROM search_sources WHERE ${where}`,
+      ).get(...args) as NonNullable<JobSearchSourcePage["overview"]>;
+      const condition = q.outcome ? outcomeConditions[q.outcome] : "1";
+      const total = q.outcome === "added" ? overview.addingSites
+        : q.outcome === "no_additions" ? overview.sites - overview.addingSites
+        : q.outcome === "unfinished" ? overview.unfinishedSites : overview.sites;
       const records = sql(
-        `SELECT id, ${COLUMNS} FROM search_sources WHERE ${where} AND id > ? ORDER BY id LIMIT ?`,
+        `SELECT id, ${COLUMNS} FROM search_sources WHERE ${where} AND ${condition} AND id > ? ORDER BY id LIMIT ?`,
       ).all(...args, q.after, q.limit + 1) as (JobSearchSourceRow & {
         id: number;
       })[];
@@ -655,13 +929,14 @@ export function createSearchSourcesStore(store: JobStore) {
         }),
         nextCursor: records.length > q.limit ? visible.at(-1)!.id : null,
         total,
+        overview,
       };
     },
     /** Only unfinished sites; completed and person-blocked sites require no automatic retry. */
     unfinishedIds(searchId: string): string[] {
       return (
         sql(
-          "SELECT source_id FROM search_sources WHERE search_id = ? AND state IN ('partial', 'failed', 'stopped') ORDER BY id",
+          `SELECT source_id FROM search_sources WHERE search_id = ? AND ${unfinished} ORDER BY id`,
         ).all(searchId) as { source_id: string }[]
       ).map((row) => row.source_id);
     },

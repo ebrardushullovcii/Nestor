@@ -1,7 +1,6 @@
 import {
   APPLICATION_COMMANDS,
   JOB_COMMANDS,
-  NEEDS_YOU_COMMANDS,
   PROFILE_COMMANDS,
   RESUME_COMMANDS,
   TRACKER_COMMANDS,
@@ -166,6 +165,14 @@ describe("assistant action inventory", () => {
         }),
       );
       expect(tokens, screen).toBeLessThan(3_500);
+      if (screen === "discovery" || screen === "profile") {
+        expect(
+          tools.find((tool) => tool.name === "list_source_leads")?.effect,
+        ).toBe("read");
+        expect(
+          tools.find((tool) => tool.name === "save_source_openings")?.effect,
+        ).toBe("local_write");
+      }
     }
   });
   it("loads a requested Profile edit without sending every edit schema on opening Profile", async () => {
@@ -353,7 +360,7 @@ describe("assistant action inventory", () => {
   it("names only tools that exist", () => {
     const known = new Set([
       ...listAllAssistantToolNames(),
-      ...Object.keys(NEEDS_YOU_COMMANDS),
+      ...needsCommands.map((tool) => tool.name),
       ...Object.keys(TRACKER_COMMANDS),
       ...Object.keys(APPLICATION_COMMANDS),
       ...Object.keys(JOB_COMMANDS),
@@ -409,6 +416,32 @@ describe("assistant action inventory", () => {
     ];
     const options = { commands, browserAvailable: true };
     const flat = buildAssistantToolCatalog({ ...options, mode: "flat" });
+    expect(flat.map((tool) => tool.name)).not.toContain(
+      "add_recommended_sites",
+    );
+    expect(flat.map((tool) => tool.name)).not.toContain(
+      "match_recommended_sites",
+    );
+    const recommendation = flat.find(
+      (tool) => tool.name === "recommend_job_sources",
+    );
+    expect(recommendation).toMatchObject({
+      effect: "read",
+      parameters: {
+        required: ["summary", "sources"],
+        properties: {
+          sources: {
+            items: {
+              required: ["url"],
+              properties: { example: { required: ["title", "url"] } },
+            },
+          },
+        },
+      },
+    });
+    expect(recommendation?.parameters).not.toHaveProperty(
+      "properties.sources.items.properties.provider",
+    );
     const initial = buildAssistantToolCatalog({
       ...options,
       mode: "grouped",

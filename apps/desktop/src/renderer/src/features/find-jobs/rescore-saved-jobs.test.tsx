@@ -5,6 +5,7 @@ import type {
   RescoreSavedJobsPreview,
   RescoreSavedScope,
 } from "@nestor/contracts";
+import { createRef } from "react";
 import {
   act,
   cleanup,
@@ -23,7 +24,11 @@ import {
 } from "@renderer/features/job-finder/lib/job-finder-overlay-ownership";
 import { useJobFinderShellShortcuts } from "@renderer/features/job-finder/lib/use-job-finder-shell-shortcuts";
 
-import { RescoreSavedJobs, formatEstimateUsd } from "./rescore-saved-jobs";
+import {
+  RescoreSavedJobs,
+  formatEstimateUsd,
+  type RescoreSelection,
+} from "./rescore-saved-jobs";
 
 const STATUS: JobSearchStatus = {
   search: null,
@@ -107,10 +112,10 @@ function calls(name: string) {
   return run.mock.calls.filter(([called]) => called === name);
 }
 
-function renderAction(available = true) {
+function renderAction(available = true, onOpenAiSettings = vi.fn()) {
   return render(
     <ToastProvider>
-      <RescoreSavedJobs available={available} />
+      <RescoreSavedJobs available={available} onOpenAiSettings={onOpenAiSettings} />
     </ToastProvider>,
   );
 }
@@ -171,6 +176,46 @@ describe("formatEstimateUsd", () => {
 });
 
 describe("RescoreSavedJobs", () => {
+  it("keeps an empty selected preview local even if a previous broad preview resolves late", async () => {
+    const broad = deferred<RescoreSavedJobsPreview>();
+    stubRun((name) => {
+      if (name === "rescore_saved_preview") return broad.promise;
+      if (name === "rescore_selected_preview")
+        return {
+          ...preview("found", {
+            rowCount: 0,
+            foundCount: 0,
+            cachedCount: 0,
+            deferredCount: 0,
+            alreadyQueuedCount: 0,
+          }),
+          ids: [],
+        };
+      throw new Error(name);
+    });
+    const select = createRef<RescoreSelection>();
+    render(
+      <ToastProvider>
+        <RescoreSavedJobs ref={select} available />
+      </ToastProvider>,
+    );
+    const view = openDialog();
+    fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    act(() => select.current?.({ ids: [1] }));
+    const empty = await screen.findByRole("button", {
+      name: "Nothing to re-score",
+    });
+    await act(async () => {
+      broad.resolve(PREVIEWS.found);
+      await broad.promise;
+    });
+    expect(empty.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(empty);
+    expect(calls("rescore_selected_jobs")).toEqual([]);
+    expect(calls("rescore_saved_jobs")).toEqual([]);
+    expect(screen.getByRole("dialog").textContent).not.toContain("8,033");
+  });
+
   it("is not offered without saved jobs", () => {
     renderAction(false);
     expect(
@@ -356,6 +401,21 @@ describe("RescoreSavedJobs", () => {
       "Fit scoring is busy",
     );
     expect(dialog()).toBeTruthy();
+    expect(calls("rescore_saved_jobs")).toHaveLength(1);
+  });
+
+  it("opens provider settings after a failed start without retrying the batch", async () => {
+    const settings = vi.fn();
+    stubRun((name) => {
+      if (name === "rescore_saved_preview") return PREVIEWS.found;
+      throw new Error("No AI provider is configured.");
+    });
+    renderAction(true, settings);
+    fireEvent.click(screen.getByRole("button", { name: "Re-score saved jobs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Re-score 8,033 jobs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open AI settings" }));
+    expect(settings).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls("rescore_saved_jobs")).toHaveLength(1);
   });
 

@@ -107,25 +107,24 @@ export function createHomeStore(store: JobStore) {
 
       const count = (query: string, ...params: number[]) =>
         (sql(query).get(...params) as { n: number }).n;
-      const needsYou = (kind: string) =>
-        (
-          sql(`SELECT n FROM needs_you_counts WHERE kind = ?`).get(kind) as
-            | { n: number }
-            | undefined
-        )?.n ?? 0;
+      const parked = count(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT a.id FROM applications a
+           JOIN application_needs_you link ON link.application_id=a.id
+           JOIN needs_you t ON t.id=link.task_id
+           WHERE a.state='needs_you' AND t.resolved_at IS NULL
+           GROUP BY a.id HAVING COUNT(t.parked_at) = COUNT(*)
+         )`,
+      );
       // Own-browser application handoffs retain the kind of the original
       // blocker, but the action is now to finish the posting in a browser.
-      const blockedByKind = new Map(
-        (
-          sql(`SELECT kind, COUNT(*) AS n FROM needs_you
-          WHERE resolved_at IS NULL AND blocked_url IS NOT NULL GROUP BY kind`).all() as {
-            kind: string;
-            n: number;
-          }[]
-        ).map(({ kind, n }) => [kind, n]),
-      );
+      const open = sql(
+        `SELECT kind, COUNT(*) - COUNT(blocked_url) AS tasks,
+                COUNT(blocked_url) AS handoffs FROM needs_you
+         WHERE resolved_at IS NULL AND parked_at IS NULL GROUP BY kind`,
+      ).all() as { kind: string; tasks: number; handoffs: number }[];
       const withoutHandoffs = (kind: string) =>
-        needsYou(kind) - (blockedByKind.get(kind) ?? 0);
+        open.find((row) => row.kind === kind)?.tasks ?? 0;
       // Open sign-ins by job site, as Needs you lists them: a search
       // sign-in is named by its job site's address, an application's by the
       // page's origin, and one host (without "www.") is one site however
@@ -136,7 +135,8 @@ export function createHomeStore(store: JobStore) {
           `SELECT DISTINCT COALESCE(s.url, t.site_origin) AS url
            FROM needs_you t LEFT JOIN source_needs_you n ON n.task_id = t.id
            LEFT JOIN job_sites s ON s.id = n.source_id
-           WHERE t.kind = 'sign_in' AND t.resolved_at IS NULL AND t.blocked_url IS NULL`,
+           WHERE t.kind = 'sign_in' AND t.resolved_at IS NULL AND t.parked_at IS NULL
+             AND t.blocked_url IS NULL`,
         ).all() as { url: string }[])
           hosts.add(siteHost(url));
         return hosts.size;
@@ -190,6 +190,7 @@ export function createHomeStore(store: JobStore) {
            WHERE state IN ('queued', 'running', 'needs_you', 'ready', 'submitting')`,
         ),
         applyWaiting: {
+          ...(parked ? { parked } : {}),
           needsYou: count(
             `SELECT COUNT(*) AS n FROM applications WHERE state = 'needs_you'`,
           ),
@@ -198,12 +199,12 @@ export function createHomeStore(store: JobStore) {
           ),
         },
         needsYou: {
-          questions: needsYou("question"),
+          questions: withoutHandoffs("question"),
           signIns: withoutHandoffs("sign_in"),
           signInSites: signInSites(),
           checks: withoutHandoffs("captcha") + withoutHandoffs("mfa"),
-          applicationHandoffs: [...blockedByKind.values()].reduce(
-            (total, count) => total + count,
+          applicationHandoffs: open.reduce(
+            (total, row) => total + row.handoffs,
             0,
           ),
         },

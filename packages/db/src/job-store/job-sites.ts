@@ -97,6 +97,31 @@ export function createJobSitesStore(store: JobStore) {
   let lastChange = { undoId: null as number | null, undoCount: 0 };
   const changed = () =>
     store.notify({ cause: "sites", stages: [], ids: [], searchId: null });
+  // Preview and insertion must agree even across provider aliases. No need to
+  // compute health, instructions or search history to resolve this list.
+  function siteIndex(aliasKey?: (url: string) => string | null) {
+    const rows = sql(
+      "SELECT id, label, url, enabled, batch_id AS batchId FROM job_sites ORDER BY id",
+    ).all() as {
+      id: number;
+      label: string;
+      url: string;
+      enabled: number;
+      batchId: string | null;
+    }[];
+    const existingByKey = new Map<string, (typeof rows)[number]>();
+    const keysFor = (url: string) => {
+      const key = siteComparisonKey(url);
+      const alias = aliasKey?.(url);
+      return alias ? [key, alias] : [key];
+    };
+    for (const row of rows) {
+      for (const key of keysFor(row.url)) {
+        if (!existingByKey.has(key)) existingByKey.set(key, row);
+      }
+    }
+    return { keysFor, existingByKey, existingRows: rows };
+  }
   const get = (id: number): JobSite | null => {
     const row = sql(`SELECT ${COLUMNS} FROM job_sites s WHERE id = ?`).get(
       id,
@@ -111,7 +136,10 @@ export function createJobSitesStore(store: JobStore) {
       return value;
     },
     undo: (undoId: number) => undo.undo(undoId),
-    list(input: JobSiteListQuery = {}): JobSitePage {
+    list(
+      input: JobSiteListQuery = {},
+      scope?: { cutoffMs: number; siteIds?: number[] | undefined },
+    ): JobSitePage {
       const query = JobSiteListQuerySchema.parse(input);
       const values: SQLInputValue[] = [];
       let match = "1";
@@ -123,6 +151,10 @@ export function createJobSitesStore(store: JobStore) {
         match = "(s.label LIKE ? ESCAPE '\\' OR s.url LIKE ? ESCAPE '\\')";
         const text = `%${query.text.replace(/[\\%_]/gu, "\\$&")}%`;
         values.push(text, text);
+      }
+      if (scope?.siteIds) {
+        match = `(${match}) AND s.id IN (SELECT value FROM json_each(?))`;
+        values.push(JSON.stringify(scope.siteIds));
       }
       const counts =
         sql(`SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled,
@@ -140,7 +172,7 @@ export function createJobSitesStore(store: JobStore) {
               : "1";
       let cursor = "1";
       const sort = query.sort;
-      const cutoff30dMs = Date.now() - 30 * 86_400_000;
+      const cutoffMs = scope?.cutoffMs ?? Date.now() - 30 * 86_400_000;
       let rows: JobSite[];
       let nextCursor: string | null = null;
       if (sort === "label") {
@@ -191,7 +223,7 @@ export function createJobSitesStore(store: JobStore) {
                  WHERE j.found_at >= ? AND js.source_id <> '' AND js.source_id NOT GLOB '*[^0-9]*'
                  GROUP BY js.source_id
                )`;
-        const metricValues: SQLInputValue[] = [cutoff30dMs, ...values];
+        const metricValues: SQLInputValue[] = [cutoffMs, ...values];
         if (query.cursor) {
           const data: unknown = JSON.parse(
             Buffer.from(query.cursor, "base64url").toString(),
@@ -253,13 +285,14 @@ export function createJobSitesStore(store: JobStore) {
             ).n;
       return {
         selected,
-        enabledTotal: query.text
-          ? (
-              sql(
-                "SELECT count(*) AS n FROM job_sites WHERE enabled = 1",
-              ).get() as { n: number }
-            ).n
-          : counts.enabled,
+        enabledTotal:
+          query.text || scope?.siteIds
+            ? (
+                sql(
+                  "SELECT count(*) AS n FROM job_sites WHERE enabled = 1",
+                ).get() as { n: number }
+              ).n
+            : counts.enabled,
         rows: visible,
         counts,
         total: counts[query.filter],
@@ -402,8 +435,8 @@ export function createJobSitesStore(store: JobStore) {
     ): JobSite | null {
       const patch = JobSiteRuntimeUpdateSchema.parse(input);
       return store.transaction(() => {
-        const before = get(id);
-        if (!before) return null;
+        const site = get(id);
+        if (!site) return null;
         const names = {
           provider: "provider",
           lane: "lane",
@@ -420,9 +453,10 @@ export function createJobSitesStore(store: JobStore) {
         const columns: string[] = [],
           values: SQLInputValue[] = [];
         for (const name of Object.keys(names) as (keyof typeof names)[]) {
-          if (patch[name] !== undefined && patch[name] !== before[name]) {
+          if (patch[name] !== undefined && patch[name] !== site[name]) {
             columns.push(`${names[name]} = ?`);
             values.push(patch[name] ?? null);
+            Object.assign(site, { [name]: patch[name] });
           }
         }
         if (columns.length) {
@@ -432,7 +466,7 @@ export function createJobSitesStore(store: JobStore) {
           );
           if (notify) changed();
         }
-        return get(id);
+        return site;
       });
     },
     setEnabled(input: SetJobSitesEnabledInput): number {
@@ -489,28 +523,64 @@ export function createJobSitesStore(store: JobStore) {
         return removed;
       });
     },
+    // Include writes on other SQLite connections as well as this one.
+    // Never reuse or publish an index built inside a transaction.
+    sourceLeadRevision() {
+      if (store.db.isTransaction) return null;
+      return sql(
+        "SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version",
+      ).get()!.revision as string;
+    },
+    sourceLeadHistory() {
+      // Most sightings repeat the original posting and application links.
+      // Keep the original even if it has no sighting or the apply link changed.
+      return sql(
+        `SELECT j.id AS jobId, j.title, j.company, NULLIF(j.location, '') AS location,
+                NULLIF(j.fit_score, -1) AS fitScore, j.url, j.apply_url AS applyUrl,
+                s.url AS sightingUrl, s.apply_url AS sightingApplyUrl
+           FROM jobs j LEFT JOIN job_sightings s ON s.job_id = j.id
+            AND (s.url <> j.url OR s.apply_url IS NOT j.apply_url)
+           ORDER BY j.id`,
+      ).iterate() as Iterable<{
+        jobId: number;
+        title: string;
+        company: string;
+        location: string | null;
+        fitScore: number | null;
+        url: string;
+        applyUrl: string | null;
+        sightingUrl: string | null;
+        sightingApplyUrl: string | null;
+      }>;
+    },
+    matchRecommendations(
+      urls: string[],
+      aliasKey: (url: string) => string | null,
+    ) {
+      const { keysFor, existingByKey } = siteIndex(aliasKey);
+      return urls.map((url) => {
+        const keys = keysFor(canonicalJobSiteUrl(url) ?? url);
+        const row = keys.map((key) => existingByKey.get(key)).find(Boolean);
+        return {
+          url,
+          identity: keys.at(-1)!,
+          saved: row
+            ? { id: row.id, label: row.label, enabled: Boolean(row.enabled) }
+            : null,
+        };
+      });
+    },
     batchManage(
       input: BatchManageJobSourcesInput,
+      /** Additional identities for provider host aliases, resolved by Job Finder. */
+      aliasKey?: (url: string) => string | null,
     ): BatchManageJobSourcesResult {
       const parsed = BatchManageJobSourcesInputSchema.parse(input);
       return store.transaction(() => {
         const change = undo.begin();
-        const existingRows = sql(
-          "SELECT id, label, url, batch_id AS batchId FROM job_sites ORDER BY id",
-        ).all() as {
-          id: number;
-          label: string;
-          url: string;
-          batchId: string | null;
-        }[];
-        const existingByKey = new Map<
-          string,
-          { id: number; label: string; url: string; batchId: string | null }
-        >();
-        for (const row of existingRows) {
-          const key = siteComparisonKey(row.url);
-          if (!existingByKey.has(key)) existingByKey.set(key, row);
-        }
+        const { keysFor, existingByKey, existingRows } = siteIndex(
+          parsed.action === "add" ? aliasKey : undefined,
+        );
 
         if (parsed.action === "add") {
           const batchId =
@@ -531,8 +601,10 @@ export function createJobSitesStore(store: JobStore) {
               invalid.push(source.url);
               continue;
             }
-            const key = siteComparisonKey(canonical);
-            const existing = existingByKey.get(key);
+            const keys = keysFor(canonical);
+            const existing = keys
+              .map((key) => existingByKey.get(key))
+              .find(Boolean);
             if (existing) {
               skippedDuplicates.push({
                 url: source.url,
@@ -564,12 +636,14 @@ export function createJobSitesStore(store: JobStore) {
             ) as { id: number } | undefined;
             if (inserted) {
               change.capture({ table: "job_sites", id: inserted.id }, null);
-              existingByKey.set(key, {
+              const row = {
                 id: inserted.id,
                 label,
                 url: canonical,
                 batchId,
-              });
+                enabled: 1,
+              };
+              for (const key of keys) existingByKey.set(key, row);
               added.push({
                 id: inserted.id,
                 label,

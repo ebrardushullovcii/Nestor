@@ -20,7 +20,7 @@ import {
 import {
   getJobFinderApplicationAuthorityService,
   type JobFinderApplicationAuthorityService,
-} from "../services/job-finder";
+} from "../services/job-finder/application-authority-service";
 
 export interface JobFinderAuthorityRouteDependencies {
   service: JobFinderApplicationAuthorityService;

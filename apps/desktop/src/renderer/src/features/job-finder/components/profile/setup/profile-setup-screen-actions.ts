@@ -53,15 +53,25 @@ function normalizeSetupProfileValues(
   // States" into City "Remote - United States" with the other two emptied.
   const storesOwnLocation =
     persistedLocation.length > 0 &&
-    !hasProfileSetupPlaceholderValue("currentLocation", profile.currentLocation);
-  const locationChanged = !storesOwnLocation && setupLocation !== persistedLocation;
+    !hasProfileSetupPlaceholderValue(
+      "currentLocation",
+      profile.currentLocation,
+    );
+  const locationChanged =
+    !storesOwnLocation && setupLocation !== persistedLocation;
   const locationParts = setupLocation
     .split(",")
     .map((part) => part.trim())
     .filter(Boolean);
   const summary = values.identity.summary.trim();
   const persistedSummary = profile.summary?.trim() ?? "";
-  const summaryChanged = summary !== persistedSummary;
+  // The shared Basics editor writes both summary fields. Only the older
+  // compact editor wrote the plain summary alone. Editing the long summary
+  // must never replace a separate short introduction.
+  const summaryChanged =
+    summary !== persistedSummary &&
+    values.summary.fullSummary ===
+      (profile.professionalSummary.fullSummary ?? "");
 
   return {
     ...values,

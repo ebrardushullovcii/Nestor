@@ -32,6 +32,62 @@ export const resumeStateValues = [
 export const ResumeStateSchema = z.enum(resumeStateValues);
 export type ResumeState = z.infer<typeof ResumeStateSchema>;
 
+/** A live reader verdict, independent of the saved fit and writer state. */
+export const ResumePostingResultSchema = z.object({
+  category: z.enum([
+    "place",
+    "not_a_listing",
+    "person_exclusion",
+    "closed",
+    "mismatch",
+  ]),
+  reason: z.string(),
+});
+export type ResumePostingResult = z.infer<typeof ResumePostingResultSchema>;
+
+// These are the field names used in Nestor's old "field: reason" records.
+// Keep the writer and legacy reader on the same wire format.
+const postingFields: Record<ResumePostingResult["category"], string> = {
+  place: "The posting is region-ineligible",
+  not_a_listing: "The posting is not accepting active applications",
+  person_exclusion: "The posting is excluded for this candidate",
+  closed: "The posting is closed",
+  mismatch: "The listing opened a different role",
+};
+const mismatchHint = " Check the job link before writing its resume.";
+const postingCategories = new Map(
+  ResumePostingResultSchema.shape.category.options.map((category) => [
+    postingFields[category],
+    category,
+  ]),
+);
+
+// The first version of pre-writer verification recorded this field before
+// employer history became part of the broader person_exclusion result.
+postingCategories.set("The posting is excluded by employer history or cooldown", "person_exclusion");
+
+export function resumePostingMessage({
+  category,
+  reason,
+}: ResumePostingResult): string {
+  return `${postingFields[category]}: ${reason}${category === "mismatch" ? mismatchHint : ""}`;
+}
+
+export function legacyResumePostingResult(
+  message: string,
+): ResumePostingResult | undefined {
+  const separator = message.indexOf(": ");
+  if (separator < 0) return;
+  const category = postingCategories.get(message.slice(0, separator));
+  if (!category) return;
+  let reason = message.slice(separator + 2);
+  if (category === "mismatch") {
+    if (!reason.endsWith(mismatchHint)) return;
+    reason = reason.slice(0, -mismatchHint.length);
+  }
+  return reason ? { category, reason } : undefined;
+}
+
 /** What a list row shows about its resume. */
 export const ResumeStatusSchema = z.object({
   level: ResumeLevelSchema,
@@ -40,6 +96,8 @@ export const ResumeStatusSchema = z.object({
   error: z.string().nullable(),
   providerWaiting: z.boolean().optional(),
   recoverableRead: z.boolean().optional(),
+  postingResult: ResumePostingResultSchema.optional(),
+  failedAt: z.string().optional(),
 });
 export type ResumeStatus = z.infer<typeof ResumeStatusSchema>;
 

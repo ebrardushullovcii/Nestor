@@ -347,4 +347,202 @@ describe("SettingsAiProviderSection", () => {
     expect(keyInput.value).toBe("");
     expect(document.body.textContent).not.toContain("sk-secret-deepseek-9999");
   });
+
+  it("respects bundled AI without requiring an API key, never auto-saves on edit or unmount, and handles later edits and discard", async () => {
+    let currentState = makeControlState({
+      settings: {
+        configuredInApp: false,
+        providerId: "opencode_go",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+        stageOverrides: {},
+        updatedAt: null,
+      },
+      effective: {
+        providerId: "opencode_go",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+        source: "default",
+        hasApiKey: false,
+        keySource: "none",
+        maskedKey: null,
+      },
+      keys: makeControlState().keys.map((entry) => ({
+        ...entry,
+        source: "none" as const,
+        maskedKey: null,
+        hasSavedKey: false,
+        hasEnvKey: false,
+      })),
+    });
+    const updateSettings = vi.fn(
+      (input: Parameters<DesktopAiBridge["updateSettings"]>[0]) => {
+        currentState = {
+          ...currentState,
+          settings: {
+            ...currentState.settings,
+            configuredInApp: input.configuredInApp ?? true,
+            providerId: input.providerId ?? currentState.settings.providerId,
+            baseUrl:
+              input.baseUrl !== undefined
+                ? input.baseUrl
+                : currentState.settings.baseUrl,
+            apiMode: input.apiMode ?? currentState.settings.apiMode,
+            model: input.model ?? currentState.settings.model,
+            reasoningEffort:
+              input.reasoningEffort ?? currentState.settings.reasoningEffort,
+            stageOverrides: input.stageOverrides
+              ? AiStageOverridesSchema.parse(input.stageOverrides)
+              : currentState.settings.stageOverrides,
+            updatedAt: "2026-12-12T10:00:00.000Z",
+          },
+          effective: {
+            ...currentState.effective,
+            source: input.configuredInApp ? "in_app" : "default",
+            providerId: input.providerId ?? currentState.effective.providerId,
+            model: input.model ?? currentState.effective.model,
+            reasoningEffort:
+              input.reasoningEffort ?? currentState.effective.reasoningEffort,
+          },
+        };
+        return Promise.resolve(currentState);
+      },
+    );
+    const saveApiKey = vi.fn(() => Promise.resolve(currentState));
+    const bridge: DesktopAiBridge = {
+      getState: vi.fn(() => Promise.resolve(currentState)),
+      updateSettings,
+      saveApiKey,
+      clearApiKey: vi.fn(() => Promise.resolve(currentState)),
+      testConnection: vi.fn(),
+      getUsageSummary: vi.fn(() => Promise.resolve(makeUsageSummary())),
+      getSearchUsage: vi.fn(),
+      getSiteYieldMetrics: vi.fn(),
+    };
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { ai: bridge },
+    });
+
+    const view = render(<SettingsAiProviderSection />);
+
+    expect(
+      await screen.findByText("Optional for bundled route"),
+    ).toBeTruthy();
+
+    // Editing shows unsaved state; reverting back clears it without calling IPC.
+    const effortSelect = screen.getByLabelText<HTMLSelectElement>(
+      "Default reasoning effort",
+    );
+    fireEvent.change(effortSelect, { target: { value: "medium" } });
+    expect(screen.getByTestId("settings-ai-provider-unsaved")).toBeTruthy();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    fireEvent.change(effortSelect, { target: { value: "high" } });
+    expect(screen.queryByTestId("settings-ai-provider-unsaved")).toBeNull();
+
+    // Discard changes resets unsaved provider selection without saving.
+    fireEvent.change(screen.getByLabelText("AI provider"), {
+      target: { value: "openai" },
+    });
+    expect(screen.getByTestId("settings-ai-provider-unsaved")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("AI provider").value).toBe(
+      "opencode_go",
+    );
+    expect(screen.queryByTestId("settings-ai-provider-unsaved")).toBeNull();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Save works with NO API key required (bundled / free / local route).
+    fireEvent.change(effortSelect, { target: { value: "medium" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(saveApiKey).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(/AI provider and routing saved/u),
+    ).toBeTruthy();
+
+    // Later edit clears prior saved status and re-enables saving.
+    fireEvent.change(effortSelect, { target: { value: "xhigh" } });
+    expect(screen.queryByText(/AI provider and routing saved/u)).toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Save AI settings",
+      }).disabled,
+    ).toBe(false);
+
+    // Unmounting never silently commits unsaved provider edits.
+    view.unmount();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("validates invalid base URL before touching keychain and saves a key alone without overriding bundled routing", async () => {
+    let currentState = makeControlState();
+    const updateSettings = vi.fn(() => Promise.resolve(currentState));
+    const saveApiKey = vi.fn(() => {
+      currentState = {
+        ...currentState,
+        keys: currentState.keys.map((entry) =>
+          entry.providerId === "opencode_go"
+            ? {
+                ...entry,
+                source: "keychain" as const,
+                maskedKey: "••••7777",
+                hasSavedKey: true,
+              }
+            : entry,
+        ),
+      };
+      return Promise.resolve(currentState);
+    });
+    const bridge: DesktopAiBridge = {
+      getState: vi.fn(() => Promise.resolve(currentState)),
+      updateSettings,
+      saveApiKey,
+      clearApiKey: vi.fn(() => Promise.resolve(currentState)),
+      testConnection: vi.fn(),
+      getUsageSummary: vi.fn(() => Promise.resolve(makeUsageSummary())),
+      getSearchUsage: vi.fn(),
+      getSiteYieldMetrics: vi.fn(),
+    };
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { ai: bridge },
+    });
+
+    render(<SettingsAiProviderSection />);
+    await screen.findByTestId("settings-ai-provider-form");
+
+    // Invalid base URL + pasted key: rejects before saving key or settings.
+    fireEvent.change(screen.getByLabelText("Endpoint base URL"), {
+      target: { value: "not-a-valid-url" },
+    });
+    const keyInput = screen.getByLabelText<HTMLInputElement>(
+      "API key for OpenCode Go",
+    );
+    fireEvent.change(keyInput, { target: { value: "sk-key-7777" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+
+    expect(
+      await screen.findByText(/http or https URL without embedded credentials/i),
+    ).toBeTruthy();
+    expect(saveApiKey).not.toHaveBeenCalled();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Fix URL back to saved value so only the key is pending: saving commits
+    // only the key without overriding bundled/.env.local routing.
+    fireEvent.change(screen.getByLabelText("Endpoint base URL"), {
+      target: { value: "https://opencode.ai/zen/go/v1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+
+    await waitFor(() => expect(saveApiKey).toHaveBeenCalledOnce());
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(keyInput.value).toBe("");
+    expect(document.body.textContent).not.toContain("sk-key-7777");
+  });
 });

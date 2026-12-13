@@ -3563,6 +3563,62 @@ describe("managed context active service worker gate", () => {
     },
   );
 
+  test("hibernateApplicationPageBinding respects live canReclaimWaitingPage under page pressure", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-runtime-hibernate-live-check-"),
+    );
+    try {
+      const harness = createGateHarness({ activeServiceWorkers: () => [] });
+      Object.assign(harness.fakePage, {
+        frames: () => [{}, {}],
+      });
+      const runtime = await createGatedRuntime({
+        userDataDir,
+        debugPort: await reserveFreePort(),
+        browser: harness.fakeBrowser,
+      });
+      const { approvedResumePath, prepareInput } = createPrepareInput({
+        userDataDir,
+      });
+      await writeFile(approvedResumePath, "synthetic resume", "utf8");
+      let reclaimAllowed = false;
+      await runtime.executeApplicationFlow("target_site", {
+        ...prepareInput,
+        applicationPageBindingKey: "post_send_or_paused_page",
+        restorableByRefill: true,
+        canReclaimWaitingPage: () => reclaimAllowed,
+      });
+      // Blocked while unrecoverable / post-send verification is active.
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "post_send_or_paused_page",
+          () => true,
+        ),
+      ).toBe(false);
+      expect(harness.fakePage.close).not.toHaveBeenCalled();
+      expect(
+        await runtime.hasApplicationPageBinding!(
+          "target_site",
+          "post_send_or_paused_page",
+        ),
+      ).toBe(true);
+
+      // Once the caller confirms durable recoverable state, reclamation succeeds.
+      reclaimAllowed = true;
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "post_send_or_paused_page",
+          () => true,
+        ),
+      ).toBe(true);
+      expect(harness.fakePage.close).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("cancelling a same-site waiter does not touch the active form", async () => {
     const userDataDir = await mkdtemp(
       join(tmpdir(), "nestor-runtime-apply-abort-"),
@@ -4514,6 +4570,40 @@ describe("managed context active service worker gate", () => {
         }),
       ).resolves.toBeDefined();
       expect(harness.fakePage.goto).not.toHaveBeenCalled();
+    } finally {
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("only an explicit fresh visit can reopen a recorded step after the page binding is gone", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-browser-runtime-reopen-step-"),
+    );
+    try {
+      const harness = createGateHarness({ activeServiceWorkers: () => [] });
+      const runtime = await createGatedRuntime({
+        userDataDir,
+        debugPort: await reserveFreePort(),
+        browser: harness.fakeBrowser,
+      });
+      const { approvedResumePath, prepareInput } = createPrepareInput({
+        userDataDir,
+      });
+      await writeFile(approvedResumePath, "approved resume", "utf8");
+      const step = {
+        ...prepareInput,
+        applicationPageBindingKey: "result_lost_after_restart",
+        startingUrl: "https://example.com/apply/job_visual_runtime?step=3",
+      };
+      await expect(
+        runtime.executeApplicationFlow("target_site", step),
+      ).rejects.toThrow("exact prepared application page is no longer open");
+      expect(harness.fakePage.goto).not.toHaveBeenCalled();
+      await runtime.executeApplicationFlow("target_site", {
+        ...step,
+        reopenFromAddress: true,
+      });
+      expect(harness.fakePage.url()).toBe(step.startingUrl);
     } finally {
       await rm(userDataDir, { recursive: true, force: true });
     }

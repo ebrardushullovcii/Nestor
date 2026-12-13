@@ -37,7 +37,10 @@ import {
   redactAccountUrl,
 } from "./account-flow-entry";
 import { clickPreparedLoginAction } from "./application-login-action";
-import { executeUploadFileGesture } from "./upload-file-gesture";
+import {
+  executeUploadFileGesture,
+  uploadTargetField,
+} from "./upload-file-gesture";
 import { withAccountWindowSession } from "./account-window-session";
 import {
   choosePageOption,
@@ -2140,7 +2143,9 @@ export function collectApplyDocumentSnapshot(
           .filter(Boolean)
           .join("\n");
       };
-      const error = uploadDescription("aria-errormessage");
+      const error =
+        uploadDescription("aria-errormessage") ||
+        (input.validity.customError ? input.validationMessage : "");
       const described = [uploadDescription("aria-describedby"), error]
         .filter(Boolean)
         .join("\n");
@@ -2548,7 +2553,9 @@ export function collectApplyDocumentSnapshot(
               `${input?.name ?? ""} ${label}`,
             ))
             ? ""
-            : input?.value) ??
+            : input?.type === "file"
+              ? (input.files?.[0]?.name ?? "")
+              : input?.value) ??
           textarea?.value ??
           select?.value ??
           // A custom checkbox or radio answers with its state; its text is
@@ -2561,7 +2568,7 @@ export function collectApplyDocumentSnapshot(
           "",
         checked:
           input?.checked ?? element.getAttribute("aria-checked") === "true",
-        multiple: select?.multiple ?? false,
+        multiple: select?.multiple ?? (input?.type === "file" && input.multiple),
         options: select
           ? Array.from(select.options)
               .filter(
@@ -2856,9 +2863,9 @@ async function enrichObservedControls(
   return controls.map((rawControl) => {
     const custom = customStates.get(rawControl.index);
     const listboxHeld = held.get(rawControl.index);
-    const hasItemList =
-      listboxHeld !== undefined || Boolean(custom?.hasItemList);
-    const mergedItems = hasItemList
+    const hasSeparateSelection =
+      listboxHeld !== undefined || Boolean(custom?.hasSeparateSelection);
+    const mergedItems = hasSeparateSelection
       ? [
           ...new Set(
             [...(listboxHeld ?? []), ...(custom?.selectedItems ?? [])]
@@ -4088,14 +4095,8 @@ export function createPlaywrightApplyPageSession(input: {
       // (which still need the upload window open), or false when absent.
       const fileField = closedShadow
         ? null
-        : target && (await target.count().catch(() => 0)) > 0
-          ? await target
-              .evaluate((element) =>
-                element instanceof HTMLInputElement && element.type === "file"
-                  ? element.name || element.id || null
-                  : null,
-              )
-              .catch(() => null)
+        : target
+          ? await uploadTargetField(target)
           : false;
       if (fileField !== false)
         await openPrepareOnlyAttachmentUploadWindow(page, file, fileField);

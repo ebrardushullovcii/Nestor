@@ -349,6 +349,13 @@ test("a client-rendered detail page needs one low-effort page_read and no intera
 
 test.each([
   {
+    name: "a vacancy whose duties are printed on an inline poster",
+    requiresInteraction: true,
+    emptyShell: false,
+    escalate: true,
+    poster: true,
+  },
+  {
     name: "a rendered reveal control",
     requiresInteraction: true,
     emptyShell: false,
@@ -374,9 +381,11 @@ test.each([
   },
 ])(
   "handles $name in the browser detail lane",
-  async ({ requiresInteraction, emptyShell, escalate }) => {
+  async ({ requiresInteraction, emptyShell, escalate, poster = false }) => {
     const seed = createSeed();
     const steps: string[] = [];
+    let pageFacts = "";
+    let instructions = "";
     const card = {
       url: "https://board.example.test/jobs/engineer",
       title: "Engineer",
@@ -394,6 +403,7 @@ test.each([
           expect(messages[0]?.content).toContain(
             '"requiresInteraction":boolean',
           );
+          pageFacts = messages[1]?.content ?? "";
           return Promise.resolve({
             content: JSON.stringify({
               jobs: [
@@ -418,12 +428,15 @@ test.each([
       browserRuntime: {
         readRenderedPage: () =>
           Promise.resolve({
-            html: emptyShell
+            html: poster
+              ? '<nav><img alt="discarded logo"></nav><main><h1>Engineer</h1><img src="/private-link" alt="Engineering vacancy poster"><p>Apply today</p></main>'
+              : emptyShell
               ? '<main id="app"></main><script src="/app.js"></script>'
               : "<main><button>Reveal description</button></main>",
             finalUrl: card.url,
           }),
-        runAgentDiscovery: () => {
+        runAgentDiscovery: (_, options) => {
+          instructions = options.siteInstructions?.join(" ") ?? "";
           steps.push("interactive search");
           return Promise.resolve(
             DiscoveryRunResultSchema.parse({
@@ -460,6 +473,17 @@ test.each([
         sourceInstructionArtifacts: [],
       },
     });
+    if (poster) {
+      expect(JSON.parse(pageFacts)).toMatchObject({
+        listings: [{ inlineImages: [{ alt: "Engineering vacancy poster" }] }],
+      });
+      expect(pageFacts).not.toContain("private-link");
+      expect(instructions).toContain("screenshot");
+      expect(instructions).toContain(
+        "read_text and extract_jobs cannot read the pixels",
+      );
+      expect(instructions).toContain("original language");
+    }
     expect(steps).toEqual([
       ...(emptyShell ? [] : ["page_read"]),
       ...(escalate ? ["interactive search"] : []),
@@ -1027,6 +1051,125 @@ test.each([999, 403, 503])(
   },
 );
 
+test.each(["http", "browser"] as const)(
+  "saved %s rereads replace and withdraw published geography independently of the body",
+  async (lane) => {
+    const seed = createSeed();
+    const store = openJobStore(":memory:");
+    const url = "https://board.example/jobs/evidence";
+    const title = "Engineer";
+    const description =
+      "Engineer building payment services and deployment tooling.";
+    const context = {
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      sources: [],
+      sourceInstructionArtifacts: [],
+    };
+    const chatWithTools =
+      vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>();
+    const engine = createListingSearchEngine({
+      aiClient: { ...createDeterministicJobFinderAiClient(), chatWithTools },
+      browserRuntime: {
+        runAgentDiscovery: () =>
+          Promise.resolve(
+            DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            querySummary: "Synthetic read",
+            warning: null,
+            jobs: [
+              {
+                ...seed.savedJobs[0]!,
+                canonicalUrl: url,
+                applicationUrl: null,
+                title,
+                description,
+                location: "Remote",
+                workMode: ["remote"],
+                listingDetailFetch: {
+                  attemptedAt: new Date().toISOString(),
+                  outcome: "enriched",
+                  method: "page_text",
+                  detail: "Read the vacancy.",
+                },
+              },
+            ],
+          }),
+          ),
+      },
+    });
+    const read = async (
+      locationHint?: string,
+      workModes: ("remote" | "hybrid")[] = ["remote"],
+    ) => {
+      const card = {
+        url,
+        title,
+        text: title,
+        sourceId: "board",
+        sourceLabel: "Board",
+        cardFingerprint: "title",
+        ...(locationHint ? { locationHint } : {}),
+        ...(lane === "http"
+          ? {
+              listingText: description,
+              providerFacts: {
+                company: "Synthetic",
+                location: "",
+                workModes,
+                employmentType: null,
+                salaryText: null,
+                applyUrl: null,
+                postedAt: null,
+              },
+            }
+          : {}),
+      };
+      const prepared = store.prepareListingCards([card]);
+      const result = await engine.readListings({
+        cards: prepared.cards,
+        lane,
+        context,
+        signal: new AbortController().signal,
+      });
+      expect(result.failures).toEqual([]);
+      const saved = store.saveFoundJobs({ searchId: null, jobs: result.jobs });
+      expect(store.prepareListingCards([card]).refreshUrls).toEqual([]);
+      return saved.ids[0]!;
+    };
+    try {
+      const id = await read("Vienna only");
+      const score = { id, score: 70, summary: "Prior", reasons: [], gaps: [] };
+      store.setFit([score]);
+      expect(await read("Prague only")).toBe(id);
+      expect
+        .soft(store.getJobForFit(id)?.facts.listingLocation)
+        .toBe("Prague only");
+      expect
+        .soft(JSON.stringify(store.getJob(id)?.facts))
+        .not.toContain("Vienna");
+      store.setFit([score]);
+      expect(await read()).toBe(id);
+      expect.soft(store.getJobForFit(id)?.description).toBe(description);
+      expect.soft(store.getJob(id)?.facts.listingLocation).toBeUndefined();
+      expect.soft(store.getJob(id)?.facts.listingCardText).toBe("");
+      if (lane === "http") {
+        store.setFit([score]);
+        await read(undefined, ["hybrid"]);
+        expect(store.getJobForFit(id)?.workModes).toEqual(["hybrid"]);
+        store.setFit([score]);
+        await read(undefined, []);
+        expect(store.getJobForFit(id)?.workModes).toEqual([]);
+      }
+      expect(chatWithTools).not.toHaveBeenCalled();
+    } finally {
+      store.close();
+    }
+  },
+);
+
 test("a browser listing read marks only postings it read in full", async () => {
   // TeamSystem: a results card's title was saved as a complete posting.
   const seed = createSeed();
@@ -1116,6 +1259,11 @@ test("a card saved from page data is read from its own URL before it counts as a
     sourceJobId: url,
     source: "target_site",
     description,
+    discoveredAt: read
+      ? "2026-12-11T09:00:00.000Z"
+      : "2026-12-11T08:30:00.000Z",
+    postedAt: null,
+    postedAtText: read ? "Posted: 🕒 Yesterday" : "1d",
     detailQuality: read ? "detail_enriched" : "card_only",
     listingDetailFetch: read
       ? {
@@ -1182,6 +1330,7 @@ test("a card saved from page data is read from its own URL before it counts as a
   });
   const card = browser.cards.find((entry) => entry.url === cardUrl);
   expect(card?.listingText).toBeUndefined();
+  expect(card?.postedAtText).toBe("1d");
   expect(
     browser.cards.find((entry) => entry.url === fullUrl)?.listingText,
   ).toBe(postingText);
@@ -1195,9 +1344,30 @@ test("a card saved from page data is read from its own URL before it counts as a
   expect(runAgentDiscovery.mock.calls[1]?.[1].requestedListing?.url).toBe(
     cardUrl,
   );
+  const detail = {
+    text: "Posted: 🕒 Yesterday",
+    observedAt: "2026-12-11T09:00:00.000Z",
+  };
   expect(read.jobs).toMatchObject([
-    { description: postingText, facts: { fullListingRead: true } },
+    {
+      description: postingText,
+      postedAt: null,
+      facts: {
+        fullListingRead: true,
+        postingDateEvidence: {
+          card: { text: "1d", observedAt: "2026-12-11T08:30:00.000Z" },
+          detail,
+        },
+      },
+    },
   ]);
+  const enriched = await engine.readListings({
+    cards: browser.cards.filter((entry) => entry.url === fullUrl),
+    context,
+    lane: "http",
+    signal,
+  });
+  expect(enriched.jobs[0]?.facts?.postingDateEvidence).toEqual({ detail });
 });
 
 test("a browser listing read that already read the requested vacancy in full does not emit a needsYou failure", async () => {
@@ -1320,6 +1490,7 @@ test("a browser listing read that already read the requested vacancy in full doe
       url: gatedCard.url,
       reason: "Sign in to view this job description.",
       needsYou: true,
+      blockedBy: "sign_in",
     },
   ]);
 
@@ -1339,7 +1510,18 @@ test("a browser listing read that already read the requested vacancy in full doe
       url: partialCard.url,
       reason: "Sign in to read the full job description.",
       needsYou: true,
+      blockedBy: "sign_in",
     },
+  ]);
+  runAgentDiscovery.mockRejectedValueOnce(new Error("Page disconnected"));
+  const failed = await engine.readListings({
+    lane: "browser",
+    context,
+    cards: [gatedCard],
+    signal: new AbortController().signal,
+  });
+  expect(failed.failures).toEqual([
+    { url: gatedCard.url, reason: "Page disconnected" },
   ]);
 });
 
@@ -1366,6 +1548,8 @@ test("a browser listing read carries the requested card URL as alternateUrls whe
               {
                 ...seed.savedJobs[0]!,
                 canonicalUrl: newUrl,
+                postedAt: null,
+                postedAtText: null,
                 title: "Full-Stack Engineer",
                 description: "Full vacancy description.",
                 requestedListingMatch: {
@@ -1383,6 +1567,8 @@ test("a browser listing read carries the requested card URL as alternateUrls whe
                 ...seed.savedJobs[0]!,
                 canonicalUrl: siblingUrl,
                 sourceJobId: "99999",
+                postedAt: null,
+                postedAtText: null,
                 title: "Unrelated Sibling Role",
                 description: "Sibling card.",
                 requestedListingMatch: {
@@ -1407,6 +1593,9 @@ test("a browser listing read carries the requested card URL as alternateUrls whe
     cards: [
       {
         url: oldUrl,
+        postedAt: "2026-12-02T01:00:00.000Z",
+        postedAtText: "10 days ago",
+        postedAtObservedAt: "2026-12-12T01:00:00.000Z",
         title: "Full-Stack Engineer",
         text: "Full-Stack Engineer",
         cardFingerprint: "fp",
@@ -1420,10 +1609,108 @@ test("a browser listing read carries the requested card URL as alternateUrls whe
   expect(result.jobs[0]).toMatchObject({
     url: newUrl,
     alternateUrls: [oldUrl],
+    postedAt: "2026-12-02T01:00:00.000Z",
+    facts: { postingDateEvidence: { card: { text: "10 days ago" } } },
     listingCardEvidence: { url: oldUrl, sourceId: "board", fingerprint: "ev" },
   });
+  expect(result.jobs[1]?.postedAt).toBeNull();
+  expect(result.jobs[1]?.facts?.postingDateEvidence).toBeUndefined();
   expect(result.jobs[1]?.alternateUrls).toBeUndefined();
   expect(result.jobs[1]?.listingCardEvidence).toBeUndefined();
+});
+
+test("detail publication dates and authored ages survive repeat reads and SQLite merges", async () => {
+  const store = openJobStore(":memory:");
+  const url = "https://board.example/jobs/123";
+  const card = {
+    url,
+    title: "API Engineer",
+    text: "API Engineer at Example\nPosted One Month Ago",
+    cardFingerprint: "card",
+    sourceId: "board",
+    sourceLabel: "Board",
+    postedAtObservedAt: "2026-12-11T10:00:00.000Z",
+  };
+  let postedAt: string | null = null;
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: (messages, _tools, options) => {
+        expect(options?.reasoningTask).toBe("page_read");
+        expect(messages[0]?.content).toContain("postedAtText");
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: [
+              {
+                id: 0,
+                title: card.title,
+                company: "Example",
+                location: "Remote",
+                workModes: ["remote"],
+                sourceJobId: "123",
+                employmentType: null,
+                seniority: null,
+                salaryText: null,
+                fullListingRead: true,
+                postedAt,
+                postedAtText: "Posted 30+ days ago",
+                cardPostedAtText: "Posted One Month Ago",
+              },
+            ],
+          }),
+        });
+      },
+    },
+    browserRuntime: {},
+  });
+  const read = async () => {
+    const result = await engine.readListings({
+      cards: [
+        {
+          ...card,
+          listingPage: {
+            finalUrl: url,
+            html: `<main><h1>API Engineer</h1><p>Posted 30+ days ago</p>
+          <p>Build data systems and maintain APIs for reporting.</p>
+          ${postedAt ? "<p>Published " + postedAt + "</p>" : ""}
+          <p>Applications close 2027-01-31</p></main>`,
+          },
+        },
+      ],
+      signal: new AbortController().signal,
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.jobs).toHaveLength(1);
+    return store.saveFoundJobs({ searchId: null, jobs: result.jobs });
+  };
+  try {
+    const [id] = (await read()).added;
+    const original = store.getJob(id!)!;
+    expect(original.postedAt).toBeNull();
+    expect(original.facts.postingDateEvidence).toMatchObject({
+      card: {
+        text: "Posted One Month Ago",
+        observedAt: card.postedAtObservedAt,
+      },
+      detail: { text: "Posted 30+ days ago" },
+    });
+    expect(original.facts.postingDateEvidence?.detail?.observedAt).toBeTypeOf(
+      "string",
+    );
+    postedAt = "2026-11-04";
+    expect((await read()).merged).toEqual([id]);
+    expect(store.getJob(id!)?.postedAt).toBe("2026-11-04T00:00:00.000Z");
+    postedAt = null;
+    expect((await read()).merged).toEqual([id]);
+    const saved = store.getJob(id!)!;
+    expect(saved.postedAt).toBe("2026-11-04T00:00:00.000Z");
+    expect(saved.facts.postingDateEvidence?.card).toEqual(
+      original.facts.postingDateEvidence?.card,
+    );
+    expect(store.listJobs({ stage: "found" }).total).toBe(1);
+  } finally {
+    store.close();
+  }
 });
 
 test("screenCards and HTTP readListings route to distinct conversation keys", async () => {
@@ -1547,6 +1834,7 @@ test("engine.screenCards forwards workPlaces eligibility facts and savedAnswers 
           ...seed.profile.workEligibility,
           authorizedWorkCountries: ["Albania"],
           preferredRelocationRegions: ["United Kingdom"],
+          willingToTravel: true,
           willingToRelocate: true,
           requiresVisaSponsorship: true,
           remoteEligible: true,
@@ -1560,6 +1848,7 @@ test("engine.screenCards forwards workPlaces eligibility facts and savedAnswers 
           question: "Are you authorized to work in the EU?",
           answer: "No",
           country: "EU",
+          savedAt: 1750000000000,
         },
       ],
     },
@@ -1570,6 +1859,8 @@ test("engine.screenCards forwards workPlaces eligibility facts and savedAnswers 
   expect(capturedPayloads[0]).toContain('"workPlaces"');
   expect(capturedPayloads[0]).toContain('"Albania"');
   expect(capturedPayloads[0]).toContain('"United Kingdom"');
+  expect(capturedPayloads[0]).toContain('"willingToTravel":true');
+  expect(capturedPayloads[0]).toContain('"savedAt":1750000000000');
   expect(capturedPayloads[0]).toContain(
     "Are you authorized to work in the EU?",
   );
@@ -1718,6 +2009,7 @@ test("browser navigateFallback always supplies DB-backed lookupKnownUrls and att
           html: "<main><p>Loading...</p><script src='/app.js'></script></main>",
         }),
       runAgentDiscovery: (_source, options) => {
+        expect(options.searchPreferences.remoteCountsAsAnyLocation).toBe(false);
         capturedLookup = options.lookupKnownUrls as typeof capturedLookup;
         return Promise.resolve(
           DiscoveryRunResultSchema.parse({
@@ -1750,6 +2042,7 @@ test("browser navigateFallback always supplies DB-backed lookupKnownUrls and att
     context: {
       profile: seed.profile,
       searchPreferences: seed.searchPreferences,
+      remoteCountsAsAnyLocation: false,
       sources: [target],
       sourceInstructionArtifacts: [],
     },

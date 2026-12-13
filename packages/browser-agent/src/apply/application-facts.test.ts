@@ -2,8 +2,10 @@ import { CandidateProfileSchema } from "@nestor/contracts";
 import { expect, test } from "vitest";
 import meanings from "../../../../apps/desktop/test-fixtures/job-finder/apply-replays/saved-question-meanings.json";
 import {
+  applicationFacts,
   applicationJobFacts,
   applicationOwnerFacts,
+  applicationSavedAnswers,
   extractResumeSkillsFromText,
   relevantSavedAnswers,
   savedAnswerForQuestion,
@@ -198,13 +200,70 @@ const control: ApplyFormControl = {
 
 test("all saved records reach the model, including draft status and pay context", () => {
   const facts = storedFacts(sources, { payDisclosed: false });
-  expect(facts.some((fact) => fact.sourceId.includes("draft"))).toBe(true);
+  expect(facts.some((fact) => fact.sourceId.includes("draft"))).toBe(false);
+  expect(applicationSavedAnswers(sources.reusableAnswers)).toContainEqual(
+    expect.objectContaining({
+      answer: "Unconfirmed answer",
+      needsConfirmation: true,
+    }),
+  );
   expect(
     facts.some((fact) => fact.sourceId.includes("salaryExpectations")),
   ).toBe(false);
   expect(
     facts.some((fact) => fact.sourceId.includes("workAuthorization")),
   ).toBe(false);
+});
+
+test("Apply sees permit limits alongside scoped, dated updates to those limits", () => {
+  const permit = {
+    country: "Germany",
+    conditions: "Student permit, up to 20 hours per week",
+    requiresFutureSponsorship: true,
+  };
+  const answers = [
+    "I can work 20 hours a week.",
+    "My new permit allows 40 hours a week from December.",
+  ].map((answer, index) => ({
+    id: `hours-${index}`,
+    kind: "other" as const,
+    label: "Work permit",
+    question: "How many hours can you work in Germany?",
+    answer,
+    context: { country: "Germany", savedAt: Date.UTC(2026, 10, index + 1) },
+    roleFamilies: [],
+    proofEntryIds: [],
+  }));
+  const facts = applicationFacts(
+    {
+      ...sources,
+      profile: {
+        ...sources.profile,
+        workEligibility: {
+          ...sources.profile.workEligibility,
+          limitedWorkPermissions: [permit],
+        },
+      },
+      reusableAnswers: answers,
+    },
+    { payDisclosed: false },
+  );
+  expect(facts.workEligibility.limitedWorkPermissions).toEqual([permit]);
+  expect(facts.savedAnswers).toMatchObject(
+    answers.map(({ answer, context }) => ({ answer, context })),
+  );
+  expect(facts.eligibilityInterpretation).toContain(
+    "newer confirmed answer that explicitly updates a condition within its scope",
+  );
+  expect(facts.eligibilityInterpretation).toContain(
+    "A general answer does not lift a specific limit",
+  );
+  expect(facts.eligibilityInterpretation).not.toContain(
+    "Reusable answers cannot override permit conditions",
+  );
+  expect(applicationOwnerFacts(sources)).not.toHaveProperty(
+    "eligibilityInterpretation",
+  );
 });
 
 test("date of birth, postal address and citizenship reach the model as stored facts", () => {

@@ -6,6 +6,8 @@ import {
 } from "@nestor/job-finder/applications";
 
 import { getJobStore } from "./job-store";
+import type { EmbeddedBrowser } from "./browser/embedded-browser";
+import { createApplicationHandoffs } from "./job-finder/application-handoffs";
 import { registerServiceStopper } from "./service-stoppers";
 import { getApplicationStore } from "./job-finder/application-store";
 
@@ -14,6 +16,7 @@ import { getCandidateAssetLibrary } from "./job-finder/candidate-asset-library-i
 import { loadEmbeddedBrowser } from "./browser/load-embedded-browser";
 
 let service: ApplicationService | null = null;
+let stopHandoffs: (() => void) | undefined;
 let ready: Promise<ApplicationService> | null = null;
 let resolveReady: ((service: ApplicationService) => void) | null = null;
 
@@ -28,10 +31,11 @@ export async function startApplicationService(
     | "waitForBrowserReady"
   > & {
     repository: JobFinderRepository;
+    embeddedBrowser?: EmbeddedBrowser;
   },
 ): Promise<ApplicationService> {
   service?.stop();
-  const { repository } = deps;
+  const { repository, embeddedBrowser } = deps;
   const applications = getApplicationStore();
   // One guards object: every send and permission change queues on it.
   const guards = getSendGuards();
@@ -50,8 +54,21 @@ export async function startApplicationService(
   const authorizeSending: ApplicationServiceDeps["authorizeSending"] = () =>
     Promise.resolve(null);
 
+  stopHandoffs?.();
+  const handoffs = embeddedBrowser
+    ? createApplicationHandoffs(embeddedBrowser, applications)
+    : null;
+  stopHandoffs = handoffs
+    ? getJobStore().onChange((change) => {
+        if (change.cause === "application") handoffs.reconcile();
+      })
+    : undefined;
   service = createApplicationService({
     ...deps,
+    ...(handoffs ? {
+      presentAccessPage: handoffs.present,
+      claimReopenedAccessPage: handoffs.claimReopened,
+    } : {}),
     jobs: getJobStore(),
     applications,
     authorityRepository: guards,
@@ -96,6 +113,8 @@ export function getApplicationService(): Promise<ApplicationService> {
 }
 
 export function stopApplicationService(): void {
+  stopHandoffs?.();
+  stopHandoffs = undefined;
   service?.stop();
   service = null;
   ready = null;

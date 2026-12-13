@@ -1,3 +1,4 @@
+import { IN_SEND_REVIEW, reviewQueue } from "./application-send-review";
 import {
   sameSavedChoice,
   SavedOptionFallbackSchema,
@@ -9,6 +10,7 @@ import {
   type SavedFormAnswerKey,
   type CandidateAnswerKind,
   normalizeFormQuestionPrompt,
+  reusableAnswerCountry,
   savedQuestionMatches,
   formQuestionText,
   preserveTechnologyTokens,
@@ -60,7 +62,11 @@ import {
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
-import { createNeedsYouBulk } from "./needs-you-bulk";
+import {
+  createNeedsYouBulk,
+  readNeedsYouDraft,
+  SHARED_ANSWER_TARGET,
+} from "./needs-you-bulk";
 
 export type Task = {
   ask_reason_json?: string | null;
@@ -428,10 +434,6 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       ids: null,
       searchId: null,
     });
-  const bumpApplicationFactsRevision = () =>
-    sql(
-      `UPDATE application_facts_revision SET revision=revision+1, changed_at=? WHERE id=1`,
-    ).run(Date.now());
   const undo = createRowUndo(store, {
     journal: "form_answer_undo",
     cause: "application",
@@ -455,7 +457,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       | undefined;
     return row ?? null;
   };
-  const link = (input: RequestNeedsYouInput, taskId: number) => {
+  const link = (
+    input: RequestNeedsYouInput,
+    taskId: number,
+    shared = false,
+  ) => {
     // Keep the answered association when a genuinely refused write needs a
     // new task for this field. It remains an application-local answer source.
     sql(`INSERT OR IGNORE INTO application_needs_you(application_id,attempt,field_key,task_id,question_context_json)
@@ -478,10 +484,15 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       input.attempt,
       input.fieldKey,
       taskId,
-      input.existingQuestionId === taskId
+      // The lead remains editable. Keep each additional field's own
+      // wording, site and reason, including automatic same-key matches.
+      shared || input.existingQuestionId === taskId
         ? JSON.stringify({
             prompt: input.prompt,
             key: input.key,
+            siteOrigin: input.scope.siteOrigin,
+            country: input.scope.country,
+            options: input.options,
             reusePrompt: input.reusePrompt ? 1 : 0,
             askReasonJson: input.askReason
               ? JSON.stringify(input.askReason)
@@ -609,6 +620,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         JSON.stringify({
           prompt: task.prompt,
           key: task.answer_key,
+          siteOrigin: task.site_origin,
+          country: task.country,
+          options: JSON.parse(task.options_json) as string[],
           reusePrompt: task.reuse_prompt,
           askReasonJson: task.ask_reason_json ?? null,
         }),
@@ -622,9 +636,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     return get(survivor.id)!;
   };
 
-  const resolve = (task: Task, answer: string | null): number => {
+  const resolve = (
+    task: Task,
+    answer: string | null,
+    origin: "reply" | "reuse" = "reply",
+  ): number => {
+    const now = Date.now();
     sql("UPDATE needs_you SET resolved_at = ?, answer = ? WHERE id = ?").run(
-      Date.now(),
+      now,
       answer,
       task.id,
     );
@@ -640,15 +659,25 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
          SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
          WHERE n.application_id = applications.id AND n.attempt = applications.attempt
            AND t.resolved_at IS NULL
-       )`,
-    ).run(Date.now(), Date.now(), task.id);
+       ) RETURNING id`,
+    ).all(now, now, task.id) as { id: number }[];
+    if (queued.length && task.kind === "question" && answer !== null) {
+      sql(`INSERT INTO application_answer_runs
+        (application_id, task_id, origin, answered_attempt, queued_at)
+        SELECT id, ?, ?, attempt, queued_at FROM applications
+        WHERE id IN (SELECT value FROM json_each(?))`).run(
+        task.id,
+        origin,
+        JSON.stringify(queued.map((row) => row.id)),
+      );
+    }
     sql("DELETE FROM needs_you_drafts WHERE task_id = ?").run(task.id);
     changed();
-    return Number(queued.changes);
+    return queued.length;
   };
 
   const counts = (): NeedsYouCounts => {
-    const value = {
+    const value: NeedsYouCounts = {
       question: 0,
       sign_in: 0,
       captcha: 0,
@@ -660,6 +689,15 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       "SELECT kind, n FROM needs_you_counts",
     ).all() as Array<{ kind: keyof NeedsYouCounts; n: number }>)
       value[row.kind] = row.n;
+    const { parked, applicationActions } = sql(
+      `SELECT (SELECT COUNT(*) FROM needs_you
+               WHERE resolved_at IS NULL AND parked_at IS NOT NULL) AS parked,
+              (SELECT COUNT(*) FROM applications a
+               WHERE (state='ready' AND posting_closed=0 AND disposition IS NULL)
+                 OR (${IN_SEND_REVIEW})) AS applicationActions`,
+    ).get(reviewQueue(sql)) as { parked: number; applicationActions: number };
+    if (parked) value.parked = parked;
+    if (applicationActions) value.applicationActions = applicationActions;
     return NeedsYouCountsSchema.parse(value);
   };
   const savedAnswer = (id: number): SavedFormAnswer | null => {
@@ -841,12 +879,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     // Application-model handoffs carry an ask reason and opt out of legacy
     // prompt reuse. The next application run decides what a saved fact answers.
     const waiting = sql(
-      `SELECT * FROM needs_you WHERE kind='question' AND resolved_at IS NULL AND country=? AND site_origin=?
+      `SELECT * FROM needs_you t WHERE kind='question' AND resolved_at IS NULL AND country=? AND site_origin=?
+        AND ${SHARED_ANSWER_TARGET}
+        AND COALESCE(answer_scope, '') <> 'employer'
         AND (reuse_prompt=1 OR ask_reason_json IS NULL)`,
     ).all(country, origin) as Task[];
     return waiting.reduce((queued, task) => {
-      if (sql("SELECT 1 FROM needs_you_drafts WHERE task_id=?").get(task.id))
-        return queued;
       if (
         origin &&
         sourceEmployer &&
@@ -879,7 +917,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       } catch {
         return queued;
       }
-      return queued + resolve(task, fitted);
+      return queued + resolve(task, fitted, "reuse");
     }, 0);
   }
   interface ApplicationEmployerIdentity {
@@ -983,17 +1021,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     const targetEligibilityCountry =
       toTask(task).askReason?.eligibilityContext?.country ?? null;
     const waiting = sql(
-      `SELECT * FROM needs_you
+      `SELECT * FROM needs_you t
        WHERE id <> ? AND kind = 'question' AND reuse_prompt = 1
-         AND resolved_at IS NULL AND country = ?`,
+         AND ${SHARED_ANSWER_TARGET}
+         AND resolved_at IS NULL AND COALESCE(answer_scope, '') <> 'employer' AND country = ?`,
     ).all(task.id, task.country) as Task[];
     return waiting.reduce((queued, candidate) => {
-      if (
-        sql("SELECT 1 FROM needs_you_drafts WHERE task_id = ?").get(
-          candidate.id,
-        )
-      )
-        return queued;
       if (normalizeFormQuestionPrompt(candidate.prompt) !== targetPrompt)
         return queued;
       const candidateEligibilityCountry =
@@ -1016,105 +1049,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       } catch {
         return queued;
       }
-      return queued + resolve(candidate, fitted);
+      return queued + resolve(candidate, fitted, "reuse");
     }, 0);
-  }
-
-  /**
-   * Mark paused applications whose open non-file Needs you question shares
-   * this exact persisted answer key (or, for a remembered reusable question
-   * owned by one employer, the exact same normalized prompt at that same
-   * verified employer) for a facts recheck, leaving unrelated paused
-   * applications untouched.
-   */
-  function markMatchingApplicationsForRecheck(
-    key: string,
-    country: string,
-    sameEmployer?: {
-      strictKey: string;
-      urls: readonly string[];
-      siteOrigin: string;
-      normalizedPrompt: string;
-      reusePrompt: boolean;
-      eligibilityCountry: string | null;
-    },
-  ): number {
-    const openRows = sql(
-      `SELECT DISTINCT a.id AS application_id, t.answer_key, t.country, t.site_origin,
-         t.prompt, t.reuse_prompt, t.ask_reason_json, j.company, j.url, j.apply_url,
-         COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS field_answer_key,
-         COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS field_prompt
-       FROM application_needs_you n
-       JOIN needs_you t ON t.id = n.task_id
-       JOIN applications a ON a.id = n.application_id
-       JOIN jobs j ON j.id = a.job_id
-       WHERE a.state = 'needs_you'
-         AND a.posting_closed = 0
-         AND a.disposition IS NULL
-         AND a.submitted_at IS NULL
-         AND t.kind = 'question'
-         AND t.input <> 'file'
-         AND t.resolved_at IS NULL`,
-    ).all() as Array<{
-      application_id: number;
-      answer_key: string;
-      country: string;
-      site_origin: string;
-      prompt: string;
-      reuse_prompt: number;
-      ask_reason_json: string | null;
-      company: string;
-      url: string;
-      apply_url: string | null;
-      field_answer_key: string;
-      field_prompt: string;
-    }>;
-    const matchedIds = new Set<number>();
-    for (const row of openRows) {
-      if (row.country !== country) continue;
-      const rowStrictKey = strictEmployerKey(row.company);
-      const rowUrls = [row.apply_url, row.url].filter((u): u is string =>
-        Boolean(u),
-      );
-      if (row.answer_key === key || row.field_answer_key === key) {
-        matchedIds.add(row.application_id);
-        continue;
-      }
-      if (
-        sameEmployer?.reusePrompt &&
-        sameEmployer.normalizedPrompt &&
-        row.reuse_prompt === 1 &&
-        employerIdentitiesCompatible({
-          appStrictKey: rowStrictKey,
-          appUrls: rowUrls,
-          appSiteOrigin: row.site_origin,
-          targetStrictKeys: new Set([sameEmployer.strictKey]),
-          targetUrls: sameEmployer.urls,
-          targetSiteOrigin: sameEmployer.siteOrigin,
-          requireSameEmployer: true,
-        }) &&
-        (normalizeFormQuestionPrompt(row.prompt) ===
-          sameEmployer.normalizedPrompt ||
-          normalizeFormQuestionPrompt(row.field_prompt) ===
-            sameEmployer.normalizedPrompt)
-      ) {
-        const rowEligibilityCountry = row.ask_reason_json
-          ? ((
-              JSON.parse(row.ask_reason_json) as {
-                eligibilityContext?: { country?: string | null };
-              }
-            ).eligibilityContext?.country ?? null)
-          : null;
-        if (rowEligibilityCountry === sameEmployer.eligibilityCountry)
-          matchedIds.add(row.application_id);
-      }
-    }
-    if (!matchedIds.size) return 0;
-    const result = sql(
-      `UPDATE applications SET answer_recheck_at = ?
-       WHERE id IN (SELECT value FROM json_each(?)) AND state = 'needs_you'`,
-    ).run(Date.now(), JSON.stringify([...matchedIds]));
-    return Number(result.changes);
   }
 
   const bulk = createNeedsYouBulk(store, {
@@ -1126,8 +1062,6 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     resolve,
     writeAnswer,
     forgetSiteAnswers,
-    answerOne: (input: AnswerNeedsYouInput) => api.answer(input),
-    bumpFactsRevision: bumpApplicationFactsRevision,
     savedAnswersChanged,
   });
   const api = {
@@ -1137,7 +1071,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         sql(`SELECT DISTINCT t.* FROM application_needs_you n
         JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
         JOIN needs_you t ON t.id = n.task_id
-        WHERE a.id = ? AND t.resolved_at IS NULL ORDER BY t.id LIMIT 100`).all(
+        WHERE a.id = ? AND t.resolved_at IS NULL ORDER BY t.id`).all(
           id,
         ) as Task[]
       ).map(toTask);
@@ -1148,6 +1082,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         sql(`SELECT t.*, n.field_key, MAX(n.attempt) AS latest_attempt,
           COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS field_prompt,
           COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS field_answer_key,
+          COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS field_origin,
+          COALESCE(json_extract(n.question_context_json, '$.country'), t.country) AS field_country,
           CASE WHEN n.question_context_json IS NULL THEN t.ask_reason_json
             ELSE json_extract(n.question_context_json, '$.askReasonJson') END AS field_ask_reason_json
         FROM application_needs_you n
@@ -1158,6 +1094,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           field_key: string;
           field_prompt: string;
           field_answer_key: string;
+          field_origin: string;
+          field_country: string;
           field_ask_reason_json: string | null;
         })[];
       return rows.map((row) => ({
@@ -1166,6 +1104,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           ...row,
           prompt: row.field_prompt,
           answer_key: row.field_answer_key,
+          site_origin: row.field_origin,
+          country: row.field_country,
           ask_reason_json: row.field_ask_reason_json,
         }),
       }));
@@ -1314,7 +1254,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             value.scope.siteOrigin,
             value.answer,
           );
-          bumpApplicationFactsRevision();
+          bulk.recheckLinked(
+            null,
+            [{ answer_key: value.key, country: value.scope.country }],
+            [],
+            value.scope.siteOrigin,
+          );
         }
         changed();
         return savedAnswer(id)!;
@@ -1328,25 +1273,23 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         FROM application_needs_you n JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
         WHERE n.task_id = ? AND n.attempt = a.attempt
           AND (a.state IN ('needs_you','failed') OR (? <> 'question' AND a.state IN ('queued','running')))
-        ORDER BY a.id LIMIT 50`).all(
-          id,
-          task.kind,
-        ) as NeedsYouDetails["applications"];
+        ORDER BY a.id`).all(id, task.kind) as NeedsYouDetails["applications"];
       const draft = sql(
-        "SELECT answer, remember, revision FROM needs_you_drafts WHERE task_id = ?",
-      ).get(id) as
-        | { answer: string; remember: number; revision: number }
-        | undefined;
+        "SELECT answer, remember, revision, workbench_json FROM needs_you_drafts WHERE task_id = ?",
+      ).get(id);
       return {
         task: toTask(task),
         applications,
-        draft: draft
-          ? {
-              answer: draft.answer,
-              remember: draft.remember === 1,
-              revision: draft.revision,
-            }
-          : null,
+        ...(task.kind !== "question" &&
+        sql(`SELECT 1 FROM application_needs_you n
+          JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
+          JOIN application_details d ON d.application_id=a.id AND d.attempt=a.attempt
+          WHERE n.task_id=? AND a.state='needs_you' AND d.access_recheck=2 LIMIT 1`).get(
+          id,
+        )
+          ? { checkPending: true }
+          : {}),
+        draft: draft ? readNeedsYouDraft(draft) : null,
       };
     },
     saveDraft(input: SaveNeedsYouDraftInput): SaveNeedsYouDraftResult {
@@ -1364,12 +1307,20 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           revision !== value.revision
         )
           return { saved: false, revision };
-        sql(`INSERT INTO needs_you_drafts(task_id,answer,remember,revision) VALUES(?,?,?,?)
-          ON CONFLICT(task_id) DO UPDATE SET answer=excluded.answer,remember=excluded.remember,revision=excluded.revision`).run(
+        // A cleared Workbench answer releases any pending recheck. All items
+        // can also save a scope choice before the person starts typing.
+        if (value.workbench && !value.answer.trim()) {
+          sql("DELETE FROM needs_you_drafts WHERE task_id=?").run(value.id);
+          if (draft) changed();
+          return { saved: true, revision: 0 };
+        }
+        sql(`INSERT INTO needs_you_drafts(task_id,answer,remember,revision,workbench_json) VALUES(?,?,?,?,?)
+          ON CONFLICT(task_id) DO UPDATE SET answer=excluded.answer,remember=excluded.remember,revision=excluded.revision,workbench_json=excluded.workbench_json`).run(
           value.id,
           value.answer,
           value.remember ? 1 : 0,
           revision + 1,
+          value.workbench ? JSON.stringify(value.workbench) : null,
         );
         return { saved: true, revision: revision + 1 };
       });
@@ -1383,7 +1334,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         JOIN needs_you t ON t.answer_key=f.answer_key AND t.prompt=f.prompt AND t.answer IS NOT NULL
         JOIN application_needs_you n ON n.task_id=t.id
         JOIN applications a ON a.id=n.application_id JOIN jobs j ON j.id=a.job_id
-        WHERE f.id=? AND t.country=f.country AND t.site_origin=f.site_origin`).all(
+        WHERE f.id=? AND t.country=f.country AND t.site_origin=f.site_origin AND COALESCE(t.answer_scope, '') <> 'employer'`).all(
         answerId,
       ) as Array<{ jobId: number; location: string }>;
     },
@@ -1504,7 +1455,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           previous.site_origin,
           answer,
         );
-        bumpApplicationFactsRevision();
+        bulk.recheckLinked(null, [previous], [], previous.site_origin);
         changed();
         return true;
       });
@@ -1554,10 +1505,16 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     ): FormAnswerMatch[] {
       const origin = FormAnswerScopeSchema.parse({ siteOrigin }).siteOrigin;
       const savedRows = sql(
-        `SELECT * FROM form_answers WHERE needs_confirmation=0 AND country='' AND site_origin IN ('',?) ORDER BY (site_origin=?) DESC,updated_at DESC,id DESC`,
-      ).all(origin, origin) as SavedLookup[];
+        `SELECT * FROM form_answers WHERE needs_confirmation=0 AND site_origin IN ('',?)
+          AND (country='' OR country IN (SELECT value FROM json_each(?)))
+          ORDER BY (site_origin=?) DESC,updated_at DESC,id DESC`,
+      ).all(
+        origin,
+        JSON.stringify(questions.map((question) => question.country)),
+        origin,
+      ) as SavedLookup[];
       const localRows = sql(
-        `SELECT DISTINCT t.id, t.answer,
+        `SELECT DISTINCT t.id, t.answer, t.country,
           COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
           COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS answer_key,
           COALESCE(json_extract(n.question_context_json, '$.reusePrompt'), t.reuse_prompt) AS reuse_prompt
@@ -1568,19 +1525,23 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         prompt: string;
         answer: string | null;
         answer_key: string;
+        country: string;
         reuse_prompt: number;
       }>;
       return questions.flatMap<FormAnswerMatch>((question) => {
         const relevantLocal = localRows.filter(
           (row) =>
-            row.answer_key === question.key ||
-            (question.reusePrompt &&
-              row.reuse_prompt === 1 &&
-              savedQuestionMatches(
-                row.prompt,
-                question.prompt,
-                row.answer ?? "",
-              )),
+            (!question.country ||
+              !row.country ||
+              row.country === question.country) &&
+            (row.answer_key === question.key ||
+              (question.reusePrompt &&
+                row.reuse_prompt === 1 &&
+                savedQuestionMatches(
+                  row.prompt,
+                  question.prompt,
+                  row.answer ?? "",
+                ))),
         );
         const exactLocal =
           relevantLocal.find(
@@ -1609,14 +1570,20 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           return [];
         let eligible = savedRows.filter(
           (row) =>
-            row.answer_key === question.key ||
-            (question.reusePrompt &&
-              savedQuestionMatches(row.prompt, question.prompt, row.answer)),
+            (row.country === "" || row.country === question.country) &&
+            (row.answer_key === question.key ||
+              (question.reusePrompt &&
+                savedQuestionMatches(row.prompt, question.prompt, row.answer))),
         );
         const exactKeys = eligible.filter(
           (row) => row.answer_key === question.key,
         );
         if (exactKeys.length) eligible = exactKeys;
+        if (
+          question.country &&
+          eligible.some((row) => row.country === question.country)
+        )
+          eligible = eligible.filter((row) => row.country === question.country);
         if (eligible.some((row) => row.site_origin === origin))
           eligible = eligible.filter((row) => row.site_origin === origin);
         const saved =
@@ -1693,8 +1660,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         JOIN application_needs_you n ON n.task_id=t.id
         JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
         WHERE t.kind='question' AND t.reuse_prompt=1 AND t.resolved_at IS NULL
-          AND a.state IN ('needs_you','failed') AND NOT EXISTS
-          (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id)
+          AND a.state IN ('needs_you','failed') AND ${SHARED_ANSWER_TARGET}
         ORDER BY t.id`).all() as Task[];
       return tasks.flatMap((row) => {
         const task = toTask(row);
@@ -1752,7 +1718,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           } catch {
             continue;
           }
-          queued += resolve(task, answer);
+          queued += resolve(task, answer, "reuse");
         }
         return queued;
       });
@@ -1763,13 +1729,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         const waiting = sql(`SELECT DISTINCT t.* FROM needs_you t
           JOIN application_needs_you n ON n.task_id=t.id
           JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
-          WHERE t.kind='question' AND t.reuse_prompt=1 AND t.resolved_at IS NULL AND a.state IN ('needs_you','failed')`).all() as Task[];
+          WHERE t.kind='question' AND t.reuse_prompt=1 AND t.resolved_at IS NULL AND a.state IN ('needs_you','failed')
+            AND ${SHARED_ANSWER_TARGET}`).all() as Task[];
         let queued = 0;
         for (const task of waiting) {
-          if (
-            sql("SELECT 1 FROM needs_you_drafts WHERE task_id=?").get(task.id)
-          )
-            continue;
           const scopeSaved = sql(`SELECT * FROM form_answers
             WHERE needs_confirmation=0 AND country=? AND site_origin=? ORDER BY updated_at DESC,id DESC`).all(
             task.country,
@@ -1800,7 +1763,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           } catch {
             continue;
           }
-          queued += resolve(task, answer);
+          queued += resolve(task, answer, "reuse");
         }
         return queued;
       });
@@ -1813,6 +1776,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       options: { reuseAnswers?: boolean; degradeOnConflict?: boolean } = {},
     ): RequestNeedsYouResult {
       const value = RequestNeedsYouInputSchema.parse(input);
+      if (value.askReason?.eligibilityContext?.country)
+        value.scope.country = value.askReason.eligibilityContext.country;
       const degrade = options.degradeOnConflict === true;
       if (value.kind === "question")
         value.prompt = stripSelectPlaceholderSuffix(
@@ -1913,7 +1878,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                 ) as SavedLookup[],
                 value.prompt,
               )
-            : findAnswerRecord(value.key, value.scope);
+            : (findAnswerRecord(value.key, value.scope) ??
+              (value.scope.siteOrigin &&
+              value.answerScope !== "employer" &&
+              reusableAnswerCountry(value) !== null
+                ? findAnswerRecord(value.key, { country: value.scope.country })
+                : null));
           if (saved) {
             if (!value.reusePrompt && !sameFormat(saved, value)) {
               if (!degrade)
@@ -2218,6 +2188,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         }
         if (consolidationPlan && consolidationPlan.duplicates.length > 0)
           task = applyConsolidationPlan(task, consolidationPlan);
+        const shared =
+          value.kind === "question" &&
+          !!sql(
+            "SELECT 1 FROM application_needs_you WHERE task_id=? AND application_id<>? LIMIT 1",
+          ).get(task.id, value.applicationId);
         link(
           effectiveExistingQuestionId === value.existingQuestionId
             ? value
@@ -2227,8 +2202,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                 consolidateQuestionIds: effectiveConsolidateQuestionIds,
               },
           task.id,
+          shared,
         );
-        if (value.askReason) {
+        if (value.askReason && !shared) {
           const earlier = toTask(task).askReason?.eligibilityContext;
           const current = value.askReason.eligibilityContext;
           const askReason =
@@ -2335,7 +2311,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
     answer(input: AnswerNeedsYouInput): AnswerNeedsYouResult {
       const value = AnswerNeedsYouInputSchema.parse(input);
-      if (value.answerScope === "global") {
+      if (
+        value.answerScope === "employer" ||
+        value.applicationIds ||
+        (value.remember && value.answerScope === "global")
+      ) {
         const task = get(value.id);
         if (!task || task.resolved_at !== null)
           return { resolved: false, queued: 0 };
@@ -2344,7 +2324,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         const result = bulk.answerGroup({
           taskIds: [value.id],
           answer: value.answer,
-          answerScope: "global",
+          answerScope: value.answerScope ?? "employer",
+          applicationIds: value.applicationIds,
           ...(value.profileTarget
             ? { profileTarget: value.profileTarget }
             : {}),
@@ -2367,12 +2348,18 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         if (task.kind !== "question")
           throw new Error("Finish this step in the browser.");
         const answer = validateAnswer(task, value.answer);
-        const eligibility = toTask(task).askReason?.eligibilityContext;
+        const parsed = toTask(task);
+        const eligibility = parsed.askReason?.eligibilityContext;
+        const country = reusableAnswerCountry(parsed);
+        const remember =
+          value.remember &&
+          task.answer_scope !== "employer" &&
+          country !== null;
         const taskEmployer = soleEmployerIdentityForTask(task.id);
-        if (value.remember)
+        if (remember)
           writeAnswer({
             key: task.answer_key,
-            scope: { country: task.country, siteOrigin: task.site_origin },
+            scope: { country, siteOrigin: task.site_origin },
             prompt: task.prompt,
             input: inputOf(task) as NeedsYouTask["input"],
             options: JSON.parse(task.options_json) as string[],
@@ -2390,7 +2377,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
               : {}),
           });
         let queued = resolve(task, answer);
-        if (value.remember && task.reuse_prompt === 1) {
+        if (remember && !eligibility && task.reuse_prompt === 1) {
           queued += resolveMatching(
             task.answer_key,
             task.prompt,
@@ -2408,20 +2395,13 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             );
           }
         }
-        if (value.remember)
-          markMatchingApplicationsForRecheck(
-            task.answer_key,
-            task.country,
-            taskEmployer
-              ? {
-                  strictKey: taskEmployer.strictKey,
-                  urls: taskEmployer.urls,
-                  siteOrigin: task.site_origin,
-                  normalizedPrompt: normalizeFormQuestionPrompt(task.prompt),
-                  reusePrompt: task.reuse_prompt === 1,
-                  eligibilityCountry: eligibility?.country ?? null,
-                }
-              : undefined,
+        if (remember)
+          bulk.recheckLinked(
+            null,
+            [{ ...task, country }],
+            [task.id],
+            task.site_origin,
+            { crossSiteExactKey: !eligibility },
           );
         return { resolved: true, queued };
       });
@@ -2533,6 +2513,44 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         : null;
     },
 
+    /** Answered links survive retries even when the latest page no longer
+     * shows the field. A consolidated link keeps its own original wording. */
+    answeredFields(applicationId: number) {
+      const rows =
+        sql(`SELECT n.field_key, t.answer, t.answer_scope, t.resolved_at,
+          COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
+          COALESCE(json_extract(n.question_context_json, '$.country'), t.country) AS country,
+          COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json,
+          json_extract(COALESCE(json_extract(n.question_context_json, '$.askReasonJson'),
+            t.ask_reason_json), '$.eligibilityContext.kind') AS eligibility_kind,
+          COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt
+        FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+        WHERE n.application_id = ? AND t.kind = 'question' AND t.input <> 'file'
+          AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
+        ORDER BY t.id`).all(applicationId) as Array<{
+          field_key: string;
+          prompt: string;
+          answer: string;
+          answer_scope: string | null;
+          eligibility_kind: "work_authorization" | "visa_sponsorship" | null;
+          site_origin: string;
+          country: string;
+          options_json: string;
+          resolved_at: number;
+        }>;
+      return rows.map((row) => ({
+        fieldKey: row.field_key,
+        prompt: row.prompt,
+        answer: row.answer,
+        scoped: row.answer_scope === "employer",
+        eligibilityKind: row.eligibility_kind,
+        siteOrigin: row.site_origin,
+        country: row.country,
+        options: JSON.parse(row.options_json) as string[],
+        savedAt: row.resolved_at,
+      }));
+    },
+
     /** The words of the open item this application waits on for a field. */
     openPrompt(applicationId: number, fieldKey: string): string | null {
       const row = sql(`SELECT
@@ -2616,6 +2634,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
   return {
     ...api,
     triage: bulk.triage,
+    answerProgress: bulk.answerProgress,
+    dismissAnswerProgress: bulk.dismissAnswerProgress,
+    waitingQuestions: bulk.waitingQuestions,
+    answerReviewedQuestions: bulk.answerReviewedQuestions,
     answerGroup: bulk.answerGroup,
     skip: bulk.skip,
     park: bulk.park,

@@ -411,7 +411,11 @@ test("Workday feed declares listsOnlyActiveOpenings, preserves postedOn dates, a
     "Evergreen Engineer 1",
     "Evergreen Engineer 2",
   ]);
-  expect(result?.cards.every((c) => Boolean(c.postedAt))).toBe(true);
+  expect(result?.cards.every((c) => !c.postedAt)).toBe(true);
+  expect(result?.cards.map((c) => c.postedAtText)).toEqual(
+    pages.flat().map((row) => row.postedOn),
+  );
+  expect(result?.cards[0]?.postedAtObservedAt).toEqual(expect.any(String));
   expect(result?.cards.every((c) => c.listsOnlyActiveOpenings === true)).toBe(
     true,
   );

@@ -193,6 +193,166 @@ describe("assistant session host", () => {
     return result;
   }
 
+  it("defers host commands until the first turn and reuses the loaded catalog", async () => {
+    const descriptions: (string | undefined)[] = [];
+    const { host, ports, events } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools(_messages, tools) {
+            descriptions.push(
+              tools.find((tool) => tool.function.name === "finish_profile_setup")
+                ?.function.description,
+            );
+            return Promise.resolve({ content: "Ready." });
+          },
+        }),
+      },
+    });
+    const profileCommand = buildAssistantToolCatalog({
+      mode: "flat",
+      browserAvailable: false,
+    }).find((tool) => tool.name === "finish_profile_setup")!;
+    ports.loadCommands = vi.fn(() =>
+      Promise.resolve([
+        { ...profileCommand, description: "Host profile command" },
+      ]),
+    );
+    await host.recover();
+    expect(host.getStatus()).toMatchObject({ available: true, scripted: true });
+    expect((await host.listConversations()).conversations).toEqual([]);
+    expect(ports.loadCommands).not.toHaveBeenCalled();
+
+    const first = await sendAndWait(host, "Hello");
+    await sendAndWait(host, "Again", context(), first.conversationId);
+    expect(
+      events.some(
+        ({ turnId, payload }) =>
+          turnId === first.turnId &&
+          payload.type === "turn_updated" &&
+          payload.turn.status === "completed",
+      ),
+    ).toBe(true);
+    expect(ports.loadCommands).toHaveBeenCalledTimes(1);
+    expect(descriptions).toEqual([
+      "Host profile command",
+      "Host profile command",
+    ]);
+  });
+
+  it("leaves an interrupted turn alone if the app closes during a command load", async () => {
+    const { host, ports, repository } = setup();
+    let release!: () => void;
+    ports.loadCommands = () =>
+      new Promise((resolve) => {
+        release = () => resolve([]);
+      });
+    const read = vi.spyOn(ports, "readPersonalState");
+    const sent = await host.sendMessage({
+      conversationId: null,
+      clientMessageId: "close_during_load",
+      text: "Hello",
+      context: context(),
+    });
+    await host.shutdown();
+    release();
+    await vi.dynamicImportSettled();
+    expect(read).not.toHaveBeenCalled();
+    expect(await repository.listTurnsByStatus(["interrupted"])).toMatchObject([
+      { id: sent.turnId },
+    ]);
+  });
+
+  it("finishes a failed first command load and retries on the next turn", async () => {
+    const { host, ports, events } = setup();
+    ports.loadCommands = vi
+      .fn(() => Promise.resolve([]))
+      .mockRejectedValueOnce(new Error("Load failed"));
+    const first = await sendAndWait(host, "Hello");
+    await sendAndWait(host, "Hello again", context(), first.conversationId);
+    expect(ports.loadCommands).toHaveBeenCalledTimes(2);
+    expect(
+      events.flatMap(({ payload }) =>
+        payload.type === "turn_updated" && payload.turn.endedAt
+          ? [payload.turn.status]
+          : [],
+      ),
+    ).toEqual(["failed", "completed"]);
+  });
+
+  it("persists a comparison without probing, adding sites or issuing an Undo receipt", async () => {
+    const card = {
+      summary: "Design teams hiring in Europe",
+      sources: [
+        {
+          url: "https://careers.example.test/jobs",
+          label: "Design studio",
+          reason: "Lists design roles in your region",
+          region: "Europe",
+          example: {
+            title: "Designer",
+            url: "https://careers.example.test/jobs/45",
+            location: "Berlin",
+          },
+        },
+        ...Array.from({ length: 30 }, (_, id) => ({
+          url: `https://community.example.test/board/${id}`,
+        })),
+        { url: "https://community.example.test/openings" },
+      ],
+    };
+    const calls = [
+      {
+        name: "load_tools",
+        arguments: JSON.stringify({ names: ["recommend_job_sources"] }),
+      },
+      { name: "recommend_job_sources", arguments: JSON.stringify(card) },
+    ];
+    const prompts: string[] = [];
+    const { host, ports, repository } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools(messages) {
+            prompts.push(messages.map((message) => message.content).join("\n"));
+            const action = calls.shift();
+            return Promise.resolve(
+              action
+                ? {
+                    toolCalls: [
+                      {
+                        id: action.name,
+                        type: "function" as const,
+                        function: action,
+                      },
+                    ],
+                  }
+                : { content: "Choose the sites you want to save." },
+            );
+          },
+        }),
+      },
+    });
+    const batchManage =
+      vi.fn<NonNullable<AssistantHostPorts["batchManageJobSources"]>>();
+    ports.batchManageJobSources = batchManage;
+    const { conversationId } = await sendAndWait(host, "Compare job sites");
+    const { messages } = await repository.listMessages(conversationId, {});
+    const reply = messages.find((message) => message.role === "assistant");
+    expect(
+      reply?.parts.find((part) => part.type === "recommended_sources"),
+    ).toEqual({ type: "recommended_sources", ...card });
+    expect(reply?.parts.map((part) => part.type)).toEqual([
+      "text",
+      "recommended_sources",
+      "activity",
+    ]);
+    expect(batchManage).not.toHaveBeenCalled();
+    expect(await repository.listChangeReceipts(conversationId)).toEqual([]);
+    await sendAndWait(host, "Which was last?", context(), conversationId);
+    expect(prompts.at(-1)).toContain("https://community.example.test/openings");
+  });
+
   it("offers every saved job to mention, but not one from an excluded employer in Find jobs", async () => {
     const seed = createSeed();
     seed.searchPreferences = {

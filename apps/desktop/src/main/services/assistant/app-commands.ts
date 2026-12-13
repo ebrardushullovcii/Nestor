@@ -12,6 +12,7 @@ import {
   assistantCommandTools,
   guardResumeEditor,
   resumeCommandReceipts,
+  resumeReadResult,
   resumeResultData,
   needsYouCommandTools,
   guardProfileCommand,
@@ -227,6 +228,21 @@ export function assistantAppCommands() {
               ),
             },
           }),
+          save_source_openings: (result) => {
+            const added = result.saved.filter((job) => job.added).length;
+            const existing = result.saved.length - added;
+            return {
+              summary: [
+                `${added} added to Found`,
+                existing && `${existing} already saved`,
+                result.missing.length &&
+                  `${result.missing.length} not verified`,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              data: result,
+            };
+          },
           add_sites: (value, _input, context) =>
             siteChange(
               value,
@@ -380,19 +396,7 @@ export function assistantAppCommands() {
               data: assistantJobListPage(getJobStore(), page),
             };
           },
-          get_resume: (value) => ({
-            summary: `${value.job.title} at ${value.job.company}: ${value.resume?.state ?? "no resume yet"}. Edit with edit_resume; resume.updatedAt is the required revision.`,
-            data: {
-              job: {
-                id: value.job.id,
-                title: value.job.title,
-                company: value.job.company,
-                stage: value.job.stage,
-              },
-              resume: value.resume ? resumeResultData(value.resume) : null,
-              templates: value.templates,
-            },
-          }),
+          get_resume: resumeReadResult,
           undo_resume_change: (value) => ({
             summary: "Undid the resume change.",
             data: resumeResultData(value),

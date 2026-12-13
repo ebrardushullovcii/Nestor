@@ -1,7 +1,7 @@
 import { cn } from "@renderer/lib/cn";
 import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AiBehaviorPreferenceSchema,
   CoverLetterPreferenceSchema,
@@ -182,6 +182,34 @@ function MoreChoices(props: {
   );
 }
 
+export const WEEKLY_EMPLOYER_LIMIT_MIN = 1;
+export const WEEKLY_EMPLOYER_LIMIT_MAX = 100;
+const WEEKLY_EMPLOYER_LIMIT_ERROR =
+  "Enter a whole number between 1 and 100, or leave blank for Unlimited.";
+
+export function parseWeeklyEmployerLimit(
+  raw: string,
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (!/^\d+$/u.test(trimmed)) {
+    return { ok: false, error: WEEKLY_EMPLOYER_LIMIT_ERROR };
+  }
+  const parsed = Number(trimmed);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < WEEKLY_EMPLOYER_LIMIT_MIN ||
+    parsed > WEEKLY_EMPLOYER_LIMIT_MAX
+  ) {
+    return { ok: false, error: WEEKLY_EMPLOYER_LIMIT_ERROR };
+  }
+  return { ok: true, value: parsed };
+}
+
+function formatWeeklyEmployerLimit(value: number | null): string {
+  return value === null ? "" : String(value);
+}
+
 export function SettingsApplyingWritingSection(props: {
   onUpdateAiBehavior: (
     input: UpdateAiBehaviorInput,
@@ -194,21 +222,64 @@ export function SettingsApplyingWritingSection(props: {
   const languageId = useId();
   const sampleId = useId();
   const pacingId = useId();
-  const { draft, edit, hasUnsavedChanges, saveState, sendTypedText } =
-    useAiBehaviorSliceSave({
-      settings: props.settings,
-      seed: seedSlice,
-      toInput,
-      onUpdateAiBehavior: props.onUpdateAiBehavior,
-      anchorId: "settings-application-authority",
-      label: "Applying",
-      order: 4,
-      saveLabel: "Save applying writing",
-      failedMessage:
-        "Applying writing was not saved. Retry before leaving this page.",
-      savedMessage: "Applying writing saved. It applies from the next run.",
-      undoneMessage: "Applying writing change undone.",
+  const pacingHelpId = useId();
+  const pacingErrorId = useId();
+  const initialLimit = seedSlice(props.settings).applying
+    .maxApplicationsPerEmployerPerWeek;
+  const [pacingInput, setPacingInput] = useState<{
+    text: string;
+    error: string | null;
+  }>(() => ({
+    text: formatWeeklyEmployerLimit(initialLimit),
+    error: null,
+  }));
+  const revertingInvalidPacingRef = useRef(false);
+
+  const {
+    cancelPendingTextSave,
+    draft,
+    edit,
+    hasUnsavedChanges,
+    saveState,
+    sendTypedText,
+  } = useAiBehaviorSliceSave({
+    settings: props.settings,
+    seed: seedSlice,
+    toInput,
+    onUpdateAiBehavior: props.onUpdateAiBehavior,
+    anchorId: "settings-application-authority",
+    label: "Applying",
+    order: 4,
+    saveLabel: "Save applying writing",
+    failedMessage:
+      "Applying writing was not saved. Retry before leaving this page.",
+    savedMessage: "Applying writing saved. It applies from the next run.",
+    undoneMessage: "Applying writing change undone.",
+    validationError: pacingInput.error,
+    validationDirtyReason:
+      "Fix the weekly employer limit in Applying (must be 1–100 or blank)",
+  });
+
+  const draftLimit = draft.applying.maxApplicationsPerEmployerPerWeek;
+  const prevDraftLimitRef = useRef(draftLimit);
+  useEffect(() => {
+    if (draftLimit === prevDraftLimitRef.current) return;
+    prevDraftLimitRef.current = draftLimit;
+    if (revertingInvalidPacingRef.current) {
+      revertingInvalidPacingRef.current = false;
+      return;
+    }
+    setPacingInput((current) => {
+      const parsed = parseWeeklyEmployerLimit(current.text);
+      if (parsed.ok && parsed.value === draftLimit && !current.error) {
+        return current;
+      }
+      return {
+        text: formatWeeklyEmployerLimit(draftLimit),
+        error: null,
+      };
     });
+  }, [draftLimit]);
 
   const editApplying = (
     next: (current: AiApplyingBehavior) => Partial<AiApplyingBehavior>,
@@ -251,7 +322,8 @@ export function SettingsApplyingWritingSection(props: {
         </div>
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={sendTypedText}
+          isSaveDisabled={Boolean(pacingInput.error)}
+          onSave={() => void sendTypedText()}
           saveState={saveState}
           subject="applying writing"
           effect="Applies from your next application."
@@ -298,44 +370,69 @@ export function SettingsApplyingWritingSection(props: {
         </FieldLabel>
         <div className="flex flex-wrap items-center gap-2">
           <Input
+            aria-describedby={
+              pacingInput.error
+                ? `${pacingErrorId} ${pacingHelpId}`
+                : pacingHelpId
+            }
+            aria-invalid={Boolean(pacingInput.error)}
             className="w-36"
             id={pacingId}
             inputMode="numeric"
-            max={100}
-            min={1}
-            onBlur={sendTypedText}
+            onBlur={() => {
+              if (pacingInput.error) return;
+              const parsed = parseWeeklyEmployerLimit(pacingInput.text);
+              if (parsed.ok) {
+                const normalized = formatWeeklyEmployerLimit(parsed.value);
+                if (normalized !== pacingInput.text) {
+                  setPacingInput({ text: normalized, error: null });
+                }
+                void sendTypedText();
+              }
+            }}
             onChange={(event) => {
-              const raw = event.target.value.trim();
-              if (!raw) {
+              const raw = event.target.value;
+              const parsed = parseWeeklyEmployerLimit(raw);
+              if (parsed.ok) {
+                setPacingInput({ text: raw, error: null });
                 editApplying(
-                  () => ({ maxApplicationsPerEmployerPerWeek: null }),
+                  () => ({ maxApplicationsPerEmployerPerWeek: parsed.value }),
                   "after_typing",
                 );
                 return;
               }
-              const parsed = Number.parseInt(raw, 10);
-              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
-                editApplying(
-                  () => ({ maxApplicationsPerEmployerPerWeek: parsed }),
-                  "after_typing",
-                );
-              }
+              setPacingInput({ text: raw, error: parsed.error });
+              cancelPendingTextSave((current, committed) => {
+                if (
+                  current.applying.maxApplicationsPerEmployerPerWeek ===
+                  committed.applying.maxApplicationsPerEmployerPerWeek
+                ) {
+                  return current;
+                }
+                revertingInvalidPacingRef.current = true;
+                return {
+                  ...current,
+                  applying: {
+                    ...current.applying,
+                    maxApplicationsPerEmployerPerWeek:
+                      committed.applying.maxApplicationsPerEmployerPerWeek,
+                  },
+                };
+              });
             }}
             placeholder="Unlimited"
-            type="number"
-            value={
-              draft.applying.maxApplicationsPerEmployerPerWeek === null
-                ? ""
-                : String(draft.applying.maxApplicationsPerEmployerPerWeek)
-            }
+            type="text"
+            value={pacingInput.text}
           />
-          {draft.applying.maxApplicationsPerEmployerPerWeek !== null ? (
+          {draft.applying.maxApplicationsPerEmployerPerWeek !== null ||
+          Boolean(pacingInput.error) ? (
             <Button
-              onClick={() =>
+              onClick={() => {
+                setPacingInput({ text: "", error: null });
                 editApplying(() => ({
                   maxApplicationsPerEmployerPerWeek: null,
-                }))
-              }
+                }));
+              }}
               size="sm"
               type="button"
               variant="outline"
@@ -344,9 +441,10 @@ export function SettingsApplyingWritingSection(props: {
             </Button>
           ) : (
             <Button
-              onClick={() =>
-                editApplying(() => ({ maxApplicationsPerEmployerPerWeek: 3 }))
-              }
+              onClick={() => {
+                setPacingInput({ text: "3", error: null });
+                editApplying(() => ({ maxApplicationsPerEmployerPerWeek: 3 }));
+              }}
               size="sm"
               type="button"
               variant="outline"
@@ -355,10 +453,23 @@ export function SettingsApplyingWritingSection(props: {
             </Button>
           )}
         </div>
-        <p className="text-(length:--text-small) leading-5 text-muted-foreground">
+        {pacingInput.error ? (
+          <p
+            className="text-(length:--text-small) leading-5 text-destructive"
+            data-testid="settings-employer-pacing-error"
+            id={pacingErrorId}
+            role="alert"
+          >
+            {pacingInput.error}
+          </p>
+        ) : null}
+        <p
+          className="text-(length:--text-small) leading-5 text-muted-foreground"
+          id={pacingHelpId}
+        >
           Limits how many applications Apply queues or sends to the same
-          employer in a rolling 7-day window. Leave blank or choose Unlimited
-          for no limit.
+          employer in a rolling 7-day window (1–100). Leave blank or choose
+          Unlimited for no limit.
         </p>
       </Field>
 
@@ -438,7 +549,7 @@ export function SettingsApplyingWritingSection(props: {
             <FieldLabel htmlFor={languageId}>Language</FieldLabel>
             <Input
               id={languageId}
-              onBlur={sendTypedText}
+              onBlur={() => void sendTypedText()}
               onChange={(event) =>
                 editCoverLetter(
                   { language: event.target.value || null },
@@ -460,7 +571,7 @@ export function SettingsApplyingWritingSection(props: {
             <Textarea
               id={sampleId}
               maxLength={8_000}
-              onBlur={sendTypedText}
+              onBlur={() => void sendTypedText()}
               onChange={(event) =>
                 editCoverLetter(
                   { sample: event.target.value || null },

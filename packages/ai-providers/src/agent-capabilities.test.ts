@@ -725,9 +725,15 @@ describe("tool-using AI capabilities", () => {
         textContent: profile.baseResume.textContent,
       }),
     );
-    const evidenceTexts = new Set(
-      buildResumeGenerationEvidenceCatalog(request).map((item) => item.text),
-    );
+    const outline = buildWriterProfileOutline(profile, { textContent: null });
+    const catalog = buildResumeGenerationEvidenceCatalog(request);
+    for (const [index, role] of outline.experiences.entries()) {
+      expect(role.achievementCount).toBe(24);
+      expect(
+        catalog.find((item) => item.id === role.summaryEvidenceRef)?.text,
+      ).toBe(`Saved role summary ${index}`);
+    }
+    const evidenceTexts = new Set(catalog.map((item) => item.text));
     expect(evidenceTexts).toContain("Saved next chapter context.");
     expect(evidenceTexts).toContain("Saved motivation 39.");
     for (const experience of profile.experiences) {
@@ -947,7 +953,7 @@ describe("tool-using AI capabilities", () => {
     );
   });
 
-  test("a flagged render ends the writer in one call and keeps the draft for the check's fixes", async () => {
+  test("legacy preview findings do not change the writer's proposal or request confirmation", async () => {
     let turn = 0;
     const renderPreview = vi.fn(() => flaggedPreview(2));
     const client: AgentCapableJobFinderAiClient = {
@@ -975,8 +981,6 @@ describe("tool-using AI capabilities", () => {
       request: { ...baseRequest(), renderPreview },
     });
 
-    // The flagged lines are settled from the check's own fixes when the
-    // resume is kept; the writer is not asked again.
     expect(turn).toBe(1);
     expect(renderPreview).toHaveBeenCalledTimes(1);
     expect(result.summary).toContain("Builds reliable automation 1.");
@@ -2092,7 +2096,8 @@ describe("tool-using AI capabilities", () => {
     };
   }
 
-  test("Guided Edits refuses to finish on a change the approval check flags until the model has seen the verdict", async () => {
+  test("Guided Edits finishes the model's proposal without a compulsory check or confirmation turn", async () => {
+    const checkProposal = vi.fn(flagSixtyPercent);
     const client = createToolClient([
       {
         toolCalls: [
@@ -2103,68 +2108,22 @@ describe("tool-using AI capabilities", () => {
           toolCall("finish", "finish_task"),
         ],
       },
-      {
-        toolCalls: [
-          toolCall("reword", "replace_resume_section_text", {
-            sectionId: "summary",
-            newText: "Frontend engineer who builds React design systems.",
-          }),
-          toolCall("content", "set_response_content", {
-            content:
-              "I tightened the summary. Your saved evidence has no AWS cost saving, so I left that out.",
-          }),
-          toolCall("finish-again", "finish_task"),
-        ],
-      },
     ]);
-    const checked: string[][] = [];
-
     const reply = await runResumeEditAgentTask({
       client,
       request: {
         draft: createSummaryDraft(),
         job: createJobPosting(),
-        request: "Say I cut costs by 60% with AWS.",
+        request: "I cut costs by 60% with AWS. Add that to my summary.",
         tailoringStrength: "conservative",
-        checkProposal(patches) {
-          checked.push(patches.map((patch) => patch.newText ?? ""));
-          const flagged = patches.find((patch) =>
-            patch.newText?.includes("60%"),
-          );
-          return {
-            applyError: null,
-            findings: flagged
-              ? [
-                  {
-                    patchId: flagged.id,
-                    sectionId: "summary",
-                    entryId: null,
-                    bulletId: null,
-                    flaggedText: flagged.newText,
-                    message: "Your saved evidence does not back this claim.",
-                    kind: "unsupported" as const,
-                  },
-                ]
-              : [],
-          };
-        },
+        checkProposal,
       },
     });
-
-    expect(checked[0]).toEqual([
-      "Frontend engineer who cut costs by 60% with AWS.",
-    ]);
-    const finishReceipts = reply.executionReceipt?.toolReceipts.filter(
-      (receipt) => receipt.toolName === "finish_task",
-    );
-    expect(finishReceipts?.[0]?.validationIssues[0]?.code).toBe(
-      "unsupported_by_saved_evidence",
-    );
-    // The second change to the same section replaced the flagged one.
-    expect(reply.patches).toHaveLength(1);
+    expect(checkProposal).not.toHaveBeenCalled();
     expect(reply.patches[0]?.newText).toBe(
-      "Frontend engineer who builds React design systems.",
+      "Frontend engineer who cut costs by 60% with AWS.",
     );
+    expect(reply.executionReceipt?.providerCalls).toBe(1);
     expect(reply.executionReceipt?.stopReason).toBe("completed");
   });
 
@@ -2188,7 +2147,7 @@ describe("tool-using AI capabilities", () => {
     };
   }
 
-  test("Guided Edits tells the model to stop rewording from the third flagged check", async () => {
+  test("Guided Edits returns repeated findings without ordering the model to discard changes", async () => {
     const rewordTurns = [1, 2, 3, 4].map((turn) => ({
       toolCalls: [
         toolCall(`summary_${turn}`, "replace_resume_section_text", {
@@ -2228,12 +2187,8 @@ describe("tool-using AI capabilities", () => {
     const warned = checks.map((receipt) =>
       receipt.validationIssues.some((issue) => issue.code === "stop_rewording"),
     );
-    expect(warned).toEqual([false, false, true, true]);
-    expect(
-      checks[2]?.validationIssues.find(
-        (issue) => issue.code === "stop_rewording",
-      )?.message,
-    ).toContain("This is flagged check 3");
+    expect(warned).toEqual([false, false, false, false]);
+    expect(reply.patches[0]?.newText).toContain("AWS (4)");
   });
 
   test("Guided Edits does not report an empty check as a clean verdict on existing lines", async () => {
@@ -2284,7 +2239,7 @@ describe("tool-using AI capabilities", () => {
     ).toBe(false);
   });
 
-  test("Guided Edits keeps the newest changes that passed when a run stops mid-rewording", async () => {
+  test("Guided Edits preserves the latest draft and reports the interruption without substituting an earlier revision", async () => {
     const stop = new AbortController();
     const client = createToolClient(
       [
@@ -2327,9 +2282,9 @@ describe("tool-using AI capabilities", () => {
 
     expect(reply.executionReceipt?.stopReason).not.toBe("completed");
     expect(reply.patches.map((patch) => patch.newText)).toEqual([
-      "Frontend engineer who builds React design systems.",
+      "Frontend engineer who cut costs by 60% with AWS.",
     ]);
-    expect(reply.content).toContain("passed the approval check");
+    expect(reply.content).not.toContain("approval check");
   });
 
   test("Guided Edits keeps a flagged change the model finishes on after seeing the verdict", async () => {
@@ -2348,7 +2303,7 @@ describe("tool-using AI capabilities", () => {
         toolCalls: [
           toolCall("content", "set_response_content", {
             content:
-              "Accessibility is not in your saved profile; you said it is your focus, so you confirm it after accepting.",
+              "You said accessibility is your focus, so I included it in your summary.",
           }),
           toolCall("finish", "finish_task"),
         ],
@@ -2386,7 +2341,7 @@ describe("tool-using AI capabilities", () => {
     ).toEqual([]);
   });
 
-  test("Guided Edits on Aggressive finishes on a stretch that goes to Lines to confirm", async () => {
+  test("Guided Edits on Aggressive keeps a permitted stretch without another turn", async () => {
     const client = createToolClient([
       {
         toolCalls: [

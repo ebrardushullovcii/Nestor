@@ -36,6 +36,14 @@ import {
 
 const goalFields = Object.keys(GoalFieldsSchema.shape),
   settingFields = Object.keys(SettingsFieldsSchema.shape);
+const legacyPayFields = [
+  "minimumSalaryUsd",
+  "targetSalaryUsd",
+  "salaryCurrency",
+];
+const payFields = goalFields.filter(
+  (key) => key.startsWith("compensation.") || legacyPayFields.includes(key),
+);
 const GOALS_TABLE: ScalarTable = {
   name: "profile_goals",
   fields: goalFields,
@@ -235,7 +243,26 @@ export function createPreferencesStore(store: JobStore) {
       patch(input: PatchGoalsInput): GoalValues {
         const patch = PatchGoalsInputSchema.parse(input);
         return store.transaction(() => {
-          let changed = goals.patch(patch.fields, patch.expected);
+          // Older files and partial pay writes can have different values
+          // in the legacy columns than the projection the editor read.
+          // Compare against that same projection inside this transaction.
+          const editsPay = payFields.some((key) =>
+            Object.hasOwn(patch.fields, key),
+          );
+          if (editsPay) goals.patch(flatten(readGoals(), payFields));
+          const changes = { ...patch.fields };
+          if (
+            changes["compensation.minimum"] === null ||
+            changes["compensation.maximum"] === null ||
+            changes["compensation.currency"] === null
+          ) {
+            // Without a structured amount or currency the compatibility
+            // reader falls back to legacy pay. Don't revive a cleared range.
+            changes.minimumSalaryUsd ??= null;
+            changes.targetSalaryUsd ??= null;
+            changes.salaryCurrency ??= null;
+          }
+          let changed = goals.patch(changes, patch.expected);
           for (const [field, value] of Object.entries(patch.lists))
             if (value !== undefined)
               changed =
@@ -248,7 +275,8 @@ export function createPreferencesStore(store: JobStore) {
                     field as keyof typeof patch.expectedLists
                   ],
                 ) || changed;
-          readGoals();
+          const saved = readGoals();
+          if (editsPay) goals.patch(flatten(saved, legacyPayFields));
           if (changed)
             store.notify({
               cause: "profile",

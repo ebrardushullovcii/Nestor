@@ -69,6 +69,17 @@ function formatContactItem(value: string): string {
     .replace(/\/$/, "");
 }
 
+// Keep the compact printed label separate from the complete PDF destination.
+// In the editor the same text is a field selection target, never a navigation.
+function renderWebLink(value: string, mode: RenderMode, label = value): string {
+  const text = escapeHtml(label);
+  const url = URL.parse(value);
+  return mode === "export" &&
+    (url?.protocol === "https:" || url?.protocol === "http:")
+    ? `<a href="${escapeHtml(url.href)}">${text}</a>`
+    : text;
+}
+
 function formatDateSegment(value: string | null | undefined): string | null {
   const trimmed = value?.trim() ?? "";
   if (!trimmed) {
@@ -203,6 +214,14 @@ function renderIdentityFieldTag(input: {
   className?: string;
   text: string;
 }): string {
+  const text =
+    input.field.endsWith("Url") || input.field === "additionalLinks"
+      ? renderWebLink(
+          input.text,
+          input.mode ?? "export",
+          formatContactItem(input.text),
+        )
+      : escapeHtml(input.text);
   return `<${input.tagName}${input.className ? ` class="${input.className}"` : ""}${renderPreviewAttributes(
     {
       ...withPreviewSelection({
@@ -210,7 +229,7 @@ function renderIdentityFieldTag(input: {
         targetId: getResumeIdentityTargetId(input.field),
       }),
     },
-  )}>${escapeHtml(input.text)}</${input.tagName}>`;
+  )}>${text}</${input.tagName}>`;
 }
 
 function renderEntryHeading(input: {
@@ -270,7 +289,7 @@ function renderEntryHeading(input: {
               "location",
             ),
           }),
-        })}>${escapeHtml(input.location)}</span>`
+        })}>${renderWebLink(input.location, input.mode ?? "export")}</span>`
       : null,
     displayDateRange
       ? `<span${renderPreviewAttributes({
@@ -724,6 +743,7 @@ function renderSection(
 
 function renderInlineSection(input: {
   title: string;
+  separator?: string;
   className?: string;
   mode?: "catalog" | "export" | "preview";
   groups: ReadonlyArray<{
@@ -758,7 +778,7 @@ function renderInlineSection(input: {
           }),
         })}>${values
           .map(
-            ({ value, sectionId }, index) =>
+            ({ value, sectionId }) =>
               `<span${renderPreviewAttributes({
                 ...withPreviewSelection({
                   mode: input.mode ?? "export",
@@ -767,9 +787,9 @@ function renderInlineSection(input: {
                     ? getResumeSectionBulletTargetId(sectionId, value.id)
                     : null,
                 }),
-              })}>${escapeHtml(value.text)}</span>${index < values.length - 1 ? ", " : ""}`,
+              })}>${escapeHtml(value.text)}</span>`,
           )
-          .join("")}</p>
+          .join(input.separator ?? ", ")}</p>
       </div>
     </section>
   `;
@@ -797,7 +817,7 @@ function renderSkillMatrixSection(input: {
       <div class="skill-groups">
         ${groups
           .map(
-            (group) => `
+            (group, groupIndex) => `
               <div class="skill-group"${renderPreviewAttributes({
                 ...withPreviewSelection({
                   mode: input.mode ?? "export",
@@ -807,7 +827,7 @@ function renderSkillMatrixSection(input: {
                 ${group.label ? `<p class="skill-group-label">${escapeHtml(group.label)}</p>` : ""}
                 <ul class="skill-pill-list">${group.values
                   .map(
-                    (value) =>
+                    (value, index) =>
                       `<li${renderPreviewAttributes({
                         ...withPreviewSelection({
                           mode: input.mode ?? "export",
@@ -819,9 +839,9 @@ function renderSkillMatrixSection(input: {
                               )
                             : null,
                         }),
-                      })}>${escapeHtml(value.text)}</li>`,
+                      })}>${escapeHtml(value.text)}${index < group.values.length - 1 || groupIndex < groups.length - 1 ? "," : ""}</li>`,
                   )
-                  .join("")}</ul>
+                  .join(" ")}</ul>
               </div>
             `,
           )
@@ -852,26 +872,19 @@ function renderSummaryCallout(
 }
 
 function renderSkillGroups(
-  coreSkillsSection: RenderSection | null,
-  additionalSkillsSection: RenderSection | null,
-): Array<{
-  label?: string;
-  values: ReadonlyArray<{ id: string; text: string }>;
-  sectionId?: string | null;
-}> {
-  // ATS parsers read the skills list, not the app's internal Core/Additional
-  // grouping. Leaving the labels off keeps "Skills" as one plain
-  // comma-separated block while the two sections stay separately editable.
-  return [
-    {
-      values: coreSkillsSection?.bullets ?? [],
-      sectionId: coreSkillsSection?.id ?? null,
-    },
-    {
-      values: additionalSkillsSection?.bullets ?? [],
-      sectionId: additionalSkillsSection?.id ?? null,
-    },
-  ].filter((group) => group.values.length > 0);
+  document: ResumeRenderDocument,
+  catalog: SectionCatalog,
+): SkillGroup[] {
+  // The template places one Skills block. Keep the saved order and edit
+  // targets of the groups inside it, even when other sections separate them.
+  return document.sections
+    .filter(
+      (section) =>
+        section === catalog.coreSkillsSection ||
+        section === catalog.additionalSkillsSection,
+    )
+    .map((section) => ({ values: section.bullets, sectionId: section.id }))
+    .filter((group) => group.values.length > 0);
 }
 
 interface SectionCatalog {
@@ -1033,10 +1046,7 @@ function buildHeaderIdentityValues(
           text: renderDocument.location,
         }
       : null,
-    ...renderDocument.contactItems.map((item) => ({
-      field: item.field,
-      text: formatContactItem(item.text),
-    })),
+    ...renderDocument.contactItems,
   ].filter(
     (value): value is { field: ResumePreviewIdentityField; text: string } =>
       Boolean(value),
@@ -1126,13 +1136,11 @@ function renderLongformHeader(
   const contactValues = buildHeaderIdentityValues(renderDocument);
 
   return `<header class="header header-longform">
-      <div class="header-longform-topline header-longform-topline-contact">
-        ${renderIdentityMeta(contactValues, "meta meta-longform", mode)}
-      </div>
       <div class="identity-block">
         ${renderIdentityFieldTag({ mode, field: "fullName", tagName: "h1", className: "name name-left name-longform", text: renderDocument.fullName })}
         ${renderDocument.headline ? renderIdentityFieldTag({ mode, field: "headline", tagName: "p", className: "headline headline-left headline-longform", text: renderDocument.headline }) : ""}
       </div>
+      ${renderIdentityMeta(contactValues, "meta meta-left meta-longform", mode)}
     </header>`;
 }
 
@@ -1243,6 +1251,7 @@ function renderLanguagesSection(
   return renderInlineSection({
     title: section.label,
     mode,
+    separator: " · ",
     groups: [{ values: section.bullets, sectionId: section.id }],
     ...(className ? { className } : {}),
   });
@@ -1258,10 +1267,7 @@ function createTemplateRenderContext(input: {
     renderDocument: input.renderDocument,
     catalog,
     mode: input.mode,
-    skillGroups: renderSkillGroups(
-      catalog.coreSkillsSection,
-      catalog.additionalSkillsSection,
-    ),
+    skillGroups: renderSkillGroups(input.renderDocument, catalog),
     remainingSectionContent: catalog.remainingSections.map((section) =>
       renderSection(section, undefined, input.mode),
     ),
@@ -1795,9 +1801,13 @@ export function renderResumeTemplateHtml(
     .headline-left { text-align: left; }
     .identity-block { display: grid; gap: 0.12rem; }
     .identity-block-tight { gap: 0.08rem; }
-    h3 { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.075em; color: var(--accent); border-bottom: 1px solid var(--line); padding-bottom: 0.11rem; margin-bottom: 0.3rem; break-after: avoid; page-break-after: avoid; }
-    h4 { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: baseline; gap: 0.12rem 0.8rem; font-size: 0.91rem; line-height: 1.28; font-weight: 720; break-after: avoid; page-break-after: avoid; }
+    /* Extra tracking splits headings into separate words in PDF readers. */
+    h3 { font-size: 0.76rem; text-transform: uppercase; color: var(--accent); border-bottom: 1px solid var(--line); padding-bottom: 0.11rem; margin-bottom: 0.3rem; break-after: avoid; page-break-after: avoid; }
+    /* Move the metadata to its own line when the pair won't fit. A fixed
+       max-content column let a long link squeeze the title out of print. */
+    h4 { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.8rem; font-size: 0.91rem; line-height: 1.28; font-weight: 720; break-after: avoid; page-break-after: avoid; }
     p, li { font-size: 0.875rem; line-height: 1.4; }
+    .section-block p, .resume-bullet-list li, .entry-primary { text-wrap: pretty; }
     ul { padding-left: 1.08rem; display: grid; gap: 0.12rem; }
     li { padding-left: 0.03rem; }
     .resume-bullet-list { list-style: none; padding-left: 0.62rem; }
@@ -1812,12 +1822,10 @@ export function renderResumeTemplateHtml(
     .header-spec-shell { display: grid; gap: 0.16rem; border-left: 0.045in solid var(--accent); padding: 0.03in 0 0.03in 0.16in; }
     .header-portfolio { justify-items: start; text-align: left; border-bottom: 1px solid var(--line); gap: 0.2rem; }
     .header-longform { gap: 0.16rem; border-bottom: 3px double var(--line); padding-bottom: 0.28rem; }
-    .header-longform-topline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.12rem 0.45rem; }
-    .header-longform-topline-contact { justify-content: flex-end; }
     .header-pivot { justify-items: start; text-align: left; gap: 0.17rem; border-top: 0.055in solid var(--accent); border-bottom: 1px solid var(--line); padding: 0.16in 0 0.14in; }
     .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.18rem 0.55rem; color: var(--muted); font-size: 0.82rem; }
     .meta-left { justify-content: flex-start; }
-    .meta-longform { justify-content: flex-end; font-size: 0.75rem; gap: 0.12rem 0.4rem; }
+    .meta-longform { font-size: 0.75rem; gap: 0.12rem 0.4rem; }
     .meta-stack { display: grid; gap: 0.08rem; color: var(--muted); font-size: 0.8rem; }
     .meta-pill-list { list-style: none; padding-left: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.12rem 1rem; color: var(--muted); }
     .meta-pill-list li { padding: 0; font-size: 0.76rem; line-height: 1.2; }
@@ -1874,10 +1882,10 @@ export function renderResumeTemplateHtml(
     .snapshot-list { list-style: none; padding-left: 0; display: grid; grid-template-columns: 1fr; gap: 0.08rem; }
     .snapshot-list li { display: grid; grid-template-columns: 1.8rem 1fr; align-items: baseline; gap: 0.1rem; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, var(--resume-paper)); padding: 0 0 0.06rem; font-size: 0.72rem; line-height: 1.14; }
     .snapshot-list strong { color: var(--accent); font-size: 0.95rem; line-height: 1; }
-    .snapshot-list span { color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .snapshot-list span { color: var(--muted); text-transform: uppercase; }
     .entry-block { display: grid; gap: 0.18rem; margin-top: 0.24rem; break-inside: avoid; page-break-inside: avoid; }
-    .entry-primary { min-width: 0; }
-    .entry-meta { color: var(--muted); font-size: 0.84rem; font-weight: 500; justify-self: end; white-space: nowrap; }
+    .entry-primary { flex: 1 1 auto; }
+    .entry-meta { color: var(--muted); font-size: 0.84rem; font-weight: 500; }
     .inline-lines { display: grid; gap: 0.1rem; }
     .inline-lines p { line-height: 1.32; }
     .inline-lines strong { color: var(--ink); font-weight: 700; }
@@ -1885,9 +1893,10 @@ export function renderResumeTemplateHtml(
     .skill-groups { display: grid; gap: 0.26rem; }
     .skill-group { display: grid; gap: 0.12rem; }
     .skill-group-label { font-size: 0.72rem; line-height: 1.1; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
-    .skill-pill-list { list-style: none; padding-left: 0; display: flex; flex-wrap: wrap; gap: 0.08rem 0.26rem; }
-    .skill-pill-list li { padding: 0; font-size: 0.81rem; line-height: 1.25; }
-    .skill-pill-list li:not(:last-child)::after { content: ','; }
+    /* Inline boxes keep each skill together while letting the line breaker
+       use the spaces between them to avoid a lone skill on the last line. */
+    .skill-pill-list { list-style: none; padding-left: 0; display: block; font-size: 0.81rem; line-height: 1.25; text-wrap: pretty; }
+    .skill-pill-list li { display: inline-block; max-width: 100%; padding: 0; font-size: inherit; line-height: inherit; }
     .body-grid { display: grid; grid-template-columns: 1fr; }
     .body-grid-classic { gap: 0.62rem; margin-top: 0.68rem; }
     .body-grid-compact { gap: 0.5rem; margin-top: 0.58rem; }
@@ -1906,25 +1915,25 @@ export function renderResumeTemplateHtml(
     .theme-timeline_longform { --accent: var(--resume-longform-accent); --line: var(--resume-longform-line); --surface: var(--resume-longform-surface); }
     .theme-career_pivot { --accent: var(--resume-pivot-accent); --line: var(--resume-pivot-line); --surface: var(--resume-pivot-surface); }
     .theme-classic_ats .name { font-family: Georgia, 'Times New Roman', serif; font-size: 1.82rem; font-weight: 600; letter-spacing: -0.01em; }
-    .theme-classic_ats h3 { color: var(--ink); letter-spacing: 0.06em; }
+    .theme-classic_ats h3 { color: var(--ink); }
     .theme-classic_ats .header { border-top: 1px solid var(--ink); padding-top: 0.16rem; border-bottom-color: var(--ink); }
     .theme-compact_exec .name { letter-spacing: -0.035em; }
-    .theme-compact_exec h3 { border-bottom: 0; border-left: 0.035in solid var(--accent); padding: 0 0 0 0.12rem; letter-spacing: 0.09em; }
+    .theme-compact_exec h3 { border-bottom: 0; border-left: 0.035in solid var(--accent); padding: 0 0 0 0.12rem; }
     .theme-compact_exec .section-cluster { gap: 0.3rem; }
     .theme-modern_split .name { font-size: 1.92rem; letter-spacing: -0.04em; }
-    .theme-modern_split h3 { border-bottom: 0; border-left: 0.04in solid var(--accent); padding: 0 0 0 0.14rem; letter-spacing: 0.1em; }
+    .theme-modern_split h3 { border-bottom: 0; border-left: 0.04in solid var(--accent); padding: 0 0 0 0.14rem; }
     .theme-technical_matrix .name { font-size: 1.62rem; letter-spacing: -0.015em; }
-    .theme-technical_matrix h3 { color: var(--accent); border-bottom: 2px solid var(--accent); font-size: 0.72rem; letter-spacing: 0.04em; }
+    .theme-technical_matrix h3 { color: var(--accent); border-bottom: 2px solid var(--accent); font-size: 0.72rem; }
     .theme-technical_matrix .skill-pill-list li { font-size: 0.79rem; }
     .theme-technical_matrix .skill-group { border-top: 1px solid var(--line); padding-top: 0.12rem; }
     .theme-project_showcase .name { font-size: 1.96rem; letter-spacing: -0.04em; }
-    .theme-project_showcase h3 { border-top: 1px solid var(--accent); border-bottom: 0; padding-top: 0.1rem; padding-bottom: 0; letter-spacing: 0.04em; }
+    .theme-project_showcase h3 { border-top: 1px solid var(--accent); border-bottom: 0; padding-top: 0.1rem; padding-bottom: 0; }
     .theme-project_showcase .section-project-spotlight .entry-block:first-of-type { margin-top: 0; }
     .theme-credentials_focus .name { font-family: Georgia, 'Times New Roman', serif; font-size: 1.8rem; font-weight: 600; letter-spacing: -0.01em; }
-    .theme-credentials_focus h3 { font-family: Georgia, 'Times New Roman', serif; color: var(--accent); font-size: 0.82rem; letter-spacing: 0.045em; text-transform: none; border-bottom-color: var(--accent); }
-    .theme-timeline_longform h3 { color: var(--ink); border-bottom: 0; border-top: 1px solid var(--ink); padding: 0.1rem 0 0; letter-spacing: 0.07em; }
+    .theme-credentials_focus h3 { font-family: Georgia, 'Times New Roman', serif; color: var(--accent); font-size: 0.82rem; text-transform: none; border-bottom-color: var(--accent); }
+    .theme-timeline_longform h3 { color: var(--ink); border-bottom: 0; border-top: 1px solid var(--ink); padding: 0.1rem 0 0; }
     .theme-career_pivot .name { font-size: 1.84rem; }
-    .theme-career_pivot h3 { color: var(--accent); border-bottom: 0; border-left: 0.045in solid var(--accent); padding: 0 0 0 0.14rem; letter-spacing: 0.08em; }
+    .theme-career_pivot h3 { color: var(--accent); border-bottom: 0; border-left: 0.045in solid var(--accent); padding: 0 0 0 0.14rem; }
     .page-compact .name { font-size: 1.54rem; }
     .page-compact .headline { font-size: 0.9rem; }
     .page-compact p, .page-compact li { font-size: 0.84rem; line-height: 1.3; }
@@ -2084,7 +2093,6 @@ export function renderResumeTemplateHtml(
     .catalog-body-panel .section-credential-spotlight-surface { padding: 0.11in 0.12in; }
     .catalog-body-panel .entry-block { gap: 0.12rem; margin-top: 0.16rem; }
     .catalog-body-panel .skill-groups { gap: 0.18rem; }
-    .catalog-body-panel .skill-pill-list { gap: 0.12rem; }
     .catalog-body-panel .skill-pill-list li,
     .catalog-body-panel .meta-pill-list li { padding: 0.06rem 0.3rem; }
     .catalog-body-panel h3 { margin-bottom: 0.18rem; }

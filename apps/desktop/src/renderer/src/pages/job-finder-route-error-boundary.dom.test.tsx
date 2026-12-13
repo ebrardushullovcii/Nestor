@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createMemoryRouter,
+  Link,
+  RouterProvider,
+  useLocation,
+} from "react-router-dom";
 import { JobFinderRouteErrorBoundary } from "./job-finder-route-error-boundary";
+import { JobFinderKeptRoutesOutlet } from "./job-finder-kept-routes";
 
 // jsdom's AbortController produces cross-realm signals that Node's Request
 // rejects, and react-router builds one Request per navigation. Strip the
@@ -47,7 +53,64 @@ function renderBoundaryError(error: unknown) {
   render(<RouterProvider router={router} />);
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("retries only the failed kept screen and preserves the other list and URL", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  let broken = true;
+  function Recoverable() {
+    const location = useLocation();
+    if (broken) throw new Error("Temporary failure");
+    return <p>Recovered {location.search}</p>;
+  }
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/job-finder",
+        element: (
+          <>
+            <Link to="/job-finder/discovery?term=remote">Find jobs</Link>
+            <Link to="/job-finder/review-queue">Shortlisted</Link>
+            <JobFinderKeptRoutesOutlet
+              context={null}
+              fallback={null}
+              readyMarker={null}
+            />
+          </>
+        ),
+        children: [
+          { path: "review-queue", element: <input aria-label="Draft" /> },
+          {
+            path: "discovery",
+            element: <Recoverable />,
+            errorElement: <JobFinderRouteErrorBoundary scope="route" />,
+          },
+        ],
+      },
+    ],
+    { initialEntries: ["/job-finder/review-queue"] },
+  );
+  render(<RouterProvider router={router} />);
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "keep me" },
+  });
+  fireEvent.click(screen.getByText("Find jobs"));
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  broken = false;
+  fireEvent.click(retry);
+  expect(await screen.findByText("Recovered ?term=remote")).toBeTruthy();
+  fireEvent.click(screen.getByText("Shortlisted"));
+  expect(await screen.findByRole("textbox")).toHaveProperty("value", "keep me");
+});
 
 describe("JobFinderRouteErrorBoundary stale bundle recovery", () => {
   it("routes dynamic-import fetch failures to the app-updated recovery state", () => {
@@ -58,6 +121,7 @@ describe("JobFinderRouteErrorBoundary stale bundle recovery", () => {
     );
 
     expect(screen.getByText("App updated")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(
       screen.getByRole("heading", {
         level: 1,

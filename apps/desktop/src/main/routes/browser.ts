@@ -45,7 +45,7 @@ export function registerBrowserRoutes(ipc: IpcMain): void {
       { savePageJobs },
       { startJobFinderRuntime },
     ] = await Promise.all([
-      import("@nestor/job-finder"),
+      import("../services/job-finder/browser-page-job"),
       import("@nestor/job-finder/job-commands"),
       import("../services/job-finder/runtime"),
     ]);

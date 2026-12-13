@@ -1,4 +1,9 @@
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
+import {
+  APIConnectionError,
+  APIError,
+  APIUserAbortError,
+} from "@anthropic-ai/sdk/core/error";
 import { transformJSONSchema } from "@anthropic-ai/sdk/lib/transform-json-schema";
 import type {
   BetaContentBlockParam,
@@ -683,6 +688,10 @@ export async function streamMessagesAttempt(input: {
         !/^(authorization|x-api-key|content-type|accept)$/iu.test(name),
     ),
   );
+  // Job Finder starts the shared transport even with no Messages work.
+  // Only a Messages request needs the SDK client and its resource modules.
+  const { default: Anthropic } = await import("@anthropic-ai/sdk");
+  input.signal.throwIfAborted();
   const client = new Anthropic({
     apiKey: apiKeyFromHeaders(input.headers),
     baseURL: messagesSdkBaseUrl(input.url),
@@ -774,10 +783,10 @@ export function describeMessagesError(error: unknown):
   | { kind: "network"; message: string }
   | { kind: "abort" }
   | null {
-  if (error instanceof Anthropic.APIUserAbortError) return { kind: "abort" };
-  if (error instanceof Anthropic.APIConnectionError)
+  if (error instanceof APIUserAbortError) return { kind: "abort" };
+  if (error instanceof APIConnectionError)
     return { kind: "network", message: error.message };
-  if (!(error instanceof Anthropic.APIError)) return null;
+  if (!(error instanceof APIError)) return null;
   const body = isRecord(error.error) ? error.error : null;
   const detail = body && isRecord(body.error) ? body.error : body;
   const type = typeof detail?.type === "string" ? detail.type : null;

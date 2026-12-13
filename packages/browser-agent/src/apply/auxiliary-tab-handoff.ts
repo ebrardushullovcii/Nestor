@@ -27,7 +27,6 @@ import type {
   ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
-  ApplyProposal,
 } from "./types";
 
 const SESSION_SUBSTEP_PATH_RE =
@@ -627,29 +626,29 @@ export function reconcileReviewFormBucket(input: {
 export function recordBucketFilledWrite(input: {
   bucket: ReviewFormBucket;
   filledLog: ApplyAgentResult["filled"];
-  before: ApplyFormObservation;
+  observation: ApplyFormObservation;
   control: ApplyFormControl | undefined;
   fieldKey: string;
   entry: ApplyAgentResult["filled"][number];
-  proposal: ApplyProposal;
+  deliberatelyCleared: boolean;
   nonReadable: boolean;
   onWriteAccepted?: () => void;
 }): void {
   const {
     bucket,
     filledLog,
-    before,
+    observation,
     control,
     fieldKey,
     entry,
-    proposal,
+    deliberatelyCleared,
     nonReadable,
     onWriteAccepted,
   } = input;
   if (
     control &&
     (!isApplicantAnswerControl(control) ||
-      isBackingChoiceControl(control, before.controls))
+      isBackingChoiceControl(control, observation.controls))
   ) {
     return;
   }
@@ -658,9 +657,6 @@ export function recordBucketFilledWrite(input: {
   filledLog.push(entry);
   const resolvedLabel = latest?.label ?? entry.label;
   const normalizedResolvedLabel = normalizeFormQuestionPrompt(resolvedLabel);
-  const deliberatelyCleared =
-    (proposal.tool === "type" && !proposal.text.trim()) ||
-    (proposal.tool === "set_checkbox" && !proposal.checked);
   if (deliberatelyCleared) {
     bucket.postSendClearedFieldKeys.add(fieldKey);
     if (normalizedResolvedLabel) {

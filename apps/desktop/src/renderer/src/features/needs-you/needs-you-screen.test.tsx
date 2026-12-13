@@ -28,6 +28,7 @@ import { ProfileAnswersTab } from "./profile-answers-tab";
 import { createNeedsYouTriageRunner } from "../../../../main/routes/needs-you-triage";
 import { SourceNeedPane } from "./source-need-pane";
 import { workThrough } from "./work-through";
+import { itemDetailsRoute } from "./triage-format";
 import {
   createJobSitesStore,
   createProfileStore,
@@ -721,6 +722,173 @@ it("leads a site sign-in with the site and recorded step, and says when the reco
   );
 });
 
+it("answers a shared question only for the role opened from another screen", async () => {
+  const start = useWorkbench();
+  const common = ask(0);
+  expect(ask(1).id).toBe(common.id);
+  expect(ask(2).id).toBe(common.id);
+  const target = claimed[1]!;
+  show(itemDetailsRoute(common.id, target.id));
+  const field = await screen.findByRole("textbox", { name: common.prompt });
+  expect(screen.queryByText("Save this answer for next time")).toBeNull();
+  const heading = document.querySelector("[data-needs-question-header]");
+  expect(heading?.textContent).toContain("Engineer 1 at Employer 1");
+  expect(heading?.textContent).not.toContain("Engineer 0");
+  expect(
+    document.querySelector("[data-action-needed]")?.textContent,
+  ).not.toContain(common.prompt);
+  expect(screen.getByRole("combobox", { name: "Role" })).toHaveProperty(
+    "value",
+    String(target.id),
+  );
+  fireEvent.change(field, { target: { value: "Six weeks" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith(true));
+  expect(
+    applications.needsYou.details(common.id)?.applications.map((a) => a.id),
+  ).toEqual([claimed[0]!.id, claimed[2]!.id]);
+  expect(applications.needsYou.forApplication(target.id)).toHaveLength(0);
+  expect(applications.needsYou.findAnswer(common.key)).toBeNull();
+});
+
+it("does not offer to answer another role when the linked one has moved on", async () => {
+  useWorkbench();
+  const common = ask(0);
+  show(itemDetailsRoute(common.id, claimed[1]!.id));
+  await screen.findByText(
+    /This application is no longer waiting for this answer/,
+  );
+  expect(screen.queryByRole("textbox", { name: common.prompt })).toBeNull();
+  expect(
+    screen
+      .getByRole("link", { name: "See who still needs an answer" })
+      .getAttribute("href"),
+  ).toBe(itemDetailsRoute(common.id));
+});
+
+it("keeps the uncertain receipt list available without covering a linked task", async () => {
+  const task = ask(0);
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: ({ state }: { state: string }) =>
+        Promise.resolve({
+          rows:
+            state === "uncertain"
+              ? [{ ...claimed[2]!, state, uncertainSendCount: 1 }]
+              : [],
+          nextCursor: null,
+        }),
+    },
+  });
+  show(itemDetailsRoute(task.id, claimed[0]!.id));
+  await screen.findByRole("textbox", { name: task.prompt });
+  const card = await screen.findByRole("region", {
+    name: "Check uncertain sends",
+  });
+  const toggle = within(card).getByRole("button", { name: "Show receipts" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  expect(
+    within(card).getByRole("button", { name: "Check with AI" }),
+  ).toBeTruthy();
+  fireEvent.click(within(card).getByRole("button", { name: "Hide receipts" }));
+  expect(
+    within(card).queryByRole("button", { name: "Check with AI" }),
+  ).toBeNull();
+});
+
+it("opens a shared upload on the exact role and keeps the file there after leaving All items", async () => {
+  useWorkbench();
+  const upload = ask(0, "portfolio", "Portfolio — upload failed", "file");
+  expect(ask(1, "portfolio", upload.prompt, "file").id).toBe(upload.id);
+  const target = claimed[1]!;
+  const importCandidateAsset = vi.fn().mockResolvedValue({
+    status: "imported",
+    asset: { id: "test-pdf", originalName: "sample.pdf" },
+  });
+  const openApplication = vi
+    .fn()
+    .mockResolvedValue({ opened: true, retained: true });
+  Object.assign(window.nestor, {
+    jobFinder: { importCandidateAsset, openApplication },
+  });
+  const view = show(
+    `/job-finder/actions?view=application&applicationId=${target.id}`,
+  );
+  fireEvent.click(await screen.findByRole("link", { name: upload.prompt }));
+  const role = await screen.findByRole("combobox", { name: "Role" });
+  expect(role).toHaveProperty("value", String(target.id));
+  fireEvent.click(screen.getByRole("button", { name: "Open application" }));
+  await waitFor(() =>
+    expect(openApplication).toHaveBeenCalledWith({ id: target.id }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Choose a file" }));
+  await screen.findByText("Use sample.pdf");
+  expect(importCandidateAsset.mock.calls).toMatchObject([
+    [{ forJob: { jobId: String(target.jobId) } }],
+  ]);
+  view.unmount();
+  await waitFor(() =>
+    expect(
+      applications.needsYou.details(upload.id)?.draft?.workbench
+        ?.applicationIds,
+    ).toEqual([target.id]),
+  );
+  const other = show(
+    `/job-finder/actions?view=application&applicationId=${claimed[0]!.id}`,
+  );
+  fireEvent.click(await screen.findByRole("link", { name: upload.prompt }));
+  const saved = await screen.findByRole("link", {
+    name: "Review saved selection",
+  });
+  expect(screen.queryByText("Use sample.pdf")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Save and continue" }),
+  ).toBeNull();
+  fireEvent.click(saved);
+  await screen.findByText("Use sample.pdf");
+  other.unmount();
+  show();
+  expect(await screen.findByRole("combobox", { name: "Role" })).toHaveProperty(
+    "value",
+    String(target.id),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await waitFor(() =>
+    expect(applications.getApplication(target.id)?.state).toBe("queued"),
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
+  expect(applications.needsYou.details(upload.id)?.draft).toBeNull();
+  expect(
+    applications.needsYou.fieldAnswer(target.id, "portfolio")?.answer,
+  ).toContain("test-pdf");
+  expect(applications.needsYou.counts().saved).toBe(0);
+});
+
+it("waits for the exact role on a shared page handoff, and continues only that role", async () => {
+  useWorkbench();
+  const step = ask(
+    0,
+    "step_handover",
+    'Press "Continue" on the site, then continue',
+  );
+  expect(ask(1, "step_handover", step.prompt).id).toBe(step.id);
+  show();
+  const press = await screen.findByRole("button", {
+    name: "I pressed it, continue",
+  });
+  expect(press).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByRole("combobox", { name: "Role" }), {
+    target: { value: String(claimed[1]!.id) },
+  });
+  fireEvent.click(press);
+  await waitFor(() =>
+    expect(applications.getApplication(claimed[1]!.id)?.state).toBe("queued"),
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
+  expect(applications.needsYou.details(step.id)?.draft).toBeNull();
+});
+
 it("lets the person say a failed upload is attached on the site, which continues the form", async () => {
   const task = ask(0, "upload-repair", "Resume — upload failed", "file");
   show();
@@ -1380,20 +1548,20 @@ it("lists filled forms under their own group, and says so when nothing is blocke
       { exact: false },
     ),
   ).toBeTruthy();
-  // Its own collection, beside a count that agrees with the tab.
+  // Count forms alongside tasks, including when the task list is empty.
   expect(screen.getByText("Ready to send · 1")).toBeTruthy();
-  expect(screen.getByText("Nothing needs you · 1 ready to send")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "All items 0" })).toBeTruthy();
+  expect(screen.getByText("1 item · 1 ready to send")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "All items 1" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Review and send" }));
   await waitFor(() => expect(openApplication).toHaveBeenCalledWith({ id: 31 }));
   openApplication.mockClear();
-  // A question appears: the form stays listed below, not counted.
+  // A question appears alongside the existing form.
   act(() => {
     ask(0);
   });
   await screen.findByText("What is your notice period?");
   expect(screen.getByText("Ready to send · 1")).toBeTruthy();
-  expect(screen.getByText("1 item needs you · 1 ready to send")).toBeTruthy();
+  expect(screen.getByText("2 items · 1 ready to send")).toBeTruthy();
   expect(screen.queryByText(/Nothing is blocked/)).toBeNull();
 });
 
@@ -1409,6 +1577,16 @@ it("shows the Ready form it picks in the details, never the item picked before i
     Promise.resolve({ opened: true, retained: true }),
   );
   const tracker = createTrackerCommandRunner(jobs);
+  const getApplicationDetails = vi.fn(({ id }: { id: number }) =>
+    Promise.resolve({
+      application: applications.getApplication(id)!,
+      summary: null,
+      detail: null,
+      resumeFileName: null,
+      reviewCard: null,
+      receipt: null,
+    } satisfies ApplicationDetails),
+  );
   Object.assign(window.nestor, {
     tracker: { run: tracker, exportCsv: vi.fn() },
     jobFinder: {
@@ -1416,15 +1594,7 @@ it("shows the Ready form it picks in the details, never the item picked before i
         Promise.resolve(applications.listApplications(input)),
       applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
         Promise.resolve(applications.forJobs(jobIds)),
-      getApplicationDetails: ({ id }: { id: number }) =>
-        Promise.resolve({
-          application: applications.getApplication(id)!,
-          summary: null,
-          detail: null,
-          resumeFileName: null,
-          reviewCard: null,
-          receipt: null,
-        } satisfies ApplicationDetails),
+      getApplicationDetails,
       openApplication,
       onApplicationsChange: () => () => undefined,
     },
@@ -1435,11 +1605,20 @@ it("shows the Ready form it picks in the details, never the item picked before i
   await waitFor(() =>
     expect(pane().textContent).toContain("What is your notice period?"),
   );
-  fireEvent.click(
-    await screen.findByRole("button", { name: /Engineer 2.*Employer 2/ }),
-  );
+  const ready = await screen.findByRole("button", {
+    name: /Engineer 2.*Employer 2/,
+  });
+  expect(getApplicationDetails).not.toHaveBeenCalledWith({
+    id: readyApplication.id,
+  });
+  fireEvent.click(ready);
   // The details are the Ready form's, with its own Send and Open.
   await waitFor(() => expect(pane().textContent).toContain("Engineer 2"));
+  await waitFor(() =>
+    expect(getApplicationDetails).toHaveBeenCalledWith({
+      id: readyApplication.id,
+    }),
+  );
   expect(pane().textContent).not.toContain("What is your notice period?");
   expect(
     within(pane()).getByRole("button", { name: /Open application/ }),
@@ -1963,6 +2142,36 @@ it("falls back to same-origin reviewCard.pageUrl for legacy CAPTCHA cards saved 
   expect(urlLink.getAttribute("data-captcha-form-link")).toBe(fullFormUrl);
 });
 
+it("groups historical send checks by application and keeps stopped and closed rows visible", async () => {
+  const rows = [
+    { ...claimed[0]!, state: "stopped", uncertainSendCount: 1 },
+    { ...claimed[1]!, state: "closed", uncertainSendCount: 3 },
+  ];
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: ({ state }: { state: string }) =>
+        Promise.resolve({
+          rows: state === "uncertain" ? rows : [],
+          nextCursor: null,
+        }),
+    },
+  });
+  show();
+  const card = await screen.findByRole("region", {
+    name: "Check uncertain sends",
+  });
+  expect(
+    within(card).getByText("Check uncertain sends (4 across 2 applications)"),
+  ).toBeTruthy();
+  expect(within(card).getByText("Stopped · 1 unconfirmed send")).toBeTruthy();
+  expect(
+    within(card).getByText("Posting closed · 3 unconfirmed sends"),
+  ).toBeTruthy();
+  expect(
+    within(card).getAllByRole("button", { name: "Open in Applications" }),
+  ).toHaveLength(2);
+});
+
 it("surfaces unsettled uncertain sends in Needs you and settles them without resending", async () => {
   const uncertainRows = [
     {
@@ -2265,7 +2474,7 @@ it("shows employer grouping pills and filters unresolved tasks by ?employer=", a
   show("/job-finder/actions?employer=OpenAI");
 
   const openAiPill = await screen.findByRole("button", {
-    name: "OpenAI · 1 (1)",
+    name: "OpenAI · 1 step",
   });
   expect(openAiPill.getAttribute("aria-pressed")).toBe("true");
   expect(
@@ -2322,7 +2531,227 @@ function request(
   return result.task;
 }
 
-it("opens on the workbench with Answer once, Do on a page and Write or upload, and links Saved answers to Profile", async () => {
+it("answers differently worded cards together for just the checked roles with one Undo", async () => {
+  const start = useWorkbench();
+  ask(0, "office", "Can you be onsite four days?", "boolean");
+  ask(1, "office", "Can you be onsite four days?", "boolean");
+  ask(
+    2,
+    "schedule",
+    "Can you work from the office Monday through Thursday?",
+    "boolean",
+  );
+  show("/job-finder/actions");
+  const region = within(
+    await screen.findByRole("region", { name: "Answer once" }),
+  );
+  for (const pick of region.getAllByRole("checkbox", { name: /^Select /u }))
+    fireEvent.click(pick);
+  fireEvent.click(screen.getByRole("button", { name: "Answer together" }));
+  const modal = within(await screen.findByRole("dialog"));
+  fireEvent.click(await modal.findByRole("checkbox", { name: /Employer 1/u }));
+  fireEvent.click(modal.getByRole("button", { name: "Yes" }));
+  fireEvent.click(modal.getByRole("button", { name: "Save and continue (2)" }));
+  const states = () =>
+    claimed.map((a) => applications.getApplication(a.id)?.state);
+  await waitFor(() =>
+    expect(states()).toEqual(["queued", "needs_you", "queued"]),
+  );
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(applications.needsYou.findAnswer("office")).toBeNull();
+  expect(applications.needsYou.findAnswer("schedule")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(states()).toEqual(["needs_you", "needs_you", "needs_you"]),
+  );
+  expect(applications.needsYou.waitingQuestions()).toHaveLength(3);
+});
+
+it("keeps both forms waiting if a shared option is missing and lets me correct it in place", async () => {
+  const start = useWorkbench();
+  request(0, {
+    key: "onsite",
+    prompt: "How many onsite days?",
+    input: "choice",
+    options: ["1", "2", "3"],
+  });
+  request(1, {
+    key: "inOffice",
+    prompt: "Days per week in the office?",
+    input: "choice",
+    options: ["4", "5", "3"],
+  });
+  show("/job-finder/actions");
+  const region = within(
+    await screen.findByRole("region", { name: "Answer once" }),
+  );
+  for (const pick of region.getAllByRole("checkbox", { name: /^Select /u }))
+    fireEvent.click(pick);
+  fireEvent.click(screen.getByRole("button", { name: "Answer together" }));
+  const modal = within(await screen.findByRole("dialog"));
+  const first = await modal.findByRole("button", { name: /^(1|4)$/u });
+  fireEvent.click(first);
+  const save = () =>
+    fireEvent.click(
+      modal.getByRole("button", { name: "Save and continue (2)" }),
+    );
+  save();
+  const issue = await modal.findByRole("alert");
+  expect(issue.textContent).toContain("Nothing saved this time");
+  expect(issue.textContent).toContain(
+    first.textContent === "1" ? "Employer 1" : "Employer 0",
+  );
+  expect(first.getAttribute("aria-pressed")).toBe("true");
+  expect(applications.needsYou.waitingQuestions()).toHaveLength(2);
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(modal.getByRole("button", { name: "3" }));
+  expect(modal.queryByRole("alert")).toBeNull();
+  save();
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  expect(applications.needsYou.waitingQuestions()).toHaveLength(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(applications.needsYou.waitingQuestions()).toHaveLength(2),
+  );
+});
+
+it("offers per-role answers for one question shared by several jobs", async () => {
+  const start = useWorkbench();
+  const prompt = "Can you travel to this office?";
+  ask(0, "office", prompt, "boolean");
+  ask(1, "office", prompt, "boolean");
+  const other = ask(2, "hours", "Can you work this shift?", "boolean");
+  show("/job-finder/actions");
+  const region = within(
+    await screen.findByRole("region", { name: "Answer once" }),
+  );
+  const pick = (name: string) =>
+    fireEvent.click(region.getByRole("checkbox", { name: `Select ${name}` }));
+  pick(other.prompt);
+  const action = () =>
+    screen.queryByRole("button", { name: "Answer together" });
+  expect(action()).toBeNull();
+  pick(other.prompt);
+  pick(prompt);
+  expect(action()).toBeTruthy();
+  fireEvent.click(action()!);
+  const modal = within(await screen.findByRole("dialog"));
+  fireEvent.click(await modal.findByRole("button", { name: "Yes" }));
+  fireEvent.click(
+    modal.getByRole("button", { name: /Edit separately.*Employer 1/u }),
+  );
+  const second = within(modal.getByRole("group", { name: /Employer 1/u }));
+  fireEvent.click(second.getByRole("button", { name: "No" }));
+  expect(modal.getAllByText(prompt)).toHaveLength(1);
+  expect(modal.getByText("1 shared · 1 separate · 0 unchecked")).toBeTruthy();
+  fireEvent.click(modal.getByRole("button", { name: "Save and continue (2)" }));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  const memory = applications.needsYou;
+  expect(claimed.map((a) => memory.answeredFields(a.id)[0]?.answer)).toEqual([
+    "Yes",
+    "No",
+    undefined,
+  ]);
+  expect(memory.counts().saved).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(memory.waitingQuestions()).toHaveLength(3));
+});
+
+it("repairs just the conflicting answer when two employers have no choice in common", async () => {
+  const start = useWorkbench();
+  request(0, {
+    key: "onsite",
+    prompt: "How many onsite days?",
+    input: "choice",
+    options: ["1", "2"],
+  });
+  request(1, {
+    key: "otherOffice",
+    prompt: "Days per week in the office?",
+    input: "choice",
+    options: ["4", "5"],
+  });
+  show("/job-finder/actions");
+  const region = within(
+    await screen.findByRole("region", { name: "Answer once" }),
+  );
+  for (const pick of region.getAllByRole("checkbox", { name: /^Select /u }))
+    fireEvent.click(pick);
+  fireEvent.click(screen.getByRole("button", { name: "Answer together" }));
+  const modal = within(await screen.findByRole("dialog"));
+  const first = await modal.findByRole("button", { name: /^(1|4)$/u });
+  fireEvent.click(first);
+  const save = modal.getByRole("button", { name: "Save and continue (2)" });
+  fireEvent.click(save);
+  expect((await modal.findByRole("alert")).textContent).toContain(
+    "Nothing saved",
+  );
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(modal.getByRole("button", { name: "Edit this answer" }));
+  const other = modal.getByRole("button", {
+    name: first.textContent === "1" ? "4" : "1",
+  });
+  expect(document.activeElement).toBe(other);
+  fireEvent.click(other);
+  expect(first.getAttribute("aria-pressed")).toBe("true");
+  expect(other.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(save);
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  const memory = applications.needsYou;
+  expect(memory.answeredFields(claimed[0]!.id)[0]?.answer).toBe("1");
+  expect(memory.answeredFields(claimed[1]!.id)[0]?.answer).toBe("4");
+  expect(memory.counts().saved).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(memory.waitingQuestions()).toHaveLength(2));
+});
+
+it("keeps individual replies separate even for two roles sharing one card", async () => {
+  const start = useWorkbench();
+  ask(0, "days", "How many days?");
+  ask(1, "days", "How many days?");
+  ask(2, "otherDays", "Days per week?");
+  show("/job-finder/actions");
+  await screen.findByRole("region", { name: "Write or upload" });
+  for (const pick of screen.getAllByRole("checkbox", { name: /^Select /u }))
+    fireEvent.click(pick);
+  fireEvent.click(screen.getByRole("button", { name: "Answer together" }));
+  const modal = within(await screen.findByRole("dialog"));
+  const shared = await modal.findByRole("textbox", { name: "Shared answer" });
+  fireEvent.change(shared, { target: { value: "Two" } });
+  const separate = () =>
+    modal.getByRole("button", { name: /Edit separately.*Employer 1/u });
+  fireEvent.click(separate());
+  const edit = () => modal.getByRole("textbox", { name: /Employer 1/u });
+  expect((edit() as HTMLTextAreaElement).value).toBe("Two");
+  fireEvent.change(edit(), { target: { value: "Three" } });
+  const checked = modal.getByRole("checkbox", { name: /Employer 1/u });
+  fireEvent.click(checked);
+  fireEvent.change(shared, { target: { value: "One" } });
+  fireEvent.click(checked);
+  expect((edit() as HTMLTextAreaElement).value).toBe("Three");
+  fireEvent.click(
+    modal.getByRole("button", { name: /Use shared answer.*Employer 1/u }),
+  );
+  expect(modal.queryByRole("textbox", { name: /Employer 1/u })).toBeNull();
+  fireEvent.click(separate());
+  fireEvent.change(edit(), { target: { value: "" } });
+  const save = modal.getByRole("button", { name: "Save and continue (3)" });
+  expect(save.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(edit(), { target: { value: "Four" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  const memory = applications.needsYou;
+  expect(claimed.map((a) => memory.answeredFields(a.id)[0]?.answer)).toEqual([
+    "One",
+    "Four",
+    "One",
+  ]);
+  expect(memory.counts().saved).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(memory.waitingQuestions()).toHaveLength(3));
+});
+
+it("opens on the workbench with Answer once, Browser steps and Write or upload, and links Saved answers to Profile", async () => {
   useWorkbench();
   ask(0);
   ask(1);
@@ -2338,13 +2767,15 @@ it("opens on the workbench with Answer once, Do on a page and Write or upload, a
   const card = within(answerOnce).getByRole("article", {
     name: "What is your notice period?",
   });
-  expect(card.textContent).toMatch(/Unlocks 2 · Employer [01], Employer [01]/u);
+  expect(card.textContent).toMatch(
+    /2 applications can continue · Employer [01], Employer [01]/u,
+  );
   expect(
     within(card)
-      .getByRole("button", { name: "Profile & all sites" })
+      .getByRole("button", { name: "All sites" })
       .getAttribute("aria-pressed"),
   ).toBe("true");
-  const onPage = screen.getByRole("region", { name: "Do on a page" });
+  const onPage = screen.getByRole("region", { name: "Browser steps" });
   expect(within(onPage).getByText(/Blocking 1 queued job at Employer 2/u));
   expect(
     within(onPage).getByRole("button", { name: "Open page" }),
@@ -2357,6 +2788,408 @@ it("opens on the workbench with Answer once, Do on a page and Write or upload, a
   expect(screen.getByRole("button", { name: "Saved answers" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /^All items/u }));
   await screen.findByRole("list", { name: "Things needing you" });
+});
+
+it("answers a shared field for selected applications without copying private answers or opting in another role", async () => {
+  const start = useWorkbench();
+  const common = ask(0);
+  expect(ask(1).id).toBe(common.id);
+  expect(ask(2).id).toBe(common.id);
+  const privateOne = request(0, {
+    key: "why",
+    prompt: "Why this position?",
+    answerScope: "employer",
+  });
+  const [one, two, three] = claimed;
+  show(`/job-finder/actions?view=application&applicationId=${one!.id}`);
+  const name = common.prompt;
+  const box = await screen.findByRole("textbox", { name });
+  fireEvent.change(box, { target: { value: "Two weeks" } });
+  fireEvent.change(screen.getByRole("textbox", { name: privateOne.prompt }), {
+    target: { value: "Private response" },
+  });
+  fireEvent.click(screen.getByText("Also answer for other roles (2)"));
+  const pick = () =>
+    screen.getByRole("checkbox", { name: /Employer 1.*Engineer 1/u });
+  expect(pick().getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(pick());
+  expect(
+    screen.getByRole("button", {
+      name: "Save 2 answers for 2 roles and continue",
+    }),
+  ).toBeTruthy();
+  fireEvent.change(box, { target: { value: "" } });
+  fireEvent.change(box, { target: { value: "Four weeks" } });
+  fireEvent.click(screen.getByText("Also answer for other roles (2)"));
+  expect(pick().getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(pick());
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Save 2 answers for 2 roles and continue",
+    }),
+  );
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  const memory = applications.needsYou;
+  expect(
+    memory
+      .answeredFields(one!.id)
+      .map((r) => r.answer)
+      .sort(),
+  ).toEqual(["Four weeks", "Private response"]);
+  expect(memory.answeredFields(two!.id).map((r) => r.answer)).toEqual([
+    "Four weeks",
+  ]);
+  expect(memory.answeredFields(three!.id)).toEqual([]);
+  expect(memory.counts().saved).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(applications.getApplication(two!.id)?.state).toBe("needs_you"),
+  );
+  expect(memory.details(common.id)?.draft?.workbench?.applicationIds).toEqual([
+    one!.id,
+  ]);
+});
+
+it("answers a shared question and a written one together for just the chosen application, with one Undo", async () => {
+  const start = useWorkbench();
+  const common = ask(0);
+  ask(1);
+  const essay = request(0, {
+    key: "why",
+    prompt: "Why this role?",
+    answerScope: "employer",
+  });
+  const one = claimed[0]!;
+  const two = claimed[1]!;
+  const first = show("/job-finder/actions");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "By application" }),
+  );
+  const list = await screen.findByRole("list", {
+    name: "Waiting applications",
+  });
+  expect(within(list).getAllByRole("button")[0]?.textContent).toContain(
+    "Employer 1",
+  );
+  fireEvent.change(
+    screen.getByRole("searchbox", { name: "Find an application" }),
+    { target: { value: "Engineer 0" } },
+  );
+  expect(within(list).getAllByRole("button")).toHaveLength(1);
+  fireEvent.click(within(list).getByRole("button", { name: /Employer 0/u }));
+  fireEvent.change(
+    await screen.findByRole("textbox", { name: common.prompt }),
+    { target: { value: "Three weeks" } },
+  );
+  first.unmount();
+  await waitFor(() =>
+    expect(applications.needsYou.details(common.id)?.draft?.answer).toBe(
+      "Three weeks",
+    ),
+  );
+  expect(start).not.toHaveBeenCalled();
+  show(`/job-finder/actions?view=application&applicationId=${one.id}`);
+  expect(
+    await screen.findByRole("textbox", { name: common.prompt }),
+  ).toHaveProperty("value", "Three weeks");
+  fireEvent.change(screen.getByRole("textbox", { name: essay.prompt }), {
+    target: { value: "Team fit" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Save 2 answers and continue" }),
+  );
+  await waitFor(() => expect(start).toHaveBeenCalledWith(true));
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(applications.getApplication(one.id)?.state).toBe("queued");
+  expect(applications.getApplication(two.id)?.state).toBe("needs_you");
+  expect(
+    applications.needsYou
+      .answeredFields(one.id)
+      .map((row) => row.answer)
+      .sort(),
+  ).toEqual(["Team fit", "Three weeks"]);
+  expect(applications.needsYou.answeredFields(two.id)).toEqual([]);
+  expect(applications.needsYou.counts().saved).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(applications.getApplication(one.id)?.state).toBe("needs_you"),
+  );
+  expect(applications.needsYou.details(essay.id)?.draft?.answer).toBe(
+    "Team fit",
+  );
+  expect(
+    applications.needsYou.details(common.id)?.draft?.workbench?.applicationIds,
+  ).toEqual([one.id]);
+});
+
+it("keeps another role's draft private and lists file and page steps separately from written answers", async () => {
+  useWorkbench();
+  const common = ask(0);
+  ask(1);
+  const upload = ask(1, "sample", "Upload a portfolio", "file");
+  const browser = request(1, {
+    key: "auth",
+    kind: "sign_in",
+    prompt: "Sign in to continue",
+    scope: { siteOrigin: "https://jobs.example.test" },
+  });
+  const parked = ask(1, "rate", "Hourly rate?");
+  applications.needsYou.park({ taskIds: [parked.id], parked: true });
+  applications.needsYou.saveDraft({
+    id: common.id,
+    answer: "Private to Employer 0",
+    revision: 0,
+    remember: false,
+    workbench: {
+      taskIds: [common.id],
+      applicationIds: [claimed[0]!.id],
+      profileTarget: null,
+    },
+  });
+  show(`/job-finder/actions?view=application&applicationId=${claimed[1]!.id}`);
+  expect(await screen.findByText(/draft for another selection/iu)).toBeTruthy();
+  expect(screen.queryByDisplayValue("Private to Employer 0")).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  for (const item of [upload, browser, parked]) {
+    expect(
+      screen
+        .getByRole("link", { name: new RegExp(item.prompt, "u") })
+        .getAttribute("href"),
+    ).toContain(encodeURIComponent(JSON.stringify({ focusId: item.id })));
+  }
+  expect(
+    screen.queryByRole("button", { name: /Save \d+ answers?/u }),
+  ).toBeNull();
+});
+
+it("recovers an unfinished Workbench answer and its selected scope without confirming it or waking Apply", async () => {
+  const start = useWorkbench();
+  const task = request(0, { factKey: "notice" });
+  const essay = request(1, {
+    key: "why",
+    prompt: "Why this team?",
+    answerScope: "employer",
+  });
+  const first = show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: task.prompt });
+  fireEvent.click(
+    within(card).getByRole("button", { name: "Company or role only" }),
+  );
+  fireEvent.change(within(card).getByRole("textbox"), {
+    target: { value: "Six weeks" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: essay.prompt }), {
+    target: { value: "I like the team" },
+  });
+  first.unmount();
+  await waitFor(() =>
+    expect(applications.needsYou.details(task.id)?.draft?.answer).toBe(
+      "Six weeks",
+    ),
+  );
+  expect(applications.needsYou.details(essay.id)?.draft?.answer).toBe(
+    "I like the team",
+  );
+  expect(applications.needsYou.findAnswer(task.key)).toBeNull();
+  expect(start).not.toHaveBeenCalled();
+  show("/job-finder/actions");
+  const restored = await screen.findByRole("article", { name: task.prompt });
+  expect(within(restored).getByRole("textbox")).toHaveProperty(
+    "value",
+    "Six weeks",
+  );
+  expect(
+    within(restored).getByRole("button", {
+      name: "Company or role only",
+      pressed: true,
+    }),
+  ).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: essay.prompt })).toHaveProperty(
+    "value",
+    "I like the team",
+  );
+  fireEvent.click(
+    within(restored).getByRole("button", { name: "Save answer" }),
+  );
+  await waitFor(() => expect(start).toHaveBeenCalledWith(true));
+  expect(applications.needsYou.findAnswer(task.key)).toBeNull();
+  expect(applications.needsYou.details(essay.id)?.draft?.answer).toBe(
+    "I like the team",
+  );
+});
+
+it("parks a shared question directly from All items, keeps a fresh edit and undoes without continuing either form", async () => {
+  const start = useWorkbench();
+  const first = request(0, { factKey: "notice" });
+  expect(request(1, { factKey: "notice" }).id).toBe(first.id);
+  show();
+  const field = await screen.findByRole("textbox", { name: first.prompt });
+  fireEvent.change(field, { target: { value: "After graduation" } });
+  fireEvent.click(screen.getByRole("button", { name: "Park for later" }));
+  await screen.findByRole("button", { name: "Unpark" });
+  expect(applications.needsYou.details(first.id)?.task.parkedAt).toBeTruthy();
+  expect(applications.needsYou.details(first.id)?.draft?.answer).toBe(
+    "After graduation",
+  );
+  expect(screen.getByText(/2 applications are waiting/)).toBeTruthy();
+  const pane = screen.getByRole("region", { name: "Task details" });
+  expect(pane.textContent).not.toContain("ACTION NEEDED");
+  expect(pane.textContent).not.toContain("shown on each");
+  fireEvent.click(
+    within(pane).getByText("Progress and send status for 2 applications"),
+  );
+  const destinations = within(pane)
+    .getAllByRole("link")
+    .map((link) => link.getAttribute("href"));
+  for (const row of claimed.slice(0, 2)) {
+    expect(destinations).toContain(
+      `/job-finder/applications?jobId=${row.jobId}`,
+    );
+  }
+  const list = screen.getByRole("list", { name: "Things needing you" });
+  await waitFor(() => expect(list.textContent).toContain("Parked"));
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByRole("button", { name: "Park for later" });
+  expect(pane.textContent).toContain("ACTION NEEDED");
+  expect(
+    applications.needsYou.details(first.id)?.task.parkedAt,
+  ).toBeUndefined();
+  expect(screen.getByRole("textbox", { name: first.prompt })).toHaveProperty(
+    "value",
+    "After graduation",
+  );
+  expect(applications.needsYou.findAnswer(first.key)).toBeNull();
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("keeps a company-only Workbench draft on its exact role when completed from All items", async () => {
+  const start = useWorkbench();
+  const first = request(0, { factKey: "notice" });
+  const second = request(1, { factKey: "notice" });
+  expect(second.id).toBe(first.id);
+  const chosen = claimed[1]!.id;
+  applications.needsYou.saveDraft({
+    id: first.id,
+    revision: 0,
+    answer: "Three weeks",
+    remember: false,
+    workbench: { applicationIds: [chosen], profileTarget: null },
+  });
+  show();
+  const field = await screen.findByRole("textbox", { name: first.prompt });
+  expect(field).toHaveProperty("value", "Three weeks");
+  fireEvent.change(field, { target: { value: "Four weeks" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await waitFor(() =>
+    expect(
+      applications.needsYou.details(first.id)?.applications.map((a) => a.id),
+    ).toEqual([claimed[0]!.id]),
+  );
+  expect(applications.needsYou.details(first.id)?.draft).toBeNull();
+  expect(applications.needsYou.findAnswer(first.key)).toBeNull();
+  expect(start).toHaveBeenCalledWith(true);
+});
+
+const countryPermission = {
+  key: "permit-de",
+  prompt: "Are you allowed to work here?",
+  input: "boolean" as const,
+  scope: { siteOrigin: "https://jobs.example.test", country: "DE" },
+  askReason: {
+    kind: "no_source" as const,
+    detail: "Permission for this role",
+    eligibilityContext: {
+      kind: "work_authorization" as const,
+      country: "DE",
+      fingerprint: "a".repeat(64),
+      jobId: null,
+    },
+  },
+};
+
+it("offers country-wide reuse explicitly on a single work permission", async () => {
+  request(0, countryPermission);
+  show();
+  const scope = await screen.findByRole("combobox", {
+    name: "Where to reuse this answer",
+  });
+  expect(scope).toHaveProperty("value", "site");
+  fireEvent.change(scope, { target: { value: "global" } });
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await waitFor(() =>
+    expect(
+      applications.needsYou.findAnswer(countryPermission.key, {
+        country: "DE",
+      }),
+    ).toBe("Yes"),
+  );
+  expect(applications.needsYou.findAnswer(countryPermission.key)).toBeNull();
+});
+
+it("shows the country before a one-click workbench answer and saves it across sites only when chosen", async () => {
+  useWorkbench();
+  request(0, { ...countryPermission, answerScope: "global" });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", {
+    name: countryPermission.prompt,
+  });
+  const broad = within(card).getByRole("button", { name: "Every site · DE" });
+  expect(broad.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(broad);
+  expect(
+    within(card).queryByRole("combobox", { name: "Also add to Profile" }),
+  ).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "No" }));
+  await waitFor(() =>
+    expect(
+      applications.needsYou.findAnswer(countryPermission.key, {
+        country: "DE",
+      }),
+    ).toBe("No"),
+  );
+  expect(
+    applications.needsYou.findAnswer(countryPermission.key, { country: "GB" }),
+  ).toBeNull();
+});
+
+it("requires a role or employer before a scoped answer and keeps the other company on the card", async () => {
+  const start = useWorkbench();
+  jobs
+    .sql("UPDATE jobs SET company='Acme' WHERE id IN (?,?)")
+    .run(claimed[0]!.jobId, claimed[1]!.jobId);
+  const task = request(0, { factKey: "notice" });
+  request(1, { factKey: "notice" });
+  request(2, { factKey: "notice" });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: task.prompt });
+  fireEvent.click(
+    within(card).getByRole("button", { name: "Company or role only" }),
+  );
+  expect(within(card).getByRole("textbox").hasAttribute("disabled")).toBe(true);
+  const picker = within(card).getByRole("combobox", {
+    name: "Company or role",
+  });
+  const company = within(picker).getByRole<HTMLOptionElement>("option", {
+    name: "Acme · All 2 waiting roles",
+  });
+  expect(within(picker).getAllByRole("option")).toHaveLength(5);
+  fireEvent.change(picker, { target: { value: company.value } });
+  fireEvent.change(within(card).getByRole("textbox"), {
+    target: { value: "Two weeks" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Save answer" }));
+  await screen.findByText(/2 applications continue/u);
+  expect(start).toHaveBeenCalledOnce();
+  expect(
+    applications.needsYou.details(task.id)?.applications.map((row) => row.id),
+  ).toEqual([claimed[2]!.id]);
+  expect(applications.needsYou.findAnswer("notice")).toBeFalsy();
+  expect(await screen.findByText(/Only for Employer 2/u)).toBeTruthy();
+  expect(within(card).getByRole<HTMLInputElement>("textbox").value).toBe("");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(applications.needsYou.details(task.id)?.applications).toHaveLength(3);
 });
 
 it("saves an inline answer on Enter for every application, then focuses the next card", async () => {
@@ -2452,6 +3285,384 @@ it("skips and parks selected items in bulk, each with Undo", async () => {
   );
 });
 
+it("restores progress after leaving Needs you and keeps dismissal separate from Apply", async () => {
+  const start = useWorkbench();
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: (input: { state: "ready" | "uncertain" }) =>
+        Promise.resolve(applications.listApplications(input)),
+      applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+        Promise.resolve(applications.forJobs(jobIds)),
+    },
+  });
+  request(0, { factKey: "notice" });
+  const initial = show("/job-finder/actions");
+  const card = await screen.findByRole("article", {
+    name: "What is your notice period?",
+  });
+  fireEvent.change(within(card).getByRole("textbox"), {
+    target: { value: "Two weeks" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Save answer" }));
+  await screen.findByText("Queued for Apply");
+  initial.unmount();
+  const next = applications.claimNext()!;
+  const opened = show("/job-finder/actions");
+  const progress = await screen.findByRole("region", {
+    name: "Application progress",
+  });
+  expect(
+    await within(progress).findByText("Filling in application…"),
+  ).toBeTruthy();
+  expect(
+    within(progress).getByText("Resumed automatically after an answer"),
+  ).toBeTruthy();
+  expect(within(progress).getAllByRole("listitem")).toHaveLength(1);
+  fireEvent.click(within(progress).getByRole("button", { name: "Dismiss" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("region", { name: "Application progress" }),
+    ).toBeNull(),
+  );
+  opened.unmount();
+  show("/job-finder/actions");
+  await screen.findByText("Nothing needs you.");
+  expect(
+    screen.queryByRole("region", { name: "Application progress" }),
+  ).toBeNull();
+  expect(applications.getApplication(next.id)).toEqual(next);
+  expect(start).toHaveBeenCalledOnce();
+});
+
+it("moves each answered role into its own Workbench queue without a second action card", async () => {
+  useWorkbench();
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: (input: { state: "ready" | "uncertain" }) =>
+        Promise.resolve(applications.listApplications(input)),
+      applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+        Promise.resolve(applications.forJobs(jobIds)),
+    },
+  });
+  for (const index of [0, 1, 2]) request(index, { factKey: "notice" });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", {
+    name: "What is your notice period?",
+  });
+  fireEvent.change(within(card).getByRole("textbox"), {
+    target: { value: "Two weeks" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Save answer" }));
+  await waitFor(() =>
+    expect(screen.getAllByText("Queued for Apply")).toHaveLength(3),
+  );
+  act(() => {
+    jobs
+      .sql("UPDATE applications SET state='ready' WHERE id=?")
+      .run(claimed[0]!.id);
+    jobs
+      .sql("UPDATE applications SET state='uncertain' WHERE id=?")
+      .run(claimed[1]!.id);
+    jobs.notify({
+      cause: "application",
+      stages: ["applied"],
+      ids: null,
+      searchId: null,
+    });
+  });
+  const ready = await screen.findByRole("region", {
+    name: "Ready for you to send",
+  });
+  const uncertain = await screen.findByRole("region", {
+    name: "Check uncertain sends",
+  });
+  const progress = screen.getByRole("region", { name: "Application progress" });
+  await waitFor(() =>
+    expect(within(progress).getAllByRole("listitem")).toHaveLength(1),
+  );
+  expect(within(progress).getByText("Queued for Apply")).toBeTruthy();
+  expect(
+    within(ready).getByRole("button", { name: "Review application" }),
+  ).toBeTruthy();
+  expect(within(ready).getByRole("button", { name: "Open form" })).toBeTruthy();
+  expect(
+    within(uncertain).getByRole("button", { name: "Check with AI" }),
+  ).toBeTruthy();
+  expect(document.querySelectorAll("[data-answer-application]")).toHaveLength(
+    3,
+  );
+});
+
+it("refreshes both Workbench queues and triage once for a burst of application changes", async () => {
+  useWorkbench();
+  const triage = vi.spyOn(window.nestor.needsYou, "triage");
+  const listApplications = vi.fn((input: { state: "ready" | "uncertain" }) =>
+    Promise.resolve(applications.listApplications(input)),
+  );
+  const getApplicationDetails = vi.fn();
+  Object.assign(window.nestor, {
+    jobFinder: { listApplications, getApplicationDetails },
+  });
+  show("/job-finder/actions");
+  await screen.findByText("Nothing needs you.");
+  expect(listApplications).toHaveBeenCalledTimes(2);
+  expect(triage).toHaveBeenCalledOnce();
+  act(() => {
+    for (const row of claimed) {
+      jobs.sql("UPDATE applications SET state='ready' WHERE id=?").run(row.id);
+    }
+    for (let i = 0; i < 24; i++)
+      jobs.notify({
+        cause: "application",
+        stages: ["applied"],
+        ids: null,
+        searchId: null,
+      });
+  });
+  await screen.findByText("Ready to send · 3");
+  await screen.findByRole("button", { name: "All items 3" });
+  expect(triage).toHaveBeenCalledTimes(2);
+  expect(listApplications).toHaveBeenCalledTimes(4);
+  expect(getApplicationDetails).not.toHaveBeenCalled();
+});
+
+it("shows ready forms and every page of uncertain sends on the default Workbench, with no false all-clear", async () => {
+  useWorkbench();
+  const getApplicationDetails = vi.fn();
+  const openApplication = vi
+    .fn()
+    .mockResolvedValue({ opened: true, retained: true });
+  const checkUncertainSend = vi.fn().mockResolvedValue({
+    checked: true,
+    outcome: "outcome_uncertain",
+    summary: "Awaiting confirmation",
+  });
+  const row = (id: number, state: string) => ({
+    id,
+    jobId: id + 100,
+    state,
+    company: "Example",
+    title: `Role ${id}`,
+    updatedAt: "2026-12-01T09:05:00.000Z",
+  });
+  Object.assign(window.nestor, {
+    jobFinder: {
+      openApplication,
+      checkUncertainSend,
+      getApplicationDetails,
+      listApplications: ({
+        state,
+        cursor,
+      }: {
+        state: string;
+        cursor?: string;
+      }) =>
+        Promise.resolve(
+          state === "ready"
+            ? {
+                rows: cursor
+                  ? [row(91, state)]
+                  : [{ ...row(90, state), unfilledReady: true }],
+                nextCursor: cursor ? null : "next-ready",
+              }
+            : {
+                rows: [row(cursor ? 93 : 92, state)],
+                nextCursor: cursor ? null : "second",
+              },
+        ),
+    },
+  });
+  show("/job-finder/actions");
+  const ready = await screen.findByRole("region", {
+    name: "Ready for you to send",
+  });
+  const uncertain = screen.getByRole("region", {
+    name: "Check uncertain sends",
+  });
+  expect(screen.queryByText("Nothing needs you.")).toBeNull();
+  expect(within(ready).getByText("Example · Role 91")).toBeTruthy();
+  expect(within(ready).queryByText("Example · Role 90")).toBeNull();
+  expect(getApplicationDetails).not.toHaveBeenCalled();
+  fireEvent.click(within(ready).getByRole("button", { name: "Open form" }));
+  await waitFor(() =>
+    expect(openApplication).toHaveBeenCalledExactlyOnceWith({ id: 91 }),
+  );
+  fireEvent.click(
+    within(uncertain).getByRole("button", { name: "Check all with AI" }),
+  );
+  await waitFor(() =>
+    expect(checkUncertainSend.mock.calls).toEqual([[{ id: 92 }], [{ id: 93 }]]),
+  );
+});
+
+it("explains why an answer is useful when the role still has more steps", async () => {
+  useWorkbench();
+  request(0, { key: "notice", factKey: "notice" });
+  request(0, { key: "city", factKey: "city", prompt: "Current city" });
+  show("/job-finder/actions");
+  const region = await screen.findByRole("region", { name: "Answer once" });
+  expect(
+    within(region).getAllByText(/1 waiting · More steps after this/),
+  ).toHaveLength(2);
+  expect(region.textContent).not.toContain("Unlocks 0");
+});
+
+it("opens an own-browser posting with the prepared answer sheet and résumé right on its card", async () => {
+  useWorkbench();
+  const task = request(0, {
+    kind: "other",
+    key: "site_access",
+    fieldKey: "site_access",
+    scope: { siteOrigin: "https://jobs.example.test" },
+    blockedUrl: "https://jobs.example.test/0",
+    prompt: "Finish in your browser",
+  });
+  applications.block(claimed[0]!.id, claimed[0]!.attempt, "Browser refused");
+  const run = vi.spyOn(window.nestor.needsYou, "run");
+  const getApplicationDetails = vi.fn().mockResolvedValue({
+    application: applications.getApplication(claimed[0]!.id),
+    resumeFileName: "sample.pdf",
+    resumeFilePath: "/synthetic/sample.pdf",
+    reviewCard: {
+      pageUrl: task.blockedUrl,
+      answers: [{ question: "Notice", answer: "Two weeks", source: "Profile" }],
+      attachments: [],
+    },
+  });
+  const revealSavedFile = vi.fn().mockResolvedValue({ outcome: "shown" });
+  Object.assign(window.nestor, {
+    jobFinder: { getApplicationDetails, revealSavedFile },
+  });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", {
+    name: "Finish it in your own browser",
+  });
+  expect(getApplicationDetails).not.toHaveBeenCalled();
+  fireEvent.click(
+    within(card).getByRole("button", { name: "Open in my browser" }),
+  );
+  await within(card).findByText("Two weeks");
+  expect(getApplicationDetails).toHaveBeenCalledExactlyOnceWith({
+    id: claimed[0]!.id,
+  });
+  expect(
+    within(card).getByRole("button", { name: /Copy answer sheet/ }),
+  ).toBeTruthy();
+  fireEvent.click(
+    within(card).getByRole("button", { name: /Show in (folder|Finder)/ }),
+  );
+  expect(revealSavedFile).toHaveBeenCalledExactlyOnceWith(
+    "/synthetic/sample.pdf",
+  );
+  fireEvent.click(within(card).getByRole("button", { name: "Open in Nestor" }));
+  expect(run).toHaveBeenCalledWith("open_need", {
+    id: task.id,
+    browser: "nestor",
+  });
+});
+
+it("keeps the saved answer and Undo when Apply fails after the transaction", async () => {
+  const start = useWorkbench();
+  const task = ask(0, "travel", "Can you travel?", "boolean");
+  start.mockRejectedValueOnce(new Error("Runner offline"));
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: task.prompt });
+  fireEvent.click(within(card).getByRole("button", { name: "Yes" }));
+  await screen.findByText(/Saved.*Apply couldn’t start.*Runner offline/);
+  expect(applications.needsYou.findAnswer("travel")).toBe("Yes");
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByRole("article", { name: task.prompt });
+  expect(applications.needsYou.findAnswer("travel")).toBeFalsy();
+});
+
+it("keeps an unfinished answer through a failed refresh and retries in place", async () => {
+  useWorkbench();
+  const task = request(0, { factKey: "notice" });
+  show("/job-finder/actions");
+  const input = await screen.findByRole("textbox", { name: task.prompt });
+  fireEvent.change(input, { target: { value: "Two weeks" } });
+  vi.spyOn(window.nestor.needsYou, "triage").mockRejectedValueOnce(
+    new Error("Read failed"),
+  );
+  act(() => {
+    request(1, { key: "city", prompt: "Current city", factKey: "city" });
+  });
+  await screen.findByText(/Couldn’t refresh Needs you.*Read failed/);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("textbox", { name: "Current city" });
+  expect(screen.getByRole("textbox", { name: task.prompt })).toHaveProperty(
+    "value",
+    "Two weeks",
+  );
+});
+
+it("opens the chosen role and retries an imported attachment without a second file picker", async () => {
+  useWorkbench();
+  const task = request(0, {
+    key: "sample",
+    input: "file",
+    prompt: "Work sample",
+  });
+  request(1, { key: "sample", input: "file", prompt: "Work sample" });
+  const openApplication = vi
+    .fn()
+    .mockResolvedValue({ opened: true, retained: true });
+  const importCandidateAsset = vi.fn().mockResolvedValue({
+    status: "imported",
+    asset: { id: "sample-id", originalName: "work.pdf" },
+  });
+  Object.assign(window.nestor, {
+    jobFinder: { openApplication, importCandidateAsset },
+  });
+  const run = window.nestor.needsYou.triage.bind(window.nestor.needsYou);
+  let fail = true;
+  Object.assign(window.nestor.needsYou, {
+    triage: (
+      name: Parameters<typeof run>[0],
+      input: Parameters<typeof run>[1],
+    ) => {
+      if (name === "answer_needs_you_group" && fail) {
+        fail = false;
+        return Promise.reject(new Error("Save failed"));
+      }
+      return run(name, input);
+    },
+  });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: task.prompt });
+  const role = claimed[1]!;
+  fireEvent.change(within(card).getByRole("combobox", { name: "Role" }), {
+    target: { value: String(role.id) },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Open page" }));
+  await waitFor(() =>
+    expect(openApplication).toHaveBeenCalledExactlyOnceWith({ id: role.id }),
+  );
+  fireEvent.click(within(card).getByRole("button", { name: "Choose a file" }));
+  await screen.findByText("Save failed");
+  expect(importCandidateAsset.mock.calls).toMatchObject([
+    [{ forJob: { jobId: String(role.jobId) } }],
+  ]);
+  await within(card).findByRole("button", { name: "Retry with work.pdf" });
+  cleanup();
+  show("/job-finder/actions");
+  const reopened = await screen.findByRole("article", { name: task.prompt });
+  expect(
+    within(reopened).getByRole("combobox", { name: "Role" }),
+  ).toHaveProperty("value", String(role.id));
+  fireEvent.click(
+    await within(reopened).findByRole("button", {
+      name: "Retry with work.pdf",
+    }),
+  );
+  await waitFor(() =>
+    expect(applications.getApplication(role.id)?.state).toBe("queued"),
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
+  expect(importCandidateAsset).toHaveBeenCalledOnce();
+});
+
 it("opens a page step and checks it again from its card", async () => {
   useWorkbench();
   const captcha = request(0, {
@@ -2462,7 +3673,7 @@ it("opens a page step and checks it again from its card", async () => {
   });
   const run = vi.spyOn(window.nestor.needsYou, "run");
   show("/job-finder/actions");
-  const region = await screen.findByRole("region", { name: "Do on a page" });
+  const region = await screen.findByRole("region", { name: "Browser steps" });
   fireEvent.click(within(region).getByRole("button", { name: "Open page" }));
   await waitFor(() =>
     expect(run).toHaveBeenCalledWith("open_need", { id: captcha.id }),
@@ -2475,6 +3686,131 @@ it("opens a page step and checks it again from its card", async () => {
     expect(run).toHaveBeenCalledWith("check_need", { id: captcha.id }),
   );
   await within(region).findByText(/The site still needs the step/u);
+});
+
+it("retires page instructions as individual tabs and the whole browser close", async () => {
+  useWorkbench();
+  const tasks = [0, 1].map((index) =>
+    request(index, {
+      kind: "captcha",
+      key: "check-" + index,
+      prompt: "Check " + index,
+      scope: { siteOrigin: "https://example.test" },
+    }),
+  );
+  const state = (revision: number, opened: typeof tasks) => ({
+    revision,
+    tabs: opened.map((task) => ({
+      id: "tab-" + task.id,
+      handoffTaskId: task.id,
+    })),
+  });
+  let notify!: (change: ReturnType<typeof state>) => void;
+  const stop = vi.fn();
+  const subscription = vi.fn((listener: typeof notify) => {
+    notify = listener;
+    return stop;
+  });
+  Object.assign(window.nestor, {
+    browser: {
+      getState: () => Promise.resolve(state(1, tasks)),
+      onStateChanged: subscription,
+    },
+  });
+  const view = show("/job-finder/actions");
+  const region = await screen.findByRole("region", { name: "Browser steps" });
+  for (const button of within(region).getAllByRole("button", {
+    name: "Open page",
+  }))
+    fireEvent.click(button);
+  const opened = /Opened in Nestor's browser/u;
+  await waitFor(() =>
+    expect(within(region).getAllByText(opened)).toHaveLength(2),
+  );
+  act(() => notify(state(3, tasks.slice(1))));
+  act(() => notify(state(2, tasks)));
+  expect(within(region).getAllByText(opened)).toHaveLength(1);
+  act(() => notify(state(4, [])));
+  expect(within(region).queryByText(opened)).toBeNull();
+  expect(within(region).getAllByText(/no longer open in Nestor/u)).toHaveLength(
+    2,
+  );
+  expect(subscription).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it("keeps a queued browser check on its own card after the tab goes away", async () => {
+  useWorkbench();
+  for (const index of [0, 1]) {
+    request(index, {
+      kind: "captcha",
+      key: "captcha-" + index,
+      prompt: "Verify the page for role " + index,
+      scope: { siteOrigin: "https://jobs.example.test" },
+    });
+  }
+  const first = claimed[0]!;
+  jobs
+    .sql(
+      `INSERT INTO application_details
+    (application_id,attempt,resume_artifact_json,profile_digest,access_recheck)
+    VALUES (?,?,'{}','test',2)`,
+    )
+    .run(first.id, first.attempt);
+  show("/job-finder/actions");
+  const region = await screen.findByRole("region", { name: "Browser steps" });
+  expect(
+    within(region).getByRole("button", { name: "Check queued" }),
+  ).toHaveProperty("disabled", true);
+  expect(
+    within(region).getByRole("button", { name: "Done — check now" }),
+  ).toHaveProperty("disabled", false);
+  expect(within(region).getByRole("status").textContent).toContain(
+    "Page check queued",
+  );
+  jobs
+    .sql(
+      "UPDATE application_details SET access_recheck=0 WHERE application_id=?",
+    )
+    .run(first.id);
+  expect(
+    applications.needsYou
+      .triage()
+      .onPage.flatMap((group) => group.items)
+      .every((item) => !item.accessCheck),
+  ).toBe(true);
+});
+
+it("shows an Apply failure instead of asking the person to repeat a page check", async () => {
+  useWorkbench();
+  request(0, {
+    kind: "captcha",
+    key: "captcha",
+    prompt: "Confirm the browser check",
+    scope: { siteOrigin: "https://jobs.example.test" },
+  });
+  const first = claimed[0]!;
+  const retryApplication = vi.fn().mockResolvedValue(false);
+  Object.assign(window.nestor, { jobFinder: { retryApplication } });
+  applications.finishPreparation({
+    id: first.id,
+    attempt: first.attempt,
+    state: "failed",
+    error: "Original resume unavailable — import it again in Profile.",
+  });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", {
+    name: "Page check failed",
+  });
+  expect(within(card).getByRole("alert").textContent).toContain(
+    "import it again in Profile",
+  );
+  expect(within(card).queryByText("Confirm the browser check")).toBeNull();
+  expect(within(card).queryByText("Done — check now")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+  expect(retryApplication).toHaveBeenCalledWith({ id: first.id });
+  await within(card).findByText(/Apply couldn’t restart/u);
 });
 
 it("Profile › Answers applies a site-only saved answer everywhere, with Undo", async () => {
@@ -2590,9 +3926,50 @@ it("a job site sign-in offers Park, not Skip", async () => {
     )
     .run(site, task, url);
   show("/job-finder/actions");
-  const region = await screen.findByRole("region", { name: "Do on a page" });
+  const region = await screen.findByRole("region", { name: "Browser steps" });
   expect(within(region).getByRole("button", { name: "Park" })).toBeTruthy();
   expect(within(region).queryByRole("button", { name: "Skip" })).toBeNull();
+});
+
+it("reports a failed external submission from the workbench for just that role", async () => {
+  useWorkbench();
+  const step = request(0, {
+    kind: "other",
+    fieldKey: "site_access",
+    key: "site_access",
+    scope: { siteOrigin: "https://jobs.example.test" },
+    blockedUrl: "https://jobs.example.test/0",
+    prompt: "Finish in your browser",
+  });
+  applications.block(claimed[0]!.id, claimed[0]!.attempt, "Browser refused");
+  const reportApplicationSend = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValue(true);
+  const run = vi.spyOn(window.nestor.needsYou, "run");
+  Object.assign(window.nestor, { jobFinder: { reportApplicationSend } });
+  show("/job-finder/actions");
+  const article = within(
+    await screen.findByRole("article", {
+      name: "Finish it in your own browser",
+    }),
+  );
+  const failed = article.getByRole("button", { name: "It didn’t go through" });
+  fireEvent.click(failed);
+  await article.findByText(/already moved on/u);
+  expect(applications.needsYou.details(step.id)?.task.id).toBe(step.id);
+  expect(screen.queryByText(/Marked as not sent/)).toBeNull();
+  fireEvent.click(failed);
+  await screen.findByText(/Marked as not sent/);
+  expect(reportApplicationSend.mock.calls).toEqual([
+    [{ id: claimed[0]!.id, sent: false }],
+    [{ id: claimed[0]!.id, sent: false }],
+  ]);
+  expect(
+    run.mock.calls.some(
+      ([name]) => name === "open_need" || name === "check_need",
+    ),
+  ).toBe(false);
 });
 
 it("I sent it says so when the application already moved on, instead of claiming Applied", async () => {

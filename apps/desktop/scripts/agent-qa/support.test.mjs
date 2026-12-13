@@ -9,6 +9,7 @@ import {
   artifactName,
   isAlive,
   journal,
+  ownedFromSnapshot,
   ownedProcessIds,
   redact,
   sessionEnvironment,
@@ -109,6 +110,17 @@ test("parallel opt-in cannot bypass an exclusive owner or use unsafe session nam
     await lease.release();
     await rm(root, { recursive: true });
   }
+});
+
+test("an old process cannot belong to a newer parent with a reused Windows PID", () => {
+  const processes = [
+    [21064, 8300, 10],
+    [12340, 21064, 42],
+    [8300, 7124, 31],
+    [7124, 22596, 30],
+    [4560, 8300, 31],
+  ];
+  assert.deepEqual(ownedFromSnapshot(7124, processes), [7124, 8300, 4560]);
 });
 
 test(

@@ -77,7 +77,7 @@ export function serializeApplicationData(
 }
 
 /**
- * Every saved answer the person confirmed, with this application's own
+ * Saved records, including marked suggestions, with this application's own
  * answers and exact visible questions first. Nothing is dropped for length:
  * a missing saved answer is a question asked again.
  */
@@ -130,8 +130,19 @@ export function applicationSavedAnswers(
   }));
 }
 
+/** Keep the owner record and its scalar catalog on the same confirmed rows. */
+function confirmedProfile(profile: ApplyAnswerSources["profile"]) {
+  return {
+    ...profile,
+    experiences: profile.experiences.filter((entry) => !entry.isDraft),
+    education: profile.education.filter((entry) => !entry.isDraft),
+    certifications: profile.certifications.filter((entry) => !entry.isDraft),
+    links: profile.links.filter((entry) => !entry.isDraft),
+  };
+}
+
 export function applicationOwnerFacts(sources: ApplyAnswerSources) {
-  const profile = sources.profile;
+  const profile = confirmedProfile(sources.profile);
   const { baseResume, ...profileFacts } = profile;
   const primaryEmail =
     profile.applicationIdentity.preferredEmail ?? profile.email;
@@ -151,7 +162,6 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   const formattedProofBank = formatProofBankForModel(profile);
   const confirmedEmployers = new Set(
     profile.experiences
-      .filter((entry) => !entry.isDraft)
       .map((entry) => normalizeProofEntityName(entry.companyName))
       .filter(Boolean),
   );
@@ -177,7 +187,6 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       other: profile.links
         .filter(
           (link): link is typeof link & { url: string } =>
-            !link.isDraft &&
             typeof link.url === "string" &&
             link.url.trim().length > 0,
         )
@@ -191,6 +200,12 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   return {
     contactFacts,
     ...profileFacts,
+    answerBank: {
+      ...profile.answerBank,
+      customAnswers: profile.answerBank.customAnswers.filter(
+        (answer) => !answer.needsConfirmation,
+      ),
+    },
     originalResume: {
       label: "Original imported resume",
       text: baseResume.textContent,
@@ -245,10 +260,12 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       : undefined,
     yearsExperience: profile.yearsExperience,
     workEligibility: workEligibilityForModel(profile.workEligibility),
+    savedAnswerGuidance:
+      "Only confirmed answers are evidence. Respect the recorded application, site and hiring country. Site answers belong only to that origin. A global answer with a country applies across employers and sites in that country only. Compare savedAt within the applicable scope, including later edits. A past answer for one role does not establish permission for another.",
     ...(profile.workEligibility.limitedWorkPermissions?.length
       ? {
           eligibilityInterpretation:
-            "Limited permissions establish present authorization only within their country and stated conditions. requiresFutureSponsorship describes future work, not a blanket answer for this application. Compare the job type, hours and dates; leave unresolved authorization and sponsorship questions for the person. Reusable answers cannot override permit conditions.",
+            "Limited permissions establish present authorization only within their country and stated conditions. requiresFutureSponsorship describes future work, not a blanket answer for this application. Compare the job type, hours and dates with the permit. Use a newer confirmed answer that explicitly updates a condition within its scope, comparing savedAt for applicable answers. A general answer does not lift a specific limit. Ask the person only if authorization or sponsorship remains unresolved.",
         }
       : {}),
     spokenLanguages: profile.spokenLanguages,
@@ -376,7 +393,7 @@ export function storedFacts(
   options: { payDisclosed: boolean },
 ): StoredFact[] {
   void options;
-  const profile = sources.profile;
+  const profile = confirmedProfile(sources.profile);
   const facts: StoredFact[] = [];
   const add = (
     value: string | null | undefined,
@@ -402,10 +419,10 @@ export function storedFacts(
       }
     }
   };
-  for (const entry of profile.experiences.filter((entry) => !entry.isDraft)) {
+  for (const entry of profile.experiences) {
     addRecord(entry, `profile.experiences.${entry.id}`, "your work history");
   }
-  for (const entry of profile.education.filter((entry) => !entry.isDraft)) {
+  for (const entry of profile.education) {
     addRecord(entry, `profile.education.${entry.id}`, "your education");
   }
   addRecord(profile.skills, "profile.skills", "your skills");
@@ -539,7 +556,7 @@ export function storedFacts(
     add(
       profile.workEligibility.willingToRelocate ? "Yes" : "No",
       "profile.workEligibility.willingToRelocate",
-      "whether you are willing to relocate",
+      "whether you are willing to relocate within your chosen destinations",
     );
   }
   if (profile.workEligibility.willingToTravel !== null) {
@@ -553,7 +570,7 @@ export function storedFacts(
     add(
       profile.workEligibility.remoteEligible ? "Yes" : "No",
       "profile.workEligibility.remoteEligible",
-      "whether you can work remotely",
+      "whether you can work remotely from home",
     );
   }
   if (profile.workEligibility.noticePeriodDays !== null) {
@@ -600,6 +617,7 @@ export function storedFacts(
     );
   }
   for (const saved of sources.reusableAnswers) {
+    if (saved.needsConfirmation) continue;
     add(
       saved.answer,
       `answerLibrary.${saved.id}`,

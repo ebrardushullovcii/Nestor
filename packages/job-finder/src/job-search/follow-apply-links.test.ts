@@ -3,6 +3,7 @@ import {
   type FoundJob,
   type ReadDiscoveryPostingPage,
 } from "@nestor/contracts";
+import { openJobStore } from "@nestor/db/job-store";
 import { expect, it, vi } from "vitest";
 import { followBoardApplyLinks } from "./follow-apply-links";
 
@@ -29,6 +30,202 @@ function listing(url: string, applyUrl: string | null): FoundJob {
     facts: { fullListingRead: true },
   };
 }
+
+it("keeps linked employer evidence beside the mirror for direct and redirected links in the same batch", async () => {
+  const apply = "https://boards.greenhouse.io/sample/jobs/123";
+  const redirect = "https://board.test/go/123";
+  const api = "https://boards-api.greenhouse.io/v1/boards/sample/jobs/123";
+  const readPage = vi.fn<ReadDiscoveryPostingPage>((url) => {
+    if (url === redirect) return Promise.resolve({ finalUrl: apply, html: "" });
+    return Promise.resolve({
+      finalUrl: url,
+      html: JSON.stringify({
+        title: "Product Engineer",
+        company_name: "Example",
+        location: { name: "Portugal" },
+        first_published: "2026-12-03T12:00:00+01:00",
+        updated_at: "2026-12-09T12:00:00Z",
+        offices: [{ name: "Lisbon" }],
+        content: "<p>Must live in the hiring country.</p>",
+      }),
+    });
+  });
+  const direct = listing("https://board.test/jobs/123", apply);
+  direct.facts = { fullListingRead: true, listingCardText: "Remote in Europe" };
+  direct.postedAt = "2026-12-04T11:00:00.000Z";
+  const { jobs } = await followBoardApplyLinks(
+    {
+      jobs: [direct, listing("https://board.test/jobs/copy", redirect)],
+      failures: [],
+    },
+    readPage,
+    undefined,
+  );
+  expect(readPage.mock.calls.map(([url]) => url).sort()).toEqual(
+    [api, redirect].sort(),
+  );
+  expect(jobs[0]?.postedAt).toBe(direct.postedAt);
+  expect(jobs[1]?.postedAt).toBe("2026-12-03T11:00:00.000Z");
+  expect(jobs[0]?.facts?.listingCardText).toContain("Remote in Europe");
+  expect(jobs[1]?.facts?.applyLinkFollowedUrl).toBe(redirect);
+  for (const job of jobs) {
+    expect(job).toMatchObject({
+      location: "Europe",
+      applyUrl: apply,
+      title: direct.title,
+    });
+    expect(job.description).toContain(direct.description);
+    expect(job.description).toContain("Must live in the hiring country.");
+    expect(job.facts?.listingCardText ?? "").not.toContain("Portugal");
+    expect(job.facts?.employerPosting).toMatchObject({
+      pageUrl: api,
+      postedAt: "2026-12-03T11:00:00.000Z",
+      title: "Product Engineer",
+      jobLocations: ["Portugal"],
+      metadata: { offices: [{ name: "Lisbon" }] },
+    });
+    expect(job.hiddenReason).toBeUndefined();
+  }
+});
+
+it.each([false, true])(
+  "recognizes the employer's published URL across mirrors and feeds in either order (mirror first %s)",
+  async (mirrorFirst) => {
+    const store = openJobStore(":memory:");
+    try {
+      const read: ReadDiscoveryPostingPage = (url) => {
+        const id = url.split("/").at(-1);
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({
+            id,
+            title: "Product Engineer",
+            content: "<p>Build the workflow editor.</p>",
+            absolute_url:
+              id === "121"
+                ? "https://careers.test/?opening=121"
+                : "https://careers.test/roles/122",
+          }),
+        });
+      };
+      const feed = [
+        "https://careers.test/?opening=121",
+        "https://careers.test/roles/122",
+      ].map((url, i) => ({
+        ...listing(url, null),
+        company: "Example",
+        sourceId: "employer",
+        sourceJobId: String(121 + i),
+      }));
+      const { jobs: mirrors } = await followBoardApplyLinks(
+        {
+          jobs: feed.map(({ sourceJobId }) => ({
+            ...listing(
+              `https://mirror.test/jobs/${sourceJobId}`,
+              `https://boards.greenhouse.io/sample/jobs/${sourceJobId}`,
+            ),
+            alternateUrls: [`https://mirror.test/old/${sourceJobId}`],
+            sourceJobId,
+            company: "Example Group",
+            location: "Lisbon",
+          })),
+          failures: [],
+        },
+        read,
+        undefined,
+      );
+      const save = (jobs: FoundJob[]) =>
+        store.saveFoundJobs({ searchId: "search", jobs }).ids;
+      const ids = save(mirrorFirst ? mirrors : feed);
+      expect(new Set(ids).size).toBe(2);
+      expect(save(mirrorFirst ? feed : mirrors)).toEqual(ids);
+      store.mergeSamePostings();
+      expect(save(mirrors)).toEqual(ids);
+      expect(save(feed)).toEqual(ids);
+      expect(mirrors[0]?.alternateUrls).toContain(
+        "https://mirror.test/old/121",
+      );
+    } finally {
+      store.close();
+    }
+  },
+);
+
+it("keeps a common hiring portal out of the listing aliases", async () => {
+  const job = listing(
+    "https://board.test/1",
+    "https://boards.greenhouse.io/sample/jobs/123",
+  );
+  const read: ReadDiscoveryPostingPage = (url) =>
+    Promise.resolve({
+      finalUrl: url,
+      html: JSON.stringify({
+        id: 123,
+        absolute_url: "https://jobs.test/1234/apply?board=0123",
+        title: "Product Engineer",
+        content: "<p>Join us.</p>",
+      }),
+    });
+  const { jobs } = await followBoardApplyLinks(
+    { jobs: [job], failures: [] },
+    read,
+    undefined,
+  );
+  expect(jobs[0]?.alternateUrls).toBeUndefined();
+  expect(jobs[0]?.applyUrl).toBe(job.applyUrl);
+});
+
+it("does not promote a company office to a vacancy location", async () => {
+  const job = listing(
+    "https://board.test/1",
+    "https://boards.greenhouse.io/co/jobs/42",
+  );
+  const readPage: ReadDiscoveryPostingPage = (url) =>
+    Promise.resolve({
+      finalUrl: url,
+      html: JSON.stringify({
+        title: "Product Engineer",
+        offices: [{ name: "Berlin" }],
+        updated_at: "2026-12-10T12:00:00Z",
+        validThrough: "2027-01-01",
+        content: "<p>Work remotely across Europe.</p>",
+      }),
+    });
+  const { jobs } = await followBoardApplyLinks(
+    { jobs: [job], failures: [] },
+    readPage,
+    undefined,
+  );
+  expect(jobs[0]?.postedAt).toBeNull();
+  expect(jobs[0]?.facts?.employerPosting?.postedAt).toBeUndefined();
+  expect(jobs[0]?.facts?.employerPosting).toMatchObject({
+    jobLocations: [],
+    metadata: { offices: [{ name: "Berlin" }] },
+  });
+});
+
+it("does not fetch whole boards, unrelated sites or the listing itself, and keeps the mirror on failure", async () => {
+  const direct = "https://boards.greenhouse.io/sample/jobs/123";
+  const jobs = [
+    listing("https://board.test/jobs/1", "https://jobs.ashbyhq.com/sample/123"),
+    listing("https://board.test/jobs/2", "https://employer.test/careers/2"),
+    listing(direct, direct),
+    listing("https://board.test/jobs/3", direct),
+  ];
+  const readPage = vi.fn<ReadDiscoveryPostingPage>(() =>
+    Promise.reject(new DiscoveryPageReadError(404)),
+  );
+  const result = await followBoardApplyLinks(
+    { jobs, failures: [] },
+    readPage,
+    undefined,
+  );
+  expect(result.jobs).toEqual(jobs);
+  expect(readPage).toHaveBeenCalledTimes(1);
+  expect(readPage.mock.calls[0]?.[0]).toBe(
+    "https://boards-api.greenhouse.io/v1/boards/sample/jobs/123",
+  );
+});
 
 it("stores the employer page a board's own apply link redirects to, following each link once", async () => {
   const landings: Record<string, string> = {

@@ -322,6 +322,10 @@ function storedListing(sql: Statements, id: number): StoredListing {
 }
 
 interface StoredListingWithLock extends StoredListing {
+  listing_url: string;
+  posted_at: number;
+  card_age: string | null;
+  detail_age: string | null;
   stage: string;
   hide_owner: string | null;
   has_sent_app: number;
@@ -337,6 +341,9 @@ function storedListingWithLock(
     `SELECT j.id,j.title,j.company,j.location,j.work_modes,j.salary_text,j.apply_url,
             d.description,d.seniority,d.employment_type,d.salary_min,d.salary_max,d.salary_currency,
             coalesce(json_extract(d.facts_json,'$.fullListingRead'),0) AS full_read,
+            j.url AS listing_url, j.posted_at,
+            json_extract(d.facts_json,'$.postingDateEvidence.card.text') AS card_age,
+            json_extract(d.facts_json,'$.postingDateEvidence.detail.text') AS detail_age,
             j.stage,
             j.hide_owner,
             EXISTS(
@@ -559,10 +566,6 @@ export function prepareListingCards(
   const findEvidence = sql(
     "SELECT fingerprint,record_fingerprint FROM listing_card_evidence WHERE url=? AND source_id=?",
   );
-  const upsertEvidence = sql(
-    `INSERT INTO listing_card_evidence(url,source_id,job_id,fingerprint,record_fingerprint) VALUES(?,?,?,?,?)
-     ON CONFLICT(url,source_id) DO UPDATE SET job_id=excluded.job_id,fingerprint=excluded.fingerprint,record_fingerprint=excluded.record_fingerprint`,
-  );
   return {
     cards: cards.map((card) => {
       const fingerprint = cardFingerprint(card),
@@ -590,7 +593,14 @@ export function prepareListingCards(
         if (isLockedListingRow(sql, storedWithLock)) {
           return { ...card, evidenceFingerprint: fingerprint };
         }
+        // Date badges change with the passage of time. A new kind of
+        // publication evidence can repair an undated job, but the age and
+        // observation time must stay outside both durable fingerprints.
         const {
+          listing_url: ownUrl,
+          posted_at: published,
+          card_age: cardAge,
+          detail_age: detailAge,
           stage: _stage,
           hide_owner: _hideOwner,
           has_sent_app: _hasSentApp,
@@ -604,10 +614,24 @@ export function prepareListingCards(
         void _hasActiveApp;
         void _hasSendOutcome;
         const recordFingerprint = hash(row);
+        const dates = card.providerFacts?.facts?.postingDateEvidence;
+        const publication = card.postedAt ?? card.providerFacts?.postedAt;
+        const hasNewDate =
+          !published &&
+          !card.closed &&
+          storedWithLock.hide_owner !== "closed_listing" &&
+          normalizeUrl(ownUrl) === url &&
+          ((publication && Number.isFinite(Date.parse(publication))) ||
+            (!cardAge && ((card.postedAtText && card.postedAtObservedAt) || dates?.card)) ||
+            (!detailAge && dates?.detail));
         const prior = findEvidence.get(url, card.sourceId) as
           | { fingerprint: string; record_fingerprint: string }
           | undefined;
-        const unfollowed = unfollowedBoardLink(sql, card, row);
+        // A terminal response settles this exact card even if the earlier
+        // live listing had an application link we never got to follow.
+        const unfollowed =
+          storedWithLock.hide_owner !== "closed_listing" &&
+          unfollowedBoardLink(sql, card, row);
         // Only run the legacy migration shortcut when no v2 evidence baseline
         // exists yet. Once migrated, honor every change to the v3 fingerprint
         // (while silently upgrading pre-expansion v3 baselines whose record
@@ -644,13 +668,14 @@ export function prepareListingCards(
                   ? prior.fingerprint !== fingerprint ||
                     prior.record_fingerprint !== recordFingerprint
                   : legacyNeedsRead(card, row)) || unfollowed;
-        if (needsRefresh) refreshUrls.push(card.url);
+        if (needsRefresh || hasNewDate) refreshUrls.push(card.url);
         else if (
           !prior ||
           prior.fingerprint !== fingerprint ||
           prior.record_fingerprint !== recordFingerprint
         )
-          upsertEvidence.run(
+          writeCardEvidence(
+            sql,
             url,
             card.sourceId,
             match.job_id,
@@ -685,6 +710,50 @@ export function syncListingCardRecordFingerprint(
   ).run(hash(row), jobId);
 }
 
+/** Remember a terminal response for this sighting only. Preserve the last
+ * live description and other sources' evidence so a changed card can reopen. */
+export function rememberClosedCards(
+  sql: Statements,
+  urls: readonly string[],
+  cards: readonly ListingCard[],
+): void {
+  const closed = new Set(urls);
+  const find = sql(`SELECT j.id FROM job_keys k JOIN jobs j ON j.id=k.job_id
+    WHERE k.key=? AND j.stage='hidden' AND j.hide_owner='closed_listing'`);
+  for (const card of cards) {
+    if (!closed.has(card.url)) continue;
+    const url = normalizeUrl(card.url);
+    const row = find.get(`url:${url}`) as { id: number } | undefined;
+    if (!row) continue;
+    writeCardEvidence(
+      sql,
+      url,
+      card.sourceId,
+      row.id,
+      cardFingerprint(card),
+      hash(storedListing(sql, row.id)),
+    );
+  }
+}
+
+function writeCardEvidence(
+  sql: Statements,
+  url: string,
+  sourceId: string,
+  id: number,
+  fingerprint: string,
+  recordFingerprint: string,
+): void {
+  sql(`INSERT INTO listing_card_evidence(url,source_id,job_id,fingerprint,record_fingerprint) VALUES(?,?,?,?,?)
+    ON CONFLICT(url,source_id) DO UPDATE SET job_id=excluded.job_id,fingerprint=excluded.fingerprint,record_fingerprint=excluded.record_fingerprint`).run(
+    url,
+    sourceId,
+    id,
+    fingerprint,
+    recordFingerprint,
+  );
+}
+
 /** Bind only the exact card whose full read succeeded. A new model decision,
  * not a lookup or failed attempt, supplies the replacement posting facts. */
 export function rememberListingCardReads(
@@ -703,8 +772,8 @@ export function rememberListingCardReads(
     sql(
       "UPDATE listing_card_evidence SET record_fingerprint=? WHERE job_id=?",
     ).run(recordFingerprint, id);
-    sql(`INSERT INTO listing_card_evidence(url,source_id,job_id,fingerprint,record_fingerprint) VALUES(?,?,?,?,?)
-      ON CONFLICT(url,source_id) DO UPDATE SET job_id=excluded.job_id,fingerprint=excluded.fingerprint,record_fingerprint=excluded.record_fingerprint`).run(
+    writeCardEvidence(
+      sql,
       normalizeUrl(evidence.url),
       evidence.sourceId,
       id,

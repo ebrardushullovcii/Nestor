@@ -8,6 +8,7 @@ import { PROFILE_WORKFLOW_SCHEMA } from "./profile-workspace";
 import { SITE_INSTRUCTIONS_SCHEMA } from "./site-instructions";
 import { ACTIVITY_CONTROL_SCHEMA } from "./activity-control";
 import { SEND_GUARDS_SCHEMA } from "./send-guards";
+import { SENT_POSTING_INDEX_SCHEMA } from "./sent-postings";
 import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
 /**
  * The Job Finder store: one SQLite file, one row per job.
@@ -32,7 +33,12 @@ import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
 import type { DatabaseSync } from "node:sqlite";
 
 import { JOB_SITES_SCHEMA } from "./job-sites";
-import { isSpecificApplyUrl, normalizeUrl } from "./found-jobs";
+import {
+  isSpecificApplyUrl,
+  normalizeUrl,
+  POSTING_FACTS_INDEX_SCHEMA,
+  sameApplyPosting,
+} from "./found-jobs";
 import { TRACKER_SCHEMA, TRACKER_TABLE } from "./tracker-schema";
 import {
   APPLICATION_SCHEMA,
@@ -44,6 +50,8 @@ import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
 import { PROOF_BANK_BACKFILL_SCHEMA } from "./proof-bank-backfill";
 import { DAILY_RUN_SCHEMA } from "./daily-run";
 import { AI_USAGE_SCHEMA } from "./ai-usage";
+import { FIT_HISTORY_SCHEMA } from "./fit-history";
+import { ACTIVE_OR_OPEN_APPLICATION, ALWAYS_TERMINAL_FIT_OUTCOME } from "./fit";
 import { AI_PROVIDER_SETTINGS_SCHEMA } from "./ai-provider-settings";
 
 /**
@@ -79,6 +87,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "fit_stale",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  { table: "jobs", column: "last_seen_by", definition: "TEXT" },
+  {
+    table: "jobs",
+    column: "location_fit_pending",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
   {
     table: "jobs",
     column: "hide_owner",
@@ -109,6 +123,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   { table: "form_answers", column: "option_fallback_json", definition: "TEXT" },
   { table: "needs_you", column: "blocked_url", definition: "TEXT" },
+  { table: "needs_you_drafts", column: "workbench_json", definition: "TEXT" },
   { table: "needs_you", column: "page_url", definition: "TEXT" },
   {
     table: "application_needs_you",
@@ -199,6 +214,8 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "recoverable_read",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // NULL for legacy rows, JSON null for a new failure without a posting verdict.
+  { table: "resumes", column: "posting_result_json", definition: "TEXT" },
   // Snapshot of the previous terminal verdict/reason preserved when applyJobs or retryPreparation reuses the applications row.
   {
     table: "applications",
@@ -270,6 +287,18 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "quiet_needs_you",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // 1 when queued directly from an untouched Daily run shortlist.
+  {
+    table: "applications",
+    column: "daily_run_owned",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  // 1 when an untouched application was paused before attempting due to a site quota cooldown.
+  {
+    table: "applications",
+    column: "site_quota_paused",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
   // Needs you workbench: optional fact links the apply model gives at ask time; empty in older rows.
   { table: "needs_you", column: "answer_scope", definition: "TEXT" },
   { table: "needs_you", column: "profile_target", definition: "TEXT" },
@@ -331,6 +360,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   found_at INTEGER NOT NULL,
   seen_at INTEGER NOT NULL,
   found_by TEXT,
+  last_seen_by TEXT,
+  location_fit_pending INTEGER NOT NULL DEFAULT 0,
   source_label TEXT NOT NULL,
   source_count INTEGER NOT NULL DEFAULT 1,
   url TEXT NOT NULL,
@@ -410,6 +441,9 @@ WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.f
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER IF NOT EXISTS listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.card.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.card.text')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.detail.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.detail.text')
+ OR json_extract(OLD.facts_json, '$.employerPosting') IS NOT json_extract(NEW.facts_json, '$.employerPosting')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER IF NOT EXISTS listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
@@ -488,6 +522,7 @@ CREATE TABLE IF NOT EXISTS resumes (
   updated_at INTEGER NOT NULL,
   error TEXT,
   recoverable_read INTEGER NOT NULL DEFAULT 0,
+  posting_result_json TEXT,
   draft_json TEXT,
   -- What the last level change replaced, for its Undo: {level, draft, approvedAt, pdfPath}
   previous_json TEXT,
@@ -521,6 +556,9 @@ ${RESUME_SOURCE_REFS_SCHEMA}
 /**
  * Source-generic SQL predicate matching non-posting login/auth/error/blog URLs
  * that must not be stored as `apply_url` or `job_keys` dedupe keys.
+ * Materialize the fragment-free URL and parsed parts once per candidate.
+ * Otherwise SQLite inlines the scheme/fragment logic into every split and
+ * repeats that entire expression for each path, host and query comparison.
  */
 function nonPostingUrlSql(expr: string): string {
   return `EXISTS (
@@ -536,7 +574,7 @@ function nonPostingUrlSql(expr: string): string {
       FROM raw
       WHERE v LIKE 'http://%' OR v LIKE 'https://%' OR instr(v, '://') = 0
     ),
-    no_hash(v) AS (
+    no_hash(v) AS MATERIALIZED (
       SELECT CASE WHEN instr(v, '#') > 0 THEN substr(v, 1, instr(v, '#') - 1) ELSE v END
       FROM no_scheme
     ),
@@ -563,7 +601,7 @@ function nonPostingUrlSql(expr: string): string {
         END
       FROM no_hash
     ),
-    parts(host, path_seg, query_amp) AS (
+    parts(host, path_seg, query_amp) AS MATERIALIZED (
       SELECT
         host,
         CASE
@@ -1166,17 +1204,17 @@ WHERE key IN (SELECT old_key FROM rebuilt WHERE norm_key <> old_key);
 const RECONCILE_DUPLICATE_JOBS_SQL = `
 -- 6. Retire active duplicates while keeping their application history.
 -- A legacy duplicate with no application can also follow an in-flight posting.
-WITH raw_urls(job_id, raw_url) AS (
-  SELECT id, url FROM jobs
+WITH raw_urls(job_id, raw_url, listing) AS (
+  SELECT id, url, 1 FROM jobs
   UNION ALL
-  SELECT id, apply_url FROM jobs WHERE apply_url IS NOT NULL
+  SELECT id, apply_url, 0 FROM jobs WHERE apply_url IS NOT NULL
   UNION ALL
-  SELECT job_id, url FROM job_sightings
+  SELECT job_id, url, 1 FROM job_sightings
   UNION ALL
-  SELECT job_id, apply_url FROM job_sightings WHERE apply_url IS NOT NULL
+  SELECT job_id, apply_url, 0 FROM job_sightings WHERE apply_url IS NOT NULL
 ),
-posting_keys(job_id, norm_url) AS MATERIALIZED (
-  SELECT DISTINCT job_id, job_posting_key(raw_url)
+posting_keys(job_id, norm_url, listing) AS MATERIALIZED (
+  SELECT DISTINCT job_id, job_posting_key(raw_url), listing
   FROM raw_urls
 ),
 duplicates(job_id, already_applied) AS (
@@ -1185,8 +1223,12 @@ duplicates(job_id, already_applied) AS (
   JOIN posting_keys existing_key ON existing_key.job_id = existing_app.job_id
   JOIN posting_keys candidate ON candidate.norm_url = existing_key.norm_url
   JOIN jobs ON jobs.id = candidate.job_id
+  JOIN jobs prior ON prior.id = existing_app.job_id
   WHERE candidate.job_id <> existing_app.job_id
     AND jobs.stage IN ('found', 'shortlisted', 'resume')
+    AND ((candidate.listing AND existing_key.listing) OR same_apply_posting(
+      jobs.company, jobs.title, jobs.url, prior.company, prior.title, prior.url, candidate.norm_url
+    ))
   GROUP BY candidate.job_id
 )
 UPDATE jobs
@@ -1507,6 +1549,7 @@ const RECONCILE_STALE_RESUMES_SQL = `
 UPDATE resumes
 SET state = 'ready',
     error = NULL,
+    posting_result_json = NULL,
     updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
 WHERE state = 'failed'
   AND EXISTS (
@@ -1583,6 +1626,9 @@ WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.f
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.card.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.card.text')
+ OR json_extract(OLD.facts_json, '$.postingDateEvidence.detail.text') IS NOT json_extract(NEW.facts_json, '$.postingDateEvidence.detail.text')
+ OR json_extract(OLD.facts_json, '$.employerPosting') IS NOT json_extract(NEW.facts_json, '$.employerPosting')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
 BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage NOT IN ('shortlisted','resume','applied') AND hide_owner IS NOT 'closed_listing' AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=jobs.id AND (a.submitted_at IS NOT NULL OR a.state IN ('queued','running','submitting','needs_you','ready','submitted','uncertain'))); END;
 CREATE TRIGGER listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
@@ -1611,6 +1657,11 @@ function upgradeListingFitStaleTriggers(db: DatabaseSync): void {
            OR sql NOT LIKE '%stage NOT IN (''shortlisted'',''resume'',''applied'')%'
            OR sql NOT LIKE '%''submitting''%'
            OR sql NOT LIKE '%hide_owner IS NOT ''closed_listing''%'
+           OR (name='listing_card_fit_stale' AND (
+             sql NOT LIKE '%$.employerPosting%'
+             OR sql NOT LIKE '%$.postingDateEvidence.card.text%'
+             OR sql NOT LIKE '%$.postingDateEvidence.detail.text%'
+           ))
          )
        LIMIT 1`,
     )
@@ -1647,6 +1698,26 @@ export function reconcileLegacyJobStore(db: DatabaseSync): void {
         typeof url === "string" && isSpecificApplyUrl(url)
           ? normalizeUrl(url)
           : null,
+      );
+      db.function(
+        "same_apply_posting",
+        { deterministic: true },
+        (company, title, url, otherCompany, otherTitle, otherUrl, target) =>
+          Number(
+            sameApplyPosting(
+              {
+                company: String(company),
+                title: String(title),
+                url: String(url),
+              },
+              {
+                company: String(otherCompany),
+                title: String(otherTitle),
+                url: String(otherUrl),
+              },
+              String(target),
+            ),
+          ),
       );
       db.exec(RECONCILE_DUPLICATE_JOBS_SQL);
     }
@@ -1727,16 +1798,43 @@ const NEEDS_YOU_BULK_SCHEMA = `CREATE TABLE IF NOT EXISTS needs_you_bulk_undo(
   action TEXT NOT NULL,
   items_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS needs_you_fact_key ON needs_you(fact_key, country) WHERE resolved_at IS NULL AND fact_key IS NOT NULL;`;
+CREATE INDEX IF NOT EXISTS needs_you_fact_key ON needs_you(fact_key, country) WHERE resolved_at IS NULL AND fact_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS needs_you_parked ON needs_you(id) WHERE resolved_at IS NULL AND parked_at IS NOT NULL;`;
+
+// A locked job keeps its score while Apply reads the employer page. Either
+// lock may be released last. Keep the evidence pending until setFit commits,
+// including if the person shortlists the job again before Fit runs.
+const wakeLocationFit = (
+  id: "NEW.id" | "OLD.job_id",
+) => `UPDATE jobs SET fit_stale = 1
+  WHERE id IN (
+    SELECT j.id FROM jobs j WHERE j.id = ${id}
+      AND j.location_fit_pending = 1 AND j.fit_stale NOT IN (1, 2, 5)
+      AND j.stage = 'found' AND j.hide_owner IS NOT 'closed_listing'
+      AND NOT ${ACTIVE_OR_OPEN_APPLICATION} AND NOT ${ALWAYS_TERMINAL_FIT_OUTCOME}
+  );`;
+
+const LOCATION_FIT_SCHEMA = `
+CREATE TRIGGER IF NOT EXISTS location_fit_return AFTER UPDATE OF stage ON jobs
+WHEN NEW.stage = 'found' AND OLD.stage <> 'found' AND NEW.location_fit_pending = 1
+BEGIN ${wakeLocationFit("NEW.id")} END;
+CREATE TRIGGER IF NOT EXISTS location_fit_application AFTER UPDATE OF state, submitted_at ON applications
+WHEN OLD.state IS NOT NEW.state OR OLD.submitted_at IS NOT NEW.submitted_at
+BEGIN ${wakeLocationFit("OLD.job_id")} END;
+CREATE TRIGGER IF NOT EXISTS location_fit_removed AFTER DELETE ON applications
+BEGIN ${wakeLocationFit("OLD.job_id")} END;
+`;
 
 export const JOB_STORE_SCHEMA: readonly string[] = [
   JOBS,
+  FIT_HISTORY_SCHEMA,
   SEARCHES,
   RESUMES,
   APPLICATION_SCHEMA,
   SEEN_CARDS_SCHEMA,
   LISTING_CARD_EVIDENCE_SCHEMA,
   TRACKER_SCHEMA,
+  LOCATION_FIT_SCHEMA,
   JOB_SITES_SCHEMA,
   SOURCE_ACCESS_SCHEMA,
   SEARCH_SOURCES_SCHEMA,
@@ -1756,4 +1854,6 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   NEEDS_YOU_BULK_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,
+  SENT_POSTING_INDEX_SCHEMA,
+  POSTING_FACTS_INDEX_SCHEMA,
 ];

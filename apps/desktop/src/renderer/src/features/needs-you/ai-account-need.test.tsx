@@ -13,7 +13,7 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { AiAccountNeedItem } from "./ai-account-need";
 import { AiServicePausedLine } from "./ai-service-paused-line";
-import { useNeedsYouCount } from "./use-needs-you-count";
+import { useNeedsYouCount, useNeedsYouCounts } from "./use-needs-you-count";
 
 // Synthetic: no real service or account.
 const outOfCredit: AiAccountNeed = {
@@ -30,6 +30,7 @@ const outOfCredit: AiAccountNeed = {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   Reflect.deleteProperty(window, "nestor");
 });
 
@@ -89,6 +90,52 @@ test("counts an open application handoff in the Needs you badge", async () => {
     await old;
   });
   await waitFor(() => expect(result.current).toBe(2));
+});
+
+test("the badge and All items share one read per burst and keep the last change", async () => {
+  vi.useFakeTimers();
+  const { counts, change, run } = bridge([]);
+  const badge = renderHook(() => useNeedsYouCount());
+  const items = renderHook(() => useNeedsYouCounts());
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(run).toHaveBeenCalledOnce();
+  expect(badge.result.current).toBe(1);
+
+  let finish!: (value: typeof counts) => void;
+  run.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await act(async () => {
+    for (let i = 0; i < 24; i++) {
+      change("application");
+      await vi.advanceTimersByTimeAsync(3.5);
+    }
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(run).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    change("application");
+    finish({ ...counts, question: 99 });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(badge.result.current).toBe(1);
+  run.mockResolvedValue({ ...counts, question: 3 });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(run).toHaveBeenCalledTimes(3);
+  expect(badge.result.current).toBe(3);
+  expect(items.result.current?.question).toBe(3);
+
+  change("application");
+  items.unmount();
+  badge.unmount();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(run).toHaveBeenCalledTimes(3);
 });
 
 test("names the top-up as the person's step, quotes the provider and opens its own link", async () => {

@@ -40,6 +40,10 @@ describe("posting URL identity", () => {
               location: "Berlin, Germany",
               description: "Lead the operations planning team.",
               requestedListingMatch,
+              employerPageLocation: {
+                quote: "Berlin, DE",
+                pageUrl: "https://unobserved.test",
+              },
             },
           ],
         },
@@ -56,6 +60,10 @@ describe("posting URL identity", () => {
     const [job] = read({ same: "maybe" });
     expect(job?.title).toBe("Operations Planning Lead (m/w/d)");
     expect(job?.requestedListingMatch).toBeUndefined();
+    expect(job?.employerPageLocation).toEqual({
+      quote: "Berlin, DE",
+      pageUrl: "https://careers.example.test/jobs/one",
+    });
   });
 
   test("keeps explicit distinct URLs for separate roles with matching titles and companies", () => {

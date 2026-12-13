@@ -1,6 +1,7 @@
 import { lazy, Suspense, type CSSProperties, type ReactNode } from "react";
 import { animateIn, ENTER_FROM_BELOW } from "@renderer/lib/motion";
 import { BrowserPeek } from "./browser-peek";
+import { itemDetailsRoute } from "../../needs-you/triage-format";
 import { AssistantSidebarSlot } from "../assistant/assistant-sidebar-slot";
 import { SpeedTip } from "./speed-tip";
 import { AssistantToggle } from "../assistant/assistant-toggle";
@@ -1007,6 +1008,9 @@ export function JobFinderShell({
             />
             <AssistantToggle platform={platform} />
             <BrowserPeek
+              onOpenNeed={(taskId, applicationId) =>
+                void navigate(itemDetailsRoute(taskId, applicationId))
+              }
               onRecordSend={() => {
                 void navigate("/job-finder/applications");
               }}

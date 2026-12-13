@@ -3,8 +3,13 @@ import {
   AssistantContextReferenceSchema,
 } from "@nestor/contracts";
 import { expect, it, vi } from "vitest";
-import { guardResumeEditor, resumeResultData } from "./resume-command-receipts";
-import type { StoredResume } from "@nestor/contracts";
+import {
+  guardResumeEditor,
+  resumeReadResult,
+  resumeResultData,
+} from "./resume-command-receipts";
+import { createHandleStore } from "./handle-store";
+import type { StoredResume, ResumeCommandOutput } from "@nestor/contracts";
 import type { AssistantTurnSession } from "./tool-kit";
 import type { AssistantToolContext } from "./tool-kit";
 import { undoReceipt } from "./tools/profile-tools";
@@ -88,4 +93,71 @@ it("puts the authoritative edit revision before a large draft and removes repeat
   expect(result).toContain('"text":"Content"');
   expect(result).not.toContain("sourceRefs");
   expect(result.length).toBeLessThan(500);
+});
+
+it("keeps the exact sources for every role and bullet available separately from the editable draft", () => {
+  const ref = {
+    id: "proof",
+    sourceId: "job1",
+    sourceKind: "profile",
+    snippet: "Evidence ".repeat(1000),
+  };
+  const value = {
+    job: { id: 12, title: "Designer", company: "Grid", stage: "shortlisted" },
+    resume: {
+      jobId: 12,
+      updatedAt: "revision",
+      level: "light",
+      draft: {
+        sections: [
+          {
+            id: "section",
+            text: "About me",
+            sourceRefs: [ref],
+            bullets: [
+              {
+                id: "before",
+                text: "Earlier",
+                sourceRefs: [{ ...ref, snippet: "Another piece of evidence" }],
+              },
+            ],
+            entries: [
+              {
+                id: "role",
+                sourceRefs: [{ ...ref }],
+                bullets: [{ id: "after", text: "Now", sourceRefs: [ref] }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    templates: [],
+  } as unknown as ResumeCommandOutput<"get_resume">;
+  const ctx = {
+    session: { handles: createHandleStore("resume") },
+  } as AssistantToolContext;
+  const { data } = resumeReadResult(value, { jobId: 12 }, ctx);
+  expect(data.resume).toMatchObject({
+    updatedAt: "revision",
+    draft: {
+      sections: [
+        {
+          id: "section",
+          entries: [{ bullets: [{ id: "after", text: "Now" }] }],
+        },
+      ],
+    },
+  });
+  expect(JSON.stringify(data)).not.toContain("Evidence ");
+  expect(data.sourceCount).toBe(2);
+  expect(
+    ctx.session.handles.read(data.readSources!.handle, 0, 10)?.items,
+  ).toEqual([
+    { ref, targetIds: ["section", "role", "after"] },
+    {
+      ref: { ...ref, snippet: "Another piece of evidence" },
+      targetIds: ["before"],
+    },
+  ]);
 });

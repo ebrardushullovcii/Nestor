@@ -20,8 +20,12 @@ import { useEffect, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
+import { AiConnectionStatus } from "@renderer/features/job-finder/components/ai-connection-status";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
-import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import {
+  JOB_FINDER_ROUTE_PATHS,
+  JOB_FINDER_SETTINGS_AI_HREF,
+} from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { plural } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
 
@@ -327,6 +331,7 @@ export function HomeScreen() {
         />
       ) : (
         <FirstRunHome
+          hasAiAccountNeed={aiAccount.length > 0}
           navigate={(to) => void navigate(to)}
           searchStatus={searchStatus}
           setupStatus={setupStatus}
@@ -344,8 +349,9 @@ export function HomeScreen() {
  * are never counted as Apply's work.
  */
 export function describeApply(summary: HomeSummary): string {
-  const { needsYou, ready } = summary.applyWaiting;
-  const working = Math.max(0, summary.applyWorking - needsYou - ready);
+  const { needsYou: waiting, ready, parked = 0 } = summary.applyWaiting;
+  const needsYou = waiting - parked;
+  const working = Math.max(0, summary.applyWorking - waiting - ready);
   // A count that leads the line names what it counts ("3 applications
   // waiting on you"): alone under the header's Needs you badge, a bare "3
   // waiting on you" read as a different number from the same thing.
@@ -358,6 +364,9 @@ export function describeApply(summary: HomeSummary): string {
     needsYou > 0 ? `${count(needsYou, working === 0)} waiting on you` : null,
     ready > 0
       ? `${count(ready, working === 0 && needsYou === 0)} ready to send`
+      : null,
+    parked > 0
+      ? `${count(parked, working + needsYou + ready === 0)} parked`
       : null,
   ].filter(Boolean);
   return parts.length > 0
@@ -608,6 +617,7 @@ export function firstRunPath(
  * application.
  */
 function FirstRunHome(props: {
+  hasAiAccountNeed: boolean;
   steps: NextStep[];
   summary: HomeSummary;
   searchStatus: Pick<JobSearchStatus, "search" | "parked"> | null;
@@ -632,6 +642,12 @@ function FirstRunHome(props: {
     // waiting ("–") for the first application. The first screen reads as
     // one composed page, not one card in a corner.
     <div className="grid min-w-0 gap-4" data-home-first-run>
+      {props.hasAiAccountNeed ? null : (
+        <AiConnectionStatus
+          onOpenSettings={() => props.navigate(JOB_FINDER_SETTINGS_AI_HREF)}
+          surface="home"
+        />
+      )}
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
         <div className="grid min-w-0 gap-4">
           {nextInPath && later.length === 0 ? null : (

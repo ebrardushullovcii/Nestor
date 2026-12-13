@@ -130,6 +130,38 @@ describe("profile editor legacy full name preservation", () => {
   });
 });
 
+test("a headline edit leaves imported formatting, separate summaries and the saved name alone", () => {
+  const profile = CandidateProfileSchema.parse({
+    ...createProfile(),
+    fullName: "Alex B. Vanguard",
+    skills: ["Node.js", "Testing."],
+    professionalSummary: { fullSummary: "Longer account of the work." },
+    portfolioUrl: "portfolio.example.test",
+  });
+  const values = createProfileEditorValues(profile);
+  expect(buildProfilePayload(profile, values).payload).toEqual(profile);
+  values.identity.headline = "Staff designer";
+  expect(buildProfilePayload(profile, values).payload).toEqual({
+    ...profile,
+    headline: "Staff designer",
+  });
+});
+
+test("clearing a saved currency with no pay amounts keeps it blank", () => {
+  const goals = JobSearchPreferencesSchema.parse({
+    workModes: [],
+    minimumSalaryUsd: null,
+    approvalMode: "review_before_submit",
+    tailoringMode: "balanced",
+    compensation: { currency: "EUR", currencyStatus: "explicit" },
+  });
+  const values = createSearchPreferencesEditorValues(goals);
+  values.salaryCurrency = "";
+  expect(
+    buildSearchPreferencesPayload(goals, values).payload?.compensation.currency,
+  ).toBeNull();
+});
+
 describe("profile editor stored location preservation", () => {
   function createImportedLocationProfile() {
     return CandidateProfileSchema.parse({
@@ -191,7 +223,7 @@ describe("profile editor stored location preservation", () => {
         ...values.identity,
         currentCity: "",
         currentCountry: "",
-        currentLocation: "",
+        // The hidden display line is still the stored value.
         currentRegion: "",
       },
     });

@@ -4,11 +4,11 @@ import type {
   SourceInventory,
   WorkMode,
 } from "@nestor/contracts";
-import { fingerprint } from "./listing-html";
+import { publicationDate } from "./posting-date";
+import { fingerprint } from "./fingerprint";
 import { htmlToPlainText } from "./listing-detail-extraction";
 import {
   createPaginationWindowTracker,
-  parseRelativePostingDate,
   type PaginationProgressFact,
 } from "./pagination-exhaustion";
 import {
@@ -24,6 +24,7 @@ type Detail = {
   company: string;
   location: string;
   locationDetails: string[];
+  jobLocations: string[];
   description: string;
   employmentType: string | null;
   department: string | null;
@@ -42,6 +43,8 @@ type Detail = {
 
 export interface StructuredAtsPosting {
   provider: string;
+  /** Final URL of the response containing the employer's own posting data. */
+  observedUrl: string;
   requestedUrl: string;
   canonicalUrl: string;
   applicationUrl: string | null;
@@ -52,6 +55,8 @@ export interface StructuredAtsPosting {
   location: string;
   /** Structured location/office/country breakdown verbatim from the ATS JSON. */
   locationDetails: string[];
+  /** The job's location fields, without office or address enrichment. */
+  jobLocations?: string[];
   /** Additional structured ATS metadata fields (offices, workplaceType, state, custom metadata). */
   metadata: Record<string, unknown>;
   workModes: WorkMode[];
@@ -78,14 +83,13 @@ interface Adapter {
     data: Data,
     row: Data,
     address: Address,
-    referenceMs: number,
   ): {
     url: string;
     location: string;
     company?: string;
     id?: string;
     extra?: string;
-    postedAt?: string | null;
+    postedAtText?: string;
   };
   detailUrl(address: Address): string;
   detail(
@@ -173,11 +177,11 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       searchText: "",
     }),
     listUrl: (address) => address.endpoint + "/jobs",
-    card: (_data, row, address, referenceMs) => ({
+    card: (_data, row, address) => ({
       url: address.board + string(row.externalPath),
       location: string(row.locationsText),
       id: Array.isArray(row.bulletFields) ? string(row.bulletFields[0]) : "",
-      postedAt: parseRelativePostingDate(string(row.postedOn), referenceMs),
+      postedAtText: string(row.postedOn),
     }),
     detailUrl: (address) => address.endpoint + address.detail,
     detail(data) {
@@ -201,6 +205,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
         company: string(object(data.hiringOrganization).name),
         location: locationDetails.join("; "),
         locationDetails,
+        jobLocations: uniqueNonEmpty([primaryLocation, ...additionalLocations]),
         description: bodyText(job.jobDescription),
         employmentType: string(job.timeType) || null,
         department: null,
@@ -253,7 +258,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
     rows: "jobs",
     total: () => null,
     listUrl: (address) => address.endpoint,
-    card: (data, row, address, referenceMs) => ({
+    card: (data, row, address) => ({
       url: string(row.shortcode)
         ? address.board + "/j/" + encodeURIComponent(string(row.shortcode))
         : string(row.url),
@@ -268,10 +273,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       ]
         .filter(Boolean)
         .join("\n"),
-      postedAt: parseRelativePostingDate(
-        string(row.published_on) || string(row.created_at),
-        referenceMs,
-      ),
+      postedAtText: string(row.published_on),
     }),
     detailUrl: (address) =>
       new URL(
@@ -297,6 +299,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
         company: string(object(job.company).name) || card?.companyHint || "",
         location: locationDetails.join("; "),
         locationDetails,
+        jobLocations: locationDetails,
         description,
         remote: job.remote === true || workplace === "remote",
         hybrid: workplace === "hybrid",
@@ -367,13 +370,6 @@ export async function collectAtsFeed(
   if (!board || board.detail) return null;
   const cards = new Map<string, ListingCard>();
   const seenInRun = new Set<string>();
-  const referenceMs =
-    typeof input.postedWithinCutoffMs === "number" &&
-    Number.isFinite(input.postedWithinCutoffMs) &&
-    typeof input.postedWithinDays === "number" &&
-    Number.isFinite(input.postedWithinDays)
-      ? input.postedWithinCutoffMs + input.postedWithinDays * 86_400_000
-      : Date.now();
   const tracker = createPaginationWindowTracker({
     ...(input.postedWithinCutoffMs !== undefined
       ? { postedWithinCutoffMs: input.postedWithinCutoffMs }
@@ -407,6 +403,7 @@ export async function collectAtsFeed(
     if (reported !== null && total !== null && reported < total)
       issues.add("The reported total shrank during pagination.");
     total = reported === null ? null : Math.max(total ?? 0, reported);
+    const observedAt = new Date().toISOString();
     const pageCardMap = new Map<string, ListingCard>();
     const freshUrls = new Set<string>();
     for (const value of rows as unknown[]) {
@@ -414,7 +411,7 @@ export async function collectAtsFeed(
         title = string(row.title);
       let facts: ReturnType<Adapter["card"]>;
       try {
-        facts = board.adapter.card(data, row, board, referenceMs);
+        facts = board.adapter.card(data, row, board);
         const url = new URL(facts.url);
         if (
           !title.trim() ||
@@ -431,6 +428,7 @@ export async function collectAtsFeed(
           previous?.locationHint && previous.locationHint !== facts.location
             ? [...new Set([previous.locationHint, facts.location])].join("; ")
             : facts.location;
+      const postedAt = publicationDate(facts.postedAtText);
       const card: ListingCard = {
         url: facts.url,
         title,
@@ -441,7 +439,14 @@ export async function collectAtsFeed(
         locationHint: location,
         ...(facts.company ? { companyHint: facts.company } : {}),
         ...(facts.id ? { sourceJobId: facts.id } : {}),
-        ...(facts.postedAt ? { postedAt: facts.postedAt } : {}),
+        ...(postedAt
+          ? { postedAt }
+          : facts.postedAtText
+            ? {
+                postedAtText: facts.postedAtText,
+                postedAtObservedAt: observedAt,
+              }
+            : {}),
         ...(board.adapter.listsOnlyActiveOpenings
           ? { listsOnlyActiveOpenings: true }
           : {}),
@@ -595,6 +600,7 @@ export async function readAtsPostingDetail(
     return {
       provider: board.adapter.provider,
       requestedUrl: url,
+      observedUrl: page.finalUrl,
       canonicalUrl: facts.canonicalUrl ?? url,
       applicationUrl: facts.applicationUrl ?? url,
       sourceJobId: facts.sourceJobId?.trim() || null,
@@ -602,13 +608,14 @@ export async function readAtsPostingDetail(
       company: facts.company.trim() || null,
       location: facts.location.trim(),
       locationDetails: facts.locationDetails,
+      jobLocations: facts.jobLocations,
       metadata: facts.metadata ?? {},
       workModes,
       employmentType: facts.employmentType,
       department: facts.department,
       team: facts.team,
       salaryText: facts.salaryText,
-      postedAt: facts.postedAt,
+      postedAt: publicationDate(facts.postedAt),
       description: facts.description.trim(),
       providerClosed: facts.closed,
     };

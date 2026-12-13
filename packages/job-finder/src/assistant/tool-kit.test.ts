@@ -1,3 +1,5 @@
+import { createHandleStore } from "./handle-store";
+import { readResultTool } from "./tools/workspace-tools";
 import { assistantTestReads } from "./store-reads.test-support";
 import {
   AssistantMessageSchema,
@@ -49,6 +51,7 @@ function harness() {
   } as unknown as AssistantBrowserLease;
   const saveGrant = vi.fn(() => Promise.resolve());
   const session = {
+    handles: createHandleStore("test"),
     conversationId: "conversation_1",
     turnId: "turn_1",
     signal: new AbortController().signal,
@@ -103,6 +106,79 @@ function harness() {
     }).execute(JSON.stringify(args), { step: 0, signal: session.signal });
   return { context, sets, run, extract, saveGrant };
 }
+
+it("retains the full result of a large write without replaying it", async () => {
+  const { run } = harness();
+  const data = {
+    added: Array.from({ length: 300 }, (_, id) => ({
+      id,
+      url: `https://example.test/teams/${id}`,
+      label: "Design & software 🔎",
+    })),
+  };
+  const execute = vi.fn(() =>
+    Promise.resolve({ summary: "Added job sites", data }),
+  );
+  const result = await run(
+    {
+      ...readResultTool,
+      name: "batch_manage_job_sources",
+      effect: "local_write",
+      execute,
+    },
+    {},
+  );
+  if (result.kind !== "ok") throw new Error("Expected a stored response");
+  const page = JSON.parse(result.content.split("\n").at(-1)!) as {
+    preview: string;
+    nextRead: { handle: string; cursor: number; limit: number };
+  };
+  let full = page.preview;
+  let cursor: number | null = page.nextRead.cursor;
+  while (cursor !== null) {
+    const next = await run(readResultTool, { ...page.nextRead, cursor });
+    if (next.kind !== "ok") throw new Error("Expected another chunk");
+    const chunk = JSON.parse(next.content.split("\n").at(-1)!) as {
+      items: string[];
+      next: number | null;
+    };
+    full += chunk.items.join("");
+    cursor = chunk.next;
+  }
+  expect(JSON.parse(full)).toEqual(data);
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+describe("Shortlisted application instructions", () => {
+  it("keeps the store's on-demand selection and explains an empty result without asking for the same jobs", async () => {
+    const { context, run, saveGrant } = harness();
+    const resolve = vi
+      .fn<NonNullable<AssistantHostPorts["resolveReadyJobs"]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([39]);
+    context.ports.resolveReadyJobs = resolve;
+    const input = {
+      action: "prepare",
+      selection: { filter: { stage: "shortlisted" }, except: [41] },
+      quote: "Prepare this job",
+    };
+    const empty = await run(recordInstructionTool, input);
+    if (!("content" in empty))
+      throw new Error("Expected an explanation for the empty selection");
+    expect(empty.content).toContain("No jobs in that filter are ready");
+    expect(empty.content).toContain("list_shortlisted");
+    expect(saveGrant).not.toHaveBeenCalled();
+    expect(await run(recordInstructionTool, input)).toMatchObject({
+      status: "done",
+    });
+    expect(resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ except: [41] }),
+    );
+    expect(saveGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ jobIds: ["39"] }),
+    );
+  });
+});
 
 describe("collected page-job references", () => {
   it("records a saved mapping before checking an instruction grant", async () => {

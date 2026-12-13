@@ -3,10 +3,24 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { browserUserAgent } from "./browser-navigation";
 import { EmbeddedBrowser } from "./embedded-browser";
 import { chromium, type Browser, type Page } from "playwright";
-import { isVerificationCodeControl } from "@nestor/contracts";
-import { createStubBrowserSessionRuntime } from "@nestor/browser-runtime";
+import {
+  DiscoveryRunResultSchema,
+  isVerificationCodeControl,
+} from "@nestor/contracts";
+import {
+  createStubBrowserSessionRuntime,
+  type AgentDiscoveryOptions,
+} from "@nestor/browser-runtime";
 import type { readVisibleVerificationInputs } from "@nestor/browser-runtime/apply-page";
 import { withEmbeddedBrowserActivity } from "./embedded-browser-runtime";
+import { createSourceHandoffs } from "../job-finder/source-handoffs";
+import { createNeedsYouCommandRunner } from "@nestor/job-finder/needs-you";
+import { createApplicationStore } from "@nestor/db/applications";
+import {
+  createJobSitesStore,
+  createSourceAccessStore,
+  openJobStore,
+} from "@nestor/db/job-store";
 import type { ViewRect } from "./embedded-browser-layout";
 
 const { openExternal, ELECTRON_UA, sessions, makeSession } = vi.hoisted(() => {
@@ -115,6 +129,8 @@ function makeBrowser() {
       }
     >;
     activeTabId: string | null;
+    removePage(id: string): void;
+    handleUserInput(tabId: string, kind: "key"): void;
     parkedTabs: Map<string, null>;
     heldTabs: Map<string, string[]>;
     personTabs: Set<string>;
@@ -575,6 +591,52 @@ describe("embedded browser tab state", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  test("a sign-in popup closes back to the exact handoff, not a newer tab", () => {
+    const { browser, state } = makeBrowser();
+    const handoff = { id: 11, applicationId: 21, source: false };
+    browser.setApplicationHandoff("prepared", {
+      kind: "sign_in",
+      title: "Sign in",
+      detail: "Finish signing in",
+      handoff,
+    });
+    state.pageMap.get("search")!.openerId = "prepared";
+    state.activeTabId = "search";
+    state.removePage("search");
+    expect(browser.getState()).toMatchObject({
+      activeTabId: "prepared",
+      attention: { handoff },
+    });
+  });
+
+  test("a background popup closing preserves the person's selection", () => {
+    const { state } = makeBrowser();
+    state.pageMap.get("search")!.openerId = "prepared";
+    state.activeTabId = "person";
+    state.removePage("search");
+    expect(state.activeTabId).toBe("person");
+  });
+
+  test("a popup loses its opener when a handoff tab is closed and recreated", () => {
+    const { state } = makeBrowser();
+    state.pageMap.get("search")!.openerId = "prepared";
+    state.activeTabId = "search";
+    state.removePage("prepared");
+    state.pageMap.set("prepared", {
+      id: "prepared",
+      contents: makeContents("prepared"),
+    });
+    state.pageMap.set("other", {
+      id: "other",
+      contents: makeContents("other"),
+    });
+    const closing = makeContents("closing");
+    state.pageMap.set("closing", { id: "closing", contents: closing });
+    closing.close();
+    state.removePage("search");
+    expect(state.activeTabId).toBe("other");
+  });
+
   test("closing the startup probe leaves a resumed application connecting", async () => {
     const { browser, state, pages } = makeBrowser();
     for (const id of [...state.pageMap.keys()])
@@ -605,6 +667,17 @@ describe("embedded browser tab state", () => {
     expect(browserState.presentation).toBe("minimized");
     expect(browserState.tabs).toEqual([]);
     expect(browserState.automationPaused).toBe(false);
+  });
+
+  test("closing an idle browser leaves the next scheduled operation available", async () => {
+    const { browser } = makeBrowser();
+    await browser.command({ type: "close" });
+    expect(browser.isClosedByPerson()).toBe(false);
+    const work = vi.fn((signal: AbortSignal) =>
+      Promise.resolve(signal.throwIfAborted()),
+    );
+    await browser.runAutomation("Scheduled search", undefined, work);
+    expect(work).toHaveBeenCalledOnce();
   });
 
   test("an application starting during idle cleanup waits to connect", async () => {
@@ -663,6 +736,12 @@ describe("embedded browser tab state", () => {
         name: "AbortError",
         message,
       });
+      if (_name === "browser close") {
+        await browser.command({ type: "close" });
+        expect(browser.isClosedByPerson()).toBe(true);
+        browser.clearPersonPause();
+        expect(browser.isClosedByPerson()).toBe(false);
+      }
     },
   );
 
@@ -875,6 +954,51 @@ describe("embedded browser tab state", () => {
     expect(state.personTabs.has("held")).toBe(true);
   });
 
+  test("keeps application and source handbacks on their tabs through typing and tab switches", async () => {
+    const { browser, state } = makeBrowser();
+    state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+    const attention = {
+      kind: "challenge",
+      title: "Engineer",
+      detail: "Complete this step",
+      handoff: { id: 7, source: false },
+    } as const;
+    browser.setApplicationHandoff("prepared", attention);
+    browser.parkTab("parked", {
+      ...attention,
+      handoff: { id: 8, source: true },
+    });
+    await browser.command({ type: "select_tab", tabId: "prepared" });
+    state.handleUserInput("prepared", "key");
+    expect(browser.getState().attention).toEqual(attention);
+    await browser.command({ type: "select_tab", tabId: "parked" });
+    state.handleUserInput("parked", "key");
+    expect(browser.getState().tabs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "parked", handoffTaskId: 8 }),
+        expect.objectContaining({ id: "prepared", handoffTaskId: 7 }),
+      ]),
+    );
+    expect(browser.getState().attention?.handoff).toEqual({
+      id: 8,
+      source: true,
+    });
+    await browser.command({ type: "select_tab", tabId: "person" });
+    expect(browser.getState().attention).toBeNull();
+    await browser.command({ type: "select_tab", tabId: "prepared" });
+    expect(browser.getState().attention).toEqual(attention);
+    state.heldTabs.set("held", ["another-application"]);
+    await browser.command({ type: "resume", preserveHeldTabs: true });
+    expect(state.heldTabs.get("held")).toEqual(["another-application"]);
+    expect(browser.getState().attention).toEqual(attention);
+    browser.setApplicationHandoff("prepared", null);
+    expect(
+      browser.getState().tabs.find((tab) => tab.id === "prepared")
+        ?.handoffTaskId,
+    ).toBeUndefined();
+    expect(browser.getState().attention).toBeNull();
+  });
+
   test("sign-in attention follows its tab instead of the active public listing", async () => {
     const { browser } = makeBrowser();
     const attention = {
@@ -1028,6 +1152,498 @@ test.each(["pointer", "key"] as const)(
     ).toBeNull();
   },
 );
+
+test("rendered listing reads release their popup on success and failure", async () => {
+  const { browser, state } = makeBrowser();
+  const popups = Array.from({ length: 12 }, (_, i) =>
+    makeContents(`popup-${i}`),
+  );
+  let index = 0;
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      readRenderedPage(url) {
+        // The reader closes its own page in finally. A native popup is
+        // still in that operation's claim when the reader returns.
+        const contents = popups[index++]!;
+        const id = contents.getTitle();
+        state.pageMap.set(id, { id, contents });
+        const claim = [...state.operationClaims.values()][0]!;
+        claim.tabs.add(id);
+        if (index % 2 === 0)
+          return Promise.reject(new Error("Read interrupted"));
+        return Promise.resolve({ html: "listing", finalUrl: url });
+      },
+    },
+    browser,
+  );
+  for (const [i] of popups.entries()) {
+    const read = wrapped.readRenderedPage!("http://localhost/listing");
+    if (i % 2 === 0) await read;
+    else await expect(read).rejects.toThrow("Read interrupted");
+  }
+  expect(popups.filter((popup) => !popup.isDestroyed()).length).toBe(0);
+});
+
+test.each(["switch", "minimize"])(
+  "finished listing cleanup after %s preserves the other task and the person's edits",
+  async (action) => {
+    const { browser, state, pages } = makeBrowser();
+    Object.assign(browser, {
+      presentation: "peek",
+      viewport: { visible: true },
+    });
+    state.parkedTabs.set("parked", null);
+    state.personInputTabs.add("search");
+    state.ownedTabs.set("draft", new Set(["prepared"]));
+    browser.markPreparedForm("draft");
+    browser.markFinishedTabs(["failed", "parked", "search"]);
+    expect(pages.get("failed")!.close).not.toHaveBeenCalled();
+    await browser.command(
+      action === "switch"
+        ? { type: "select_tab", tabId: "prepared" }
+        : { type: "minimize" },
+    );
+    expect(pages.get("failed")!.close).toHaveBeenCalledOnce();
+    for (const id of ["parked", "prepared", "search"])
+      expect(pages.get(id)!.close).not.toHaveBeenCalled();
+  },
+);
+
+function parkedSignInResult(url: string) {
+  return Promise.resolve(
+    DiscoveryRunResultSchema.parse({
+      source: "target_site",
+      startedAt: "2026-09-12T10:00:00.000Z",
+      completedAt: "2026-09-12T10:00:01.000Z",
+      querySummary: "Synthetic search",
+      warning: "Finish sign-in.",
+      inventoryCompleteness: "partial",
+      jobs: [],
+      agentMetadata: {
+        accessBlockerReason: "auth_required",
+        parkedTab: { tabId: null, url, title: null },
+      },
+    }),
+  );
+}
+
+function sourceSignIn() {
+  const store = openJobStore(":memory:");
+  onTestFinished(() => store.close());
+  const applications = createApplicationStore(store);
+  const access = createSourceAccessStore(store);
+  const url = "https://jobs.example/prepared";
+  const siteId = createJobSitesStore(store).add({ text: url }).firstAddedId!;
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+  browser.setApplicationHandoff("prepared", {
+    kind: "sign_in",
+    title: "Draft",
+    detail: "Continue the application.",
+    handoff: { id: 77, applicationId: 4, source: false },
+  });
+  const handoffs = createSourceHandoffs({
+    browser,
+    task: (id) => applications.needsYou.details(id)?.task ?? null,
+  });
+  store.onChange(handoffs.reconcile);
+  const discover = async (
+    tabId: string,
+    controller: AbortController,
+    onClaim?: () => void,
+  ) => {
+    const runtime = handoffs.forSearch(
+      withEmbeddedBrowserActivity(
+        {
+          ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+          runAgentDiscovery: () => {
+            const claim = [...state.operationClaims.values()][0]!;
+            claim.tabs.add(tabId);
+            const opener = state.pageMap.get(tabId)?.openerId;
+            if (opener) claim.tabs.add(opener);
+            onClaim?.();
+            return parkedSignInResult(pages.get(tabId)!.getURL());
+          },
+        },
+        browser,
+      ),
+    );
+    await runtime.runAgentDiscovery!("target_site", {
+      dedicatedPage: true,
+      siteLabel: "Synthetic",
+      signal: controller.signal,
+      searchRequest: { sourceIds: [String(siteId)] },
+    } as AgentDiscoveryOptions);
+  };
+  const bind = (controller: AbortController) => {
+    const id = access.request(siteId, "Please sign in.")!;
+    handoffs.onSourceAccessRequested(siteId, id, controller.signal, url);
+    controller.abort();
+    return id;
+  };
+  const retry = vi.fn<(id: number) => Promise<void>>().mockResolvedValue(undefined);
+  const run = createNeedsYouCommandRunner(() => applications, {
+    open: (id) => {
+      const task = applications.needsYou.details(id)?.task;
+      return Promise.resolve(task ? handoffs.open(task) : false);
+    },
+    check: vi.fn(),
+    retry,
+  });
+  return {
+    browser,
+    state,
+    pages,
+    discover,
+    bind,
+    run,
+    access,
+    siteId,
+    retry,
+    handoffs,
+    url,
+    store,
+  };
+}
+
+test("a dedicated sign-in retry identifies only the checking tab and settles on the original page", async () => {
+  const { browser, discover, bind, siteId, handoffs, url } = sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  await browser.command({ type: "select_tab", tabId: "search" });
+  const retry = new AbortController();
+  expect(handoffs.onSourceCheck(siteId + 1, url, retry.signal)).toBeUndefined();
+  expect(handoffs.onSourceCheck(siteId, url + "/elsewhere", retry.signal)).toBeUndefined();
+  const finish = handoffs.onSourceCheck(siteId, url, retry.signal);
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBe(siteId);
+  await discover("working", retry, () => {
+    const tabs = browser.getState().tabs;
+    expect(tabs.filter((t) => t.checkingSite)).toMatchObject([
+      { id: "working", checkingSite: "Synthetic" },
+    ]);
+  });
+  finish!("sign_in");
+  expect(bind(retry)).toBe(id);
+  expect(browser.getState().attention?.detail).toMatch(/still needs|still asking/i);
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBeUndefined();
+  expect(browser.sourceHandoffTab(id)).toBe("search");
+});
+
+test("a completed sign-in reports access after the task and the browser handoff disappear", async () => {
+  const { browser, discover, bind, siteId, handoffs, url, access } = sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  const retry = new AbortController();
+  const finish = handoffs.onSourceCheck(siteId, url, retry.signal);
+  expect(access.complete(siteId)).toBe(true);
+  expect(browser.sourceHandoffTab(id)).toBeNull();
+  expect(browser.getState().sourceAccessNotice).toBeNull();
+  finish!("resolved");
+  const notice = browser.getState().sourceAccessNotice;
+  expect(notice?.site).toBeTruthy();
+  retry.abort();
+  expect(browser.getState().sourceAccessNotice).toEqual(notice);
+});
+
+test("an interrupted retry ends the indicator without clearing an overlapping newer check", async () => {
+  const { browser, discover, bind, siteId, handoffs, url } = sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  await browser.command({ type: "select_tab", tabId: "search" });
+  const older = new AbortController();
+  const later = new AbortController();
+  handoffs.onSourceCheck(siteId, url, older.signal);
+  handoffs.onSourceCheck(siteId, url, later.signal);
+  older.abort();
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBe(siteId);
+  later.abort();
+  expect(browser.getState().sourceAccessNotice).toBeNull();
+  expect(browser.getState().attention?.detail).toMatch(/stopped/i);
+  expect(browser.getState().attention?.handoff?.checkingSourceId).toBeUndefined();
+  expect(browser.sourceHandoffTab(id)).toBe("search");
+});
+
+test("open_need and a still-blocked retry keep the original redirected Search page and its task", async () => {
+  const { browser, state, pages, discover, bind, run, access, siteId, retry } =
+    sourceSignIn();
+  const search = new AbortController();
+  await discover("search", search);
+  const id = bind(search);
+  const original = pages.get("search")!;
+  original.getURL = () => "https://identity.example/continue";
+  state.handleUserInput("search", "key");
+  await browser.command({ type: "select_tab", tabId: "prepared" });
+  expect(await run("open_need", { id })).toBe(true);
+  expect(browser.getState()).toMatchObject({
+    activeTabId: "search",
+    attention: { handoff: { id, source: true } },
+  });
+  expect(await run("retry_need", { id })).toBe(true);
+  expect(retry).toHaveBeenCalledExactlyOnceWith(siteId);
+  const recheck = new AbortController();
+  await discover("working", recheck);
+  expect(bind(recheck)).toBe(id);
+  expect(pages.get("working")!.close).toHaveBeenCalledOnce();
+  expect(await run("open_need", { id })).toBe(true);
+  expect(original.close).not.toHaveBeenCalled();
+  expect(original.loadURL).not.toHaveBeenCalled();
+  expect(original.reload).not.toHaveBeenCalled();
+  expect(access.complete(siteId)).toBe(true);
+  expect(original.close).toHaveBeenCalledOnce();
+  expect(await run("open_need", { id })).toBe(false);
+  expect(browser.getState().tabs).toContainEqual(
+    expect.objectContaining({ id: "prepared", handoffTaskId: 77 }),
+  );
+  expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+});
+
+test("Stop releases only the unbound page, and a resolved unopened sign-in leaves no tab", async () => {
+  const { pages, discover, bind, access, siteId } = sourceSignIn();
+  const stopped = new AbortController();
+  const next = new AbortController();
+  await discover("search", stopped);
+  await discover("working", next);
+  bind(next);
+  stopped.abort();
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+  expect(pages.get("working")!.close).not.toHaveBeenCalled();
+  access.complete(siteId);
+  expect(pages.get("working")!.close).toHaveBeenCalledOnce();
+});
+
+test("a sign-in popup returns its task to the discovery opener before idle cleanup", async () => {
+  const { browser, state, pages, discover, bind, run, access, siteId } =
+    sourceSignIn();
+  state.pageMap.get("parked")!.openerId = "search";
+  const search = new AbortController();
+  await discover("parked", search);
+  const id = bind(search);
+  state.removePage("parked");
+  state.parkedTabs.delete("parked");
+  await browser.command({ type: "minimize" });
+  expect(await run("open_need", { id })).toBe(true);
+  expect(browser.getState().activeTabId).toBe("search");
+  access.complete(siteId);
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+});
+
+test("changing the source address retires the sign-in popup and its used opener, preserving the draft", async () => {
+  const { browser, state, pages, discover, bind, run, siteId, store } =
+    sourceSignIn();
+  state.pageMap.get("parked")!.openerId = "search";
+  const search = new AbortController();
+  await discover("parked", search);
+  const id = bind(search);
+  state.handleUserInput("search", "key");
+  createJobSitesStore(store).update({
+    id: siteId,
+    url: "https://jobs.example/new",
+  });
+  expect(browser.sourceHandoffTab(id)).toBeNull();
+  expect(await run("open_need", { id })).toBe(false);
+  expect(pages.get("parked")!.close).toHaveBeenCalledOnce();
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+  expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+});
+
+test("a missing discovery claim never parks an application draft at the same address", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("application_4_attempt_1", new Set(["prepared"]));
+  state.activeTabId = "prepared";
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      runAgentDiscovery: () =>
+        parkedSignInResult(pages.get("prepared")!.getURL()),
+    },
+    browser,
+  );
+  const result = await wrapped.runAgentDiscovery!("target_site", {
+    dedicatedPage: true,
+  } as AgentDiscoveryOptions);
+  expect(result.agentMetadata?.parkedTab?.tabId).toBeNull();
+  expect(browser.isTabParked("prepared")).toBe(false);
+  expect(browser.getApplicationTabIds("application_4_attempt_1")).toEqual([
+    "prepared",
+  ]);
+  expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+});
+
+test("a redirected resume posting check keeps the popup and its opener until release", async () => {
+  const { browser, state, pages } = makeBrowser();
+  const releasePage = vi.fn();
+  Object.assign(browser, {
+    bridge: { releasePage, syncFocusEmulation: () => Promise.resolve() },
+  });
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      runAgentDiscovery() {
+        const claim = [...state.operationClaims.values()][0]!;
+        // Another run still has the pre-redirect URL selected.
+        claim.tabs.add("search");
+        claim.tabs.add("prepared");
+        claim.tabs.add("parked");
+        state.pageMap.get("parked")!.openerId = "search";
+        state.pageMap.get("prepared")!.openerId = "search";
+        return Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: "2026-09-12T10:00:00.000Z",
+            completedAt: "2026-09-12T10:00:01.000Z",
+            querySummary: "Posting check",
+            warning: "Finish sign-in.",
+            inventoryCompleteness: "partial",
+            jobs: [],
+            agentMetadata: {
+              accessBlockerReason: "auth_required",
+              parkedTab: {
+                tabId: null,
+                url: pages.get("failed")!.getURL(),
+                title: null,
+              },
+            },
+          }),
+        );
+      },
+    },
+    browser,
+  );
+  const result = await wrapped.runAgentDiscovery!("target_site", {
+    dedicatedPage: true,
+    requestedListing: { verifyEligibility: true },
+  } as unknown as AgentDiscoveryOptions);
+  expect(result.agentMetadata?.parkedTab?.tabId).toBe("parked");
+  expect(pages.get("failed")!.close).not.toHaveBeenCalled();
+  expect(pages.get("prepared")!.close).toHaveBeenCalledOnce();
+  expect(releasePage).toHaveBeenCalledWith("search");
+  expect(pages.get("search")!.close).not.toHaveBeenCalled();
+  expect(browser.showTab("search")).toBe(true);
+  browser.closeParkedTab("parked");
+  expect(pages.get("parked")!.close).toHaveBeenCalledOnce();
+  // Simulate Electron's asynchronous destroyed notification.
+  state.removePage("parked");
+  state.parkedTabs.delete("parked");
+  await browser.command({ type: "minimize" });
+  expect(pages.get("search")!.close).toHaveBeenCalledOnce();
+});
+
+test("a solved check transferred into Apply survives a late parked-tab release", async () => {
+  const { browser, state, pages } = makeBrowser();
+  browser.parkTab("parked", {
+    kind: "sign_in",
+    title: "Sign in",
+    detail: "Finish sign-in",
+    handoff: { id: 9, source: false, applicationId: 1 },
+  });
+  vi.spyOn(browser, "getOpenBrowser").mockResolvedValue(null);
+  const key = "application_1_attempt_2";
+  browser.markFinishedTabs(["parked"]);
+  expect(await browser.claimApplicationHandoff("parked", 9, key)).toBe(true);
+  browser.closeParkedTab("parked");
+  await browser.command({ type: "close_finished_tabs" });
+  expect(browser.getApplicationTabIds(key)).toEqual(["parked"]);
+  expect(pages.get("parked")!.reload).not.toHaveBeenCalled();
+  expect(state.parkedTabs.has("parked")).toBe(false);
+});
+
+test.each(["idle", "minimize"])(
+  "a hidden waiting draft survives %s session release",
+  async (action) => {
+    const { browser, state, pages } = makeBrowser();
+    state.ownedTabs.set("draft", new Set(["prepared"]));
+    browser.markPreparedForm("draft");
+    if (action === "minimize")
+      Object.assign(browser, {
+        presentation: "peek",
+        viewport: { visible: true },
+      });
+    await browser.releaseAutomationSession();
+    if (action === "minimize") await browser.command({ type: "minimize" });
+    expect(browser.focusRetainedApplicationPage("draft")).toBe(true);
+    expect(pages.get("prepared")!.close).not.toHaveBeenCalled();
+    expect(pages.get("prepared")!.loadURL).not.toHaveBeenCalled();
+  },
+);
+
+test("a draft with a popup stays usable during cleanup and Open", async () => {
+  const { browser, state, pages } = makeBrowser();
+  state.ownedTabs.set("draft", new Set(["prepared", "search"]));
+  state.pageMap.get("search")!.openerId = "prepared";
+  browser.markPreparedForm("draft");
+  const reclaim = vi.fn(() => Promise.resolve(true));
+  browser.setPreparedFormReclaimer(reclaim);
+  const memory = browser.getWaitingFormMemory();
+  vi.spyOn(browser, "getWaitingFormMemory").mockReturnValue({
+    ...memory,
+    totalBytes: memory.budgetBytes + 1,
+    overBudget: true,
+  });
+  await browser.reduceWaitingFormMemory();
+  expect(reclaim).not.toHaveBeenCalled();
+  const focus = vi.fn(() => Promise.resolve(false));
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      focusApplicationPageBinding: focus,
+    },
+    browser,
+  );
+  expect(
+    await wrapped.focusApplicationPageBinding!("target_site", "draft"),
+  ).toBe(true);
+  expect(focus).not.toHaveBeenCalled();
+  expect(browser.getApplicationTabIds("draft")).toEqual(["prepared", "search"]);
+  for (const id of ["search", "prepared"])
+    expect(pages.get(id)!.close).not.toHaveBeenCalled();
+});
+
+test("count pressure retries a deferred reclaim after the work becomes durable", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const tabs = ["prepared", "search", "working", "parked"];
+    let durable = false;
+    const reclaim = vi.fn((key: string, canDiscard: () => boolean) => {
+      if (!durable || !canDiscard()) return Promise.resolve(false);
+      browser.releaseOwnedTabs(key);
+      return Promise.resolve(true);
+    });
+    browser.setPreparedFormReclaimer(reclaim);
+    for (const id of tabs) {
+      state.ownedTabs.set(id, new Set([id]));
+      browser.markPreparedForm(id);
+      vi.advanceTimersByTime(1);
+    }
+    await browser.reduceWaitingFormMemory();
+    expect(reclaim).toHaveBeenCalledOnce();
+    durable = true;
+    vi.advanceTimersByTime(10_001);
+    await browser.reduceWaitingFormMemory();
+    expect(state.ownedTabs.size).toBe(3);
+    expect(reclaim.mock.calls.map(([owner]) => owner)).toEqual([
+      "prepared",
+      "prepared",
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("idle search capacity and cleanup skip native metrics without waiting forms", async () => {
+  const { browser } = makeBrowser();
+  const metrics = vi.spyOn(app, "getAppMetrics");
+  metrics.mockClear();
+  for (let i = 0; i < 10; i++) {
+    expect(browser.hasAutomationTabCapacity()).toBe(true);
+    await browser.reduceWaitingFormMemory();
+  }
+  expect(metrics).not.toHaveBeenCalled();
+});
 
 test("a finished search's leftover tabs close at once, except the one on screen and occupied tabs", () => {
   const { browser, state, pages } = makeBrowser();

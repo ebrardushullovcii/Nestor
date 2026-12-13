@@ -1,8 +1,10 @@
 export * from "./types";
+export { readSourcePageHtml } from "./search/listing-html";
 export {
   buildRoleScreenWorkPlaces,
   cardScreeningFingerprint,
   collectSource,
+  listingCardFacts,
   listingInventoryReady,
   screenCards,
   selectRelevantDirectories,

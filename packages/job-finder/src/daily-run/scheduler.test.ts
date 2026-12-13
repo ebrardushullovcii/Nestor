@@ -1,17 +1,23 @@
 import {
   aiAccessNeedsYouBlocks,
   aiAccessStatus,
+  createDeterministicJobFinderAiClient,
   createJobFinderAiClientFromEnvironment,
   getAiProviderAccessFailure,
+  ModelRequestHttpError,
   resetAiAccessForTests,
   type AiAccessBlock,
   type AiAccessStatus,
 } from "@nestor/ai-providers";
 import {
+  createFreshStartCandidateProfile,
   DEFAULT_DAILY_RUN_TIME_LOCAL,
   JobSearchSettingsSchema,
+  NESTOR_REQUEST_REJECTED_MESSAGE,
   SubmissionOutcomeRecordSchema,
   type FoundJob,
+  type JobFitUpdate,
+  type SavedFitAnswer,
   type JobSearchStatus,
 } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
@@ -21,12 +27,21 @@ import {
   createDailyRunStore,
   createJobSitesStore,
   createPreferencesStore,
+  createResumeStore,
   openJobStore,
   type JobStore,
 } from "@nestor/db/job-store";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AiAccessWatch } from "../internal/ai-access-watch";
+import type { JobSearchEngine } from "../job-search/engine";
+import { createJobSearchRunner } from "../job-search/runner";
+import { createResumeService } from "../resumes/resume-service";
+import { createSeed } from "../test-fixtures";
+import { createDocumentManager } from "../test-runtimes";
 import {
   computeNextDailySlotMs,
   createDailyRunScheduler,
@@ -38,11 +53,14 @@ import {
 } from "./scheduler";
 
 const stores: JobStore[] = [];
+const tempDirs: string[] = [];
 const schedulers: Array<{ dispose(): void }> = [];
 
 afterEach(() => {
   for (const scheduler of schedulers.splice(0)) scheduler.dispose();
   for (const store of stores.splice(0)) store.close();
+  for (const dir of tempDirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
 });
 
 function makeFoundJob(n: number, company = `Employer ${n}`): FoundJob {
@@ -140,6 +158,487 @@ function addEnabledSite(store: JobStore) {
   });
 }
 
+// Automatic writes leave the job Shortlisted. Approval is a person's action.
+function writeOriginals(store: JobStore, ids: number[]) {
+  const resumes = createResumeStore(store);
+  for (const id of ids) {
+    const lease = resumes.startWritingLease(id, "original")!;
+    expect(resumes.finishWriting(id, null, lease)).toBe(true);
+  }
+}
+
+function seedDailyJobs(store: JobStore, scores: number[]) {
+  const { added } = store.saveFoundJobs({
+    searchId: null,
+    jobs: scores.map((_, i) => makeFoundJob(i + 1)),
+  });
+  store.setFit(
+    added.map((id, i) => ({
+      id,
+      score: scores[i]!,
+      summary: "Fit",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  return added;
+}
+
+function fitUpdate(id: number, score: number): JobFitUpdate {
+  return { id, score, summary: "Updated fit", reasons: [], gaps: [] };
+}
+
+function dailyWithFit(scores: number[], isApplyActive = () => false) {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  createPreferencesStore(store).settings.patch({
+    fields: {
+      applicationAutomationMode: "confirm_before_submit",
+      writeResumesOnShortlist: false,
+    },
+  });
+  const ids = seedDailyJobs(store, scores);
+  const { profile, searchPreferences } = createSeed();
+  const savedAnswers: SavedFitAnswer[] = [];
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(({ jobs }) =>
+    Promise.resolve(jobs.map(({ id }) => fitUpdate(id, 90))),
+  );
+  const runner = createJobSearchRunner({
+    store,
+    isApplyActive,
+    engine: {
+      collectSource: vi.fn(),
+      screenCards: vi.fn(),
+      readListings: vi.fn(),
+      fitJobs,
+    },
+    readContext: () =>
+      Promise.resolve({
+        profile,
+        searchPreferences,
+        savedAnswers,
+        sources: [],
+        sourceInstructionArtifacts: [],
+      }),
+  });
+  const applications = createApplicationStore(store);
+  const applyJobs = vi.fn<NonNullable<DailyRunSchedulerDeps["applyJobs"]>>(
+    (input, mode, options) => {
+      const result = applications.applyJobs(input, mode, undefined, options);
+      for (const jobId of result.queuedJobIds) {
+        const row = applications.claimNext()!;
+        expect(row.jobId).toBe(jobId);
+        applications.finishPreparation({
+          id: row.id,
+          attempt: row.attempt,
+          state: "ready",
+        });
+      }
+      return result;
+    },
+  );
+  const refreshDailyFits = vi.fn((signal: AbortSignal) =>
+    runner.refreshDailyFits(signal),
+  );
+  const scheduler = createDailyRunScheduler({
+    store,
+    search: {
+      start: async (settings) => {
+        await runner.start(settings);
+        return runner.status();
+      },
+      getStatus: () => runner.status(),
+      onStatus: (listener) => runner.onStatus(listener),
+      stop: () => runner.stop(),
+      refreshDailyFits,
+    },
+    applyJobs,
+  });
+  schedulers.push(scheduler, { dispose: () => runner.suspend() });
+  scheduler.start();
+  scheduler.update({ dailySendCap: 1, minFit: 75, postedWithin: "any" });
+  const run = async () => {
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+    return scheduler.getState().lastCycle;
+  };
+  const scored = () =>
+    fitJobs.mock.calls.flatMap(([input]) => input.jobs.map(({ id }) => id));
+  return {
+    store,
+    ids,
+    runner,
+    scheduler,
+    run,
+    fitJobs,
+    scored,
+    applyJobs,
+    savedAnswers,
+    profile,
+    refreshDailyFits,
+  };
+}
+
+describe("Daily Fit freshness", () => {
+  it.each(["profile", "answer"])(
+    "reconsiders a repeat sighting after editing the %s without waking the unseen backlog",
+    async (edit) => {
+      const {
+        store,
+        ids,
+        run,
+        runner,
+        profile,
+        savedAnswers,
+        scored,
+        applyJobs,
+      } = dailyWithFit([12, 96, 15]);
+      const [low, limited, unseen] = ids as [number, number, number];
+      await runner.scoreUnscored();
+      store.setFit([
+        fitUpdate(low, 12),
+        {
+          ...fitUpdate(limited, 96),
+          limit: { kind: "eligibility", countries: ["United States"] },
+        },
+        fitUpdate(unseen, 15),
+      ]);
+      if (edit === "profile") profile.headline = "Staff Engineer";
+      else savedAnswers.push({ question: "Can you relocate?", answer: "Yes" });
+      addEnabledSite(store);
+      const start = runner.start.bind(runner);
+      vi.spyOn(runner, "start").mockImplementation(async (settings) => {
+        const search = await start(settings);
+        store.saveFoundJobs({
+          searchId: search.id,
+          jobs: [makeFoundJob(edit === "profile" ? 1 : 2)],
+        });
+        return search;
+      });
+      const pick = edit === "profile" ? low : limited;
+      expect(await run()).toMatchObject({ status: "completed" });
+      expect(scored()).toEqual([pick]);
+      expect(applyJobs.mock.calls[0]?.[0].selection).toEqual({ ids: [pick] });
+      expect(store.getJob(unseen)).toMatchObject({
+        stage: "found",
+        fitStale: true,
+      });
+      expect(store.unscoredJobIds(10)).toEqual([]);
+    },
+  );
+
+  it("does not report rediscoveries awaiting reassessment as jobs lost to the cap", async () => {
+    const { store, ids, run, runner, profile, scored } = dailyWithFit([
+      99, 12, 80,
+    ]);
+    const [first, low, limited] = ids as [number, number, number];
+    await runner.scoreUnscored();
+    store.setFit([
+      fitUpdate(first, 99),
+      fitUpdate(low, 12),
+      {
+        ...fitUpdate(limited, 80),
+        limit: { kind: "eligibility", countries: ["United States"] },
+      },
+    ]);
+    profile.headline = "Staff Engineer";
+    addEnabledSite(store);
+    const start = runner.start.bind(runner);
+    vi.spyOn(runner, "start").mockImplementation(async (settings) => {
+      const search = await start(settings);
+      store.saveFoundJobs({
+        searchId: search.id,
+        jobs: [makeFoundJob(2), makeFoundJob(3)],
+      });
+      return search;
+    });
+    expect(await run()).toMatchObject({
+      status: "completed",
+      skippedCapCount: 0,
+      skippedBlockedEmployersCount: 0,
+    });
+    expect(scored()).toEqual([first]);
+    for (const id of [low, limited]) {
+      expect(store.getJob(id)).toMatchObject({
+        stage: "found",
+        fitStale: true,
+      });
+    }
+  });
+
+  it("leaves unseen earlier misses deferred even with no send cap or date cutoff", async () => {
+    const { store, scheduler, ids, run, scored, applyJobs } = dailyWithFit(
+      Array.from({ length: 50 }, () => 12),
+    );
+    scheduler.update({ dailySendCap: null, postedWithin: "any" });
+    store.setFit([
+      {
+        ...fitUpdate(ids[0]!, 95),
+        limit: { kind: "eligibility", countries: ["Canada"] },
+      },
+    ]);
+    expect(await run()).toMatchObject({ status: "completed" });
+    expect(scored()).toEqual([]);
+    expect(applyJobs).not.toHaveBeenCalled();
+    expect(
+      store.sql("SELECT count(*) AS n FROM jobs WHERE fit_stale = 4").get(),
+    ).toMatchObject({ n: ids.length });
+  });
+
+  it("does not keep asking Fit for jobs the queue cannot read", async () => {
+    const { store, ids, runner, run, scored, applyJobs } = dailyWithFit([
+      99, 98, 97, 20,
+    ]);
+    const [incomplete, closed, locked] = ids as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    // A legacy jobs row without the detail record required by getJobForFit.
+    store.sql("DELETE FROM job_details WHERE job_id = ?").run(incomplete);
+    store.sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?").run(incomplete);
+    store
+      .sql(
+        "UPDATE jobs SET stage_note = 'Closed: filled', fit_stale = 1 WHERE id = ?",
+      )
+      .run(closed);
+    store.setStage([locked], "shortlisted");
+    await runner.refreshDailyFits(new AbortController().signal);
+    expect(store.getJobForFit(incomplete)).toBeNull();
+    expect(createDailyRunStore(store).hasPendingFits()).toBe(false);
+    expect(await run()).toMatchObject({ status: "completed" });
+    expect(scored()).toEqual([]);
+    expect(applyJobs).not.toHaveBeenCalled();
+  });
+
+  it("counts a ledger-only confirmation before spending Fit on another wave", async () => {
+    const { store, ids, scheduler, run, scored, applyJobs } = dailyWithFit([
+      99, 95,
+    ]);
+    const [sent, next] = ids as [number, number];
+    const now = new Date().toISOString();
+    store.sql("INSERT INTO send_outcomes(id,job_id,value) VALUES(?,?,?)").run(
+      "confirmed",
+      String(sent),
+      JSON.stringify({
+        outcome: "submitted",
+        idempotencyKey: "send",
+        attemptedAt: now,
+        verifiedAt: now,
+      }),
+    );
+    expect(await run()).toMatchObject({
+      status: "completed",
+      shortlistedCount: 0,
+      skippedCapCount: 1,
+    });
+    expect(scheduler.getState().sentToday).toBe(1);
+    expect(scored()).toEqual([]);
+    expect(applyJobs).not.toHaveBeenCalled();
+    expect(store.getJob(next)?.stage).toBe("found");
+  });
+
+  it("views only prospective picks and replaces a newly ineligible top fit", async () => {
+    const { store, ids, fitJobs, run, scored, applyJobs } = dailyWithFit([
+      99, 96, 82, 20, 100,
+    ]);
+    addEnabledSite(store);
+    const [high, replacement, overflow, low, locked] = ids as [
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    store.setStage([locked], "shortlisted");
+    fitJobs.mockResolvedValueOnce([
+      {
+        ...fitUpdate(high, 99),
+        limit: { kind: "eligibility", countries: ["United States"] },
+      },
+    ]);
+    expect(await run()).toMatchObject({
+      status: "completed",
+      shortlistedCount: 1,
+      skippedCapCount: 1,
+    });
+    expect(scored()).toEqual([high, replacement]);
+    expect(applyJobs.mock.calls[0]?.[0].selection).toEqual({
+      ids: [replacement],
+    });
+    expect(store.getJob(high)?.stage).toBe("found");
+    for (const id of [overflow, low]) {
+      expect(
+        store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id),
+      ).toMatchObject({ fit_stale: 4 });
+    }
+    expect(store.getJob(locked)?.fitScore).toBe(100);
+  });
+
+  it.each([1, 2, 5])(
+    "lets a previously low fit in lane %i win before viewing the earlier leader",
+    async (lane) => {
+      const { store, ids, run, scored, applyJobs } = dailyWithFit([15, 80]);
+      const low = ids[0]!;
+      store.sql("UPDATE jobs SET fit_stale = ? WHERE id = ?").run(lane, low);
+      expect(await run()).toMatchObject({ status: "completed" });
+      expect(scored()).toEqual([low]);
+      expect(applyJobs.mock.calls[0]?.[0].selection).toEqual({ ids: [low] });
+    },
+  );
+
+  it("drains a real explicit rescore left by search even with no eligible cached jobs", async () => {
+    const { store, ids, run, scored, applyJobs } = dailyWithFit([15]);
+    addEnabledSite(store);
+    store.queueSavedJobsRescore("found");
+    expect(await run()).toMatchObject({ status: "completed" });
+    expect(scored()).toEqual(ids);
+    expect(applyJobs.mock.calls[0]?.[0].selection).toEqual({ ids });
+  });
+
+  it("honors an explicit rescore arriving during the prospective refresh and ranks again", async () => {
+    const { store, ids, runner, run, fitJobs, applyJobs } = dailyWithFit([
+      99, 10,
+    ]);
+    const [high, low] = ids as [number, number];
+    fitJobs.mockImplementationOnce(() => {
+      store.queueSavedJobsRescore("found");
+      void runner.scoreUnscored(true);
+      return Promise.resolve([fitUpdate(high, 99)]);
+    });
+    fitJobs.mockImplementation(({ jobs }) =>
+      Promise.resolve(
+        jobs.map(({ id }) => fitUpdate(id, id === low ? 98 : 80)),
+      ),
+    );
+    expect(await run()).toMatchObject({ status: "completed" });
+    expect(store.getJob(high)?.fitScore).toBe(80);
+    expect(applyJobs.mock.calls[0]?.[0].selection).toEqual({ ids: [low] });
+  });
+
+  it("syncs saved answers changed after a joined pass read its context", async () => {
+    const {
+      ids,
+      store,
+      runner,
+      fitJobs,
+      run,
+      savedAnswers,
+      refreshDailyFits,
+      scored,
+      applyJobs,
+    } = dailyWithFit([99, 10]);
+    const [high, low] = ids as [number, number];
+    await runner.scoreUnscored();
+    store.setFit([fitUpdate(high, 99)]);
+    store.requestDeferredFits([low]);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    fitJobs.mockImplementationOnce(async ({ onBatch }) => {
+      const answers = [fitUpdate(low, 10)];
+      await onBatch?.(answers);
+      await pending;
+      return answers;
+    });
+    const prior = runner.scoreUnscored();
+    await vi.waitFor(() => expect(store.getJob(low)?.fitStale).toBe(false));
+    savedAnswers.push({ question: "Notice period?", answer: "Two weeks" });
+    store.notify({
+      cause: "saved_answers",
+      stages: ["found"],
+      ids: null,
+      searchId: null,
+    });
+    fitJobs.mockResolvedValueOnce([fitUpdate(high, 25)]);
+    const cycle = run();
+    await vi.waitFor(() => expect(refreshDailyFits).toHaveBeenCalledOnce());
+    finish();
+    await prior;
+    expect(await cycle).toMatchObject({ status: "completed" });
+    expect(scored()).toEqual([low, high]);
+    expect(applyJobs).not.toHaveBeenCalled();
+  });
+
+  it("yields to active Apply without spinning or moving the pending job", async () => {
+    const { store, ids, run, fitJobs, applyJobs } = dailyWithFit(
+      [99],
+      () => true,
+    );
+    expect(await run()).toMatchObject({
+      status: "failed",
+      error: "Fit scoring is deferred while other work is active.",
+      needsYouCount: 0,
+    });
+    expect(store.unscoredJobIds(10)).toEqual(ids);
+    expect(fitJobs).not.toHaveBeenCalled();
+    expect(applyJobs).not.toHaveBeenCalled();
+  });
+
+  it("stops during Fit, then joins the already sent request on restart", async () => {
+    const { store, ids, run, fitJobs, scheduler, applyJobs } = dailyWithFit([
+      99,
+    ]);
+    let answer!: (fits: JobFitUpdate[]) => void;
+    fitJobs.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const stopped = run();
+    await vi.waitFor(() => expect(fitJobs).toHaveBeenCalledOnce());
+    await scheduler.action({ action: "stop" });
+    expect(await stopped).toMatchObject({ status: "stopped" });
+    expect(store.getJob(ids[0]!)?.stage).toBe("found");
+    expect(applyJobs).not.toHaveBeenCalled();
+    const restarted = run();
+    answer([fitUpdate(ids[0]!, 20)]);
+    expect(await restarted).toMatchObject({ status: "completed" });
+    expect(fitJobs).toHaveBeenCalledOnce();
+    expect(store.getJob(ids[0]!)?.fitScore).toBe(20);
+    expect(applyJobs).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "leaves failed work queued without a shortlist (rejected=%s)",
+    async (rejected) => {
+      const { store, ids, run, fitJobs, applyJobs } = dailyWithFit([99]);
+      if (rejected)
+        fitJobs.mockRejectedValueOnce(
+          new ModelRequestHttpError("Invalid request", 400, null),
+        );
+      else fitJobs.mockResolvedValueOnce([]);
+      expect(await run()).toMatchObject({
+        status: "failed",
+        error: rejected
+          ? NESTOR_REQUEST_REJECTED_MESSAGE
+          : "Some saved jobs could not be scored. Your progress is kept; retry fit to continue.",
+        needsYouCount: 0,
+      });
+      expect(fitJobs).toHaveBeenCalledTimes(1);
+      expect(store.unscoredJobIds(10)).toEqual(ids);
+      expect(store.getJob(ids[0]!)?.stage).toBe("found");
+      expect(applyJobs).not.toHaveBeenCalled();
+      addEnabledSite(store);
+      expect(await run()).toMatchObject({ status: "completed" });
+      expect(applyJobs).toHaveBeenCalledOnce();
+    },
+  );
+});
+
+function emptySearch(store: JobStore) {
+  return createFakeSearch(store, (id, _settings, emit) => {
+    emit({
+      search: store.searches.finish(id, "done", null),
+      progress: null,
+      sources: [],
+      sourceRevision: 1,
+    });
+  }).port;
+}
+
 function createFakeSearch(
   store: JobStore,
   onStart: (
@@ -175,6 +674,7 @@ function createFakeSearch(
       return stopCalls;
     },
     port: {
+      refreshDailyFits: () => Promise.resolve(store.fitRevision()),
       async start(settings) {
         const parsed = JobSearchSettingsSchema.parse(settings);
         startedCalls.push(parsed);
@@ -214,7 +714,736 @@ function createFakeSearch(
   };
 }
 
+function dailyWave(
+  scores: number[],
+  writeResumes: boolean,
+  aiAccess?: AiAccessWatch,
+) {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  addEnabledSite(store);
+  const ids = seedDailyJobs(store, scores);
+  const preferences = createPreferencesStore(store);
+  preferences.settings.patch({
+    fields: {
+      writeResumesOnShortlist: writeResumes,
+      applicationAutomationMode: "confirm_before_submit",
+    },
+  });
+  const apps = createApplicationStore(store);
+  const scheduler = createDailyRunScheduler({
+    store,
+    search: emptySearch(store),
+    ...(aiAccess ? { aiAccess } : {}),
+  });
+  schedulers.push(scheduler);
+  scheduler.start();
+  const start = () => scheduler.action({ action: "run_now" });
+  const prepare = () => {
+    const row = apps.claimNext()!;
+    apps.finishPreparation({
+      id: row.id,
+      attempt: row.attempt,
+      state: "ready",
+    });
+    return row.jobId;
+  };
+  return { store, scheduler, apps, ids, start, prepare };
+}
+
+describe("Daily wave recovery", () => {
+  it("reuses a weekly slot when the employer closed the first posting before Apply", async () => {
+    const { store, scheduler, start, apps, prepare } = dailyWave([], true);
+    createPreferencesStore(store).settings.patch({
+      fields: { "aiBehavior.applying.maxApplicationsPerEmployerPerWeek": 1 },
+    });
+    const scores = [98, 94, 90, 88];
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: scores.map((_, i) => makeFoundJob(i + 1, "Example Works")),
+    });
+    expect(added).toHaveLength(scores.length);
+    store.setFit(added.map((id, i) => fitUpdate(id, scores[i]!)));
+    const [closed, next, overflow] = added as [number, number, number, number];
+    scheduler.update({ dailySendCap: 5 });
+    const resumes = createResumeStore(store);
+    await start();
+    await vi.waitFor(() =>
+      expect(store.getJob(closed)?.stage).toBe("shortlisted"),
+    );
+    resumes.failWriting(
+      closed,
+      "The posting is closed: Applications have ended",
+      resumes.startWritingLease(closed, "original")!,
+      { postingResult: { category: "closed", reason: "Applications have ended" } },
+    );
+    await vi.waitFor(() =>
+      expect(store.getJob(next)?.stage).toBe("shortlisted"),
+    );
+    expect(apps.forJobs([closed])).toHaveLength(0);
+    writeOriginals(store, [next]);
+    await vi.waitFor(() => expect(apps.forJobs([next])[0]?.state).toBe("queued"));
+    expect(prepare()).toBe(next);
+    await scheduler.whenIdle();
+    expect(store.getJob(overflow)?.stage).toBe("found");
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      shortlistedCount: 2,
+      appliedCount: 1,
+      skippedBlockedEmployersCount: 2,
+      skippedCapCount: 0,
+      error: null,
+    });
+    expect(createDailyRunStore(store).readReport()?.preparation.jobs).toMatchObject([
+      { jobId: closed, reason: "closed", detail: "Applications have ended" },
+    ]);
+  });
+
+  it("fills both slots after a closed job and an unanswered question leave no ready forms", async () => {
+    const { scheduler, ids, start, apps, prepare } = dailyWave(
+      [98, 94, 90, 88, 84],
+      false,
+    );
+    scheduler.update({ dailySendCap: 2 });
+    await start();
+    await vi.waitFor(() => expect(apps.forJobs(ids)).toHaveLength(2));
+    const closed = apps.claimNext()!;
+    apps.finishPreparation({
+      id: closed.id,
+      attempt: closed.attempt,
+      state: "closed",
+    });
+    const waiting = apps.claimNext()!;
+    apps.needsYou.request({
+      applicationId: waiting.id,
+      attempt: waiting.attempt,
+      fieldKey: "notice",
+      kind: "question",
+      key: "notice",
+      scope: {},
+      prompt: "How much notice must you give?",
+      input: "text",
+      options: [],
+    });
+    await vi.waitFor(() => expect(apps.forJobs(ids)).toHaveLength(4));
+    expect([prepare(), prepare()]).toEqual(ids.slice(2, 4));
+    await scheduler.whenIdle();
+    expect(
+      apps.forJobs(ids).filter((row) => row.state === "ready"),
+    ).toHaveLength(2);
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "completed",
+      skippedCapCount: 1,
+      needsYouCount: 1,
+      sentCount: 0,
+    });
+  });
+
+  it.each(["automatic", "manual pause", "manual probe", "early recovery"])(
+    "waits for a refused resume to be rewritten after recovery (%s)",
+    async (scenario) => {
+      let status: AiAccessStatus = "available";
+      let refuse!: (block: AiAccessBlock) => void;
+      const changes = new Set<(status: AiAccessStatus) => void>();
+      const access: AiAccessWatch = {
+        status: () => status,
+        letCallsThrough: vi.fn(),
+        onRecheck: () => () => undefined,
+        onChange: (listener) => {
+          changes.add(listener);
+          return () => changes.delete(listener);
+        },
+        onRefused: (listener) => {
+          refuse = listener;
+          return () => undefined;
+        },
+      };
+      const { store, scheduler, ids, start, apps, prepare } = dailyWave(
+        [92],
+        true,
+        access,
+      );
+      const id = ids[0]!;
+      const recover = () => {
+        status = "available";
+        for (const listener of changes) listener(status);
+      };
+      const seed = createSeed();
+      const base = createDeterministicJobFinderAiClient();
+      const write = vi
+        .fn((input: Parameters<typeof base.createResumeDraft>[0]) =>
+          base.createResumeDraft(input),
+        )
+        .mockImplementationOnce(() => {
+          status = "blocked";
+          for (const listener of changes) listener(status);
+          const message = "Insufficient credits on AI account.";
+          refuse({
+            id: "quota",
+            provider: "https://model.example.test",
+            reason: "funding",
+            owner: "person",
+            message,
+            providerMessage: message,
+            actionUrl: null,
+            since: new Date().toISOString(),
+          });
+          if (scenario === "early recovery") recover();
+          return Promise.reject(
+            new ModelRequestHttpError(message, 402, null, "person"),
+          );
+        });
+      const writer = createResumeService({
+        store,
+        aiClient: { ...base, createResumeDraft: write },
+        aiAccess: access,
+        documentManager: createDocumentManager(),
+        readInputs: () =>
+          Promise.resolve({
+            profile: seed.profile,
+            searchPreferences: seed.searchPreferences,
+            settings: {
+              ...seed.settings,
+              writeResumesOnShortlist: true,
+              resumeApplicationMode: "tailored_per_job",
+            },
+          }),
+      });
+      schedulers.push({ dispose: () => writer.stop() });
+      vi.useFakeTimers();
+      try {
+        writer.start();
+        await start();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(write).toHaveBeenCalledOnce();
+        if (scenario !== "early recovery") {
+          expect(scheduler.getState().paused).toBe(true);
+          if (scenario === "manual pause" || scenario === "manual probe")
+            await scheduler.action({ action: "pause" });
+          if (scenario === "manual probe") {
+            // A manual probe can leave the real provider blocked until it returns.
+            await scheduler.action({ action: "resume" });
+            expect(scheduler.getState().paused).toBe(true);
+            expect(scheduler.getState().pauseReason).toContain(
+              "Insufficient credits",
+            );
+          }
+          recover();
+          if (scenario === "manual pause") {
+            expect(scheduler.getState()).toMatchObject({
+              paused: true,
+              pauseReason: "Paused by you.",
+            });
+            await scheduler.action({ action: "resume" });
+          }
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(scheduler.getState().activeCycle?.phase).toBe("writing_resumes");
+        expect(apps.forJobs(ids)).toEqual([]);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(prepare()).toBe(id);
+        await scheduler.whenIdle();
+        expect(scheduler.getState().lastCycle).toMatchObject({
+          status: "completed",
+          appliedCount: 1,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("reports a parked writer even without a resume row and resumes the shortlist after a profile edit", async () => {
+    const { store, scheduler, ids, start, apps, prepare } = dailyWave(
+      [92],
+      true,
+    );
+    const seed = createSeed();
+    let profile = createFreshStartCandidateProfile();
+    const writer = createResumeService({
+      store,
+      aiClient: createDeterministicJobFinderAiClient(),
+      documentManager: createDocumentManager(),
+      readInputs: () =>
+        Promise.resolve({
+          profile,
+          searchPreferences: seed.searchPreferences,
+          settings: {
+            ...seed.settings,
+            writeResumesOnShortlist: true,
+            resumeApplicationMode: "original_resume",
+          },
+        }),
+    });
+    schedulers.push({ dispose: () => writer.stop() });
+    vi.useFakeTimers();
+    try {
+      writer.start();
+      await start();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(scheduler.getState()).toMatchObject({
+        activeCycle: null,
+        lastCycle: {
+          status: "failed",
+          needsYouCount: 0,
+        },
+      });
+      expect(scheduler.getState().lastCycle?.error).toContain("profile");
+      expect(createResumeStore(store).get(ids[0]!)).toBeNull();
+      expect(apps.forJobs(ids)).toEqual([]);
+      profile = seed.profile;
+      store.notify({ cause: "profile", ids: [], stages: [], searchId: null });
+      await start();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(prepare()).toBe(ids[0]);
+      await scheduler.whenIdle();
+      expect(scheduler.getState().lastCycle?.status).toBe("completed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["queued", "running"])(
+    "settles when the only %s application stops on a job move",
+    async (state) => {
+      const { store, scheduler, ids, start, apps } = dailyWave([92], false);
+      await start();
+      await vi.waitFor(() =>
+        expect(apps.forJobs(ids)[0]?.state).toBe("queued"),
+      );
+      if (state === "running") expect(apps.claimNext()?.jobId).toBe(ids[0]);
+      store.moveJobs({ selection: { ids }, to: "hidden" });
+      await scheduler.whenIdle();
+      expect(apps.forJobs(ids)[0]?.state).toBe("stopped");
+      expect(scheduler.getState().lastCycle).toMatchObject({
+        status: "completed",
+        sentCount: 0,
+      });
+    },
+  );
+
+  it.each(["ready", "submitted"])(
+    "backfills only the unqueued part of a Fill-only wave with a %s job",
+    async (state) => {
+      const { store, scheduler, ids, start, apps, prepare } = dailyWave(
+        [98, 95, 90, 88],
+        true,
+      );
+      const [failed, first, next, overflow] = ids as [
+        number,
+        number,
+        number,
+        number,
+      ];
+      const resumes = createResumeStore(store);
+      scheduler.update({ dailySendCap: 2 });
+      await start();
+      await vi.waitFor(() =>
+        expect(scheduler.getState().activeCycle?.phase).toBe("writing_resumes"),
+      );
+      resumes.failWriting(
+        failed,
+        "Writer failed",
+        resumes.startWritingLease(failed, "original")!,
+      );
+      writeOriginals(store, [first]);
+      await vi.waitFor(() =>
+        expect(apps.forJobs([first])[0]?.state).toBe("queued"),
+      );
+      if (state === "ready") expect(prepare()).toBe(first);
+      else {
+        store
+          .sql(
+            "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+          )
+          .run(Date.now(), first);
+        store.notify({
+          cause: "application",
+          ids: [first],
+          stages: ["applied"],
+          searchId: null,
+        });
+      }
+      await vi.waitFor(() =>
+        expect(store.getJob(next)?.stage).toBe("shortlisted"),
+      );
+      writeOriginals(store, [next]);
+      await vi.waitFor(() =>
+        expect(apps.forJobs([next])[0]?.state).toBe("queued"),
+      );
+      expect(prepare()).toBe(next);
+      await scheduler.whenIdle();
+      expect(store.getJob(overflow)?.stage).toBe("found");
+      expect(scheduler.getState().lastCycle).toMatchObject({
+        appliedCount: 2,
+        skippedCapCount: 1,
+        needsYouCount: 0,
+        error: "Writer failed",
+      });
+    },
+  );
+
+  it("mirrors a global pause and never clears its replacement on Daily resume or stop", async () => {
+    const { store, scheduler, ids, start, apps } = dailyWave([92], false);
+    const control = createActivityControlStore(store);
+    await start();
+    await vi.waitFor(() => expect(apps.forJobs(ids)[0]?.state).toBe("queued"));
+    const changed =
+      vi.fn<NonNullable<DailyRunSchedulerDeps["onStateChange"]>>();
+    scheduler.onStateChange(changed);
+    const pause = {
+      paused: true,
+      pausedAt: new Date().toISOString(),
+      reason: "Paused from Home",
+    };
+    control.save(pause);
+    expect(changed.mock.calls.at(-1)?.[0]).toMatchObject({
+      paused: true,
+      pauseReason: pause.reason,
+      activeCycle: {
+        status: "paused",
+        phase: "paused",
+      },
+    });
+    control.save({ paused: false, pausedAt: null, reason: null });
+    expect(scheduler.getState()).toMatchObject({
+      paused: false,
+      activeCycle: { phase: "applying" },
+    });
+    await scheduler.action({ action: "pause" });
+    control.save(pause);
+    await scheduler.action({ action: "resume" });
+    expect(scheduler.getState()).toMatchObject({
+      paused: true,
+      pauseReason: pause.reason,
+    });
+    await scheduler.action({ action: "stop" });
+    expect(control.read()).toEqual(pause);
+  });
+});
+
 describe("Daily run scheduler", () => {
+  it("fails on a parked HTTP 400 search, preserves its queue, and starts the next scheduled slot", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    let now = new Date(2026, 11, 8, 8).getTime();
+    const timers = createFakeTimerHarness();
+    const blocker = createFakePowerSaveBlocker();
+    let reject!: () => void;
+    const search = createFakeSearch(store, (id, _settings, emit) => {
+      if (!reject) {
+        reject = () =>
+          emit({
+            search: store.searches.setRunningError(
+              id,
+              NESTOR_REQUEST_REJECTED_MESSAGE,
+            ),
+            parked: {
+              owner: "nestor",
+              requestRejected: true,
+              message: NESTOR_REQUEST_REJECTED_MESSAGE,
+              providerMessage: null,
+            },
+            sources: [],
+            progress: null,
+            sourceRevision: 1,
+          });
+      } else {
+        emit({
+          search: store.searches.finish(id, "done", null),
+          sources: [],
+          progress: null,
+          sourceRevision: 2,
+        });
+      }
+    });
+    const scheduler = createDailyRunScheduler({
+      store,
+      search: search.port,
+      now: () => now,
+      powerSaveBlocker: blocker.port,
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    scheduler.update({ enabled: true, timeLocal: "09:00" });
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() =>
+      expect(scheduler.getState().activeCycle?.searchId).toBeTruthy(),
+    );
+    reject();
+    await scheduler.whenIdle();
+    expect(scheduler.getState()).toMatchObject({
+      activeCycle: null,
+      paused: false,
+      lastCycle: {
+        status: "failed",
+        needsYouCount: 0,
+        error: NESTOR_REQUEST_REJECTED_MESSAGE,
+      },
+    });
+    expect(store.searches.latest()?.state).toBe("running");
+    expect(search.stopCalls).toBe(0);
+    expect(blocker.activeCount()).toBe(0);
+    now = new Date(2026, 11, 8, 9).getTime();
+    timers.fireAll();
+    await vi.waitFor(() => expect(search.startedCalls).toHaveLength(2));
+    await scheduler.whenIdle();
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      trigger: "scheduled",
+      status: "completed",
+    });
+    expect(blocker.activeCount()).toBe(0);
+  });
+
+  it("ends the wait when a manual search parks without taking it over", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    let reject!: () => void;
+    const search = createFakeSearch(store, (id, _settings, emit) => {
+      reject = () =>
+        emit({
+          search: store.searches.setRunningError(
+            id,
+            NESTOR_REQUEST_REJECTED_MESSAGE,
+          ),
+          sources: [],
+          progress: null,
+          sourceRevision: 1,
+        });
+    });
+    await search.port.start(
+      JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    );
+    const scheduler = createDailyRunScheduler({ store, search: search.port });
+    schedulers.push(scheduler);
+    scheduler.start();
+    await scheduler.action({ action: "run_now" });
+    reject();
+    await scheduler.whenIdle();
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      status: "failed",
+      searchId: null,
+      error: NESTOR_REQUEST_REJECTED_MESSAGE,
+    });
+    expect(search.startedCalls).toHaveLength(1);
+    expect(search.stopCalls).toBe(0);
+  });
+
+  it.each(["resume", "apply"])(
+    "drains healthy siblings after HTTP 400 during %s and leaves only the rejected work parked for retry",
+    async (phase) => {
+      const store = openJobStore(":memory:");
+      stores.push(store);
+      addEnabledSite(store);
+      const [first, second] = seedDailyJobs(store, [92, 88]) as [
+        number,
+        number,
+      ];
+      createPreferencesStore(store).settings.patch({
+        fields: {
+          writeResumesOnShortlist: true,
+          applicationAutomationMode: "confirm_before_submit",
+        },
+      });
+      const blocker = createFakePowerSaveBlocker();
+      const resumes = createResumeStore(store);
+      const apps = createApplicationStore(store);
+      const scheduler = createDailyRunScheduler({
+        store,
+        search: emptySearch(store),
+        powerSaveBlocker: blocker.port,
+      });
+      schedulers.push(scheduler);
+      scheduler.start();
+      await scheduler.action({ action: "run_now" });
+      await vi.waitFor(() =>
+        expect(scheduler.getState().activeCycle?.phase).toBe("writing_resumes"),
+      );
+      if (phase === "resume") {
+        const lease = resumes.startWritingLease(first, "original")!;
+        resumes.parkWriting(first, NESTOR_REQUEST_REJECTED_MESSAGE, lease);
+      } else writeOriginals(store, [first]);
+      expect(blocker.activeCount()).toBe(1);
+      writeOriginals(store, [second]);
+      await vi.waitFor(() =>
+        expect(apps.forJobs([second])[0]?.state).toBe("queued"),
+      );
+      const rejected = new Set<number>();
+      if (phase === "apply") {
+        const row = apps.claimNext()!;
+        expect(row.jobId).toBe(first);
+        rejected.add(row.id);
+        apps.continuePreparation(
+          row.id,
+          row.attempt,
+          NESTOR_REQUEST_REJECTED_MESSAGE,
+        );
+      }
+      const healthy = apps.claimNext(rejected)!;
+      expect(healthy.jobId).toBe(second);
+      apps.finishPreparation({
+        id: healthy.id,
+        attempt: healthy.attempt,
+        state: "ready",
+      });
+      await scheduler.whenIdle();
+      expect(scheduler.getState()).toMatchObject({
+        activeCycle: null,
+        paused: false,
+        lastCycle: {
+          status: "failed",
+          needsYouCount: 0,
+          error: NESTOR_REQUEST_REJECTED_MESSAGE,
+        },
+      });
+      expect(blocker.activeCount()).toBe(0);
+      expect(apps.forJobs([second])[0]?.state).toBe("ready");
+      if (phase === "resume") {
+        expect(apps.forJobs([first])).toEqual([]);
+        expect(resumes.get(first)).toMatchObject({
+          state: "queued",
+          error: NESTOR_REQUEST_REJECTED_MESSAGE,
+        });
+        writeOriginals(store, [first]);
+        await scheduler.action({ action: "run_now" });
+        await vi.waitFor(() =>
+          expect(apps.forJobs([first])[0]?.state).toBe("queued"),
+        );
+      } else {
+        expect(apps.forJobs([first])[0]).toMatchObject({
+          state: "queued",
+          error: NESTOR_REQUEST_REJECTED_MESSAGE,
+        });
+        expect(apps.claimNext(rejected)).toBeNull();
+      }
+      const retry = apps.claimNext()!;
+      expect(retry.jobId).toBe(first);
+      apps.finishPreparation({
+        id: retry.id,
+        attempt: retry.attempt,
+        state: "ready",
+      });
+      await scheduler.whenIdle();
+      expect(blocker.activeCount()).toBe(0);
+    },
+  );
+
+  it("recovers an interrupted on-disk shortlist at the next slot under current settings, without adopting manual or changed jobs", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "job-finder.sqlite");
+    const first = openJobStore(file);
+    const now = new Date(2026, 11, 8, 9).getTime();
+    const daily = createDailyRunStore(first);
+    addEnabledSite(first);
+    const [owned, manual, removed, reselected, approved, rewritten, low] =
+      seedDailyJobs(first, [90, 99, 98, 97, 96, 95, 66]) as [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+    first.moveJobs({ selection: { ids: [manual] }, to: "shortlisted" });
+    daily.saveSchedule({ enabled: true, nextRunAtMs: now });
+    const cycle = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: now - 86_400_000,
+    });
+    daily.shortlistWave(cycle.id, [
+      owned,
+      removed,
+      reselected,
+      approved,
+      rewritten,
+      low,
+    ]);
+    first.moveJobs({ selection: { ids: [removed, reselected] }, to: "found" });
+    first.moveJobs({ selection: { ids: [reselected] }, to: "shortlisted" });
+    writeOriginals(first, [approved, owned]);
+    createResumeStore(first).approve(approved, null);
+    createResumeStore(first).setLevel(rewritten, "light");
+    daily.saveSchedule({ minFit: 75, dailySendCap: 1 });
+    createPreferencesStore(first).settings.patch({
+      fields: {
+        applicationAutomationMode: "confirm_before_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+    first.close(); // No finishCycle, as on a crash before queueing.
+
+    const store = openJobStore(file);
+    stores.push(store);
+    const apps = createApplicationStore(store);
+    const scheduler = createDailyRunScheduler({
+      store,
+      search: emptySearch(store),
+      now: () => now,
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    await vi.waitFor(() =>
+      expect(apps.forJobs([owned])[0]?.state).toBe("queued"),
+    );
+    expect(createDailyRunStore(store).getCycle(cycle.id)?.status).toBe(
+      "stopped",
+    );
+    const row = apps.claimNext()!;
+    expect(row).toMatchObject({ jobId: owned, mode: "confirm_before_submit" });
+    apps.finishPreparation({
+      id: row.id,
+      attempt: row.attempt,
+      state: "ready",
+    });
+    await scheduler.whenIdle();
+    expect(scheduler.getState().lastCycle).toMatchObject({
+      trigger: "catch_up",
+      status: "completed",
+      appliedCount: 1,
+    });
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+    expect(
+      apps.forJobs([manual, removed, reselected, approved, rewritten, low]),
+    ).toEqual([]);
+    expect(
+      createDailyRunStore(store).findEligibleFoundJobsForCycle({ minFit: 65 }),
+    ).toEqual([low]);
+  });
+
+  it("honors Stop during resume writing across later runs", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    const ids = seedDailyJobs(store, [91]);
+    createPreferencesStore(store).settings.patch({
+      fields: { writeResumesOnShortlist: true },
+    });
+    const scheduler = createDailyRunScheduler({
+      store,
+      search: emptySearch(store),
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() =>
+      expect(scheduler.getState().activeCycle?.phase).toBe("writing_resumes"),
+    );
+    await scheduler.action({ action: "stop" });
+    writeOriginals(store, ids);
+    await scheduler.action({ action: "run_now" });
+    await scheduler.whenIdle();
+    expect(createApplicationStore(store).forJobs(ids)).toEqual([]);
+    expect(store.getJob(ids[0]!)?.stage).toBe("shortlisted");
+  });
+
   it("computes local wall-clock slots and local day starts accurately", () => {
     const beforeNine = new Date(2026, 11, 8, 8, 15, 0, 0).getTime();
     const expectedTodayNine = new Date(2026, 11, 8, 9, 0, 0, 0).getTime();
@@ -287,15 +1516,7 @@ describe("Daily run scheduler", () => {
     // Simulate ResumeService completing shortlisted resumes asynchronously.
     store.onChange((change) => {
       if (change.cause === "move" && change.stages.includes("shortlisted")) {
-        queueMicrotask(() => {
-          approveOriginalResumesForTests(store, [savedIds[0]!]);
-          store.notify({
-            cause: "resume",
-            stages: ["shortlisted", "resume"],
-            ids: [savedIds[0]!],
-            searchId: null,
-          });
-        });
+        queueMicrotask(() => writeOriginals(store, [savedIds[0]!]));
       }
     });
 
@@ -1027,6 +2248,7 @@ describe("Daily run scheduler", () => {
     let currentSearch = manualSearch;
     const startedIds: string[] = [];
     const searchPort: DailyRunSearchPort = {
+      refreshDailyFits: () => Promise.resolve(store.fitRevision()),
       start: (settings) => {
         const record = store.searches.start(settings, 1);
         startedIds.push(record.id);
@@ -1596,7 +2818,7 @@ describe("Daily run scheduler", () => {
     expect(blocker.activeCount()).toBe(0);
   });
 
-  it("enforces maxApplicationsPerEmployerPerWeek, skips blocked/paced/cooldown siblings before shortlisting or writing resumes, and persists skip counts even when every candidate is skipped", async () => {
+  it("gives other roles the prior form context without blocking them, still honoring employer pacing and site quotas", async () => {
     const store = openJobStore(":memory:");
     stores.push(store);
     addEnabledSite(store);
@@ -1686,7 +2908,11 @@ describe("Daily run scheduler", () => {
           gaps: [],
         })),
       );
-      store.searches.count(searchId, { found: added.length, added: added.length, scored: added.length });
+      store.searches.count(searchId, {
+        found: added.length,
+        added: added.length,
+        scored: added.length,
+      });
       const done = store.searches.finish(searchId, "done", null);
       emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
     });
@@ -1699,16 +2925,8 @@ describe("Daily run scheduler", () => {
         change.ids
       ) {
         shortlistedEvents.push(...change.ids);
-        const idsToApprove = [...change.ids];
-        queueMicrotask(() => {
-          approveOriginalResumesForTests(store, idsToApprove);
-          store.notify({
-            cause: "resume",
-            stages: ["shortlisted", "resume"],
-            ids: idsToApprove,
-            searchId: null,
-          });
-        });
+        const idsToWrite = [...change.ids];
+        queueMicrotask(() => writeOriginals(store, idsToWrite));
       }
     });
 
@@ -1772,19 +2990,42 @@ describe("Daily run scheduler", () => {
 
     // Weekly limit (2) passed through to applyJobs.
     expect(receivedOptions).toEqual([{ maxApplicationsPerEmployerPerWeek: 2 }]);
-    // ONLY the 2 highest-fit PacedCo roles and 2 HealthyCo roles were shortlisted/resumed.
-    expect(shortlistedEvents).toEqual([paced1, paced2, healthy1, healthy2]);
-    // Blocked, paced-over-limit, and cooled-down siblings stayed in `found` with zero wasted resumes.
-    for (const untouchedId of [paced3, paced4, paced5, deel1, deel2, cooldown1]) {
+    // A CAPTCHA for a different application cannot establish a quota for this employer.
+    expect(shortlistedEvents).toEqual([
+      paced1, paced2, deel1, deel2, healthy1, healthy2,
+    ]);
+    expect(applications.forJobs([deel1, deel2]).map((row) => row.state)).toEqual([
+      "submitted", "submitted",
+    ]);
+    expect(
+      applications.history().applications.find((row) => row.id === deelAttempt.id),
+    ).toMatchObject({
+      state: "blocked",
+      openSteps: [
+        {
+          kind: "captcha",
+          siteOrigin: "https://jobs.deel.example.test",
+          prompt: "Complete the security check on Deel.",
+          parked: false,
+        },
+      ],
+    });
+    // Over-limit employers and the site with a cooldown stayed in Found.
+    for (const untouchedId of [
+      paced3,
+      paced4,
+      paced5,
+      cooldown1,
+    ]) {
       expect(store.getJob(untouchedId)?.stage).toBe("found");
       expect(applications.forJobs([untouchedId])).toHaveLength(0);
     }
     expect(scheduler.getState().lastCycle).toMatchObject({
       status: "completed",
-      shortlistedCount: 4,
-      appliedCount: 4,
-      sentCount: 4,
-      skippedBlockedEmployersCount: 6,
+      shortlistedCount: 6,
+      appliedCount: 6,
+      sentCount: 6,
+      skippedBlockedEmployersCount: 4,
       skippedCapCount: 0,
     });
 
@@ -1810,7 +3051,7 @@ describe("Daily run scheduler", () => {
       shortlistedCount: 0,
       appliedCount: 0,
       sentCount: 0,
-      skippedBlockedEmployersCount: 6,
+      skippedBlockedEmployersCount: 4,
       skippedCapCount: 0,
     });
   });
@@ -1868,7 +3109,13 @@ describe("Daily run scheduler", () => {
       .sql("UPDATE jobs SET seen_at = ? WHERE id IN (?, ?, ?, ?)")
       .run(fixedNow - 10 * dayMs, oldBoardId, freshId, oldAtsId, overflowId);
     store.setFit([
-      { id: oldBoardId, score: 99, summary: "Old board", reasons: [], gaps: [] },
+      {
+        id: oldBoardId,
+        score: 99,
+        summary: "Old board",
+        reasons: [],
+        gaps: [],
+      },
       { id: freshId, score: 96, summary: "Fresh", reasons: [], gaps: [] },
       { id: oldAtsId, score: 92, summary: "Open ATS", reasons: [], gaps: [] },
       { id: overflowId, score: 85, summary: "Overflow", reasons: [], gaps: [] },
@@ -2050,7 +3297,8 @@ describe("Daily run scheduler", () => {
       if (
         change.cause === "move" &&
         change.stages.includes("shortlisted") &&
-        change.ids?.includes(cycleJobId)
+        change.ids?.includes(cycleJobId) &&
+        store.getJob(cycleJobId)?.stage === "shortlisted"
       ) {
         queueMicrotask(() => {
           store
@@ -2058,13 +3306,7 @@ describe("Daily run scheduler", () => {
               "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
             )
             .run(Date.now(), manualJobId);
-          approveOriginalResumesForTests(store, [cycleJobId]);
-          store.notify({
-            cause: "resume",
-            stages: ["shortlisted", "resume"],
-            ids: [cycleJobId],
-            searchId: null,
-          });
+          writeOriginals(store, [cycleJobId]);
         });
       }
     });

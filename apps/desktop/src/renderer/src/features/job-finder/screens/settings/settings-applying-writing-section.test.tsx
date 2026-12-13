@@ -232,4 +232,82 @@ describe("SettingsApplyingWritingSection", () => {
     });
     expect(input.value).toBe("3");
   });
+
+  it("surfaces clear validation feedback for invalid weekly employer limits instead of silently ignoring or saving partial prefixes", () => {
+    const onUpdateAiBehavior = vi
+      .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()
+      .mockResolvedValue(true);
+    const view = renderSection(onUpdateAiBehavior);
+
+    const input = screen.getByLabelText<HTMLInputElement>(
+      /Max applications per employer \(7 days\)/i,
+    );
+
+    // 0, negatives, decimals, non-numeric, and >100 stay visible with a clear alert.
+    for (const invalid of ["0", "-2", "3.5", "12abc", "101"]) {
+      fireEvent.change(input, { target: { value: invalid } });
+      expect(input.value).toBe(invalid);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(
+        screen.getByTestId("settings-employer-pacing-error").textContent,
+      ).toMatch(/whole number between 1 and 100/i);
+      fireEvent.blur(input);
+      expect(onUpdateAiBehavior).not.toHaveBeenCalled();
+    }
+
+    // Typing a valid prefix ("15") and continuing to an invalid value ("150")
+    // cancels the pending autosave so "15" is never silently committed.
+    fireEvent.change(input, { target: { value: "15" } });
+    expect(screen.queryByTestId("settings-employer-pacing-error")).toBeNull();
+    fireEvent.change(input, { target: { value: "150" } });
+    expect(input.value).toBe("150");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.blur(input);
+    expect(onUpdateAiBehavior).not.toHaveBeenCalled();
+
+    // Unmounting while invalid never flushes the stale "15" prefix either.
+    view.unmount();
+    expect(onUpdateAiBehavior).not.toHaveBeenCalled();
+  });
+
+  it("recovers cleanly from an invalid weekly employer limit on later valid edits or Unlimited", async () => {
+    const onUpdateAiBehavior = vi
+      .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()
+      .mockResolvedValue(true);
+    renderSection(onUpdateAiBehavior);
+
+    const input = screen.getByLabelText<HTMLInputElement>(
+      /Max applications per employer \(7 days\)/i,
+    );
+
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(screen.getByTestId("settings-employer-pacing-error")).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "07" } });
+    expect(screen.queryByTestId("settings-employer-pacing-error")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(1));
+    expect(input.value).toBe("7");
+    expect(
+      onUpdateAiBehavior.mock.calls[0]?.[0].aiBehavior?.applying,
+    ).toMatchObject({
+      maxApplicationsPerEmployerPerWeek: 7,
+    });
+
+    // Invalid entry followed by clicking Unlimited clears the error and saves null.
+    fireEvent.change(input, { target: { value: "999" } });
+    expect(screen.getByTestId("settings-employer-pacing-error")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Unlimited" }));
+
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("settings-employer-pacing-error")).toBeNull();
+    expect(input.value).toBe("");
+    expect(
+      onUpdateAiBehavior.mock.calls[1]?.[0].aiBehavior?.applying,
+    ).toMatchObject({
+      maxApplicationsPerEmployerPerWeek: null,
+    });
+  });
 });

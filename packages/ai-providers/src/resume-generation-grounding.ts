@@ -33,6 +33,7 @@ export interface ParsedEvidenceLinkedText {
   text: string;
   evidenceRefs: string[];
   inferred: boolean;
+  jobRef: string | null;
   sourceAchievementIds: string[];
 }
 
@@ -155,6 +156,16 @@ export function buildResumeGenerationEvidenceCatalog(
   }
 
   input.profile.experiences.forEach((experience) => {
+    // Give scope its own citation. Owning a delivery and managing the people
+    // on it are separate facts even when the same person did both.
+    for (const field of ["ownershipScope", "peopleManagementScope"] as const) {
+      pushEvidenceItem(items, seenIds, {
+        id: `experience:${experience.id}:${field}`,
+        text: experience[field],
+        scope: "experience",
+        profileRecordId: experience.id,
+      });
+    }
     pushEvidenceItem(items, seenIds, {
       id: `experience:${experience.id}:summary`,
       text: experience.summary,
@@ -187,6 +198,12 @@ export function buildResumeGenerationEvidenceCatalog(
   });
 
   input.profile.projects.forEach((project) => {
+    pushEvidenceItem(items, seenIds, {
+      id: `project:${project.id}:role`,
+      text: project.role,
+      scope: "project",
+      profileRecordId: project.id,
+    });
     pushEvidenceItem(items, seenIds, {
       id: `project:${project.id}:summary`,
       text: project.summary,
@@ -301,6 +318,9 @@ export function buildGroundedResumeRewriteModelPayload(
       keywordSignals: input.job.keywordSignals,
       listingRequestedSkills: collectListingRequestedSkills(input.job),
     },
+    ...("currentResume" in input && input.currentResume
+      ? { currentResume: input.currentResume }
+      : {}),
     ...("researchContext" in input && input.researchContext
       ? { researchContext: input.researchContext }
       : {}),
@@ -332,6 +352,7 @@ export function parseEvidenceLinkedText(
       ? Array.from(new Set(parsedRefs.data))
       : [],
     inferred: structured?.inferred === true,
+    jobRef: normalizeNullableText(structured?.jobRef),
     sourceAchievementIds: sourceIds.success
       ? Array.from(new Set(sourceIds.data))
       : [],

@@ -114,17 +114,21 @@ describe.each(["pdfjs_text", "local_pdf_layout"] as const)("%s", (parser) => {
     parser === "local_pdf_layout" && !hasPdfLayout,
   );
 
-  async function firstPage(stream: string, rotation = 0) {
+  async function parseRows(stream: string, rotation = 0) {
     const dir = await mkdtemp(path.join(tmpdir(), "resume-rows-"));
     try {
       const file = path.join(dir, "rows.pdf");
       await writeFile(file, pdf(660, stream, "Courier", rotation));
-      return (await parse(file)).blocks.filter(
-        (block) => block.pageNumber === 1,
-      );
+      return await parse(file);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }
+
+  async function firstPage(stream: string, rotation = 0) {
+    return (await parseRows(stream, rotation)).blocks.filter(
+      (block) => block.pageNumber === 1,
+    );
   }
 
   const localResume =
@@ -216,6 +220,31 @@ describe.each(["pdfjs_text", "local_pdf_layout"] as const)("%s", (parser) => {
         "education",
         "education",
       ]);
+    },
+  );
+
+  layoutTest(
+    "retains punctuation-led roles and inline terms in blocks, pages and full text",
+    async () => {
+      const rows = [
+        "Experience",
+        "Lead - North Studio",
+        "Shipped a .NET service.",
+        ".NET Architect - River Labs",
+        "Cut latency by .5 seconds.",
+      ];
+      const stream = rows
+        .map((text, i) => `BT /F1 10 Tf 40 ${750 - i * 16} Td (${text}) Tj ET\n`)
+        .join("");
+      const bundle = await parseRows(stream);
+      expect(bundle.blocks.map((block) => block.text)).toEqual([
+        ...rows,
+        "Last page content",
+      ]);
+      expect(bundle.pages[0]?.text).toBe(rows.join("\n"));
+      expect(bundle.fullText).toBe(
+        [...rows, "", "Last page content"].join("\n"),
+      );
     },
   );
 
@@ -462,6 +491,19 @@ test("measures the printed last page rather than the first or a word estimate", 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("PDF.js respects word gaps before punctuation-led terms in separate runs", () => {
+  const run = (x: number, str: string) => ({
+    str,
+    transform: [10, 0, 0, 10, x, 750],
+    width: str.length * 6,
+  });
+  const lines = groupTextItemsIntoLines(
+    [run(40, "Used"), run(68, ".NET"), run(96, ","), run(106, "SQL")],
+    { convertToViewportPoint: (x, y) => [x, 792 - y] },
+  );
+  expect(lines.map((line) => line.text)).toEqual(["Used .NET, SQL"]);
 });
 
 test("PDF.js keeps readable text with missing, negative and non-finite metrics", () => {

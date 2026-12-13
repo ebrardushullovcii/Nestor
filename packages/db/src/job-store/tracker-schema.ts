@@ -152,7 +152,7 @@ WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
   INSERT OR IGNORE INTO tracker (job_id, status, status_at)
   VALUES (NEW.job_id, 'applying', NEW.updated_at);
   UPDATE tracker SET status = 'applied', status_at = COALESCE(NEW.submitted_at, NEW.updated_at),
-    applied_at = COALESCE(NEW.submitted_at, NEW.updated_at), archived_at = NULL
+    applied_at = COALESCE(NEW.submitted_at, NEW.updated_at)
   WHERE job_id = NEW.job_id AND status IN ('applying', 'not_sent');
   UPDATE jobs
   SET stage = 'applied',

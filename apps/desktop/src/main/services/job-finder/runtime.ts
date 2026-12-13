@@ -15,14 +15,15 @@ import {
 import { jobSiteTarget } from "@nestor/contracts";
 import type { BrowserSessionState } from "@nestor/contracts";
 import type { JobFinderRepository } from "@nestor/db";
-import type { ApplicationService } from "@nestor/job-finder/applications";
 import {
-  createJobSearchRunner,
-  createListingSearchEngine,
-  createProfileService,
   hasActiveApplyWork,
+  type ApplicationService,
+} from "@nestor/job-finder/applications";
+import {
+  createProfileService,
   type ProfileService,
-} from "@nestor/job-finder";
+} from "@nestor/job-finder/profile-service";
+import type { createJobSearchRunner } from "./search-engine";
 import {
   type BrowserVisualAnalysisInput,
   type BrowserVisualObservationSet,
@@ -62,6 +63,7 @@ import {
 } from "../job-commands";
 import { rearmDailyRunForStartup, stopDailyRunScheduler } from "../daily-run";
 import { getJobStore } from "../job-store";
+import { getSourceHandoffs } from "./application-store";
 import { resolveDesktopAiRouting } from "../ai-provider-control";
 import { getSendGuards } from "../send-guards";
 import {
@@ -458,7 +460,14 @@ async function createJobFinderRuntime(
   const dispatchApplyActivity = (busy: boolean) => {
     for (const listener of [...applyActivityListeners]) listener(busy);
   };
-  setJobSearchServiceFactory(() => {
+  const isApplyActiveNow = () =>
+    activeApplicationService?.isActive() ?? hasActiveApplyWork(store);
+  setJobSearchServiceFactory(async () => {
+    const { createJobSearchRunner, createListingSearchEngine } =
+      await import("./search-engine");
+    const handoffs = usesEmbeddedBrowser
+      ? getSourceHandoffs(getEmbeddedBrowser())
+      : null;
     searchRunner = createJobSearchRunner({
       store,
       readRemoteCountsAsAnyLocation: () =>
@@ -466,10 +475,7 @@ async function createJobFinderRuntime(
           .remoteCountsAsAnyLocation ?? true,
       browserPages: () => currentSpeedLimits().searchPages,
       fitRequests: () => currentSpeedLimits().fitRequests,
-      isApplyActive: () =>
-        activeApplicationService
-          ? activeApplicationService.isActive()
-          : hasActiveApplyWork(store),
+      isApplyActive: isApplyActiveNow,
       onApplyActivityChange: (listener) => {
         applyActivityListeners.add(listener);
         return () => {
@@ -477,8 +483,14 @@ async function createJobFinderRuntime(
         };
       },
       onExplicitStart: noteExplicitUserStart,
+      ...(handoffs
+        ? {
+            onSourceAccessRequested: handoffs.onSourceAccessRequested,
+            onSourceCheck: handoffs.onSourceCheck,
+          }
+        : {}),
       engine: createListingSearchEngine({
-        browserRuntime,
+        browserRuntime: handoffs?.forSearch(browserRuntime) ?? browserRuntime,
         aiClient,
         browserPages: () => currentSpeedLimits().searchPages,
       }),
@@ -514,7 +526,7 @@ async function createJobFinderRuntime(
         };
       },
     });
-    return Promise.resolve(searchRunner);
+    return searchRunner;
   });
   const resumeDraftProcessor = createResumeDraftProcessor();
   const resumes = createResumeStore(store);
@@ -564,10 +576,7 @@ async function createJobFinderRuntime(
     browserRuntime,
     repository,
     isSearchActive: () => searchRunner?.isActive() ?? false,
-    isApplyActive: () =>
-      activeApplicationService
-        ? activeApplicationService.isActive()
-        : hasActiveApplyWork(store),
+    isApplyActive: isApplyActiveNow,
     onApplyActivityChange: (listener) => {
       applyActivityListeners.add(listener);
       return () => {
@@ -577,6 +586,7 @@ async function createJobFinderRuntime(
     ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
   const applicationService = await startApplicationService({
+    ...(usesEmbeddedBrowser ? { embeddedBrowser: getEmbeddedBrowser() } : {}),
     repository,
     concurrency: () => currentSpeedLimits().applyAtOnce,
     browser: browserRuntime,

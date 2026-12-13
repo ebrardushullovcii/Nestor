@@ -13,7 +13,7 @@ const { get, exportPdf, choose, start, defaultPath } = vi.hoisted(() => ({
   exportPdf: vi.fn((_id: number, target: string) => Promise.resolve(target)),
   choose: vi.fn<() => Promise<string | null>>(),
 }));
-vi.mock("../services/job-finder", () => ({
+vi.mock("../services/job-finder/runtime", () => ({
   startJobFinderRuntime: start,
 }));
 vi.mock("../services/job-store", () => ({ getJobStore: () => jobs }));

@@ -348,7 +348,7 @@ export function ProfileAnswersTab() {
             </h3>
             <p className="text-(length:--text-small) text-foreground-soft">
               Answers kept to one site are used only there until you apply them
-              everywhere.
+              everywhere. Country limits still apply.
             </p>
           </div>
           {saved.siteScopedTotal ? (
@@ -414,6 +414,7 @@ export function ProfileAnswersTab() {
                       {row.scope.siteOrigin
                         ? siteLabel(row.scope.siteOrigin)
                         : "Every site"}
+                      {row.scope.country ? ` · ${row.scope.country}` : ""}
                     </span>
                     {row.scope.siteOrigin ? (
                       <Button

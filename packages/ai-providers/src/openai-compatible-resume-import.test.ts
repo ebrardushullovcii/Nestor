@@ -1,4 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { withModelProviderProgress } from "./model-request-events";
+import { createJobFinderAiClientFromEnvironment } from "./openai-compatible";
 import type {
   AgentProviderStatus,
   ResumeDocumentBundle,
@@ -49,6 +51,49 @@ const documentBundle: ResumeDocumentBundle = {
     },
   ],
 };
+
+test("aborting import reconciliation during reconnect stops the retry and preserves the next request", async () => {
+  const client = createJobFinderAiClientFromEnvironment({
+    NESTOR_AI_API_KEY: "test-key",
+    NESTOR_AI_BASE_URL: "https://adjudication.example.test/v1",
+    NESTOR_AI_RETRY_BASE_DELAY_MS: "100",
+  });
+  const request = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValueOnce(new TypeError("fetch failed"))
+    .mockImplementation(() =>
+      Promise.resolve(
+        Response.json({ output_text: JSON.stringify({ candidates: [] }) }),
+      ),
+    );
+  const input = {
+    existingProfile: createProfile(),
+    existingSearchPreferences: createPreferences(),
+    documentBundle,
+    candidates: [],
+  };
+  const stop = new AbortController();
+  try {
+    const pending = withModelProviderProgress(
+      (waiting) => {
+        if (waiting) stop.abort();
+      },
+      () =>
+        client.adjudicateResumeImportCandidates!({
+          ...input,
+          signal: stop.signal,
+        }),
+    );
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(
+      client.adjudicateResumeImportCandidates!(input),
+    ).resolves.toEqual({ candidates: [], notes: [], warnings: [] });
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    request.mockRestore();
+  }
+});
 
 describe("extractOpenAiCompatibleResumeImportStage", () => {
   test("reads year-only education at the end of a PDF despite misleading section hints", async () => {
@@ -873,6 +918,29 @@ for (const operation of [
     });
     expect(seen).toEqual(blocks.map((b) => b.id));
     expect((result as { candidates: unknown[] }).candidates).toHaveLength(80);
+  });
+
+  test(`${operation} stops between document chunks even if the first read resolves late`, async () => {
+    const blocks = Array.from({ length: 80 }, (_, i) => ({
+      id: `b${i}`,
+      text: "evidence ".repeat(100),
+    }));
+    const stop = new AbortController();
+    const read = vi.fn(() => {
+      stop.abort();
+      return Promise.resolve({ candidates: [] });
+    });
+    await expect(
+      fetchCompleteResumeImportJson({
+        operation,
+        systemPrompt: "Read all evidence",
+        modelContextWindowTokens: 20000,
+        payload: { documentBundle: { blocks } },
+        signal: stop.signal,
+        fetch: read,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(read).toHaveBeenCalledOnce();
   });
 }
 

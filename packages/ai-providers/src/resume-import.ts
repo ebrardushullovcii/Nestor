@@ -388,6 +388,7 @@ export type ResumeVisionExtractionResult = z.infer<
 >;
 
 export interface ExtractResumeVisionInput {
+  signal?: AbortSignal;
   existingProfile: CandidateProfile;
   existingSearchPreferences: JobSearchPreferences;
   documentBundle: ResumeDocumentBundle;
@@ -411,6 +412,7 @@ export type ResumeImportAdjudicationResult = z.infer<
 >;
 
 export interface AdjudicateResumeImportCandidatesInput {
+  signal?: AbortSignal;
   existingProfile: CandidateProfile;
   existingSearchPreferences: JobSearchPreferences;
   documentBundle: ResumeDocumentBundle;

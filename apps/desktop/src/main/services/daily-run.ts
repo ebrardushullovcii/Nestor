@@ -12,11 +12,11 @@ import {
 } from "@nestor/job-finder/daily-run";
 import { app, powerMonitor, powerSaveBlocker } from "electron";
 
-import { getApplicationService } from "./applications";
 import { isEmbeddedBrowserClosedByPerson } from "./browser/load-embedded-browser";
 import {
   getCurrentJobSearchStatus,
   onJobSearchStatus,
+  refreshDailyFits,
   runJobCommand,
 } from "./job-commands";
 import { getApplicationStore } from "./job-finder/application-store";
@@ -98,6 +98,7 @@ function ensureScheduler(): DailyRunScheduler {
       },
       getStatus: getCurrentJobSearchStatus,
       onStatus: onJobSearchStatus,
+      refreshDailyFits,
     },
     setActivityControl: async (input) => {
       try {
@@ -126,10 +127,12 @@ function ensureScheduler(): DailyRunScheduler {
       }
     },
     wakeApplications: async () => {
+      const { getApplicationService } = await import("./applications");
       const service = await getApplicationService();
       service.wake();
     },
     stopApplication: async (id) => {
+      const { getApplicationService } = await import("./applications");
       const service = await getApplicationService();
       return service.stopApplication(id);
     },

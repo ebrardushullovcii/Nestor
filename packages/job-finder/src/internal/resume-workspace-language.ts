@@ -11,6 +11,7 @@ import {
   type AgentTaskValidationIssue,
 } from "@nestor/contracts";
 import { RESUME_ROLE_TRANSLATION_GUIDANCE } from "@nestor/core";
+import { formatEntryDateRange } from "./resume-workspace-structure";
 
 const ENTRY_LANGUAGE_FIELDS = [
   "title",
@@ -231,7 +232,7 @@ export async function tightenLocalizedResumeLanguage(input: {
   };
 }
 
-function resumeLanguageFields(source: ResumeDraft) {
+function resumeLanguageFields(source: ResumeDraft, forRevision = false) {
   const draft = structuredClone(source);
   const fields: Array<{
     id: string;
@@ -243,7 +244,9 @@ function resumeLanguageFields(source: ResumeDraft) {
     text: string | null | undefined,
     write: (text: string) => void,
   ) {
-    if (text?.trim()) fields.push({ id, text, write });
+    // A blank field needs no translation but can be filled by a revision.
+    if (text?.trim() || forRevision)
+      fields.push({ id, text: text ?? "", write });
   }
   if (draft.identity) {
     const identity = draft.identity;
@@ -253,9 +256,10 @@ function resumeLanguageFields(source: ResumeDraft) {
   }
   function keepOriginal(
     id: string,
-    text: string,
+    text: string | null,
     refs: ResumeDraftSourceRef[],
   ) {
+    if (!text) return;
     const sourceId = `draft:${draft.id}:field:${id}`;
     if (!refs.some((ref) => ref.sourceId === sourceId))
       refs.push({
@@ -270,7 +274,7 @@ function resumeLanguageFields(source: ResumeDraft) {
       section.label = text;
     });
     add(`${section.id}:text`, section.text, (text) => {
-      keepOriginal(`${section.id}:text`, section.text!, section.sourceRefs);
+      keepOriginal(`${section.id}:text`, section.text, section.sourceRefs);
       section.text = text;
       section.origin = "ai_generated";
     });
@@ -282,9 +286,17 @@ function resumeLanguageFields(source: ResumeDraft) {
       });
     for (const entry of section.entries) {
       for (const key of ENTRY_LANGUAGE_FIELDS) {
-        add(`${entry.id}:${key}`, entry[key], (text) => {
-          if (key === "summary" || key === "title")
-            keepOriginal(`${entry.id}:${key}`, entry[key]!, entry.sourceRefs);
+        const displayed =
+          forRevision && key === "dateRange"
+            ? formatEntryDateRange(entry, draft)
+            : entry[key];
+        add(`${entry.id}:${key}`, displayed, (text) => {
+          if (
+            key === "summary" ||
+            key === "title" ||
+            (forRevision && key === "dateRange")
+          )
+            keepOriginal(`${entry.id}:${key}`, displayed, entry.sourceRefs);
           entry[key] = text;
           entry.origin = "ai_generated";
         });
@@ -298,6 +310,43 @@ function resumeLanguageFields(source: ResumeDraft) {
     }
   }
   return { draft, fields };
+}
+
+/** Apply the writer's named replacements to the existing draft. Reuse the
+ * stable text addresses without running a translation or rebuilding sections. */
+export function applyResumeFieldEdits(
+  source: ResumeDraft,
+  edits: readonly { fieldId: string; text: string }[],
+): ResumeDraft {
+  const { draft, fields } = resumeLanguageFields(source, true);
+  const targets = new Map(fields.map((field) => [field.id, field]));
+  const changes = new Map<string, string>();
+  edits.forEach(({ fieldId, text }, index) => {
+    const field = targets.get(fieldId);
+    if (!field) {
+      const message = `Unknown resume field '${fieldId}'. Use a currentResume.editableFieldIds value.`;
+      throw new ResumeProposalValidationError(message, [
+        {
+          code: "resume_field_unknown",
+          message,
+          path: ["edits", index, "fieldId"],
+        },
+      ]);
+    }
+    changes.set(fieldId, text);
+  });
+  for (const [id, text] of changes) {
+    const field = targets.get(id)!;
+    if (field.text !== text) field.write(text);
+  }
+  return draft;
+}
+
+export function collectResumeRevisionFields(draft: ResumeDraft) {
+  return resumeLanguageFields(draft, true).fields.map(({ id, text }) => ({
+    id,
+    text,
+  }));
 }
 
 export function collectResumeLanguageFields(draft: ResumeDraft) {

@@ -59,8 +59,6 @@ export function createProfileWorkspace(store: JobStore) {
   const dataDir = profileDataDirectory(store);
   rebaseProfileHistoryPaths(store);
   const imports = createProfileImportStore(store, profile, preferences);
-  const changed = () =>
-    store.notify({ cause: "profile", ids: [], stages: [], searchId: null });
   const activityChanged = () =>
     store.notify({
       cause: "profile_activity",
@@ -135,7 +133,11 @@ export function createProfileWorkspace(store: JobStore) {
             ).changes,
         ) || touched;
     }
-    if (touched) changed();
+    if (touched)
+      store.notify(
+        { cause: "profile", ids: [], stages: [], searchId: null },
+        { profileSetupOnly: true },
+      );
   };
   const writeMessage = (input: ProfileCopilotMessage) => {
     const row = ProfileCopilotMessageSchema.parse(input);

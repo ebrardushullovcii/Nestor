@@ -6,6 +6,7 @@ import type {
   NeedsYouTriageCommandOutput,
 } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
+import { onApplicationChanges } from "./application-changes";
 import { describeError } from "./task-pane";
 
 /** How long an Undo stays offered after a workbench action. */
@@ -18,42 +19,63 @@ export const runTriage = <K extends NeedsYouTriageCommandName>(
   window.nestor.needsYou.triage(name, input);
 
 /** The workbench read, again after every store change that can touch it. */
-export function useTriage() {
+export function useTriage(progressOnly = false) {
   const [triage, setTriage] = useState<NeedsYouTriage | null>(null);
+  const [progress, setProgress] = useState<
+    NeedsYouTriageCommandOutput<"answer_progress">
+  >([]);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
   const refresh = useCallback(async () => {
     const read = ++latest.current;
     try {
-      const value = await runTriage("needs_you_triage", {});
+      // All items already reads its own filtered list. Don't fetch a second
+      // copy of all open questions just to restore the person's progress.
+      const value = progressOnly
+        ? null
+        : await runTriage("needs_you_triage", {});
+      const rows = progressOnly
+        ? await runTriage("answer_progress", {})
+        : (value?.answerProgress ?? []);
       if (read === latest.current) {
         setTriage(value);
+        setProgress((prior) =>
+          prior.length === rows.length &&
+          prior.every((item, i) => {
+            const row = rows[i]!;
+            return (
+              item.progressId === row.progressId &&
+              item.startedAttempt === row.startedAttempt &&
+              item.jobId === row.jobId &&
+              item.company === row.company &&
+              item.title === row.title
+            );
+          })
+            ? prior
+            : rows,
+        );
         setError(null);
       }
     } catch (reason) {
       if (read === latest.current) setError(describeError(reason));
     }
-  }, []);
+  }, [progressOnly]);
   useEffect(() => {
-    const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (
-        change.cause === "application" ||
-        change.cause === "saved_answers" ||
-        change.cause === "profile" ||
-        // A job site signed in or moved, or a job closed or was hidden.
-        change.cause === "sites" ||
-        change.cause === "stage" ||
-        change.cause === "move"
-      )
-        void refresh();
-    });
+    // A job site signed in or moved, or a job closed or was hidden.
+    const unsubscribe = onApplicationChanges(refresh, () => latest.current++, [
+      "saved_answers",
+      "profile",
+      "sites",
+      "stage",
+      "move",
+    ]);
     void refresh();
     return () => {
       latest.current++;
       unsubscribe();
     };
   }, [refresh]);
-  return { triage, setTriage, error, refresh };
+  return { triage, setTriage, progress, error, refresh };
 }
 
 /** What the action's toast says; a warning when it did not do what was asked. */
@@ -67,7 +89,9 @@ export type UndoableTitle = string | { title: string; tone: "warning" };
 export function useUndoableAction(refresh: () => Promise<void>) {
   const { showToast } = useToast();
   return useCallback(
-    async <T extends { undoId: number | null }>(
+    async <
+      T extends { undoId: number | null; applyStartError?: string | undefined },
+    >(
       action: () => Promise<T>,
       title: (result: T) => UndoableTitle,
     ): Promise<T | null> => {
@@ -75,7 +99,12 @@ export function useUndoableAction(refresh: () => Promise<void>) {
         const result = await action();
         void refresh();
         const undoId = result.undoId;
-        const said = title(result);
+        const said = result.applyStartError
+          ? {
+              title: `Saved. Apply couldn’t start. ${result.applyStartError}`,
+              tone: "warning" as const,
+            }
+          : title(result);
         showToast({
           title: typeof said === "string" ? said : said.title,
           tone: typeof said === "string" ? "success" : said.tone,
@@ -86,16 +115,18 @@ export function useUndoableAction(refresh: () => Promise<void>) {
                   label: "Undo",
                   onClick: () =>
                     void runTriage("undo_needs_you_bulk", { undoId })
-                      .then(({ changed, skipped }) => {
+                      .then(({ changed, skipped, applyStartError }) => {
                         void refresh();
                         showToast({
-                          title:
-                            skipped && !changed
+                          title: applyStartError
+                            ? `Undo recorded. Apply couldn’t start. ${applyStartError}`
+                            : skipped && !changed
                               ? "Nothing to undo: it changed since."
                               : skipped
                                 ? "Undone, except what changed since."
                                 : "Undone.",
-                          tone: skipped ? "warning" : "success",
+                          tone:
+                            skipped || applyStartError ? "warning" : "success",
                         });
                       })
                       .catch((reason: unknown) =>

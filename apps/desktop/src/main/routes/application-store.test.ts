@@ -11,6 +11,8 @@ import {
 
 const mocks = vi.hoisted(() => ({
   listApplications: vi.fn(),
+  answer: vi.fn(),
+  answerGroup: vi.fn(),
   stopApplication: vi.fn(),
   openApplication: vi.fn(),
   sendPrepared: vi.fn(),
@@ -64,7 +66,14 @@ vi.mock("../services/job-finder/application-store", () => ({
     reportSendByPerson: mocks.storeReportSendByPerson,
     getAttemptProgress: mocks.getAttemptProgress,
     earlierAttemptProgress: mocks.earlierAttemptProgress,
-    needsYou: { details: mocks.needDetails },
+    needsYou: {
+      details: mocks.needDetails,
+      answer: mocks.answer,
+      answerGroup: mocks.answerGroup,
+      changeAnswers: (update: () => unknown) => ({
+        value: update(), undoCount: 0, undoId: null, answerChanges: [],
+      }),
+    },
   }),
 }));
 vi.mock("../services/job-store", () => ({
@@ -106,10 +115,38 @@ import { getApplicationStore } from "../services/job-finder/application-store";
 import { readApplicationRecord } from "./application-record";
 import { executeApplicationStoreCommand } from "./application-store";
 import { runNeedsYouCommand } from "./needs-you";
+import { createNeedsYouTriageRunner } from "./needs-you-triage";
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.listSubmissionOutcomeRecords.mockResolvedValue([]);
+});
+
+it("clears the browser stop only for a person's answer that actually resumes work", async () => {
+  mocks.needDetails.mockReturnValue(null);
+  mocks.listApplications.mockReturnValue({ rows: [] });
+  const input = { id: 1, answer: "Yes", remember: false };
+  mocks.answer.mockReturnValueOnce({ resolved: true, queued: 0 })
+    .mockReturnValue({ resolved: true, queued: 1 });
+  await runNeedsYouCommand("answer_need", input, "screen");
+  await runNeedsYouCommand("answer_need", input);
+  expect(runtime.noteExplicitUserStart).not.toHaveBeenCalled();
+  await runNeedsYouCommand("answer_need", input, "screen");
+  expect(runtime.noteExplicitUserStart).toHaveBeenCalledTimes(1);
+});
+
+it("distinguishes Workbench answer-and-resume from just saving a profile fact", async () => {
+  const startApplying = vi.fn().mockResolvedValue(undefined);
+  const triage = createNeedsYouTriageRunner({ store: getApplicationStore, startApplying });
+  const result = { queued: 0, resolved: 1, savedToProfile: true, rechecking: 0, leftOpen: [], undoId: 1 };
+  const input = { taskIds: [1], answer: "Yes", answerScope: "global" };
+  mocks.answerGroup.mockReturnValueOnce(result)
+    .mockReturnValueOnce({ ...result, queued: 1 })
+    .mockReturnValueOnce({ ...result, rechecking: 1 });
+  await triage("answer_needs_you_group", input);
+  await triage("answer_needs_you_group", input);
+  await triage("answer_needs_you_group", input);
+  expect(startApplying.mock.calls).toEqual([[false], [true], [true]]);
 });
 
 it("routes a blocked posting to the system browser or to its retained application on request", async () => {
@@ -219,6 +256,50 @@ describe("application commands in main", () => {
       mocks.resumePathsByHash.mockReturnValue([]);
       mocks.resumePdfAssetsThrough.mockReturnValue([]);
       mocks.openPath.mockResolvedValue("");
+    });
+
+    it("links a prepared resume by uploaded bytes or its live catalog entry, never the name alone", async () => {
+      mocks.getApplication.mockReturnValue({
+        id: 5,
+        jobId: 11,
+        mode: "autonomous_submit",
+        title: "Designer",
+        company: "Replica",
+        location: "Remote",
+        state: "needs_you",
+        attempt: 2,
+        updatedAt: at,
+        queuedAt: at,
+        submittedAt: null,
+        error: null,
+      });
+      const sha256 = "a".repeat(64);
+      const documentId = "document_resume_current";
+      const attachments = [
+        attachment,
+        { ...attachment, documentId, savedSha256: "b".repeat(64) },
+        { ...attachment, documentId, retained: true },
+        { ...attachment, documentId },
+        { ...attachment, savedSha256: sha256, retained: true },
+        { ...attachment, documentId: "document_portfolio" },
+      ];
+      mocks.getSubmissionReceipt.mockReturnValue(null);
+      mocks.getWork.mockReturnValue({
+        attempt: 2,
+        execution: {},
+        reviewCard: { siteLabel: "Replica", preparedAt: at, attachments },
+      });
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "current",
+        fileName: attachment.fileName,
+        filePath: "/replica/resume.pdf",
+        sha256,
+      });
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        resumeAttachmentIndexes: [3, 4],
+      });
     });
 
     it("verifies the retained upload against its own digest after the preparation resume was rewritten", async () => {

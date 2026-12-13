@@ -178,6 +178,24 @@ describe("guided setup name and email edits", () => {
   });
 });
 
+it("keeps the short introduction when Basics clears the long summary", () => {
+  const profile = CandidateProfileSchema.parse({
+    ...createLocationProfile(),
+    summary: "Long form",
+    professionalSummary: {
+      fullSummary: "Long form",
+      shortValueProposition: "Brief",
+    },
+  });
+  const values = createProfileEditorValues(profile);
+  values.identity.summary = "";
+  values.summary.fullSummary = "";
+  expect(buildProfileSetupPayload(profile, values).payload).toMatchObject({
+    summary: null,
+    professionalSummary: { fullSummary: null, shortValueProposition: "Brief" },
+  });
+});
+
 describe("guided setup location normalization", () => {
   // The compact line only carries a location the profile does not record yet:
   // it is seeded from the stored profile and is otherwise written only by
@@ -757,7 +775,7 @@ describe("isProfileSetupPathStepComplete domain evidence", () => {
         setupStatus: "in_progress",
         stepId: "targeting",
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("leaves empty optional steps unbadged without turning them into blockers", () => {

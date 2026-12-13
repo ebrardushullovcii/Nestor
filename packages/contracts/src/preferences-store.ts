@@ -62,8 +62,14 @@ export const GoalValuesSchema = z.object({
   lists: GoalListsSchema,
 });
 export type GoalValues = z.infer<typeof GoalValuesSchema>;
+// Omitted fields are untouched. A deliberate "Not set" must survive
+// serialization of both the draft and the eventual commit.
+export const GoalPatchFieldsSchema = GoalFieldsSchema.extend({
+  "compensation.taxBasis":
+    CompensationPreferenceObjectSchema.shape.taxBasis.nullable(),
+});
 export const PatchGoalsInputSchema = GoalValuesSchema.extend({
-  fields: GoalFieldsSchema.default({}),
+  fields: GoalPatchFieldsSchema.default({}),
   lists: GoalListsSchema.default({}),
   expected: GoalFieldsSchema.optional(),
   expectedLists: GoalListsSchema.optional(),

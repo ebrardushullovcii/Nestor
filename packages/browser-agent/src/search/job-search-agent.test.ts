@@ -1,5 +1,6 @@
 import {
   CandidateProfileSchema,
+  BrowserAgentRunCheckpointSchema,
   JobPostingSchema,
   SourceDebugPhaseEvidenceSchema,
   type BrowserAgentRunCheckpoint,
@@ -33,6 +34,7 @@ import {
 } from "./job-search-prompts";
 import { describeSearchGoal } from "./move-reviewer";
 import { workEligibilityForModel } from "./listing-fit-person";
+import { buildSharedEligibilityGuidance } from "../shared-eligibility";
 
 test.each([
   {},
@@ -66,6 +68,8 @@ test.each([
     expect(system).toContain("type_keys");
     expect(system).toContain("press_key");
     expect(system).toContain("Probe fields only with the person's real values");
+    expect(system).toContain("original publication label into postedAtText");
+    expect(system).toContain("postedAt only for an explicit publication date");
   },
 );
 
@@ -302,6 +306,118 @@ test("a model finish with coverageComplete=true finishes cleanly even when remai
   expect(onCheckpoint.mock.calls.at(-1)?.[0]?.remainingWork).toEqual([]);
 });
 
+test("structured deferred work keeps button facts and opaque cursors while directly linked cards enter the normal queue once", async () => {
+  const onCheckpoint = vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => void>();
+  const direct = {
+    canonicalUrl: "https://jobs.example.test/jobs/direct",
+    title: "Platform Engineer",
+    company: "Northwind",
+    location: "Remote",
+    description: "Platform Engineer at Northwind",
+    fullPostingText: false,
+  };
+  const button = {
+    title: "Backend Engineer",
+    company: "Contoso",
+    location: "Remote",
+    sourceJobId: "C-22",
+    control: "Show Backend Engineer",
+    nextStep: "Reopen the drawer and follow its posting link.",
+  };
+  const batch = {
+    filters: ["Engineering", "Remote"],
+    cursor: "P+A/=C%2D:009",
+    url: "https://jobs.example.test/api/jobs",
+    covered: "Pages 1 to 7",
+    nextStep: "Read the next batch with the observed cursor.",
+  };
+  const first = await runJobSearchAgent({
+    hands: hands({ current: rawPage() }),
+    config: config({ inventoryOnly: true, onCheckpoint }),
+    llmClient: scripted([
+      {
+        name: "save_jobs_from_data",
+        args: { jobs: [direct, direct], deferredWork: [button] },
+      },
+      {
+        name: "finish",
+        args: {
+          reason: "The drawer failed. No posting link yet.",
+          coverageComplete: false,
+          deferredWork: [button, batch],
+        },
+      },
+    ]),
+    jobExtractor: extractor,
+  });
+  expect(first.jobs.map((job) => job.canonicalUrl)).toEqual([
+    direct.canonicalUrl,
+  ]);
+  expect(first.incomplete).toBe(true);
+  expect(
+    onCheckpoint.mock.calls.some(([item]) => item.deferredWork?.length === 1),
+  ).toBe(true);
+  const priorCoverage = {
+    savedAt: "2026-12-10T00:00:00.000Z",
+    currentUrl: batch.url,
+    visitedUrls: [batch.url],
+    collected: 1,
+    pagesRead: 7,
+    indexPages: [],
+    unreadPages: [],
+    notes: [first.phaseCompletionReason],
+  };
+  const checkpoint = BrowserAgentRunCheckpointSchema.parse({
+    ...onCheckpoint.mock.calls.at(-1)![0],
+    priorCoverage,
+    collectedJobs: [],
+  });
+  expect(checkpoint.deferredWork).toEqual([button, batch]);
+  const resume = config({
+    inventoryOnly: true,
+    onCheckpoint,
+    resumeCheckpoint: checkpoint,
+    promptContext: {
+      siteLabel: "Synthetic",
+      searchRequest: {
+        depth: "quick",
+        intent: "",
+        breadth: "wide",
+        freshness: "any",
+        sourceIds: ["one"],
+      },
+    },
+  });
+  const prompts = createJobSearchPrompts(resume);
+  expect(prompts.user).toContain(batch.cursor);
+  expect(prompts.user).toContain(button.control);
+  expect(prompts.user).toContain("The drawer failed");
+  expect(prompts.system).toContain("Repeated familiar cards");
+  expect(prompts.system).toContain("fullPostingText: false");
+  const second = await runJobSearchAgent({
+    hands: hands({ current: rawPage() }),
+    config: resume,
+    llmClient: scripted([
+      {
+        name: "extract_jobs",
+        args: { pageType: "search_results", deferredWork: [batch] },
+      },
+      {
+        name: "finish",
+        args: { reason: "Both streams covered.", coverageComplete: true },
+      },
+    ]),
+    jobExtractor: extractor,
+  });
+  expect(second.incomplete).toBe(false);
+  expect(
+    onCheckpoint.mock.calls.some(
+      ([item]) => item.deferredWork?.[0]?.cursor === batch.cursor,
+    ),
+  ).toBe(true);
+  expect(onCheckpoint.mock.calls.at(-1)![0].deferredWork).toEqual([]);
+});
+
 test("a source checkpoint keeps unread page parts until a restarted reader finishes them", async () => {
   const url = "https://jobs.example.test/search?q=engineer";
   const initial = rawPage({
@@ -341,16 +457,130 @@ test("a source checkpoint keeps unread page parts until a restarted reader finis
   expect(second.jobs).toHaveLength(1);
 });
 
+test.each(["quick", "thorough"] as const)(
+  "%s gives the navigator filtered starts and older unread work separately on a fresh search",
+  async (depth) => {
+    const entry = "https://jobs.example.test/";
+    const north = entry + "open?work=platform&area=north&order=new";
+    const south = entry + "departments/data/south#recent";
+    const next = north + "&after=V%2B9";
+    const priorCoverage = {
+      savedAt: "2026-09-11T00:00:00Z",
+      currentUrl: south,
+      visitedUrls: [entry, north, south],
+      collected: 40,
+      pagesRead: 2,
+      notes: ["Read both first batches. Continue via the saved links."],
+      indexPages: [{ url: entry, links: [north, south] }],
+      unreadPages: [{ url: south, parts: 2 }],
+    };
+    const resumeCheckpoint = BrowserAgentRunCheckpointSchema.parse({
+      revision: 0,
+      savedAt: priorCoverage.savedAt,
+      currentUrl: entry,
+      lastStableUrl: entry,
+      visitedUrls: [],
+      collectedJobs: [],
+      collectedEarlier: 0,
+      stepCount: 0,
+      phaseEvidence: {},
+      priorCoverage,
+      remainingWork: [next, "South: Load more"],
+    });
+    const onCheckpoint = vi.fn<NonNullable<AgentConfig["onCheckpoint"]>>();
+    const model = scripted([
+      { name: "navigate", args: { url: north } },
+      { name: "finish", args: { reason: "Partial.", coverageComplete: false } },
+    ]);
+    const chat = vi.spyOn(model, "chatWithTools");
+    await runJobSearchAgent({
+      config: config({
+        inventoryOnly: true,
+        startingUrls: [entry],
+        promptContext: {
+          siteLabel: "Open roles",
+          searchRequest: {
+            depth,
+            intent:
+              "Include data roles in the south as well as platform roles in the north",
+            breadth: "wide",
+            freshness: "any",
+            sourceIds: ["site"],
+          },
+        },
+        resumeCheckpoint,
+        onCheckpoint,
+      }),
+      hands: hands({ current: rawPage({ url: entry }) }),
+      llmClient: model,
+      jobExtractor: extractor,
+    });
+    const opening = chat.mock.calls[0][0]
+      .map(({ content }) => content)
+      .join("\n");
+    expect(opening).toContain("Include data roles in the south");
+    expect(opening).toContain("fresh search");
+    expect(opening).toContain("newest results for each relevant stream");
+    expect(opening).toContain("advance outstanding in-scope work");
+    expect(opening).toContain([entry, north, south].join("\n"));
+    expect(opening.indexOf(south)).toBeLessThan(opening.indexOf(next));
+    expect(opening).toContain("South: Load more");
+    expect(opening).toContain(JSON.stringify(priorCoverage.unreadPages));
+    expect(opening).toContain(JSON.stringify(priorCoverage.indexPages));
+    expect(opening).not.toContain("continue right away");
+    expect(opening).not.toContain("had collected 40");
+    expect(opening).toContain("ranges read in this search");
+    expect(onCheckpoint.mock.calls.at(-1)?.[0]).toMatchObject({
+      visitedUrls: [entry, north],
+      priorCoverage,
+      remainingWork: resumeCheckpoint.remainingWork,
+    });
+  },
+);
+
 test("a quit during the first extraction keeps the page pending", async () => {
   const initial = rawPage();
+  const deferredWork = [
+    { cursor: "01:a+/b", nextStep: "Read the following batch." },
+  ];
+  const previous = "https://jobs.example.test/earlier";
+  const resumeCheckpoint = BrowserAgentRunCheckpointSchema.parse({
+    revision: 0,
+    savedAt: "2026-09-11T00:00:00Z",
+    currentUrl: initial.url,
+    lastStableUrl: initial.url,
+    visitedUrls: [],
+    stepCount: 0,
+    collectedJobs: [],
+    phaseEvidence: {},
+    priorCoverage: {
+      savedAt: "2026-09-11T00:00:00Z",
+      currentUrl: previous,
+      visitedUrls: [previous],
+      collected: 17,
+      notes: ["Read the earlier feed."],
+      indexPages: [],
+      unreadPages: [],
+    },
+    deferredWork: [
+      { filters: ["Infrastructure"], cursor: "prior+9", nextStep: "More" },
+    ],
+  });
+  const fresh = config({ inventoryOnly: true, resumeCheckpoint });
+  const opening = createJobSearchPrompts(fresh);
+  expect(opening.user).toContain("Infrastructure");
+  expect(opening.user).toContain("prior+9");
   const controller = new AbortController();
   const onCheckpoint = vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => void>();
   const run = runJobSearchAgent({
     hands: hands({ current: initial }),
-    config: config({ inventoryOnly: true, onCheckpoint }),
+    config: { ...fresh, onCheckpoint },
     signal: controller.signal,
     llmClient: scripted([
-      { name: "extract_jobs", args: { pageType: "search_results" } },
+      {
+        name: "extract_jobs",
+        args: { pageType: "search_results", deferredWork },
+      },
     ]),
     jobExtractor: {
       extractJobsFromPage: () => {
@@ -363,9 +593,20 @@ test("a quit during the first extraction keeps the page pending", async () => {
     if (error !== controller.signal.reason) throw error;
   });
   expect(controller.signal.aborted).toBe(true);
-  expect(onCheckpoint.mock.calls.at(-1)?.[0].unreadPages).toEqual([
-    { url: initial.url, parts: 1 },
-  ]);
+  const interrupted = onCheckpoint.mock.calls.at(-1)![0];
+  expect(interrupted.deferredWork).toEqual(deferredWork);
+  expect(interrupted.unreadPages).toEqual([{ url: initial.url, parts: 1 }]);
+  const resumed = createJobSearchPrompts({
+    ...fresh,
+    resumeCheckpoint: interrupted,
+  });
+  expect(resumed.system).toBe(opening.system);
+  expect(resumed.user).toContain("Resume this interrupted search");
+  expect(resumed.user).toContain(`${initial.url} (1 unread)`);
+  expect(resumed.user).toContain(deferredWork[0].cursor);
+  expect(resumed.user).toContain(previous);
+  expect(resumed.user).not.toContain("prior+9");
+  expect(resumed.user).not.toContain("fresh search");
 });
 
 test("a supplied index can save its postings from data rather than ask for a vacancy URL", async () => {
@@ -425,6 +666,7 @@ test("a card saved from page data stays unread, so its posting is read before it
     description:
       "Job card from the search feed: Senior Full Stack Engineer at Synthetic Employer, Lisbon. Full posting text not yet read.",
     fullPostingText: false,
+    postedAtText: "Posted One Month Ago",
   };
   const full = {
     ...card,
@@ -442,9 +684,55 @@ test("a card saved from page data stays unread, so its posting is read before it
     jobExtractor: { extractJobsFromPage: vi.fn(() => Promise.resolve([])) },
   });
   const [savedCard, savedFull] = result.jobs;
+  expect(savedCard?.postedAtText).toBe(card.postedAtText);
+  expect(savedCard?.postedAt).toBeNull();
   expect(savedCard?.listingDetailFetch).toBeNull();
   expect(savedCard?.detailQuality).toBe("card_only");
   expect(savedFull?.listingDetailFetch?.outcome).toBe("enriched");
+});
+
+test("saving a full detail and a late age for one URL retains both dated observations", async () => {
+  const card = {
+    canonicalUrl: "https://jobs.example.test/jobs/123",
+    title: "Senior Full Stack Engineer",
+    company: "Synthetic Employer",
+    location: "Lisbon, Portugal",
+    description: "Card for API work",
+    fullPostingText: false,
+    postedAtText: "Posted 4 days ago",
+    postedAt: "2026-12-07T08:00:00.000Z",
+  };
+  const full = {
+    ...card,
+    fullPostingText: true,
+    description: "Complete vacancy text with requirements and benefits",
+    postedAt: null,
+    postedAtText: null,
+  };
+  const result = await runJobSearchAgent({
+    hands: hands({ current: rawPage({ bodyText: "Feed results" }) }),
+    config: config(),
+    now: () => new Date("2026-12-11T08:00:00.000Z"),
+    llmClient: scripted([
+      { name: "save_jobs_from_data", args: { jobs: [card] } },
+      { name: "save_jobs_from_data", args: { jobs: [full] } },
+      {
+        name: "save_jobs_from_data",
+        args: { jobs: [{ ...full, postedAtText: "4d" }] },
+      },
+      { name: "finish", args: { reason: "Saved the posting." } },
+    ]),
+    jobExtractor: { extractJobsFromPage: vi.fn(() => Promise.resolve([])) },
+  });
+  expect(result.jobs).toHaveLength(1);
+  expect(result.jobs[0]).toMatchObject({
+    description: full.description,
+    postedAt: card.postedAt,
+    postingDateEvidence: {
+      card: { text: card.postedAtText, observedAt: "2026-12-11T08:00:00.000Z" },
+      detail: { text: "4d", observedAt: "2026-12-11T08:00:00.000Z" },
+    },
+  });
 });
 
 test("a first page read that fails mid-read hands the page to the model instead of ending the source", async () => {
@@ -1263,6 +1551,41 @@ test("the browser inventory is told the search depth, and Thorough means the who
   expect(prompt("quick")).toContain("Search depth: Quick.");
   expect(prompt()).toContain("Search depth: Quick.");
 });
+
+test.each([true, false])(
+  "extraction preserves scoped dated answers and remote location preference (inventoryOnly %s)",
+  (inventoryOnly) => {
+    const savedAnswers = [
+      {
+        question: "Need sponsorship?",
+        country: "US",
+        answer: "No",
+        savedAt: 1234,
+      },
+    ];
+    const run = config({
+      inventoryOnly,
+      savedAnswers,
+      searchPreferences: {
+        targetRoles: ["Analyst"],
+        locations: ["Portugal"],
+        remoteCountsAsAnyLocation: false,
+      },
+      promptContext: { siteLabel: "Board" },
+    });
+    const extraction = JSON.parse(buildExtractionSelectionContext(run, [])) as {
+      remoteRule: string;
+    };
+    expect(extraction).toMatchObject({
+      person: { savedAnswers },
+      sharedEligibilityRules: buildSharedEligibilityGuidance(),
+    });
+    expect(extraction.remoteRule).toContain("unless it fits the saved places");
+    expect(createJobSearchPrompts(run).system).toContain(
+      "unless it fits the saved places",
+    );
+  },
+);
 
 test("browser inventory fallback screens explicit eligibility without requiring premature detail reads", async () => {
   const card = posting("Senior Data Analyst", "Northwind", "inventory");
@@ -2952,6 +3275,41 @@ test("records the page model's canonicalized rejections in saved checkpoints wit
   ).toEqual(distinctUrls);
 });
 
+test("a failed rendered next link reaches the navigator and survives a partial finish", async () => {
+  const url = "https://jobs.example.test/jobs";
+  const next = url + "?page=2";
+  const page = {
+    url: () => url,
+    content: () =>
+      Promise.resolve(
+        `<article><h2><a href="/jobs/j2">Data Engineer</a></h2><p>Contoso</p><p>Manchester</p></article><a rel="next" href="${next}">Next page</a>`,
+      ),
+  } as unknown as Page;
+  const live = hands({ current: rawPage({ url, actions: [] }) });
+  live.navigate = () =>
+    Promise.resolve({ ok: false, error: "Connection lost" });
+  const onCheckpoint = vi.fn<NonNullable<AgentConfig["onCheckpoint"]>>();
+  const model = scripted([
+    {
+      name: "finish",
+      args: { reason: "Next still unavailable.", coverageComplete: false },
+    },
+  ]);
+  const chat = vi.spyOn(model, "chatWithTools");
+  const result = await runJobSearchAgent({
+    page,
+    hands: live,
+    config: config({ inventoryOnly: true, onCheckpoint }),
+    jobExtractor: extractor,
+    llmClient: model,
+  });
+  const input = JSON.stringify(chat.mock.calls[0]?.[0]);
+  expect(input).toContain(next);
+  expect(input).toContain("The observed next page could not be opened");
+  expect(result.incomplete).toBe(true);
+  expect(onCheckpoint.mock.calls.at(-1)?.[0].remainingWork).toEqual([next]);
+});
+
 test("mechanical cards from an incomplete rendered page wait for the navigation model's decision", async () => {
   const job = posting("Data Engineer", "Contoso", "j2");
   const url = "https://jobs.example.test/jobs";
@@ -3684,6 +4042,102 @@ describe("reading pages for less", () => {
     expect(answers[0]).toContain("same address, links and text");
     expect(answers[0]).not.toContain("Links:");
   });
+});
+
+test.each(["prepare_saved_sign_in", "fill_saved_credentials"])(
+  "%s uses the same configured autofill and leaves the selected-login path available",
+  async (name) => {
+    const pages = {
+      current: rawPage({ url: "https://jobs.example.test/login" }),
+    };
+    const liveHands = hands(pages);
+    liveHands.prepareBrowserCredentials = vi.fn(() => Promise.resolve(true));
+    const prepare = vi.fn(() => {
+      pages.current = rawPage({ title: "Choose a login" });
+      return Promise.resolve(false);
+    });
+    const selected = vi.fn(() => {
+      pages.current = rawPage({
+        url: "https://jobs.example.test/continue",
+        actions: [
+          {
+            index: 8,
+            label: "Continue sign-in",
+            visible: true,
+            disabled: false,
+          },
+        ],
+      });
+      return Promise.resolve(true);
+    });
+    liveHands.fillSavedCredential = selected;
+    const client = scripted([
+      { name },
+      { name: "fill_saved_login", args: { ref: "c2", credentialId: "chosen" } },
+      { name: "click", args: { ref: "a8" } },
+      { name: "finish", args: { reason: "Read the listings." } },
+    ]);
+    const answers: string[] = [];
+    await runJobSearchAgent({
+      hands: liveHands,
+      config: config({ prepareBrowserCredentials: prepare }),
+      llmClient: {
+        chatWithTools: (...args) => {
+          const last = args[0].at(-1);
+          if (last?.role === "tool") answers.push(last.content);
+          return client.chatWithTools(...args);
+        },
+      },
+      jobExtractor: extractor,
+    });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(
+      "https://jobs.example.test/login",
+    );
+    expect(liveHands.prepareBrowserCredentials).not.toHaveBeenCalled();
+    expect(answers[0]).toContain("list_saved_logins");
+    expect(answers[0]).toContain("Choose a login");
+    expect(selected).toHaveBeenCalledExactlyOnceWith("c2", "chosen");
+    expect(answers[1]).toContain("search_view_");
+    expect(answers[1]).toContain("Continue sign-in");
+    expect(answers[2]).toContain('Pressed "Continue sign-in"');
+  },
+);
+
+test("Search reports vault failures without forwarding private browser diagnostics", async () => {
+  const liveHands = hands({ current: rawPage() });
+  const fail = () => Promise.reject(new Error("private vault diagnostic"));
+  liveHands.fillSavedCredential = fail;
+  liveHands.fillAccountDraft = fail;
+  liveHands.generateAccountCredential = fail;
+  const args = { ref: "c2", credentialId: "chosen" };
+  const client = scripted([
+    { name: "prepare_saved_sign_in" },
+    { name: "fill_saved_login", args },
+    { name: "fill_account_draft", args },
+    {
+      name: "generate_account_login",
+      args: { username: "alex@example.test", passwordRefs: ["c2"] },
+    },
+    { name: "finish", args: { reason: "Vault unavailable." } },
+  ]);
+  const answers: string[] = [];
+  const result = await runJobSearchAgent({
+    hands: liveHands,
+    config: config({ prepareBrowserCredentials: fail }),
+    llmClient: {
+      chatWithTools: (...input) => {
+        const last = input[0].at(-1);
+        if (last?.role === "tool") answers.push(last.content);
+        return client.chatWithTools(...input);
+      },
+    },
+    jobExtractor: extractor,
+  });
+  expect(answers).toHaveLength(4);
+  for (const answer of answers) expect(answer).toContain("The vault could not");
+  expect(JSON.stringify([answers, result])).not.toContain(
+    "private vault diagnostic",
+  );
 });
 
 test("search does not replay vault credentials before a model decision or expose passwords", async () => {
@@ -5284,6 +5738,61 @@ test("site checks page oversized reads losslessly and reuse the unchanged landin
   );
 });
 
+test("a single listing keeps its poster after scrolling past it and reading the text", async () => {
+  const url = "https://jobs.example.test/job/88";
+  const pages = { current: rawPage({ url, bodyText: "See poster" }) };
+  const browser = hands(pages);
+  const poster = {
+    label: "Vacancy poster",
+    dataUrl: `data:image/png;base64,${"A".repeat(160_000)}`,
+  };
+  browser.screenshot = () =>
+    Promise.resolve({
+      ...poster,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      viewport: { width: 800, height: 600 },
+      frames: [],
+    });
+  browser.scroll = () => {
+    pages.current = rawPage({ url, bodyText: "How to apply" });
+    return Promise.resolve({ ok: true, observedValue: "down" });
+  };
+  const client = scripted([
+    { name: "screenshot" },
+    { name: "scroll", args: { direction: "down" } },
+    { name: "read_text" },
+    { name: "finish", args: { reason: "Read the poster." } },
+  ]);
+  const seen: Parameters<LLMClient["chatWithTools"]>[0][] = [];
+  await runJobSearchAgent({
+    hands: browser,
+    config: config({
+      requestedListing: { url, title: "Engineer", text: "See poster" },
+      startingUrls: [url],
+    }),
+    modelContextWindowTokens: 196_000,
+    jobExtractor: extractor,
+    llmClient: {
+      chatWithTools: async (messages, tools, options) => {
+        seen.push(messages);
+        return {
+          ...(await client.chatWithTools(messages, tools, options)),
+          appendOnlyHistory: true,
+        };
+      },
+    },
+  });
+  expect(seen).toHaveLength(4);
+  expect(seen[3]?.some((m) => m.content.includes("How to apply"))).toBe(true);
+  expect(
+    seen.map((turn) =>
+      turn.some(
+        (m) => m.role === "tool" && m.images?.[0]?.dataUrl === poster.dataUrl,
+      ),
+    ),
+  ).toEqual([false, true, true, true]);
+});
+
 test.each([
   { scenario: "below threshold", phase: null },
   { scenario: "threshold crossed", phase: null },
@@ -6056,6 +6565,79 @@ test("detailReadText preserves non-empty fragments (including non-English/numeri
   );
 });
 
+test("a positive verification can update just the employer quote from an observed API response", async () => {
+  const url = "https://board.example.test/jobs/77";
+  const apiUrl = "https://employer.example.test/api/jobs/77";
+  const job = {
+    canonicalUrl: url,
+    title: "Staff Engineer",
+    company: "Northwind",
+    location: "Anywhere",
+    description: "Build distributed services.",
+    fullPostingText: true,
+  };
+  const page = {
+    url: () => url,
+    context: () => ({
+      request: {
+        get: () =>
+          Promise.resolve({
+            text: () =>
+              Promise.resolve(JSON.stringify({ scope: "We hire worldwide." })),
+            status: () => 200,
+            statusText: () => "OK",
+            headers: () => ({ "content-type": "application/json" }),
+            ok: () => true,
+            dispose: () => Promise.resolve(),
+          }),
+      },
+    }),
+  } as unknown as Page;
+  const result = await runJobSearchAgent({
+    page,
+    hands: hands({
+      current: rawPage({ url, bodyText: "Staff Engineer. Anywhere." }),
+    }),
+    config: config({
+      requestedListing: {
+        url,
+        title: job.title,
+        text: job.description,
+        verifyEligibility: true,
+      },
+      startingUrls: [url],
+    }),
+    jobExtractor: { extractJobsFromPage: vi.fn(() => Promise.resolve([])) },
+    llmClient: scripted([
+      { name: "save_jobs_from_data", args: { jobs: [job] } },
+      {
+        name: "read_page_api",
+        args: { url: apiUrl, reason: "Read the employer's scope." },
+      },
+      {
+        name: "save_jobs_from_data",
+        args: {
+          jobs: [
+            {
+              ...job,
+              employerPageLocation: { quote: "We hire worldwide.", apiUrl },
+            },
+          ],
+        },
+      },
+      {
+        name: "finish",
+        args: { reason: "Open worldwide.", needsPerson: false },
+      },
+    ]),
+  });
+  expect(result.jobs).toHaveLength(1);
+  expect(result.jobs[0]?.employerPageLocation).toEqual({
+    quote: "We hire worldwide.",
+    pageUrl: apiUrl,
+  });
+});
+
 test("pre-writer verification mode removes contradictory discovery copy, carries full eligibility facts to extraction, omits closedReason, and rejects closedReason with a schema error", async () => {
   const requestedUrl = "https://board.example.test/jobs/role-77";
   const redirectedUrl =
@@ -6065,7 +6647,7 @@ test("pre-writer verification mode removes contradictory discovery copy, carries
       question: "Are you legally authorized to work in Northland?",
       answer: "No — require work permit sponsorship.",
       country: "Northland",
-      updatedAt: "2026-11-15T10:00:00.000Z",
+      savedAt: Date.parse("2026-11-15T10:00:00.000Z"),
     },
   ];
   const countryOptionFallbacks = [
@@ -6127,6 +6709,7 @@ test("pre-writer verification mode removes contradictory discovery copy, carries
   expect(String(selectionContext.purpose)).toContain(
     "do not reject a distinct requisition solely because it shares a title",
   );
+  expect(String(selectionContext.purpose)).toContain("employerPageLocation");
   expect(selectionContext.eligibilityGuidance).toBeTruthy();
   expect(selectionContext.person).toMatchObject({
     currentCountry: "Exampleia",
@@ -6222,6 +6805,7 @@ test("pre-writer verification mode removes contradictory discovery copy, carries
                         description:
                           "Live open posting restricted to Northland residents.",
                         fullPostingText: true,
+                        employerPageLocation: { quote: "Northland - Remote" },
                         rejection: {
                           category: "place",
                           reason:
@@ -6261,6 +6845,11 @@ test("pre-writer verification mode removes contradictory discovery copy, carries
 
   expect(sawSaveSchema).toBeDefined();
   expect(sawSaveSchema).not.toHaveProperty("closedReason");
+  expect(sawSaveSchema).toHaveProperty("employerPageLocation");
+  expect(result.jobs[0]?.employerPageLocation).toEqual({
+    quote: "Northland - Remote",
+    pageUrl: redirectedUrl,
+  });
   expect(
     (
       sawSaveSchema?.rejection as {
@@ -6468,6 +7057,10 @@ test.each(["redirected_extract", "empty_extract"] as const)(
           name: "extract_jobs",
           args: {
             pageType: "job_detail",
+            employerPageLocation: {
+              quote: "Hiring in Northland only.",
+              location: "Northland",
+            },
             rejected: [
               {
                 url: requestedUrl,
@@ -6488,6 +7081,11 @@ test.each(["redirected_extract", "empty_extract"] as const)(
     });
 
     expect(result.jobs).toHaveLength(1);
+    expect(result.jobs[0]?.employerPageLocation).toEqual({
+      quote: "Hiring in Northland only.",
+      location: "Northland",
+      pageUrl: landedUrl,
+    });
     expect(result.jobs[0]?.searchRejection).toEqual({
       category: "place",
       reason: "Live employer page restricts hiring to Northland.",

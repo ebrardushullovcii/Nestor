@@ -25,6 +25,7 @@ import { defaultResumeLevelLabel, plainFieldName } from "../prompt";
 import { profileProposalPreview } from "../proposal-preview";
 import {
   AssistantToolError,
+  RESULT_DATA_LIMIT_CHARS,
   argText,
   defineTool,
   describeZodIssues,
@@ -201,6 +202,7 @@ function unknownProfileFields(
 }
 
 const SECTIONS = [
+  "applications",
   "basics",
   "experience",
   "background",
@@ -243,6 +245,7 @@ function experience(profile: CandidateProfile) {
   return {
     experiences: profile.experiences.map((entry) => ({
       id: entry.id,
+      isDraft: entry.isDraft,
       title: entry.title,
       companyName: entry.companyName,
       location: entry.location,
@@ -368,6 +371,7 @@ function paginateProfileReview(
     importOffset?: number | undefined;
     limit?: number | undefined;
   },
+  pageChars = RESULT_DATA_LIMIT_CHARS,
 ) {
   const reviewRows = data.reviewItems as Record<string, unknown>[];
   const importRows = data.importCandidates as Record<string, unknown>[];
@@ -407,7 +411,7 @@ function paginateProfileReview(
         : null;
   }
   function fits() {
-    return JSON.stringify(data).length < 11_000;
+    return JSON.stringify(data).length < pageChars - 1_000;
   }
   function add(key: keyof typeof rows, compact = false) {
     const index = offsets[key] + pages[key].length;
@@ -507,7 +511,7 @@ export const readProfileTool = defineTool({
   name: "read_profile",
   group: "profile",
   description:
-    "Reads the saved profile and setup readiness by section: basics, experience, background, preferences, review, or all. Form answers live in Needs you. Review provides byte-bounded pages of current imported values and text/visual evidence, for both saved and pending details including scans. Follow returned nextRead arguments until null before claiming every section or imported detail was checked. all returns counts and points to dedicated review pages for evidence.",
+    "Reads the saved profile and setup readiness. For application questions use applications to read basics, experience, background, preferences, standing answers and original résumé text together. Use list_form_answers for the separate Needs you library. For import checks, review pages through saved and pending text or visual evidence including scans. Follow nextRead until null before claiming every imported detail was checked. all includes counts and points to review for extraction evidence.",
   parameters: json.object({
     section: json.enumOf(SECTIONS),
     reviewOffset: {
@@ -612,15 +616,28 @@ export const readProfileTool = defineTool({
         data.nextRead = { section: "review", reviewOffset: 0, importOffset: 0 };
       }
     }
-    if (input.section === "basics" || input.section === "all")
-      data.basics = basics(profile);
-    if (input.section === "experience" || input.section === "all")
+    const forApplications = input.section === "applications";
+    const combined = input.section === "all" || forApplications;
+    if (input.section === "basics" || combined) data.basics = basics(profile);
+    if (input.section === "experience" || combined)
       data.experience = experience(profile);
-    if (input.section === "background" || input.section === "all")
+    if (input.section === "background" || combined)
       data.background = background(profile);
-    if (input.section === "preferences" || input.section === "all") {
+    if (input.section === "preferences" || combined) {
       data.preferences = preferences(searchPreferences);
       data.resumeApproach = defaultResumeLevelLabel(snapshot);
+    }
+    if (combined) {
+      data.applicationFacts = profile.applicationFacts ?? null;
+      data.answerBank = profile.answerBank;
+      data.answerGuidance =
+        "The person's standing answers are in applicationFacts. isDraft, needsConfirmation and unsaved editor changes are not confirmed facts. Compare the exact question, date and scope with the saved form answers. An omitted skill does not establish lack of experience. willingToTravel records the answer to 'Would you travel for work?' and willingToRelocate covers openness to moving. Look for separate evidence of any specific schedule, destination or commitment.";
+    }
+    if (forApplications) {
+      data.originalResume = {
+        label: "Original imported résumé, before tailoring",
+        text: profile.baseResume.textContent,
+      };
     }
     const editor = session.context?.editor;
     if (editor?.editor === "profile" && editor.dirtyFields.length > 0) {
@@ -630,7 +647,7 @@ export const readProfileTool = defineTool({
         note: "The person has edited these fields on screen without saving. Treat the on-screen values as what they see; do not overwrite these fields unless they ask you to.",
       };
     }
-    if (await session.firstProfileRead()) {
+    if (!forApplications && (await session.firstProfileRead())) {
       data.editingRules = PROFILE_EDITING_RULES;
     }
     if (input.section === "review") {
@@ -645,10 +662,10 @@ export const readProfileTool = defineTool({
             reason: item.reason.slice(0, 400),
           })),
       };
-      paginateProfileReview(data, input);
+      paginateProfileReview(data, input, session.readPageChars);
     }
     return {
-      summary: `Profile for ${profile.fullName || "the person"}: ${plural(profile.experiences.length, "role")}, ${plural(profile.skills.length, "skill")}, ${plural(pendingReview.length, "import suggestion")} waiting.`,
+      summary: `Profile for ${profile.fullName || "the person"}: ${plural(profile.experiences.filter((entry) => !entry.isDraft).length, "role")}, ${plural(profile.skills.length, "skill")}, ${plural(pendingReview.length, "import suggestion")} waiting.`,
       data,
     };
   },
@@ -1157,7 +1174,7 @@ export async function undoReceipt(
       : "";
   const message =
     undone.length > 0
-      ? `Undid "${receipt.summary}".${conflictText}`
+      ? `Undid "${receipt.summary.replace(/\.$/u, "")}".${conflictText}`
       : `Nothing was undone.${conflictText}`;
   return { receipt: next, message };
 }
@@ -1351,10 +1368,15 @@ export const importResumeTool = defineTool({
         reviewSuggestionCount: review,
         savedIdentity: basics(snapshot.profile),
         savedCollections: {
-          experiences: snapshot.profile.experiences.length,
-          education: snapshot.profile.education.length,
+          experiences: snapshot.profile.experiences.filter(
+            (entry) => !entry.isDraft,
+          ).length,
+          education: snapshot.profile.education.filter(
+            (entry) => !entry.isDraft,
+          ).length,
           skills: snapshot.profile.skills.length,
-          links: snapshot.profile.links.length,
+          links: snapshot.profile.links.filter((entry) => !entry.isDraft)
+            .length,
           spokenLanguages: snapshot.profile.spokenLanguages,
         },
         completenessNote:

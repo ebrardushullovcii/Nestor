@@ -4,7 +4,10 @@ import {
   type BrowserAgentPermissions,
 } from "@nestor/contracts";
 import { useStoredSettings } from "@renderer/features/profile-store/use-stored-settings";
-import { browserPermissionChoices } from "../../../screens/settings/settings-ai-behavior-section";
+import {
+  GoogleSignInBrowserAction,
+  browserPermissionChoices,
+} from "../../../screens/settings/settings-ai-behavior-section";
 import { ToggleField } from "../../toggle-field";
 
 /**
@@ -27,6 +30,9 @@ export function SetupAgentPermissions() {
     void work()
       .then((ok) => {
         if (!ok) setError("That did not save. Try the switch again.");
+      })
+      .catch(() => {
+        setError("That did not save. Try the switch again.");
       })
       .finally(() => setSaving(false));
   };
@@ -63,9 +69,15 @@ export function SetupAgentPermissions() {
         <div className="grid min-w-0">
           {browserPermissionChoices.map((choice) => (
             <ToggleField
+              action={
+                choice.key === "googleSignIn" ? (
+                  <GoogleSignInBrowserAction />
+                ) : undefined
+              }
               checked={permissions[choice.key]}
               description={choice.description}
               disabled={saving}
+              hint={choice.hint}
               key={choice.key}
               label={choice.label}
               onCheckedChange={(checked) => setPermission(choice.key, checked)}

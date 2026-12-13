@@ -3,6 +3,13 @@ import { ExternalLink } from "lucide-react";
 import { useRef } from "react";
 
 import { Button } from "@renderer/components/ui/button";
+import {
+  JobEligibilityNotice,
+  JobFitEvidence,
+  JobRequirements,
+  PostingDates,
+  RelatedPostings,
+} from "@renderer/features/job-lists/job-evidence";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
 import {
   DetailSheetBack,
@@ -13,26 +20,11 @@ import {
   LIST_DETAIL_REGION_ID,
   cleanDescription,
   describeAge,
-  describeWorkModes,
+  describeWhere,
   useJobDetail,
 } from "@renderer/features/job-lists";
 import type { TriageAction } from "./triage-actions";
-
-function FactList(props: { title: string; items: readonly string[] }) {
-  if (props.items.length === 0) return null;
-  return (
-    <div className="grid gap-1.5">
-      <h3 className="text-(length:--text-small) font-semibold text-foreground">
-        {props.title}
-      </h3>
-      <ul className="grid list-disc gap-1 pl-5 text-(length:--text-description) leading-6 text-foreground-soft">
-        {props.items.map((item, index) => (
-          <li key={index}>{item}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
+import { SavedFitHistory } from "./saved-fit-history";
 
 /**
  * The detail pane while a job loads, laid out block for block like the
@@ -85,6 +77,9 @@ export function JobDetailSkeleton() {
  * it is listed, and the one or two moves that make sense from its stage.
  */
 export function JobDetailPane(props: {
+  sourceIds?: readonly string[] | undefined;
+  reviewText?: string | undefined;
+  onRescore?: (id: number) => void;
   jobId: number | null;
   stage: TriageStage;
   actions: readonly TriageAction[];
@@ -107,7 +102,10 @@ export function JobDetailPane(props: {
   const shown = useRef(loaded);
   if (loaded) shown.current = loaded;
   if (props.jobId === null) shown.current = null;
-  const job = loaded ?? shown.current;
+  // Review can change the entire result set. Never show the previous job
+  // or its actions while a different match is loading.
+  const job =
+    props.reviewText === undefined ? (loaded ?? shown.current) : loaded;
   if (props.jobId === null) {
     if (props.listLoading) return <JobDetailSkeleton />;
     return (
@@ -132,15 +130,21 @@ export function JobDetailPane(props: {
   // The row and the details read the same score.
   const score = job.fit?.score ?? job.fitScore;
   const posted = describeAge(job.postedAt);
+  const sourceCount = new Set(
+    job.sightings.map((sighting) => sighting.sourceId),
+  ).size;
+  const listedOn =
+    sourceCount > 1
+      ? `Listed on ${sourceCount} sites`
+      : `Listed on ${job.sightings[0]?.sourceLabel ?? job.sourceLabel}`;
   const facts = [
     job.salaryText,
-    describeWorkModes(job.workModes),
     job.employmentType,
     job.seniority,
-    posted ? `Posted ${posted}` : `Found ${describeAge(job.foundAt) ?? ""}`,
-    job.sightings.length > 1
-      ? `Listed on ${job.sightings.length} sites`
-      : `Listed on ${job.sourceLabel}`,
+    posted
+      ? `Posted ${posted}`
+      : `Found ${describeAge(job.foundAt) ?? ""} · ${job.facts.postingDateEvidence ? "Exact posting date unknown" : "Posting date unknown"}`,
+    listedOn,
   ].filter(Boolean);
   const description = cleanDescription(job.description, job);
 
@@ -163,7 +167,7 @@ export function JobDetailPane(props: {
             {job.title}
           </h2>
           <p className="text-(length:--text-description) text-foreground-soft">
-            {[job.company, job.location].filter(Boolean).join(" · ")}
+            {describeWhere(job)}
           </p>
           {facts.length > 0 ? (
             <p className="text-(length:--text-small) text-foreground-muted">
@@ -171,13 +175,28 @@ export function JobDetailPane(props: {
             </p>
           ) : null}
         </div>
-        <Fit
-          className="justify-self-start"
-          score={score}
-          size="detail"
-          stage={job.stage}
-          stale={job.fitStale === true}
-        />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <Fit
+            className="justify-self-start"
+            score={score}
+            size="detail"
+            stage={job.stage}
+            stale={job.fitStale === true}
+          />
+          {props.reviewText !== undefined &&
+          props.onRescore &&
+          !props.bulkActive ? (
+            <Button
+              disabled={!loaded}
+              onClick={() => props.onRescore?.(job.id)}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              Re-score this job
+            </Button>
+          ) : null}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           {props.actions.map((action, index) => (
             <Button
@@ -221,64 +240,45 @@ export function JobDetailPane(props: {
             Hidden by the search: {job.stageNote}
           </p>
         ) : null}
-        {job.fit ? (
-          <div className="grid gap-3" data-job-fit>
-            {job.fit.summary ? (
-              <p className="max-w-prose text-(length:--text-description) leading-6 text-foreground">
-                {job.fit.summary}
-              </p>
-            ) : null}
-            <div className="grid gap-4 @xl/detail:grid-cols-2">
-              <FactList items={job.fit.reasons} title="Why it fits" />
-              <FactList items={job.fit.gaps} title="What's missing" />
-            </div>
-            <div className="grid gap-4 @xl/detail:grid-cols-2 @4xl/detail:grid-cols-3">
-              <FactList
-                items={job.fit.role ? [job.fit.role.explanation] : []}
-                title="Role"
-              />
-              <FactList
-                items={
-                  job.fit.preferences ? [job.fit.preferences.explanation] : []
-                }
-                title="Preferences"
-              />
-              <FactList
-                items={job.fit.coverage ? [job.fit.coverage.explanation] : []}
-                title="Coverage"
-              />
-            </div>
-          </div>
+        {loaded && <JobEligibilityNotice job={loaded} />}
+        {loaded && <PostingDates job={loaded} />}
+        {loaded && <RelatedPostings job={loaded} key={`related-${loaded.id}`} />}
+        {props.reviewText !== undefined && loaded ? (
+          <SavedFitHistory
+            job={loaded}
+            key={`history-${loaded.id}`}
+            text={props.reviewText}
+          />
         ) : null}
+        <JobFitEvidence job={job} />
         {job.sightings.length > 1 ? (
           <div className="grid gap-1.5">
             <h3 className="text-(length:--text-small) font-semibold text-foreground">
-              Listed on {job.sightings.length} sites
+              {listedOn}
             </h3>
             <ul className="grid gap-1 text-(length:--text-small)">
               {job.sightings.map((sighting) => (
-                <li key={sighting.url}>
+                <li key={JSON.stringify([sighting.sourceId, sighting.url])}>
                   <button
+                    title={sighting.url}
                     className="text-left text-(--link) underline-offset-4 hover:underline"
                     onClick={() => openUrlInJobFinderBrowser(sighting.url)}
                     type="button"
                   >
                     {sighting.sourceLabel}
                   </button>
+                  {props.sourceIds?.includes(sighting.sourceId) ? (
+                    <span className="text-foreground-muted">
+                      {" "}
+                      · In site filter
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>
           </div>
         ) : null}
-        <FactList items={job.facts.responsibilities} title="What you'd do" />
-        <FactList
-          items={job.facts.minimumQualifications}
-          title="What they ask for"
-        />
-        <FactList
-          items={job.facts.preferredQualifications}
-          title="Nice to have"
-        />
+        <JobRequirements job={job} />
         {description.length > 0 ? (
           <div className="grid gap-1.5" data-job-description>
             <h3 className="text-(length:--text-small) font-semibold text-foreground">

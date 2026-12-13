@@ -1,4 +1,5 @@
 import {
+  EmployerPageLocationQuoteSchema,
   JobPostingSchema,
   WorkModeListSchema,
   type JobPosting,
@@ -370,7 +371,19 @@ export function normalizeExtractedJobs(input: {
       rawDescription ??
       (input.pageType === "search_results" ? summary : null) ??
       "";
+    const employerLocation =
+      EmployerPageLocationQuoteSchema.optional().safeParse(
+        raw.employerPageLocation,
+      );
     const candidate = {
+      ...(employerLocation.success && employerLocation.data
+        ? {
+            employerPageLocation: {
+              ...employerLocation.data,
+              pageUrl: input.pageUrl,
+            },
+          }
+        : {}),
       ...(typeof raw.needsRenderedPage === "boolean"
         ? { needsRenderedPage: raw.needsRenderedPage }
         : {}),

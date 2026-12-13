@@ -104,6 +104,15 @@ it("lets the person choose among multiple accounts and sends just the chosen rec
     credentialId: "bob",
   });
 });
+it("describes all saved logins on a blank tab without offering a site toggle", async () => {
+  const { bridge, passwords } = setup();
+  passwords.list.mockResolvedValue({ available: true, message: null, credentials: [] });
+  render(<BrowserPasswordPanel bridge={bridge} tabId={null} close={vi.fn()} />);
+  expect(await screen.findByText("No saved logins yet.")).toBeTruthy();
+  expect(passwords.list).toHaveBeenCalledWith({});
+  expect(screen.queryByRole("button", { name: "Manage all saved logins" })).toBeNull();
+});
+
 it("lists metadata, deletes one login and imports via native picker with counts only", async () => {
   const { bridge, passwords } = setup();
   render(<BrowserPasswordPanel bridge={bridge} tabId="tab" close={vi.fn()} />);
@@ -251,4 +260,38 @@ it("disables locked password profiles with a reason while leaving v10 profiles a
       expect(nextReceipt.queryByText(/choose Import password CSV/i)).toBeNull();
     }
   }
+});
+
+it("explains how to proceed when all Windows direct browser password rows are disabled", async () => {
+  const { bridge, listSources } = setup();
+  listSources.mockResolvedValue({
+    sources: [
+      {
+        id: "win-chrome",
+        browser: "chrome",
+        browserLabel: "Google Chrome",
+        profileLabel: "Default",
+        supported: false,
+        note: "Sign-ins locked",
+        passwordImport: {
+          supported: false,
+          note: "Found 50 saved password records; 50 are locked to this browser by app-bound encryption.",
+        },
+      },
+    ],
+    note: null,
+  });
+  render(<BrowserPasswordPanel bridge={bridge} tabId="tab" close={vi.fn()} />);
+  await screen.findByText("Import directly from a browser");
+  fireEvent.click(screen.getByText("Import directly from a browser"));
+  const chromeButton = screen.getByRole<HTMLButtonElement>("button", {
+    name: /Google Chrome/,
+  });
+  expect(chromeButton.disabled).toBe(true);
+  const unavailable = document.querySelector(
+    "[data-browser-password-import-unavailable]",
+  );
+  expect(unavailable?.textContent).toContain(
+    "Use Import password CSV above, or sign in on the site in Nestor’s browser",
+  );
 });

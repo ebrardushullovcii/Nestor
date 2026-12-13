@@ -208,8 +208,10 @@ afterEach(() => {
 
 describe("importResumeFromSourcePath", () => {
   test("skips local image generation when scripted comparison disables vision", async () => {
-    const { importResumeFromSourcePath, isDesktopResumeImportActive } =
-      await import("./import-resume");
+    const { isDesktopResumeImportActive } = await import("./import-resume-state");
+    const imports = await import("./import-resume");
+    expect(imports.isDesktopResumeImportActive).toBe(isDesktopResumeImportActive);
+    const { importResumeFromSourcePath } = imports;
     const { directory, filePath } = await createTempResumeFile();
     const targetDirectory = path.join(directory, "target");
     const bundle = createTestBundle("Jamie Rivers\nStaff Frontend Engineer");

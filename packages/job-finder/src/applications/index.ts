@@ -1,3 +1,4 @@
+export { hasActiveApplyWork } from "../job-search/fit-queue";
 export {
   createApplicationService,
   applicationIdentity,

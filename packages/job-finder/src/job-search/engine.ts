@@ -10,13 +10,14 @@ import {
 import { createHash } from "node:crypto";
 import { followBoardApplyLinks } from "./follow-apply-links";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { withTraceScope } from "@nestor/core/run-trace";
+import { traceSafe, withTraceScope } from "@nestor/core/run-trace";
 import { fitWireContext } from "./fit-input";
 import {
   buildRoleScreenWorkPlaces,
   cardScreeningFingerprint,
   collectSource,
   decideUndatedPaginationContinuation,
+  listingCardFacts,
   listsOnlyActiveOpeningsForUrl,
   screenCards,
   selectRelevantDirectories,
@@ -30,7 +31,6 @@ import {
   type BrowserSessionRuntime,
 } from "@nestor/browser-runtime";
 import {
-  toJobSearchGoals,
   type JobDiscoveryTarget,
   type JobFitUpdate,
   type JobSearchSettings,
@@ -43,6 +43,7 @@ import {
   type SourceInventory,
   type SourceNavigationProgress,
   type JobPosting,
+  postingDateEvidenceOf,
 } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 import {
@@ -54,6 +55,13 @@ import {
   createKnownUrlLookupWithDetails,
   type KnownPostingDetailsLookup,
 } from "./known-postings";
+
+function cardDateFields(job: JobPosting) {
+  const quote = postingDateEvidenceOf(job)?.card;
+  return quote
+    ? { postedAtText: quote.text, postedAtObservedAt: quote.observedAt }
+    : {};
+}
 
 interface SearchInput {
   context: JobSearchContext;
@@ -331,6 +339,8 @@ export function createListingSearchEngine(deps: {
             ? { locationHint: job.location }
             : {}),
           ...(job.postedAt ? { postedAt: job.postedAt } : {}),
+          postedAtObservedAt: job.discoveredAt,
+          ...cardDateFields(job),
           ...(activeOpenings ? { listsOnlyActiveOpenings: true } : {}),
           ...(job.searchRejection?.category === "closed"
             ? { closed: true }
@@ -347,7 +357,10 @@ export function createListingSearchEngine(deps: {
                   workModes: job.workMode,
                   employmentType: job.employmentType ?? null,
                   salaryText: job.salaryText ?? null,
-                  facts: listingFactsFromPosting(job, true),
+                  facts: {
+                    ...listingFactsFromPosting(job, true),
+                    postingDateEvidence: postingDateEvidenceOf(job),
+                  },
                   applyUrl: job.applicationUrl ?? null,
                   postedAt: job.postedAt ?? null,
                 },
@@ -394,16 +407,29 @@ export function createListingSearchEngine(deps: {
             savedAt: new Date().toISOString(),
           });
         const remainingWork = earlier?.remainingWork ?? earlier?.outcome?.notes;
+        const priorCoverage = earlier?.priorCoverage;
+        // Matches the agent's fresh-entry prompt. Previous search evidence
+        // does not mean this collection already accepted the pending URLs.
+        const freshEntry =
+          earlier?.priorCoverage &&
+          !earlier.visitedUrls.length &&
+          !earlier.collected &&
+          !earlier.stepCount;
+        const resumed = earlier && !freshEntry;
         let latest: Omit<SourceNavigationProgress, "savedAt"> = {
           currentUrl: resumeUrl ?? startUrl,
           visitedUrls: earlier?.visitedUrls ?? [],
           collected: earlier?.collected ?? 0,
           stepCount: earlier?.stepCount ?? 0,
           ...(remainingWork ? { remainingWork } : {}),
+          ...(earlier?.deferredWork
+            ? { deferredWork: earlier.deferredWork }
+            : {}),
+          ...(priorCoverage ? { priorCoverage } : {}),
           ...(earlier?.unreadPages ? { unreadPages: earlier.unreadPages } : {}),
         };
         const lookupKnownUrls = createKnownUrlLookupWithDetails({
-          ...(earlier && input.collectedUrls
+          ...(resumed && input.collectedUrls
             ? { collectedUrls: (urls) => input.collectedUrls!(urls) }
             : {}),
           ...(input.lookupKnownPostings
@@ -451,6 +477,10 @@ export function createListingSearchEngine(deps: {
                     collectedEarlier: earlier.collected,
                     visitedUrls: earlier.visitedUrls,
                     remainingWork,
+                    deferredWork: earlier.deferredWork,
+                    priorCoverage: traceSafe(
+                      priorCoverage,
+                    ) as typeof priorCoverage,
                     unreadPages: earlier.unreadPages,
                     phaseEvidence: SourceDebugPhaseEvidenceSchema.parse({}),
                   },
@@ -475,6 +505,7 @@ export function createListingSearchEngine(deps: {
                 ? checkpoint.currentUrl
                 : checkpoint.lastStableUrl;
               latest = {
+                ...latest,
                 currentUrl: /^https?:/iu.test(at) ? at : latest.currentUrl,
                 visitedUrls: checkpoint.visitedUrls.length
                   ? checkpoint.visitedUrls
@@ -483,6 +514,9 @@ export function createListingSearchEngine(deps: {
                 stepCount: checkpoint.stepCount,
                 ...(checkpoint.remainingWork
                   ? { remainingWork: checkpoint.remainingWork }
+                  : {}),
+                ...(checkpoint.deferredWork
+                  ? { deferredWork: checkpoint.deferredWork }
                   : {}),
                 ...(checkpoint.unreadPages
                   ? { unreadPages: checkpoint.unreadPages }
@@ -493,7 +527,7 @@ export function createListingSearchEngine(deps: {
             dedicatedPage: true,
             retainAllFound: true,
             userProfile: context.profile,
-            searchPreferences: toJobSearchGoals(context.searchPreferences),
+            searchPreferences: fitWireContext(context).goals,
             startingUrls: [
               ...new Set([...(resumeUrl ? [resumeUrl] : []), startUrl]),
             ],
@@ -551,7 +585,7 @@ export function createListingSearchEngine(deps: {
               : []),
             ...(result.warning ? [result.warning] : []),
           ],
-          ...(earlier ? { resumed: true } : {}),
+          ...(resumed ? { resumed: true } : {}),
           ...(result.agentMetadata?.outsideWindowCount !== undefined
             ? { outsideWindowCount: result.agentMetadata.outsideWindowCount }
             : {}),
@@ -573,7 +607,7 @@ export function createListingSearchEngine(deps: {
             outcome: {
               complete: inventory.complete && !inventory.needsYou,
               pagesRead: inventory.pagesRead,
-              notes: inventory.notes,
+              notes: traceSafe(inventory.notes) as string[],
             },
           });
         }
@@ -975,6 +1009,9 @@ export function createListingSearchEngine(deps: {
               : undefined);
           for (const job of discoveredJobs) {
             const isRequested = job === requestedJob;
+            const postingDateEvidence = postingDateEvidenceOf(job);
+            const fullListingRead =
+              job.listingDetailFetch?.outcome === "enriched";
             own.jobs.push({
               ...(isRequested && card.evidenceFingerprint
                 ? {
@@ -999,22 +1036,24 @@ export function createListingSearchEngine(deps: {
               sourceId: card.sourceId,
               sourceLabel: card.sourceLabel,
               sourceJobId: job.sourceJobId ?? null,
-              postedAt: job.postedAt ?? null,
+              postedAt:
+                job.postedAt ??
+                (isRequested
+                  ? (card.providerFacts?.postedAt ?? card.postedAt)
+                  : null) ??
+                null,
               description: job.description,
               // An index the agent walked yields cards, not read postings.
               facts: {
-                ...listingFactsFromPosting(
-                  job,
-                  job.listingDetailFetch?.outcome === "enriched",
-                ),
-                ...(isRequested && card.locationHint
-                  ? { listingLocation: card.locationHint }
-                  : {}),
-                ...(isRequested &&
-                card.text &&
-                !job.description.includes(card.text)
-                  ? { listingCardText: card.text }
-                  : {}),
+                ...listingFactsFromPosting(job, fullListingRead),
+                ...(isRequested
+                  ? listingCardFacts(
+                      { ...card, ...cardDateFields(job) },
+                      job.description,
+                      fullListingRead,
+                      { detailDate: postingDateEvidence?.detail },
+                    )
+                  : { postingDateEvidence }),
               },
               summary: job.summary,
               seniority: job.seniority ?? null,
@@ -1028,18 +1067,16 @@ export function createListingSearchEngine(deps: {
                 : {}),
             });
           }
+          // Keep sibling postings, but only the requested vacancy can
+          // settle its own queue entry. A saved preview stays retryable.
           const requestedListingRead =
-            !indexUrl &&
-            discovery.jobs.some(
-              (job) =>
-                job.listingDetailFetch?.outcome === "enriched" &&
-                job.requestedListingMatch?.same !== false,
-            );
+            requestedJob?.listingDetailFetch?.outcome === "enriched" ||
+            requestedJob?.searchRejection?.category === "closed";
           const accessReason = discovery.agentMetadata?.accessBlockerReason;
           if (
             !indexUrl &&
             !requestedListingRead &&
-            (!discovery.jobs.length || accessReason)
+            (!requestedJob || accessReason)
           )
             own.failures.push({
               url: card.url,
@@ -1048,10 +1085,11 @@ export function createListingSearchEngine(deps: {
                 (accessReason === "site_protection"
                   ? "A browser security check blocked this vacancy."
                   : "The browser agent did not finish reading this vacancy."),
-              ...(accessReason === "auth_required" ||
-              accessReason === "manual_step_required"
-                ? { needsYou: true }
-                : {}),
+              ...(accessReason === "auth_required"
+                ? { needsYou: true, blockedBy: "sign_in" as const }
+                : accessReason === "manual_step_required"
+                  ? { needsYou: true }
+                  : {}),
             });
         } catch (error) {
           input.signal.throwIfAborted();

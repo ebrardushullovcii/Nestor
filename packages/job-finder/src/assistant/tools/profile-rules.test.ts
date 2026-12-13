@@ -1,5 +1,6 @@
 import { assistantTestReads } from "../store-reads.test-support";
 import {
+  CandidateExperienceSchema,
   ProfileCopilotPatchOperationSchema,
   ProfileReviewItemSchema,
   ResumeImportFieldCandidateSchema,
@@ -11,6 +12,7 @@ import {
   createSeed,
   createProfileServiceHarness,
 } from "../../profile-service.test-support";
+import { buildProfileDigest } from "../prompt";
 import type { AssistantHostPorts } from "../ports";
 import { toConversationTool, type AssistantTurnSession } from "../tool-kit";
 import {
@@ -23,6 +25,96 @@ import {
 } from "./profile-tools";
 
 describe("profile editing rules", () => {
+  it("gives waiting questions the original résumé and standing answers without treating drafts as confirmed", async () => {
+    const seed = createSeed();
+    seed.profile.applicationFacts = {
+      noticePeriod: "Five weeks",
+      aiScreeningConsent: false,
+      contractB2bPreference: null,
+      standingFacts: ["Could you travel quarterly? Yes."],
+    };
+    seed.profile.baseResume.textContent =
+      "Original résumé with a field service placement.";
+    seed.profile.experiences = [
+      CandidateExperienceSchema.parse({
+        id: "pending",
+        companyName: "Draft company",
+        isDraft: true,
+      }),
+    ];
+    const { service } = createProfileServiceHarness({ seed });
+    const firstProfileRead = vi.fn(() => Promise.resolve(true));
+    const ctx = {
+      service,
+      session: { firstProfileRead } as unknown as AssistantTurnSession,
+      ports: assistantTestReads(service) as unknown as AssistantHostPorts,
+    };
+    const { data } = await readProfileTool.execute(
+      { section: "applications" },
+      ctx,
+    );
+    expect(data).toMatchObject({
+      applicationFacts: seed.profile.applicationFacts,
+      originalResume: { text: seed.profile.baseResume.textContent },
+      experience: {
+        experiences: [{ companyName: "Draft company", isDraft: true }],
+      },
+      basics: { fullName: seed.profile.fullName },
+      background: { spokenLanguages: seed.profile.spokenLanguages },
+      preferences: { targetRoles: seed.searchPreferences.targetRoles },
+    });
+    expect(data).not.toHaveProperty("importCandidates");
+    expect(data).toHaveProperty(
+      "answerGuidance",
+      expect.stringContaining("needsConfirmation"),
+    );
+    expect(data).toHaveProperty(
+      "answerGuidance",
+      expect.stringContaining("Would you travel for work?"),
+    );
+    expect(firstProfileRead).not.toHaveBeenCalled();
+    const basics = await readProfileTool.execute({ section: "basics" }, ctx);
+    expect(basics.data).toHaveProperty("editingRules");
+  });
+
+  it("distinguishes editable drafts from the person's work history", async () => {
+    const seed = createSeed();
+    seed.profile.experiences = [
+      CandidateExperienceSchema.parse({
+        id: "role",
+        companyName: "Confirmed Co",
+      }),
+      CandidateExperienceSchema.parse({
+        id: "draft",
+        companyName: "Draft Co",
+        isDraft: true,
+      }),
+    ];
+    const { service } = createProfileServiceHarness({ seed });
+    const digest = buildProfileDigest(await service.read());
+    expect(digest).toContain("Confirmed Co");
+    expect(digest).not.toContain("Draft Co");
+    const read = await readProfileTool.execute(
+      { section: "experience" },
+      {
+        service,
+        session: {
+          firstProfileRead: () => Promise.resolve(false),
+        } as unknown as AssistantTurnSession,
+        ports: assistantTestReads(service) as unknown as AssistantHostPorts,
+      },
+    );
+    expect(read.data).toMatchObject({
+      experience: {
+        experiences: [
+          { companyName: "Confirmed Co", isDraft: false },
+          { companyName: "Draft Co", isDraft: true },
+        ],
+      },
+    });
+    expect(read.summary).toContain("1 role");
+  });
+
   it("shows the model only operation shapes that validate", () => {
     const examples = [
       ...PROFILE_EDITING_RULES.matchAll(
@@ -136,9 +228,7 @@ describe("profile editing rules", () => {
       .execute(input, {
         service,
         session: {} as AssistantTurnSession,
-        ports: assistantTestReads(
-          service,
-        ) as unknown as AssistantHostPorts,
+        ports: assistantTestReads(service) as unknown as AssistantHostPorts,
       })
       .catch((caught: unknown) => caught as Error);
     expect(error).toMatchObject({ kind: "invalid_input" });
@@ -151,12 +241,10 @@ describe("profile editing rules", () => {
     expect((error as Error).message).toContain("projectUrl");
     expect((error as Error).message).toContain("operations[4].value.workModes");
     expect(apply).not.toHaveBeenCalled();
-    expect((await service.read()).profile).toEqual(
-      before.profile,
+    expect((await service.read()).profile).toEqual(before.profile);
+    expect((await service.read()).searchPreferences).toEqual(
+      before.searchPreferences,
     );
-    expect(
-      (await service.read()).searchPreferences,
-    ).toEqual(before.searchPreferences);
   });
 
   it("rejects extra keys inside nested source records and otherwise-invalid upserts", async () => {
@@ -188,9 +276,7 @@ describe("profile editing rules", () => {
           {
             service,
             session: {} as AssistantTurnSession,
-            ports: assistantTestReads(
-              service,
-            ) as unknown as AssistantHostPorts,
+            ports: assistantTestReads(service) as unknown as AssistantHostPorts,
           },
         )
         .catch((caught: unknown) => caught as Error);
@@ -293,9 +379,9 @@ describe("profile editing rules", () => {
         ],
       }),
     );
-    expect(
-      (await service.read()).profile.headline,
-    ).toBe(after.profile.headline);
+    expect((await service.read()).profile.headline).toBe(
+      after.profile.headline,
+    );
   });
 });
 
@@ -333,9 +419,7 @@ describe("sidebar resume import outcomes", () => {
           session: {
             firstProfileRead: () => Promise.resolve(false),
           } as unknown as AssistantTurnSession,
-          ports: assistantTestReads(
-            service,
-          ) as unknown as AssistantHostPorts,
+          ports: assistantTestReads(service) as unknown as AssistantHostPorts,
         },
       );
       const setup = (
@@ -423,9 +507,7 @@ describe("sidebar resume import outcomes", () => {
             session: {
               assertCurrent: () => undefined,
             } as unknown as AssistantTurnSession,
-            ports: assistantTestReads(
-              service,
-            ) as unknown as AssistantHostPorts,
+            ports: assistantTestReads(service) as unknown as AssistantHostPorts,
           },
         )
         .catch((caught: unknown) => caught as Error);
@@ -438,9 +520,9 @@ describe("sidebar resume import outcomes", () => {
             : "Headline",
       );
       expect(save).not.toHaveBeenCalled();
-      expect(
-        (await service.read()).profileSetupState,
-      ).toEqual(before.profileSetupState);
+      expect((await service.read()).profileSetupState).toEqual(
+        before.profileSetupState,
+      );
     },
   );
 
@@ -519,9 +601,7 @@ describe("sidebar resume import outcomes", () => {
         requiredReviewItems: [],
       },
     });
-    expect(
-      (await service.read()).profile.phone,
-    ).toBeNull();
+    expect((await service.read()).profile.phone).toBeNull();
   });
 
   it("exposes all current scanned review evidence beyond the workspace's eight-candidate summary", async () => {
@@ -610,9 +690,7 @@ describe("sidebar resume import outcomes", () => {
         now: () => "2026-09-30T00:00:00.000Z",
         signal: new AbortController().signal,
       } as unknown as AssistantTurnSession,
-      ports: assistantTestReads(
-        service,
-      ) as unknown as AssistantHostPorts,
+      ports: assistantTestReads(service) as unknown as AssistantHostPorts,
     };
     await readProfileTool.execute({ section: "basics" }, context);
     expect(imports).not.toHaveBeenCalled();
@@ -684,6 +762,15 @@ describe("sidebar resume import outcomes", () => {
     }
     const pages = await readRenderedPages();
     expect(pages.length).toBeGreaterThan(1);
+    const wide = await readProfileTool.execute(
+      { section: "review" },
+      { ...context, session: { ...context.session, readPageChars: 180_000 } },
+    );
+    expect(wide.data).toMatchObject({
+      nextRead: null,
+      importPage: { returned: 14 },
+      reviewPage: { returned: 14 },
+    });
     const evidence = pages.flatMap((page) => page.importCandidates);
     const reviews = pages.flatMap((page) => page.reviewItems);
     expect(reviews).toHaveLength(14);

@@ -1,4 +1,5 @@
 import type {
+  EmployerPageLocationEvidence,
   FoundJob,
   JobStage,
   SaveFoundJobsResult,
@@ -10,19 +11,19 @@ import {
 import { toWorkModeMask } from "./job-list";
 import {
   descriptionsMateriallyEqual,
-  extractStructuredCardMetadataLines,
   locationsMateriallyEqual,
-  normalizeCardText,
   normalizeCompactFieldForCompare,
   normalizeListingWhitespace,
+  normalizeSyncedEmployerLocation,
+  sameListingCardText,
 } from "./listing-text-normalize";
 import { joinSavedJobs } from "./same-postings";
 import {
-  effectiveSubmittedLedgerOutcomes,
   hasSentApplication,
-  parseCanonicalJobId,
   sentElsewhere,
+  sentJobIdsForUrl,
   sentPages,
+  sentThrough,
   sentThroughPosting,
 } from "./sent-postings";
 import type { Statements } from "./statements";
@@ -60,36 +61,46 @@ const VOLATILE_SESSION_PARAMETERS = new Set([
 
 export { sanitizeRecordedUrl };
 
-/** The URL without its ordinary anchor, credentials, and tracking/session parameters. */
-function withoutTracking(value: string): URL {
-  const url = stripUrlCredentials(new URL(value.trim()));
-  if (!url.hash.startsWith("#/") && !url.hash.startsWith("#!")) url.hash = "";
-  const rawSegments = url.pathname.split("/").filter(Boolean);
-  const leafPostingSegment =
-    rawSegments.length >= 2 &&
-    CANONICAL_POSTING_TAIL_SEGMENTS.has(rawSegments.at(-1)!.toLowerCase())
-      ? rawSegments.at(-2)
-      : rawSegments.at(-1);
-  const leafIsUuid =
-    leafPostingSegment !== undefined && UUID_SEGMENT.test(leafPostingSegment);
-  for (const name of [...url.searchParams.keys()]) {
-    const lower = name.toLowerCase();
-    if (lower.startsWith("utm_") || TRACKING_PARAMETERS.has(lower)) {
-      url.searchParams.delete(name);
-      continue;
-    }
-    if (VOLATILE_SESSION_PARAMETERS.has(lower)) {
-      const values = url.searchParams.getAll(name);
-      const isVolatileSession =
-        leafIsUuid ||
-        (values.length > 0 &&
-          values.every((val) => UUID_SEGMENT.test(val.trim())));
-      if (isVolatileSession) {
+function stripTrackingInPlace(url: URL): URL {
+  if (url.username || url.password || url.search || url.hash) {
+    stripUrlCredentials(url);
+  }
+  if (url.hash && !url.hash.startsWith("#/") && !url.hash.startsWith("#!")) {
+    url.hash = "";
+  }
+  if (url.search) {
+    const rawSegments = url.pathname.split("/").filter(Boolean);
+    const leafPostingSegment =
+      rawSegments.length >= 2 &&
+      CANONICAL_POSTING_TAIL_SEGMENTS.has(rawSegments.at(-1)!.toLowerCase())
+        ? rawSegments.at(-2)
+        : rawSegments.at(-1);
+    const leafIsUuid =
+      leafPostingSegment !== undefined && UUID_SEGMENT.test(leafPostingSegment);
+    for (const name of [...url.searchParams.keys()]) {
+      const lower = name.toLowerCase();
+      if (lower.startsWith("utm_") || TRACKING_PARAMETERS.has(lower)) {
         url.searchParams.delete(name);
+        continue;
+      }
+      if (VOLATILE_SESSION_PARAMETERS.has(lower)) {
+        const values = url.searchParams.getAll(name);
+        const isVolatileSession =
+          leafIsUuid ||
+          (values.length > 0 &&
+            values.every((val) => UUID_SEGMENT.test(val.trim())));
+        if (isVolatileSession) {
+          url.searchParams.delete(name);
+        }
       }
     }
   }
   return url;
+}
+
+/** The URL without its ordinary anchor, credentials, and tracking/session parameters. */
+function withoutTracking(value: string): URL {
+  return stripTrackingInPlace(new URL(value.trim()));
 }
 
 /**
@@ -143,36 +154,36 @@ export function hasPostingIdentifierSegment(segment: string): boolean {
   return false;
 }
 
+function formatNormalizedUrl(url: URL): string {
+  if (url.search) url.searchParams.sort();
+  const segments = url.pathname.replace(/\/+$/u, "").split("/").filter(Boolean);
+  // Treat a trailing `/application`, `/apply`, or `/confirmation` suffix as
+  // the same canonical posting ONLY when the preceding segment carries an
+  // actual posting/requisition identifier (never plain route words like
+  // `/tenant/openings/application`).
+  if (
+    segments.length >= 3 &&
+    CANONICAL_POSTING_TAIL_SEGMENTS.has(segments.at(-1)!.toLowerCase()) &&
+    hasPostingIdentifierSegment(segments.at(-2)!)
+  ) {
+    segments.pop();
+  }
+  // Lowercase route/organization prefix segments (e.g. `/ElevenLabs/...`) and
+  // hex UUID leaf IDs while preserving case on opaque short leaf tokens (e.g. `/jobs/ABC`).
+  const normalizedSegments = segments.map((segment, index) =>
+    index < segments.length - 1 || UUID_SEGMENT.test(segment)
+      ? segment.toLowerCase()
+      : segment,
+  );
+  const path = normalizedSegments.length
+    ? `/${normalizedSegments.join("/")}`
+    : "/";
+  return `${url.host.toLowerCase()}${path}${url.search}${url.hash}`;
+}
+
 export function normalizeUrl(value: string): string {
   try {
-    const url = withoutTracking(value);
-    url.searchParams.sort();
-    const segments = url.pathname
-      .replace(/\/+$/u, "")
-      .split("/")
-      .filter(Boolean);
-    // Treat a trailing `/application`, `/apply`, or `/confirmation` suffix as
-    // the same canonical posting ONLY when the preceding segment carries an
-    // actual posting/requisition identifier (never plain route words like
-    // `/tenant/openings/application`).
-    if (
-      segments.length >= 3 &&
-      CANONICAL_POSTING_TAIL_SEGMENTS.has(segments.at(-1)!.toLowerCase()) &&
-      hasPostingIdentifierSegment(segments.at(-2)!)
-    ) {
-      segments.pop();
-    }
-    // Lowercase route/organization prefix segments (e.g. `/ElevenLabs/...`) and
-    // hex UUID leaf IDs while preserving case on opaque short leaf tokens (e.g. `/jobs/ABC`).
-    const normalizedSegments = segments.map((segment, index) =>
-      index < segments.length - 1 || UUID_SEGMENT.test(segment)
-        ? segment.toLowerCase()
-        : segment,
-    );
-    const path = normalizedSegments.length
-      ? `/${normalizedSegments.join("/")}`
-      : "/";
-    return `${url.host.toLowerCase()}${path}${url.search}${url.hash}`;
+    return formatNormalizedUrl(withoutTracking(value));
   } catch {
     return value.trim().toLowerCase();
   }
@@ -281,56 +292,49 @@ const NON_POSTING_AUTH_HOST_SEGMENTS = new Set([
   "servicelogin",
 ]);
 
-/**
- * Source-generic check for non-posting URLs that boards or redirects emit as
- * apply links: generic login/auth/account redirects, error/not-found pages, and
- * blog articles. These must never be stored as `apply_url` or used as canonical
- * `job_keys` dedupe keys.
- */
-export function isNonPostingApplyUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value.trim());
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return false;
-    }
-    const host = parsed.hostname.toLowerCase();
-    const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
-    if (segments.some((segment) => NON_POSTING_ERROR_SEGMENTS.has(segment))) {
-      return true;
-    }
-    if (segments.includes("blog")) {
-      return true;
-    }
-    if (segments.some((segment) => NON_POSTING_AUTH_SEGMENTS.has(segment))) {
-      return true;
-    }
-    if (segments[0] === "auth") {
-      return true;
-    }
-    if (segments[0] === "register" && segments.length <= 2) {
-      return true;
-    }
+function isNonPostingApplyParsed(parsed: URL): boolean {
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
+  if (segments.some((segment) => NON_POSTING_ERROR_SEGMENTS.has(segment))) {
+    return true;
+  }
+  if (segments.includes("blog")) {
+    return true;
+  }
+  if (segments.some((segment) => NON_POSTING_AUTH_SEGMENTS.has(segment))) {
+    return true;
+  }
+  if (segments[0] === "auth") {
+    return true;
+  }
+  if (segments[0] === "register" && segments.length <= 2) {
+    return true;
+  }
+  if (
+    segments.length >= 2 &&
+    NON_POSTING_AUTH_PAIRS.has(segments.slice(-2).join("/"))
+  ) {
+    return true;
+  }
+  if (
+    segments.some((segment) => NON_POSTING_SHARED_LIST_SEGMENTS.has(segment))
+  ) {
+    return true;
+  }
+  for (let index = 0; index + 1 < segments.length; index += 1) {
     if (
-      segments.length >= 2 &&
-      NON_POSTING_AUTH_PAIRS.has(segments.slice(-2).join("/"))
+      NON_POSTING_SHARED_LIST_PAIRS.has(
+        `${segments[index]}/${segments[index + 1]}`,
+      )
     ) {
       return true;
     }
-    if (
-      segments.some((segment) => NON_POSTING_SHARED_LIST_SEGMENTS.has(segment))
-    ) {
-      return true;
-    }
-    for (let index = 0; index + 1 < segments.length; index += 1) {
-      if (
-        NON_POSTING_SHARED_LIST_PAIRS.has(
-          `${segments[index]}/${segments[index + 1]}`,
-        )
-      ) {
-        return true;
-      }
-    }
-    let hasRedirectParam = false;
+  }
+  let hasRedirectParam = false;
+  if (parsed.search) {
     for (const [rawKey, rawVal] of parsed.searchParams.entries()) {
       const key = rawKey.toLowerCase();
       const val = rawVal.trim().toLowerCase();
@@ -344,17 +348,27 @@ export function isNonPostingApplyUrl(value: string): boolean {
         hasRedirectParam = true;
       }
     }
-    if (
-      NON_POSTING_AUTH_HOST_PREFIXES.some((prefix) =>
-        host.startsWith(prefix),
-      ) &&
-      (segments.length === 0 ||
-        hasRedirectParam ||
-        segments.some((segment) => NON_POSTING_AUTH_HOST_SEGMENTS.has(segment)))
-    ) {
-      return true;
-    }
-    return false;
+  }
+  if (
+    NON_POSTING_AUTH_HOST_PREFIXES.some((prefix) => host.startsWith(prefix)) &&
+    (segments.length === 0 ||
+      hasRedirectParam ||
+      segments.some((segment) => NON_POSTING_AUTH_HOST_SEGMENTS.has(segment)))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Source-generic check for non-posting URLs that boards or redirects emit as
+ * apply links: generic login/auth/account redirects, error/not-found pages, and
+ * blog articles. These must never be stored as `apply_url` or used as canonical
+ * `job_keys` dedupe keys.
+ */
+export function isNonPostingApplyUrl(value: string): boolean {
+  try {
+    return isNonPostingApplyParsed(new URL(value.trim()));
   } catch {
     return false;
   }
@@ -400,6 +414,20 @@ const GENERIC_PORTAL_PATH_SEGMENTS = new Set([
   "work",
 ]);
 
+function isSpecificCleanedUrl(parsed: URL): boolean {
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const hasSpecificParam =
+    parsed.search.length > 1 &&
+    [...parsed.searchParams.keys()].some(
+      (key) => key.toLowerCase() !== "campaign",
+    );
+  const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
+  const hasSpecificPath =
+    segments.length >= 2 &&
+    !segments.every((segment) => GENERIC_PORTAL_PATH_SEGMENTS.has(segment));
+  return hasSpecificParam || hasSpecificPath;
+}
+
 /**
  * An apply link identifies a job only when it points at one form, not at a
  * careers home page or a generic login/error/blog page that every job shares.
@@ -407,19 +435,10 @@ const GENERIC_PORTAL_PATH_SEGMENTS = new Set([
  */
 export function isSpecificApplyUrl(url: string): boolean {
   try {
-    if (isNonPostingApplyUrl(url)) return false;
-    const parsed = withoutTracking(url);
-    const hasSpecificParam = [...parsed.searchParams.keys()].some(
-      (key) => key.toLowerCase() !== "campaign",
-    );
-    const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
-    const hasSpecificPath =
-      segments.length >= 2 &&
-      !segments.every((segment) => GENERIC_PORTAL_PATH_SEGMENTS.has(segment));
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      (hasSpecificParam || hasSpecificPath)
-    );
+    const parsed = new URL(url.trim());
+    if (isNonPostingApplyParsed(parsed)) return false;
+    stripTrackingInPlace(parsed);
+    return isSpecificCleanedUrl(parsed);
   } catch {
     return false;
   }
@@ -636,6 +655,90 @@ export function compatibleApplyTargetEmployer(
 /** The end of a role prefix's key range: "|" is followed by "}". */
 export const roleRangeEnd = (prefix: string) => `${prefix.slice(0, -1)}}`;
 
+type ListingIdentity = Pick<FoundJob, "company" | "title" | "url">;
+
+/** A send can reveal a previously unknown employer posting. Sending through
+ * the very form supplied by the listing adds no independent identity. */
+export function sendRevealsPosting(
+  sql: Statements,
+  id: number,
+  target: string,
+): boolean {
+  const rows = sql(
+    "SELECT apply_url FROM job_sightings WHERE job_id=? AND apply_url IS NOT NULL",
+  ).all(id) as { apply_url: string }[];
+  return !rows.some(({ apply_url }) => normalizeUrl(apply_url) === target);
+}
+
+/** A form can serve several roles. Different titles across feeds need an
+ * independent link: the listing itself, a common requisition identifier in
+ * both listing paths, or a recorded send to the employer's posting. */
+export function sameApplyPosting(
+  left: ListingIdentity,
+  right: ListingIdentity,
+  target: string,
+  recorded = false,
+): boolean {
+  if (!compatibleApplyTargetEmployer(left.company, right.company)) return false;
+  if (normalizeText(left.title) === normalizeText(right.title)) return true;
+  if (normalizeUrl(left.url) === target || normalizeUrl(right.url) === target)
+    return true;
+  if (boardOf(left.url) === boardOf(right.url)) return false;
+  const destination = `https://${target}`;
+  if (
+    recorded &&
+    isEmployerOrAtsListingUrl(destination, left.company) &&
+    isEmployerOrAtsListingUrl(destination, right.company)
+  )
+    return true;
+  const id = URL.parse(destination)?.pathname.split("/").at(-1);
+  if (!id || !hasPostingIdentifierSegment(id)) return false;
+  return [left, right].every(({ url }) => {
+    const leaf = URL.parse(url)?.pathname.split("/").filter(Boolean).at(-1);
+    return leaf === id || leaf?.split("-").includes(id);
+  });
+}
+
+// Only a unique destination can double as a known URL. Once shared, keep
+// each owner indexed separately so another copy can find either role.
+const applyPrefix = (target: string) => `apply:${target.length}:${target}|`;
+
+function sharedOwners(sql: Statements, target: string): number[] {
+  const prefix = applyPrefix(target);
+  return (
+    sql("SELECT DISTINCT job_id FROM job_keys WHERE key >= ? AND key < ?").all(
+      prefix,
+      roleRangeEnd(prefix),
+    ) as { job_id: number }[]
+  ).map(({ job_id }) => job_id);
+}
+
+export function recordApplyTarget(sql: Statements, target: string, id: number) {
+  const add = sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)");
+  const key = `url:${target}`;
+  const owner = sql("SELECT job_id FROM job_keys WHERE key=?").get(key) as
+    | { job_id: number }
+    | undefined;
+  if (owner?.job_id === id) return;
+  if (!owner && !sharedOwners(sql, target).length) {
+    add.run(key, id);
+    return;
+  }
+  const prefix = applyPrefix(target);
+  if (owner) {
+    add.run(`${prefix}${owner.job_id}`, owner.job_id);
+    const listings = sql(
+      "SELECT url FROM jobs WHERE id=? UNION ALL SELECT url FROM job_sightings WHERE job_id=?",
+    ).all(owner.job_id, owner.job_id) as { url: string }[];
+    if (
+      !listings.some(({ url }) => normalizeUrl(url) === target) &&
+      !sql("SELECT 1 FROM job_keys WHERE key=?").get(`alias:${target}`)
+    )
+      sql("DELETE FROM job_keys WHERE key=?").run(key);
+  }
+  add.run(`${prefix}${id}`, id);
+}
+
 /** One host within the other: "al.linkedin.com" and "www.linkedin.com" are one site. */
 function sameHostSite(left: string, right: string): boolean {
   try {
@@ -774,6 +877,42 @@ export function offBoardPortalPostingKey(
   }
 }
 
+interface CompanyUrlTokens {
+  compact: string;
+  firstWord: string;
+}
+
+function companyUrlTokens(company: string): CompanyUrlTokens | null {
+  const normalized = employerName(company);
+  if (!normalized || UNSTATED.has(normalized)) return null;
+  const compact = normalized.replace(/[^\p{L}\p{N}]/gu, "");
+  if (compact.length < 3) return null;
+  const firstWord = normalized.split(" ")[0] ?? "";
+  return { compact, firstWord };
+}
+
+function matchesCompanyUrlParsed(
+  parsed: URL,
+  tokens: CompanyUrlTokens,
+): boolean {
+  const hostLabels = parsed.hostname
+    .toLowerCase()
+    .replace(/^www\./u, "")
+    .split(".")
+    .map((label) => label.replace(/[^\p{L}\p{N}]/gu, ""));
+  const firstSegment = (parsed.pathname.split("/").find(Boolean) ?? "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, "");
+  const matchesToken = (token: string) =>
+    token.length >= 3 &&
+    (hostLabels.some((label) => label.includes(token)) ||
+      (firstSegment.length >= 3 && firstSegment.includes(token)));
+  return (
+    matchesToken(tokens.compact) ||
+    (tokens.firstWord.length >= 4 && matchesToken(tokens.firstWord))
+  );
+}
+
 /**
  * Source-generic check for whether a listing URL itself sits on the employer's
  * own site or an ATS tenant for that employer (host or first path segment names
@@ -783,30 +922,14 @@ export function isEmployerOrAtsListingUrl(
   listingUrl: string,
   company: string,
 ): boolean {
-  if (!isSpecificApplyUrl(listingUrl)) return false;
-  const normalized = employerName(company);
-  if (!normalized || UNSTATED.has(normalized)) return false;
-  const compact = normalized.replace(/[^\p{L}\p{N}]/gu, "");
-  const firstWord = normalized.split(" ")[0] ?? "";
-  if (compact.length < 3) return false;
+  const tokens = companyUrlTokens(company);
+  if (!tokens) return false;
   try {
-    const parsed = new URL(listingUrl);
-    const hostLabels = parsed.hostname
-      .toLowerCase()
-      .replace(/^www\./u, "")
-      .split(".")
-      .map((label) => label.replace(/[^\p{L}\p{N}]/gu, ""));
-    const firstSegment = (parsed.pathname.split("/").find(Boolean) ?? "")
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]/gu, "");
-    const matchesToken = (token: string) =>
-      token.length >= 3 &&
-      (hostLabels.some((label) => label.includes(token)) ||
-        (firstSegment.length >= 3 && firstSegment.includes(token)));
-    return (
-      matchesToken(compact) ||
-      (firstWord.length >= 4 && matchesToken(firstWord))
-    );
+    const parsed = new URL(listingUrl.trim());
+    if (isNonPostingApplyParsed(parsed)) return false;
+    stripTrackingInPlace(parsed);
+    if (!isSpecificCleanedUrl(parsed)) return false;
+    return matchesCompanyUrlParsed(parsed, tokens);
   } catch {
     return false;
   }
@@ -854,7 +977,8 @@ function collectAuthoritativeSendUrls(
         stepReceipts?: { kind?: string; url?: string | null }[];
       };
       for (const step of [...(execution.stepReceipts ?? [])].reverse()) {
-        if (step.kind === "final" && step.url) authoritative.push(step.url);
+        if (step.kind === "final" && typeof step.url === "string")
+          authoritative.push(step.url);
       }
     } catch {
       // Ignore malformed legacy execution JSON.
@@ -865,7 +989,8 @@ function collectAuthoritativeSendUrls(
       const review = JSON.parse(source.reviewJson) as {
         pageUrl?: string | null;
       };
-      if (review.pageUrl) authoritative.push(review.pageUrl);
+      if (typeof review.pageUrl === "string")
+        authoritative.push(review.pageUrl);
     } catch {
       // Ignore malformed legacy review JSON.
     }
@@ -958,57 +1083,17 @@ export function findSentJobsByRecordedUrl(
   targetNormUrl: string,
   company: string,
 ): number[] {
-  const matched = new Set<number>();
-  const rows = sql(
-    `SELECT a.job_id, j.company, j.url, a.submission_outcome_json AS outcome_json,
-            d.execution_json, d.review_json
-     FROM applications a
-     JOIN jobs j ON j.id = a.job_id
-     LEFT JOIN application_details d ON d.application_id = a.id
-     WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL`,
-  ).all() as {
-    job_id: number;
-    company: string;
-    url: string;
-    outcome_json: string | null;
-    execution_json: string | null;
-    review_json: string | null;
-  }[];
-  for (const row of rows) {
-    if (!compatibleApplyTargetEmployer(row.company, company)) continue;
-    const authoritativeUrl = extractAuthoritativeSendUrl({
-      executionJson: row.execution_json,
-      reviewJson: row.review_json,
-      outcomeJson: row.outcome_json,
-    });
-    if (
-      authoritativeUrl &&
-      (normalizeUrl(authoritativeUrl) === targetNormUrl ||
-        employerApplyTarget(row.url, authoritativeUrl) === targetNormUrl)
-    ) {
-      matched.add(row.job_id);
-    }
-  }
-  const jobLookup = sql("SELECT id, company, url FROM jobs WHERE id = ?");
-  for (const row of effectiveSubmittedLedgerOutcomes(sql)) {
-    const jobId = parseCanonicalJobId(row.jobId);
-    if (jobId === null || matched.has(jobId)) continue;
-    const job = jobLookup.get(jobId) as
-      | { id: number; company: string; url: string }
-      | undefined;
-    if (!job || !compatibleApplyTargetEmployer(job.company, company)) continue;
-    const authoritativeUrl = extractAuthoritativeSendUrl({
-      outcomeJson: row.value,
-    });
-    if (
-      authoritativeUrl &&
-      (normalizeUrl(authoritativeUrl) === targetNormUrl ||
-        employerApplyTarget(job.url, authoritativeUrl) === targetNormUrl)
-    ) {
-      matched.add(job.id);
-    }
-  }
-  return [...matched].sort((a, b) => a - b);
+  // employerApplyTarget can only return null or the same normalized URL.
+  // Read the employer here because a merge can change it between targets.
+  const ids = sentJobIdsForUrl(sql, targetNormUrl);
+  if (!ids) return [];
+  const jobLookup = sql("SELECT company FROM jobs WHERE id = ?");
+  return [...ids]
+    .filter((id) => {
+      const job = jobLookup.get(id) as { company: string } | undefined;
+      return job && compatibleApplyTargetEmployer(job.company, company);
+    })
+    .sort((a, b) => a - b);
 }
 
 /** Two postings with different employer targets are different postings. */
@@ -1061,62 +1146,286 @@ export function boardOf(url: string): string {
   }
 }
 
-/**
- * A saved job's boards, employer apply targets, generic portals, source
- * requisition IDs (`id:` keys), and employer pages its sent application went through.
- */
-export function savedPostingFacts(
-  sql: Statements,
-  id: number,
-): {
+interface PostingFacts {
+  location: string;
   boards: Set<string>;
+  listings: Set<string>;
+  employerListings: Set<string>;
   targets: Set<string>;
   portals: Set<string>;
   portalPostingKeys: Set<string>;
   sourceIds: Map<string, Set<string>>;
   sent: Set<string>;
-} {
-  const rows = sql(
-    `SELECT url, apply_url FROM job_sightings WHERE job_id = ?
-     UNION ALL SELECT url, apply_url FROM jobs WHERE id = ?`,
-  ).all(id, id) as { url: string; apply_url: string | null }[];
-  const boards = new Set<string>();
-  const targets = new Set<string>();
-  const portals = new Set<string>();
-  const portalPostingKeys = new Set<string>();
-  for (const row of rows) {
-    boards.add(boardOf(row.url));
-    const target = employerApplyTarget(row.url, row.apply_url);
-    if (target) targets.add(target);
-    const portal = offBoardApplyPortal(row.url, row.apply_url);
-    if (portal) portals.add(portal);
-    const portalPostingKey = offBoardPortalPostingKey(row.url, row.apply_url);
-    if (portalPostingKey) portalPostingKeys.add(portalPostingKey);
-  }
-  const sourceIds = new Map<string, Set<string>>();
-  for (const row of sql(
-    "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'id:' AND key < 'id;'",
-  ).all(id) as { key: string }[]) {
-    const rest = row.key.slice("id:".length);
-    const sep = rest.indexOf(":");
-    if (sep <= 0 || sep === rest.length - 1) continue;
-    const sourceId = rest.slice(0, sep);
-    const reqId = rest.slice(sep + 1);
-    let ids = sourceIds.get(sourceId);
-    if (!ids) {
-      ids = new Set<string>();
-      sourceIds.set(sourceId, ids);
-    }
-    ids.add(reqId);
-  }
-  return {
-    boards,
-    targets,
-    portals,
-    portalPostingKeys,
-    sourceIds,
-    sent: sentPages(sql, id),
+}
+
+interface CachedPostingFacts {
+  facts: PostingFacts;
+  companyTokens: CompanyUrlTokens | null;
+  jobUrl: string;
+  sites: Set<string>;
+}
+
+function trackPostingFactsChanges(
+  table: string,
+  options: {
+    updateColumns: string;
+    when?: { insert?: string; update?: string; delete?: string };
+  },
+): string {
+  const trigger = (
+    event: "INSERT" | "DELETE" | "UPDATE",
+    action: string,
+    condition?: string,
+  ) =>
+    `CREATE TEMP TRIGGER IF NOT EXISTS posting_facts_${table}_${event}
+      AFTER ${action} ON main.${table}${condition ? `\n      WHEN ${condition}` : ""}
+      BEGIN UPDATE posting_facts_revision SET revision = total_changes() + 1, writes = writes + 1; END;`;
+  return [
+    trigger("INSERT", "INSERT", options.when?.insert),
+    trigger("DELETE", "DELETE", options.when?.delete),
+    trigger(
+      "UPDATE",
+      `UPDATE OF ${options.updateColumns}`,
+      options.when?.update,
+    ),
+  ].join("\n");
+}
+
+/**
+ * Tracks changes to saved posting identity inputs (`jobs`, `job_sightings`,
+ * and `id:` `job_keys`) using a TEMP revision table so `savedPostingFacts`
+ * can reuse cached per-job facts across merges while automatically invalidating
+ * on direct SQL, rollbacks, resets, or other-connection writes.
+ */
+export const POSTING_FACTS_INDEX_SCHEMA = `
+  CREATE TEMP TABLE IF NOT EXISTS posting_facts_revision(revision INTEGER NOT NULL, writes INTEGER NOT NULL);
+  DELETE FROM temp.posting_facts_revision;
+  INSERT INTO temp.posting_facts_revision VALUES (total_changes() + 1, 0);
+  ${trackPostingFactsChanges("jobs", {
+    updateColumns: "id, company, location, url, apply_url, rowid, _rowid_, oid",
+    when: {
+      update:
+        "OLD.id IS NOT NEW.id OR OLD.company IS NOT NEW.company OR OLD.location IS NOT NEW.location OR OLD.url IS NOT NEW.url OR OLD.apply_url IS NOT NEW.apply_url",
+    },
+  })}
+  ${trackPostingFactsChanges("job_sightings", {
+    updateColumns: "job_id, url, site, apply_url",
+    when: {
+      update:
+        "OLD.job_id IS NOT NEW.job_id OR OLD.url IS NOT NEW.url OR OLD.site IS NOT NEW.site OR OLD.apply_url IS NOT NEW.apply_url",
+    },
+  })}
+  ${trackPostingFactsChanges("job_keys", {
+    updateColumns: "key, job_id",
+    when: {
+      insert: "NEW.key >= 'id:' AND NEW.key < 'id;'",
+      delete: "OLD.key >= 'id:' AND OLD.key < 'id;'",
+      update:
+        "(OLD.key >= 'id:' AND OLD.key < 'id;') OR (NEW.key >= 'id:' AND NEW.key < 'id;')",
+    },
+  })}
+`;
+
+// Count all retained rows, including sightings and source IDs of a single
+// widely syndicated opening. An oversized result is still used for this read.
+const MAX_CACHED_ROWS = 8192;
+
+interface PostingRevision {
+  version: string;
+  writes: number;
+}
+
+interface PostingFactsCache {
+  revision: PostingRevision;
+  rows: number;
+  entries: Map<number, CachedPostingFacts>;
+}
+
+const postingFactsCaches = new WeakMap<Statements, PostingFactsCache>();
+
+function postingFactsRevision(sql: Statements): PostingRevision | undefined {
+  if (
+    !postingFactsCaches.has(sql) &&
+    !sql(
+      "SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='posting_facts_revision'",
+    ).get()
+  )
+    return undefined;
+  return sql(`SELECT revision || ':' || data_version AS version, writes
+    FROM temp.posting_facts_revision, pragma_data_version`).get() as
+    | PostingRevision
+    | undefined;
+}
+
+function syncPostingFactsCache(sql: Statements): PostingFactsCache | undefined {
+  const revision = postingFactsRevision(sql);
+  if (!revision) return undefined;
+  const existing = postingFactsCaches.get(sql);
+  if (existing?.revision.version === revision.version) return existing;
+  const fresh = {
+    revision,
+    rows: 0,
+    entries: new Map<number, CachedPostingFacts>(),
   };
+  postingFactsCaches.set(sql, fresh);
+  return fresh;
+}
+
+function reserveRows(cache: PostingFactsCache, rows: number): boolean {
+  if (cache.rows + rows > MAX_CACHED_ROWS) {
+    cache.entries.clear();
+    cache.rows = 0;
+    return false;
+  }
+  cache.rows += rows;
+  return true;
+}
+
+function addPostingSourceId(
+  sourceIds: Map<string, Set<string>>,
+  key: string,
+): void {
+  const sep = key.indexOf(":", 3);
+  if (sep <= 3 || sep === key.length - 1) return;
+  const sourceId = key.slice(3, sep);
+  const reqId = key.slice(sep + 1);
+  let ids = sourceIds.get(sourceId);
+  if (!ids) {
+    ids = new Set<string>();
+    sourceIds.set(sourceId, ids);
+  }
+  ids.add(reqId);
+}
+
+function addPostingRow(
+  facts: PostingFacts,
+  tokens: CompanyUrlTokens | null,
+  row: { url: string; apply_url: string | null },
+): void {
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(row.url.trim());
+  } catch {
+    parsed = null;
+  }
+  if (parsed) {
+    const labels = parsed.hostname
+      .toLowerCase()
+      .replace(/^www\./u, "")
+      .split(".");
+    facts.boards.add((labels.length >= 3 ? labels.slice(1) : labels).join("."));
+    const nonPosting = isNonPostingApplyParsed(parsed);
+    stripTrackingInPlace(parsed);
+    const listing = formatNormalizedUrl(parsed);
+    facts.listings.add(listing);
+    if (
+      tokens &&
+      !nonPosting &&
+      isSpecificCleanedUrl(parsed) &&
+      matchesCompanyUrlParsed(parsed, tokens)
+    ) {
+      facts.employerListings.add(listing);
+    }
+  } else {
+    facts.boards.add(row.url.toLowerCase());
+    facts.listings.add(row.url.trim().toLowerCase());
+  }
+  if (row.apply_url) {
+    const target = employerApplyTarget(row.url, row.apply_url);
+    if (target) facts.targets.add(target);
+    const portal = offBoardApplyPortal(row.url, row.apply_url);
+    if (portal) facts.portals.add(portal);
+    const portalPostingKey = offBoardPortalPostingKey(row.url, row.apply_url);
+    if (portalPostingKey) facts.portalPostingKeys.add(portalPostingKey);
+  }
+}
+
+// Keep the listing separate from the off-board form. A board's own apply
+// route is not an employer form, but a direct employer listing can itself
+// be the posting another board points to.
+function postingFacts(job: {
+  company: string;
+  location: string;
+  url: string;
+  apply_url: string | null;
+}): CachedPostingFacts {
+  const { company, location } = job;
+  const facts: PostingFacts = {
+    location,
+    boards: new Set<string>(),
+    listings: new Set<string>(),
+    employerListings: new Set<string>(),
+    targets: new Set<string>(),
+    portals: new Set<string>(),
+    portalPostingKeys: new Set<string>(),
+    sourceIds: new Map(),
+    sent: new Set(),
+  };
+  const companyTokens = companyUrlTokens(company);
+  addPostingRow(facts, companyTokens, job);
+  return { facts, companyTokens, jobUrl: job.url, sites: new Set() };
+}
+
+function loadCachedPostingFacts(
+  sql: Statements,
+  id: number,
+): CachedPostingFacts {
+  const cache = syncPostingFactsCache(sql);
+  const hit = cache?.entries.get(id);
+  if (hit) return hit;
+
+  const job = sql(
+    "SELECT company, location, url, apply_url FROM jobs WHERE id = ?",
+  ).get(id) as {
+    company: string;
+    location: string;
+    url: string;
+    apply_url: string | null;
+  };
+  const sightings = sql(
+    "SELECT url, site, apply_url FROM job_sightings WHERE job_id = ?",
+  ).all(id) as { url: string; site: string; apply_url: string | null }[];
+  const entry = postingFacts(job);
+  for (const sighting of sightings) {
+    entry.sites.add(sighting.site);
+    addPostingRow(entry.facts, entry.companyTokens, sighting);
+  }
+  const keys = sql(
+    "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'id:' AND key < 'id;'",
+  ).all(id) as { key: string }[];
+  for (const row of keys) addPostingSourceId(entry.facts.sourceIds, row.key);
+  if (cache && reserveRows(cache, 1 + sightings.length + keys.length))
+    cache.entries.set(id, entry);
+  return entry;
+}
+
+// Reconciliation callers get a snapshot. The hot matching path only reads
+// these sets and can share them without copying every prior sighting.
+export function savedPostingFacts(sql: Statements, id: number): PostingFacts {
+  return structuredClone(postingFactsForMatch(sql, id));
+}
+
+function postingFactsForMatch(sql: Statements, id: number): PostingFacts {
+  const { facts: base, jobUrl } = loadCachedPostingFacts(sql, id);
+  const sent = sentPages(sql, id);
+  let targets = base.targets;
+  if (sent.size > 0) {
+    targets = new Set(base.targets);
+    // A board redirect can leave the final send as the only record of the
+    // employer requisition. Don't treat intermediate pages as destinations.
+    for (const page of sent) {
+      const url = `https://${page}`;
+      const leaf = URL.parse(url)?.pathname.split("/").at(-1);
+      if (
+        leaf &&
+        hasPostingIdentifierSegment(leaf) &&
+        employerApplyTarget(jobUrl, url) &&
+        sentJobIdsForUrl(sql, page)?.has(id)
+      )
+        targets.add(page);
+    }
+  }
+  return { ...base, targets, sent };
 }
 
 function hasSetIntersection(
@@ -1130,87 +1439,106 @@ function hasSetIntersection(
   return false;
 }
 
-/**
- * Saved jobs with this employer and title that may be the same posting seen
- * on another board: none of them is on `boards` and none applies somewhere
- * other than `targets`. Exactly one candidate is that posting; several are
- * separate openings that share a title, and stay apart.
- */
+// A target on the other side can identify an ATS tenant even when its
+// name differs from the employer. Compare the complete normalized posting,
+// never just the tenant or host.
+function postingUrls(own: PostingFacts, other: PostingFacts): Set<string> {
+  const urls = new Set([...own.targets, ...own.employerListings]);
+  for (const target of other.targets) {
+    for (const listing of own.listings) {
+      if (siteOf(`https://${target}`) === siteOf(`https://${listing}`))
+        urls.add(listing);
+    }
+  }
+  return urls;
+}
+
+// Neither matching place nor a unique role can override different postings.
+function compatiblePostings(left: PostingFacts, right: PostingFacts): boolean {
+  if (sourceIdsConflict(left.sourceIds, right.sourceIds)) return false;
+  const a = postingUrls(left, right);
+  const b = postingUrls(right, left);
+  if (
+    targetsConflict(a, b) ||
+    sentElsewhere(left.sent, b) ||
+    sentElsewhere(right.sent, a)
+  )
+    return false;
+  if (
+    !left.targets.size &&
+    !right.targets.size &&
+    hasSetIntersection(left.portals, right.portals)
+  ) {
+    return (
+      hasSetIntersection(left.portalPostingKeys, right.portalPostingKeys) &&
+      locationsCompatibleForPortalCollapse(left.location, right.location)
+    );
+  }
+  return true;
+}
+
+// A mirror can point at another saved listing without making their owners
+// duplicates. Compare the owners before a URL, card, or form joins them.
+export function savedRequisitionsConflict(
+  sql: Statements,
+  left: number,
+  right: number,
+): boolean {
+  const a = loadCachedPostingFacts(sql, left).facts;
+  const b = loadCachedPostingFacts(sql, right).facts;
+  return sourceIdsConflict(a.sourceIds, b.sourceIds);
+}
+
+// A board redirect alone cannot tie two different specific places to one
+// employer posting. Keep broad or missing location labels inconclusive.
+function conflictingPlaces(left: PostingFacts, right: PostingFacts): boolean {
+  if (
+    !left.employerListings.size ||
+    right.targets.size ||
+    right.employerListings.size
+  )
+    return false;
+  for (const listing of left.employerListings)
+    if (sentThrough(right.sent, listing)) return false;
+  return (
+    specificLocationTokens(left.location).length > 0 &&
+    specificLocationTokens(right.location).length > 0 &&
+    !locationsCompatibleForPortalCollapse(left.location, right.location)
+  );
+}
+
+/** Only a unique compatible role on another board can be a mirror. */
 export function samePostingCandidates(
   sql: Statements,
   prefix: string,
-  boards: ReadonlySet<string>,
-  targets: ReadonlySet<string>,
+  own: PostingFacts,
   except?: number,
-  sent: ReadonlySet<string> = new Set(),
-  options?: {
-    sourceIds?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
-    portals?: ReadonlySet<string> | undefined;
-    portalPostingKeys?: ReadonlySet<string> | undefined;
-    location?: string | undefined;
-  },
 ): number[] {
-  const ids = (
-    sql(
-      "SELECT DISTINCT job_id FROM job_keys WHERE key >= ? AND key < ? ORDER BY job_id",
-    ).all(prefix, roleRangeEnd(prefix)) as { job_id: number }[]
-  ).map((row) => row.job_id);
-  const candidates = ids.filter((id) => {
-    if (id === except) return false;
-    const saved = savedPostingFacts(sql, id);
-    for (const board of boards) if (saved.boards.has(board)) return false;
-    if (
-      options?.sourceIds?.size &&
-      sourceIdsConflict(saved.sourceIds, options.sourceIds)
-    )
-      return false;
-    if (
-      targetsConflict(saved.targets, targets) ||
-      sentElsewhere(saved.sent, targets) ||
-      sentElsewhere(sent, saved.targets)
-    )
-      return false;
-    if (
-      options?.portals?.size &&
-      targets.size === 0 &&
-      saved.targets.size === 0 &&
-      hasSetIntersection(options.portals, saved.portals)
-    ) {
-      // Two listings that only share a generic off-board portal (e.g.
-      // `careers.co/apply`) stay distinct unless posting-level evidence links
-      // them (e.g. matching portal role/posting identifier) and locations match.
-      if (
-        !hasSetIntersection(options.portalPostingKeys, saved.portalPostingKeys)
-      ) {
-        return false;
-      }
-      if (options.location !== undefined) {
-        const savedRow = sql("SELECT location FROM jobs WHERE id = ?").get(
-          id,
-        ) as { location: string } | undefined;
-        if (
-          savedRow &&
-          !locationsCompatibleForPortalCollapse(
-            savedRow.location,
-            options.location,
-          )
-        ) {
-          return false;
-        }
-      }
-    }
-    return true;
-  });
-  if (candidates.length > 1 && options?.portalPostingKeys?.size) {
-    const portalLinked = candidates.filter((id) =>
+  const ids = sql(
+    "SELECT DISTINCT job_id FROM job_keys WHERE key >= ? AND key < ? ORDER BY job_id",
+  ).all(prefix, roleRangeEnd(prefix)) as { job_id: number }[];
+  const candidates = new Map<number, PostingFacts>();
+  for (const { job_id: id } of ids) {
+    if (id === except) continue;
+    const saved = postingFactsForMatch(sql, id);
+    if (hasSetIntersection(own.boards, saved.boards)) continue;
+    if (compatiblePostings(own, saved)) candidates.set(id, saved);
+  }
+  if (candidates.size > 1 && own.portalPostingKeys.size) {
+    const linked = [...candidates.keys()].filter((id) =>
       hasSetIntersection(
-        options.portalPostingKeys,
-        savedPostingFacts(sql, id).portalPostingKeys,
+        own.portalPostingKeys,
+        candidates.get(id)!.portalPostingKeys,
       ),
     );
-    if (portalLinked.length > 0) return portalLinked;
+    if (linked.length) return linked;
   }
-  return candidates;
+  // Location alone must not select one of several same-title openings.
+  for (const saved of candidates.values()) {
+    if (conflictingPlaces(own, saved) || conflictingPlaces(saved, own))
+      return [];
+  }
+  return [...candidates.keys()];
 }
 
 interface JobKeys {
@@ -1224,6 +1552,17 @@ interface JobKeys {
   role: string | null;
   target: string | null;
   site: string;
+}
+
+function factsKey(
+  job: Pick<FoundJob, "title" | "company" | "location">,
+): string | null {
+  const title = normalizeText(job.title);
+  const company = employerName(job.company);
+  const location = normalizeText(job.location);
+  return title && company && location
+    ? `facts:${title}|${company}|${location}`
+    : null;
 }
 
 function keysOf(job: FoundJob): JobKeys {
@@ -1243,20 +1582,12 @@ function keysOf(job: FoundJob): JobKeys {
     listingUrls.add(normalized);
     strong.push(`url:${normalized}`);
   }
-  // Only the employer's own form names one posting. A board's own apply,
-  // sign-in or help page can be shared by every listing on that board.
+  // A destination is candidate evidence, never a standalone listing key.
   const target = employerApplyTarget(job.url, job.applyUrl);
-  if (target && !listingUrls.has(target)) strong.push(`url:${target}`);
-  const title = normalizeText(job.title);
-  const company = employerName(job.company);
-  const location = normalizeText(job.location);
   return {
     strong,
     listingUrls,
-    facts:
-      title && company && location
-        ? `facts:${title}|${company}|${location}`
-        : null,
+    facts: factsKey(job),
     role: rolePrefix(job.company, job.title),
     target,
     site: siteOf(job.url),
@@ -1264,6 +1595,39 @@ function keysOf(job: FoundJob): JobKeys {
 }
 
 type KeyMatch = { job_id: number; stage: JobStage; found_by: string | null };
+
+// Only the mirror's listing evidence changes owner. A move, fit, resume,
+// application or send belongs to the job on which it was recorded.
+function moveMirror(sql: Statements, from: number, to: number, keys: JobKeys) {
+  const moveKey = sql("UPDATE job_keys SET job_id=? WHERE job_id=? AND key=?");
+  for (const key of keys.strong) moveKey.run(to, from, key);
+  const original = sql(
+    "SELECT title, company, location FROM jobs WHERE id=?",
+  ).get(from) as Pick<FoundJob, "title" | "company" | "location">;
+  if (keys.facts && keys.facts !== factsKey(original))
+    moveKey.run(to, from, keys.facts);
+  for (const url of keys.listingUrls) {
+    moveKey.run(to, from, `alias:${url}`);
+    sql(
+      "UPDATE listing_card_evidence SET job_id=? WHERE job_id=? AND url=?",
+    ).run(to, from, url);
+  }
+  const rows = sql("SELECT url FROM job_sightings WHERE job_id=?").all(
+    from,
+  ) as {
+    url: string;
+  }[];
+  for (const { url } of rows) {
+    if (!keys.listingUrls.has(normalizeUrl(url))) continue;
+    sql(
+      "UPDATE OR IGNORE job_sightings SET job_id=? WHERE job_id=? AND url=?",
+    ).run(to, from, url);
+    sql("DELETE FROM job_sightings WHERE job_id=? AND url=?").run(from, url);
+  }
+  sql(
+    "UPDATE jobs SET source_count=(SELECT count(DISTINCT site) FROM job_sightings WHERE job_id=?) WHERE id=?",
+  ).run(from, from);
+}
 
 function toMs(iso: string | null): number {
   if (!iso) return 0;
@@ -1316,14 +1680,22 @@ export function writeFoundJobs(
        salary_min, salary_max, salary_currency, facts_json)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  const refreshJob = sql(
-    `UPDATE jobs SET seen_at = max(seen_at, ?),
+  const refreshJob = (count: string) =>
+    sql(
+      `UPDATE jobs SET seen_at = max(seen_at, ?), last_seen_by = coalesce(?, last_seen_by),
        salary_text = coalesce(salary_text, ?),
        posted_at = CASE WHEN posted_at = 0 OR ? THEN ? ELSE posted_at END,
        apply_url = CASE WHEN ? THEN ? ELSE coalesce(apply_url, ?) END,
        work_modes = CASE WHEN work_modes = 0 THEN ? ELSE work_modes END,
-       source_count = (SELECT count(DISTINCT site) FROM job_sightings WHERE job_id = ?)
+       source_count = ${count}
      WHERE id = ?`,
+    );
+  const recountSources = refreshJob(
+    "(SELECT count(DISTINCT site) FROM job_sightings WHERE job_id = ?)",
+  );
+  const knownSources = refreshJob("?");
+  const existingSightingStmt = sql(
+    "SELECT 1 FROM job_sightings WHERE job_id = ? AND url = ?",
   );
   const rebindListing = sql(
     `UPDATE jobs SET title=?, company=?, location=?, work_modes=?, salary_text=?, apply_url=? WHERE id=?`,
@@ -1334,7 +1706,10 @@ export function writeFoundJobs(
        description = CASE WHEN ? THEN ?
          WHEN coalesce(json_extract(facts_json, '$.fullListingRead'), 0) = 0 AND length(?) > length(description) THEN ?
          ELSE description END,
-       facts_json = CASE WHEN ? THEN json_patch(facts_json, ?) ELSE facts_json END,
+       facts_json = CASE WHEN ? THEN json_patch(
+         CASE WHEN ? THEN json_set(facts_json, '$.employerPosting', json(?))
+           ELSE facts_json END, ?
+       ) ELSE facts_json END,
        summary = CASE WHEN ? THEN ? ELSE coalesce(summary, ?) END,
        seniority = CASE WHEN ? THEN ? ELSE coalesce(seniority, ?) END,
        employment_type = CASE WHEN ? THEN ? ELSE coalesce(employment_type, ?) END,
@@ -1345,10 +1720,28 @@ export function writeFoundJobs(
   );
 
   for (const job of jobs) {
+    const cache = syncPostingFactsCache(sql);
+    let joinedOtherJobs = false;
     const applyUrl = sanitizeApplyUrl(job.applyUrl);
     const fullRead = job.facts?.fullListingRead === true ? 1 : 0;
     const keys = keysOf({ ...job, applyUrl });
     let match: KeyMatch | undefined;
+    const targetOwner = keys.target
+      ? (findKey.get(`url:${keys.target}`) as KeyMatch | undefined)
+      : undefined;
+    const mirrors = new Map<number, KeyMatch>();
+    let incomingEntry: CachedPostingFacts | undefined;
+    const incomingFacts = () => {
+      if (!incomingEntry) {
+        incomingEntry = postingFacts({ ...job, apply_url: applyUrl });
+        if (job.sourceJobId?.trim())
+          incomingEntry.facts.sourceIds.set(
+            job.sourceId,
+            new Set([job.sourceJobId.trim().toLowerCase()]),
+          );
+      }
+      return incomingEntry.facts;
+    };
     const otherMatches = new Set<number>();
     for (const key of keys.strong) {
       const found = findKey.get(key) as
@@ -1358,99 +1751,117 @@ export function writeFoundJobs(
       // A board's repeated number can represent multiple employers.
       if (key.startsWith("id:") && !sameEmployer(found.company, job.company))
         continue;
-      if (
-        keys.target &&
-        key === `url:${keys.target}` &&
-        !compatibleApplyTargetEmployer(found.company, job.company)
-      )
-        continue;
+      if (mirrors.has(found.job_id) || found.job_id === match?.job_id) continue;
+      if (keys.target && found.job_id !== targetOwner?.job_id) {
+        const { jobUrl, facts } = loadCachedPostingFacts(sql, found.job_id);
+        // An earlier cross-board match was provisional. Its new destination
+        // can identify a different requisition even before that job is saved.
+        if (
+          !keys.listingUrls.has(normalizeUrl(jobUrl)) &&
+          boardOf(jobUrl) !== boardOf(job.url) &&
+          !facts.listings.has(keys.target) &&
+          ((targetOwner &&
+            savedRequisitionsConflict(sql, found.job_id, targetOwner.job_id)) ||
+            (!facts.targets.has(keys.target) &&
+              siteOf(jobUrl) === siteOf(`https://${keys.target}`)))
+        ) {
+          mirrors.set(found.job_id, found);
+          continue;
+        }
+      }
       if (!match) match = found;
-      else if (found.job_id !== match.job_id) otherMatches.add(found.job_id);
+      else otherMatches.add(found.job_id);
     }
     if (match) {
       for (const other of otherMatches) {
         if (other === match.job_id) continue;
         const kept = joinSavedJobs(sql, match.job_id, other);
-        if (kept !== null) match = jobMatch.get(kept) as KeyMatch;
+        if (kept !== null) {
+          joinedOtherJobs = true;
+          match = jobMatch.get(kept) as KeyMatch;
+        }
+      }
+    }
+    // A redirect may now tie a known listing to an earlier send. Resolve
+    // the actual posting before trying weaker cross-board facts.
+    if (keys.target) {
+      const target = keys.target;
+      const shared = sharedOwners(sql, target);
+      const recorded = findSentJobsByRecordedUrl(sql, target, job.company);
+      const owners = new Set([
+        ...shared,
+        ...sentThroughPosting(sql, keys.role, target),
+        ...recorded,
+      ]);
+      if (targetOwner) owners.add(targetOwner.job_id);
+      for (const other of owners) {
+        if (other === match?.job_id || mirrors.has(other)) continue;
+        const saved = sql(
+          "SELECT company, title, url FROM jobs WHERE id=?",
+        ).get(other) as ListingIdentity | undefined;
+        if (
+          !saved ||
+          !sameApplyPosting(
+            saved,
+            job,
+            target,
+            !shared.length &&
+              recorded.includes(other) &&
+              sendRevealsPosting(sql, other, target),
+          )
+        )
+          continue;
+        // A board may publish multiple copies of one employer posting.
+        // Distinct requisitions on the employer's own listings can instead
+        // share an intake form, even when their titles are identical.
+        if (
+          !match &&
+          job.sourceJobId &&
+          incomingFacts().employerListings.size
+        ) {
+          const savedFacts = loadCachedPostingFacts(sql, other).facts;
+          if (
+            targetsConflict(
+              incomingFacts().employerListings,
+              savedFacts.employerListings,
+            ) &&
+            sourceIdsConflict(incomingFacts().sourceIds, savedFacts.sourceIds)
+          )
+            continue;
+        }
+        if (!match) match = jobMatch.get(other) as KeyMatch;
+        else {
+          const kept = joinSavedJobs(sql, match.job_id, other);
+          if (kept !== null) {
+            joinedOtherJobs = true;
+            match = jobMatch.get(kept) as KeyMatch;
+          }
+        }
       }
     }
     // Facts and role matches join another board's sighting of the posting.
     // That board's page never rewrites the saved listing's own facts.
-    const portal = offBoardApplyPortal(job.url, applyUrl);
-    const portals = new Set(portal ? [portal] : []);
-    const portalPostingKey = offBoardPortalPostingKey(job.url, applyUrl);
-    const portalPostingKeys = new Set(
-      portalPostingKey ? [portalPostingKey] : [],
-    );
     let otherBoard = false;
-    if (!match && keys.facts) {
-      const candidate = findKey.get(keys.facts) as KeyMatch | undefined;
-      if (candidate && !sameSite.get(candidate.job_id, keys.site)) {
-        const saved = savedPostingFacts(sql, candidate.job_id);
-        const blockedByGenericPortal =
-          portal !== null &&
-          !keys.target &&
-          saved.targets.size === 0 &&
-          saved.portals.has(portal) &&
-          !hasSetIntersection(portalPostingKeys, saved.portalPostingKeys);
-        if (!blockedByGenericPortal) {
+    if (!match && (keys.facts || keys.role)) {
+      const incoming = incomingFacts();
+      if (keys.facts) {
+        const candidate = findKey.get(keys.facts) as KeyMatch | undefined;
+        if (
+          candidate &&
+          !sameSite.get(candidate.job_id, keys.site) &&
+          compatiblePostings(
+            incoming,
+            postingFactsForMatch(sql, candidate.job_id),
+          )
+        )
           match = candidate;
-          otherBoard = true;
-        }
       }
-    }
-    const sameBoardAlias = false;
-    if (!match && keys.role) {
-      const board = boardOf(job.url);
-      const targets = new Set(keys.target ? [keys.target] : []);
-      const incomingSourceIds = new Map<string, Set<string>>();
-      if (job.sourceJobId?.trim()) {
-        incomingSourceIds.set(
-          job.sourceId,
-          new Set([job.sourceJobId.trim().toLowerCase()]),
-        );
+      if (!match && keys.role) {
+        const candidates = samePostingCandidates(sql, keys.role, incoming);
+        if (candidates.length === 1)
+          match = jobMatch.get(candidates[0]!) as KeyMatch;
       }
-      const candidates = samePostingCandidates(
-        sql,
-        keys.role,
-        new Set([board]),
-        targets,
-        undefined,
-        undefined,
-        {
-          sourceIds: incomingSourceIds,
-          portals,
-          portalPostingKeys,
-          location: job.location,
-        },
-      );
-      if (candidates.length === 1) {
-        match = jobMatch.get(candidates[0]!) as KeyMatch;
-        otherBoard = true;
-      }
-    }
-
-    // A saved job that already holds this listing's employer posting, or
-    // sent an application through it, is this posting too. A listing first
-    // saved under its board's redirect meets it only now that the redirect
-    // was followed.
-    if (keys.target) {
-      const holder = findKey.get(`url:${keys.target}`) as
-        | (KeyMatch & { company: string })
-        | undefined;
-      const others = new Set<number>([
-        ...sentThroughPosting(sql, keys.role, keys.target),
-        ...findSentJobsByRecordedUrl(sql, keys.target, job.company),
-      ]);
-      if (holder && compatibleApplyTargetEmployer(holder.company, job.company))
-        others.add(holder.job_id);
-      for (const other of others) {
-        if (!match) match = jobMatch.get(other) as KeyMatch;
-        else if (other !== match.job_id) {
-          const kept = joinSavedJobs(sql, match.job_id, other);
-          if (kept !== null) match = jobMatch.get(kept) as KeyMatch;
-        }
-      }
+      otherBoard = Boolean(match);
     }
 
     // A job with a sent application keeps the employer, role and posting it
@@ -1503,6 +1914,10 @@ export function writeFoundJobs(
     const postedAt = toMs(job.postedAt);
     const workModes = toWorkModeMask(job.workModes);
     let id = match?.job_id ?? 0;
+    const cachedEntry =
+      match && cache && !joinedOtherJobs ? cache.entries.get(id) : undefined;
+    const existingSighting =
+      cachedEntry && existingSightingStmt.get(id, job.url);
     if (!match) {
       id = Number(
         insertJob.run(
@@ -1543,6 +1958,11 @@ export function writeFoundJobs(
       else added.push(id);
     }
     ids.push(id);
+    for (const previous of mirrors.values()) {
+      if (previous.job_id === id) continue;
+      moveMirror(sql, previous.job_id, id, keys);
+      mergedStages.add(previous.stage);
+    }
     addSighting.run(
       id,
       job.url,
@@ -1553,11 +1973,21 @@ export function writeFoundJobs(
       now,
       fullRead,
     );
-    for (const key of keys.strong) addKey.run(key, id);
+    let addedKey: string | undefined;
+    for (const key of keys.strong) {
+      const inserted = addKey.run(key, id);
+      if (inserted.changes > 0 && key.startsWith("id:")) addedKey = key;
+    }
+    const insertedRows =
+      Number(!match) +
+      Number(!existingSighting) +
+      Number(addedKey !== undefined);
+    const expectedWrites = cache && cache.revision.writes + insertedRows;
+    if (keys.target) recordApplyTarget(sql, keys.target, id);
     // Record proven URL aliases (e.g. a listing card URL that redirected to a
     // new canonical URL, or an intentionally collapsed same-board repost) so
     // startup untangling keeps both sightings tied.
-    if (keys.listingUrls.size > 1 || sameBoardAlias)
+    if (keys.listingUrls.size > 1)
       for (const url of keys.listingUrls) addKey.run(`alias:${url}`, id);
     if (keys.facts) addKey.run(keys.facts, id);
     if (keys.role && (!match || !otherBoard)) {
@@ -1624,6 +2054,17 @@ export function writeFoundJobs(
         existingRecord.posted_at > 0 &&
         postedAt > existingRecord.posted_at + REPOST_MIN_ADVANCE_MS &&
         postedAt <= now + REPOST_MAX_FUTURE_SKEW_MS;
+      // The display can carry the employer's own label. A board read updates
+      // its separate evidence without replacing that label.
+      const employerLocation =
+        job.facts?.employerPageLocation ??
+        (existingFacts.employerPageLocation as
+          | EmployerPageLocationEvidence
+          | undefined);
+      const displayLocation = employerLocation
+        ? (normalizeSyncedEmployerLocation(employerLocation) ??
+          (job.facts?.listingLocation || job.location))
+        : job.location;
       const repeatFullReadCoreUnchanged =
         Boolean(fullRead && !otherBoard && existingFullRead === 1) &&
         existingRecord !== undefined &&
@@ -1631,7 +2072,8 @@ export function writeFoundJobs(
           normalizeListingWhitespace(existingRecord.title) &&
         normalizeListingWhitespace(job.company) ===
           normalizeListingWhitespace(existingRecord.company) &&
-        locationsMateriallyEqual(existingRecord.location, job.location) &&
+        (existingRecord.location === displayLocation ||
+          locationsMateriallyEqual(existingRecord.location, displayLocation)) &&
         sameCanonicalApplyUrl &&
         descriptionsMateriallyEqual(
           existingRecord.description,
@@ -1641,6 +2083,42 @@ export function writeFoundJobs(
       // Another board's sighting must not overwrite or backfill an already-complete
       // saved listing's own fields (and spuriously fire fit triggers).
       const preserveOwnFacts = held || (otherBoard && existingFullRead === 1);
+      const cardText = job.facts?.listingCardText;
+      const cardChanged =
+        !preserveOwnFacts &&
+        cardText !== undefined &&
+        cardText !== existingFacts.listingCardText &&
+        !sameListingCardText(
+          typeof existingFacts.listingCardText === "string"
+            ? existingFacts.listingCardText
+            : "",
+          cardText,
+          repeatFullReadCoreUnchanged,
+        );
+      // A complete card snapshot includes an explicit empty string when
+      // nothing remains. A partial read or a body-only refresh is a patch.
+      const cardSnapshot = Boolean(fullRead && cardText !== undefined);
+      const listingLocation =
+        job.facts?.listingLocation ||
+        (cardSnapshot && employerLocation ? job.location : undefined);
+      const locationChanged =
+        !preserveOwnFacts &&
+        (cardSnapshot || listingLocation !== undefined) &&
+        listingLocation !== existingFacts.listingLocation &&
+        !(
+          typeof existingFacts.listingLocation === "string" &&
+          listingLocation &&
+          locationsMateriallyEqual(
+            existingFacts.listingLocation,
+            listingLocation,
+          )
+        );
+      const posting = fullRead && !preserveOwnFacts
+        ? job.facts?.employerPosting
+        : undefined;
+      const postingChanged = posting !== undefined &&
+        JSON.stringify(posting) !== JSON.stringify(existingFacts.employerPosting);
+      let locationEvidenceChanged = cardChanged || locationChanged || postingChanged;
       let effectiveSalaryText = job.salaryText;
       let effectiveApplyUrl = applyUrl;
       let effectiveWorkModes = workModes;
@@ -1655,7 +2133,12 @@ export function writeFoundJobs(
         ) {
           // An obsolete application link must not keep binding other postings
           // to this row after its own page corrected it.
-          const obsoleteKey = `url:${normalizeUrl(previous.apply_url)}`;
+          const previousTarget = normalizeUrl(previous.apply_url);
+          const obsoleteKey = `url:${previousTarget}`;
+          const prefix = applyPrefix(previousTarget);
+          sql(
+            "DELETE FROM job_keys WHERE job_id=? AND key >= ? AND key < ?",
+          ).run(id, prefix, roleRangeEnd(prefix));
           sql(
             "UPDATE job_sightings SET apply_url=NULL WHERE job_id=? AND apply_url=? AND url<>?",
           ).run(id, previous.apply_url, job.url);
@@ -1680,13 +2163,20 @@ export function writeFoundJobs(
         const nextLocation =
           repeatFullReadCoreUnchanged && existingRecord
             ? existingRecord.location
-            : job.location;
+            : displayLocation;
+        // An exact card read owns the current modes, including a withdrawn
+        // last mode. Unbound legacy refreshes can omit this field's evidence.
         effectiveWorkModes =
-          repeatFullReadCoreUnchanged && existingRecord
-            ? workModes !== 0
-              ? workModes
-              : existingRecord.work_modes
+          repeatFullReadCoreUnchanged &&
+          existingRecord &&
+          !job.listingCardEvidence &&
+          !locationEvidenceChanged &&
+          !workModes
+            ? existingRecord.work_modes
             : workModes;
+        locationEvidenceChanged ||=
+          nextLocation !== existingRecord?.location ||
+          effectiveWorkModes !== existingRecord?.work_modes;
         effectiveSalaryText =
           repeatFullReadCoreUnchanged && existingRecord
             ? job.salaryText !== null &&
@@ -1733,8 +2223,14 @@ export function writeFoundJobs(
       const upgradeApplyUrlFromOtherBoard =
         keys.target !== null &&
         employerApplyTarget(stored.url, stored.apply_url) === null;
-      refreshJob.run(
+      const nextSourceCount =
+        cachedEntry && postingFactsRevision(sql)?.writes === expectedWrites
+          ? cachedEntry.sites.size +
+            (existingSighting || cachedEntry.sites.has(keys.site) ? 0 : 1)
+          : null;
+      (nextSourceCount === null ? recountSources : knownSources).run(
         now,
+        searchId,
         preserveOwnFacts ? null : effectiveSalaryText,
         !preserveOwnFacts && verifiedRepostDateUpdate ? 1 : 0,
         postedAt,
@@ -1746,29 +2242,20 @@ export function writeFoundJobs(
             : null
           : effectiveApplyUrl,
         preserveOwnFacts ? 0 : effectiveWorkModes,
-        id,
+        nextSourceCount ?? id,
         id,
       );
       const replaces = preserveOwnFacts ? 0 : fullRead;
-      const rawFactsPatch: Record<string, unknown> | undefined = fullRead
-        ? preserveOwnFacts
-          ? job.facts?.applyLinkFollowedUrl !== undefined
-            ? { applyLinkFollowedUrl: job.facts.applyLinkFollowedUrl }
-            : undefined
-          : job.facts
-            ? { ...job.facts }
-            : undefined
-        : preserveOwnFacts
-          ? undefined
-          : {
-              ...(job.facts?.listingLocation !== undefined
-                ? { listingLocation: job.facts.listingLocation }
-                : {}),
-              ...(job.facts?.listingCardText !== undefined
-                ? { listingCardText: job.facts.listingCardText }
-                : {}),
-            };
-      if (rawFactsPatch && existingRecord) {
+      const rawFactsPatch: Record<string, unknown> = replaces
+        ? { ...job.facts }
+        : fullRead && job.facts?.applyLinkFollowedUrl !== undefined
+          ? { applyLinkFollowedUrl: job.facts.applyLinkFollowedUrl }
+          : {};
+      // A later card can carry an age even without another full body read.
+      // Merge it independently, leaving the detail page's dated quote intact.
+      if (!preserveOwnFacts && job.facts?.postingDateEvidence)
+        rawFactsPatch.postingDateEvidence = job.facts.postingDateEvidence;
+      if (existingRecord) {
         if (
           typeof existingFacts.applyLinkFollowedUrl === "string" &&
           typeof rawFactsPatch.applyLinkFollowedUrl === "string" &&
@@ -1779,69 +2266,22 @@ export function writeFoundJobs(
         ) {
           delete rawFactsPatch.applyLinkFollowedUrl;
         }
-        if (!preserveOwnFacts) {
-          if (
-            typeof existingFacts.listingCardText === "string" &&
-            existingFacts.listingCardText.trim().length > 0 &&
-            typeof rawFactsPatch.listingCardText === "string"
-          ) {
-            const cardTextNormalizedEqual =
-              normalizeCardText(existingFacts.listingCardText) ===
-              normalizeCardText(rawFactsPatch.listingCardText);
-            const structuredCardMetaUnchangedOnRepeatFull =
-              repeatFullReadCoreUnchanged &&
-              JSON.stringify(
-                extractStructuredCardMetadataLines(
-                  existingFacts.listingCardText,
-                ),
-              ) ===
-                JSON.stringify(
-                  extractStructuredCardMetadataLines(
-                    rawFactsPatch.listingCardText,
-                  ),
-                );
-            if (
-              cardTextNormalizedEqual ||
-              structuredCardMetaUnchangedOnRepeatFull
-            ) {
-              delete rawFactsPatch.listingCardText;
-            }
-          }
-          if (typeof rawFactsPatch.listingLocation === "string") {
-            const existingListingLocation =
-              typeof existingFacts.listingLocation === "string" &&
-              existingFacts.listingLocation.trim().length > 0
-                ? existingFacts.listingLocation
-                : null;
-            if (
-              existingListingLocation !== null
-                ? repeatFullReadCoreUnchanged ||
-                  locationsMateriallyEqual(
-                    existingListingLocation,
-                    rawFactsPatch.listingLocation,
-                  )
-                : repeatFullReadCoreUnchanged &&
-                  locationsMateriallyEqual(
-                    existingRecord.location,
-                    rawFactsPatch.listingLocation,
-                  )
-            ) {
-              delete rawFactsPatch.listingLocation;
-            }
-          }
-        }
+        if (cardChanged) rawFactsPatch.listingCardText = cardText;
+        else delete rawFactsPatch.listingCardText;
+        if (locationChanged)
+          rawFactsPatch.listingLocation = listingLocation ?? null;
+        else delete rawFactsPatch.listingLocation;
       }
-      const effectiveFactsPatch = rawFactsPatch
-        ? Object.fromEntries(
-            Object.entries(rawFactsPatch).filter(
-              ([key, value]) =>
-                JSON.stringify(existingFacts[key]) !== JSON.stringify(value),
-            ),
-          )
-        : undefined;
-      const hasFactsPatch =
-        effectiveFactsPatch !== undefined &&
-        Object.keys(effectiveFactsPatch).length > 0;
+      // Each successful read is a complete employer snapshot. A merge patch
+      // would retain an office or a custom field removed by the employer.
+      delete rawFactsPatch.employerPosting;
+      const effectiveFactsPatch = Object.fromEntries(
+        Object.entries(rawFactsPatch).filter(
+          ([key, value]) =>
+            JSON.stringify(existingFacts[key]) !== JSON.stringify(value),
+        ),
+      );
+      const hasFactsPatch = Object.keys(effectiveFactsPatch).length > 0;
 
       const nextDescription =
         preserveOwnFacts && existingRecord && existingFullRead === 1
@@ -1895,6 +2335,7 @@ export function writeFoundJobs(
       const detailsChanged = preserveOwnFacts
         ? hasFactsPatch
         : !repeatFullReadCoreUnchanged ||
+          postingChanged ||
           !existingRecord ||
           nextDescription !== existingRecord.description ||
           hasFactsPatch ||
@@ -1905,13 +2346,16 @@ export function writeFoundJobs(
           nextSalaryMax !== existingRecord.salary_max ||
           nextSalaryCurrency !== existingRecord.salary_currency;
       if (detailsChanged) {
+        const patch = hasFactsPatch ? JSON.stringify(effectiveFactsPatch) : "{}";
         refreshDetails.run(
           replaces,
           nextDescription,
           nextDescription,
           nextDescription,
-          hasFactsPatch ? 1 : 0,
-          hasFactsPatch ? JSON.stringify(effectiveFactsPatch) : "{}",
+          hasFactsPatch || postingChanged ? 1 : 0,
+          postingChanged ? 1 : 0,
+          postingChanged ? JSON.stringify(posting) : null,
+          patch,
           ...[
             nextSummary,
             nextSeniority,
@@ -1923,11 +2367,42 @@ export function writeFoundJobs(
           id,
         );
       }
+      // Stage and application locks clear fit_stale. Keep the pending edit
+      // through those locks until setFit records a replacement judgment.
+      if (locationEvidenceChanged)
+        sql(
+          "UPDATE jobs SET location_fit_pending=1 WHERE id=? AND location_fit_pending=0",
+        ).run(id);
       merged.add(id);
       if (searchId === null || match.found_by !== searchId)
         alreadySaved.add(id);
       mergedStages.add(match.stage);
     }
+
+    // Only advance through the inserts we can reproduce exactly. A changed
+    // application link, a rebind, a join or an extra trigger write forces a
+    // reload on the next read. The revision rolls back with the transaction.
+    if (!cache || mirrors.size || (match && !cachedEntry)) continue;
+    const next = postingFactsRevision(sql);
+    if (!next || next.writes !== expectedWrites) continue;
+    cache.revision = next;
+    if (!reserveRows(cache, insertedRows)) continue;
+    const entry =
+      cachedEntry ??
+      incomingEntry ??
+      postingFacts({ ...job, apply_url: applyUrl });
+    if (!match) {
+      // An id key can have been ignored because another employer owns it.
+      entry.facts.sourceIds.clear();
+      cache.entries.set(id, entry);
+    } else if (!existingSighting) {
+      addPostingRow(entry.facts, entry.companyTokens, {
+        url: job.url,
+        apply_url: applyUrl,
+      });
+    }
+    if (!existingSighting) entry.sites.add(keys.site);
+    if (addedKey) addPostingSourceId(entry.facts.sourceIds, addedKey);
   }
   // A second sighting in this batch is a duplicate too. alreadySaved alone
   // distinguishes jobs that predate the current search.

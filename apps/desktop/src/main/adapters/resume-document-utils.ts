@@ -39,7 +39,8 @@ export function normalizeExtractedText(value: string): string | null {
     .replace(/\u0000/g, ' ')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\u00A0/g, ' ')
-    .replace(/\s+([,.;:!?])/g, '$1')
+    // Only close up detached punctuation. A new row or a term like .NET needs its separator.
+    .replace(/[ \t]+([,.;:!?])(?=\s|$)/g, '$1')
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')

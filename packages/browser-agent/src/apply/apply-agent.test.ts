@@ -820,8 +820,12 @@ test.each([
     );
     expect(prompt).toContain("Keep personal entries");
     expect(prompt).toContain(
-      "workAuthorizationInOwnWords, willingToTravel, and dated saved answers, which outrank general lists for their scope",
+      "Check willingToTravel for trips separately from relocation",
     );
+    expect(prompt).toContain(
+      "workAuthorizationInOwnWords and dated saved answers over general lists within their scope",
+    );
+    expect(prompt).toContain("call finish with applicationClosed: true");
     expect(prompt).toContain("check country scope");
     expect(prompt).toContain(
       "Distinguish physical residence from legal work authorization",
@@ -2568,6 +2572,95 @@ test("a rejected Google page never vetoes another sign-in route", async () => {
   );
   expect(navigate).toHaveBeenCalledWith("https://linkedin.example.test/login");
 });
+test("upload history follows a rejected request past a removed input and records the repaired field separately", async () => {
+  const field = {
+    ...nameControl(),
+    ref: "c1",
+    inputType: "file",
+    value: "",
+    name: "resume",
+    label: "Resume",
+  };
+  const source = page({ controls: [field] });
+  const input = config(source);
+  const fileName = "synthetic.pdf";
+  input.sources.documents = [
+    {
+      id: "resume",
+      kind: "resume",
+      label: "Resume",
+      fileName,
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    },
+  ];
+  input.hands.uploadFile = (ref) => {
+    source.controls = [
+      {
+        ...field,
+        ref: "c2",
+        upload: {
+          described: "",
+          nearby: "",
+          shown: false,
+          inputFiles: [],
+          ...(ref === "c2"
+            ? {
+                selectedFileName: fileName,
+                network: "accepted" as const,
+                requests: [
+                  { endpoint: "/try", status: 422, blocked: false },
+                  { endpoint: "/retry", status: 200, blocked: false },
+                ],
+              }
+            : {}),
+        },
+      },
+    ];
+    source.uploads = [
+      { fileName, network: ref === "c1" ? "rejected" : "accepted" },
+    ];
+    return Promise.resolve({
+      ok: true,
+      observedValue: "",
+      attachedControlRef: ref,
+    });
+  };
+  const client = model([
+    { name: "upload", args: { ref: "c1", documentId: "resume" } },
+    {
+      name: "upload",
+      args: { ref: "c2", documentId: "resume", method: "chooser" },
+    },
+    done,
+  ]);
+  const result = await runApplyAgent(input, client);
+  const messages = vi.mocked(client.chatWithTools).mock.calls[2]?.[0] ?? [];
+  const lineage = messages
+    .map((message) => String(message.content))
+    .reverse()
+    .find((text) =>
+      text.includes("Upload results on this screen, in action order"),
+    );
+  expect(lineage).toContain("replaced c1 with c2");
+  expect(lineage).toContain("site accepted");
+  expect(
+    JSON.parse(lineage?.split("in action order (data): ").at(-1) ?? "[]"),
+  ).toMatchObject([
+    {
+      ref: "c1",
+      currentFileInputRef: "c2",
+      network: "rejected",
+    },
+    {
+      ref: "c2",
+      method: "chooser",
+      network: "accepted",
+    },
+  ]);
+  expect(result.reviewAttachments).toMatchObject([{ fileName }]);
+});
+
 test("upload repeats are model decisions and the selected id determines the exact bytes and MIME", async () => {
   const source = page({
     controls: [
@@ -3779,6 +3872,66 @@ test("a Google passkey challenge leaves alternate routes and the vault available
   expect(prepare).toHaveBeenCalledWith("c0", "chosen");
 });
 
+test.each(["generate_account_login", "fill_account_draft", "fill_saved_login"])(
+  "%s returns the redacted form and updates Apply before the next action",
+  async (name) => {
+    const password = {
+      ...nameControl(),
+      inputType: "password",
+      value: "",
+      label: "Password",
+    };
+    const source = page({ controls: [password], actions: [] });
+    const progress: ApplicationAttemptProgress[] = [];
+    const input = config(source, {
+      saveAttemptProgress: (entry) => progress.push(entry),
+    });
+    const fill = () => {
+      password.value = "synthetic-redaction-marker";
+      source.url = "https://apply.example.test/continue";
+      source.actions = [
+        { index: 9, label: "Continue signup", visible: true, disabled: false },
+      ];
+      return Promise.resolve(true);
+    };
+    input.hands.fillSavedCredential = fill;
+    input.hands.fillAccountDraft = fill;
+    input.hands.generateAccountCredential = async ({ username }) => ({
+      ok: await fill(),
+      username,
+      credentialId: "pending",
+      origin: "https://apply.example.test",
+      message: "Draft filled.",
+    });
+    const click = vi.spyOn(input.hands, "clickElement");
+    const client = model([
+      {
+        name,
+        args:
+          name === "generate_account_login"
+            ? { username: "alex@example.test", passwordRefs: ["c0"] }
+            : { credentialId: "pending", ref: "c0" },
+      },
+      { name: "click", args: { ref: "a9" } },
+      done,
+    ]);
+    const result = await runApplyAgent(input, client);
+    const after = vi.mocked(client.chatWithTools).mock.calls[1]?.[0].at(-1);
+    expect(after?.content).toContain("Continue signup");
+    expect(after?.content).toContain("already answered");
+    expect(after?.content).toContain("a9");
+    expect(click).toHaveBeenCalledOnce();
+    expect(progress.some((entry) => entry.pageUrl === source.url)).toBe(true);
+    expect(
+      JSON.stringify([
+        vi.mocked(client.chatWithTools).mock.calls,
+        progress,
+        result,
+      ]),
+    ).not.toContain("synthetic-redaction-marker");
+  },
+);
+
 test("the model chooses among all saved login metadata and privately fills the chosen password", async () => {
   const source = page({
     url: "https://accounts.google.com/v3/signin/challenge/pwd",
@@ -4454,6 +4607,14 @@ test.each([
     );
     expect(prompt).toContain("record uncertain and quote both");
     expect(prompt).toContain("mail client's application Send");
+    const outcome = vi
+      .mocked(client.chatWithTools)
+      .mock.calls[0]?.[1].find(
+        (tool) => tool.function.name === "record_send_outcome",
+      );
+    expect(outcome?.function.description).toContain("Application scheduled");
+    expect(outcome?.function.description).toContain("delivery is still pending");
+    expect(outcome?.function.description).toContain("scheduled interview");
   },
 );
 
@@ -4726,6 +4887,61 @@ test("the opening has the refreshed saved answers once and changes append only t
   expect(
     turns[2].filter((text) => text.includes("Saved-answer changes")),
   ).toHaveLength(1);
+});
+
+test("an edited answer can disappear and return during Apply without resurrecting the opening value", async () => {
+  const input = config(page());
+  const answer = (value: string) =>
+    CandidateReusableAnswerSchema.parse({
+      id: "notice",
+      label: "Notice",
+      question: "Notice period",
+      answer: value,
+    });
+  const first = answer("Initial notice");
+  const edited = answer("Updated notice");
+  input.sources.reusableAnswers = [first];
+  input.readReusableAnswers = vi
+    .fn()
+    .mockResolvedValueOnce([first])
+    .mockResolvedValueOnce([edited])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+    .mockResolvedValue([edited]);
+  const scripted = model([
+    { name: "observe", args: {} },
+    { name: "observe", args: {} },
+    {
+      name: "type",
+      args: {
+        ref: "c0",
+        text: "A new value",
+        storedFactId: "answerLibrary.notice",
+      },
+    },
+    { name: "observe", args: {} },
+    done,
+  ]);
+  const turns: string[][] = [];
+  const result = await runApplyAgent(input, {
+    async chatWithTools(messages, tools, options) {
+      turns.push(messages.map(({ content }) => String(content)));
+      return {
+        ...(await scripted.chatWithTools(messages, tools, options)),
+        appendOnlyHistory: true,
+      };
+    },
+  });
+  expect(turns[1]?.at(-1)).toContain("Updated notice");
+  const removal = turns[2]?.at(-1);
+  expect(removal).toContain("Saved answers removed");
+  expect(removal).toContain("answerLibrary.notice");
+  expect(removal).not.toContain("Initial notice");
+  expect(removal).not.toContain("Updated notice");
+  expect(turns[3]?.filter((text) => text === removal)).toHaveLength(1);
+  expect(result.filled[0]?.answer.sourceKind).not.toBe("answer_library");
+  expect(result.filled[0]?.answer.value).toBe("A new value");
+  expect(turns[4]?.at(-1)).toContain("Updated notice");
 });
 
 test("different postings and retained attempts share a profile cache prefix", async () => {
@@ -6108,6 +6324,262 @@ test("finish carries the employer's location quote through the Apply result", as
     model([{ name: "finish", args: { ...done.args, employerPageLocation } }]),
   );
   expect(result.employerPageLocation).toEqual(employerPageLocation);
+});
+
+test.each([
+  "prepare_only",
+  "confirm_before_submit",
+  "autonomous_submit",
+] as const)(
+  "%s retains committed keyboard and pointer edits without claiming search text, unrelated changes or credentials",
+  async (mode) => {
+    const field = (
+      index: number,
+      label: string,
+      extra: Partial<RawApplyControl> = {},
+    ): RawApplyControl => ({
+      ...nameControl(),
+      index,
+      id: `field${index}`,
+      name: `field${index}`,
+      label,
+      value: "",
+      interaction: { editRevision: 0, focused: false },
+      ...extra,
+    });
+    const note = field(0, "Additional note");
+    const skills = field(1, "Skills", { role: "combobox", selectedItems: [] });
+    const updates = field(2, "Marketing updates", {
+      inputType: "checkbox",
+      checked: true,
+      value: "on",
+    });
+    const office = field(3, "Office");
+    const code = field(4, "Verification code", {
+      autocomplete: "one-time-code",
+    });
+    const password = field(5, "Password", { inputType: "password" });
+    const fields = [note, skills, updates, office, code, password];
+    const saveAttemptProgress =
+      vi.fn<(progress: ApplicationAttemptProgress) => void>();
+    const input = config(page({ controls: fields }), { saveAttemptProgress });
+    input.authority.mode = mode;
+    input.hands.typeKeys = (ref, text) => {
+      for (const control of fields) {
+        const focused = ref === `c${control.index}`;
+        control.interaction = {
+          focused,
+          editRevision: control.interaction!.editRevision + (focused ? 1 : 0),
+        };
+        if (focused) control.value = text;
+      }
+      return Promise.resolve({ ok: true, observedValue: text });
+    };
+    input.hands.pressKey = (ref, key) => {
+      expect(ref).toBeUndefined();
+      if (key === "Enter") {
+        skills.selectedItems = ["TypeScript"];
+        skills.value = "";
+      }
+      return Promise.resolve({ ok: true, observedValue: key });
+    };
+    input.hands.pointer = () => {
+      updates.checked = false;
+      updates.interaction = { focused: true, editRevision: 2 };
+      office.value = "Set by site";
+      return Promise.resolve({ ok: true, observedValue: "click" });
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "type_keys", args: { ref: "c0", text: "Available tomorrow" } },
+        { name: "type_keys", args: { ref: "c1", text: "ts-query" } },
+        { name: "press_key", args: { key: "ArrowDown" } },
+        { name: "press_key", args: { key: "Enter" } },
+        { name: "pointer", args: { action: "click", x: 122, y: 218 } },
+        { name: "type_keys", args: { ref: "c4", text: "synthetic-code" } },
+        { name: "type_keys", args: { ref: "c5", text: "synthetic-password" } },
+        done,
+      ]),
+    );
+    expect(result.filled.map((entry) => entry.answer.value)).toEqual([
+      "Available tomorrow",
+      "TypeScript",
+      "No",
+    ]);
+    expect(
+      result.reviewFilled?.map((entry) => [
+        entry.answer.value,
+        entry.answer.sourceKind,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["Available tomorrow", "generated"],
+        ["TypeScript", "generated"],
+        ["No", "generated"],
+        ["Set by site", "observed"],
+      ]),
+    );
+    expect(result.stepReceipts?.at(-1)?.fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          value: "TypeScript",
+          provenance: "executor_write",
+        }),
+        expect.objectContaining({
+          value: "Set by site",
+          provenance: "observed_unverified",
+        }),
+      ]),
+    );
+    const retained = JSON.stringify([
+      result.filled,
+      result.reviewFilled,
+      result.stepReceipts,
+      saveAttemptProgress.mock.calls,
+    ]);
+    expect(retained).not.toMatch(/ts-query|synthetic-code|synthetic-password/u);
+  },
+);
+
+test.each(["type", "type_keys"])(
+  "%s keeps picker searches out of answer history, checkpoints and receipts",
+  async (tool) => {
+    const place: RawApplyControl = {
+      ...nameControl(),
+      role: "combobox",
+      label: "Location",
+      name: "",
+      value: "",
+      selectedItems: [],
+      options: ["Cloud Harbor"],
+      interaction: { editRevision: 0, focused: true },
+    };
+    const skills: RawApplyControl = {
+      ...place,
+      index: 1,
+      id: "skills",
+      label: "Skills",
+      selectedItems: ["TypeScript"],
+      value: "another-query",
+      interaction: { editRevision: 0, focused: false },
+    };
+    const saveAttemptProgress =
+      vi.fn<(progress: ApplicationAttemptProgress) => void>();
+    const input = config(page({ controls: [place, skills] }), {
+      saveAttemptProgress,
+    });
+    input.hands.typeKeys = input.hands.fillText;
+    const result = await runApplyAgent(
+      input,
+      model([{ name: tool, args: { ref: "c0", text: "Clo" } }, done]),
+    );
+    expect(result.filled).toEqual([]);
+    expect(result.reviewFilled?.map((e) => e.answer.value)).toEqual([
+      "TypeScript",
+    ]);
+    expect(result.stepReceipts?.at(-1)?.fields.map((f) => f.value)).toEqual([
+      "TypeScript",
+    ]);
+    expect(saveAttemptProgress).toHaveBeenCalled();
+    expect(
+      JSON.stringify([
+        result.stepReceipts,
+        result.reviewFilled,
+        saveAttemptProgress.mock.calls,
+      ]),
+    ).not.toMatch(/"Clo"|another-query/u);
+  },
+);
+
+test.each(["type", "type_keys"])(
+  "%s records an explicit picker clear",
+  async (tool) => {
+    const place: RawApplyControl = {
+      ...nameControl(),
+      role: "combobox",
+      label: "Location",
+      name: "",
+      value: "Cloud Harbor",
+    };
+    const saveAttemptProgress =
+      vi.fn<(progress: ApplicationAttemptProgress) => void>();
+    const input = config(page({ controls: [place] }), { saveAttemptProgress });
+    input.hands.fillText = (_ref, text) => {
+      place.value = text;
+      place.selectedItems = [];
+      return Promise.resolve({ ok: true, observedValue: text });
+    };
+    input.hands.typeKeys = input.hands.fillText;
+    const result = await runApplyAgent(
+      input,
+      model([{ name: tool, args: { ref: "c0", text: "" } }, done]),
+    );
+    expect(result.filled.map((entry) => entry.answer.value)).toEqual([""]);
+    expect(result.reviewFilled).toEqual([]);
+    expect(result.stepReceipts?.at(-1)?.fields).toEqual([]);
+    expect(saveAttemptProgress.mock.calls.at(-1)?.[0].filledValues).toEqual([]);
+  },
+);
+
+test("a redrawn picker cannot turn the echoed type query into a saved value", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        role: "combobox",
+        label: "Location",
+        value: "",
+        selectedItems: [],
+      },
+    ],
+  });
+  const input = config(source);
+  input.hands.fillText = (_ref, text) => {
+    source.controls = [];
+    return Promise.resolve({
+      ok: true,
+      observedValue: text,
+      controlState: { present: false },
+    });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "type", args: { ref: "c0", text: "Clo" } }, done]),
+  );
+  expect(result.filled).toEqual([]);
+  expect(result.reviewFilled).toEqual([]);
+});
+
+test("Enter commits a single picker choice without an input event, even if it blurs immediately", async () => {
+  const place: RawApplyControl = {
+    ...nameControl(),
+    role: "combobox",
+    label: "Location",
+    name: "",
+    value: "Clo",
+    selectedItems: [],
+    interaction: { editRevision: 3, focused: true },
+  };
+  const input = config(page({ controls: [place] }));
+  input.hands.pressKey = () => {
+    delete place.selectedItems;
+    place.value = "Cloud Harbor";
+    place.interaction = { editRevision: 3, focused: false };
+    return Promise.resolve({ ok: true, observedValue: "Enter" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "press_key", args: { key: "Enter" } }, done]),
+  );
+  expect(result.filled.map((entry) => entry.answer.value)).toEqual([
+    "Cloud Harbor",
+  ]);
+  expect(result.reviewFilled?.[0]?.answer.sourceKind).toBe("generated");
+  expect(result.stepReceipts?.at(-1)?.fields[0]).toMatchObject({
+    value: "Cloud Harbor",
+    provenance: "executor_write",
+  });
 });
 
 test("an explicit model toggle clears a pre-checked account default and replaces the observed answer", async () => {
@@ -7821,133 +8293,168 @@ test("profile postal code (847291) and short saved answer (1947) never exempt em
   }
 });
 
-test("own_browser handoff restores site-wiped fields without resurrecting fields explicitly cleared by the model after Send", async () => {
-  const employerUrl = "https://jobs.eu.lever.co/creatio/role-clear/apply";
-  let locationValue = "Austin, TX";
-  let notesValue = "Keep this note";
-  let consentChecked = true;
-  const employerPage = (): RawApplyPage =>
-    page({
-      url: employerUrl,
-      controls: [
-        {
-          ...nameControl(),
-          index: 0,
-          id: "full-name",
-          name: "name",
-          label: "Full name",
-          value: "Robin Ashford",
-        },
-        {
-          ...nameControl(),
-          index: 1,
-          id: "location",
-          name: "location",
-          label: "Current location",
-          value: locationValue,
-        },
-        {
-          ...nameControl(),
-          index: 2,
-          id: "notes",
-          name: "notes",
-          label: "Additional note",
-          value: notesValue,
-        },
-        {
-          ...nameControl(),
-          index: 3,
-          tagName: "input",
-          inputType: "checkbox",
-          id: "consent",
-          name: "consent",
-          label: "Marketing updates",
-          value: "yes",
-          checked: consentChecked,
-        },
-      ],
-    });
-  const input = config(employerPage());
-  input.authority.mode = "autonomous_submit";
-  input.hands = {
-    ...input.hands,
-    observe: vi.fn(() =>
-      Promise.resolve(
-        buildApplyFormObservation(employerPage(), "2026-12-03T10:00:00.000Z"),
-      ),
-    ),
-    fillText: vi.fn((ref: string, text: string) => {
-      if (ref === "c2") notesValue = text;
-      return Promise.resolve({ ok: true as const, observedValue: text });
-    }),
-    setToggle: vi.fn((ref: string, checked: boolean) => {
-      if (ref === "c3") consentChecked = checked;
-      return Promise.resolve({
-        ok: true as const,
-        observedValue: checked ? "Yes" : "No",
-      });
-    }),
-  };
-  input.submitApplication = vi.fn(() => {
-    // Simulate site wiping Location on HTTP 400 while Full name, Notes, Consent remain.
-    locationValue = "";
-    return Promise.resolve({
-      sendCallId: "send-clear-check",
-      outcome: "not_submitted" as const,
-      content: "HTTP 400 verification failure.",
-      requestsAfterClick: [
-        {
-          method: "POST",
-          host: "jobs.eu.lever.co",
-          path: "/creatio/role-clear/apply",
-          status: 400,
-          finalSubmit: true,
-          failure: null,
-        },
-      ],
-    });
-  });
-  input.recordSendOutcome = vi.fn(() =>
-    Promise.resolve({ recorded: true, content: "Recorded failed." }),
-  );
-  const client = model([
-    { name: "submit_application", id: "send-clear-check", args: { ref: "a0" } },
-    {
-      name: "record_send_outcome",
-      args: {
-        sendCallId: "send-clear-check",
-        outcome: "failed",
-        evidence: "HTTP 400",
-      },
-    },
-    // Model deliberately clears Additional note and unchecks Marketing updates after Send.
-    { name: "type", args: { ref: "c2", text: "" } },
-    { name: "set_checkbox", args: { ref: "c3", checked: false } },
-    {
-      name: "finish",
-      args: {
-        reason: "Handing off to own browser after HTTP 400.",
-        needsPerson: true,
-        forPerson: [
+test.each(["form tools", "keyboard and pointer"])(
+  "own_browser handoff restores site-wiped fields without resurrecting fields explicitly cleared by the model after Send using %s",
+  async (method) => {
+    const employerUrl = "https://jobs.eu.lever.co/creatio/role-clear/apply";
+    let locationValue = "Austin, TX";
+    let notesValue = "Keep this note";
+    let consentChecked = true;
+    const employerPage = (): RawApplyPage =>
+      page({
+        url: employerUrl,
+        controls: [
           {
-            onPage: "own_browser",
-            instructions: "Submit in your own browser.",
+            ...nameControl(),
+            index: 0,
+            id: "full-name",
+            name: "name",
+            label: "Full name",
+            value: "Robin Ashford",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "location",
+            name: "location",
+            label: "Current location",
+            value: locationValue,
+          },
+          {
+            ...nameControl(),
+            index: 2,
+            id: "notes",
+            name: "notes",
+            label: "Additional note",
+            value: notesValue,
+            interaction: { focused: true, editRevision: notesValue ? 0 : 1 },
+          },
+          {
+            ...nameControl(),
+            index: 3,
+            tagName: "input",
+            inputType: "checkbox",
+            interaction: {
+              focused: false,
+              editRevision: consentChecked ? 0 : 2,
+            },
+            id: "consent",
+            name: "consent",
+            label: "Marketing updates",
+            value: "yes",
+            checked: consentChecked,
           },
         ],
+      });
+    const input = config(employerPage());
+    input.authority.mode = "autonomous_submit";
+    input.hands = {
+      ...input.hands,
+      observe: vi.fn(() =>
+        Promise.resolve(
+          buildApplyFormObservation(employerPage(), "2026-12-03T10:00:00.000Z"),
+        ),
+      ),
+      fillText: vi.fn((ref: string, text: string) => {
+        if (ref === "c2") notesValue = text;
+        return Promise.resolve({ ok: true as const, observedValue: text });
+      }),
+      setToggle: vi.fn((ref: string, checked: boolean) => {
+        if (ref === "c3") consentChecked = checked;
+        return Promise.resolve({
+          ok: true as const,
+          observedValue: checked ? "Yes" : "No",
+        });
+      }),
+    };
+    input.submitApplication = vi.fn(() => {
+      // In the keyboard case the site clears Location on the next edit.
+      if (method === "form tools") locationValue = "";
+      return Promise.resolve({
+        sendCallId: "send-clear-check",
+        outcome: "not_submitted" as const,
+        content: "HTTP 400 verification failure.",
+        requestsAfterClick: [
+          {
+            method: "POST",
+            host: "jobs.eu.lever.co",
+            path: "/creatio/role-clear/apply",
+            status: 400,
+            finalSubmit: true,
+            failure: null,
+          },
+        ],
+      });
+    });
+    input.recordSendOutcome = vi.fn(() =>
+      Promise.resolve({ recorded: true, content: "Recorded failed." }),
+    );
+    input.hands.typeKeys = () => {
+      // The site rejects a non-empty replacement and clears the field.
+      locationValue = "";
+      return Promise.resolve({ ok: true, observedValue: "" });
+    };
+    input.hands.pressKey = (_ref, key) => {
+      if (key === "Backspace") notesValue = "";
+      return Promise.resolve({ ok: true, observedValue: key });
+    };
+    input.hands.pointer = () => {
+      consentChecked = false;
+      return Promise.resolve({ ok: true, observedValue: "click" });
+    };
+    const client = model([
+      {
+        name: "submit_application",
+        id: "send-clear-check",
+        args: { ref: "a0" },
       },
-    },
-  ]);
-  const result = await runApplyAgent(input, client);
-  const entries = result.reviewFilled?.map(({ label, answer }) => [
-    label,
-    answer.value,
-  ]);
-  // Site-wiped Location IS restored; deliberately cleared Additional note is NOT resurrected; Marketing updates stays No (not resurrected to Yes).
-  expect(entries).toContainEqual(["Full name", "Robin Ashford"]);
-  expect(entries).toContainEqual(["Current location", "Austin, TX"]);
-  expect(entries?.some(([label]) => label === "Additional note")).toBe(false);
-  expect(entries).not.toContainEqual(["Marketing updates", "Yes"]);
-});
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-clear-check",
+          outcome: "failed",
+          evidence: "HTTP 400",
+        },
+      },
+      // Model deliberately clears Additional note and unchecks Marketing updates after Send.
+      ...(method === "form tools"
+        ? [
+            { name: "type", args: { ref: "c2", text: "" } },
+            { name: "set_checkbox", args: { ref: "c3", checked: false } },
+          ]
+        : [
+            { name: "type_keys", args: { ref: "c1", text: "Austin, Texas" } },
+            { name: "press_key", args: { key: "ControlOrMeta+A" } },
+            { name: "press_key", args: { key: "Backspace" } },
+            { name: "pointer", args: { action: "click", x: 100, y: 200 } },
+          ]),
+      {
+        name: "finish",
+        args: {
+          reason: "Handing off to own browser after HTTP 400.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "own_browser",
+              instructions: "Submit in your own browser.",
+            },
+          ],
+        },
+      },
+    ]);
+    const result = await runApplyAgent(input, client);
+    const entries = result.reviewFilled?.map(({ label, answer }) => [
+      label,
+      answer.value,
+    ]);
+    // Site-wiped Location IS restored; deliberately cleared Additional note is NOT resurrected; Marketing updates stays No (not resurrected to Yes).
+    expect(entries).toContainEqual(["Full name", "Robin Ashford"]);
+    expect(entries).toContainEqual(["Current location", "Austin, TX"]);
+    expect(entries?.some(([label]) => label === "Additional note")).toBe(false);
+    expect(entries).toContainEqual(["Marketing updates", "No"]);
+    expect(result.postSendClearedLabels).toContain("additional note");
+  },
+);
 
 test("compactResponseText strips scripts from inline HTML fragments and prefixed HTML responses while keeping visible prefix and alert text", () => {
   const inlineFragment =
@@ -13537,8 +14044,9 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
     ]);
   }
 
-  // Case 2: Blocked on auxiliary ATS tab before any fill/upload succeeds.
-  {
+  // Case 2: Blocked on the auxiliary tab, either immediately or after a
+  // keyboard-only edit and a switch back to the board.
+  for (const keyboardEdit of [false, true]) {
     const atsNewUrl = "https://ats.employer.test/o/senior-engineer/c/new";
     const formTab = {
       id: "form",
@@ -13585,10 +14093,26 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
       return Promise.resolve();
     };
 
+    input.hands.typeKeys = input.hands.fillText;
+    input.hands.switchTab = () => {
+      Object.assign(source, aggregator, {
+        tabs: [formTab, { ...source.tabs[1], active: false }],
+      });
+      return Promise.resolve({ ok: true, url: aggregatorUrl });
+    };
     const result = await runApplyAgent(
       input,
       model([
         { name: "open_tab", args: { url: atsNewUrl } },
+        ...(keyboardEdit
+          ? [
+              {
+                name: "type_keys",
+                args: { ref: "c0", text: "Alex Synthetic" },
+              },
+              { name: "switch_tab", args: { tabId: "form" } },
+            ]
+          : []),
         {
           name: "finish",
           args: {
@@ -13606,7 +14130,12 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
     );
 
     expect(result.finalUrl).toBe(atsNewUrl);
-    expect(result.reviewFilled).toEqual([]);
+    expect(result.reviewFilled?.map((entry) => entry.answer.value)).toEqual(
+      keyboardEdit ? ["Alex Synthetic"] : [],
+    );
+    expect(result.filled.map((entry) => entry.answer.value)).toEqual(
+      keyboardEdit ? ["Alex Synthetic"] : [],
+    );
     expect(result.reviewAttachments).toEqual([]);
   }
 

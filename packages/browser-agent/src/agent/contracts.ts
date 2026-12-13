@@ -151,6 +151,7 @@ export interface JobExtractor {
             | "benefits"
             | "searchRejection"
             | "needsRenderedPage"
+            | "employerPageLocation"
             | "requestedListingMatch"
           >
         >

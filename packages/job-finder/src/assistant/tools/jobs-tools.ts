@@ -1,18 +1,28 @@
 import {
+  BatchJobSourceEntrySchema,
+  BatchManageJobSourcesInputSchema,
+  jobSiteLabel,
   canonicalJobSiteUrl,
   NonEmptyStringSchema,
-  siteComparisonKey,
   type AssistantAddedSourceItem,
   type AssistantMessagePart,
   type BatchSkippedJobSite,
+  type JobDetail,
   type JobSite,
   type JobSitePage,
 } from "@nestor/contracts";
 import { z } from "zod";
-import { AssistantToolError, defineTool, json } from "../tool-kit";
+import { assistantToolParameters } from "../command-tools";
+import {
+  type AssistantHandleStore,
+  AssistantToolError,
+  defineTool,
+  json,
+} from "../tool-kit";
 import { plural } from "./format";
 import {
   detectProviderKeyForUrl,
+  type JobSourceProbeResult,
   lookupProbedJobSource,
   probeJobSources,
   providerBoardKeyForUrl,
@@ -20,7 +30,78 @@ import {
 } from "./job-source-probe";
 
 const Id = NonEmptyStringSchema.max(200);
-const MAX_SITE_LIST_PAGES = 50;
+
+const LocationsInput = z
+  .object({
+    jobIds: z
+      .array(z.number().int().positive())
+      .optional()
+      .describe(
+        "Saved job IDs. Omit to read the jobs attached to this message in their original order.",
+      ),
+  })
+  .strict();
+
+export const readJobLocationsTool = defineTool({
+  name: "read_job_locations",
+  group: "jobs",
+  description:
+    "Compare saved openings together. Returns each board location, work modes, employer location quote and source URL, the latest saved fit limit and a readPosting pointer for read_result. Omit jobIds for jobs attached to this message. Saved records can be old. Read the full listing and check current employer evidence before making a claim about hiring eligibility.",
+  parameters: assistantToolParameters(LocationsInput),
+  input: LocationsInput,
+  label: () => "Reading job locations",
+  effect: "read",
+  async execute({ jobIds }, { ports, session }) {
+    session.assertCurrent();
+    const ids = new Set(
+      jobIds ??
+        session.context?.mentions.flatMap((ref) => {
+          const id = Number(ref.id);
+          return ref.kind === "job" && Number.isSafeInteger(id) && id > 0
+            ? [id]
+            : [];
+        }),
+    );
+    const records: JobDetail[] = [];
+    const missing: number[] = [];
+    for (const id of ids) {
+      session.assertCurrent();
+      const job = await ports.readCommand("get_job", { id });
+      if (job) records.push(job);
+      else missing.push(id);
+    }
+    session.assertCurrent();
+    const source = records.length
+      ? session.handles.put(
+          "Full saved postings for location comparison",
+          records,
+        )
+      : null;
+    const jobs = records.map((job, cursor) => ({
+      id: job.id,
+      title: job.title,
+      company: job.company,
+      url: job.url,
+      seenAt: job.seenAt,
+      location: job.location,
+      workModes: job.workModes,
+      listingLocation: job.facts.listingLocation,
+      employerPosting: job.facts.employerPosting,
+      employerPageLocation: job.facts.employerPageLocation,
+      postingUrl: job.facts.applyLinkFollowedUrl ?? job.applyUrl,
+      fullListingRead: job.facts.fullListingRead,
+      savedLimit: job.fit?.limit,
+      fitStale: job.fitStale,
+      readPosting: { handle: source?.handle, cursor, limit: 1 },
+    }));
+    return {
+      summary: ids.size
+        ? `Read location evidence for ${plural(jobs.length, "saved job")}.${missing.length ? " Some jobs are no longer available." : ""}`
+        : "No job IDs supplied. Pass jobIds or attach jobs to the message.",
+      data: { jobs, missing },
+    };
+  },
+});
 
 async function readAllExistingSites(
   readCommand: (
@@ -31,7 +112,7 @@ async function readAllExistingSites(
 ): Promise<JobSite[]> {
   const sites: JobSite[] = [];
   let cursor: string | null = null;
-  for (let pageIndex = 0; pageIndex < MAX_SITE_LIST_PAGES; pageIndex += 1) {
+  for (;;) {
     signal.throwIfAborted();
     const page = await readCommand("list_sites", {
       filter: "all",
@@ -65,25 +146,110 @@ export const checkSourceTool = defineTool({
   },
 });
 
+// Board aliases can share a feed. Keep each handle's board label and
+// saved-job snapshot stable even when the same public read is reused.
+const previews = new WeakMap<
+  JobSourceProbeResult["sampleJobs"],
+  Map<string | null, ReturnType<typeof sourcePreview>>
+>();
+
+function sourcePreview(
+  {
+    sampleJobs,
+    sampleJobCount,
+    pageLinks,
+    pageControls,
+    canonicalUrl,
+  }: JobSourceProbeResult,
+  handles: AssistantHandleStore,
+  savedIds: (number | null)[],
+) {
+  function preview<T>(label: string, items: T[]) {
+    const first = items.slice(0, 8);
+    const stored = items.length ? handles.put(label, items) : null;
+    return {
+      first,
+      read: stored ? { handle: stored.handle, cursor: 0, limit: 8 } : undefined,
+      next:
+        stored && items.length > first.length
+          ? { handle: stored.handle, cursor: first.length, limit: 10 }
+          : null,
+    };
+  }
+  // Assign detail cursors in the original order before projecting a subset.
+  const rows = sampleJobs.map((job, index) => ({
+    ...job,
+    savedJobId: savedIds[index]!,
+  }));
+  const postings = rows.some((job) => job.description || job.pageContext)
+    ? handles.put(`Postings from ${canonicalUrl}`, rows)
+    : null;
+  const listings = rows.map(({ description, ...listing }, cursor) => ({
+    ...listing,
+    ...((description || listing.pageContext) && postings
+      ? { readPosting: { handle: postings.handle, cursor, limit: 1 } }
+      : {}),
+  }));
+  const jobs = preview(`Listings from ${canonicalUrl}`, listings);
+  const unsaved = listings.flatMap(
+    ({ title, company, location, postedAt, url, savedJobId, readPosting }) =>
+      url && savedJobId === null
+        ? [{ title, company, location, postedAt, url, readPosting }]
+        : [],
+  );
+  const readUnsaved = unsaved.length
+    ? {
+        handle: handles.put(
+          `Unsaved posting URLs from ${canonicalUrl}`,
+          unsaved,
+        ).handle,
+        cursor: 0,
+        limit: 20,
+      }
+    : undefined;
+  const saved = savedIds.filter((id) => id !== null).length;
+  const coverage =
+    sampleJobCount === null
+      ? null
+      : {
+          saved,
+          unsaved: unsaved.length,
+          withoutUrl: rows.length - saved - unsaved.length,
+        };
+  const links = preview(
+    `Unverified links from ${canonicalUrl}`,
+    pageLinks ?? [],
+  );
+  const controls = preview(
+    `Control labels from ${canonicalUrl}`,
+    pageControls ?? [],
+  );
+
+  return { jobs, links, controls, savedIds, coverage, readUnsaved };
+}
+
+const ProbeJobSourcesInputSchema = z
+  .object({
+    refresh: z
+      .boolean()
+      .optional()
+      .describe("Fetch these URLs again even if already read this turn."),
+    urls: z
+      .array(z.string().trim().min(1))
+      .min(1)
+      .describe(
+        "Candidate job-board or careers-page URLs to check concurrently.",
+      ),
+  })
+  .strict();
+
 export const probeJobSourcesTool = defineTool({
   name: "probe_job_sources",
   group: "jobs",
   description:
-    "Concurrently checks candidate job-board or careers-page URLs using existing public ATS feed detection (Greenhouse, Ashby, Lever, Workday, etc.) plus lightweight HTTP/HTML reachability. Returns pure factual evidence per URL (canonicalUrl, reachable, statusCode, detectedProvider, sampleJobCount, sampleTitles, sampleLocations, antiBotDetected, antiBotReason, alreadyAdded, error) so you can drop dead, 404/410 or already-added URLs before calling batch_manage_job_sources.",
-  parameters: json.object(
-    {
-      urls: json.array(
-        json.string("Candidate job-board or careers-page URL."),
-        "1 to 30 candidate URLs to probe concurrently.",
-      ),
-    },
-    ["urls"],
-  ),
-  input: z
-    .object({
-      urls: z.array(z.string().trim().min(1).max(2000)).min(1).max(30),
-    })
-    .strict(),
+    "Read public feeds and HTML. The boards index separates saved sites (including disabled) from coverage across saved jobs. For observed records, coverage counts rows by posting URL match (saved, unsaved, withoutUrl). A null count means unknown. Zero means none observed. The sampleJobCount is never a board total. Use read_result with readUnsaved for titles, locations, dates and links without saved matches, readJobs for every row in source order with savedJobId, and readPosting for full evidence. Inspect feed warnings. Feeds may ignore filters. readLinks and readControls expose unverified page links, cards, frames and controls. Check vacancies and hiring scope. Successful public reads are reused this turn unless refresh is true. Saved matches are checked each call.",
+  parameters: assistantToolParameters(ProbeJobSourcesInputSchema),
+  input: ProbeJobSourcesInputSchema,
   label: (args) => {
     const count = Array.isArray(args.urls) ? args.urls.length : 0;
     return count > 0
@@ -97,105 +263,167 @@ export const probeJobSourcesTool = defineTool({
       (name, query) => ports.readCommand(name, query),
       session.signal,
     );
+    const byUrl = new Map(
+      existingSites.map(({ id, label, url, enabled }) => [
+        url,
+        { id, label, url, enabled },
+      ]),
+    );
     const results = await probeJobSources({
       urls: input.urls,
+      turn: session,
+      refresh: input.refresh,
       existingSiteUrls: existingSites.map((site) => site.url),
       signal: session.signal,
     });
-    rememberProbedJobSources(session.conversationId, results);
+    session.assertCurrent();
+    // Only look up published posting URLs. A board, a link on its page and a
+    // missing URL say nothing about whether a particular job was saved.
+    const urls = new Set<string>();
+    for (const { sampleJobs } of results)
+      for (const { url } of sampleJobs) if (url) urls.add(url);
+    const matches = urls.size
+      ? await ports.readCommand("saved_jobs_by_url", { urls: [...urls] })
+      : [];
+    session.assertCurrent();
+    const saved = new Map(matches.map(({ url, id }) => [url, id]));
+    rememberProbedJobSources(session.handles, results);
     const reachableCount = results.filter((item) => item.reachable).length;
     const alreadyAddedCount = results.filter(
       (item) => item.alreadyAdded,
     ).length;
-    const unreachableCount = results.length - reachableCount;
+    const challengedCount = results.filter(
+      (item) => item.antiBotDetected,
+    ).length;
+    const failedCount = results.length - reachableCount;
+    const views = results.map((item) => {
+      const boards =
+        previews.get(item.sampleJobs) ??
+        new Map<string | null, ReturnType<typeof sourcePreview>>();
+      const prior = boards.get(item.canonicalUrl);
+      const ids = item.sampleJobs.map(({ url }) =>
+        url ? (saved.get(url) ?? null) : null,
+      );
+      if (prior && ids.every((id, i) => prior.savedIds[i] === id)) return prior;
+      const view = sourcePreview(item, session.handles, ids);
+      boards.set(item.canonicalUrl, view);
+      previews.set(item.sampleJobs, boards);
+      return view;
+    });
+    const reused = results.filter((item) => item.reusedThisTurn).length;
     const summaryParts = [
-      `Probed ${plural(results.length, "candidate URL")}: ${reachableCount} reachable`,
+      `Probed ${plural(results.length, "candidate URL")}: ${reachableCount} successful responses`,
+      ...(reused ? [`${reused} reused this turn`] : []),
       ...(alreadyAddedCount > 0 ? [`${alreadyAddedCount} already added`] : []),
-      ...(unreachableCount > 0 ? [`${unreachableCount} unreachable`] : []),
+      ...(failedCount > 0 ? [`${failedCount} unsuccessful`] : []),
+      ...(challengedCount > 0
+        ? [`${challengedCount} with challenge markers`]
+        : []),
     ];
     return {
       summary: `${summaryParts.join(", ")}.`,
-      data: { results },
+      data: {
+        // Keep the board index before the previews so even a paged response
+        // exposes direct reads for boards beyond the first chunk of JSON.
+        boards: results.map((item, i) => {
+          const { jobs, links, controls, coverage, readUnsaved } = views[i]!;
+          return {
+            url: item.url,
+            ...(item.canonicalUrl && item.canonicalUrl !== item.url
+              ? { canonicalUrl: item.canonicalUrl }
+              : {}),
+            reusedThisTurn: !!item.reusedThisTurn,
+            alreadyAdded: item.alreadyAdded,
+            ...(item.alreadyAdded
+              ? { existing: item.existingUrls.map((url) => byUrl.get(url)) }
+              : {}),
+            sampleJobCount: item.sampleJobCount,
+            coverage,
+            readUnsaved,
+            readJobs: jobs.read,
+            readLinks: links.read,
+            readControls: controls.read,
+          };
+        }),
+        results: results.map(
+          (
+            {
+              pageLinks,
+              pageControls,
+              existingUrls,
+              sampleTitles,
+              sampleLocations,
+              ...result
+            },
+            i,
+          ) => {
+            const { jobs, links, controls, coverage } = views[i]!;
+            return {
+              ...result,
+              coverage,
+              distinctSampleTitles: sampleTitles.length,
+              distinctSampleLocations: sampleLocations.length,
+              existing: existingUrls.map((url) => byUrl.get(url)),
+              sampleJobs: jobs.first,
+              nextRead: jobs.next,
+              ...(pageLinks?.length
+                ? { pageLinks: links.first, nextLinks: links.next }
+                : {}),
+              ...(pageControls?.length
+                ? { pageControls: controls.first, nextControls: controls.next }
+                : {}),
+            };
+          },
+        ),
+      },
     };
   },
 });
 
-const BatchSourceInputSchema = z
-  .object({
-    url: z.string().trim().min(1).max(2000),
-    label: z.string().trim().min(1).max(300).optional(),
-    reason: z.string().trim().min(1).max(500).optional(),
-    region: z.string().trim().min(1).max(160).optional(),
-  })
-  .strict();
-
-const BatchManageJobSourcesToolInputSchema = z
-  .object({
-    action: z.enum(["add", "remove"]),
-    sources: z.array(BatchSourceInputSchema).max(50).default([]),
-    batchId: Id.optional(),
-    requestSummary: z.string().trim().min(1).max(500).optional(),
-  })
-  .strict()
-  .superRefine((value, ctx) => {
-    if (value.action === "add" && value.sources.length === 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["sources"],
-        message: "Provide at least one source URL when action is add.",
-      });
-    }
-    if (
-      value.action === "remove" &&
-      value.sources.length === 0 &&
-      !value.batchId
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["sources"],
-        message: "Provide source URLs or a batchId when action is remove.",
-      });
-    }
-  });
+const BatchManageJobSourcesToolInputSchema =
+  BatchManageJobSourcesInputSchema.omit({ addedBy: true })
+    .extend({
+      sources: z
+        .array(BatchJobSourceEntrySchema.omit({ provider: true }))
+        .default([])
+        .describe(
+          "Give public URLs with labels, reasons and regions. Required for add. For remove, give URLs or a batchId.",
+        ),
+      batchId: BatchManageJobSourcesInputSchema.shape.batchId.describe(
+        "Use a prior batchId to remove that batch or a subset of it.",
+      ),
+      requestSummary:
+        BatchManageJobSourcesInputSchema.shape.requestSummary.describe(
+          "The person's request, saved with the added sites.",
+        ),
+    })
+    .superRefine((value, ctx) => {
+      if (value.action === "add" && value.sources.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["sources"],
+          message: "Provide at least one source URL when action is add.",
+        });
+      }
+      if (
+        value.action === "remove" &&
+        value.sources.length === 0 &&
+        !value.batchId
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["sources"],
+          message: "Provide source URLs or a batchId when action is remove.",
+        });
+      }
+    });
 
 export const batchManageJobSourcesTool = defineTool({
   name: "batch_manage_job_sources",
   group: "jobs",
   description:
-    "Idempotently adds or removes a batch of job sites in Profile > Job sites. Call only when the person explicitly asked to find, add or remove job sites. Deduplicates against existing sites without altering them, tags added sites with assistant provenance and batchId, and attaches a reversible Added Sources card with per-site Remove and 1-click Undo batch.",
-  parameters: json.object(
-    {
-      action: json.enumOf(
-        ["add", "remove"],
-        "Whether to add new job sites or remove existing ones.",
-      ),
-      sources: json.array(
-        json.object(
-          {
-            url: json.string("Public http/https board or careers-page URL."),
-            label: json.string(
-              "Short display name (e.g. company or board name).",
-            ),
-            reason: json.string(
-              "Short factual reason this site fits the request.",
-            ),
-            region: json.string(
-              "Optional region or remote scope (e.g. Remote, Berlin, EU).",
-            ),
-          },
-          ["url"],
-        ),
-        "Job sources to add or remove. Optional for action=remove when batchId is provided.",
-      ),
-      batchId: json.string(
-        "Optional batch identifier. Reuse an earlier batchId to remove a whole added batch.",
-      ),
-      requestSummary: json.string(
-        "Short summary of what the person asked for (stored as provenance).",
-      ),
-    },
-    ["action"],
-  ),
+    "Adds enabled job sites or removes sites when the person asks for that change. Research or recommendations alone stay read-only. Adds preserve existing sites, record reasons and return a card with per-site removal and batch Undo. Remove by URL, by batchId, or by both to scope removal to matching URLs in that batch. Saved jobs remain.",
+  parameters: assistantToolParameters(BatchManageJobSourcesToolInputSchema),
   input: BatchManageJobSourcesToolInputSchema,
   label: (args) =>
     args.action === "remove" ? "Removing job sites" : "Adding job sites",
@@ -209,10 +437,6 @@ export const batchManageJobSourcesTool = defineTool({
     }
     session.assertCurrent();
 
-    const probedByKey = new Map<
-      string,
-      { detectedProvider: string | null; sampleJobCount: number | null }
-    >();
     const preSkippedProviderDuplicates: BatchSkippedJobSite[] = [];
     const seenBoardKeys = new Map<
       string,
@@ -232,7 +456,7 @@ export const batchManageJobSourcesTool = defineTool({
     }
 
     const enrichedSources = input.sources.flatMap((source) => {
-      const probed = lookupProbedJobSource(session.conversationId, source.url);
+      const probed = lookupProbedJobSource(session.handles, source.url);
       const canonical = canonicalJobSiteUrl(source.url);
       const detectedProvider =
         probed?.detectedProvider ??
@@ -252,15 +476,9 @@ export const batchManageJobSourcesTool = defineTool({
           }
           seenBoardKeys.set(boardKey, {
             id: null,
-            label: source.label?.trim() || canonical,
+            label: source.label ?? jobSiteLabel(canonical),
           });
         }
-      }
-      if (canonical) {
-        probedByKey.set(siteComparisonKey(canonical), {
-          detectedProvider,
-          sampleJobCount: probed?.sampleJobCount ?? null,
-        });
       }
       return [
         {
@@ -272,6 +490,7 @@ export const batchManageJobSourcesTool = defineTool({
       ];
     });
 
+    session.assertCurrent();
     const result =
       input.action === "add" && enrichedSources.length === 0
         ? {
@@ -304,7 +523,7 @@ export const batchManageJobSourcesTool = defineTool({
       ];
       const addedItems: AssistantAddedSourceItem[] = result.added.map(
         (site) => {
-          const cached = probedByKey.get(siteComparisonKey(site.url));
+          const cached = lookupProbedJobSource(session.handles, site.url);
           const detectedProvider =
             site.provider ??
             cached?.detectedProvider ??
@@ -353,7 +572,7 @@ export const batchManageJobSourcesTool = defineTool({
             before: null,
             after: `${site.label} (${site.url})`,
             index: null,
-            label: site.label,
+            label: site.label.slice(0, 160),
           })),
         });
         receiptId = recorded.receipt.id;
@@ -411,7 +630,7 @@ export const batchManageJobSourcesTool = defineTool({
           before: `${site.label} (${site.url})`,
           after: null,
           index: null,
-          label: site.label,
+          label: site.label.slice(0, 160),
         })),
       });
       receiptId = recorded.receipt.id;
@@ -434,6 +653,7 @@ export const batchManageJobSourcesTool = defineTool({
 });
 
 export const jobsTools = [
+  readJobLocationsTool,
   checkSourceTool,
   probeJobSourcesTool,
   batchManageJobSourcesTool,

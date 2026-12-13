@@ -268,10 +268,8 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       screen.getByText(/Emphasize Rust and Kubernetes leadership/),
     ).toBeTruthy();
     expect(
-      screen.getByText(
-        "Tailored around Kubernetes, Rust while keeping your quantified result.",
-      ),
-    ).toBeTruthy();
+      screen.queryByText(/while keeping your quantified result/),
+    ).toBeNull();
 
     // Quick inline edit of a bullet updates the draft directly.
     fireEvent.click(screen.getByRole("button", { name: "Edit bullet" }));
@@ -310,6 +308,159 @@ describe("Changed from your base diff review & Regenerate with note", () => {
         (bullet) => bullet.text === "Rust",
       )?.included,
     ).toBe(false);
+  });
+
+  it("shows the writer's exact sources, distinguishes edits, and quotes a line for revision", async () => {
+    const draft = buildAnnotatedDraft();
+    const bullet = draft.sections[1]!.entries[0]!.bullets[0]!;
+    const original = bullet.text;
+    draft.writerReview = {
+      lastRevision: [
+        {
+          fieldId: "bullet_1",
+          before: "My earlier revision.",
+          after: original,
+        },
+      ],
+      lines: [
+        {
+          fieldId: bullet.id,
+          writtenText: original,
+          inferred: true,
+          jobRefs: ["responsibilities:0"],
+          evidenceRefs: ["fact", "missing"],
+        },
+      ],
+      sources: [
+        {
+          id: "job:responsibilities:0",
+          label: "Responsibility",
+          text: "Manage the control plane.",
+        },
+        {
+          id: "fact",
+          label: "Acme Cloud",
+          text: "Reduced latency with retries.",
+        },
+      ],
+    };
+    const onRegenerate = vi.fn();
+    const panel = () => (
+      <ResumeDiffPanel
+        draft={draft}
+        disabled={false}
+        regenerating={false}
+        onChange={vi.fn()}
+        onRegenerateWithNote={onRegenerate}
+      />
+    );
+    const view = render(panel());
+    expect(screen.getByText("Last revision · 1 field changed")).toBeTruthy();
+    expect(screen.getByText("Before · My earlier revision.")).toBeTruthy();
+    expect(screen.getByText(`After · ${original}`)).toBeTruthy();
+    fireEvent.click(screen.getByText("Writer sources · AI inference"));
+    expect(screen.getByText("Manage the control plane.")).toBeTruthy();
+    expect(screen.getByText("Reduced latency with retries.")).toBeTruthy();
+    expect(screen.getByText("Source unavailable")).toBeTruthy();
+    const row = screen.getByText(original).closest("[data-diff-bullet]")!;
+    fireEvent.click(
+      within(row as HTMLElement).getByRole("button", {
+        name: "Request a revision",
+      }),
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("Rewrite note");
+    expect(input.value).toContain(original);
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, {
+      target: { value: input.value + "keep the original scope." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Revise draft" }));
+    expect(onRegenerate).toHaveBeenCalledWith(
+      expect.stringContaining(original),
+    );
+    await waitFor(() => expect(input.value).toBe(""));
+    bullet.text = "Manually corrected.";
+    view.rerender(
+      <ResumeDiffPanel
+        draft={{ ...draft }}
+        disabled={false}
+        regenerating={false}
+        onChange={vi.fn()}
+        onRegenerateWithNote={onRegenerate}
+      />,
+    );
+    expect(
+      screen.getByText("Original writer sources · AI inference"),
+    ).toBeTruthy();
+    expect(screen.getByText("Earlier wording")).toBeTruthy();
+    expect(screen.getByText(original)).toBeTruthy();
+  });
+
+  it("shows citations on revised fields without a base comparison", () => {
+    const draft = buildAnnotatedDraft();
+    const fieldId = "entry_1:title";
+    draft.writerReview = {
+      lastRevision: [{ fieldId, before: "Engineer", after: "Senior Engineer" }],
+      lines: [
+        {
+          fieldId,
+          writtenText: "Senior Engineer",
+          evidenceRefs: ["role"],
+          jobRefs: [],
+          inferred: false,
+        },
+      ],
+      sources: [
+        { id: "role", label: "Acme", text: "Promoted to Senior Engineer." },
+      ],
+    };
+    const { container } = render(
+      <ResumeDiffPanel
+        draft={draft}
+        onChange={vi.fn()}
+        disabled={false}
+        regenerating={false}
+        onRegenerateWithNote={vi.fn()}
+      />,
+    );
+    const revision = within(
+      container.querySelector<HTMLElement>("[data-last-resume-revision]")!,
+    );
+    fireEvent.click(revision.getByText("Writer sources"));
+    expect(revision.getByText("Promoted to Senior Engineer.")).toBeTruthy();
+  });
+
+  it("keeps cleared values restorable and shows the exact wording Restore will bring back", () => {
+    const draft = buildAnnotatedDraft();
+    draft.identity!.headline = null;
+    draft.sections[0]!.text = null;
+    const bullet = draft.sections[1]!.entries[0]!.bullets[0]!;
+    bullet.included = false;
+    const change = vi.fn<(next: ResumeDraft) => void>();
+    render(
+      <ResumeDiffPanel
+        draft={draft}
+        onChange={change}
+        disabled={false}
+        regenerating={false}
+        onRegenerateWithNote={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Headline cleared")).toBeTruthy();
+    expect(screen.getByText("Summary cleared")).toBeTruthy();
+    expect(screen.getByText(bullet.text)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Use base headline" }));
+    expect(change.mock.calls[0]![0].identity?.headline).toBe(
+      "Senior Backend Engineer",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use base summary" }));
+    expect(change.mock.calls[1]![0].sections[0]!.text).toBe(
+      "Backend engineer building web APIs and services.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore bullet" }));
+    expect(
+      change.mock.calls[2]![0].sections[1]!.entries[0]!.bullets[0],
+    ).toMatchObject({ text: bullet.text, included: true });
   });
 
   it("saves the rewrite note onto draft_json and invokes rewrite_resume on Regenerate with note", async () => {
@@ -369,11 +520,17 @@ describe("Changed from your base diff review & Regenerate with note", () => {
           run: vi.fn((name: string, input: unknown) => {
             resumeCalls.push({ name, input });
             if (name === "get_resume") {
-              return Promise.resolve({ job, resume: storedResume, templates: [] });
+              return Promise.resolve({
+                job,
+                resume: storedResume,
+                templates: [],
+              });
             }
             return Promise.resolve(storedResume);
           }),
-          preview: vi.fn(() => Promise.resolve({ html: "<div/>", pageCount: 1 })),
+          preview: vi.fn(() =>
+            Promise.resolve({ html: "<div/>", pageCount: 1 }),
+          ),
         },
       },
     });
@@ -390,6 +547,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       saveError: null,
       preview: { html: "<main>Preview</main>", pageCount: 1 },
       previewError: null,
+      redraw: vi.fn(),
       loadError: null,
       edit: vi.fn(),
       flush,
@@ -422,7 +580,7 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       target: { value: "Keep it to one page and highlight on-call scale" },
     });
     fireEvent.click(
-      within(diffAside).getByRole("button", { name: "Regenerate with note" }),
+      within(diffAside).getByRole("button", { name: "Revise draft" }),
     );
 
     await waitFor(() => {
@@ -517,13 +675,18 @@ describe("Changed from your base diff review & Regenerate with note", () => {
               ),
           },
           resumes: {
-            run: (name: string, input: JobListQueryInput & { jobId: number }) => {
+            run: (
+              name: string,
+              input: JobListQueryInput & { jobId: number },
+            ) => {
               if (name === "list_shortlisted")
                 return Promise.resolve(reads.list(input));
               if (name === "approve_resume") return approve(input.jobId);
               return Promise.resolve(reads.get(input.jobId));
             },
-            preview: vi.fn(() => Promise.resolve({ html: "<div/>", pageCount: 1 })),
+            preview: vi.fn(() =>
+              Promise.resolve({ html: "<div/>", pageCount: 1 }),
+            ),
           },
           jobFinder: {
             applyJobs,
@@ -556,15 +719,24 @@ describe("Changed from your base diff review & Regenerate with note", () => {
         name: /Engineer/,
       });
       const firstJobId = Number(
-        firstTitle.closest("[data-job-detail-id]")!.getAttribute(
-          "data-job-detail-id",
-        ),
+        firstTitle
+          .closest("[data-job-detail-id]")!
+          .getAttribute("data-job-detail-id"),
       );
       expect(
         screen.getByRole("button", { name: "Approve & apply" }),
       ).toBeTruthy();
 
-      // Cmd+Enter approves AND queues Apply, then opens the next job.
+      // The keyboard shortcut belongs to the open editor. Checking a
+      // different row must not approve it or send its application.
+      const secondJobId = ids.find((id) => id !== firstJobId)!;
+      const list = screen.getByRole("region", { name: "Resumes to review" });
+      fireEvent.click(within(list).getByRole("button", { name: "Select" }));
+      fireEvent.click(
+        within(list).getByRole("checkbox", {
+          name: `Select ${store.getJob(secondJobId)!.title}`,
+        }),
+      );
       fireEvent.keyDown(window, { key: "Enter", metaKey: true });
 
       await waitFor(() => {
@@ -576,7 +748,8 @@ describe("Changed from your base diff review & Regenerate with note", () => {
       expect(applications.forJobs([firstJobId])[0]?.state).toBe("queued");
 
       // Clicking "Approve & apply" on the next job does the same.
-      const secondJobId = ids.find((id) => id !== firstJobId)!;
+      expect(applications.forJobs([secondJobId])).toEqual([]);
+      expect(resumes.get(secondJobId)?.approvedAt).toBeNull();
       await waitFor(() => {
         expect(
           document

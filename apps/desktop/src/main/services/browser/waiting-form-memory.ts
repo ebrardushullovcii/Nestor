@@ -1,15 +1,49 @@
 import type { WaitingFormMemory } from "@nestor/contracts";
 
-// Opening a closed waiting page refills it without sending, so only the most
-// recently prepared or opened pages waiting on the person (Ready or Needs
-// you) stay live; the rest close as soon as they settle. The Speed setting
-// sets how many. A real board's form uses about 200 MiB working set, so the
-// budget is that much per live page. Both are reclamation targets, not
-// admission gates: waiting pages do not consume working slots.
+// Only inactive waiting pages with durable recoverable state (never post-send
+// verification / uncertain-send tabs or unrecoverable paused handoffs) may be
+// reclaimed to keep waiting-form memory bounded. The Speed setting sets how
+// many live waiting pages stay open. A real board's form uses about 200 MiB
+// working set, so the budget is that much per live page. Both are reclamation
+// targets, not admission gates: waiting pages do not consume working slots.
 export const MAX_LIVE_WAITING_FORMS = 3;
 export const WAITING_FORM_BUDGET_PER_PAGE = 200 * 1024 * 1024;
 export const WAITING_FORM_MEMORY_BUDGET =
   MAX_LIVE_WAITING_FORMS * WAITING_FORM_BUDGET_PER_PAGE;
+
+export interface WaitingFormReclaimEligibility {
+  /** Execution state of the waiting page (`ready`, `paused`, `failed`, etc.). */
+  state: string;
+  /** Recorded or observed send outcome on this attempt (`outcome_uncertain`, `submitted`, etc.). */
+  sendOutcome?: string | null;
+  /** True when the tab is waiting on a post-send email/code verification step or holds a consumed send. */
+  hasPostSendVerification?: boolean;
+  /** True when the tab is paused on a live site blocker (sign-in, CAPTCHA, MFA, manual step, upload repair). */
+  hasUnrecoverableBlocker?: boolean;
+  /** True when durable recoverable state (exact snapshot or persisted review/prepared snapshot) exists. */
+  hasRecoverableState: boolean;
+}
+
+/**
+ * Waiting-form reclamation closes an inactive page only when closing it cannot
+ * lose a post-send verification / uncertain-send tab or a paused tab without
+ * durable recoverable state. Inactive pages with durable recoverable state
+ * remain reclaimable so waiting-form memory stays bounded.
+ */
+export function canReclaimWaitingForm(
+  input: WaitingFormReclaimEligibility,
+): boolean {
+  if (input.hasPostSendVerification) return false;
+  if (
+    input.sendOutcome === "outcome_uncertain" ||
+    input.sendOutcome === "submitted"
+  ) {
+    return false;
+  }
+  if (input.hasUnrecoverableBlocker) return false;
+  if (!input.hasRecoverableState) return false;
+  return input.state === "ready" || input.state === "paused";
+}
 
 export function measureWaitingFormMemory(input: {
   recordedAt: string;

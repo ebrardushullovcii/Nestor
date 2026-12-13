@@ -514,6 +514,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
       const apiMode = validatedOptions.apiMode ?? "chat_completions";
       const payload = await performModelRequest({
         purpose: "resume_visual_analysis",
+        signal: input.signal,
         url: buildModelUrl(validatedOptions.baseUrl, apiMode),
         // Same conversation key as the text stages of this import: the
         // gateway routes one import's requests together, and OpenCode Go
@@ -684,10 +685,12 @@ export function createOpenAiCompatibleResumeVisionProvider(
       return status;
     },
     async extractResumeVision(input) {
+      input.signal?.throwIfAborted();
       const fallback = createDeterministicResumeVisionProvider(
         "Deterministic fallback ran alongside the configured resume vision provider.",
       );
       const fallbackResult = await fallback.extractResumeVision(input);
+      input.signal?.throwIfAborted();
 
       if (!validatedOptions || input.visionArtifact.pages.length === 0) {
         return fallbackResult;
@@ -711,6 +714,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
       try {
         for (const batch of pageBatches(visiblePages, maxPagesPerBatch)) {
           const payload = await fetchVisionJson(batch, input);
+          input.signal?.throwIfAborted();
           const record =
             payload && typeof payload === "object" && !Array.isArray(payload)
               ? (payload as Record<string, unknown>)
@@ -779,6 +783,7 @@ export function createOpenAiCompatibleResumeVisionProvider(
           fallbackUsed: false,
         });
       } catch (error) {
+        input.signal?.throwIfAborted();
         const message =
           error instanceof Error
             ? error.message

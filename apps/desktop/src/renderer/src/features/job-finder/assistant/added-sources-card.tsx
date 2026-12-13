@@ -1,9 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ExternalLink, Info, RotateCcw, Trash2 } from "lucide-react";
+import {
+  Check,
+  ExternalLink,
+  Info,
+  RotateCcw,
+  Search,
+  Trash2,
+} from "lucide-react";
 import type { AssistantMessagePart } from "@nestor/contracts";
 
 import { Disclosure } from "@renderer/components/ui/disclosure";
+import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
+import { searchSelectedSites } from "./search-selected-sites";
+import { sourceReviewHref } from "../lib/job-finder-route-hrefs";
+import {
+  describeFailure,
+  TECHNICAL_DETAILS_LABEL,
+  type FailureDescription,
+} from "../lib/describe-failure";
 import type { AssistantPartActions } from "./assistant-message-parts";
 
 type AddedSourcesPart = Extract<
@@ -48,10 +63,14 @@ export function AddedSourcesCard(props: {
   const [rowUndoIds, setRowUndoIds] = useState<ReadonlyMap<number, number>>(
     () => new Map(),
   );
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | FailureDescription | null>(null);
 
-  const checkSitesRef = useRef(actions.onCheckSitesExist);
-  checkSitesRef.current = actions.onCheckSitesExist;
+  const [starting, setStarting] = useState(false);
+  const [enabledIds, setEnabledIds] = useState<ReadonlySet<number> | null>(
+    null,
+  );
+  const checkSitesRef = useRef(actions.onReadSites);
+  checkSitesRef.current = actions.onReadSites;
   const addedIdsKey = part.added.map((item) => item.id).join(",");
 
   useEffect(() => {
@@ -61,17 +80,21 @@ export function AddedSourcesCard(props: {
     }
     const siteIds = part.added.map((item) => item.id);
     let live = true;
+    let revision = 0;
     const syncExistence = () => {
+      const request = ++revision;
       void checkSites(siteIds)
-        .then((existingIds) => {
-          if (!live) return;
-          const missing = new Set<number>();
-          for (const id of siteIds) {
-            if (!existingIds.has(id)) missing.add(id);
-          }
-          setRemovedIds(missing);
+        .then((sites) => {
+          if (!live || request !== revision) return;
+          setRemovedIds(new Set(siteIds.filter((id) => !sites.has(id))));
+          setEnabledIds(new Set(siteIds.filter((id) => sites.get(id))));
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (live && request === revision) {
+            setEnabledIds(null);
+            setNote("Could not read Job sites. Check your sites in Profile.");
+          }
+        });
     };
     syncExistence();
     const stop = window.nestor?.jobs?.onChange((change) => {
@@ -85,6 +108,26 @@ export function AddedSourcesCard(props: {
 
   const undone = part.status === "undone";
   const partiallyUndone = part.status === "partially_undone";
+  const searchIds = part.added
+    .map((item) => item.id)
+    .filter((id) => enabledIds?.has(id) && !removedIds.has(id));
+  const searchAdded = async () => {
+    if (undone || !searchIds.length || starting || !actions.onReadSites) return;
+    setStarting(true);
+    setNote(null);
+    try {
+      setNote(
+        await searchSelectedSites(
+          part.added.filter((site) => searchIds.includes(site.id)),
+          actions,
+        ),
+      );
+    } catch (error) {
+      setNote(describeFailure(error, { action: "start the search" }));
+    } finally {
+      setStarting(false);
+    }
+  };
   const allIndividuallyRemoved =
     part.added.length > 0 &&
     part.added.every((item) => removedIds.has(item.id));
@@ -208,7 +251,7 @@ export function AddedSourcesCard(props: {
           <button
             className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-button) border border-(--control-border) px-2 py-1 text-xs font-medium text-foreground outline-none hover:bg-secondary focus-ring disabled:opacity-50"
             data-assistant-undo-batch
-            disabled={undoBusy || removingIds.size > 0}
+            disabled={starting || undoBusy || removingIds.size > 0}
             onClick={() => {
               const receiptId = part.receiptId;
               if (!receiptId) return;
@@ -265,6 +308,9 @@ export function AddedSourcesCard(props: {
                     >
                       {item.label}
                     </span>
+                    {!isRemoved && enabledIds && !enabledIds.has(item.id) ? (
+                      <span className="text-xs text-muted-foreground">Off</span>
+                    ) : null}
                     <span className="inline-flex shrink-0 items-center rounded-full border border-(--control-border) bg-(--surface-panel) px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                       {feedType}
                     </span>
@@ -291,7 +337,7 @@ export function AddedSourcesCard(props: {
                     aria-label={`Remove ${item.label}`}
                     className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-button) px-2 py-1 text-xs font-medium text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-ring disabled:opacity-50"
                     data-remove-source={item.id}
-                    disabled={undoBusy || isRemoving}
+                    disabled={starting || undoBusy || isRemoving}
                     onClick={() => void removeOne(item.id, item.label)}
                     type="button"
                   >
@@ -304,7 +350,7 @@ export function AddedSourcesCard(props: {
                   <button
                     aria-label={`Undo removing ${item.label}`}
                     className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-button) px-2 py-1 text-xs font-medium text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-ring disabled:opacity-50"
-                    disabled={undoBusy || isRemoving}
+                    disabled={starting || undoBusy || isRemoving}
                     onClick={() =>
                       void restoreOne(item.id, rowUndoId, item.label)
                     }
@@ -351,6 +397,32 @@ export function AddedSourcesCard(props: {
         )
       ) : null}
 
+      {part.added.length ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {!undone && searchIds.length ? (
+            <Button
+              disabled={undoBusy || removingIds.size > 0}
+              pending={starting}
+              onClick={() => void searchAdded()}
+              size="toolbar"
+              type="button"
+            >
+              <Search aria-hidden="true" />
+              Search{" "}
+              {searchIds.length === 1
+                ? "this site"
+                : `these ${searchIds.length} sites`}
+            </Button>
+          ) : null}
+          <button
+            className="text-left text-xs font-medium text-(--link) hover:underline focus-ring"
+            onClick={() => actions.onOpenRoute(sourceReviewHref(part.added))}
+            type="button"
+          >
+            Review saved jobs in Found · All dates
+          </button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
@@ -366,8 +438,18 @@ export function AddedSourcesCard(props: {
           aria-live="polite"
           className={cn("text-xs text-muted-foreground", !note && "sr-only")}
         >
-          {note ?? ""}
+          {typeof note === "string" ? note : note?.userMessage}
         </p>
+        {note && typeof note !== "string" && note.technicalDetails ? (
+          <details className="min-w-0 text-xs text-muted-foreground">
+            <summary className="cursor-pointer">
+              {TECHNICAL_DETAILS_LABEL}
+            </summary>
+            <p className="whitespace-pre-wrap break-words">
+              {note.technicalDetails}
+            </p>
+          </details>
+        ) : null}
       </div>
     </div>
   );

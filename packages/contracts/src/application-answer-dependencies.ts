@@ -10,6 +10,7 @@ export const ApplicationAnswerDependenciesSchema = z.object({
   form: z.array(
     z.object({
       key: z.string().min(1),
+      country: z.string().optional(),
       prompt: z.string().min(1),
       reusePrompt: z.boolean(),
       kind: CandidateAnswerKindSchema.default("other"),

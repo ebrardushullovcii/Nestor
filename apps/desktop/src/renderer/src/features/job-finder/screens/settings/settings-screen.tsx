@@ -36,11 +36,15 @@ import {
   useSettingsDirtySections,
 } from "./settings-dirty-sections";
 import { SettingsApplyingWritingSection } from "./settings-applying-writing-section";
+import { SettingsLeaveGuard } from "./settings-leave-guard";
 import { SettingsRuntimeSummary } from "./settings-runtime-summary";
 import { focusSettingsSection } from "./settings-section-anchor";
 import { SettingsSupportControls } from "./settings-support-controls";
 import { SettingsUnsavedChangesBar } from "./settings-unsaved-changes-bar";
 import { SettingsWorkspaceControls } from "./settings-workspace-controls";
+
+export const SETTINGS_PAGE_DESCRIPTION =
+  "Most settings save as you go: a choice when you pick it, typed text when you pause or leave the field. AI provider and key changes apply when you save them.";
 
 // `Application authority` was product vocabulary, not user vocabulary.
 // The boundary and every permission it describes are
@@ -190,6 +194,19 @@ export function SettingsScreen(props: {
   );
   const location = useLocation();
   const { dirtySections, registry } = useSettingsDirtySections();
+  const [isResettingWorkspace, setIsResettingWorkspace] = useState(false);
+
+  const handleResetWorkspace = async () => {
+    setIsResettingWorkspace(true);
+    try {
+      const result = await onResetWorkspace();
+      if (result === false) setIsResettingWorkspace(false);
+      return result;
+    } catch (error) {
+      setIsResettingWorkspace(false);
+      throw error;
+    }
+  };
 
   useLayoutEffect(() => {
     // A hash names a whole section or one group inside it (Find jobs links to
@@ -368,12 +385,16 @@ export function SettingsScreen(props: {
         } as CSSProperties
       }
     >
+      <SettingsLeaveGuard
+        bypass={isResettingWorkspace}
+        dirtySections={dirtySections}
+      />
+
       <PageHeaderStack
-        // The save model, said once and the same as Profile's: every pick
-        // and switch saves the moment it changes, typed text when the person
-        // pauses or leaves the field (and when Settings closes). A Save
-        // button appears only to retry a save that failed.
-        description="Everything saves as you go: a choice when you pick it, typed text when you pause or leave the field."
+        // Honest save model: most choices save the moment they change and
+        // typed text saves on pause/blur/close; AI provider and key edits stay
+        // pending until explicitly saved (never auto-switched).
+        description={SETTINGS_PAGE_DESCRIPTION}
         title="Settings"
       />
 
@@ -460,6 +481,7 @@ export function SettingsScreen(props: {
       <SettingsDirtySectionsProvider registry={registry}>
         <section
           aria-labelledby="settings-ai-behavior-heading"
+          data-settings-first-section
           className="scroll-mt-(--settings-subnav-offset) min-w-0"
           id="settings-ai-behavior"
           tabIndex={-1}
@@ -583,7 +605,7 @@ export function SettingsScreen(props: {
           <h2 className="sr-only" id="settings-danger-zone-heading">
             Delete everything
           </h2>
-          <SettingsWorkspaceControls onResetWorkspace={onResetWorkspace} />
+          <SettingsWorkspaceControls onResetWorkspace={handleResetWorkspace} />
         </section>
       </SettingsDirtySectionsProvider>
 

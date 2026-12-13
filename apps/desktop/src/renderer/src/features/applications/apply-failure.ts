@@ -12,12 +12,13 @@ import { classifyFailure } from "@renderer/features/job-finder/lib/describe-fail
 export function applyFailureCause(reason: string | null | undefined): string {
   const text = reason?.trim() ?? "";
   if (!text) return GENERIC;
-  if (PAGE_NOT_OPENED.test(text)) return "Apply couldn’t open this job’s page.";
-  const kind = classifyFailure(text);
-  const known = KIND_CAUSE[kind];
-  if (known) return known;
   // A domain or URL in a recorded stop is part of the sentence.
   const first = text.split(/(?<=[.!?])\s+|\n/u, 1)[0]!.trim();
+  if (PAGE_NOT_OPENED.test(first)) return "Apply couldn’t open this job’s page.";
+  // A timeout can be the model or a form control. A missing file needn't
+  // be a resume, and a missing record needn't be the employer's page.
+  const known = KIND_CAUSE[classifyFailure(first)];
+  if (known) return known;
   return /[.!?…]["”]?$/u.test(first) ? first : `${first}.`;
 }
 
@@ -33,10 +34,8 @@ const PAGE_NOT_OPENED =
 
 const KIND_CAUSE: Partial<Record<ReturnType<typeof classifyFailure>, string>> =
   {
-    offline: "Apply couldn’t reach the internet.",
-    timed_out: "The job’s page took too long, so Apply stopped.",
-    site_blocked: "The job site wouldn’t let Apply continue.",
+    offline: "Apply couldn’t connect.",
+    timed_out: "Apply timed out.",
     paused: "Work was paused before Apply finished.",
-    file_missing: "Apply couldn’t find your resume file.",
-    not_found: "Apply couldn’t find this job’s page.",
+    file_missing: "Apply couldn’t open a file.",
   };

@@ -423,6 +423,28 @@ test("lookupKnownPostingsInStore matches db send-ledger rowOrder tie-break, reje
   }
 });
 
+test("a locked role does not suppress a different role using its application form", () => {
+  const store = openStore();
+  try {
+    const form = "https://forms.test/f/xy42";
+    const job = baseJob({ applyUrl: form });
+    const { added } = store.saveFoundJobs({ searchId: "prior", jobs: [job] });
+    store.setStage(added, "applied");
+    const card = baseCard({
+      title: "Designer",
+      url: "https://board.example.test/jobs/1002",
+      sourceJobId: "1002",
+      providerFacts: job,
+    });
+    expect(partitionBrowserReadCards(store, [card, baseCard()])).toMatchObject({
+      read: [card],
+      skipped: [{ jobId: added[0], card: baseCard() }],
+    });
+  } finally {
+    store.close();
+  }
+});
+
 test("partitionBrowserReadCards skips locked jobs and unchanged v3 complete found rows while keeping closed, incomplete, and changed found cards", () => {
   const store = openStore();
   try {

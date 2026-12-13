@@ -3,6 +3,8 @@ import {
   AgentTaskNonRetryableProviderError,
   runAgentTask,
   type AgentTaskModel,
+  type AgentTaskTool,
+  type AgentTaskToolContext,
 } from "@nestor/agent-runtime";
 import {
   formatProofBankForModel,
@@ -35,13 +37,13 @@ import { buildResumeImportStageInstructions } from "./openai-compatible-resume-i
 import {
   ResumeAssistantReplySchema,
   ResumeProposalValidationError,
+  ResumeRevisionSchema,
   TailoredResumeDraftSchema,
   type AgentCapableJobFinderAiClient,
   type ResumeAssistantReply,
   type CreateResumeDraftInput,
   type ReviseCandidateProfileInput,
   type ReviseResumeDraftInput,
-  type ResumeProposalCheckResult,
   type TailoredResumeDraft,
   type ExtractResumeImportStageTransportInput,
   describeProfileAssistantBehavior,
@@ -664,6 +666,10 @@ export function buildWriterProfileOutline(
       endDate: experience.endDate,
       isCurrent: experience.isCurrent,
       isDraft: experience.isDraft,
+      summaryEvidenceRef: experience.summary?.trim()
+        ? `experience:${experience.id}:summary`
+        : null,
+      achievementCount: experience.achievements.length,
       peopleManagementScope: experience.peopleManagementScope,
       ownershipScope: experience.ownershipScope,
     })),
@@ -821,14 +827,8 @@ function referenceLanguageFieldChanges(
 }
 
 /**
- * Resume generation in as few model calls as the writing needs. The model
- * sends the complete proposal once; the same tool call renders it and runs the
- * checks, and a clean render ends the task. A flagged render goes back to the
- * model with exactly the lines to repair. The old loop (read the context, read
- * the templates, compose, render, inspect, finish) resent the whole profile
- * and listing on every turn, took about six calls per resume and often ran out
- * of its ten minutes on slow models. The completion layer still owns
- * identity, chronology and the final typed draft.
+ * The writer owns the content. The same proposal call measures the layout
+ * and finishes when it fits. On overflow the writer can revise or keep it.
  */
 export async function runResumeGenerationAgentTask(input: {
   client: AgentCapableJobFinderAiClient;
@@ -850,7 +850,6 @@ export async function runResumeGenerationAgentTask(input: {
     validationIssues?: readonly AgentTaskValidationIssue[];
     finish?: boolean;
   };
-  let flaggedRenderCount = 0;
   let overflowRenders = 0;
   type RenderedPreview = Awaited<
     ReturnType<NonNullable<typeof input.request.renderPreview>>
@@ -865,16 +864,7 @@ export async function runResumeGenerationAgentTask(input: {
         proposal: Record<string, unknown>;
       }
     | undefined;
-  // The newest proposal whose render needed no model repair. A run that ends
-  // on its time or call budget keeps this checked draft instead of dropping
-  // all of the AI's work.
-  let lastCheckedProposal: Record<string, unknown> | null = null;
-  // The newest proposal that rendered with lines still flagged. When no
-  // clean draft came, this is kept for the person to decide those lines in
-  // review: three calls of writing are not thrown away over a few lines.
-  let lastFlaggedProposal: Record<string, unknown> | null = null;
-  // What each flagged render was flagged for, by category, for the stop log.
-  const flaggedRenderCategories: Record<string, number>[] = [];
+  let lastRenderedProposal: Record<string, unknown> | null = null;
 
   const rejectInvalidProposal = (
     error: ResumeProposalValidationError | z.ZodError,
@@ -899,8 +889,9 @@ export async function runResumeGenerationAgentTask(input: {
       validationIssues: proposalValidationIssues,
       value: {
         validationIssues: proposalValidationIssues,
-        nextAction:
-          "Call compose_resume_proposal again with the complete corrected proposal. For translations, use each current ID at most once and omit unchanged translations. Do not invent candidate facts or bypass claim checks.",
+        nextAction: input.request.currentResume
+          ? "Correct the reported field or shape and resubmit the requested edits against currentResume. Use edit_current_resume for targeted changes."
+          : "Call compose_resume_proposal again with the complete corrected proposal. For translations, use each current ID at most once and omit unchanged translations. Preserve the candidate's facts and citations.",
       },
       progressMade: false,
     };
@@ -927,7 +918,30 @@ export async function runResumeGenerationAgentTask(input: {
             (Array.isArray(fields.bullets) && fields.bullets.some(hasText))
           );
         });
+      const revision =
+        state.currentResume && "edits" in proposal
+          ? ResumeRevisionSchema.parse(proposal)
+          : null;
+      if (revision && state.currentResume) {
+        const available = new Set(state.currentResume.editableFieldIds);
+        const issues = revision.edits.flatMap(({ fieldId }, index) =>
+          available.has(fieldId)
+            ? []
+            : [
+                {
+                  code: "resume_field_unknown",
+                  message: `Unknown resume field '${fieldId}'. Use an ID from currentResume.editableFieldIds.`,
+                  path: ["edits", index, "fieldId"],
+                },
+              ],
+        );
+        if (issues.length)
+          return rejectInvalidProposal(
+            new ResumeProposalValidationError("Unknown resume field.", issues),
+          );
+      }
       if (
+        !revision &&
         !hasText(proposal.summary) &&
         !hasEntries(proposal.experienceEntries) &&
         !hasEntries(proposal.projectEntries) &&
@@ -965,27 +979,10 @@ export async function runResumeGenerationAgentTask(input: {
       proposalValidationIssues = [];
       if (rendered?.languageFields)
         currentLanguageFields = [...rendered.languageFields];
-      const repairs = rendered?.requiredModelRepairs ?? [];
+      lastRenderedProposal = structuredClone(proposal);
       const pageCount = rendered?.pageCount ?? null;
       const targetPageCount =
         rendered?.targetPageCount ?? input.request.targetPageCount ?? null;
-      // A flagged line does not go back to the writer: the check already
-      // wrote its fix, and keeping the resume applies it (ADR 0049, amended).
-      // Another writer call cost a full payload and about ninety seconds to
-      // reach the same line.
-      const keep = (kept: Record<string, unknown>) => {
-        if (repairs.length === 0) lastCheckedProposal = structuredClone(kept);
-        else lastFlaggedProposal = structuredClone(kept);
-      };
-      if (repairs.length > 0) {
-        flaggedRenderCount += 1;
-        const categories: Record<string, number> = {};
-        for (const repair of repairs) {
-          categories[repair.category] = (categories[repair.category] ?? 0) + 1;
-        }
-        flaggedRenderCategories.push(categories);
-      }
-      keep(proposal);
       // Length is the writer's to decide. Over the page target, the page
       // count goes back to it as a fact, and it tightens its own text or
       // keeps this draft with finish_task; nothing is cut by our code.
@@ -1006,28 +1003,22 @@ export async function runResumeGenerationAgentTask(input: {
             ? ` The resume still overflows after ${overflowRetries} length retries. Make a larger cut than you made in the previous revisions so it fits on this attempt.`
             : "";
         return {
-          summary: `Your proposal was applied. The task state's workingProposalRef points to that compose_resume_proposal call, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Page-break grouping can move a whole bottom block, such as Education or a role, onto an extra page even when that page looks nearly empty. Starting from the applied proposal, make one decisive cut that frees comfortably more space than the reported overflow and leaves room for the whole block on the target pages. Remove several older or less relevant bullets, shorten lines that wrap, and trim lower-priority skills as needed.${repeated} Call compose_resume_proposal again with the complete revision, or call finish_task to keep this one.`,
+          summary: revision
+            ? `The edited draft rendered to ${pageCount} pages against a target of ${targetPageCount}.${over} Use edit_current_resume with the complete set of requested edits against the original currentResume to tighten those fields, or finish_task to keep this render. Preserve the scope of the request.`
+            : `Your proposal was applied. The task state's workingProposalRef points to that compose_resume_proposal call, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Page-break grouping can move a whole bottom block, such as Education or a role, onto an extra page even when that page looks nearly empty. Starting from the applied proposal, make one decisive cut that frees comfortably more space than the reported overflow and leaves room for the whole block on the target pages. Remove several older or less relevant bullets, shorten lines that wrap, and trim lower-priority skills as needed.${repeated} Call compose_resume_proposal again with the complete revision, or call finish_task to keep this one.`,
           value: {
             selectedTemplateId,
             pageCount,
             targetPageCount,
             ...(typeof fill === "number" ? { lastPageFillRatio: fill } : {}),
             ...(typeof lines === "number" ? { lastPageLineCount: lines } : {}),
-            personConfirmationCount: rendered?.personConfirmationCount ?? 0,
           },
           progressMade: false,
         };
       }
       return {
-        summary:
-          repairs.length === 0
-            ? "Resume rendered and checked; nothing needs repair"
-            : `Resume rendered; the check's fixes settle ${repairs.length} line${repairs.length === 1 ? "" : "s"}`,
-        value: {
-          selectedTemplateId,
-          pageCount,
-          personConfirmationCount: rendered?.personConfirmationCount ?? 0,
-        },
+        summary: "Resume rendered",
+        value: { selectedTemplateId, pageCount },
         progressMade: false,
         finish: true,
       };
@@ -1191,17 +1182,105 @@ export async function runResumeGenerationAgentTask(input: {
   const stableLeadEnd =
     `,${JSON.stringify(resumePresentation()).slice(1, -1)}` +
     (stableLanguageSuffix ? `,"languageFields":${stableLanguageSuffix}` : "");
+  const submitProposal = async (
+    proposal: Record<string, unknown>,
+    context: AgentTaskToolContext<
+      CreateResumeDraftInput,
+      Record<string, unknown>
+    >,
+  ) => {
+    hasComposedProposal = true;
+    const sourceProposal = structuredClone(proposal);
+    const rendered = await renderAndCheck(
+      proposal,
+      context.state,
+      context.signal,
+    );
+    lastRenderResult = rendered;
+    lastComposedProposal = {
+      toolCallId: context.toolCallId,
+      proposal: sourceProposal,
+    };
+    const nextDraft = rendered.draft ?? proposal;
+    return {
+      ...rendered,
+      draft: nextDraft,
+      progressMade: JSON.stringify(context.draft) !== JSON.stringify(nextDraft),
+    };
+  };
+  const revisionTool: AgentTaskTool<
+    CreateResumeDraftInput,
+    Record<string, unknown>,
+    unknown
+  > = {
+    name: "edit_current_resume",
+    description:
+      "Edit only the requested fields of the existing resume in one call. The saved draft is the starting point on every call. All other wording, skills, visibility and layout stay intact. Editable IDs include empty fields and hidden rows. Filling a field leaves its row's visibility unchanged. Renders the result immediately.",
+    inputSchema: ResumeRevisionSchema,
+    parameters: jsonObject(
+      {
+        edits: {
+          type: "array",
+          minItems: 1,
+          items: jsonObject(
+            {
+              fieldId: {
+                type: "string",
+                minLength: 1,
+                pattern: "\\S",
+                description:
+                  "An exact currentResume.editableFieldIds value. Use section_summary:text for the opening summary, headline for the header, a bullet ID for a bullet, or <entry.id>:summary for role prose. <entry.id>:dateRange changes the printed range only.",
+              },
+              text: {
+                type: "string",
+                minLength: 1,
+                pattern: "\\S",
+                description:
+                  "Complete replacement wording for this field only.",
+              },
+              evidenceRefs: {
+                type: "array",
+                description:
+                  "Candidate evidence IDs from groundingEvidence.items for this wording. Cite the supporting facts again when revising a line.",
+                items: { type: "string", minLength: 1, pattern: "\\S" },
+              },
+              jobRef: {
+                type: "string",
+                minLength: 1,
+                pattern: "\\S",
+                description:
+                  "The listing source this change addresses, such as description, responsibilities:0 or minimumQualifications:1. Indices start at zero.",
+              },
+              inferred: { type: "boolean" },
+            },
+            ["fieldId", "text"],
+          ),
+        },
+      },
+      ["edits"],
+    ),
+    permission: "draft_write",
+    execute(toolInput, context) {
+      return submitProposal(ResumeRevisionSchema.parse(toolInput), context);
+    },
+  };
   const systemPrompt = [
     input.substantivePrompt,
     "baseResumeEvidenceRef and candidateProfile.baseResume.textContentEvidenceRef point to groundingEvidence item IDs. Read that item's complete text as the referenced resume source. The evidence IDs and selected base resume are unchanged; a distinct profile base resume is included separately. A languageFields entry that has evidenceRef instead of text has exactly the text of that groundingEvidence item. candidateProfile lists the saved records by id; their wording is in groundingEvidence.",
-    "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
-    "Return the summary or accomplishments the resume should show, including saved wording explicitly when it already fits. An empty proposal contains no writer output and must be repaired; the app does not create a fallback resume in its place.",
-    "Make the first compose_resume_proposal fit targetPageCount on the first render without needing a second rewrite pass. For two pages, aim to fill about 78–82% of the combined printable height (lengthBudget.firstDraftTargetLines body-line equivalents) so natural wrapping and keep-together page breaks land comfortably inside page 2 instead of spilling onto page 3. Use templateLayout's printable dimensions, approximateCharsPerBodyLine, approximateWordsPerBodyLine, estimatedFixedChromeLines, line heights, gaps, and keep-together blocks to budget rendered height before writing. Subtract templateLayout.estimatedFixedChromeLines (header, contacts, section/entry headings, padding, and page-break grouping) plus wrapped skills, education, credentials, and any retained projects or role summaries BEFORE allocating bullet lines. Every unrewritten project renders all of its saved lines, so explicitly shorten or mark lower-priority projects hidden:true when they would push past targetPageCount. The retained source counts are before wrapping, so divide each bullet's characters by templateLayout.approximateCharsPerBodyLine (counting a 25+ word bullet as 2–3 rendered lines) and charge the gaps between bullets. Count replacements once.",
-    "Use lengthBudget's concrete budgets as calibrated 1-pass targets shared across all modes: keep the opening summary within lengthBudget.targetSummaryWords (28–42 words, 2–3 rendered lines), write concise impact-dense bullets within lengthBudget.targetBulletWords (14–20 words, 1–2 rendered lines — avoid 3-line bullets), keep skills around lengthBudget.approximateMaxSkills so skill blocks wrap to 2–3 lines instead of pushing a section onto page 3, and distribute lengthBudget.approximateBullets across visible roles and projects (2–3 for the 2 most relevant recent roles, 1–2 for earlier roles, 0–1 per project). If fixed chrome, retained education/credentials, or many roles consume extra height, tighten older role summaries, trim lower-priority skills, and drop secondary bullets before the first render while keeping the strongest quantified results and following the selected mode's coverage instructions.",
-    "compose_resume_proposal renders the resume, checks every line against the evidence and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. Write each line so the evidence backs it. Never invent missing candidate facts, dates, or chronology. Aggressive person confirmations are deliberate review decisions for the person, not defects for you to erase or confirm.",
+    ...(input.request.currentResume
+      ? [
+          "Use edit_current_resume for requests about individual fields or limited wording, including a summary-only rewrite. The saved draft already contains the other sections. Do not compose them again. Section text uses <section.id>:text, entry summaries use <entry.id>:summary, bullets use their IDs, and the headline uses headline. Copy exact IDs from currentResume.editableFieldIds. Submit all requested changes together. Use compose_resume_proposal for a full rewrite. Both tools render immediately.",
+        ]
+      : [
+          "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
+          "Return the summary or accomplishments the resume should show. Keep finished resume lines verbatim when they already fit. Rewrite personal notes into action sentences even for an earlier or secondary job. A job can consist of its heading alone. Check summaryEvidenceRef, achievementCount, scopes and other evidence for that record. When only title, employer and dates are known, retain that heading by omitting the prose for that role. Never fill the space with a restatement of the title. The proposal as a whole needs actual writing.",
+        ]),
+    "For full composition: Make the first compose_resume_proposal fit targetPageCount on the first render without needing a second rewrite pass. For two pages, aim to fill about 78–82% of the combined printable height (lengthBudget.firstDraftTargetLines body-line equivalents) so natural wrapping and keep-together page breaks land comfortably inside page 2 instead of spilling onto page 3. Use templateLayout's printable dimensions, approximateCharsPerBodyLine, approximateWordsPerBodyLine, estimatedFixedChromeLines, line heights, gaps, and keep-together blocks to budget rendered height before writing. Subtract templateLayout.estimatedFixedChromeLines (header, contacts, section/entry headings, padding, and page-break grouping) plus wrapped skills, education, credentials, and any retained projects or role summaries BEFORE allocating bullet lines. Every unrewritten project renders all of its saved lines, so explicitly shorten or mark lower-priority projects hidden:true when they would push past targetPageCount. The retained source counts are before wrapping, so divide each bullet's characters by templateLayout.approximateCharsPerBodyLine (counting a 25+ word bullet as 2–3 rendered lines) and charge the gaps between bullets. Count replacements once.",
+    "For full drafts, use lengthBudget.targetSummaryWords (2–3 rendered lines) and lengthBudget.targetBulletWords (1–2 rendered lines) to estimate wrapping. Shorter prose is fine. Never pad the opening or pack separate achievements into a sentence to meet a word target. Keep skills around lengthBudget.approximateMaxSkills so skill blocks wrap to 2–3 lines instead of pushing a section onto page 3, and distribute lengthBudget.approximateBullets across visible roles and projects (2–3 for the 2 most relevant recent roles, 1–2 for earlier roles, 0–1 per project). If fixed chrome, retained education/credentials, or many roles consume extra height, tighten older role summaries, trim lower-priority skills, and drop secondary bullets before the first render. Preserve the most relevant results and their exact figures. Follow the selected mode's coverage instructions.",
+    "compose_resume_proposal renders the resume and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. The render measures layout. You are responsible for checking your wording against the cited facts and the selected mode's permissions before composing. Preserve those citations and jobRef links when tightening. Never invent missing candidate facts, dates, or chronology. In every mode, use the candidate's stated facts and the selected level's permissions directly. Keep any permitted inferences linked to their sources. Resolve unsupported wording yourself before composing. Never leave a request to confirm or approve individual lines.",
     "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
     "Translation targets start with languageFields. Apply jobLanguageFieldChanges for this posting, including its headline target, then apply the latest languageFieldChanges on revision. Each upsert replaces or adds entries by ID and removedIds removes entries. Apply each revision's changes to the opening job fields, keeping every ID it leaves unchanged.",
-    "On revision, workingProposalRef names the applied compose_resume_proposal call by tool call ID. Read its proposal argument from the recorded assistant call and apply any workingProposalChanges (set replaces whole top-level fields and removedKeys deletes them).",
+    "On revision, workingProposalRef names the applied writing tool call by tool call ID. Read its proposal argument from the recorded assistant call and apply any workingProposalChanges (set replaces whole top-level fields and removedKeys deletes them).",
     "The runtime preserves identity, chronology, selected strategy, and the final typed resume shape. Your job is to do the actual job-targeted writing within the mode-specific instructions above.",
   ].join(" ");
   const result = await runAgentTask({
@@ -1234,8 +1313,15 @@ export async function runResumeGenerationAgentTask(input: {
                 id: `resume_proposal_${Date.now()}`,
                 type: "function",
                 function: {
-                  name: "compose_resume_proposal",
-                  arguments: JSON.stringify({ proposal }),
+                  ...(input.request.currentResume && "edits" in proposal
+                    ? {
+                        name: "edit_current_resume",
+                        arguments: JSON.stringify(proposal),
+                      }
+                    : {
+                        name: "compose_resume_proposal",
+                        arguments: JSON.stringify({ proposal }),
+                      }),
                 },
               },
             ];
@@ -1246,6 +1332,7 @@ export async function runResumeGenerationAgentTask(input: {
       },
     ),
     tools: [
+      ...(input.request.currentResume ? [revisionTool] : []),
       {
         name: "compose_resume_proposal",
         description:
@@ -1259,7 +1346,13 @@ export async function runResumeGenerationAgentTask(input: {
               anyOf: [
                 {
                   required: ["summary"],
-                  properties: { summary: resumeProseParameters },
+                  properties: {
+                    summary: {
+                      ...resumeProseParameters,
+                      description:
+                        "Write the finished opening in the candidate's voice. Connect their role to this employer's main problem in the first line. Follow with a concrete action in the same voice as the bullets. Use a different example from the bullets. Leave technology lists in skills and editorial commentary out of the prose.",
+                    },
+                  },
                 },
                 ...[
                   "experienceEntries",
@@ -1270,7 +1363,19 @@ export async function runResumeGenerationAgentTask(input: {
                   properties: {
                     [field]: {
                       type: "array",
-                      items: {},
+                      items:
+                        field === "experienceEntries"
+                          ? {
+                              description:
+                                "Use profileRecordId. Give the role a specific action or result. Omit a summary that would merely rename the role or repeat the bullets.",
+                              properties: {
+                                summary: {
+                                  description:
+                                    "Describe the remit of this appointment. For personal notes, rebuild the sentence around the action. When the employer appears more than once, keep each summary in its own period. Describe what the person does now in the current role. Describe original development in the earlier position. End the current summary at the work or product itself. For example, ‘Train staff and resolve production incidents on the order processing platform.’",
+                                },
+                              },
+                            }
+                          : {},
                       contains:
                         field === "experienceHighlights"
                           ? resumeProseParameters
@@ -1295,25 +1400,7 @@ export async function runResumeGenerationAgentTask(input: {
           const parsed = ResumeGenerationProposalInputSchema.parse(toolInput);
           if (parsed.templateId)
             selectTemplate(parsed.templateId, context.state);
-          hasComposedProposal = true;
-          const sourceProposal = structuredClone(parsed.proposal);
-          const rendered = await renderAndCheck(
-            parsed.proposal,
-            context.state,
-            context.signal,
-          );
-          lastRenderResult = rendered;
-          lastComposedProposal = {
-            toolCallId: context.toolCallId,
-            proposal: sourceProposal,
-          };
-          const nextDraft = rendered.draft ?? parsed.proposal;
-          return {
-            ...rendered,
-            draft: nextDraft,
-            progressMade:
-              JSON.stringify(context.draft) !== JSON.stringify(nextDraft),
-          };
+          return submitProposal(parsed.proposal, context);
         },
       },
       {
@@ -1452,12 +1539,8 @@ export async function runResumeGenerationAgentTask(input: {
           ...(hasComposedProposal
             ? {
                 lastCheck: {
-                  renderedCleanly:
-                    hasRenderedPreview &&
-                    (lastRenderedPreview?.requiredModelRepairs?.length ?? 0) ===
-                      0,
-                  requiredModelRepairs:
-                    lastRenderedPreview?.requiredModelRepairs ?? [],
+                  renderedCleanly: hasRenderedPreview,
+                  warnings: lastRenderedPreview?.warnings ?? [],
                   pageCount: lastRenderedPreview?.pageCount ?? null,
                   lastPageFillRatio:
                     lastRenderedPreview?.lastPageFillRatio ?? null,
@@ -1477,10 +1560,12 @@ export async function runResumeGenerationAgentTask(input: {
     // the same length instead of cutting from the applied proposal.
   });
 
-  // A stopped agent task is not model output. Keep the last draft that
-  // rendered cleanly when a budget ended a run that was still revising;
-  // otherwise report the real stop so the outer provider boundary records it.
-  const checkedProposal = lastCheckedProposal as Record<string, unknown> | null;
+  // When a run ends while adjusting layout, preserve its most recent
+  // successful render. A cancellation or provider error still propagates.
+  const checkedProposal = lastRenderedProposal as Record<
+    string,
+    unknown
+  > | null;
   if (
     result.receipt.stopReason !== "completed" &&
     checkedProposal &&
@@ -1501,11 +1586,6 @@ export async function runResumeGenerationAgentTask(input: {
         reason: result.receipt.stopReason,
         providerCalls: result.receipt.providerCalls,
         elapsedMs: result.receipt.durationMs,
-        flaggedRenders: flaggedRenderCount,
-        flaggedCategories: flaggedRenderCategories,
-        keptFlaggedDraft: Boolean(
-          lastFlaggedProposal && result.receipt.stopReason !== "cancelled",
-        ),
         slowestTools: [...result.receipt.toolReceipts]
           .sort((a, b) => b.durationMs - a.durationMs)
           .slice(0, 3)
@@ -1516,24 +1596,6 @@ export async function runResumeGenerationAgentTask(input: {
           })),
       }),
     );
-    const flaggedProposal = lastFlaggedProposal as Record<
-      string,
-      unknown
-    > | null;
-    if (
-      flaggedProposal &&
-      ["cost_budget", "no_progress", "emergency_ceiling"].includes(
-        result.receipt.stopReason,
-      )
-    ) {
-      // Lines the writer could not back are settled after it returns: the
-      // claim fixes put back the person's saved wording or leave the line
-      // off. Nothing waits on the person.
-      return TailoredResumeDraftSchema.parse({
-        ...completeTailoredResumeDraft(flaggedProposal, input.request),
-        recommendedTemplateId: selectedTemplateId,
-      });
-    }
     throw new Error(
       `Resume generation agent stopped before completing (${result.receipt.stopReason}).`,
     );
@@ -2255,13 +2317,6 @@ export async function runProfileCopilotAgentTask(input: {
   });
 }
 
-/**
- * How many times finish is refused because the approval gate still flags the
- * proposal and the model has not yet seen that verdict. After that the model's
- * own call stands and the service reports whatever the gate still says.
- */
-const RESUME_EDIT_GATE_REFUSAL_LIMIT = 2;
-
 const ResumeEntrySummaryInputSchema = z.object({
   sectionId: z.string().trim().min(1),
   entryId: z.string().trim().min(1),
@@ -2401,94 +2456,6 @@ function withResumeEditPatch(
   return [...kept, patch];
 }
 
-function resumeEditPatchSignature(
-  patches: readonly ResumeDraftPatch[],
-): string {
-  return JSON.stringify(
-    patches.map((patch) => [
-      patch.operation,
-      patch.targetSectionId,
-      patch.targetEntryId,
-      patch.targetBulletId,
-      patch.anchorBulletId,
-      patch.position,
-      patch.newText,
-      patch.newIncluded,
-    ]),
-  );
-}
-
-/**
- * Which gate findings the model has to repair at this resume level. On
- * Aggressive, a stretch the person confirms under Lines to confirm is the
- * policy working; everywhere else it is a change to reword or drop unless the
- * person stated that fact themselves.
- */
-function describeResumeProposalCheck(input: {
-  check: ResumeProposalCheckResult;
-  tailoringStrength: ReviseResumeDraftInput["tailoringStrength"];
-}): {
-  needsRepair: boolean;
-  issues: AgentTaskValidationIssue[];
-  value: unknown;
-} {
-  const aggressive = input.tailoringStrength === "aggressive";
-  if (input.check.applyError) {
-    return {
-      needsRepair: true,
-      issues: [
-        {
-          code: "proposal_not_appliable",
-          message: `A change cannot be applied to the draft: ${input.check.applyError} Fix its ids or remove it with remove_resume_patch.`,
-          path: [],
-        },
-      ],
-      value: { appliable: false, error: input.check.applyError },
-    };
-  }
-  const findings = input.check.findings.map((finding) => ({
-    ...finding,
-    whatHappensIfAccepted:
-      finding.kind === "needs_confirmation"
-        ? "It is listed under Lines to confirm, where the person keeps or removes it before approval."
-        : "It blocks approval until the person rewrites it or approves it as accurate.",
-    whatToDo:
-      finding.kind === "needs_confirmation"
-        ? aggressive
-          ? "Allowed on this Aggressive resume. Keep it if it serves the request, and say in the response that it goes to Lines to confirm."
-          : "Reword it from the saved evidence, or remove it with remove_resume_patch, unless the person stated this fact themselves in this conversation; then keep it and say it goes to Lines to confirm."
-        : "Reword it so the saved evidence backs it, or remove it with remove_resume_patch and say which part you did not do and why. Keep it only if the person stated this exact fact themselves in this conversation, and then say they will need to approve it as accurate.",
-  }));
-  const repairable = findings.filter(
-    (finding) => finding.kind === "unsupported" || !aggressive,
-  );
-  const dropped = input.check.droppedOnSave ?? [];
-  return {
-    needsRepair: repairable.length > 0 || dropped.length > 0,
-    issues: [
-      ...dropped.map((drop) => ({
-        code: "removed_when_saved",
-        message: `${drop.patchId}: ${drop.message} Remove it with remove_resume_patch and say plainly in the response why it cannot be added.`,
-        path: [drop.patchId],
-      })),
-      ...repairable.map((finding) => ({
-        code:
-          finding.kind === "needs_confirmation"
-            ? "needs_person_confirmation"
-            : "unsupported_by_saved_evidence",
-        message: `${finding.patchId ?? "A change"}: "${finding.flaggedText ?? "this wording"}" ${finding.message} ${finding.whatToDo}`,
-        path: finding.patchId ? [finding.patchId] : [],
-      })),
-    ],
-    value: {
-      appliable: true,
-      clean: findings.length === 0 && dropped.length === 0,
-      findings,
-      removedWhenSaved: dropped,
-    },
-  };
-}
-
 export async function runResumeEditAgentTask(input: {
   client: AgentCapableJobFinderAiClient;
   request: ReviseResumeDraftInput;
@@ -2499,44 +2466,6 @@ export async function runResumeEditAgentTask(input: {
     patches: [],
   };
   const aggressive = input.request.tailoringStrength === "aggressive";
-  // The last patch set whose gate verdict the model has been shown. Finishing
-  // on a set it has seen is its decision; finishing on an unseen, flagged set
-  // is refused (a bounded number of times) with the verdict attached.
-  let lastCheckedSignature: string | null = null;
-  let gateRefusals = 0;
-  // Keep the existing repeated-check warning; elapsed time never ends useful edits.
-  let flaggedCheckCount = 0;
-  let lastCleanPatches: ResumeDraftPatch[] | null = null;
-  const describeEditStall = (): string | null => {
-    if (flaggedCheckCount < 3) return null;
-    return `This is flagged check ${flaggedCheckCount}. Stop rewording: remove each flagged change with remove_resume_patch and keep the ones that passed, set the response to say what you changed and which part you could not do because the saved evidence does not back it, then call validate_resume_draft once more and finish_task. A run that stops in the middle of rewording gives the person nothing.`;
-  };
-  const runCheck = async (patches: readonly ResumeDraftPatch[]) => {
-    const check = input.request.checkProposal
-      ? await input.request.checkProposal(patches)
-      : { applyError: null, findings: [] };
-    lastCheckedSignature = resumeEditPatchSignature(patches);
-    const verdict = describeResumeProposalCheck({
-      check,
-      tailoringStrength: input.request.tailoringStrength,
-    });
-    if (verdict.needsRepair) {
-      flaggedCheckCount += 1;
-    } else if (patches.length > 0) {
-      lastCleanPatches = structuredClone([...patches]);
-    }
-    const stallWarning = verdict.needsRepair ? describeEditStall() : null;
-    return {
-      ...verdict,
-      stallWarning,
-      issues: stallWarning
-        ? [
-            ...verdict.issues,
-            { code: "stop_rewording", message: stallWarning, path: [] },
-          ]
-        : verdict.issues,
-    };
-  };
   const readableContext = (state: ReviseResumeDraftInput) => ({
     request: state.request,
     recentConversation: state.recentConversation ?? [],
@@ -2599,9 +2528,8 @@ export async function runResumeEditAgentTask(input: {
             input.request.tailoringStrength,
           ) ?? "")
         : "This is a Light or Tailored resume: never state a fact, metric, employer, tool, or date that the saved evidence does not carry. Job-only wording is not candidate evidence. If part of a request asks for one, do the grounded part and say plainly in the response which part you did not do and why.",
-      "The person is the authority on their own facts. When they state a fact about themselves in this conversation (for example 'my accessibility focus' or 'I use Storybook'), you may write it even if the saved evidence lacks it. Say what validate_resume_draft reports for it: that it goes to Lines to confirm, that they approve it as accurate, or, when the check finds nothing to flag, nothing extra. A skill must be in their saved profile or the job listing to stay on the resume; when the check says a change is removed when saved, drop it and say so plainly, adding that a skill added to their Profile skills becomes available here.",
-      "linesToConfirm lists lines already on the résumé that wait for the person's Keep or Remove under Lines to confirm (null when unknown). Use it when asked what still needs confirming; validate_resume_draft checks only your new changes.",
-      "validate_resume_draft runs the same approval check the résumé must pass, over the draft your changes would produce, and says for each flagged line whether it would go to Lines to confirm or would block approval, and what to do. Call it after your changes, repair what it asks you to repair, and call it again before finish_task.",
+      "The person's own statements in this conversation are evidence. Use them alongside the saved records and selected tailoring level. Resolve unsupported wording in your proposal and explain any part of the request you couldn't support. Never ask the person to certify individual lines.",
+      "validate_resume_draft returns facts about the proposed edits. Existing linesToConfirm are historical notes. They do not require a separate approval step.",
       "Only suggest changes you can make with these tools. When the person asks what you would change, make the changes as proposals instead of only describing them, unless no safe improvement exists; then say so plainly. Never tell the person to do something you could do yourself. For something you cannot do, say plainly that you cannot do it here and name the studio control that does it: dates are the Start date and End date fields on that role under Edit resume, Experience; the template is Change template; a role's position is its Move up and Move down buttons. Name templates by their label (currentTemplateLabel, availableTemplates), never by id.",
       "currentPageCount is how many pages the draft rendered to when last measured (null when unknown). measure_resume_pages renders the draft your changes would produce and returns the real page count: use it for any request about length or pages, before and after your changes. If the draft already fits, say so and change nothing. To make it shorter, hide the weakest bullets or trim wording; do not hide the person's only role.",
       "Keep the response short and plain: what you changed, and anything you did not do and why. Do not touch locked content.",
@@ -2968,8 +2896,7 @@ export async function runResumeEditAgentTask(input: {
       },
       {
         name: "remove_resume_patch",
-        description:
-          "Drop one of your proposed changes by its patch id, for example one the approval check flagged that you cannot reword.",
+        description: "Drop one of your proposed changes by its patch id.",
         inputSchema: ResumePatchIdInputSchema,
         parameters: jsonObject({ patchId: { type: "string" } }, ["patchId"]),
         permission: "draft_write",
@@ -3027,7 +2954,7 @@ export async function runResumeEditAgentTask(input: {
       {
         name: "validate_resume_draft",
         description:
-          "Check your proposed changes: the reply shape, whether each change applies, and the approval check over the draft they would produce. Returns each flagged line with what happens if accepted and what to do.",
+          "Inspect the reply shape and any available findings on the proposed edits.",
         inputSchema: EmptyInputSchema,
         parameters: jsonObject({}),
         permission: "read",
@@ -3040,51 +2967,32 @@ export async function runResumeEditAgentTask(input: {
             };
           }
           if (context.draft.patches.length === 0) {
-            // An empty check passed, and the model told the person a line
-            // already under Lines to confirm had "nothing to flag".
             return {
               summary:
                 "No proposed changes, so nothing was checked. This says nothing about lines already on the resume: their status is in validationIssues from read_resume_context.",
               value: { proposedChanges: 0 },
             };
           }
-          const verdict = await runCheck(context.draft.patches);
+          const check = await input.request.checkProposal?.(
+            context.draft.patches,
+          );
           return {
-            summary: verdict.needsRepair
-              ? verdict.stallWarning
-                ? `The approval check flagged changes. ${verdict.stallWarning}`
-                : "The approval check flagged changes that need repair"
-              : "Résumé proposal passes the approval check",
-            value: verdict.value,
-            validationIssues: verdict.issues,
+            summary: check?.applyError
+              ? "A proposed edit could not be applied"
+              : check
+                ? "Here are the findings for the proposed edits"
+                : "The proposed edits have a valid shape",
+            value: check ?? { proposedChanges: context.draft.patches.length },
           };
         },
       },
       {
         name: "finish_task",
-        description:
-          "Finish once validate_resume_draft has checked your final changes.",
+        description: "Finish with the current proposal and response.",
         inputSchema: EmptyInputSchema,
         parameters: jsonObject({}),
         permission: "read",
-        async execute(_toolInput, context) {
-          const signature = resumeEditPatchSignature(context.draft.patches);
-          if (
-            context.draft.patches.length > 0 &&
-            signature !== lastCheckedSignature &&
-            gateRefusals < RESUME_EDIT_GATE_REFUSAL_LIMIT
-          ) {
-            const verdict = await runCheck(context.draft.patches);
-            if (verdict.needsRepair) {
-              gateRefusals += 1;
-              return {
-                summary:
-                  "Not finished: the approval check flagged your changes. Repair them, or keep them on purpose and say why in the response, then finish again.",
-                value: verdict.value,
-                validationIssues: verdict.issues,
-              };
-            }
-          }
+        execute() {
           return { summary: "Finish requested", finish: true };
         },
       },
@@ -3106,21 +3014,6 @@ export async function runResumeEditAgentTask(input: {
         }),
       }),
   });
-
-  const keptCleanPatches: ResumeDraftPatch[] | null = lastCleanPatches;
-  if (
-    result.receipt.stopReason !== "completed" &&
-    keptCleanPatches !== null &&
-    resumeEditPatchSignature(result.draft.patches) !==
-      resumeEditPatchSignature(keptCleanPatches)
-  ) {
-    return ResumeAssistantReplySchema.parse({
-      content:
-        "I stopped before I finished rewording. These changes passed the approval check; the rest are left out because your saved evidence does not back them.",
-      patches: keptCleanPatches,
-      executionReceipt: result.receipt,
-    });
-  }
 
   return ResumeAssistantReplySchema.parse({
     ...result.draft,

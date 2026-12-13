@@ -1,7 +1,7 @@
 export interface CustomComboboxState {
   selectedOptionLabel: string;
   selectedItems: string[];
-  hasItemList: boolean;
+  hasSeparateSelection: boolean;
   compositeVisible: boolean;
   unreadable: boolean;
   opaqueBackingValue: string;
@@ -364,6 +364,30 @@ export function collectCustomComboboxStates(
     const ownShownText =
       isListboxTrigger || isNonInputCombobox ? shownText(element) : "";
     const ariaValueText = (element.getAttribute("aria-valuetext") ?? "").trim();
+    // A nameless editor can search for a choice whose submitted value lives
+    // in a separate input. An empty backing field stays empty even after the
+    // popup closes. Never copy hidden data or infer this from suggestions alone.
+    let emptyBacking = false;
+    if (
+      singleFieldBox &&
+      element instanceof HTMLInputElement &&
+      element.matches('[role="combobox" i]') &&
+      !element.name &&
+      !element.readOnly &&
+      !selectedOptionLabel &&
+      !ariaValueText &&
+      !hasItemList
+    ) {
+      const backing = [
+        ...singleFieldBox.querySelectorAll<HTMLInputElement>(
+          'input[type="hidden"][name]:enabled',
+        ),
+      ].filter(
+        (field) =>
+          field.name && field.form === element.form && !inPopup(field, element),
+      );
+      emptyBacking = backing.length === 1 && backing[0]?.value === "";
+    }
     const hasVisiblePlaceholder =
       ((element instanceof HTMLInputElement ||
         element instanceof HTMLTextAreaElement) &&
@@ -417,7 +441,7 @@ export function collectCustomComboboxStates(
       {
         selectedOptionLabel,
         selectedItems,
-        hasItemList,
+        hasSeparateSelection: hasItemList || emptyBacking,
         compositeVisible,
         unreadable,
         opaqueBackingValue,

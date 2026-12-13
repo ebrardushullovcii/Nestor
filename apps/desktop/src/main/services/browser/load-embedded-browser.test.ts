@@ -13,15 +13,21 @@ vi.mock("./embedded-browser", () => {
 });
 
 test("retries a failed load, and attaches the app window once it loads", async () => {
-  const { attachEmbeddedBrowserWhenLoaded, loadEmbeddedBrowser } =
-    await import("./load-embedded-browser");
+  const {
+    attachEmbeddedBrowserWhenLoaded,
+    loadEmbeddedBrowser,
+    getLoadedEmbeddedBrowser,
+  } = await import("./load-embedded-browser");
   const window = {} as BrowserWindow;
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 
   attachEmbeddedBrowserWhenLoaded(window);
   await expect(loadEmbeddedBrowser()).rejects.toThrow();
+  expect(getLoadedEmbeddedBrowser()).toBeNull();
 
   vi.resetModules();
-  await loadEmbeddedBrowser();
+  const browser = await loadEmbeddedBrowser();
+  expect(getLoadedEmbeddedBrowser()).toBe(browser);
+  expect(await loadEmbeddedBrowser()).toBe(browser);
   expect(attachWindow).toHaveBeenCalledWith(window);
 });

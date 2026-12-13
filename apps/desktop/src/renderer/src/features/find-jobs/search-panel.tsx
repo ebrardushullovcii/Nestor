@@ -6,7 +6,7 @@ import {
 } from "@nestor/contracts";
 import { CircleStop, Plus, Search } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
@@ -47,9 +47,9 @@ const DEPTH: readonly SegmentedControlOption<JobSearchSettings["depth"]>[] = [
 const POSTED: readonly SegmentedControlOption<
   JobSearchSettings["postedWithin"]
 >[] = [
-  { value: "week", label: "Week" },
-  { value: "month", label: "Month" },
-  { value: "any", label: "Any time" },
+  { value: "week", label: "Week", title: "Search the past 7 days on dated boards. Employer feeds can still include older active openings." },
+  { value: "month", label: "Month", title: "Search the past 30 days on dated boards. Employer feeds can still include older active openings." },
+  { value: "any", label: "Any time", title: "Search without a posting date preference." },
 ];
 
 const DEFAULT_SETTINGS = JobSearchSettingsSchema.parse({});
@@ -67,6 +67,10 @@ function Choice(props: {
       {props.children}
     </div>
   );
+}
+
+function sitesSettled(search: NonNullable<JobSearchStatus["search"]>): boolean {
+  return search.sourcesTotal > 0 && search.sourcesDone === search.sourcesTotal;
 }
 
 /**
@@ -100,18 +104,24 @@ function runningLine(status: JobSearchStatus): {
       detail: "Search and fit will continue when the provider is ready.",
       percent: null,
     };
-  const checkingFit =
-    search.sourcesTotal > 0 && search.sourcesDone === search.sourcesTotal;
+  const checkingFit = sitesSettled(search);
   const needsYou = status.progress?.needsYou ?? 0;
   const failed = status.progress?.failed ?? 0;
+  const unfinished = failed + (status.progress?.partial ?? 0);
   const working = status.sources.filter((s) => s.state === "searching");
   const parts = [
     checkingFit
-      ? `Checking fit · ${plural(search.sourcesTotal, "site")} read`
+      ? "Checking fit"
       : `Reading ${Math.min(search.sourcesDone + 1, search.sourcesTotal).toLocaleString()} of ${plural(search.sourcesTotal, "site")}`,
+    ...(checkingFit && unfinished
+      ? [`${plural(unfinished, "site")} unfinished`]
+      : []),
+    ...(checkingFit && !unfinished && !needsYou
+      ? [`${plural(search.sourcesTotal, "site")} read`]
+      : []),
     plural(search.added, "new job"),
     ...(search.scored > 0 ? [`${search.scored.toLocaleString()} scored`] : []),
-    ...(failed > 0 ? [`${failed.toLocaleString()} could not be read`] : []),
+    ...(failed > 0 ? [`${plural(failed, "site")} could not be read`] : []),
     ...(needsYou > 0
       ? [`${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you`]
       : []),
@@ -149,12 +159,25 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
   const full = lastSearchLine(status);
   const search = status.search;
   if (!full || !search) return [];
+  if (search.state === "stopped") {
+    const pending = stoppedSearch(status);
+    const short = pending
+      ? `Stopped with ${plural(pending.unfinished, "site")} unfinished.`
+      : "Search stopped.";
+    return [...new Set([full, short, "Search stopped."])];
+  }
+  if (search.state === "failed") return [full, "Search failed."];
+  const { failed, needsYou, partial } = status.progress ?? {};
+  if (failed || needsYou || partial) {
+    const short = failed
+      ? `Could not read ${plural(failed, "site")}.`
+      : needsYou
+        ? `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`
+        : "More to read.";
+    return [...new Set([full, short, "Search incomplete."])];
+  }
   const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
-  const short = `Last search ${when}: ${
-    search.state === "failed"
-      ? "stopped with a problem"
-      : compactSearchCounts(search)
-  }${search.state === "stopped" ? " (stopped)" : ""}.`;
+  const short = `Last search ${when}: ${compactSearchCounts(search)}.`;
   return [...new Set([full, short, `Searched ${when}.`])];
 }
 
@@ -164,6 +187,9 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
   const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
   const failed = status.progress?.failed ?? 0;
   const needsYou = status.progress?.needsYou ?? 0;
+  const pending = stoppedSearch(status);
+  const stopped = search.state === "stopped";
+  const partial = (status.progress?.partial ?? 0) > 0;
   const problems = [
     ...(failed > 0
       ? [
@@ -174,23 +200,29 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
       ? [`${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you`]
       : []),
   ].join("; ");
-  const outcome = problems
-    ? `${plural(search.added, "new job")}; ${problems}`
-    : search.state === "failed"
-      ? `stopped with a problem${search.error ? `: ${search.error}` : ""}`
-      : search.added || search.merged || search.alreadySaved
-        ? plural(search.added, "new job")
-        : "nothing new";
-  const stopped = search.state === "stopped" ? " (stopped)" : "";
   const saved = search.alreadySaved
     ? `, ${search.alreadySaved.toLocaleString()} already saved`
     : "";
+  const facts = [];
+  if (search.added || search.merged || search.alreadySaved || problems) {
+    facts.push(plural(search.added, "new job") + saved);
+  }
+  if (problems) facts.push(problems);
+  if (pending) facts.push(`${plural(pending.unfinished, "site")} unfinished`);
+  if (search.state === "failed" && !problems) {
+    facts.push(
+      `stopped with a problem${search.error ? `: ${search.error}` : ""}`,
+    );
+  }
+  if (!facts.length && !stopped)
+    facts.push(partial ? "more to read" : "nothing new");
   // The merge counter includes jobs already saved before this search as
   // well as repeat sightings of jobs added during it.
   const merges = search.merged
     ? ` Merged ${plural(search.merged, "duplicate sighting")}.`
     : "";
-  return `Last search ${when}: ${outcome}${saved}${stopped}.${merges}`;
+  const label = stopped ? `Search stopped ${when}` : `Last search ${when}`;
+  return `${label}${facts.length ? ": " + facts.join(" · ") : ""}.${merges}`;
 }
 
 /**
@@ -206,7 +238,7 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
  * how far it got. "What each site found" opens over the list instead of
  * pushing it down.
  */
-export function SearchPanel(props: {
+export const SearchPanel = memo(function SearchPanel(props: {
   status: JobSearchStatus;
   starting: boolean;
   error: string | null;
@@ -225,7 +257,7 @@ export function SearchPanel(props: {
   const navigate = useNavigate();
   const noSites = props.siteTotal === 0;
   const last = props.status.search?.settings ?? null;
-  const [settings, setSettings] = useState<JobSearchSettings>(
+  const [draft, setSettings] = useState<JobSearchSettings>(
     last ?? DEFAULT_SETTINGS,
   );
   const [adopted, setAdopted] = useState(last !== null);
@@ -242,6 +274,9 @@ export function SearchPanel(props: {
   ) => setSettings((current) => ({ ...current, [key]: value }));
 
   const running = props.status.search?.state === "running";
+  // A search launched from an Assistant card can have a different site
+  // selection. Show what is running without replacing the person's draft.
+  const settings = running && last ? last : draft;
   const progress = running ? runningLine(props.status) : null;
 
   return (
@@ -324,7 +359,7 @@ export function SearchPanel(props: {
               </SelectTrigger>
               <SelectContent>
                 {POSTED.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
+                  <SelectItem key={option.value} value={option.value} title={option.title}>
                     {option.label}
                   </SelectItem>
                 ))}
@@ -409,7 +444,7 @@ export function SearchPanel(props: {
       ) : null}
     </section>
   );
-}
+});
 
 /**
  * The search's one status line: an error, this search's progress while it
@@ -446,13 +481,22 @@ export function SearchStatus(props: {
       .finally(() => setFitPending(false));
   };
   const failed = (props.status.progress?.failed ?? 0) > 0;
+  // A settled site can still have unread postings. The same command queues
+  // them on the running search while its saved jobs are being scored.
+  const canContinue =
+    (partial > 0 || failed || stoppedWithSites) &&
+    (!running || (!props.status.parked && sitesSettled(props.status.search!)));
+  const actionError =
+    props.error ?? fitError ?? (canContinue ? more.error : null);
   const extra = `${
     scoreRetry
       ? ` Fit scoring did not finish. ${plural(remaining, "saved job")} ${remaining === 1 ? "needs" : "need"} a fit score. Retry fit continues from saved listings.`
       : ""
   }${
     partial > 0
-      ? ` Quick stopped early on ${plural(partial, "site")} with more listings.`
+      ? props.status.search?.settings.depth === "quick"
+        ? ` Quick didn’t finish reading ${plural(partial, "site")}.`
+        : ` ${plural(partial, "site")} still ${partial === 1 ? "needs" : "need"} a full read.`
       : ""
   }`;
   const lines = lastSearchLines(props.status);
@@ -472,22 +516,23 @@ export function SearchStatus(props: {
       className={cn("flex min-h-8 min-w-0 items-center gap-2", props.className)}
       data-search-status
     >
-      {props.error ||
-      fitError ||
+      {actionError ||
       (!running &&
         props.status.fitError === NESTOR_REQUEST_REJECTED_MESSAGE) ? (
         <p
           className="min-w-0 flex-1 truncate text-(length:--text-small) text-(--warning-text)"
           role="alert"
-          title={props.error ?? fitError ?? props.status.fitError ?? undefined}
+          title={actionError ?? props.status.fitError ?? undefined}
         >
-          {props.error ?? fitError ?? props.status.fitError}
+          {actionError ?? props.status.fitError}
         </p>
       ) : !running && fitting ? (
         <p role="status" className="min-w-0 flex-1 text-(length:--text-small)">
           {props.status.progress?.providerWaiting
             ? "Waiting for the AI provider"
-            : `Checking fit for ${plural(remaining, "saved job")}…`}
+            : remaining > 0
+              ? `Checking fit for ${plural(remaining, "saved job")}…`
+              : "Updating saved matches…"}
         </p>
       ) : progress ? (
         <FitText
@@ -541,7 +586,7 @@ export function SearchStatus(props: {
           Stop fit
         </Button>
       ) : null}
-      {!running && (partial > 0 || failed || stoppedWithSites) ? (
+      {canContinue ? (
         <Button
           className="shrink-0"
           pending={more.pending}
@@ -551,11 +596,9 @@ export function SearchStatus(props: {
           onClick={() => more.keepReading()}
           title={more.error ?? undefined}
         >
-          {failed || stoppedWithSites
+          {running || failed || stoppedWithSites
             ? "Continue unfinished sites"
-            : partial === 1
-              ? "Keep reading it"
-              : "Keep reading them"}
+            : `Continue reading ${plural(partial, "site")}`}
         </Button>
       ) : null}
       {props.status.search !== null ? (

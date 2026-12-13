@@ -1,12 +1,7 @@
-import { executeRegisteredAssistantAction } from "./tools/registered-action-tools";
-import { connectAssistantMcp } from "./mcp";
 import { readAssistantWorkState } from "./work-state";
 import { buildChangePreview } from "./change-diff";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  AI_ACCESS_STEPS,
-  getAiProviderAccessFailure,
-} from "@nestor/ai-providers";
+import { AI_ACCESS_STEPS } from "@nestor/ai-providers/access-state";
 
 import {
   createTokenCalibrator,
@@ -29,6 +24,7 @@ import {
   AssistantSendMessageInputSchema,
   type AssistantActivity,
   type AssistantAnswerQuestionInput,
+  type AssistantCardReview,
   type AssistantChangeReceipt,
   type AssistantConversation,
   type AssistantConversationList,
@@ -61,23 +57,21 @@ import {
 } from "./context-assembly";
 import { createHandleStore } from "./handle-store";
 import type { AssistantBrowserLease, AssistantHostPorts } from "./ports";
-import { ASSISTANT_SYSTEM_PROMPT, buildContextBlock } from "./prompt";
+import type * as AssistantPrompt from "./prompt";
 import { readRunStatus } from "./run-watch";
 import { closeStoppedTurn } from "./turn-closure";
 import {
   AssistantToolError,
   assistantModelToolDefinition,
+  readPageCharacters,
   toConversationTool,
   type AssistantHandleStore,
+  type AssistantToolDefinition,
   type AssistantToolOutputs,
   type AssistantTurnSession,
   assistantToolGroupValues,
 } from "./tool-kit";
-import {
-  buildAssistantToolCatalog,
-  undoReceipt,
-  type AssistantCatalogMode,
-} from "./tools";
+import type { AssistantCatalogMode } from "./tools";
 
 /**
  * The assistant session host (ADR 0037).
@@ -183,8 +177,9 @@ const OUTAGE_TEXT =
  * for length is not an outage, and a service that went quiet is not the
  * person's internet.
  */
-function describeModelFailure(error: unknown): string {
+async function describeModelFailure(error: unknown): Promise<string> {
   // The AI account refused the call: only the person can fix that.
+  const { getAiProviderAccessFailure } = await import("@nestor/ai-providers");
   const access = getAiProviderAccessFailure(error);
   if (access)
     return access.owner === "nestor"
@@ -255,6 +250,9 @@ export class AssistantSessionHost {
   private readonly repository: AssistantRepository;
   private readonly service: AssistantWorkspaceCommands;
   private readonly ports: AssistantHostPorts;
+  private loadedCommandsPromise: Promise<
+    readonly AssistantToolDefinition[]
+  > | null = null;
   private readonly options: AssistantSessionHostOptions;
   private readonly live = new Map<string, LiveTurn>();
   private readonly watches = new Map<string, RunWatch>();
@@ -293,6 +291,16 @@ export class AssistantSessionHost {
       options.createId ??
       ((prefix) =>
         `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 20)}`);
+  }
+
+  private async resolveHostPorts(): Promise<AssistantHostPorts> {
+    if (this.ports.commands || !this.ports.loadCommands) return this.ports;
+    this.loadedCommandsPromise ??= this.ports.loadCommands().catch((error) => {
+      this.loadedCommandsPromise = null;
+      throw error;
+    });
+    const commands = await this.loadedCommandsPromise;
+    return { ...this.ports, commands };
   }
 
   // ---------------------------------------------------------------------------
@@ -352,6 +360,10 @@ export class AssistantSessionHost {
     await this.repository.setCurrentConversationId(conversationId);
   }
 
+  saveCardReview(input: AssistantCardReview): Promise<void> {
+    return this.repository.saveCardReview(input);
+  }
+
   async readConversation(
     input: AssistantReadConversationInput,
   ): Promise<AssistantConversationView> {
@@ -367,6 +379,10 @@ export class AssistantSessionHost {
     return {
       conversation,
       messages: page.messages,
+      cardReviews: await this.repository.listCardReviews(
+        input.conversationId,
+        page.messages,
+      ),
       hasOlderMessages: page.hasOlder,
       activeTurn: live?.turn ?? null,
       activity: live ? live.activity : null,
@@ -703,9 +719,41 @@ export class AssistantSessionHost {
     const handle = resolution.handle;
     live.turn = { ...live.turn, model: handle.name };
 
+    const dependencies = await Promise.all([
+      this.resolveHostPorts(),
+      import("./tools"),
+      import("./mcp"),
+      import("./prompt"),
+    ]).catch((error: unknown) => {
+      this.log("Assistant tools could not load", error);
+      return null;
+    });
+    // Shutdown has already marked this turn interrupted and may close the store.
+    if (this.closed) return;
+    if (!dependencies) {
+      const text =
+        "The assistant couldn't load its tools. Your message is kept. Try again.";
+      await this.finishTurn(live, {
+        status: "failed",
+        error: text,
+        replyParts: [{ type: "notice", kind: "error", text }],
+      });
+      return;
+    }
+    const [
+      resolvedPorts,
+      { buildAssistantToolCatalog },
+      { connectAssistantMcp },
+      { ASSISTANT_SYSTEM_PROMPT, buildContextBlock },
+    ] = dependencies;
+
     // The person's message (or Job Finder's note about a finished run) goes
     // into the stored tail with its context block before the model sees it.
-    const opening = await this.buildOpeningMessage(live, hostNote);
+    const opening = await this.buildOpeningMessage(
+      live,
+      buildContextBlock,
+      hostNote,
+    );
     await this.repository.appendTranscript(conversationId, live.turn.id, [
       opening,
     ]);
@@ -714,9 +762,9 @@ export class AssistantSessionHost {
     const catalogMode = this.options.catalogMode ?? "grouped";
     const loadedToolNames = new Set<string>();
     const catalogOptions = {
-      commands: this.ports.commands ?? [],
+      commands: resolvedPorts.commands ?? [],
       mode: catalogMode,
-      browserAvailable: Boolean(this.ports.browser),
+      browserAvailable: Boolean(resolvedPorts.browser),
       screen: live.sourceMessage?.context?.screen ?? null,
       onLoadToolNames: (names: readonly string[]) => {
         for (const name of names) loadedToolNames.add(name);
@@ -728,14 +776,14 @@ export class AssistantSessionHost {
     });
     const mcp = await connectAssistantMcp(allTools, {
       service: this.service,
-      ports: this.ports,
+      ports: resolvedPorts,
       session,
     });
     const tools = mcp.tools.map((definition) =>
       this.withOperationRecord(
         toConversationTool(
           definition,
-          { service: this.service, ports: this.ports, session },
+          { service: this.service, ports: resolvedPorts, session },
           live.outputs,
         ),
         live,
@@ -762,12 +810,7 @@ export class AssistantSessionHost {
     try {
       result = await runConversationTurn({
         contextParts,
-        contextMaxChars: Math.floor(
-          (this.options.budgetOverrideTokens ??
-            (handle.capabilities.contextWindowTokens -
-              handle.capabilities.reservedOutputTokens) *
-              0.8) * 3.6,
-        ),
+        contextMaxChars: this.contextMaxChars(handle),
         model: {
           chatWithTools: async (messages, schemas, callOptions) => {
             const response = await model.chatWithTools(
@@ -818,7 +861,7 @@ export class AssistantSessionHost {
         },
         signal: live.controller.signal,
         isCurrent: () => live.generation === live.turn.generation,
-        takeSteering: () => this.takeSteering(live),
+        takeSteering: () => this.takeSteering(live, buildContextBlock),
         assembleMessages: async (turnMessages) => {
           const current = await this.readPersonalState();
           const currentContext = buildContextBlock({
@@ -953,7 +996,7 @@ export class AssistantSessionHost {
     }
     if (result.ending === "model_failed") {
       this.log("Assistant model call failed", result.error);
-      const failureText = describeModelFailure(result.error);
+      const failureText = await describeModelFailure(result.error);
       await this.finishTurn(live, {
         status: "failed",
         error: failureText,
@@ -981,6 +1024,7 @@ export class AssistantSessionHost {
 
   private async buildOpeningMessage(
     live: LiveTurn,
+    buildContextBlock: typeof AssistantPrompt.buildContextBlock,
     hostNote?: string,
   ): Promise<AgentLoopMessage> {
     const conversationId = live.turn.conversationId;
@@ -1020,7 +1064,10 @@ export class AssistantSessionHost {
     };
   }
 
-  private async takeSteering(live: LiveTurn): Promise<string[]> {
+  private async takeSteering(
+    live: LiveTurn,
+    buildContextBlock: typeof AssistantPrompt.buildContextBlock,
+  ): Promise<string[]> {
     const conversationId = live.turn.conversationId;
     const ids = await this.repository.listPendingMessageIds(conversationId);
     if (ids.length === 0) return [];
@@ -1436,6 +1483,15 @@ export class AssistantSessionHost {
   // The per-turn session tools work through
   // ---------------------------------------------------------------------------
 
+  private contextMaxChars(handle: AssistantModelHandle) {
+    return Math.floor(
+      (this.options.budgetOverrideTokens ??
+        (handle.capabilities.contextWindowTokens -
+          handle.capabilities.reservedOutputTokens) *
+          0.8) * 3.6,
+    );
+  }
+
   private createTurnSession(
     live: LiveTurn,
     handle: AssistantModelHandle,
@@ -1470,6 +1526,7 @@ export class AssistantSessionHost {
       now: this.now,
       createId: this.createId,
       handles: this.handleStoreFor(conversationId),
+      readPageChars: readPageCharacters(this.contextMaxChars(handle)),
       createResultSet: async (input) => {
         const resultSet: AssistantResultSet = {
           id: this.createId("result_set"),
@@ -1508,7 +1565,7 @@ export class AssistantSessionHost {
               ),
             ),
           ].slice(0, 60),
-          entries: [...input.entries].slice(0, 600),
+          entries: [...input.entries],
           ...(input.undoCommand ? { undoCommand: input.undoCommand } : {}),
           createdAt: this.now(),
           status: "applied",
@@ -1794,7 +1851,8 @@ export class AssistantSessionHost {
                 "get_application_details",
                 { id: Number(recordId) },
               );
-              const command = this.ports.commands?.find(
+              const resolvedPorts = await this.resolveHostPorts();
+              const command = resolvedPorts.commands?.find(
                 (command) => command.name === "add_event",
               );
               if (application && command)
@@ -1805,7 +1863,7 @@ export class AssistantSessionHost {
                     title: "Prepared form edited",
                     body: `Assistant changed ${field.slice(0, 160)} in the prepared form. Nothing was sent.`,
                   },
-                  { service: this.service, ports: this.ports, session },
+                  { service: this.service, ports: resolvedPorts, session },
                 );
             } catch (error) {
               this.log("Could not note a prepared-form edit", error);
@@ -2260,13 +2318,18 @@ export class AssistantSessionHost {
       const session = this.detachedSession(input.conversationId, message.id);
       if (proposal.kind === "job_finder_action") {
         if (proposal.status !== "pending") return message;
+        const [resolvedPorts, { executeRegisteredAssistantAction }] =
+          await Promise.all([
+            this.resolveHostPorts(),
+            import("./tools/registered-action-tools"),
+          ]);
         for (const item of chosen) {
           const work = () =>
             executeRegisteredAssistantAction(
               item.payload,
               {
                 service: this.service,
-                ports: this.ports,
+                ports: resolvedPorts,
                 session,
               },
               true,
@@ -2364,8 +2427,12 @@ export class AssistantSessionHost {
       ...this.detachedSession(conversationId, null),
       context: context ?? null,
     };
+    const [resolvedPorts, { undoReceipt }] = await Promise.all([
+      this.resolveHostPorts(),
+      import("./tools"),
+    ]);
     const result = await undoReceipt(
-      { service: this.service, session, ports: this.ports },
+      { service: this.service, session, ports: resolvedPorts },
       receiptId,
     );
     // The model did not see the card press; tell it, so later turns do not

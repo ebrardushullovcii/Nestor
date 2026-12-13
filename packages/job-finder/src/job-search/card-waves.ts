@@ -62,6 +62,7 @@ export function createCardWaves(
   const limit = Math.max(1, Math.floor(concurrency));
   let flushing = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let waitingSourceId: string | null = null;
   let draining = false,
     error: Error | null = null;
   const checkError = () => {
@@ -83,30 +84,53 @@ export function createCardWaves(
   const pump = (force = false) => {
     if (signal.aborted || error) {
       pending.length = 0;
+      waitingSourceId = null;
       if (timer) clearTimeout(timer);
       timer = null;
       for (const resolve of space.splice(0)) resolve();
       releaseCheckpoints();
       return;
     }
-    if (pendingCount() && active.size >= limit)
-      reportSelfLimitHit({
-        limit: "card_wave_concurrency",
-        kind: "concurrency",
-        value: limit,
-        where: "job-finder/createCardWaves",
-      });
+    if (active.size >= limit) {
+      if (pendingCount())
+        reportSelfLimitHit({
+          limit: "card_wave_concurrency",
+          kind: "concurrency",
+          value: limit,
+          where: "job-finder/createCardWaves",
+        });
+      return;
+    }
+    const counts = queue.counts();
+    if (counts.length === 0) {
+      waitingSourceId = null;
+      return;
+    }
+    let index = 0;
     while (active.size < limit) {
-      const source = queue.counts().find(([id]) => !active.has(id))?.[0];
-      if (source === undefined) return;
-      const count = queue.counts().find(([id]) => id === source)?.[1] ?? 0;
+      let entry: [string, number] | undefined;
+      while (index < counts.length) {
+        const candidate = counts[index++]!;
+        if (!active.has(candidate[0])) {
+          entry = candidate;
+          break;
+        }
+      }
+      if (!entry) {
+        waitingSourceId = null;
+        return;
+      }
+      const [source, count] = entry;
       if (!draining && !flushing && !force && count < 400) {
+        waitingSourceId = source;
         timer ??= setTimeout(() => {
           timer = null;
+          waitingSourceId = null;
           pump(true);
         }, 400);
         return;
       }
+      waitingSourceId = null;
       const batch = queue.take(source, 400);
       for (const resolve of space.splice(0)) resolve();
       const work = Promise.resolve()
@@ -121,6 +145,7 @@ export function createCardWaves(
         .finally(() => {
           consumed.set(source, (consumed.get(source) ?? 0) + batch.length);
           active.delete(source);
+          waitingSourceId = null;
           releaseCheckpoints();
           pump();
         });
@@ -131,6 +156,11 @@ export function createCardWaves(
   signal.addEventListener("abort", abort, { once: true });
   return {
     async push(cards: readonly ListingCard[]) {
+      if (cards.length === 0) {
+        waitingSourceId = null;
+        pump(); // Also starts durable work restored after a crash.
+        return;
+      }
       for (let index = 0; index < cards.length; index += 400) {
         signal.throwIfAborted();
         checkError();
@@ -153,17 +183,28 @@ export function createCardWaves(
         signal.throwIfAborted();
         const chunk = cards.slice(index, index + 400);
         queue.push(chunk);
-        for (const card of chunk)
+        let touchesWaiting = waitingSourceId === null;
+        for (const card of chunk) {
           queued.set(card.sourceId, (queued.get(card.sourceId) ?? 0) + 1);
-        pump();
+          if (card.sourceId === waitingSourceId) touchesWaiting = true;
+        }
+        if (
+          draining ||
+          flushing ||
+          timer === null ||
+          active.size >= limit ||
+          touchesWaiting
+        ) {
+          pump();
+        }
       }
-      pump(); // Also starts durable work restored after a crash.
     },
     /** Removes waiting cards of one source; cards already in a wave finish. */
     drop(sourceId: string, urls: readonly string[]): string[] {
       const removed = queue.drop(sourceId, urls);
       if (removed.length) {
         queued.set(sourceId, (queued.get(sourceId) ?? 0) - removed.length);
+        waitingSourceId = null;
         releaseCheckpoints();
         pump();
       }
@@ -179,6 +220,7 @@ export function createCardWaves(
           : new Map([[sourceId, queued.get(sourceId) ?? 0]]);
       if (completed(targets)) return;
       flushing++;
+      waitingSourceId = null;
       try {
         const done = new Promise<void>((resolve) =>
           checkpoints.push({ targets, resolve }),
@@ -192,9 +234,14 @@ export function createCardWaves(
     },
     async drain() {
       draining = true;
+      waitingSourceId = null;
       try {
         pump();
         while (active.size || pendingCount()) {
+          // A durable backlog stays queued on failure or abort. The pump
+          // cannot take another batch until a new runner owns that queue.
+          signal.throwIfAborted();
+          checkError();
           if (active.size)
             await abortable(Promise.race(active.values()), signal);
           else pump();

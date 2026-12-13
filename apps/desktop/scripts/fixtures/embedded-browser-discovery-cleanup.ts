@@ -11,12 +11,12 @@ async function main() {
   if (!out) throw new Error("Missing isolated test output directory");
   app.setPath("userData", await mkdtemp(join(tmpdir(), "nestor-cleanup-")));
   await app.whenReady();
-  const window = new BrowserWindow({
+  const mainWindow = new BrowserWindow({
     show: false,
     webPreferences: { sandbox: true },
   });
   const host = getEmbeddedBrowser();
-  host.attachWindow(window);
+  host.attachWindow(mainWindow);
   const result: { pass: boolean; cleanedTabs?: number; error?: string } = {
     pass: false,
   };

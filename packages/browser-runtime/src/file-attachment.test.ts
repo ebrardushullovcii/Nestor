@@ -35,21 +35,47 @@ test.each([".pdf,.doc,.docx", "application/pdf", "application/*", ""])(
   },
 );
 
-test("refuses TXT before firing a file change on a PDF/Word-only input", async () => {
+test("passes the selected file to the site's validator even when the accept hint differs", async () => {
   const page = await browser.newPage();
   await page.setContent(
-    '<input hidden type="file" accept=".pdf,.doc,.docx" onchange="document.body.dataset.changed = 1">',
+    '<input hidden type="file" accept=".pdf,.doc,.docx" onchange="this.setCustomValidity(this.files[0].name)">',
   );
-  await expect(
-    attachFile(page, page.locator("input"), {
-      ...pdf,
-      name: "resume.txt",
-      mimeType: "text/plain",
-    }),
-  ).rejects.toThrow("was not selected");
-  expect(await page.locator("body").getAttribute("data-changed")).toBeNull();
+  await attachFile(page, page.locator("input"), {
+    name: "resume.txt",
+    mimeType: "text/plain",
+    bytes: new TextEncoder().encode("Synthetic document"),
+  });
+  expect(
+    await page
+      .locator("input")
+      .evaluate((node: HTMLInputElement) => node.validationMessage),
+  ).toBe("resume.txt");
   await page.close();
 });
+
+test.each(["hidden", ""])(
+  "the %s native input opens its own chooser without an external trigger",
+  async (visibility) => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form><input ${visibility} type="file" name="resume"
+      onchange="if (!event.isTrusted) this.value = ''"></form>`);
+      await attachFile(page, page.locator("input"), {
+        ...pdf,
+        method: "chooser",
+      });
+      expect(
+        await page
+          .locator("input")
+          .evaluate(async (input: HTMLInputElement) =>
+            input.files?.[0]?.text(),
+          ),
+      ).toBe(new TextDecoder().decode(pdf.bytes));
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test.each(["button", "label", "frame"])(
   "opens the hidden input's own %s chooser",
@@ -95,9 +121,8 @@ test("never presses an implicit form submit as a chooser", async () => {
   await page.setContent(
     '<form onsubmit="event.preventDefault(); document.body.dataset.sent = 1"><div><input hidden type="file" accept=".pdf"><button>Send application</button></div></form>',
   );
-  await expect(
-    attachFile(page, page.locator("input"), { ...pdf, method: "chooser" }),
-  ).rejects.toThrow("no reachable attachment target");
+  await attachFile(page, page.locator("input"), { ...pdf, method: "chooser" });
+  expect(await page.locator("input").inputValue()).toContain(pdf.name);
   expect(await page.locator("body").getAttribute("data-sent")).toBeNull();
   await page.close();
 });
@@ -107,9 +132,8 @@ test("never presses a JavaScript send outside a form as a chooser", async () => 
   await page.setContent(
     '<div><input hidden type="file" accept=".pdf"><button onclick="document.body.dataset.sent = 1">Send application</button></div>',
   );
-  await expect(
-    attachFile(page, page.locator("input"), { ...pdf, method: "chooser" }),
-  ).rejects.toThrow("no reachable attachment target");
+  await attachFile(page, page.locator("input"), { ...pdf, method: "chooser" });
+  expect(await page.locator("input").inputValue()).toContain(pdf.name);
   expect(await page.locator("body").getAttribute("data-sent")).toBeNull();
   await page.close();
 });

@@ -5,6 +5,7 @@ import {
   type ModelTurnStreamEvent,
 } from "@nestor/agent-runtime";
 import {
+  EmployerPageLocationQuoteSchema,
   JobPostingSchema,
   type CandidateProfile,
   type FitCompanyApplicationHistory,
@@ -19,6 +20,7 @@ import { buildSharedEligibilityGuidance } from "../shared-eligibility";
 import type { StructuredAtsPosting } from "./ats-public-feed";
 import { workEligibilityForModel } from "./listing-fit-person";
 import {
+  employerLocationQuoteProperty,
   VERIFICATION_REJECTION_CATEGORIES,
   VerificationRejectionCategorySchema,
 } from "./requested-listing-verification";
@@ -62,6 +64,7 @@ const structuredVerificationSchema = z.object({
     })
     .nullable(),
   location: z.string().trim().optional(),
+  employerPageLocation: EmployerPageLocationQuoteSchema.optional(),
   keySkills: z.array(z.string().trim().min(1)).default([]),
   responsibilities: z.array(z.string().trim().min(1)).default([]),
   minimumQualifications: z.array(z.string().trim().min(1)).default([]),
@@ -96,6 +99,7 @@ const STRUCTURED_VERIFICATION_JSON_SCHEMA = {
         ],
       },
       location: { type: "string" },
+      employerPageLocation: employerLocationQuoteProperty,
       keySkills: { type: "array", items: { type: "string" } },
       responsibilities: { type: "array", items: { type: "string" } },
       minimumQualifications: { type: "array", items: { type: "string" } },
@@ -149,6 +153,7 @@ function buildPersonFacts(input: {
     currentCity: profile.currentCity,
     currentRegion: profile.currentRegion,
     currentCountry: profile.currentCountry,
+    ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
     ...(profile.citizenshipCountries.length
       ? { citizenshipCountries: profile.citizenshipCountries }
       : {}),
@@ -179,8 +184,10 @@ function toIsoDateTimeOrNull(value: string | null | undefined): string | null {
 
 const VERIFICATION_SYSTEM_PROMPT = [
   "Pre-writer live posting verification from authoritative structured ATS JSON.",
+  "priorPostingReads are dated notes to verify against this live requisition and today's applicant facts. Other roles at the same employer can have different restrictions. A posting read is never evidence of a send.",
   "Decide whether the live employer posting is the requested role, whether it is currently open and accepting active applications, and whether any hard eligibility or exclusion rule excludes this candidate before a tailored resume is written.",
   "Inspect EVERY structured location field verbatim: livePosting.location, livePosting.locationDetails (including offices, secondaryLocations, additionalLocations, and country), livePosting.metadata (including customMetadata, offices, workplaceType, state), livePosting.description, and requestedListing.storedLocationFacts.",
+  `employerPageLocation: {quote, location?}. ${employerLocationQuoteProperty.description} Use only livePosting.`,
   buildSharedEligibilityGuidance(),
   "Identity check (same / sameReason): set same=true when livePosting is the requested role (even if the title is reworded, translated, or carries a location suffix); set same=false when it is clearly a different vacancy.",
   "Rejection categories (set rejection=null when open and eligible; NEVER reject for ordinary role fit, skill gaps, salary, or preferences):",
@@ -251,6 +258,7 @@ export async function verifyStructuredAtsPosting(
       company: input.livePosting.company ?? input.requestedListing.company,
       location: input.livePosting.location,
       locationDetails: input.livePosting.locationDetails,
+      jobLocations: input.livePosting.jobLocations,
       workModes: input.livePosting.workModes,
       ...(input.livePosting.employmentType
         ? { employmentType: input.livePosting.employmentType }
@@ -435,7 +443,15 @@ export async function verifyStructuredAtsPosting(
       input.livePosting.sourceJobId ?? input.livePosting.canonicalUrl,
     canonicalUrl: input.livePosting.canonicalUrl,
     applicationUrl: input.livePosting.applicationUrl,
-    producingPageUrl: input.livePosting.requestedUrl,
+    producingPageUrl: input.livePosting.observedUrl,
+    ...(verdict.employerPageLocation
+      ? {
+          employerPageLocation: {
+            ...verdict.employerPageLocation,
+            pageUrl: input.livePosting.observedUrl,
+          },
+        }
+      : {}),
     title: input.livePosting.title,
     company,
     location,

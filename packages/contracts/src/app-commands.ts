@@ -5,4 +5,6 @@ export interface AppCommandDefinition {
   description: string;
   input: z.ZodType<unknown>;
   effect: "read" | "local_write" | "external";
+  /** A screen interaction with an existing equivalent assistant tool. */
+  rendererOnly?: true;
 }

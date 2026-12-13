@@ -19,10 +19,6 @@ import {
   ResumeValidationResultSchema,
   TailoredAssetSchema,
   applyResumeIssueApprovals,
-  matchResumeIssueApproval,
-  isBlockingResumeClaimAssessment,
-  isBlockingResumeValidationIssue,
-  ResumeProposalApprovalBlockerSchema,
   type ResumeProposalApprovalBlocker,
   isGeneratedResumeClaimOrigin as isGeneratedResumeClaimOriginContract,
   type CandidateProfile,
@@ -62,7 +58,6 @@ import {
   seedResumeDraft as seedStructuredResumeDraft,
 } from "./resume-workspace-structure";
 import { buildResumeEntryDateQualityIssues } from "./resume-entry-ordering";
-import { applyPatchToResumeDraft as applyResumeDraftPatch } from "./resume-workspace-patches";
 import { projectWorkHistoryReviewSuggestionIdentities } from "./resume-work-history-review-identity";
 import {
   findResumeDraftIdentityConflicts,
@@ -714,10 +709,8 @@ export function resumeClaimContentHash(text: string): string {
 /**
  * How each resume line stands against the person's evidence (ADR 0041).
  *
- * The model's fact check decides for generated lines; its verdicts are kept
- * on the draft by the line's content hash, so a reworded line is checked
- * again. A line the model has not checked yet asks for the person's look
- * ("review"); no rule guesses in its place. The person's own lines stand.
+ * Earlier drafts may have model assessments keyed by the exact wording.
+ * Missing or out-of-date assessments are historical context only.
  */
 function assessResumeClaims(input: {
   draft: ResumeDraft;
@@ -845,8 +838,7 @@ function hasVisibleGeneratedResumeContent(
 /**
  * Legacy tailored assets only contain flat preview lines. Those lines cannot
  * be treated as candidate evidence unless they retain a profile record or an
- * explicit candidate-source reference. Keep the preview available for review
- * but fail closed for approval when neither boundary is present.
+ * explicit candidate-source reference. Report missing sources as information.
  */
 function hasUntraceableGeneratedResumeContent(draft: ResumeDraft): boolean {
   const generatedSections = draft.sections.filter(
@@ -1120,8 +1112,7 @@ export function validateResumeDraft(input: {
       sectionId: null,
       entryId: null,
       bulletId: null,
-      message:
-        "The current resume is still too thin for submission and needs grounded factual review.",
+      message: "This draft has little visible work history.",
     });
   }
 
@@ -1142,8 +1133,7 @@ export function validateResumeDraft(input: {
       sectionId: null,
       entryId: null,
       bulletId: null,
-      message:
-        "This preview-derived resume contains untraceable candidate content and needs factual review before approval.",
+      message: "Some wording from the preview has no saved source.",
     });
   }
 
@@ -1159,8 +1149,7 @@ export function validateResumeDraft(input: {
       sectionId: null,
       entryId: null,
       bulletId: null,
-      message:
-        "This fallback resume is too thin and needs factual review before approval. Add grounded candidate evidence before export.",
+      message: "This short draft has no linked work or project records.",
     });
   }
 
@@ -1226,40 +1215,17 @@ export function validateResumeDraft(input: {
         message: styleNote,
       });
     }
-    // A stretch was accepted by choosing Aggressive; it is not a chore.
-    const blocksExport = isBlockingResumeClaimAssessment({ assessment });
-    // A note the person already approved no longer stands in for the claim
-    // row; otherwise the line kept blocking with nothing left to click.
-    const alreadyReported = issues.some(
-      (issue) =>
-        issue.sectionId === assessment.sectionId &&
-        issue.entryId === assessment.entryId &&
-        issue.bulletId === assessment.bulletId &&
-        (issue.category === "unsupported_claim" ||
-          issue.category === "invented_metric" ||
-          issue.category === "job_description_bleed") &&
-        !matchResumeIssueApproval({ issue, draft: input.draft }),
-    );
-
-    if (!blocksExport || alreadyReported) {
-      continue;
-    }
-
+    // Older drafts can carry a verdict. Keep it visible as history without
+    // asking the person to certify the writer's wording.
+    if (!generatedClaim || assessment.status !== "unsupported") continue;
     issues.push({
       id: `issue_claim_grounding_${assessment.id}`,
-      severity: "error",
+      severity: "info",
       category: "unsupported_claim",
       sectionId: assessment.sectionId,
       entryId: assessment.entryId,
       bulletId: assessment.bulletId,
-      message:
-        assessment.status === "review"
-          ? "The AI has not checked this generated line against your saved evidence yet. Read it, and approve it as accurate if you can stand behind it."
-          : generatedClaim
-            ? "Your saved evidence does not back this generated claim. Rewrite it, or approve it as accurate if you can stand behind it."
-            : "Your saved evidence does not back this line you wrote. Edit it, or approve it as accurate if you can stand behind it.",
-      // Name the exact flagged sentence so the blocker surface can quote it and
-      // offer a one-click restore of the text it replaced.
+      message: "An earlier check found no saved evidence for this wording.",
       flaggedText: assessment.claimText,
     });
   }
@@ -1267,7 +1233,6 @@ export function validateResumeDraft(input: {
   return ResumeValidationResultSchema.parse({
     id: `resume_validation_${input.draft.id}`,
     draftId: input.draft.id,
-    // Blockers the person approved as accurate stay listed as notes.
     issues: applyResumeIssueApprovals({ issues, draft: input.draft }),
     draftContentHash: buildResumeDraftContentHash(input.draft),
     claimAssessments,
@@ -1283,155 +1248,6 @@ export function validateResumeDraft(input: {
     pageCount: input.pageCount ?? null,
     validatedAt,
   });
-}
-
-/**
- * Whether any persisted claim assessment blocks export, approve or validate,
- * by the one rule in `isBlockingResumeClaimAssessment`.
- */
-export function hasBlockingResumeClaimAssessment(input: {
-  validation: Pick<ResumeValidationResult, "claimAssessments">;
-}): boolean {
-  return input.validation.claimAssessments.some((assessment) =>
-    isBlockingResumeClaimAssessment({ assessment }),
-  );
-}
-
-/**
- * One export blocker, named by locator and by the exact flagged sentence.
- */
-export type ResumeExportBlocker = {
-  sectionId: string | null;
-  entryId: string | null;
-  bulletId: string | null;
-  flaggedText: string | null;
-  message: string;
-  /**
-   * `needs_confirmation` when the line is a stretch the person keeps or
-   * removes under Lines to confirm; `unsupported` for everything else.
-   */
-  kind?: "needs_confirmation" | "unsupported";
-};
-
-function buildResumeExportBlockerKey(blocker: ResumeExportBlocker): string {
-  return [
-    blocker.sectionId ?? "",
-    blocker.entryId ?? "",
-    blocker.bulletId ?? "",
-    blocker.flaggedText === null ? "" : normalizeText(blocker.flaggedText),
-    blocker.message,
-  ].join("|");
-}
-
-/**
- * Everything that would stop this exact draft from being exported or approved,
- * derived from the same validation result and the same claim rule the export
- * and approval gates use. Blocking validation issues and blocking claim
- * assessments are folded into one deduplicated list so no surface has to
- * re-derive "is this grounded" with its own local rule.
- */
-export function collectResumeExportBlockers(input: {
-  validation: Pick<ResumeValidationResult, "claimAssessments" | "issues">;
-}): ResumeExportBlocker[] {
-  const blockers: ResumeExportBlocker[] = [];
-  const seen = new Set<string>();
-
-  const push = (blocker: ResumeExportBlocker): void => {
-    const key = buildResumeExportBlockerKey(blocker);
-    if (seen.has(key)) {
-      return;
-    }
-    seen.add(key);
-    blockers.push(blocker);
-  };
-
-  const confirmNeededIssueIds = new Set(
-    input.validation.claimAssessments
-      .filter((assessment) => assessment.status === "confirm_needed")
-      .map((assessment) => `issue_claim_grounding_${assessment.id}`),
-  );
-
-  for (const issue of input.validation.issues) {
-    if (!isBlockingResumeValidationIssue(issue)) {
-      continue;
-    }
-
-    push({
-      sectionId: issue.sectionId,
-      entryId: issue.entryId,
-      bulletId: issue.bulletId,
-      flaggedText: issue.flaggedText ?? null,
-      message: issue.message,
-      kind: confirmNeededIssueIds.has(issue.id)
-        ? "needs_confirmation"
-        : "unsupported",
-    });
-  }
-
-  for (const assessment of input.validation.claimAssessments) {
-    if (!isBlockingResumeClaimAssessment({ assessment })) {
-      continue;
-    }
-
-    push({
-      kind:
-        assessment.status === "confirm_needed"
-          ? "needs_confirmation"
-          : "unsupported",
-      sectionId: assessment.sectionId,
-      entryId: assessment.entryId,
-      bulletId: assessment.bulletId,
-      flaggedText: assessment.claimText,
-      message: isGeneratedResumeClaimOrigin(assessment.claimOrigin)
-        ? "Your saved evidence does not back this generated claim. Rewrite it, or approve it as accurate if you can stand behind it."
-        : "This claim conflicts with candidate evidence and must be corrected before export.",
-    });
-  }
-
-  return blockers;
-}
-
-/**
- * The shared grounded-ness rule for a proposed resume edit. A proposal is only
- * "grounded" when the exact draft that would result from accepting it clears
- * the same export gate: it runs `validateResumeDraft` plus
- * `collectResumeExportBlockers` over the candidate draft and reports every
- * blocker the proposal itself would introduce (baseline blockers the user
- * already had are not attributed to the proposal).
- */
-export function evaluateResumeProposalExportGate(input: {
-  baselineDraft: ResumeDraft;
-  candidateDraft: ResumeDraft;
-  job: SavedJob;
-  profile?: CandidateProfile;
-  evaluatedAt?: string;
-}): { accepted: boolean; blockers: ResumeExportBlocker[] } {
-  const evaluatedAt = input.evaluatedAt ?? new Date().toISOString();
-  const validationInput = {
-    job: input.job,
-    validatedAt: evaluatedAt,
-    ...(input.profile ? { profile: input.profile } : {}),
-  };
-  const baselineBlockers = collectResumeExportBlockers({
-    validation: validateResumeDraft({
-      ...validationInput,
-      draft: input.baselineDraft,
-    }),
-  });
-  const candidateBlockers = collectResumeExportBlockers({
-    validation: validateResumeDraft({
-      ...validationInput,
-      draft: input.candidateDraft,
-    }),
-  });
-  const baselineKeys = new Set(
-    baselineBlockers.map(buildResumeExportBlockerKey),
-  );
-  const blockers = candidateBlockers.filter(
-    (blocker) => !baselineKeys.has(buildResumeExportBlockerKey(blocker)),
-  );
-
-  return { accepted: blockers.length === 0, blockers };
 }
 
 /**
@@ -1474,86 +1290,8 @@ export function findResumeProposalPatchForBlocker(
   );
 }
 
-/**
- * Applies a pending proposal to a throwaway copy of the current draft and runs
- * the export gate over the result. This is the one call every proposal
- * producer uses to decide whether it may describe its own edits as grounded:
- * "grounded" means the export/approval classifier accepts the resulting text.
- * A patch that cannot be applied at all rethrows to the caller.
- */
-export function evaluateResumeProposalGrounding(input: {
-  baselineDraft: ResumeDraft;
-  patches: readonly ResumeDraftPatch[];
-  job: SavedJob;
-  profile?: CandidateProfile;
-  evaluatedAt: string;
-  /**
-   * The model's verdicts on the edited draft's lines (ADR 0041), from
-   * evaluateCheckedResumeProposalGrounding. Without them, new generated
-   * lines read as not yet checked.
-   */
-  candidateClaimChecks?: ResumeDraft["claimChecks"];
-}): {
-  accepted: boolean;
-  approvalBlockers: ResumeProposalApprovalBlocker[];
-} {
-  if (input.patches.length === 0) {
-    return { accepted: true, approvalBlockers: [] };
-  }
-
-  let candidateDraft = input.baselineDraft;
-  for (const patch of input.patches) {
-    candidateDraft = applyResumeDraftPatch({
-      draft: candidateDraft,
-      patch,
-      updatedAt: input.evaluatedAt,
-    });
-  }
-
-  candidateDraft = sanitizeResumeDraft({
-    draft: candidateDraft,
-    job: input.job,
-    ...(input.profile ? { profile: input.profile } : {}),
-  });
-  if (input.candidateClaimChecks) {
-    candidateDraft = {
-      ...candidateDraft,
-      claimChecks: input.candidateClaimChecks,
-    };
-  }
-
-  const gate = evaluateResumeProposalExportGate({
-    baselineDraft: input.baselineDraft,
-    candidateDraft,
-    job: input.job,
-    evaluatedAt: input.evaluatedAt,
-    ...(input.profile ? { profile: input.profile } : {}),
-  });
-
-  const approvalBlockers = gate.blockers.map((blocker) =>
-    ResumeProposalApprovalBlockerSchema.parse({
-      patchId: findResumeProposalPatchForBlocker(input.patches, blocker),
-      sectionId: blocker.sectionId,
-      entryId: blocker.entryId,
-      bulletId: blocker.bulletId,
-      flaggedText: blocker.flaggedText,
-      message:
-        blocker.kind === "needs_confirmation"
-          ? "This wording stretches past your saved evidence. After you accept, it is listed under Lines to confirm, where you keep it or remove it."
-          : blocker.message,
-      kind: blocker.kind ?? "unsupported",
-    }),
-  );
-
-  return { accepted: approvalBlockers.length === 0, approvalBlockers };
-}
-
-/**
- * One assistant reply line for a proposal, so both proposal producers describe
- * the same gate verdict identically: only a gate-accepted proposal may be
- * called grounded, and a gate-rejected proposal says up front that accepting
- * it would block approval.
- */
+/** Older proposals can carry findings. Preserve the writer's explanation
+ * and name the affected text without inventing a second approval step. */
 export function buildResumeProposalReplyContent(input: {
   approvalBlockers: readonly ResumeProposalApprovalBlocker[];
   changeCount: number;
@@ -1570,47 +1308,22 @@ export function buildResumeProposalReplyContent(input: {
     ? ` for the '${input.scopeLabel}' section`
     : "";
   const plural = input.changeCount === 1 ? "" : "s";
-  const note = selectAssistantNote(input.assistantNote);
-
-  // A blocker tied to no change and no section is about the whole draft, not
-  // the proposed wording; saying "the new wording is not supported" for it
-  // blamed an edit the card itself called clean.
-  const draftLevelBlocker = input.approvalBlockers.find(
-    (blocker) => blocker.patchId === null && blocker.sectionId === null,
-  );
-  const wordingBlockers = input.approvalBlockers.filter(
-    (blocker) => blocker !== draftLevelBlocker,
-  );
-  const confirmCount = wordingBlockers.filter(
-    (blocker) => blocker.kind === "needs_confirmation",
-  ).length;
-  const unsupportedCount = wordingBlockers.length - confirmCount;
-
-  if (unsupportedCount > 0) {
-    // The model saw this same verdict before it finished (the approval check
-    // is one of its tools), so its note usually says why it kept the wording:
-    // the person stated the fact themselves. A note that still calls the edit
-    // grounded contradicts the gate and is left out.
-    const blockedNote =
-      /\bgrounded\b|\b(?:is|are|fully) (?:supported|backed)\b/iu.test(note)
-        ? ""
-        : note;
-    return `I prepared ${input.changeCount} resume edit${plural}${scope}, but ${unsupportedCount === 1 ? "1 of them would block approval" : `${unsupportedCount} of them would block approval`}: your saved evidence does not back the new wording. Nothing changed yet. If it is true, accept it and approve it as accurate in the resume checks; otherwise ask me to reword it from your saved evidence.${blockedNote}`;
+  const lines = [
+    `I prepared ${input.changeCount} resume edit${plural}${scope}. Nothing changed yet.`,
+  ];
+  for (const finding of input.approvalBlockers) {
+    if (!finding.flaggedText) {
+      lines.push("The earlier check also flagged the resume as a whole.");
+    } else if (finding.kind === "needs_confirmation") {
+      lines.push(`“${finding.flaggedText}” goes beyond the saved wording.`);
+    } else {
+      lines.push(
+        `The earlier check found no saved evidence for “${finding.flaggedText}”.`,
+      );
+    }
   }
-
-  if (confirmCount > 0) {
-    return `I prepared ${input.changeCount} resume edit${plural}${scope} for your review. ${confirmCount === 1 ? "1 of them stretches" : `${confirmCount} of them stretch`} past your saved evidence, so after you accept, ${confirmCount === 1 ? "it is" : "they are"} listed under Lines to confirm for you to keep or remove. Nothing changed yet.${note}`;
-  }
-
-  if (draftLevelBlocker) {
-    return `I prepared ${input.changeCount} resume edit${plural}${scope} for your review. The edit${plural} add${input.changeCount === 1 ? "s" : ""} nothing that blocks approval, but the resume as a whole still does: ${draftLevelBlocker.message} Nothing changed yet; select the changes you want and accept them explicitly.`;
-  }
-
-  return `I prepared ${input.changeCount} grounded resume edit${plural}${scope} for your review. Nothing changed yet; select the changes you want and accept them explicitly.${note}`;
-}
-
-function selectAssistantNote(note: string | null | undefined): string {
-  return note?.trim() ? ` ${note.trim()}` : "";
+  if (input.assistantNote?.trim()) lines.push(input.assistantNote.trim());
+  return lines.join(" ");
 }
 
 function compareResumeTextSets(

@@ -452,7 +452,8 @@ function parsePublicApiRecordArray(
 ): ParsedPublicApiRecordArray {
   const itemsValue = getValueAtPath(value, adapter.itemsPath);
   if (itemsValue == null) {
-    return { records: [], skippedMalformedCount: 0 };
+    // A missing feed (for example a JSON error response) is not an empty list.
+    throw new Error(adapter.invalidPayloadMessage);
   }
 
   if (adapter.itemsShape === "single") {
@@ -3728,7 +3729,8 @@ export async function preparePublicProviderFeed(
   }
   return {
     jobs,
-    skippedMalformedCount: parsed.skippedMalformedCount,
+    skippedMalformedCount:
+      parsed.skippedMalformedCount + records.length - jobs.length,
     preparations,
   };
 }
@@ -3758,6 +3760,7 @@ export async function collectPublicProviderJobs(input: {
   }
 
   let pagesCovered = 0;
+  let httpStatus: number | undefined;
   try {
     const responseAdapter =
       PUBLIC_API_RESPONSE_ADAPTERS[
@@ -3775,9 +3778,11 @@ export async function collectPublicProviderJobs(input: {
           input.signal,
         );
         try {
+          httpStatus = undefined;
           const response = await fetch(publicApiUrl, {
             signal: composedSignal.signal,
           });
+          httpStatus = response.status;
           timeout.progress();
           if (!response.ok) {
             await response.body?.cancel().catch(() => undefined);
@@ -3870,6 +3875,7 @@ export async function collectPublicProviderJobs(input: {
 
       return {
         pagesCovered,
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
         jobs,
         warning:
           parsedPublicApiRecords.skippedMalformedCount > 0
@@ -3892,9 +3898,7 @@ export async function collectPublicProviderJobs(input: {
       jobs: [],
       pagesCovered,
       warning: describeProviderFailure(error),
-      ...(error instanceof ProviderApiStatusError
-        ? { httpStatus: error.status }
-        : {}),
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
     };
   }
 }

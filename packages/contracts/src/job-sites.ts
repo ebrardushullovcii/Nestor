@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  JobSiteYieldMetricsQuerySchema,
+  JobSiteYieldMetricsSchema,
+} from "./ai-usage";
 import { SourceInstructionStatusSchema } from "./base";
 import type { JobDiscoveryTarget } from "./discovery";
 
@@ -125,6 +129,25 @@ export const JobSitePageSchema = z.object({
   counts: JobSiteCountsSchema,
 });
 export type JobSitePage = z.infer<typeof JobSitePageSchema>;
+
+export const JobSiteYieldQuerySchema = JobSiteListQuerySchema.omit({
+  selection: true,
+}).extend({
+  windowDays: JobSiteYieldMetricsQuerySchema.shape.windowDays,
+  siteIds: z.array(JobSiteSchema.shape.id).optional(),
+  sort: JobSiteListSortSchema.default("fit65_desc"),
+  limit: JobSiteListQuerySchema.shape.limit.removeDefault().default(10),
+});
+export const JobSiteYieldPageSchema = JobSitePageSchema.pick({
+  total: true,
+  nextCursor: true,
+}).extend({
+  windowDays: z.number().int().positive(),
+  since: z.string().datetime(),
+  generatedAt: z.string().datetime(),
+  rows: z.array(JobSiteSchema.extend({ metrics: JobSiteYieldMetricsSchema })),
+});
+export type JobSiteYieldPage = z.infer<typeof JobSiteYieldPageSchema>;
 
 export const AddJobSitesInputSchema = z
   .object({
@@ -254,8 +277,9 @@ export type SetJobSitesEnabledInput = z.input<
 export function jobSiteLabel(address: string): string {
   const url = new URL(address);
   const first = url.pathname.split("/").filter(Boolean)[0];
+  const host = url.host.replace(/^www\./iu, "");
   return first
-    ? `${url.host.replace(/^www\./iu, "")}/${first}`
+    ? `${host}/${first}`.slice(0, 300)
     : url.hostname.replace(/^www\./iu, "");
 }
 
@@ -304,7 +328,7 @@ export function siteComparisonKey(value: string): string {
 
 export const BatchJobSourceEntrySchema = z
   .object({
-    url: z.string().trim().min(1).max(2000),
+    url: z.string().trim().min(1),
     label: z.string().trim().min(1).max(300).optional(),
     reason: z.string().trim().min(1).max(500).optional(),
     region: z.string().trim().min(1).max(160).optional(),
@@ -316,7 +340,7 @@ export type BatchJobSourceEntry = z.infer<typeof BatchJobSourceEntrySchema>;
 export const BatchManageJobSourcesInputSchema = z
   .object({
     action: z.enum(["add", "remove"]),
-    sources: z.array(BatchJobSourceEntrySchema).max(50).default([]),
+    sources: z.array(BatchJobSourceEntrySchema).default([]),
     batchId: z.string().trim().min(1).max(200).optional(),
     requestSummary: z.string().trim().min(1).max(500).optional(),
     addedBy: JobSiteAddedBySchema.default("assistant"),

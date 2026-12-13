@@ -1064,6 +1064,103 @@ describe("the preparer the browser layer is handed", () => {
     expect(result.detail).toBe("Nothing left to fill in");
   });
 
+  test("keeps prior question evidence separate from confirmed answers on the first Apply turn", async () => {
+    const client = modelThatFinishes();
+    const observed: string[] = [];
+    const prepare = createApplyFormPreparer({
+      executionInput: executionInput(),
+      earlierQuestionAnswers: [
+        {
+          prompt: "Available for the internship?",
+          answer: "Only during the summer",
+          options: [],
+          siteOrigin: "",
+          country: "",
+          savedAt: 123,
+        },
+      ],
+      pendingQuestions: [
+        {
+          id: 42,
+          prompt: "Which office?",
+          input: "text",
+          options: [],
+          scope: { siteOrigin: "https://careers.example.test", country: "DE" },
+          openedAt: "2026-09-12T10:00:00.000Z",
+          description: "Internship location",
+          previousField: {
+            kind: "other",
+            prompt: "Select preferred office",
+            isRequired: false,
+            answerControlType: "single_choice",
+            answerOptions: ["East", "West"],
+          },
+        },
+      ],
+      aiClient: {
+        chatWithTools: (messages, tools, options) => {
+          if (!observed.length)
+            observed.push(...messages.map((message) => String(message.content)));
+          return client.chatWithTools(messages, tools, options);
+        },
+      },
+      siteLabel: "the careers site",
+    });
+    await prepare({
+      session: session(),
+      currentUrl: PAGE_URL,
+      startedAt: "2026-09-14T10:00:00.000Z",
+    });
+    const history = observed.find((text) =>
+      text.includes('"earlierQuestionAnswers"'),
+    );
+    expect(history).toContain('"answer":"Only during the summer"');
+    expect(history).toContain('"savedAt":123');
+    expect(history).toContain('"siteOrigin":"https://careers.example.test"');
+    expect(history).toContain('"country":"DE"');
+    expect(history).toContain('"prompt":"Select preferred office"');
+    expect(history).toContain('"isRequired":false');
+    expect(history).toContain('"answerOptions":["East","West"]');
+    expect(
+      observed.filter((text) => text.includes("Only during the summer")),
+    ).toEqual([history]);
+  });
+
+  test("passes related posting evidence through the preparer to Apply", async () => {
+    const facts = executionInput();
+    const client = modelThatFinishes();
+    const observed: string[] = [];
+    const prepare = createApplyFormPreparer({
+      executionInput: facts,
+      relatedPostings: [
+        {
+          id: 22,
+          title: facts.job.title,
+          company: facts.job.company,
+          location: "Belgium",
+          url: "https://jobs.example.test/roles/22",
+          stage: "shortlisted",
+          fitScore: 75,
+        },
+      ],
+      aiClient: {
+        chatWithTools: (messages, tools, options) => {
+          observed.push(...messages.map((message) => String(message.content)));
+          return client.chatWithTools(messages, tools, options);
+        },
+      },
+      siteLabel: "the careers site",
+    });
+    await prepare({
+      session: session(),
+      currentUrl: PAGE_URL,
+      startedAt: "2026-09-14T10:00:00.000Z",
+    });
+    const message = observed.find((text) => text.includes('"relatedPostings"'));
+    expect(message).toContain("https://jobs.example.test/roles/22");
+    expect(message).toContain('"location":"Belgium"');
+  });
+
   test("a missing assistant is an outage in the copy, never something to set up", async () => {
     const prepare = createApplyFormPreparer({
       executionInput: executionInput(),

@@ -1,19 +1,8 @@
-import {
-  getAiProviderAccessFailure,
-  getRejectedModelRequest,
-  isAiProviderRateLimited,
-  isAiServiceBusy,
-  type JobFinderAiClient,
-} from "@nestor/ai-providers";
-import {
-  hasStructuredAtsPostingAdapter,
-  readStructuredAtsPosting,
-  verifyStructuredAtsPosting,
-} from "@nestor/browser-agent";
-import {
-  createHttpPageReader,
-  type BrowserSessionRuntime,
-} from "@nestor/browser-runtime";
+import type { JobFinderAiClient } from "@nestor/ai-providers";
+import type * as AiProviders from "@nestor/ai-providers";
+import type * as BrowserAgent from "@nestor/browser-agent";
+import type * as BrowserRuntime from "@nestor/browser-runtime";
+import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { PriorPostingSendMatch } from "@nestor/db/applications";
 import { isSpecificApplyUrl } from "@nestor/db/job-store";
 import {
@@ -100,6 +89,7 @@ export async function readListingInBrowser(
     : context.browserPermissions;
   const baseInstructions = verifyEligibility
     ? [
+        "For this vacancy, include employerPageLocation: { quote, location? } at the top level of extract_jobs or on the job in save_jobs_from_data, including when reporting a restriction. Quote the live employer's exact hiring location or residence or work authorization rule, even if only in the header or metadata. Omit if absent. Keep third-party board text, saved evidence and your explanation separate. The reader attaches the observed URL.",
         "Pre-writer posting verification: confirm directly on the employer's own live posting whether this vacancy is currently open and accepting active applications for this candidate before a tailored resume is written. Do not stop on a third-party job board or aggregator page just because a description is visible there: follow the Apply or employer posting link to the employer's live posting whenever the current page is a job board or leaves hiring-country, physical-residence, or work-authorization scope unconfirmed. Inspect the posting's header, location metadata (including multi-location lists), URL/country labels, full description, explicit required spoken/written languages, and any visible application-entry eligibility or cooldown notices — not only prose description text. Preserve the vacancy's complete text in description and leave applicationUrl null when no direct employer apply URL exists. Do not apply.",
         "If a missing or expired vacancy redirects to the board's main jobs index or search home, keep the vacancy's requested URL and record it with rejection category 'closed'. Leave finish.listingIndexUrl unset. Use that field for a distinct sub-index represented by the card, such as an employer's multi-role page or a category directory, so the search can collect its vacancies separately.",
         "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use this browser's imported session and the saved vault sign-in or Google sign-in when needed. Attempt permitted sign-in and site checks before asking the person. Never ask for or expose a password the vault can type. If a real attempt still leaves the vacancy unreadable, hand off on the open page with exactly what happened.",
@@ -151,7 +141,11 @@ export async function readListingInBrowser(
       ]),
     ],
     siteLabel: input.sourceLabel,
-    siteInstructions: [...baseInstructions, ...(input.extraInstructions ?? [])],
+    siteInstructions: [
+      ...baseInstructions,
+      "Some employers publish their vacancy as a poster, sometimes with only a title, office, application instructions and deadline. Use screenshot to read the image. Scroll and take another screenshot for any part outside the viewport. Earlier screenshots remain evidence of what you saw at that position. read_text and extract_jobs cannot read the pixels. Use save_jobs_from_data with the original listing URL and transcribe the full notice in its original language, including location, documents requested and deadline when shown. Keep the deadline separate from the publication date. Set fullPostingText according to what you could read. Do not invent missing duties.",
+      ...(input.extraInstructions ?? []),
+    ],
     targetJobCount: 1,
     maxSteps: Number.MAX_SAFE_INTEGER,
     signal: input.signal,
@@ -163,7 +157,12 @@ export async function readListingInBrowser(
 export type PostingReader = (
   job: JobDetail,
   signal: AbortSignal,
-) => Promise<JobPosting>;
+) => Promise<
+  JobPosting & {
+    /** Includes a specific employer link followed from a matching board read. */
+    matchedByListingUrl?: boolean;
+  }
+>;
 
 /** Recorded prior application snapshot for one posting, supplied as facts to the reader model. */
 export interface PriorPostingApplicationFact {
@@ -185,6 +184,36 @@ function normalizeListingUrlKey(
   } catch {
     return value.trim().replace(/\/+$/u, "");
   }
+}
+
+export function listingIdentity(job: JobDetail) {
+  const knownListingUrlKeys = new Set(
+    [job.url, ...job.sightings.map((entry) => entry.url)]
+      .map(normalizeListingUrlKey)
+      .filter((key): key is string => Boolean(key)),
+  );
+  const knownSpecificApplyUrlKeys = new Set(
+    [job.applyUrl, ...job.sightings.map((entry) => entry.applyUrl)]
+      .filter((url): url is string => Boolean(url && isSpecificApplyUrl(url)))
+      .map(normalizeListingUrlKey)
+      .filter((key): key is string => Boolean(key)),
+  );
+  const matchesKnownUrl = (candidate: JobPosting) => {
+    const canonicalKey = normalizeListingUrlKey(candidate.canonicalUrl);
+    const specificApplyKey =
+      candidate.applicationUrl && isSpecificApplyUrl(candidate.applicationUrl)
+        ? normalizeListingUrlKey(candidate.applicationUrl)
+        : null;
+    return Boolean(
+      (canonicalKey &&
+        (knownListingUrlKeys.has(canonicalKey) ||
+          knownSpecificApplyUrlKeys.has(canonicalKey))) ||
+      (specificApplyKey &&
+        (knownSpecificApplyUrlKeys.has(specificApplyKey) ||
+          knownListingUrlKeys.has(specificApplyKey))),
+    );
+  };
+  return { knownListingUrlKeys, knownSpecificApplyUrlKeys, matchesKnownUrl };
 }
 
 function findLast<T>(
@@ -233,8 +262,20 @@ export function createBrowserPostingReader(
 ): PostingReader {
   let sharedHttpPageReader: ReadDiscoveryPostingPage | null =
     deps.readHttpPage ?? null;
-  const getHttpPageReader = (): ReadDiscoveryPostingPage => {
-    sharedHttpPageReader ??= createHttpPageReader();
+  let browserAgentPromise: Promise<typeof BrowserAgent> | null = null;
+  let browserRuntimePromise: Promise<typeof BrowserRuntime> | null = null;
+  let aiProvidersPromise: Promise<typeof AiProviders> | null = null;
+  const loadBrowserAgent = () =>
+    (browserAgentPromise ??= import("@nestor/browser-agent"));
+  const loadBrowserRuntime = () =>
+    (browserRuntimePromise ??= import("@nestor/browser-runtime"));
+  const loadAiProviders = () =>
+    (aiProvidersPromise ??= import("@nestor/ai-providers"));
+  const getHttpPageReader = async (): Promise<ReadDiscoveryPostingPage> => {
+    if (!sharedHttpPageReader) {
+      const { createHttpPageReader } = await loadBrowserRuntime();
+      sharedHttpPageReader ??= createHttpPageReader();
+    }
     return sharedHttpPageReader;
   };
   const normalizedHostOf = (url: string | null | undefined): string | null => {
@@ -248,10 +289,10 @@ export function createBrowserPostingReader(
     }
     return parsed.hostname.toLowerCase().replace(/^www\./u, "");
   };
-  const candidateAtsUrlsFor = (
+  const candidateAtsUrlsFor = async (
     job: JobDetail,
     directExternalApplyUrl: string | undefined,
-  ): string[] => {
+  ): Promise<string[]> => {
     const raw = [
       directExternalApplyUrl,
       job.url,
@@ -265,6 +306,7 @@ export function createBrowserPostingReader(
     ];
     const seen = new Set<string>();
     const urls: string[] = [];
+    const { hasStructuredAtsPostingAdapter } = await loadBrowserAgent();
     for (const candidate of raw) {
       const trimmed = candidate?.trim();
       if (!trimmed) continue;
@@ -281,7 +323,15 @@ export function createBrowserPostingReader(
     const { profile, searchPreferences } = await deps.readInputs();
     const sighting =
       job.sightings.find((entry) => entry.url === job.url) ?? job.sightings[0];
-    const companyHistory = deps.readCompanyHistory?.(job.company);
+    const history = deps.readCompanyHistory?.(job.company);
+    const companyHistory =
+      history &&
+      (history.priorSends.length ||
+        history.priorStops.length ||
+        history.recordedOutcomes?.length ||
+        history.priorPostingReads?.length)
+        ? history
+        : undefined;
     const sameUrlLedgerMatches =
       deps.readSameUrlSendLedgerMatches?.([
         job.url,
@@ -348,6 +398,9 @@ export function createBrowserPostingReader(
       ...(job.facts.employerPageLocation
         ? { employerPageLocation: job.facts.employerPageLocation }
         : {}),
+      ...(job.facts.employerPosting
+        ? { employerPosting: job.facts.employerPosting }
+        : {}),
     };
     extraInstructions.push(
       `Stored location facts for this posting (verify directly against the live employer posting's header, location metadata, full body, and apply destination): ${JSON.stringify(locationFacts)}`,
@@ -359,15 +412,15 @@ export function createBrowserPostingReader(
     }
     if (sameUrlLedgerMatches.length > 0) {
       extraInstructions.push(
-        `Send-ledger matches for this posting's URLs (prior confirmed submissions or unresolved uncertain sends — check whether this is the same posting/requisition already submitted; if confirmed already submitted for this exact posting, reject immediately with category 'person_exclusion' without writing a resume): ${JSON.stringify(sameUrlLedgerMatches)}`,
+        `Send-ledger matches for this posting's URLs. Check the employer's requisition and applied list. Different roles may share a form and the same role can appear under different board titles. A prior uncertain send needs receipt evidence. If confirmed already submitted for this exact posting, reject immediately with category 'person_exclusion' without writing a resume. Records: ${JSON.stringify(sameUrlLedgerMatches)}`,
       );
     }
-    if (
-      companyHistory &&
-      (companyHistory.priorSends.length > 0 ||
-        companyHistory.priorStops.length > 0 ||
-        (companyHistory.recordedOutcomes?.length ?? 0) > 0)
-    ) {
+    if (companyHistory) {
+      if (companyHistory.priorPostingReads?.length) {
+        extraInstructions.push(
+          "priorPostingReads are dated notes. Verify any restrictions against the current posting and the person's current facts. A different role can have different requirements. A posting read is never evidence of a send.",
+        );
+      }
       extraInstructions.push(
         `Recorded company application history for ${job.company} (includes send ledger — check priorSends for an already-submitted duplicate of this exact posting or requisition by URL or requisition ID; if only employer and a generic title match on different URLs, confirm on the live posting whether it is actually the same requisition before rejecting; also compare dates against today's UTC date and inspect both the posting and any visible application-entry/form notice without submitting for active employer cooldowns or multi-role application caps): ${JSON.stringify(companyHistory)}`,
       );
@@ -405,10 +458,11 @@ export function createBrowserPostingReader(
     // requests live browser verification.
     const chatWithTools = deps.aiClient.chatWithTools;
     const candidateAtsUrls = chatWithTools
-      ? candidateAtsUrlsFor(job, directExternalApplyUrl)
+      ? await candidateAtsUrlsFor(job, directExternalApplyUrl)
       : [];
     if (chatWithTools && candidateAtsUrls.length > 0) {
-      const readHttpPage = getHttpPageReader();
+      const [readHttpPage, { readStructuredAtsPosting, verifyStructuredAtsPosting }] =
+        await Promise.all([getHttpPageReader(), loadBrowserAgent()]);
       const contextWindowTokens =
         deps.aiClient.getStatus().modelContextWindowTokens ?? undefined;
       const storedFit: Record<string, unknown> | undefined =
@@ -455,12 +509,7 @@ export function createBrowserPostingReader(
               ...(sameUrlLedgerMatches.length > 0
                 ? { sameUrlLedgerMatches }
                 : {}),
-              ...(companyHistory &&
-              (companyHistory.priorSends.length > 0 ||
-                companyHistory.priorStops.length > 0 ||
-                (companyHistory.recordedOutcomes?.length ?? 0) > 0)
-                ? { companyHistory }
-                : {}),
+              ...(companyHistory ? { companyHistory } : {}),
               ...(priorApplication
                 ? {
                     priorApplication: priorApplication as unknown as Record<
@@ -475,6 +524,12 @@ export function createBrowserPostingReader(
           });
           if (verified) return verified;
         } catch (error) {
+          const {
+            getRejectedModelRequest,
+            getAiProviderAccessFailure,
+            isAiProviderRateLimited,
+            isAiServiceBusy,
+          } = await loadAiProviders();
           if (
             signal.aborted ||
             (error instanceof Error && error.name === "AbortError") ||
@@ -537,6 +592,12 @@ export function createBrowserPostingReader(
         });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
+        const {
+          getRejectedModelRequest,
+          getAiProviderAccessFailure,
+          isAiProviderRateLimited,
+          isAiServiceBusy,
+        } = await loadAiProviders();
         if (
           signal.aborted ||
           (error instanceof Error && error.name === "AbortError") ||
@@ -587,32 +648,8 @@ export function createBrowserPostingReader(
         Boolean(candidate.searchRejection) ||
         candidate.listingDetailFetch?.outcome === "enriched",
     );
-    const knownListingUrlKeys = new Set(
-      [job.url, ...job.sightings.map((entry) => entry.url)]
-        .map(normalizeListingUrlKey)
-        .filter((key): key is string => Boolean(key)),
-    );
-    const knownSpecificApplyUrlKeys = new Set(
-      [job.applyUrl, ...job.sightings.map((entry) => entry.applyUrl)]
-        .filter((url): url is string => Boolean(url && isSpecificApplyUrl(url)))
-        .map(normalizeListingUrlKey)
-        .filter((key): key is string => Boolean(key)),
-    );
-    const matchesKnownUrl = (candidate: JobPosting) => {
-      const canonicalKey = normalizeListingUrlKey(candidate.canonicalUrl);
-      const specificApplyKey =
-        candidate.applicationUrl && isSpecificApplyUrl(candidate.applicationUrl)
-          ? normalizeListingUrlKey(candidate.applicationUrl)
-          : null;
-      return Boolean(
-        (canonicalKey &&
-          (knownListingUrlKeys.has(canonicalKey) ||
-            knownSpecificApplyUrlKeys.has(canonicalKey))) ||
-        (specificApplyKey &&
-          (knownSpecificApplyUrlKeys.has(specificApplyKey) ||
-            knownListingUrlKeys.has(specificApplyKey))),
-      );
-    };
+    const { knownListingUrlKeys, knownSpecificApplyUrlKeys, matchesKnownUrl } =
+      listingIdentity(job);
     // Only chain job-specific URLs discovered on candidates that already match
     // the requested vacancy (never generic company careers/board URLs).
     for (const candidate of read) {
@@ -684,6 +721,6 @@ export function createBrowserPostingReader(
               : "The browser agent did not finish reading this vacancy.",
       );
     }
-    return posting;
+    return { ...posting, matchedByListingUrl: matchesKnownUrl(posting) };
   };
 }

@@ -732,7 +732,6 @@ export function tracePageHands<T extends object>(page: Page, hands: T): T {
                 file: {
                   name: metadata.name,
                   mimeType: metadata.mimeType,
-                  path: filePath,
                   size:
                     metadata.bytes instanceof Uint8Array
                       ? metadata.bytes.byteLength

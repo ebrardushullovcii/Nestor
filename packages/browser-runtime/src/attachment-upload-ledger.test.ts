@@ -1113,6 +1113,95 @@ test("isSameFormSiteOrigin matches sibling subdomains on registrable hosts while
   ).toBe(false);
 });
 
+test("a flat form's chooser keeps immediate HTTP results on its hidden input across a retry", async () => {
+  const site = await startServer(`<!doctype html><form>
+    <input name="first" value="Preserved">
+    <button type="button" onclick="document.getElementById('cv').click()">Choose file</button>
+    <input hidden id="cv" type="file" name="cv" aria-label="Resume">
+  </form><script>
+    const cv = document.getElementById('cv');
+    cv.onchange = event => {
+      const body = new FormData();
+      body.set('file', cv.files[0]);
+      cv.value = '';
+      fetch('/upload', {method:'POST', body});
+    };
+  </script>`);
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const initial = await session.readPage();
+  const button = initial.actions.find(
+    (action) => action.label === "Choose file",
+  )!;
+  const field = initial.controls.find((entry) => entry.id === "cv")!;
+  const file = resumeFile();
+  for (const [status, network] of [
+    [422, "rejected"],
+    [201, "accepted"],
+  ] as const) {
+    site.answers.set("/upload", {
+      status,
+      body:
+        status === 422
+          ? '{"error":"Invalid file"}'
+          : JSON.stringify({ id: "attachment-123", fileName: file.name }),
+    });
+    expect(
+      await session.uploadFile(button.ref ?? `a${button.index}`, {
+        ...file,
+        method: "chooser",
+      }),
+    ).toMatchObject({
+      ok: true,
+      attachedControlRef: field.ref,
+      observedValue: "",
+    });
+    const after = await session.readPage();
+    expect(after.uploads).toEqual([{ fileName: file.name, network }]);
+    expect(
+      after.controls.find((entry) => entry.id === "cv")?.upload,
+    ).toMatchObject({
+      selectedFileName: file.name,
+      inputFiles: [],
+      network,
+      requests: [{ status }],
+    });
+    expect(await page.locator('[name="first"]').inputValue()).toBe("Preserved");
+  }
+});
+
+test("the first read includes an upload started after asynchronous drop processing", async () => {
+  const site = await startServer(`<!doctype html>
+    <button type="button">Drop file</button><script>
+    document.querySelector("button").ondrop = event => {
+      event.preventDefault();
+      const body = new FormData();
+      body.append("file", event.dataTransfer.files[0]);
+      setTimeout(() => fetch("/attachment", {method:"POST", body}), 150);
+    };
+  </script>`);
+  const file = resumeFile();
+  site.answers.set("/attachment", {
+    status: 201,
+    body: JSON.stringify({ id: "attachment-123", fileName: file.name }),
+  });
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const button = (await session.readPage()).actions[0]!;
+  const result = await session.uploadFile(button.ref ?? `a${button.index}`, {
+    ...file,
+    method: "drop",
+  });
+  expect(result.ok).toBe(true);
+  expect((await session.readPage()).uploads).toEqual([
+    { fileName: file.name, network: "accepted" },
+  ]);
+});
+
 test("Workday-style custom dropzone with deeply nested trigger and async id+fileName receipt settles as accepted on the first read", async () => {
   const backend = await startServer();
   backend.answers.set("/attachments", {

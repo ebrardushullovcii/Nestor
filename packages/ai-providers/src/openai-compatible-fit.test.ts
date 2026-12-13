@@ -1,3 +1,4 @@
+import { buildSharedEligibilityGuidance } from "@nestor/core";
 import { describe, expect, test } from "vitest";
 import { SourceIntelligenceArtifactSchema } from "@nestor/contracts";
 import {
@@ -9,6 +10,7 @@ import { normalizeExtractedJobs } from "./openai-compatible-jobs";
 import {
   JOB_FIT_JUDGING_BATCH_SIZE,
   buildFitEvidenceInstructions,
+  buildFitVerdictContext,
   buildFitScoringInstructions,
   buildJobFitAssessmentPayload,
   buildJobFitJudgingPayload,
@@ -118,13 +120,28 @@ test.each([
         }>;
         expect(messages[0]!.content).toContain(buildFitScoringInstructions());
         expect(messages[0]!.content).toContain(
+          "When all parts are required, show partial support if only some are evidenced",
+        );
+        expect(messages[0]!.content).toContain(
+          "When the employer accepts alternatives, one supported option suffices.",
+        );
+        expect(messages[0]!.content).toContain(
+          "Never assume willingness or current proficiency.",
+        );
+        expect(messages[0]!.content).toContain(
+          "attribute material alternatives to the employer and say when the person's willingness is unknown.",
+        );
+        expect(messages[0]!.content).toContain(
+          "Do not list an unused option as a required gap.",
+        );
+        expect(messages[0]!.content).toContain(
           "Attribute material location evidence in your explanation to the employer's text or the job board's label.",
         );
         expect(messages[0]!.content).toContain(
           "An explicit employer hiring or residence rule for this role takes precedence over a conflicting board label.",
         );
         expect(messages[0]!.content).toContain(
-          "If every offered country excludes both where the person can work now and where they would move, that is a confirmed non-negotiable place conflict: apply step 2.",
+          "If every employer location excludes home and accepted moves, or requires unmet residence or presence, apply step 2 even with work authorization and no sponsorship needed.",
         );
         expect(messages[0]!.content).toContain(
           "say that the hiring scope is unverified and weigh that uncertainty in the score",
@@ -136,7 +153,7 @@ test.each([
           "that country mismatch is a material eligibility tradeoff (apply step 5, never apply_with_original or strong_fit)",
         );
         expect(messages[0]!.content).toContain(
-          "Work authorization for a country alone does not satisfy a residence or country-remote location label",
+          buildSharedEligibilityGuidance(),
         );
         expect(messages[0]!.content).toContain(
           "infer the posting country's local currency when the posting makes that the natural reading, and state the assumption",
@@ -305,22 +322,70 @@ describe("batch fit judging", () => {
     ]);
   });
 
+  test.each([null, "CET (UTC+1)"])(
+    "batch and full reads share the verdict context's saved time zone (%s)",
+    (timeZone) => {
+      const profile = { ...createProfile(), timeZone };
+      const searchPreferences = createPreferences();
+      const input = { profile, searchPreferences, assessmentDate: "2026-12-10" };
+      const batch = buildJobFitJudgingRequest({ ...input, jobs: [] });
+      const full = buildJobFitAssessmentPayload({
+        ...input,
+        job: createJobPosting(),
+      });
+      const context = buildFitVerdictContext(profile, searchPreferences);
+      for (const person of [batch.person, full.profile, context.person]) {
+        if (timeZone) expect(person).toHaveProperty("timeZone", timeZone);
+        else expect(person).not.toHaveProperty("timeZone");
+      }
+    },
+  );
+
   test("gives both judges explicit country and office constraints (R3-017)", () => {
     const prompt = buildJobFitJudgingPrompt();
     expect(prompt).toContain(buildFitEvidenceInstructions());
     expect(prompt).toContain("never overrides a country restriction");
     expect(prompt).toContain("actual office city");
     const profile = createProfile();
+    profile.currentCountry = "France";
+    profile.currentCity = "Paris";
     profile.workEligibility.authorizedWorkCountries = ["Canada"];
     profile.workEligibility.requiresVisaSponsorship = true;
-    const payload = buildJobFitJudgingPayload({
+    const searchPreferences = createPreferences();
+    searchPreferences.discovery.remoteCountsAsAnyLocation = false;
+    const input = {
       assessmentDate: "2026-10-04",
       profile,
-      searchPreferences: createPreferences(),
-      jobs: [],
+      searchPreferences,
+      savedAnswers: [
+        {
+          question: "Need sponsorship?",
+          country: "CA",
+          answer: "No",
+          savedAt: 1234,
+        },
+      ],
+    };
+    const payload = buildJobFitJudgingRequest({ ...input, jobs: [] });
+    const full = buildJobFitAssessmentPayload({
+      ...input,
+      job: createJobPosting(),
     });
+    for (const facts of [payload.person, full.profile]) {
+      expect(facts).toMatchObject({
+        currentCountry: "France",
+        currentCity: "Paris",
+      });
+    }
+    for (const goals of [payload.goals, full.searchPreferences]) {
+      expect(goals["Reachable remote work matches any preferred place"]).toBe(
+        "No",
+      );
+    }
+    expect(payload.savedAnswers).toEqual(input.savedAnswers);
+    expect(full.savedAnswers).toEqual(input.savedAnswers);
     expect(payload.person.workEligibility).toMatchObject({
-      "Countries where the person is legally allowed to work (citizenship, residence, visa or permit)":
+      "Countries with legal work authorization (independent of physical location)":
         profile.workEligibility.authorizedWorkCountries,
       "Need visa sponsorship":
         profile.workEligibility.requiresVisaSponsorship === null
@@ -339,7 +404,7 @@ describe("batch fit judging", () => {
       "unless a confirmed single-country relocation exception permits this person to apply",
     );
     expect(buildFitEvidenceInstructions()).toContain(
-      "hard country or residency restrictions incompatible with the person's current location and work-authorization facts must never be scored as a strong match",
+      "Unresolved conflicting location evidence also needs review.",
     );
     expect(buildFitEvidenceInstructions()).not.toContain("step 2 below 60");
     const scoring = buildFitScoringInstructions();
@@ -730,7 +795,7 @@ test("bounds twenty-job batch evidence while keeping eligibility facts", () => {
   expect(payload.person.projects).toHaveLength(8);
   expect(payload.person.proofBank).toHaveLength(8);
   expect(payload.person.workEligibility).toMatchObject({
-    "Countries where the person is legally allowed to work (citizenship, residence, visa or permit)":
+    "Countries with legal work authorization (independent of physical location)":
       profile.workEligibility.authorizedWorkCountries,
     "Need visa sponsorship":
       profile.workEligibility.requiresVisaSponsorship === null

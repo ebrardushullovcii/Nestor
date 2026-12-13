@@ -1,5 +1,6 @@
 import type {
   BrowserSessionRuntime,
+  ExecuteApplicationFlowInput,
   OpenBrowserSessionOptions,
 } from "@nestor/browser-runtime";
 import type {
@@ -15,9 +16,10 @@ import {
   collectVisibleAccessSignals,
   type VisibleAccessSignals,
 } from "@nestor/browser-runtime";
-import { describeApplicationPreparationProgress } from "@nestor/job-finder";
+import { describeApplicationPreparationProgress } from "@nestor/job-finder/application-preparation-progress";
 import { browserDisplayUrl } from "./browser-navigation";
 import type { EmbeddedBrowser } from "./embedded-browser";
+import { canReclaimWaitingForm } from "./waiting-form-memory";
 
 // The same read the runtime runs through Playwright, run directly in one tab.
 const VISIBLE_ACCESS_SIGNALS_SCRIPT = `(${collectVisibleAccessSignals.toString()})()`;
@@ -28,6 +30,27 @@ const WAITING_PAGE_ENDS = new Set<string>([
   "cancelled",
   "unsupported",
 ]);
+
+// Do not pin the whole execution input (artifacts, tools and callbacks)
+// for the lifetime of a waiting page. Only a live check needs the result.
+function waitingPageReclaimCheck(
+  { canReclaimWaitingPage, restorableByRefill }: ExecuteApplicationFlowInput,
+  result: ApplyExecutionResult,
+): () => boolean {
+  const eligible = canReclaimWaitingForm({
+    state: result.state,
+    sendOutcome: result.outcome,
+    hasUnrecoverableBlocker: result.blocker !== null,
+    hasRecoverableState:
+      Boolean(canReclaimWaitingPage) ||
+      restorableByRefill === true ||
+      (restorableByRefill !== false && result.state === "ready"),
+  });
+  if (!eligible) return () => false;
+  return canReclaimWaitingPage
+    ? () => canReclaimWaitingPage(result)
+    : () => true;
+}
 
 function tabOriginKey(url: string): string | null {
   try {
@@ -64,6 +87,7 @@ export function withEmbeddedBrowserActivity(
   browser: EmbeddedBrowser,
 ): BrowserSessionRuntime {
   const applicationSources = new Map<string, JobSource>();
+  const applicationReclaimChecks = new Map<string, () => boolean>();
   const ownedTab = async (
     claimedTabs: () => Promise<string[]>,
     url: string,
@@ -133,19 +157,26 @@ export function withEmbeddedBrowserActivity(
       if (owner === null) {
         runtime.clearApplicationPageRecovery?.();
         applicationSources.clear();
+        applicationReclaimChecks.clear();
         return;
       }
       const source = applicationSources.get(owner);
-      if (source && runtime.forgetClosedApplicationPage?.(source, owner))
+      if (source && runtime.forgetClosedApplicationPage?.(source, owner)) {
         applicationSources.delete(owner);
+        applicationReclaimChecks.delete(owner);
+      }
     });
   }
   if (runtime.hibernateApplicationPageBinding) {
     browser.setPreparedFormReclaimer(async (owner, canDiscard) => {
       const source = applicationSources.get(owner);
-      return source
-        ? runtime.hibernateApplicationPageBinding!(source, owner, canDiscard)
-        : false;
+      const allowReclaim = applicationReclaimChecks.get(owner);
+      if (!source || (allowReclaim && !allowReclaim())) return false;
+      return runtime.hibernateApplicationPageBinding!(
+        source,
+        owner,
+        () => canDiscard() && (!allowReclaim || allowReclaim()),
+      );
     });
   }
   const flagSession = (session: BrowserSessionState): BrowserSessionState => {
@@ -196,21 +227,15 @@ export function withEmbeddedBrowserActivity(
     if (!parked) return result;
     // The run's own tab is the parked one: the runtime leaves it open, and
     // the tab it claimed through the automation connection is that page.
-    // Several sources search at once, so the active tab or another tab at
-    // the same address is only a fallback. Tab addresses in the browser
-    // state drop the query and fragment; the run reports the full address.
+    // A displayed URL can also belong to a draft or another person's tab.
+    // Use it only to distinguish pages inside this operation's own claim.
     const state = browser.getState();
     const parkedDisplayUrl = browserDisplayUrl(parked.url);
     const claimed = state.tabs.filter((candidate) =>
       claimedTabIds.includes(candidate.id),
     );
-    const matches = state.tabs.filter(
-      (candidate) => candidate.url === parkedDisplayUrl,
-    );
     const tab =
       claimed.find((candidate) => candidate.url === parkedDisplayUrl) ??
-      matches.find((candidate) => candidate.id === state.activeTabId) ??
-      matches.at(-1) ??
       claimed.at(-1);
     const attention = {
       kind:
@@ -241,6 +266,14 @@ export function withEmbeddedBrowserActivity(
         : null,
     };
   };
+  const showBoundPage = (key: string): boolean => {
+    const tabs = browser.getApplicationTabIds(key);
+    // A live sign-in popup belongs to the same binding. A detached
+    // Playwright page must not cause Open to release the whole draft.
+    return tabs.length > 1
+      ? browser.focusRetainedApplicationPage(key)
+      : tabs.length === 1 && browser.showTab(tabs[0]!);
+  };
   const flagAfter = async <T>(source: JobSource, work: Promise<T>) => {
     const result = await work;
     await runtime.getSessionState(source).then(flagSession, () => undefined);
@@ -266,6 +299,9 @@ export function withEmbeddedBrowserActivity(
                     await options?.onPage?.(page);
                   },
                 }),
+              // The reader closes the main page. Its popups belong to the
+              // same operation, including when navigation throws.
+              { cleanupOnFinish: true },
             ),
         }
       : {}),
@@ -381,6 +417,7 @@ export function withEmbeddedBrowserActivity(
         await runtime.releaseApplicationPageBinding?.(source, key);
       } finally {
         applicationSources.delete(key);
+        applicationReclaimChecks.delete(key);
         browser.releaseOwnedTabs(key, { finished: true });
       }
     },
@@ -420,6 +457,9 @@ export function withEmbeddedBrowserActivity(
               browser.completeOwnedTabReclaim(nextKey);
               applicationSources.delete(previousKey);
               applicationSources.set(nextKey, source);
+              const priorCheck = applicationReclaimChecks.get(previousKey);
+              applicationReclaimChecks.delete(previousKey);
+              if (priorCheck) applicationReclaimChecks.set(nextKey, priorCheck);
               return true;
             } catch (error) {
               restore();
@@ -460,6 +500,9 @@ export function withEmbeddedBrowserActivity(
             browser.transferOwnedTabs(previousKey, nextKey);
             applicationSources.delete(previousKey);
             applicationSources.set(nextKey, source);
+            const priorCheck = applicationReclaimChecks.get(previousKey);
+            applicationReclaimChecks.delete(previousKey);
+            if (priorCheck) applicationReclaimChecks.set(nextKey, priorCheck);
             return true;
           },
         }
@@ -665,7 +708,8 @@ export function withEmbeddedBrowserActivity(
                 );
               if (
                 (result.state === "failed" && !keptFailure) ||
-                result.state === "submitted"
+                result.state === "submitted" ||
+                result.state === "unsupported"
               )
                 browser.markFinishedTabs(tabs);
               // Every page left waiting on the person counts toward the
@@ -676,6 +720,10 @@ export function withEmbeddedBrowserActivity(
                 browser.markPreparedForm(input.applicationPageBindingKey)
               ) {
                 applicationSources.set(input.applicationPageBindingKey, source);
+                applicationReclaimChecks.set(
+                  input.applicationPageBindingKey,
+                  waitingPageReclaimCheck(input, result),
+                );
               }
               return flagResult(result, tabs.at(-1) ?? null, input.job.company);
             });
@@ -764,7 +812,15 @@ export function withEmbeddedBrowserActivity(
                   ),
                 );
               },
-              { cleanupOnFinish: true },
+              {
+                cleanupOnFinish: true,
+                ...(options.searchRequest?.sourceIds?.length === 1 && options.dedicatedPage
+                  ? { discoverySite: {
+                      id: Number(options.searchRequest.sourceIds[0]),
+                      label: options.siteLabel,
+                    } }
+                  : {}),
+              },
             ),
         } satisfies Partial<BrowserSessionRuntime>)
       : {}),
@@ -791,8 +847,7 @@ export function withEmbeddedBrowserActivity(
     ...(runtime.reopenApplicationPage
       ? ({
           async reopenApplicationPage(source, key, onProgress) {
-            const tabs = browser.getApplicationTabIds(key);
-            if (tabs.length === 1 && browser.showTab(tabs[0]!)) {
+            if (showBoundPage(key)) {
               applicationSources.set(key, source);
               onProgress?.({ resultId: key, phase: "ready" });
               return { resultId: key, state: "open", reason: null };
@@ -821,8 +876,7 @@ export function withEmbeddedBrowserActivity(
     ...(runtime.focusApplicationPageBinding
       ? {
           async focusApplicationPageBinding(source: JobSource, key: string) {
-            const tabs = browser.getApplicationTabIds(key);
-            if (tabs.length === 1 && browser.showTab(tabs[0]!)) return true;
+            if (showBoundPage(key)) return true;
             const focused = await runtime.focusApplicationPageBinding!(
               source,
               key,
@@ -830,15 +884,11 @@ export function withEmbeddedBrowserActivity(
             if (!focused) {
               browser.releaseOwnedTabs(key);
               applicationSources.delete(key);
+              applicationReclaimChecks.delete(key);
             }
             // Reopening can create/adopt a native tab during the await.
             // Show only that exact binding, never the host's current tab.
-            const restoredTabs = focused
-              ? browser.getApplicationTabIds(key)
-              : [];
-            return (
-              restoredTabs.length === 1 && browser.showTab(restoredTabs[0]!)
-            );
+            return focused && showBoundPage(key);
           },
         }
       : {}),

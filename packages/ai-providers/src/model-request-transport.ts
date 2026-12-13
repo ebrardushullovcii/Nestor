@@ -742,7 +742,9 @@ async function readStreamedPayload(
     try {
       parsed = JSON.parse(data);
     } catch {
-      return;
+      // A complete data event was lost. Even a later [DONE] cannot make
+      // the accumulated text or tool arguments safe to release.
+      throw new ModelStreamIncompleteError("malformed JSON in stream event");
     }
     observeUsage?.(parsed);
     const errorMessage = readErrorMessage(parsed);

@@ -7,6 +7,8 @@ import type {
   ProfileAnswerTarget,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { AskAssistantButton } from "@renderer/features/job-finder/assistant/ask-assistant-button";
+import { isStepHandoverPrompt, isUploadRepairPrompt } from "@nestor/contracts";
 import {
   FILTER_CHIP_ACTIVE_CLASS,
   FILTER_CHIP_CLASS,
@@ -15,7 +17,9 @@ import { Disclosure } from "@renderer/components/ui/disclosure";
 import { cn } from "@renderer/lib/cn";
 import { runTriage, useUndoableAction } from "./use-triage";
 import { AnswerCard, Bucket, WriteCard } from "./triage-cards";
-import { PageGroup } from "./page-steps";
+import { AnswerProgress, type AnswerFollowUp } from "./answer-progress";
+import { AnswerTogether } from "./answer-together";
+import { PageGroup, useOpenPageTasks } from "./page-steps";
 import {
   DAY_MS,
   STALE_DAYS,
@@ -33,6 +37,7 @@ function units(triage: NeedsYouTriage) {
   const now = Date.now();
   const answer = triage.answerOnce.map((group) => ({
     ids: group.taskIds,
+    waiting: group.waiting,
     closed: group.closed,
     antiBot: false,
     roleSpecific: group.suggestedScope === "employer",
@@ -43,6 +48,7 @@ function units(triage: NeedsYouTriage) {
     ...triage.writeUpload,
   ].map((item) => ({
     ids: [item.task.id],
+    waiting: item.waiting,
     closed: item.closed,
     antiBot: item.antiBot,
     roleSpecific: item.bucket === "write_upload",
@@ -52,10 +58,10 @@ function units(triage: NeedsYouTriage) {
 }
 
 const QUICK = [
-  { key: "antiBot", label: "Anti-bot" },
+  { key: "antiBot", label: "Site checks" },
   { key: "closed", label: "Closed" },
   { key: "roleSpecific", label: "Role-specific" },
-  { key: "stale", label: `Stale >${STALE_DAYS}d` },
+  { key: "stale", label: `Older than ${STALE_DAYS} days` },
 ] as const;
 
 /**
@@ -65,6 +71,7 @@ const QUICK = [
  * with ten seconds of Undo.
  */
 export function TriageWorkbench(props: {
+  followUp: AnswerFollowUp;
   triage: NeedsYouTriage;
   setTriage: (update: (value: NeedsYouTriage) => NeedsYouTriage) => void;
   refresh: () => Promise<void>;
@@ -72,8 +79,11 @@ export function TriageWorkbench(props: {
   notices?: ReactNode;
 }) {
   const { triage, setTriage, refresh } = props;
+  const openPages = useOpenPageTasks(triage.onPage.length > 0);
   const undoable = useUndoableAction(refresh);
+  const { recipients, setRecipients } = props.followUp;
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [together, setTogether] = useState<number[]>();
   const [busy, setBusy] = useState(false);
   const inputs = useRef(new Map<string, HTMLElement>());
   const [focusNext, setFocusNext] = useState<string | null>(null);
@@ -140,8 +150,9 @@ export function TriageWorkbench(props: {
           };
         },
       );
-      // Cards leave only when something closed; the next read shows the rest.
-      if (result && (result.skipped || result.closedItems)) drop(ids);
+      // A partial skip can leave a shared question, a site sign-in or a
+      // running application behind. Only the refreshed store knows which.
+      if (result && (result.skipped || result.closedItems)) toggle(ids, false);
       return result !== null;
     });
   const park = (ids: readonly number[], parked: boolean) =>
@@ -153,7 +164,7 @@ export function TriageWorkbench(props: {
             ? `Parked ${plural(result.changed, "item", "items")}. Other jobs at these employers continue.`
             : `Brought back ${plural(result.changed, "item", "items")}.`,
       );
-      if (done && parked) drop(ids);
+      if (done && parked) toggle(ids, false);
       return done !== null;
     });
   const archive = (ids: readonly number[]) =>
@@ -170,6 +181,8 @@ export function TriageWorkbench(props: {
     answer: string,
     scope: NeedsYouAnswerScope,
     target: ProfileAnswerTarget | null,
+    applicationIds: number[],
+    draftRevision: number,
   ) =>
     act(async () => {
       const index = triage.answerOnce.findIndex(
@@ -183,10 +196,13 @@ export function TriageWorkbench(props: {
         () =>
           runTriage("answer_needs_you_group", {
             taskIds: group.taskIds,
+            draftRevision,
             answer,
             answerScope: scope,
             // null keeps it to saved answers; no Profile field is written.
-            ...(scope === "global" ? { profileTarget: target } : {}),
+            ...(scope === "global"
+              ? { profileTarget: target }
+              : { applicationIds }),
           }),
         (result) =>
           [
@@ -194,34 +210,61 @@ export function TriageWorkbench(props: {
             result.queued
               ? `${plural(result.queued, "application continues", "applications continue")}.`
               : "",
-            result.leftOpen.length
-              ? `${plural(result.leftOpen.length, "item needs", "items need")} a different answer.`
-              : "",
+            result.rechecking
+              ? `Nestor will check ${plural(result.rechecking, "linked application", "linked applications")} with this answer.`
+              : result.leftOpen.length
+                ? `${plural(result.leftOpen.length, "item remains", "items remain")} open.`
+                : "",
           ]
             .filter(Boolean)
             .join(" "),
       );
       if (done) {
+        const chosenRoles = new Set(applicationIds);
+        setRecipients(
+          group.applications.filter(
+            (role) => scope === "global" || chosenRoles.has(role.id),
+          ),
+        );
+      }
+      if (done && scope === "global" && !done.leftOpen.length) {
         drop(group.taskIds);
         setFocusNext(next);
+      } else if (done) {
+        toggle(group.taskIds, false);
+        await refresh();
       }
       return done !== null;
     });
-  const answerItem = (item: NeedsYouTriageItem, answer: string) =>
+  const answerItem = (
+    item: NeedsYouTriageItem,
+    answer: string,
+    applicationIds: number[],
+    draftRevision?: number,
+  ) =>
     act(async () => {
       const done = await undoable(
         () =>
           runTriage("answer_needs_you_group", {
             taskIds: [item.task.id],
+            ...(draftRevision === undefined ? {} : { draftRevision }),
             answer,
             answerScope: "employer",
+            applicationIds,
           }),
         (result) =>
           result.queued
             ? `Saved. ${plural(result.queued, "application continues", "applications continue")}.`
             : "Saved.",
       );
-      if (done) drop([item.task.id]);
+      if (done) {
+        const selectedRoles = new Set(applicationIds);
+        setRecipients(
+          item.applications.filter((role) => selectedRoles.has(role.id)),
+        );
+        toggle([item.task.id], false);
+        await refresh();
+      }
       return done !== null;
     });
 
@@ -244,111 +287,175 @@ export function TriageWorkbench(props: {
     ...all.filter((unit) => unit.closed).flatMap((u) => u.ids),
     ...triage.parked.filter((item) => item.closed).map((item) => item.task.id),
   ];
+  const quickGroups = QUICK.map(({ key, label }) => ({
+    key,
+    label,
+    ids: all.filter((unit) => unit[key]).flatMap((unit) => unit.ids),
+  })).filter(({ ids }) => ids.length > 0);
+  const archivable = chosen.length ? closedChosen : closedAll;
+  const questions = [
+    ...triage.answerOnce.flatMap((group) =>
+      group.closed || group.draft?.answer.trim() ? [] : group.taskIds,
+    ),
+    ...triage.writeUpload
+      .filter(
+        ({ task, closed, draft }) =>
+          task.kind === "question" &&
+          !closed &&
+          !draft?.answer.trim() &&
+          task.input !== "file" &&
+          !isStepHandoverPrompt(task.prompt) &&
+          !isUploadRepairPrompt(task.prompt),
+      )
+      .map((item) => item.task.id),
+  ].filter((id) => !chosen.length || selected.has(id));
+  // One question can cover several forms, each with a different reply.
+  const [firstQuestion] = questions;
+  const canAnswerTogether =
+    questions.length > 1 ||
+    (firstQuestion !== undefined &&
+      all.some((item) => item.waiting > 1 && item.ids.includes(firstQuestion)));
   const empty =
     triage.answerOnce.length === 0 &&
     triage.onPage.length === 0 &&
     triage.writeUpload.length === 0;
 
   return (
-    <div className="grid gap-10 pb-16" data-needs-workbench>
+    <div className="grid gap-6 pb-16" data-needs-workbench>
+      {together && (
+        <AnswerTogether
+          taskIds={together}
+          refresh={refresh}
+          onClose={() => setTogether(undefined)}
+          onSaved={(roles) => {
+            setRecipients(roles);
+            toggle(together, false);
+          }}
+        />
+      )}
+      <AnswerProgress
+        recipients={recipients}
+        onDismiss={() => props.followUp.dismiss(recipients)}
+      />
       {props.notices}
-      {empty ? (
+      {empty && !props.notices && !recipients.length ? (
         <p className="py-10 text-center text-foreground-soft" role="status">
           {triage.parked.length
             ? "Nothing else needs you. Parked items wait below."
             : "Nothing needs you."}
         </p>
-      ) : (
+      ) : null}
+      {quickGroups.length ||
+      chosen.length ||
+      archivable.length ||
+      questions.length ? (
         <div
           aria-label="Bulk actions"
           className="sticky top-0 z-10 -mx-1 grid gap-3 border-b border-(--surface-panel-border) bg-background px-1 py-3"
           role="toolbar"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-(length:--text-small) text-foreground-muted">
-              Select
-            </span>
-            {QUICK.map((quick) => {
-              const ids = all
-                .filter((unit) => unit[quick.key])
-                .flatMap((unit) => unit.ids);
-              const on = isOn(ids);
-              return (
-                <button
-                  aria-pressed={on}
-                  className={cn(
-                    FILTER_CHIP_CLASS,
-                    on && FILTER_CHIP_ACTIVE_CLASS,
+          {quickGroups.length || questions.length ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {quickGroups.length ? (
+                <span className="text-(length:--text-small) text-foreground-muted">
+                  Select
+                </span>
+              ) : null}
+              {quickGroups.map(({ key, label, ids }) => {
+                const on = isOn(ids);
+                return (
+                  <button
+                    aria-pressed={on}
+                    className={cn(
+                      FILTER_CHIP_CLASS,
+                      on && FILTER_CHIP_ACTIVE_CLASS,
+                    )}
+                    key={key}
+                    onClick={() => toggle(ids, !on)}
+                    type="button"
+                  >
+                    {label} {ids.length.toLocaleString()}
+                  </button>
+                );
+              })}
+              {questions.length ? (
+                <AskAssistantButton
+                  className="ml-auto"
+                  label={
+                    chosen.length
+                      ? "Suggest answers for selection"
+                      : "Suggest answers"
+                  }
+                  prompt={`Suggest answers for ${chosen.length ? "my selected Needs you questions (" + questions.map((id) => "#" + id).join(", ") + ")" : "my waiting Needs you questions"}. Check my profile, résumé, saved answers and the role. Let me review supported answers together and tell me what only I can answer. Keep my drafts and wait for my approval.`}
+                />
+              ) : null}
+            </div>
+          ) : null}
+          {chosen.length || archivable.length ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {chosen.length ? (
+                <>
+                  <span
+                    aria-live="polite"
+                    className="min-w-24 text-(length:--text-small) text-foreground-soft"
+                  >
+                    {plural(chosen.length, "item", "items")} selected
+                  </span>
+                  {canAnswerTogether && (
+                    <Button
+                      disabled={busy}
+                      size="sm"
+                      onClick={() => setTogether(questions)}
+                    >
+                      Answer together
+                    </Button>
                   )}
-                  disabled={ids.length === 0}
-                  key={quick.key}
-                  onClick={() => toggle(ids, !on)}
-                  type="button"
+                  <Button
+                    disabled={busy}
+                    onClick={() => void skip(chosen)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Skip selected
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => void park(chosen, true)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Park
+                  </Button>
+                </>
+              ) : null}
+              {archivable.length ? (
+                <Button
+                  disabled={busy}
+                  onClick={() => void archive(archivable)}
+                  size="sm"
+                  variant="outline"
                 >
-                  {quick.label} {ids.length.toLocaleString()}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              aria-live="polite"
-              className="min-w-24 text-(length:--text-small) text-foreground-soft"
-            >
-              {chosen.length
-                ? `${plural(chosen.length, "item", "items")} selected`
-                : "Nothing selected"}
-            </span>
-            <Button
-              disabled={busy || chosen.length === 0}
-              onClick={() => void skip(chosen)}
-              size="sm"
-              variant="outline"
-            >
-              Skip selected
-            </Button>
-            <Button
-              disabled={busy || chosen.length === 0}
-              onClick={() => void park(chosen, true)}
-              size="sm"
-              variant="outline"
-            >
-              Park
-            </Button>
-            <Button
-              disabled={
-                busy ||
-                (chosen.length ? closedChosen.length : closedAll.length) === 0
-              }
-              onClick={() =>
-                void archive(chosen.length ? closedChosen : closedAll)
-              }
-              size="sm"
-              variant="outline"
-            >
-              Archive closed{" "}
-              {(chosen.length
-                ? closedChosen.length
-                : closedAll.length
-              ).toLocaleString()}
-            </Button>
-            {chosen.length ? (
-              <Button
-                onClick={() => setSelected(new Set())}
-                size="sm"
-                variant="ghost"
-              >
-                Clear
-              </Button>
-            ) : null}
-          </div>
+                  Archive closed {archivable.length.toLocaleString()}
+                </Button>
+              ) : null}
+              {chosen.length ? (
+                <Button
+                  onClick={() => setSelected(new Set())}
+                  size="sm"
+                  variant="ghost"
+                >
+                  Clear
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-      )}
+      ) : null}
 
       {triage.answerOnce.length ? (
         <Bucket
           count={triage.answerOnce.length}
-          description="One answer continues every application that asks it."
+          description="Save a reusable answer or choose which company or role gets it."
           title="Answer once"
         >
           {triage.answerOnce.map((group) => (
@@ -360,8 +467,15 @@ export function TriageWorkbench(props: {
                 else inputs.current.delete(group.key);
               }}
               key={group.key}
-              onSave={(answer, scope, target) =>
-                answerGroup(group, answer, scope, target)
+              onSave={(answer, scope, target, applicationIds, revision) =>
+                answerGroup(
+                  group,
+                  answer,
+                  scope,
+                  target,
+                  applicationIds,
+                  revision,
+                )
               }
               onSelect={(on) => toggle(group.taskIds, on)}
               onSkip={() => void skip(group.taskIds)}
@@ -374,11 +488,12 @@ export function TriageWorkbench(props: {
       {triage.onPage.length ? (
         <Bucket
           count={triage.onPage.reduce((sum, g) => sum + g.items.length, 0)}
-          description="Open the page, do the step yourself, then tell Nestor to check."
-          title="Do on a page"
+          description="In Nestor, select Done — check now to continue. If you finish in your own browser, check the employer’s confirmation and record the result here."
+          title="Browser steps"
         >
           {triage.onPage.map((group) => (
             <PageGroup
+              openPages={openPages}
               busy={busy}
               group={group}
               isOn={isOn}
@@ -403,7 +518,9 @@ export function TriageWorkbench(props: {
               busy={busy}
               item={item}
               key={item.task.id}
-              onAnswer={(answer) => answerItem(item, answer)}
+              onAnswer={(answer, applicationIds, revision) =>
+                answerItem(item, answer, applicationIds, revision)
+              }
               onSelect={(on) => toggle([item.task.id], on)}
               onSkip={() => void skip([item.task.id])}
               selected={isOn([item.task.id])}

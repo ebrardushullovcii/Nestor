@@ -433,7 +433,13 @@ export async function annotateKnownPostingsOnObservation(
         cardMatch = resolved.get(ref.cardQueryIndex);
       }
 
-      if (cardMatch) {
+      // A badge on the whole item would mark its other destinations as
+      // already saved too. The individual links still carry their status.
+      const mixed =
+        ref.urlQueryIndexes.length > 0 &&
+        (hasPageTarget(fullBlock) ||
+          ref.urlQueryIndexes.some((index) => !resolved.has(index)));
+      if (cardMatch && !mixed) {
         anyCardAnnotated = true;
         recordKnownMatchInCounts(counts, cardMatch);
         if (cardMatch.matchedBy === "company_title") {
@@ -488,7 +494,12 @@ export async function annotateKnownPostingsOnObservation(
   };
 }
 
-/** Omit whole semantic HTML items only when every link in that item is saved. */
+/** An observed control may lead to a separate posting without an anchor. */
+function hasPageTarget(item: string): boolean {
+  return item.includes("[Page target ");
+}
+
+/** Omit whole semantic HTML items only when every destination is accounted for. */
 export async function omitKnownListingItems(
   text: string,
   lookup: KnownJobUrlLookup,
@@ -523,6 +534,7 @@ export async function omitKnownListingItems(
     const itemUrls = extractItemLinks(item[0]);
     if (
       itemUrls.length &&
+      !hasPageTarget(item[0]) &&
       itemUrls.every((url) => known.has(postingUrlKey(url)))
     ) {
       itemUrls.forEach((url) => skipped.add(url));

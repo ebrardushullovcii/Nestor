@@ -17,6 +17,13 @@ import {
 import { generateResumeVisionImages } from "../../adapters/resume-vision-images";
 import { startJobFinderRuntime } from "./runtime";
 import { getJobFinderDocumentsDirectory } from "./paths";
+import {
+  isDesktopResumeImportActive,
+  stopDesktopResumeImports,
+  trackDesktopResumeImport,
+} from "./import-resume-state";
+
+export { isDesktopResumeImportActive, stopDesktopResumeImports };
 
 export interface ImportResumeFromSourcePathOptions {
   onProgress?: (event: ResumeImportProgressEvent) => void;
@@ -133,21 +140,6 @@ export async function retryInterruptedResumeImport(
   });
 }
 
-const activeDesktopImports = new Map<Promise<unknown>, AbortController>();
-
-export function isDesktopResumeImportActive(): boolean {
-  return activeDesktopImports.size > 0;
-}
-
-/**
- * Stops every import this window started and waits for each to end, so a
- * reset never races a file copy or profile write it is about to clear.
- */
-export async function stopDesktopResumeImports(): Promise<void> {
-  for (const controller of activeDesktopImports.values()) controller.abort();
-  await Promise.allSettled([...activeDesktopImports.keys()]);
-}
-
 export function importResumeFromSourcePath(
   sourcePath: string,
   options: ImportResumeFromSourcePathOptions = {},
@@ -157,10 +149,7 @@ export function importResumeFromSourcePath(
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   const work = importResumeFile(sourcePath, { ...options, signal });
-  activeDesktopImports.set(work, controller);
-  void work
-    .finally(() => activeDesktopImports.delete(work))
-    .catch(() => undefined);
+  trackDesktopResumeImport(work, controller);
   return work;
 }
 

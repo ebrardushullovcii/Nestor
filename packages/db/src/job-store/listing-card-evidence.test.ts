@@ -54,6 +54,237 @@ function saveRead(store: JobStore, current: ListingCard, read: FoundJob): void {
   });
 }
 
+test("an otherwise unchanged undated card recovers new publication evidence just once per source", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const prepare = (patch: Partial<ListingCard>) =>
+      store.prepareListingCards([{ ...card, ...patch }]);
+    saveRead(store, prepare({}).cards[0]!, job);
+    const id = store.listJobs({ stage: "found" }).rows[0]!.id;
+    store.setFit([{ id, score: 82, summary: "Previous fit", reasons: [], gaps: [] }]);
+    const seen = "2026-12-05T15:00:00.000Z";
+    const label = { postedAtText: "1 day ago", postedAtObservedAt: seen };
+    const age = prepare(label);
+    expect(age.refreshUrls).toEqual([url]);
+    expect(prepare(label).refreshUrls).toEqual([url]); // A failed read remains recoverable.
+    saveRead(store, age.cards[0]!, { ...job, facts: { ...job.facts,
+      postingDateEvidence: { card: { text: label.postedAtText, observedAt: seen } },
+    } });
+    expect(store.getJob(id)?.postedAt).toBeNull();
+    expect(store.getJob(id)?.fitStale).toBe(true);
+    store.setFit([{ id, score: 81, summary: "Updated fit", reasons: [], gaps: [] }]);
+    const later = { postedAtText: "2 days ago", postedAtObservedAt: "2026-12-06T15:00:00.000Z" };
+    expect(prepare(later).refreshUrls).toEqual([]);
+    expect(store.getJob(id)?.fitStale).toBe(false);
+    const dated = { postedAt: "2026-12-04T11:00:00.000Z" };
+    const absolute = prepare(dated);
+    expect(absolute.refreshUrls).toEqual([url]);
+    saveRead(store, absolute.cards[0]!, { ...job, ...dated });
+    expect(store.getJob(id)?.postedAt).toBe(dated.postedAt);
+    expect(store.getJob(id)?.facts.postingDateEvidence?.card?.observedAt).toBe(seen);
+    expect(prepare(dated).refreshUrls).toEqual([]);
+    expect(prepare({ ...later, postedAt: "2026-12-04T12:00:00.000Z" }).refreshUrls).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+test.each([
+  ["Hiring only in Austria", "Hiring only in Spain"],
+  ["Hiring only in Austria", ""],
+  ["Workplace\nRemote", "Workplace\nOffice in Riga"],
+])(
+  "an own full read replaces raw card evidence from %s to %s",
+  (before, after) => {
+    const store = openJobStore(":memory:");
+    try {
+      const read = (listingCardText: string) =>
+        store.saveFoundJobs({
+          searchId: null,
+          jobs: [{ ...job, facts: { fullListingRead: true, listingCardText } }],
+        }).ids[0]!;
+      const id = read(before);
+      store.setFit([
+        { id, score: 71, summary: "Prior", reasons: [], gaps: [] },
+      ]);
+      expect(read(after)).toBe(id);
+      expect(store.getJob(id)).toMatchObject({
+        fitScore: 71,
+        fitStale: true,
+        facts: { listingCardText: after },
+      });
+      expect(store.getJobForFit(id)?.facts.listingCardText).toBe(after);
+      store.setFit([
+        { id, score: 49, summary: "Updated", reasons: [], gaps: [] },
+      ]);
+      read(after);
+      expect(store.getJobForFit(id)).toBeNull();
+      expect(store.fitHistory(id)).toMatchObject([
+        { before: { score: 71 }, after: { score: 49 } },
+      ]);
+    } finally {
+      store.close();
+    }
+  },
+);
+
+test("an employer label survives a board reread and a new prose-only quote replaces it", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const read = (listingLocation: string) =>
+      store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          {
+            ...job,
+            facts: {
+              fullListingRead: true,
+              listingLocation,
+              listingCardText: `Listing card location: ${listingLocation}`,
+            },
+          },
+        ],
+      }).ids[0]!;
+    const id = read("Anywhere");
+    const employer = {
+      pageUrl: "https://employer.example/jobs/101",
+      quote: "Applicants must work in Lisbon.",
+      location: "Lisbon",
+    };
+    store.recordEmployerPageLocation(id, employer);
+    store.setFit([{ id, score: 70, summary: "Prior", reasons: [], gaps: [] }]);
+    read("Anywhere");
+    expect(store.getJob(id)).toMatchObject({
+      location: "Lisbon",
+      fitStale: false,
+    });
+    read("Portugal and Spain");
+    expect(store.getJobForFit(id)).toMatchObject({
+      location: "Lisbon",
+      facts: {
+        listingLocation: "Portugal and Spain",
+        employerPageLocation: employer,
+      },
+    });
+    const revised = {
+      pageUrl: employer.pageUrl,
+      quote: "Applicants must have the right to work in Spain.",
+    };
+    store.recordEmployerPageLocation(id, revised);
+    expect(store.getJob(id)?.facts.employerPageLocation).toEqual(revised);
+    expect(store.getJob(id)?.location).toBe("Portugal and Spain");
+    store.setFit([
+      { id, score: 62, summary: "Updated", reasons: [], gaps: [] },
+    ]);
+    read("Portugal and Spain");
+    expect(store.listJobs({ stage: "found" }).rows).toMatchObject([
+      { id, location: "Portugal and Spain", fitStale: false },
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a new employer location replaces old metadata and keeps the original board card", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const read = (jobLocations: string[], metadata: Record<string, unknown>) =>
+      store.saveFoundJobs({
+        searchId: null,
+        jobs: [{
+          ...job,
+          facts: {
+            ...job.facts,
+            listingCardText: "Work anywhere",
+            employerPosting: { pageUrl: url, title: job.title, jobLocations, metadata },
+          },
+        }],
+      });
+    const [id] = read(["Spain"], {country: "Spain"}).added as [number];
+    store.setFit([{ id, score: 77, summary: "First read", reasons: [], gaps: [] }]);
+    read(["Spain"], {country: "Spain"});
+    expect(store.getJob(id)?.fitStale).toBe(false);
+    read(["Portugal"], {});
+    const saved = store.getJob(id);
+    expect(saved?.facts.employerPosting).toEqual({
+      pageUrl: url, title: job.title, jobLocations: ["Portugal"], metadata: {},
+    });
+    expect(saved?.facts.listingCardText).toBe("Work anywhere");
+    expect(saved?.fitStale).toBe(true);
+    expect(saved?.fitScore).toBe(77);
+    store.setFit([{id,score:79,summary:"Second read",reasons:[],gaps:[]}]);
+    read(["Portugal"], {});
+    expect(store.getJob(id)?.fitStale).toBe(false);
+    read([], {});
+    expect(store.getJob(id)?.facts.employerPosting?.jobLocations).toEqual([]);
+    expect(store.getJob(id)?.fitStale).toBe(true);
+  } finally {
+    store.close();
+  }
+});
+
+test("a changed published location remains due across shortlist and undo", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const [id] = store.saveFoundJobs({ searchId: null, jobs: [job] }).added as [
+      number,
+    ];
+    store.setFit([{ id, score: 72, summary: "Prior", reasons: [], gaps: [] }]);
+    store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...job,
+          facts: { fullListingRead: true, listingLocation: "Finland only" },
+        },
+      ],
+    });
+    const move = store.moveJobs({
+      selection: { ids: [id] },
+      to: "shortlisted",
+    });
+    expect(store.getJobForFit(id)).toBeNull();
+    store.undoMove(move.moveId!);
+    expect(store.getJobForFit(id)).toMatchObject({
+      fitScore: 72,
+      fitStale: true,
+      facts: { listingLocation: "Finland only" },
+    });
+  } finally {
+    store.close();
+  }
+});
+
+test("a removed vacancy remembers only the card that returned gone and rechecks each repost", () => {
+  const store = openJobStore(":memory:");
+  try {
+    saveRead(store, store.prepareListingCards([card]).cards[0]!, job);
+    const changed = { ...card, text: card.text + "\nUpdated responsibilities" };
+    const other = { ...changed, url: "https://board.example/jobs/unrelated" };
+    const prepare = (next: ListingCard) =>
+      store.prepareListingCards([next]).refreshUrls;
+    expect(prepare(changed)).toEqual([url]);
+    // An interrupted read has no terminal evidence.
+    expect(prepare(changed)).toEqual([url]);
+    expect(store.closeFoundUrls([url], [changed, other])).toBe(1);
+    expect(prepare(changed)).toEqual([]);
+    expect(prepare(card)).toEqual([url]);
+    expect(
+      store.sql("SELECT count(*) AS n FROM listing_card_evidence").get(),
+    ).toMatchObject({ n: 1 });
+    const closed = { ...changed, closed: true };
+    expect(prepare(closed)).toEqual([url]);
+    expect(store.closeFoundUrls([url], [closed])).toBe(0);
+    expect(prepare(closed)).toEqual([]);
+    expect(prepare(changed)).toEqual([url]);
+    expect(
+      store.sql("SELECT description FROM job_details").get(),
+    ).toMatchObject({ description: job.description });
+  } finally {
+    store.close();
+  }
+});
+
 test("a repaired legacy binding survives reopening the store", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "nestor-card-evidence-"));
   const file = path.join(folder, "jobs.sqlite");
@@ -221,6 +452,7 @@ test("unchanged Direct-ATS postings (including Greenhouse null applyUrl and lega
           location: "Remote, EMEA",
           workModes: ["remote"],
           url: ghUrl,
+          postedAt: "2026-11-15T00:00:00.000Z",
           applyUrl: null,
           sourceId: "gh-synthetic",
           sourceLabel: "Synthetic Labs",
@@ -291,6 +523,10 @@ test("unchanged Direct-ATS postings (including Greenhouse null applyUrl and lega
       store.prepareListingCards([
         {
           ...cleanCard,
+          providerFacts: {
+            ...cleanCard.providerFacts!,
+            postedAt: "2026-12-01T00:00:00.000Z",
+          },
           text: cleanCard.text.replace(
             "Posted: 2026-11-15",
             "Posted: 2026-12-01",
@@ -298,6 +534,23 @@ test("unchanged Direct-ATS postings (including Greenhouse null applyUrl and lega
         },
       ]).refreshUrls,
     ).toEqual([]);
+
+    // Unlike a rolling badge, a previously missing date is a real gain.
+    store.sql("UPDATE jobs SET posted_at=0 WHERE id=?").run(id!);
+    expect(store.prepareListingCards([cleanCard]).refreshUrls).toEqual([ghUrl]);
+    saveRead(store, prepared.cards[0]!, {
+      ...job,
+      ...cleanCard.providerFacts!,
+      sourceId: cleanCard.sourceId,
+      sourceLabel: cleanCard.sourceLabel,
+      sourceJobId: "7001",
+      title: cleanCard.title,
+      url: ghUrl,
+      description: fullDescription,
+      facts: { fullListingRead: true, listingCardText: cleanCard.text },
+    });
+    expect(store.getJob(id!)?.postedAt).toBe(cleanCard.providerFacts!.postedAt);
+    expect(store.prepareListingCards([cleanCard]).refreshUrls).toEqual([]);
 
     // Material description change DOES trigger refreshUrls!
     expect(

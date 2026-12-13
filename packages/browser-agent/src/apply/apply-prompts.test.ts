@@ -187,6 +187,9 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("willingToTravel");
       expect(prompt).toContain("ask only for missing commitments");
       expect(prompt).toContain(
+        "General willingness does not confirm specific dates, frequency or duration. Reuse matching commitments.",
+      );
+      expect(prompt).toContain(
         'Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer',
       );
       expect(prompt).toContain(
@@ -293,6 +296,11 @@ describe("createApplySystemPrompt", () => {
         "never for unread Turnstile/anti-bot walls or another country's posting",
       );
       expect(prompt).toContain('"already signed in" if already authenticated');
+    });
+
+    it("distinguishes a pending send from a received application with a scheduled follow-up", () => {
+      expect(prompt).toContain("scheduled only");
+      expect(prompt).toContain("proof for this posting");
     });
 
     it("checks uncertain sends, reuses the same intent for email verification and respects the saved send choice", () => {

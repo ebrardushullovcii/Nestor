@@ -47,12 +47,13 @@ export async function ownedProcessIds(pid) {
     const { stdout } = await exec("powershell.exe", [
       "-NoProfile",
       "-Command",
-      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress",
+      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='Started';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}} | ConvertTo-Json -Compress",
     ]);
     const processes = JSON.parse(stdout);
     rows = (Array.isArray(processes) ? processes : [processes]).map((item) => [
       item.ProcessId,
       item.ParentProcessId,
+      item.Started,
     ]);
   } else {
     const { stdout } = await exec("ps", ["-axo", "pid=,ppid="]);
@@ -61,11 +62,20 @@ export async function ownedProcessIds(pid) {
       .split("\n")
       .map((line) => line.trim().split(/\s+/).map(Number));
   }
+  return ownedFromSnapshot(pid, rows);
+}
+
+export function ownedFromSnapshot(pid, rows) {
   const owned = new Set([pid]);
+  const starts = new Map(rows.map(([id, , started]) => [id, started]));
   let changed = true;
   while (changed) {
     changed = false;
-    for (const [child, parent] of rows) {
+    for (const [child, parent, started] of rows) {
+      // Windows retains the original parent PID even after that PID is reused.
+      const parentStart = starts.get(parent);
+      if (started != null && parentStart != null && started < parentStart)
+        continue;
       if (owned.has(parent) && !owned.has(child)) {
         owned.add(child);
         changed = true;

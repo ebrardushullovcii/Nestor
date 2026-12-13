@@ -64,6 +64,7 @@ type ProfileSetupFinishGateReviewItem = Pick<
   Partial<
     Pick<
       ProfileSetupReviewItem,
+      | "step"
       | "proposedValue"
       | "sourceCandidateId"
       | "sourceRunId"
@@ -825,9 +826,7 @@ function hasProfileSetupPathStepEvidence(input: {
       return input.readiness.hasMeaningfulBackground;
     case "targeting":
       return (
-        input.readiness.hasEligibilityPreferences &&
         input.readiness.hasWorkEligibilityAnswers &&
-        input.readiness.hasWorkModePreference &&
         input.readiness.hasDiscoverySource
       );
     // Extras stays optional by product semantics: real content earns a

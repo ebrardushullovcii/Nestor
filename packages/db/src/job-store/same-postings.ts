@@ -1,15 +1,18 @@
 import type { JobStage } from "@nestor/contracts";
 import {
   boardOf,
-  compatibleApplyTargetEmployer,
   employerApplyTarget,
   extractAuthoritativeSendUrl,
   isNonPostingApplyUrl,
   isSpecificApplyUrl,
   normalizeUrl,
+  recordApplyTarget,
   rolePrefix,
+  sameApplyPosting,
   samePostingCandidates,
   savedPostingFacts,
+  savedRequisitionsConflict,
+  sendRevealsPosting,
 } from "./found-jobs";
 import {
   effectiveSubmittedLedgerOutcomes,
@@ -194,13 +197,13 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
 
   const canonicalGroups = new Map<
     string,
-    Map<number, { company: string; viaListingUrl: boolean }>
+    Map<number, { viaListingUrl: boolean; recorded: boolean }>
   >();
   const registerCanonical = (
     normUrl: string,
     jobId: number,
-    company: string,
     viaListingUrl: boolean,
+    recorded = false,
   ) => {
     let members = canonicalGroups.get(normUrl);
     if (!members) {
@@ -209,23 +212,23 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     }
     const prev = members.get(jobId);
     members.set(jobId, {
-      company,
+      recorded: recorded || Boolean(prev?.recorded),
       viaListingUrl: (prev?.viaListingUrl ?? false) || viaListingUrl,
     });
   };
   for (const job of allJobs) {
-    registerCanonical(normalizeUrl(job.url), job.id, job.company, true);
+    registerCanonical(normalizeUrl(job.url), job.id, true);
     const target = employerApplyTarget(job.url, job.apply_url);
-    if (target) registerCanonical(target, job.id, job.company, false);
+    if (target) registerCanonical(target, job.id, false);
   }
   for (const sighting of sql(
     "SELECT job_id, url, apply_url FROM job_sightings ORDER BY job_id, url",
   ).all() as { job_id: number; url: string; apply_url: string | null }[]) {
     const job = jobsById.get(sighting.job_id);
     if (!job) continue;
-    registerCanonical(normalizeUrl(sighting.url), job.id, job.company, true);
+    registerCanonical(normalizeUrl(sighting.url), job.id, true);
     const target = employerApplyTarget(sighting.url, sighting.apply_url);
-    if (target) registerCanonical(target, job.id, job.company, false);
+    if (target) registerCanonical(target, job.id, false);
   }
 
   // Link submitted applications missing a specific `apply_url` using ONLY their
@@ -241,8 +244,12 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     if (!job) return;
     const target = employerApplyTarget(job.url, authoritativeUrl);
     if (!target) return;
-    registerCanonical(target, job.id, job.company, false);
-    addKey.run(`url:${target}`, job.id);
+    registerCanonical(
+      target,
+      job.id,
+      false,
+      sendRevealsPosting(sql, job.id, target),
+    );
     if (!job.apply_url || !isSpecificApplyUrl(job.apply_url)) {
       sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(
         authoritativeUrl,
@@ -303,13 +310,17 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     const norm = normalizeUrl(row.followed_url);
     if (!norm) continue;
     followedCanonicalUrls.add(norm);
-    registerCanonical(norm, job.id, job.company, false);
+    registerCanonical(norm, job.id, false);
   }
 
   for (const [normUrl, members] of canonicalGroups) {
     if (members.size < 2) {
       const soleId = members.keys().next().value;
-      if (soleId !== undefined) addKey.run(`url:${normUrl}`, resolve(soleId));
+      if (soleId !== undefined) {
+        if (members.get(soleId)!.viaListingUrl)
+          addKey.run(`url:${normUrl}`, resolve(soleId));
+        else recordApplyTarget(sql, normUrl, resolve(soleId));
+      }
       continue;
     }
     const ordered = [...members.entries()].sort((left, right) => {
@@ -320,16 +331,28 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         progress(leftJob.stage, leftJob.hide_owner);
       return stageDiff !== 0 ? stageDiff : left[0] - right[0];
     });
-    const [anchorId, anchorInfo] = ordered[0]!;
-    for (const [otherId, otherInfo] of ordered.slice(1)) {
+    // A shared form may have several independent groups of duplicates.
+    const anchors: typeof ordered = [];
+    for (const [otherId, otherInfo] of ordered) {
+      const anchor = anchors.find(
+        ([id, info]) =>
+          !savedRequisitionsConflict(sql, resolve(id), resolve(otherId)) &&
+          ((info.viaListingUrl && otherInfo.viaListingUrl) ||
+            sameApplyPosting(
+              jobsById.get(resolve(id))!,
+              jobsById.get(resolve(otherId))!,
+              normUrl,
+              info.recorded || otherInfo.recorded,
+            )),
+      );
+      if (!anchor) {
+        anchors.push([otherId, otherInfo]);
+        continue;
+      }
+      const [anchorId] = anchor;
       const left = resolve(anchorId);
       const right = resolve(otherId);
       if (left === right || !exists.get(left) || !exists.get(right)) continue;
-      if (
-        !(anchorInfo.viaListingUrl && otherInfo.viaListingUrl) &&
-        !compatibleApplyTargetEmployer(anchorInfo.company, otherInfo.company)
-      )
-        continue;
       const [first, second] = left < right ? [left, right] : [right, left];
       const pair = `${first}:${second}`;
       if (apart.has(pair)) continue;
@@ -345,14 +368,16 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         report.keptApart.push({ ids: [first, second], tables: result.tables });
       } else {
         mergedInto.set(result.merged, result.kept);
-        addKey.run(`url:${normUrl}`, result.kept);
         for (const url of aliasUrls)
           addKey.run(`alias:${normalizeUrl(url)}`, result.kept);
         report.merged.push(result);
       }
     }
-    const survivor = resolve(anchorId);
-    if (exists.get(survivor)) addKey.run(`url:${normUrl}`, survivor);
+    for (const [id, info] of ordered) {
+      const survivor = resolve(id);
+      if (info.viaListingUrl) addKey.run(`url:${normUrl}`, survivor);
+      else recordApplyTarget(sql, normUrl, survivor);
+    }
   }
 
   // Pre-existing redirect duplicates: a listing card read whose source URL
@@ -369,6 +394,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     const left = resolve(link.first_id);
     const right = resolve(link.second_id);
     if (left === right || !exists.get(left) || !exists.get(right)) continue;
+    if (savedRequisitionsConflict(sql, left, right)) continue;
     const [first, second] = left < right ? [left, right] : [right, left];
     const pair = `${first}:${second}`;
     if (apart.has(pair)) continue;
@@ -450,22 +476,10 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     for (const id of surviving) {
       if (!exists.get(id)) continue;
       const own = savedPostingFacts(sql, id);
-      const ownJob = jobsById.get(id);
       // Only earlier jobs: a later one meets this job from its own turn.
-      const candidates = samePostingCandidates(
-        sql,
-        prefix,
-        own.boards,
-        own.targets,
-        id,
-        own.sent,
-        {
-          sourceIds: own.sourceIds,
-          portals: own.portals,
-          portalPostingKeys: own.portalPostingKeys,
-          location: ownJob?.location,
-        },
-      ).filter((other) => other < id);
+      const candidates = samePostingCandidates(sql, prefix, own, id).filter(
+        (other) => other < id,
+      );
       if (candidates.length !== 1) continue;
       const other = candidates[0]!;
       const pair = `${other}:${id}`;
@@ -502,6 +516,7 @@ export function joinSavedJobs(
   left: number,
   right: number,
 ): number | null {
+  if (savedRequisitionsConflict(sql, left, right)) return null;
   const result = mergePair(
     sql,
     jobReferences(sql),
@@ -564,6 +579,17 @@ function mergePair(
   };
   const [kept, merged] =
     rank(second) > rank(first) ? [second, first] : [first, second];
+  // Shared destinations include the owner in the key. Release the old
+  // suffix before SQLite can reuse the deleted job's ID.
+  for (const { key } of sql(
+    "SELECT key FROM job_keys WHERE job_id=? AND key >= 'apply:' AND key < 'apply;'",
+  ).all(merged) as { key: string }[]) {
+    sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)").run(
+      key.slice(0, key.lastIndexOf("|") + 1) + kept,
+      kept,
+    );
+    sql("DELETE FROM job_keys WHERE key=?").run(key);
+  }
   for (const { table, column } of references)
     sql(
       `UPDATE OR IGNORE "${table}" SET "${column}" = ? WHERE "${column}" = ?`,
@@ -672,6 +698,7 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     // back the rest when it is read again.
     sql(
       `DELETE FROM job_keys WHERE job_id = ? AND (key >= 'id:' AND key < 'id;'
+         OR key >= 'apply:' AND key < 'apply;'
          OR key >= 'url:' AND key < 'url;' OR key >= 'facts:' AND key < 'facts;'
          OR key >= 'role:' AND key < 'role;')`,
     ).run(job.id);
@@ -682,7 +709,7 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     for (const row of kept) {
       addKey.run(`url:${normalizeUrl(row.url)}`, job.id);
       const target = employerApplyTarget(row.url, row.apply_url);
-      if (target) addKey.run(`url:${target}`, job.id);
+      if (target) recordApplyTarget(sql, target, job.id);
     }
     sql("DELETE FROM listing_card_evidence WHERE job_id = ?").run(job.id);
     if (!kept.some((row) => row.apply_url === job.apply_url))

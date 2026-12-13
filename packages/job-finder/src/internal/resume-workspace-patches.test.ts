@@ -2,10 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { ResumeDraft, ResumeDraftPatch } from "@nestor/contracts";
 
 import { applyPatchToResumeDraft } from "./resume-workspace-patches";
-import {
-  hasBlockingResumeClaimAssessment,
-  validateResumeDraft,
-} from "./resume-workspace-helpers";
+import { validateResumeDraft } from "./resume-workspace-helpers";
 import { fnv1a32 } from "@nestor/core";
 import { normalizeText } from "./shared";
 import { createSeed } from "../profile-service.test-support";
@@ -385,7 +382,9 @@ describe("resume workspace patch generated-claim provenance", () => {
     // Not checked by the model yet; that does not hold the resume back.
     expect(rewrittenAssessment?.status).toBe("review");
     expect(
-      hasBlockingResumeClaimAssessment({ validation: afterValidation }),
+      afterValidation.issues.some(
+        (issue) => issue.category === "unsupported_claim",
+      ),
     ).toBe(false);
   });
 });

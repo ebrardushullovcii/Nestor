@@ -43,6 +43,7 @@ export { AssistantToolError } from "./tool-kit";
 export {
   guardResumeEditor,
   resumeCommandReceipts,
+  resumeReadResult,
   resumeResultData,
 } from "./resume-command-receipts";
 export type { AssistantToolDefinition, AssistantToolContext } from "./tool-kit";

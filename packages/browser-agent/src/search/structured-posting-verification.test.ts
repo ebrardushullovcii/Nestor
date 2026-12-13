@@ -554,6 +554,7 @@ describe("readStructuredAtsPosting", () => {
 describe("verifyStructuredAtsPosting", () => {
   const baseLivePosting: StructuredAtsPosting = {
     provider: "ashby",
+    observedUrl: "https://api.ashbyhq.com/posting-api/job-board/synthetic",
     requestedUrl: "https://jobs.ashbyhq.com/synthetic/ashby-1",
     canonicalUrl: "https://jobs.ashbyhq.com/synthetic/ashby-1",
     applicationUrl: "https://jobs.ashbyhq.com/synthetic/ashby-1/application",
@@ -607,6 +608,10 @@ describe("verifyStructuredAtsPosting", () => {
             sameReason: "Exact posting ID and title match.",
             needsBrowserVerification: false,
             location: "Remote - US & Canada",
+            employerPageLocation: {
+              quote: "Candidates must reside in the US or Canada.",
+              location: "US or Canada",
+            },
             rejection: {
               category: "place",
               reason:
@@ -638,7 +643,7 @@ describe("verifyStructuredAtsPosting", () => {
       },
       conversationKey: "structured-vetting:profile-synthetic-1",
       today: "2026-12-08",
-      profile: syntheticProfile,
+      profile: { ...syntheticProfile, timeZone: "Europe/Tirane" },
       requestedListing: baseRequestedListing,
       livePosting: baseLivePosting,
     });
@@ -646,11 +651,26 @@ describe("verifyStructuredAtsPosting", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.options?.reasoningTask).toBe("listing_read");
     expect(usageStages).toEqual(["listing_read"]);
+    expect(calls[0]?.options?.stableSystem).toContain("employerPageLocation");
+    expect(calls[0]?.options?.jsonSchema).toMatchObject({
+      schema: { properties: { employerPageLocation: { required: ["quote"] } } },
+    });
+    expect(result?.employerPageLocation).toEqual({
+      quote: "Candidates must reside in the US or Canada.",
+      location: "US or Canada",
+      pageUrl: baseLivePosting.observedUrl,
+    });
     expect(calls[0]?.options?.oneShot).toBe(true);
     expect(calls[0]?.options?.stableSystem).toBeTruthy();
     expect(calls[0]?.options?.stableLead).toBeTruthy();
 
     const userJson = String(calls[0]?.messages[1]?.content ?? "");
+    expect(JSON.parse(userJson)).toMatchObject({
+      person: { timeZone: "Europe/Tirane" },
+    });
+    expect(calls[0]?.options?.stableLead).toContain(
+      '"timeZone":"Europe/Tirane"',
+    );
     expect(userJson).toContain("Austin, TX, United States");
     expect(userJson).toContain("Toronto, Canada (Toronto, ON, Canada)");
     expect(userJson).toContain("Austin HQ");

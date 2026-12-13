@@ -312,6 +312,7 @@ export function buildApplyFormObservation(
       "questionKind" | "answerControlType" | "answered"
     > = {
       ref: rawControl.ref ?? `c${rawControl.index}`,
+      ...(rawControl.interaction ? { interaction: rawControl.interaction } : {}),
       ...(rawControl.frame ? { frame: { ...rawControl.frame } } : {}),
       kind,
       ...(kind === "file" && (rawControl.id || rawControl.name)

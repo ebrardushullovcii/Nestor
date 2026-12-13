@@ -20,7 +20,7 @@ export const recordInstructionTool = defineTool({
       action: json.enumOf(["prepare", "prepare_and_send", "apply_saved_mode"]),
       jobIds: json.ids(),
       selection: json.looseObject(
-        "Apply choice: {ids:[numeric job ids]} or {filter:{stage:shortlisted|resume,text},except:[]}. A filter freezes every matching job with a ready resume, across pages.",
+        "Apply choice: {ids:[numeric job ids]} or {filter:{stage:shortlisted|resume,text},except:[]}. A filter freezes matching jobs across pages, including jobs that can prepare their resume on demand.",
       ),
       resultSetId: json.string(),
       positions: json.array(
@@ -88,6 +88,11 @@ export const recordInstructionTool = defineTool({
     }
     requested = [...new Set(requested)];
     if (requested.length === 0) {
+      if (frozenSelection && "filter" in frozenSelection)
+        throw new AssistantToolError(
+          "not_found",
+          "No jobs in that filter are ready to start Apply. Use list_shortlisted for this tab to distinguish an empty result from writing or failed resumes. No instruction was recorded.",
+        );
       throw new AssistantToolError(
         "missing_information",
         "Name the jobs the instruction covers.",

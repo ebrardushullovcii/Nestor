@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { SelectedFitPreviewResultSchema } from "@nestor/contracts";
 import { openJobStore, type JobStore } from "@nestor/db/job-store";
 import type { IpcMain } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,6 +9,17 @@ let store: JobStore;
 let commands: typeof JobCommands;
 
 vi.mock("./job-store", () => ({ getJobStore: () => store }));
+vi.mock("./ai-provider-control", () => ({
+  resolveDesktopAiRouting: () => ({
+    primary: { model: "default", baseUrl: "https://provider.example.test" },
+    stages: {
+      fit: {
+        model: "muse-ember-1.1-free",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+      },
+    },
+  }),
+}));
 
 beforeEach(async () => {
   store = openJobStore(":memory:");
@@ -37,6 +49,7 @@ function searchService() {
     retrySource: vi.fn(),
     keepReading: vi.fn(),
     scheduleProfileFit: vi.fn(),
+    refreshDailyFits: vi.fn(),
     onStatus: vi.fn(() => () => undefined),
     status: () => ({
       fitRunning: true,
@@ -59,6 +72,70 @@ function invalidateApplicationFits() {
     searchId: null,
   });
 }
+
+it("previews locally on the Fit route and dispatches only the frozen open IDs", async () => {
+  const service = searchService();
+  const factory = vi.fn(() => Promise.resolve(service));
+  commands.setJobSearchServiceFactory(factory);
+  store.db.exec(`
+    INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url)
+      VALUES (1,'found',1,'Engineer','Studio','Remote',1,1,'Board','https://example.test/1'),
+             (2,'found',1,'Designer','Studio','Remote',1,1,'Board','https://example.test/2');
+    INSERT INTO job_details (job_id, description) VALUES (1,'C++'), (2,'C#');
+  `);
+  const filter = { stage: "found", review: "all", text: "C++" };
+  const preview = await commands.runJobCommand("rescore_selected_preview", {
+    filter,
+  });
+  expect(SelectedFitPreviewResultSchema.parse(preview)).toMatchObject({
+    ids: [1],
+    rowCount: 1,
+    modelLabel: "muse-ember-1.1-free",
+    estimatedAllowanceUsd: 0,
+    usesBaselinePricing: false,
+  });
+  const empty = await commands.runJobCommand("rescore_selected_preview", {
+    filter,
+    except: [1],
+  });
+  expect(SelectedFitPreviewResultSchema.parse(empty)).toMatchObject({
+    ids: [],
+    rowCount: 0,
+  });
+  await expect(
+    commands.runJobCommand("rescore_selected_jobs", { ids: empty.ids }),
+  ).rejects.toThrow();
+  expect(factory).not.toHaveBeenCalled();
+  store
+    .sql("UPDATE job_details SET description = ? WHERE job_id = 2")
+    .run("C++");
+  await commands.runJobCommand("rescore_selected_jobs", { ids: preview.ids });
+  expect(service.scoreUnscored).toHaveBeenCalledExactlyOnceWith(true, [1]);
+});
+
+it("clears a pending normal viewport when the person opens saved review", async () => {
+  const start = deferred<JobCommands.JobSearchService>();
+  const prioritizeFit = vi.fn();
+  commands.setJobSearchServiceFactory(() => start.promise);
+  await commands.runJobCommand("prioritize_fit", { ids: [1] });
+  await commands.runJobCommand("prioritize_fit", { ids: [] });
+  start.resolve({ ...searchService(), prioritizeFit });
+  await setImmediate();
+  expect(prioritizeFit).not.toHaveBeenCalled();
+});
+
+it("joins the existing search service and propagates Daily Fit failures", async () => {
+  const service = searchService();
+  const factory = vi.fn(() => Promise.resolve(service));
+  commands.setJobSearchServiceFactory(factory);
+  commands.scoreUnscoredJobs();
+  await setImmediate();
+  const { signal } = new AbortController();
+  service.refreshDailyFits.mockRejectedValueOnce(new Error("Fit failed"));
+  await expect(commands.refreshDailyFits(signal)).rejects.toThrow("Fit failed");
+  expect(service.refreshDailyFits).toHaveBeenCalledWith(signal);
+  expect(factory).toHaveBeenCalledOnce();
+});
 
 it.each(["stop", "discard", "suspend"] as const)(
   "does not restart fit scoring after %s while an application fit refresh waits",

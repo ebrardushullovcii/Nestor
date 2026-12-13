@@ -59,6 +59,7 @@ import type {
   CandidateProfile,
   CandidateApplicationHistory,
   CandidateReusableAnswer,
+  JobDetail,
   JobFinderSettings,
   JobSearchPreferences,
   SavedJob,
@@ -127,6 +128,7 @@ export interface AgentApplicationPreparationInput {
   >[0]["readReusableAnswers"];
   reusableAnswers?: CandidateReusableAnswer[];
   history?: CandidateApplicationHistory;
+  relatedPostings?: JobDetail["relatedPostings"];
   uploadsConfirmedByPerson?: readonly string[];
   earlierAttachments?: Parameters<
     typeof runApplyAgent
@@ -135,6 +137,9 @@ export interface AgentApplicationPreparationInput {
     typeof runApplyAgent
   >[0]["priorUploadReceipts"];
   earlierActivity?: Parameters<typeof runApplyAgent>[0]["earlierActivity"];
+  earlierQuestionAnswers?: Parameters<
+    typeof runApplyAgent
+  >[0]["earlierQuestionAnswers"];
   pendingQuestions?: Parameters<typeof runApplyAgent>[0]["pendingQuestions"];
   openNeedsYouQuestions?: Parameters<
     typeof runApplyAgent
@@ -713,6 +718,7 @@ export async function runAgentApplicationPreparation(
     ...(input.earlierActivity?.length
       ? { earlierActivity: input.earlierActivity }
       : {}),
+    earlierQuestionAnswers: input.earlierQuestionAnswers,
     pendingQuestions: input.pendingQuestions,
     openNeedsYouQuestions: input.openNeedsYouQuestions,
     earlierAttemptProgress: input.earlierAttemptProgress,
@@ -747,6 +753,7 @@ export async function runAgentApplicationPreparation(
     authority: activeAuthority,
     sources: {
       ...(input.history ? { history: input.history } : {}),
+      relatedPostings: input.relatedPostings,
       profile: executionInput.profile,
       ...(executionInput.listingDiscovery
         ? { listingDiscovery: executionInput.listingDiscovery }
@@ -1093,6 +1100,7 @@ export function applyingConversationKey(profile: { id: string }): string {
  */
 export function createApplyFormPreparer(input: {
   history?: CandidateApplicationHistory;
+  relatedPostings?: JobDetail["relatedPostings"];
   executionInput: ApplyPreparationInput;
   applicationRecordId?: string;
   searchPreferences?: JobSearchPreferences | undefined;
@@ -1116,6 +1124,7 @@ export function createApplyFormPreparer(input: {
   earlierAttachments?: AgentApplicationPreparationInput["earlierAttachments"];
   priorUploadReceipts?: AgentApplicationPreparationInput["priorUploadReceipts"];
   earlierActivity?: AgentApplicationPreparationInput["earlierActivity"];
+  earlierQuestionAnswers?: AgentApplicationPreparationInput["earlierQuestionAnswers"];
   pendingQuestions?: AgentApplicationPreparationInput["pendingQuestions"];
   openNeedsYouQuestions?: AgentApplicationPreparationInput["openNeedsYouQuestions"];
   earlierAttemptProgress?: AgentApplicationPreparationInput["earlierAttemptProgress"];
@@ -1192,6 +1201,7 @@ export function createApplyFormPreparer(input: {
       () =>
         runAgentApplicationPreparation({
           ...(input.history ? { history: input.history } : {}),
+          relatedPostings: input.relatedPostings,
           session,
           currentUrl,
           executionInput: input.executionInput,
@@ -1235,6 +1245,7 @@ export function createApplyFormPreparer(input: {
           ...(input.earlierActivity?.length
             ? { earlierActivity: input.earlierActivity }
             : {}),
+          earlierQuestionAnswers: input.earlierQuestionAnswers,
           pendingQuestions: input.pendingQuestions,
           openNeedsYouQuestions: input.openNeedsYouQuestions,
           earlierAttemptProgress: input.earlierAttemptProgress,
