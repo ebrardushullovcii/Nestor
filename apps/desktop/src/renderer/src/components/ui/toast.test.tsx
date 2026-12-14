@@ -697,6 +697,26 @@ it("moves a wrapped toast out of the header without covering the page heading or
   expect(screen.getByText("The page didn't open.")).toBeTruthy();
 });
 
+it("keeps the focused action through a header resize and a failed fit", async () => {
+  vi.useFakeTimers();
+  mockHeader(80);
+  render(
+    <ToastProvider>
+      <HeaderFixture action />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByText("Raise"));
+  const action = screen.getByRole("button", { name: "Speed setting" });
+  act(() => action.focus());
+  const search = screen.getByText("Search");
+  for (const left of [590, 450, 616]) {
+    search.getBoundingClientRect = () => new DOMRect(left, 0, 24, 48);
+    fireEvent.resize(window);
+    await act(() => vi.advanceTimersByTime(40));
+    expect(document.activeElement === action).toBe(true);
+  }
+});
+
 it("in the header, gives the title the card's whole width and puts the action after it", () => {
   mockHeader();
   const view = render(
@@ -758,11 +778,9 @@ it("leaves the header for the content's bottom when large text needs more room t
     const stack = document.querySelector<HTMLElement>("[data-toast-viewport]")!;
     expect(stack.getAttribute("data-toast-placement")).toBe("content");
     // Away from the header the action has its own line under the words.
-    expect(
-      document
-        .querySelector("[data-toast-title]")
-        ?.querySelector("[data-toast-action]"),
-    ).toBeNull();
+    const title = document.querySelector<HTMLElement>("[data-toast-title]")!;
+    expect(title.classList.contains("grid")).toBe(true);
+    expect(title.lastElementChild?.querySelector("[data-toast-action]")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Speed setting" })).toBeTruthy();
   } finally {
     document.documentElement.style.fontSize = "";

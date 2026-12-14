@@ -869,25 +869,27 @@ function ToastCard({
         )}
       />
       <div className="grid min-w-0 flex-1 gap-0.5" data-toast-body>
-        <p
-          className="text-(length:--text-small) font-medium leading-5 text-foreground"
+        {/* Keep the action mounted when an Activity badge changes the header
+            width. Even a fit probe before paint can otherwise drop focus. */}
+        <div
           data-toast-title
+          className={cn(
+            "text-(length:--text-small) font-medium leading-5 text-foreground",
+            !compact && "grid gap-0.5",
+          )}
         >
-          {toast.title}
-          {compact && action ? (
-            // In the header the action follows the title's last word, and
-            // moves to a line of its own when that line has no room for it.
-            // One column: the title takes the card's whole width, with or
-            // without an action (an empty action column used to hold the
-            // title to half the card).
-            <>
-              {" "}
-              <span className="ml-2 inline-block whitespace-nowrap">
-                {action}
-              </span>
-            </>
+          <span>{toast.title}</span>
+          {!compact && toast.description ? (
+            <p className="text-(length:--text-description) font-normal leading-5 text-foreground-muted">
+              {toast.description}
+            </p>
           ) : null}
-        </p>
+          {action ? (
+            <span className={compact ? "ml-2 inline-block whitespace-nowrap" : "mt-1 flex"}>
+              {action}
+            </span>
+          ) : null}
+        </div>
         {toast.description && compact ? (
           // In the header: one line, whole or in shorter words (its first
           // clause), never cut mid-sentence; the whole sentence on hover.
@@ -902,12 +904,7 @@ function ToastCard({
               watch={watchToastSlot}
             />
           </span>
-        ) : toast.description ? (
-          <p className="text-(length:--text-description) leading-5 text-foreground-muted">
-            {toast.description}
-          </p>
         ) : null}
-        {!compact && action ? <div className="mt-1 flex">{action}</div> : null}
       </div>
       <Button
         aria-label="Dismiss"
