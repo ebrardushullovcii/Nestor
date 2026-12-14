@@ -154,6 +154,9 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
     `Current local date: ${today}.`,
     `Current local time: ${localTime}${timeZone ? ` (${timeZone})` : ""}; UTC: ${now.toISOString()}.`,
     !config.receiptOnly
+      ? 'A required personal choice needs an answer from the person, their facts or their enabled permissions. An unlisted language has unknown proficiency. "None" and "No knowledge" assert a level just as "Fluent" does. A required Yes/No about recording an interview needs its own decision, separate from optional checkboxes, AI screening, privacy terms and authority to submit. Declining is a choice too. Reuse a matching answer within its scope. If unknown, leave the field unselected and ask once via forPerson before submitting.'
+      : null,
+    !config.receiptOnly
       ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. Choose the selected job resume when offered. If the application includes a saved board resume, pass its visible filename or label as savedResume in submit_application. Overwrite any stale answers or carried-over resume prefilled from a prior job or site profile; if sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
       : null,
     config.siteProfile && !config.receiptOnly

@@ -30,6 +30,7 @@ import { OtherRecipients } from "./other-recipients";
 import { describeError } from "./task-pane";
 import {
   applicationStepsRoute,
+  distinctRoleLabels,
   itemDetailsRoute,
   plural,
   STEP_TITLE,
@@ -114,6 +115,18 @@ function waitingRoles(triage: NeedsYouTriage, questions: WaitingQuestion[]) {
       open(a) - open(b) ||
       a.company.localeCompare(b.company) ||
       a.id - b.id,
+  );
+}
+
+/** Other waiting roles linked to one of this role's questions: an answer
+ * here can continue them too when the person selects them. */
+function sharingRoles(role: Role): Set<number> {
+  return new Set(
+    role.fields.flatMap((field) =>
+      field.linked
+        .map((row) => row.applicationId)
+        .filter((id) => id !== role.id),
+    ),
   );
 }
 
@@ -241,10 +254,13 @@ export function QuestionsByApplication({
                 (step) => step.task.parkedAt,
               ).length;
               const other = row.steps.length - parked;
+              const shared = sharingRoles(row).size;
               const description = [
                 row.fields.some((f) => f.draft?.answer.trim()) && "Draft",
                 row.fields.length > 0 &&
                   plural(row.fields.length, "question", "questions"),
+                shared > 0 &&
+                  `shared with ${plural(shared, "other role", "other roles")}`,
                 other > 0 && plural(other, "step", "steps"),
                 parked > 0 && `${parked} parked`,
               ]
@@ -312,6 +328,16 @@ function AnswerField({
 }) {
   const { question: q } = field;
   const draft = useWorkbenchDraft(q.taskId, field.draft, [q.taskId]);
+  const others = [
+    ...distinctRoleLabels(
+      field.linked
+        .filter((row) => row.applicationId !== q.applicationId)
+        .map((row) => ({
+          id: row.applicationId,
+          parts: [row.company, row.title],
+        })),
+    ).values(),
+  ];
   useImperativeHandle(saveRef, () => draft.flushRevision);
   const change = (value: string) => {
     draft.change(value, false, [q.applicationId], null);
@@ -352,6 +378,14 @@ function AnswerField({
       {q.scope.country || q.askReason?.detail ? (
         <p className="break-words text-sm text-foreground-soft">
           {[q.scope.country, q.askReason?.detail].filter(Boolean).join(" · ")}
+        </p>
+      ) : null}
+      {!draft.value.trim() && others.length ? (
+        <p
+          className="break-words text-sm text-foreground-soft"
+          data-shared-question={q.taskId}
+        >
+          {`Also waiting on this: ${others.join("; ")}. After you answer, you can choose them too.`}
         </p>
       ) : null}
       <InlineAnswer

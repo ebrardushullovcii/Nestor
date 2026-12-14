@@ -268,6 +268,19 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("alreadyApplied");
     });
 
+    it("distinguishes missing facts from a negative answer across required choices", () => {
+      const config = promptConfig(mode);
+      config.sources.posting = {
+        ...config.sources.posting,
+        title: "Engineer",
+        company: "Acme",
+      };
+      const task = createApplyUserPrompt(config);
+      expect(task).toContain("An unlisted language has unknown proficiency");
+      expect(task).toContain("required Yes/No about recording an interview");
+      expect(task).toContain("ask once via forPerson");
+    });
+
     it("applies saved terms, separates optional consent and derives concise pay answers", () => {
       expect(prompt).toContain(
         "terms cover required agreements including arbitration and required privacy",

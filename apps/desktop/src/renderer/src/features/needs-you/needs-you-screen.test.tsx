@@ -3092,12 +3092,25 @@ it("answers a shared question and a written one together for just the chosen app
   expect(within(list).getAllByRole("button")[0]?.textContent).toContain(
     "Employer 1",
   );
+  // Each row says when one of its answers can continue another role too.
+  expect(
+    within(list).getByRole("button", { name: /Employer 1/u }).textContent,
+  ).toContain("1 question · shared with 1 other role");
   fireEvent.change(
     screen.getByRole("searchbox", { name: "Find an application" }),
     { target: { value: "Engineer 0" } },
   );
   expect(within(list).getAllByRole("button")).toHaveLength(1);
+  expect(within(list).getByRole("button").textContent).toContain(
+    "2 questions · shared with 1 other role",
+  );
   fireEvent.click(within(list).getByRole("button", { name: /Employer 0/u }));
+  // Before any answer, the shared question names who else waits on it.
+  expect(
+    (await screen.findByText(/^Also waiting on this:/u)).textContent,
+  ).toMatch(
+    /^Also waiting on this: Employer 1 · \S.*\. After you answer, you can choose them too\.$/u,
+  );
   fireEvent.change(
     await screen.findByRole("textbox", { name: common.prompt }),
     { target: { value: "Three weeks" } },
