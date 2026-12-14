@@ -3,6 +3,7 @@ import type {
   FoundJob,
   JobStage,
   SaveFoundJobsResult,
+  SourcePostingDate,
 } from "@nestor/contracts";
 import {
   sanitizeRecordedUrl,
@@ -18,6 +19,20 @@ import {
   sameListingCardText,
 } from "./listing-text-normalize";
 import { postingNumberLinks } from "./posting-numbers";
+import {
+  compatibleRequisitionEmployer,
+  extractUrlRequisitionId,
+  normalizeRequisitionId,
+  requisitionIdsConflict,
+  requisitionKeyPrefix,
+  requisitionKeyRangeEnd,
+} from "./requisition-ids";
+import {
+  classifyPostingDateSource,
+  extractSourcePostingDatesFromJob,
+  mergeSourcePostingDates,
+  selectAuthoritativePostedAtMs,
+} from "./source-posting-dates";
 import { joinSavedJobs } from "./same-postings";
 import {
   hasSentApplication,
@@ -1317,6 +1332,7 @@ interface PostingFacts {
   portals: Set<string>;
   portalPostingKeys: Set<string>;
   sourceIds: Map<string, Set<string>>;
+  requisitionIds: Set<string>;
   sent: Set<string>;
 }
 
@@ -1380,10 +1396,12 @@ export const POSTING_FACTS_INDEX_SCHEMA = `
   ${trackPostingFactsChanges("job_keys", {
     updateColumns: "key, job_id",
     when: {
-      insert: "NEW.key >= 'id:' AND NEW.key < 'id;'",
-      delete: "OLD.key >= 'id:' AND OLD.key < 'id;'",
+      insert:
+        "(NEW.key >= 'id:' AND NEW.key < 'id;') OR (NEW.key >= 'req:' AND NEW.key < 'req;')",
+      delete:
+        "(OLD.key >= 'id:' AND OLD.key < 'id;') OR (OLD.key >= 'req:' AND OLD.key < 'req;')",
       update:
-        "(OLD.key >= 'id:' AND OLD.key < 'id;') OR (NEW.key >= 'id:' AND NEW.key < 'id;')",
+        "(OLD.key >= 'id:' AND OLD.key < 'id;') OR (NEW.key >= 'id:' AND NEW.key < 'id;') OR (OLD.key >= 'req:' AND OLD.key < 'req;') OR (NEW.key >= 'req:' AND NEW.key < 'req;')",
     },
   })}
 `;
@@ -1459,6 +1477,16 @@ function addPostingSourceId(
   ids.add(reqId);
 }
 
+function addPostingRequisitionKey(
+  requisitionIds: Set<string>,
+  key: string,
+): void {
+  const sep = key.indexOf("|", 4);
+  if (sep <= 4) return;
+  const reqId = key.slice(4, sep);
+  if (reqId) requisitionIds.add(reqId);
+}
+
 function addPostingRow(
   facts: PostingFacts,
   tokens: CompanyUrlTokens | null,
@@ -1480,13 +1508,22 @@ function addPostingRow(
     stripTrackingInPlace(parsed);
     const listing = formatNormalizedUrl(parsed);
     facts.listings.add(listing);
-    if (
-      tokens &&
+    const isEmployerListing =
+      tokens !== null &&
       !nonPosting &&
       isSpecificCleanedUrl(parsed) &&
-      matchesCompanyUrlParsed(parsed, tokens)
-    ) {
+      matchesCompanyUrlParsed(parsed, tokens);
+    if (isEmployerListing) {
       facts.employerListings.add(listing);
+    }
+    if (!nonPosting) {
+      const urlReq = extractUrlRequisitionId(row.url);
+      if (
+        urlReq &&
+        (isEmployerListing || urlReq.explicitAtsParam || urlReq.hasCareersPath)
+      ) {
+        facts.requisitionIds.add(urlReq.id);
+      }
     }
   } else {
     facts.boards.add(row.url.toLowerCase());
@@ -1494,7 +1531,11 @@ function addPostingRow(
   }
   if (row.apply_url) {
     const target = employerApplyTarget(row.url, row.apply_url);
-    if (target) facts.targets.add(target);
+    if (target) {
+      facts.targets.add(target);
+      const applyReq = extractUrlRequisitionId(row.apply_url);
+      if (applyReq) facts.requisitionIds.add(applyReq.id);
+    }
     const portal = offBoardApplyPortal(row.url, row.apply_url);
     if (portal) facts.portals.add(portal);
     const portalPostingKey = offBoardPortalPostingKey(row.url, row.apply_url);
@@ -1521,6 +1562,7 @@ function postingFacts(job: {
     portals: new Set<string>(),
     portalPostingKeys: new Set<string>(),
     sourceIds: new Map(),
+    requisitionIds: new Set<string>(),
     sent: new Set(),
   };
   const companyTokens = companyUrlTokens(company);
@@ -1553,9 +1595,15 @@ function loadCachedPostingFacts(
     addPostingRow(entry.facts, entry.companyTokens, sighting);
   }
   const keys = sql(
-    "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'id:' AND key < 'id;'",
+    `SELECT key FROM job_keys
+     WHERE job_id = ?
+       AND ((key >= 'id:' AND key < 'id;') OR (key >= 'req:' AND key < 'req;'))`,
   ).all(id) as { key: string }[];
-  for (const row of keys) addPostingSourceId(entry.facts.sourceIds, row.key);
+  for (const row of keys) {
+    if (row.key.startsWith("req:"))
+      addPostingRequisitionKey(entry.facts.requisitionIds, row.key);
+    else addPostingSourceId(entry.facts.sourceIds, row.key);
+  }
   if (cache && reserveRows(cache, 1 + sightings.length + keys.length))
     cache.entries.set(id, entry);
   return entry;
@@ -1669,6 +1717,8 @@ function employerPagesConflict(
 // Neither matching place nor a unique role can override different postings.
 function compatiblePostings(left: PostingFacts, right: PostingFacts): boolean {
   if (sourceIdsConflict(left.sourceIds, right.sourceIds)) return false;
+  if (requisitionIdsConflict(left.requisitionIds, right.requisitionIds))
+    return false;
   if (distinctSameTenantUniqueListings(left.listings, right.listings))
     return false;
   const a = postingUrls(left, right);
@@ -1701,7 +1751,10 @@ export function savedRequisitionsConflict(
 ): boolean {
   const a = loadCachedPostingFacts(sql, left).facts;
   const b = loadCachedPostingFacts(sql, right).facts;
-  return sourceIdsConflict(a.sourceIds, b.sourceIds);
+  return (
+    sourceIdsConflict(a.sourceIds, b.sourceIds) ||
+    requisitionIdsConflict(a.requisitionIds, b.requisitionIds)
+  );
 }
 
 // A board redirect alone cannot tie two different specific places to one
@@ -1761,6 +1814,8 @@ interface JobKeys {
   strong: string[];
   /** Normalized listing URLs (canonical and any observed redirect/card aliases). */
   listingUrls: Set<string>;
+  /** Canonical employer/ATS requisition IDs extracted from URLs, targets, and employer facts. */
+  requisitionIds: Set<string>;
   /** Same title, employer and place: the same job only across sites. */
   facts: string | null;
   /** Same employer and title on another board, decided with its apply target. */
@@ -1799,9 +1854,39 @@ function keysOf(job: FoundJob): JobKeys {
   }
   // A destination is candidate evidence, never a standalone listing key.
   const target = employerApplyTarget(job.url, job.applyUrl);
+  const requisitionIds = new Set<string>();
+  const hasAtsFact = Boolean(job.facts?.atsProvider?.trim());
+  const addUrlReq = (raw: string, trustedEmployer: boolean) => {
+    if (isNonPostingApplyUrl(raw)) return;
+    const extracted = extractUrlRequisitionId(raw);
+    if (
+      extracted &&
+      (trustedEmployer || extracted.explicitAtsParam || extracted.hasCareersPath)
+    ) {
+      requisitionIds.add(extracted.id);
+    }
+  };
+  const ownEmployerUrl =
+    hasAtsFact || isEmployerOrAtsListingUrl(job.url, job.company);
+  addUrlReq(job.url, ownEmployerUrl);
+  if (target && job.applyUrl) addUrlReq(job.applyUrl, true);
+  else if (job.applyUrl) addUrlReq(job.applyUrl, false);
+  for (const alt of job.alternateUrls ?? []) {
+    addUrlReq(alt, hasAtsFact || isEmployerOrAtsListingUrl(alt, job.company));
+  }
+  if (ownEmployerUrl && job.sourceJobId?.trim()) {
+    const id = normalizeRequisitionId(job.sourceJobId);
+    if (id) requisitionIds.add(id);
+  }
+  if (job.facts?.employerPosting) {
+    addUrlReq(job.facts.employerPosting.pageUrl, true);
+    const empId = normalizeRequisitionId(job.facts.employerPosting.sourceJobId);
+    if (empId) requisitionIds.add(empId);
+  }
   return {
     strong,
     listingUrls,
+    requisitionIds,
     facts: factsKey(job),
     role: rolePrefix(job.company, job.title),
     target,
@@ -1954,6 +2039,8 @@ export function writeFoundJobs(
             job.sourceId,
             new Set([job.sourceJobId.trim().toLowerCase()]),
           );
+        for (const reqId of keys.requisitionIds)
+          incomingEntry.facts.requisitionIds.add(reqId);
       }
       return incomingEntry.facts;
     };
@@ -1995,6 +2082,35 @@ export function writeFoundJobs(
       if (!found) continue;
       if (!match) match = found;
       else otherMatches.add(link.jobId);
+    }
+    // Cross-domain exact requisition ID / UUID match for compatible employers
+    // (collapses e.g. `linear.app/careers/<uuid>` <-> `jobs.ashbyhq.com/linear/<uuid>`,
+    // `vercel.com/careers/<slug>-<id>` <-> `job-boards.greenhouse.io/vercel/jobs/<id>`,
+    // `careers.nebius.com/?gh_jid=<id>` <-> `boards.greenhouse.io/nebius/jobs/<id>`).
+    if (keys.requisitionIds.size > 0) {
+      const incoming = incomingFacts();
+      const reqScan = sql(
+        `SELECT DISTINCT k.job_id, j.stage, j.found_by, j.company
+         FROM job_keys k JOIN jobs j ON j.id = k.job_id
+         WHERE k.key >= ? AND k.key < ?
+         ORDER BY k.job_id`,
+      );
+      for (const reqId of keys.requisitionIds) {
+        for (const found of reqScan.all(
+          requisitionKeyPrefix(reqId),
+          requisitionKeyRangeEnd(reqId),
+        ) as (KeyMatch & { company: string })[]) {
+          if (mirrors.has(found.job_id) || found.job_id === match?.job_id)
+            continue;
+          if (!compatibleRequisitionEmployer(found.company, job.company))
+            continue;
+          const savedFacts = loadCachedPostingFacts(sql, found.job_id).facts;
+          if (sourceIdsConflict(incoming.sourceIds, savedFacts.sourceIds))
+            continue;
+          if (!match) match = found;
+          else otherMatches.add(found.job_id);
+        }
+      }
     }
     if (match) {
       for (const other of otherMatches) {
@@ -2038,6 +2154,16 @@ export function writeFoundJobs(
         // A board may publish multiple copies of one employer posting.
         // Distinct requisitions on the employer's own listings can instead
         // share an intake form, even when their titles are identical.
+        if (!match && incomingFacts().requisitionIds.size) {
+          const savedFacts = loadCachedPostingFacts(sql, other).facts;
+          if (
+            requisitionIdsConflict(
+              incomingFacts().requisitionIds,
+              savedFacts.requisitionIds,
+            )
+          )
+            continue;
+        }
         if (
           !match &&
           job.sourceJobId &&
@@ -2132,7 +2258,28 @@ export function writeFoundJobs(
       }
     }
 
-    const postedAt = toMs(job.postedAt);
+    const incomingSourceDates = extractSourcePostingDatesFromJob({
+      url: job.url,
+      company: job.company,
+      sourceId: job.sourceId,
+      sourceLabel: job.sourceLabel,
+      postedAt: job.postedAt,
+      facts: job.facts,
+      isEmployerOrAtsUrl: isEmployerOrAtsListingUrl,
+    });
+    const initialSourceDates = incomingSourceDates.length
+      ? mergeSourcePostingDates({
+          existing: [],
+          incoming: incomingSourceDates,
+          normalizeUrl,
+          now,
+          repostMinAdvanceMs: REPOST_MIN_ADVANCE_MS,
+          repostMaxFutureSkewMs: REPOST_MAX_FUTURE_SKEW_MS,
+        })
+      : [];
+    const postedAt = initialSourceDates.length
+      ? selectAuthoritativePostedAtMs(initialSourceDates)
+      : toMs(job.postedAt);
     const workModes = toWorkModeMask(job.workModes);
     let id = match?.job_id ?? 0;
     const cachedEntry =
@@ -2140,6 +2287,9 @@ export function writeFoundJobs(
     const existingSighting =
       cachedEntry && existingSightingStmt.get(id, job.url);
     if (!match) {
+      const insertFacts = initialSourceDates.length
+        ? { ...(job.facts ?? {}), sourcePostingDates: initialSourceDates }
+        : (job.facts ?? {});
       id = Number(
         insertJob.run(
           job.hiddenReason ? "hidden" : "found",
@@ -2168,7 +2318,7 @@ export function writeFoundJobs(
         job.salaryMin,
         job.salaryMax,
         job.salaryCurrency,
-        JSON.stringify(job.facts ?? {}),
+        JSON.stringify(insertFacts),
       );
       if (job.hiddenReason)
         sql("UPDATE jobs SET hide_owner=? WHERE id=?").run(
@@ -2195,14 +2345,21 @@ export function writeFoundJobs(
       fullRead,
     );
     let addedKey: string | undefined;
+    const addedReqKeys: string[] = [];
     for (const key of keys.strong) {
       const inserted = addKey.run(key, id);
       if (inserted.changes > 0 && key.startsWith("id:")) addedKey = key;
     }
+    for (const reqId of keys.requisitionIds) {
+      const reqKey = `${requisitionKeyPrefix(reqId)}${id}`;
+      const inserted = addKey.run(reqKey, id);
+      if (inserted.changes > 0) addedReqKeys.push(reqId);
+    }
     const insertedRows =
       Number(!match) +
       Number(!existingSighting) +
-      Number(addedKey !== undefined);
+      Number(addedKey !== undefined) +
+      addedReqKeys.length;
     const expectedWrites = cache && cache.revision.writes + insertedRows;
     if (keys.target) recordApplyTarget(sql, keys.target, id);
     // Record proven URL aliases (e.g. a listing card URL that redirected to a
@@ -2223,7 +2380,7 @@ export function writeFoundJobs(
     if (match) {
       const existingRecord = sql(
         `SELECT j.title, j.company, j.location, j.work_modes, j.salary_text,
-                j.apply_url, j.posted_at,
+                j.apply_url, j.posted_at, j.url, j.source_label,
                 d.description, d.summary, d.seniority, d.employment_type,
                 d.salary_min, d.salary_max, d.salary_currency, d.facts_json
          FROM jobs j
@@ -2238,6 +2395,8 @@ export function writeFoundJobs(
             salary_text: string | null;
             apply_url: string | null;
             posted_at: number;
+            url: string;
+            source_label: string;
             description: string;
             summary: string | null;
             seniority: string | null;
@@ -2266,6 +2425,81 @@ export function writeFoundJobs(
           (existingRecord.apply_url !== null &&
             applyUrl !== null &&
             sameNavigationUrl(existingRecord.apply_url, applyUrl)));
+      const existingStoredSourceDates: SourcePostingDate[] = Array.isArray(
+        existingFacts.sourcePostingDates,
+      )
+        ? (existingFacts.sourcePostingDates as SourcePostingDate[])
+        : [];
+      const existingBaselineDates: SourcePostingDate[] =
+        existingStoredSourceDates.length > 0
+          ? existingStoredSourceDates
+          : existingRecord
+            ? extractSourcePostingDatesFromJob({
+                url: existingRecord.url,
+                company: existingRecord.company,
+                sourceId: existingRecord.source_label,
+                sourceLabel: existingRecord.source_label,
+                postedAt:
+                  existingRecord.posted_at > 0
+                    ? new Date(existingRecord.posted_at).toISOString()
+                    : null,
+                facts: {
+                  atsProvider:
+                    typeof existingFacts.atsProvider === "string"
+                      ? existingFacts.atsProvider
+                      : null,
+                  employerPosting:
+                    existingFacts.employerPosting &&
+                    typeof existingFacts.employerPosting === "object"
+                      ? (existingFacts.employerPosting as {
+                          pageUrl: string;
+                          postedAt?: string;
+                        })
+                      : undefined,
+                },
+                isEmployerOrAtsUrl: isEmployerOrAtsListingUrl,
+              })
+            : [];
+      const mergedSourceDates =
+        incomingSourceDates.length > 0 || existingBaselineDates.length > 0
+          ? mergeSourcePostingDates({
+              existing: existingBaselineDates,
+              incoming: incomingSourceDates,
+              normalizeUrl,
+              now,
+              repostMinAdvanceMs: REPOST_MIN_ADVANCE_MS,
+              repostMaxFutureSkewMs: REPOST_MAX_FUTURE_SKEW_MS,
+            })
+          : [];
+      const authoritativePostedAt = mergedSourceDates.length
+        ? selectAuthoritativePostedAtMs(mergedSourceDates)
+        : postedAt;
+      // Employer ATS dates strictly beat board dates regardless of ingest order,
+      // while same-source refreshes still respect the multi-week repost guard.
+      const sourceDateUpgradesPostedAt =
+        existingRecord !== undefined &&
+        authoritativePostedAt > 0 &&
+        authoritativePostedAt !== existingRecord.posted_at &&
+        (existingRecord.posted_at === 0 ||
+          mergedSourceDates.some(
+            (entry) =>
+              entry.sourceKind === "employer_ats" &&
+              Date.parse(entry.postedAt) === authoritativePostedAt,
+          ) ||
+          (classifyPostingDateSource({
+            url: existingRecord.url,
+            company: existingRecord.company,
+            atsProvider:
+              typeof existingFacts.atsProvider === "string"
+                ? existingFacts.atsProvider
+                : null,
+            isEmployerOrAtsUrl: isEmployerOrAtsListingUrl,
+          }) === "board" &&
+            mergedSourceDates.some(
+              (entry) =>
+                entry.sourceKind === "employer_direct" &&
+                Date.parse(entry.postedAt) === authoritativePostedAt,
+            )));
       // Advance posted_at on genuine multi-week same-board reposts while ignoring
       // ±1–2 day relative-age clock jitter ("9 days ago" shifting by minutes/hours).
       const verifiedRepostDateUpdate =
@@ -2449,12 +2683,18 @@ export function writeFoundJobs(
           ? cachedEntry.sites.size +
             (existingSighting || cachedEntry.sites.has(keys.site) ? 0 : 1)
           : null;
+      const updatePostedAt =
+        sourceDateUpgradesPostedAt ||
+        (!preserveOwnFacts && verifiedRepostDateUpdate);
+      const nextPostedAt = sourceDateUpgradesPostedAt
+        ? authoritativePostedAt
+        : postedAt;
       (nextSourceCount === null ? recountSources : knownSources).run(
         now,
         searchId,
         preserveOwnFacts ? null : effectiveSalaryText,
-        !preserveOwnFacts && verifiedRepostDateUpdate ? 1 : 0,
-        postedAt,
+        updatePostedAt ? 1 : 0,
+        nextPostedAt,
         upgradeApplyUrlFromOtherBoard ? 1 : 0,
         upgradeApplyUrlFromOtherBoard ? effectiveApplyUrl : null,
         preserveOwnFacts
@@ -2472,6 +2712,20 @@ export function writeFoundJobs(
         : fullRead && job.facts?.applyLinkFollowedUrl !== undefined
           ? { applyLinkFollowedUrl: job.facts.applyLinkFollowedUrl }
           : {};
+      // Preserve labeled per-source dates across boards regardless of ingest order.
+      if (mergedSourceDates.length > 0 && incomingSourceDates.length > 0) {
+        rawFactsPatch.sourcePostingDates = mergedSourceDates;
+      }
+      // Preserve typed employer ATS availability / redirect observations even when
+      // a mirror sighting arrives after the primary read.
+      if (job.facts?.atsAvailabilityEvidence) {
+        rawFactsPatch.atsAvailabilityEvidence =
+          job.facts.atsAvailabilityEvidence;
+      }
+      if (job.facts?.applyLinkRedirectEvidence) {
+        rawFactsPatch.applyLinkRedirectEvidence =
+          job.facts.applyLinkRedirectEvidence;
+      }
       // A later card can carry an age even without another full body read.
       // Merge it independently, leaving the detail page's dated quote intact.
       if (!preserveOwnFacts && job.facts?.postingDateEvidence)
@@ -2624,6 +2878,7 @@ export function writeFoundJobs(
     }
     if (!existingSighting) entry.sites.add(keys.site);
     if (addedKey) addPostingSourceId(entry.facts.sourceIds, addedKey);
+    for (const reqId of addedReqKeys) entry.facts.requisitionIds.add(reqId);
   }
   // A second sighting in this batch is a duplicate too. alreadySaved alone
   // distinguishes jobs that predate the current search.

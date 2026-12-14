@@ -64,7 +64,19 @@ it("keeps linked employer evidence beside the mirror for direct and redirected l
   expect(readPage.mock.calls.map(([url]) => url).sort()).toEqual(
     [api, redirect].sort(),
   );
-  expect(jobs[0]?.postedAt).toBe(direct.postedAt);
+  expect(jobs[0]?.postedAt).toBe("2026-12-03T11:00:00.000Z");
+  expect(jobs[0]?.facts?.sourcePostingDates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        sourceKind: "employer_ats",
+        postedAt: "2026-12-03T11:00:00.000Z",
+      }),
+      expect.objectContaining({
+        sourceKind: "board",
+        postedAt: direct.postedAt,
+      }),
+    ]),
+  );
   expect(jobs[1]?.postedAt).toBe("2026-12-03T11:00:00.000Z");
   expect(jobs[0]?.facts?.listingCardText).toContain("Remote in Europe");
   expect(jobs[1]?.facts?.applyLinkFollowedUrl).toBe(redirect);
@@ -220,7 +232,19 @@ it("does not fetch whole boards, unrelated sites or the listing itself, and keep
     readPage,
     undefined,
   );
-  expect(result.jobs).toEqual(jobs);
+  expect(result.jobs.slice(0, 3)).toEqual(jobs.slice(0, 3));
+  expect(result.jobs[3]).toMatchObject({
+    ...jobs[3],
+    facts: {
+      fullListingRead: true,
+      atsAvailabilityEvidence: {
+        provider: "greenhouse",
+        requestedUrl: direct,
+        reason: "http_not_found",
+        status: 404,
+      },
+    },
+  });
   expect(readPage).toHaveBeenCalledTimes(1);
   expect(readPage.mock.calls[0]?.[0]).toBe(
     "https://boards-api.greenhouse.io/v1/boards/sample/jobs/123",

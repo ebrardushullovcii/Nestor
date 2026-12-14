@@ -9,6 +9,11 @@ import {
 } from "./listing-detail-extraction";
 import { publicationDate } from "./posting-date";
 import { parseRelativePostingDate } from "./pagination-exhaustion";
+import {
+  classifyVacancyHref,
+  deduplicatePortalUrls,
+  extractHeadinglessVacancyCard,
+} from "./listing-html-cards";
 
 export { fingerprint };
 
@@ -532,6 +537,7 @@ function readInventoryDocument(
     title: string;
     inside: Set<Node>;
   }[] = [];
+  const headinglessHelpers = { attr, descendants, excluded, link, text };
   for (const node of nodes) {
     if (excluded(node)) continue;
     if (
@@ -545,58 +551,94 @@ function readInventoryDocument(
       continue;
     const children = descendants(node);
     const heading = children.find((child) => /^h[1-6]$/u.test(child.tagName));
-    if (!heading) continue;
-    const anchor =
-      node.tagName === "a"
-        ? node
-        : descendants(heading).find((child) => child.tagName === "a");
-    if (!anchor) continue;
-    const href = link(anchor, url),
-      title = text(heading),
-      body = text(node);
-    if (!href || !title || body === title) continue;
-    // Editorial/product cards use the same article/heading markup. Require
-    // observed vacancy semantics, never just a heading inside navigation.
-    if (
-      !/(?:job|position|vacanc|opening|posting)/iu.test(
-        [href, attr(node, "class"), attr(node, "data-testid")].join(" "),
-      ) &&
-      !children.some((child) =>
-        /(?:company|employer|location|job-location)/iu.test(
-          attr(child, "class"),
-        ),
-      ) &&
-      !/\b(?:remote|hybrid|on.?site|full.time|part.time|contract)\b/iu.test(
-        body,
+    let anchor: Element | undefined;
+    let href: string | null = null;
+    let title = "";
+    let headinglessLocationHint: string | undefined;
+    if (heading) {
+      anchor =
+        node.tagName === "a"
+          ? node
+          : descendants(heading).find((child) => child.tagName === "a");
+      if (!anchor) continue;
+      href = link(anchor, url);
+      title = text(heading);
+      const body = text(node);
+      if (!href || !title || body === title) continue;
+      // Editorial/product cards use the same article/heading markup. Require
+      // observed vacancy semantics, never just a heading inside navigation.
+      if (
+        !/(?:job|position|vacanc|opening|posting)/iu.test(
+          [href, attr(node, "class"), attr(node, "data-testid")].join(" "),
+        ) &&
+        !classifyVacancyHref(href, url) &&
+        !children.some((child) =>
+          /(?:company|employer|location|job-location)/iu.test(
+            attr(child, "class"),
+          ),
+        ) &&
+        !/\b(?:remote|hybrid|on.?site|full.time|part.time|contract)\b/iu.test(
+          body,
+        )
       )
-    )
-      continue;
-    const paragraphs = children.filter((child) => child.tagName === "p");
-    const companyNode =
-      paragraphs.find((child) =>
-        /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
-          attr(child, "class"),
-        ),
-      ) ??
-      paragraphs.find(
-        (child) => children.indexOf(child) < children.indexOf(heading),
+        continue;
+    } else {
+      const extracted = extractHeadinglessVacancyCard(
+        node,
+        children,
+        url,
+        headinglessHelpers,
       );
+      if (!extracted) continue;
+      // Avoid overwriting a richer enclosing <li>/<article> card with its inner <a>.
+      if (
+        node.tagName === "a" &&
+        candidates.some(
+          (prior) => prior.href === extracted.href && prior.inside.has(node),
+        )
+      ) {
+        continue;
+      }
+      anchor = extracted.anchor;
+      href = extracted.href;
+      title = extracted.title;
+      headinglessLocationHint = extracted.locationHint;
+    }
+    const paragraphs = children.filter((child) => child.tagName === "p");
+    const companyNode = heading
+      ? (paragraphs.find((child) =>
+          /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
+            attr(child, "class"),
+          ),
+        ) ??
+        paragraphs.find(
+          (child) => children.indexOf(child) < children.indexOf(heading),
+        ))
+      : paragraphs.find((child) =>
+          /(?:^|[-_\s])(?:company|employer)(?:$|[-_\s])/iu.test(
+            attr(child, "class"),
+          ),
+        );
     const companyHint = companyNode ? text(companyNode) : "";
-    const locationNode =
-      paragraphs.find((child) =>
-        /(?:^|[-_\s])(?:location|job-location)(?:$|[-_\s])/iu.test(
-          attr(child, "class"),
-        ),
-      ) ??
-      // Without an employer before the title, this could be the employer.
-      (companyNode && children.indexOf(companyNode) < children.indexOf(heading)
-        ? paragraphs.find(
-            (child) =>
-              children.indexOf(child) > children.indexOf(heading) &&
-              child !== companyNode &&
-              text(child) !== companyHint,
-          )
-        : undefined);
+    const locationNode = heading
+      ? (paragraphs.find((child) =>
+          /(?:^|[-_\s])(?:location|job-location)(?:$|[-_\s])/iu.test(
+            attr(child, "class"),
+          ),
+        ) ??
+        // Without an employer before the title, this could be the employer.
+        (companyNode && children.indexOf(companyNode) < children.indexOf(heading)
+          ? paragraphs.find(
+              (child) =>
+                children.indexOf(child) > children.indexOf(heading) &&
+                child !== companyNode &&
+                text(child) !== companyHint,
+            )
+          : undefined))
+      : undefined;
+    const locationHint = locationNode
+      ? text(locationNode)
+      : headinglessLocationHint;
     const existing = cards.get(href);
     const record = publishedCards.get(href);
     let postedAt = record?.postedAt;
@@ -656,7 +698,7 @@ function readInventoryDocument(
       sourceId: source.id,
       sourceLabel: source.label,
       ...(companyHint && companyHint.length < 180 ? { companyHint } : {}),
-      ...(locationNode ? { locationHint: text(locationNode) } : {}),
+      ...(locationHint ? { locationHint } : {}),
       ...(attr(anchor, "data-job-id")
         ? { sourceJobId: attr(anchor, "data-job-id") }
         : {}),
@@ -1027,7 +1069,7 @@ function readInventoryDocument(
   return {
     cards: [...cards.values()],
     next: [...next],
-    portals: [...new Set(portals)],
+    portals: deduplicatePortalUrls(portals, [url]),
     directories,
     directoryEntries,
     cardDirectories,

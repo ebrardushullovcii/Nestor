@@ -43,6 +43,35 @@ type Detail = {
   metadata?: Record<string, unknown>;
 };
 
+export const PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS = 30_000;
+
+export type StructuredAtsPostingUnavailableReason =
+  | "http_not_found"
+  | "not_listed";
+
+export interface StructuredAtsPostingUnavailableEvidence {
+  provider: string;
+  requestedUrl: string;
+  observedUrl: string;
+  observedAt: string;
+  reason: StructuredAtsPostingUnavailableReason;
+  status?: number;
+  detail: string;
+}
+
+export type StructuredAtsPostingProbeResult =
+  | { status: "found"; posting: StructuredAtsPosting }
+  | { status: "unavailable"; evidence: StructuredAtsPostingUnavailableEvidence }
+  | {
+      status: "error";
+      provider: string;
+      requestedUrl: string;
+      observedAt: string;
+      httpStatus?: number;
+      detail: string;
+    }
+  | { status: "unsupported" };
+
 export interface StructuredAtsPosting {
   provider: string;
   /** Final URL of the response containing the employer's own posting data. */
@@ -525,6 +554,7 @@ async function collectAtsList(
     try {
       const page = await input.readPage(adapter.listUrl(board), {
         signal: input.signal,
+        idleTimeoutMs: PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
         ...(jsonQuery ? { jsonQuery } : {}),
       });
       data = object(JSON.parse(page.html));
@@ -747,24 +777,31 @@ export function isActiveOpeningsAtsPostingUrl(url: string): boolean {
 }
 
 /**
- * Fetches one structured ATS posting over HTTP for Workday/Workable.
- * Returns null cleanly on unsupported URLs, HTTP 404/errors, non-JSON HTML,
- * or incomplete payloads so callers can fall back to the browser.
+ * Probes one structured ATS posting over HTTP for Workday/Workable,
+ * distinguishing confirmed employer 404/410 unavailability from transient
+ * network/server errors and unsupported URLs.
  */
-export async function readAtsPostingDetail(
+export async function probeAtsPostingDetail(
   input: ListingSearchReader,
   url: string,
   hints?: { companyHint?: string },
-): Promise<StructuredAtsPosting | null> {
+): Promise<StructuredAtsPostingProbeResult> {
   const board = boardOf(url);
-  if (!board?.detail) return null;
+  if (!board?.detail) return { status: "unsupported" };
+  const detailUrl = board.adapter.detailUrl(board);
   try {
-    const page = await input.readPage(board.adapter.detailUrl(board), {
+    const page = await input.readPage(detailUrl, {
       signal: input.signal,
     });
     const parsed: unknown = JSON.parse(page.html);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
+      return {
+        status: "error",
+        provider: board.adapter.provider,
+        requestedUrl: url,
+        observedAt: new Date().toISOString(),
+        detail: `Employer ATS (${board.adapter.provider}) returned a non-object payload.`,
+      };
     }
     const facts = board.adapter.detail(
       parsed as Data,
@@ -775,7 +812,13 @@ export async function readAtsPostingDetail(
       board.detail,
     );
     if (!facts.title.trim() || (!facts.description.trim() && !facts.closed)) {
-      return null;
+      return {
+        status: "error",
+        provider: board.adapter.provider,
+        requestedUrl: url,
+        observedAt: new Date().toISOString(),
+        detail: `Employer ATS (${board.adapter.provider}) returned an incomplete posting payload.`,
+      };
     }
     const workModes: WorkMode[] = [
       ...(facts.remote ? (["remote"] as const) : []),
@@ -783,31 +826,75 @@ export async function readAtsPostingDetail(
       ...(facts.onsite ? (["onsite"] as const) : []),
     ];
     return {
+      status: "found",
+      posting: {
+        provider: board.adapter.provider,
+        requestedUrl: url,
+        observedUrl: page.finalUrl,
+        canonicalUrl: facts.canonicalUrl ?? url,
+        applicationUrl: facts.applicationUrl ?? url,
+        sourceJobId: facts.sourceJobId?.trim() || null,
+        title: facts.title.trim(),
+        company: facts.company.trim() || null,
+        location: facts.location.trim(),
+        locationDetails: facts.locationDetails,
+        jobLocations: facts.jobLocations,
+        metadata: facts.metadata ?? {},
+        workModes,
+        employmentType: facts.employmentType,
+        department: facts.department,
+        team: facts.team,
+        salaryText: facts.salaryText,
+        postedAt: publicationDate(facts.postedAt),
+        description: facts.description.trim(),
+        providerClosed: facts.closed,
+      },
+    };
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    const observedAt = new Date().toISOString();
+    if (
+      error instanceof DiscoveryPageReadError &&
+      (error.status === 404 || error.status === 410)
+    ) {
+      return {
+        status: "unavailable",
+        evidence: {
+          provider: board.adapter.provider,
+          requestedUrl: url,
+          observedUrl: error.finalUrl ?? detailUrl,
+          observedAt,
+          reason: "http_not_found",
+          status: error.status,
+          detail: `Employer ATS (${board.adapter.provider}) returned HTTP ${error.status} for this posting at ${observedAt}.`,
+        },
+      };
+    }
+    return {
+      status: "error",
       provider: board.adapter.provider,
       requestedUrl: url,
-      observedUrl: page.finalUrl,
-      canonicalUrl: facts.canonicalUrl ?? url,
-      applicationUrl: facts.applicationUrl ?? url,
-      sourceJobId: facts.sourceJobId?.trim() || null,
-      title: facts.title.trim(),
-      company: facts.company.trim() || null,
-      location: facts.location.trim(),
-      locationDetails: facts.locationDetails,
-      jobLocations: facts.jobLocations,
-      metadata: facts.metadata ?? {},
-      workModes,
-      employmentType: facts.employmentType,
-      department: facts.department,
-      team: facts.team,
-      salaryText: facts.salaryText,
-      postedAt: publicationDate(facts.postedAt),
-      description: facts.description.trim(),
-      providerClosed: facts.closed,
+      observedAt,
+      ...(error instanceof DiscoveryPageReadError
+        ? { httpStatus: error.status }
+        : {}),
+      detail: `Employer ATS (${board.adapter.provider}) lookup failed (${readFailure(error)}).`,
     };
-  } catch {
-    input.signal?.throwIfAborted();
-    return null;
   }
+}
+
+/**
+ * Fetches one structured ATS posting over HTTP for Workday/Workable.
+ * Returns null cleanly on unsupported URLs, HTTP 404/errors, non-JSON HTML,
+ * or incomplete payloads so callers can fall back to the browser.
+ */
+export async function readAtsPostingDetail(
+  input: ListingSearchReader,
+  url: string,
+  hints?: { companyHint?: string },
+): Promise<StructuredAtsPosting | null> {
+  const probed = await probeAtsPostingDetail(input, url, hints);
+  return probed.status === "found" ? probed.posting : null;
 }
 
 /** Only plausible cards need a full-body request. Provider facts avoid another model assessment. */

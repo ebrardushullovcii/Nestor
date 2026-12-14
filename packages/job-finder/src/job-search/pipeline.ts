@@ -199,36 +199,51 @@ export function createSearchPipeline(input: {
     // listings back here cost a 900-site search half a second of main.
     const savedIds = [...saved.added, ...saved.hidden, ...saved.merged];
     const origins = deps.store.jobOrigins(savedIds);
-    for (const id of saved.added.concat(saved.hidden)) {
-      const sourceId = origins.get(id)?.sourceId;
-      const source = sourceId ? sources.get(sourceId) : undefined;
+    const touchedSources = new Set<SourceWork>();
+    for (const item of kept) {
+      const source = sources.get(item.sourceId);
       if (source) {
-        if (saved.hidden.includes(id)) source.row.hidden++;
-        else source.row.added++;
-      } else if (sourceId) {
-        noteMissingSource("save_origin", sourceId, 1);
+        source.row.found++;
+        touchedSources.add(source);
+      } else {
+        noteMissingSource("save_found", item.sourceId, 1);
       }
     }
-    if (saved.merged.length > 0) {
-      const countMerge = (sourceId: string | null | undefined) => {
-        if (!sourceId) return;
+    if (saved.ids && saved.ids.length === kept.length) {
+      const addedSet = new Set(saved.added);
+      const hiddenSet = new Set(saved.hidden);
+      const mergedSet = new Set(saved.merged);
+      for (const [index, id] of saved.ids.entries()) {
+        const item = kept[index]!;
+        const source = sources.get(item.sourceId);
+        if (addedSet.delete(id)) {
+          if (source) source.row.added++;
+          else noteMissingSource("save_origin", item.sourceId, 1);
+        } else if (hiddenSet.delete(id)) {
+          if (source) source.row.hidden++;
+          else noteMissingSource("save_origin", item.sourceId, 1);
+        } else if (mergedSet.has(id) && !item.hiddenReason) {
+          if (source) source.row.merged = (source.row.merged ?? 0) + 1;
+          else noteMissingSource("save_merged", item.sourceId, 1);
+        }
+      }
+    } else {
+      for (const id of saved.added.concat(saved.hidden)) {
+        const sourceId = origins.get(id)?.sourceId;
+        const source = sourceId ? sources.get(sourceId) : undefined;
+        if (source) {
+          if (saved.hidden.includes(id)) source.row.hidden++;
+          else source.row.added++;
+        } else if (sourceId) {
+          noteMissingSource("save_origin", sourceId, 1);
+        }
+      }
+      for (const id of saved.merged) {
+        const sourceId = origins.get(id)?.sourceId;
+        if (!sourceId) continue;
         const source = sources.get(sourceId);
         if (source) source.row.merged = (source.row.merged ?? 0) + 1;
         else noteMissingSource("save_merged", sourceId, 1);
-      };
-      if (saved.ids && saved.ids.length === kept.length) {
-        const mergedSet = new Set(saved.merged);
-        const newIds = new Set([...saved.added, ...saved.hidden]);
-        for (const [index, id] of saved.ids.entries()) {
-          if (
-            !newIds.delete(id) &&
-            mergedSet.has(id) &&
-            !kept[index]!.hiddenReason
-          )
-            countMerge(kept[index]!.sourceId);
-        }
-      } else {
-        for (const id of saved.merged) countMerge(origins.get(id)?.sourceId);
       }
     }
     // Every sighting above is merged before a fit request gets its job id.
@@ -247,6 +262,10 @@ export function createSearchPipeline(input: {
       merged: saved.merged.length,
     });
     countPreviouslySaved(saved.alreadySaved ?? []);
+    for (const source of touchedSources) {
+      input.write(source);
+      durable.put(input.searchId, source.row);
+    }
     const isNotClosed = (id: number) =>
       !origins.get(id)?.stageNote?.startsWith("Closed:");
     const freshToFit = [...saved.added, ...saved.hidden].filter(isNotClosed);
@@ -353,7 +372,6 @@ export function createSearchPipeline(input: {
         group.push(card);
         bySource.set(card.sourceId, group);
       }
-      const jobs = new Map<string, number>();
       const details = new Map<string, boolean>();
       const closedCardKeys = new Set(
         cards
@@ -440,7 +458,6 @@ export function createSearchPipeline(input: {
         // Never auto-hide an open live job solely for posting age after reading;
         // preserve postedAt as a factual field for the fit model.
         currentJobs.push(job);
-        jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
         for (const url of urls) {
           const key = `${job.sourceId}\n${url}`;
           if (!markedClosed) savedInRunKeys.add(key);
@@ -486,7 +503,6 @@ export function createSearchPipeline(input: {
           continue;
         }
         source.processed += group.length;
-        source.row.found += jobs.get(id) ?? 0;
         for (const card of group) {
           const full = quality(card);
           if (full === true)
@@ -1675,8 +1691,18 @@ export function createSearchPipeline(input: {
      * interrupted run queued that it no longer lists are gone from the site:
      * drop those still waiting instead of reading each one.
      */
-    async finishCollection(source: SourceWork, live?: ReadonlySet<string>) {
+    async finishCollection(
+      source: SourceWork,
+      live?: ReadonlySet<string>,
+      options?: { listsOnlyActiveOpenings?: boolean },
+    ) {
       const id = source.target.id;
+      if (live && options?.listsOnlyActiveOpenings) {
+        deps.store.recordActiveFeedRead({
+          sourceId: id,
+          liveUrls: live,
+        });
+      }
       const urls = restored.get(id);
       if (!urls) return;
       restored.delete(id);

@@ -24,9 +24,15 @@ export {
   hasStructuredAtsPostingAdapter,
   isActiveOpeningsListingUrl,
   listsOnlyActiveOpeningsForUrl,
+  probeStructuredAtsPosting,
   readStructuredAtsPosting,
+  type StructuredAtsPostingProbeResult,
+  type StructuredAtsPostingUnavailableEvidence,
 } from "./search/public-board-feed";
-export type { StructuredAtsPosting } from "./search/ats-public-feed";
+export {
+  PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
+  type StructuredAtsPosting,
+} from "./search/ats-public-feed";
 export {
   verifyStructuredAtsPosting,
   type StructuredPostingVerificationInput,

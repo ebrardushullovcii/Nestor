@@ -1,4 +1,5 @@
 import {
+  DiscoveryPageReadError,
   type IndexPageLog,
   type ListingCard,
   type ListingSearchReader,
@@ -13,10 +14,18 @@ import {
   hasAtsPostingDetailAdapter,
   isActiveOpeningsAtsFeedUrl,
   isActiveOpeningsAtsPostingUrl,
-  readAtsPostingDetail,
+  probeAtsPostingDetail,
+  PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
   readFailure,
   type StructuredAtsPosting,
+  type StructuredAtsPostingProbeResult,
+  type StructuredAtsPostingUnavailableEvidence,
 } from "./ats-public-feed";
+
+export type {
+  StructuredAtsPostingProbeResult,
+  StructuredAtsPostingUnavailableEvidence,
+};
 import { postingUrlKey } from "./known-listings";
 import { fingerprint } from "./fingerprint";
 import {
@@ -777,7 +786,10 @@ async function readBoardListJsonCached(
   if (!pending) {
     const controller = new AbortController();
     const promise = input
-      .readPage(apiUrl, { signal: controller.signal })
+      .readPage(apiUrl, {
+        signal: controller.signal,
+        idleTimeoutMs: PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
+      })
       .then((page) => {
         const response: BoardListResponse = {
           payload: JSON.parse(page.html),
@@ -823,23 +835,21 @@ async function readBoardListJsonCached(
 }
 
 /**
- * Fetches one live posting directly from a public structured ATS JSON endpoint
- * (Greenhouse, Lever, Ashby, Workday, or Workable).
- *
- * Returns null cleanly on unsupported hosts, HTTP 404/410/errors, HTML or
- * malformed JSON, unlisted/absent board-list items, or incomplete descriptions
- * so pre-resume vetting can fall back seamlessly to the browser reader.
+ * Probes one live posting directly from a public structured ATS JSON endpoint
+ * (Greenhouse, Lever, Ashby, Workday, or Workable), returning typed evidence
+ * distinguishing confirmed employer 404/410 or active-board absence from
+ * transient network/server errors and unsupported custom domains.
  */
-export async function readStructuredAtsPosting(
+export async function probeStructuredAtsPosting(
   input: ListingSearchReader,
   url: string,
   hints?: { companyHint?: string; singlePostingOnly?: boolean },
-): Promise<StructuredAtsPosting | null> {
-  const atsDetail = await readAtsPostingDetail(input, url, hints);
-  if (atsDetail) return atsDetail;
+): Promise<StructuredAtsPostingProbeResult> {
+  const atsProbe = await probeAtsPostingDetail(input, url, hints);
+  if (atsProbe.status !== "unsupported") return atsProbe;
 
   const matched = matchPublicPosting(url);
-  if (!matched) return null;
+  if (!matched) return { status: "unsupported" };
 
   try {
     let rawPosting: unknown;
@@ -847,7 +857,7 @@ export async function readStructuredAtsPosting(
     if (matched.boardMode === "board_list") {
       // Discovery can supplement a board read with one linked vacancy
       // without downloading another employer's entire inventory.
-      if (hints?.singlePostingOnly) return null;
+      if (hints?.singlePostingOnly) return { status: "unsupported" };
       const { payload, finalUrl } = await readBoardListJsonCached(
         input,
         matched.apiUrl,
@@ -856,7 +866,15 @@ export async function readStructuredAtsPosting(
       const rows = matched.adapter.items
         ? object(payload)[matched.adapter.items]
         : payload;
-      if (!Array.isArray(rows)) return null;
+      if (!Array.isArray(rows)) {
+        return {
+          status: "error",
+          provider: matched.adapter.provider,
+          requestedUrl: url,
+          observedAt: new Date().toISOString(),
+          detail: `Employer ATS (${matched.adapter.provider}) board list did not return an array.`,
+        };
+      }
       const requestedKey = postingUrlKey(url);
       const baseKey = postingUrlKey(url.replace(/\/application\/?$/iu, ""));
       const found: unknown = (rows as unknown[]).find((entry) => {
@@ -875,7 +893,22 @@ export async function readStructuredAtsPosting(
           (applyUrl && postingUrlKey(applyUrl) === requestedKey)
         );
       });
-      if (!found || object(found).isListed === false) return null;
+      if (!found || object(found).isListed === false) {
+        const observedAt = new Date().toISOString();
+        return {
+          status: "unavailable",
+          evidence: {
+            provider: matched.adapter.provider,
+            requestedUrl: url,
+            observedUrl: finalUrl,
+            observedAt,
+            reason: "not_listed",
+            detail: !found
+              ? `Employer ATS (${matched.adapter.provider}) active board list loaded at ${observedAt} and no longer lists this posting.`
+              : `Employer ATS (${matched.adapter.provider}) marked this posting isListed=false at ${observedAt}.`,
+          },
+        };
+      }
       rawPosting = found;
     } else {
       const page = await input.readPage(matched.apiUrl, {
@@ -890,13 +923,27 @@ export async function readStructuredAtsPosting(
       typeof rawPosting !== "object" ||
       Array.isArray(rawPosting)
     ) {
-      return null;
+      return {
+        status: "error",
+        provider: matched.adapter.provider,
+        requestedUrl: url,
+        observedAt: new Date().toISOString(),
+        detail: `Employer ATS (${matched.adapter.provider}) returned a non-object posting payload.`,
+      };
     }
     const job = rawPosting as Record<string, unknown>;
     const categories = object(job.categories);
     const title = (string(job.title) || string(job.text)).trim();
     const description = extractPostingBody(job).trim();
-    if (!title || !description) return null;
+    if (!title || !description) {
+      return {
+        status: "error",
+        provider: matched.adapter.provider,
+        requestedUrl: url,
+        observedAt: new Date().toISOString(),
+        detail: `Employer ATS (${matched.adapter.provider}) returned an incomplete posting payload.`,
+      };
+    }
 
     const { jobLocations, locationDetails, locationHint, offices } =
       extractPostingLocations(job);
@@ -935,31 +982,78 @@ export async function readStructuredAtsPosting(
         : matched.postingId;
 
     return {
+      status: "found",
+      posting: {
+        provider: matched.adapter.provider,
+        requestedUrl: url,
+        observedUrl,
+        canonicalUrl,
+        applicationUrl,
+        sourceJobId,
+        title,
+        company,
+        location: locationHint,
+        locationDetails,
+        jobLocations,
+        metadata: extractCustomMetadata(job, offices),
+        workModes: feedWorkModes(job),
+        employmentType,
+        department,
+        team,
+        salaryText: feedSalary(job),
+        postedAt: extractStablePublishDate(job),
+        description,
+        providerClosed: false,
+      },
+    };
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    const observedAt = new Date().toISOString();
+    if (
+      error instanceof DiscoveryPageReadError &&
+      (error.status === 404 || error.status === 410)
+    ) {
+      return {
+        status: "unavailable",
+        evidence: {
+          provider: matched.adapter.provider,
+          requestedUrl: url,
+          observedUrl: error.finalUrl ?? matched.apiUrl,
+          observedAt,
+          reason: "http_not_found",
+          status: error.status,
+          detail: `Employer ATS (${matched.adapter.provider}) returned HTTP ${error.status} for this posting at ${observedAt}.`,
+        },
+      };
+    }
+    return {
+      status: "error",
       provider: matched.adapter.provider,
       requestedUrl: url,
-      observedUrl,
-      canonicalUrl,
-      applicationUrl,
-      sourceJobId,
-      title,
-      company,
-      location: locationHint,
-      locationDetails,
-      jobLocations,
-      metadata: extractCustomMetadata(job, offices),
-      workModes: feedWorkModes(job),
-      employmentType,
-      department,
-      team,
-      salaryText: feedSalary(job),
-      postedAt: extractStablePublishDate(job),
-      description,
-      providerClosed: false,
+      observedAt,
+      ...(error instanceof DiscoveryPageReadError
+        ? { httpStatus: error.status }
+        : {}),
+      detail: `Employer ATS (${matched.adapter.provider}) lookup failed (${readFailure(error)}).`,
     };
-  } catch {
-    input.signal?.throwIfAborted();
-    return null;
   }
+}
+
+/**
+ * Fetches one live posting directly from a public structured ATS JSON endpoint
+ * (Greenhouse, Lever, Ashby, Workday, or Workable).
+ *
+ * Returns null cleanly on unsupported hosts, HTTP 404/410/errors, HTML or
+ * malformed JSON, unlisted/absent board-list items, or incomplete descriptions
+ * so pre-resume vetting can fall back seamlessly to the browser reader.
+ */
+export async function readStructuredAtsPosting(
+  input: ListingSearchReader,
+  url: string,
+  hints?: { companyHint?: string; singlePostingOnly?: boolean },
+): Promise<StructuredAtsPosting | null> {
+  const probed = await probeStructuredAtsPosting(input, url, hints);
+  return probed.status === "found" ? probed.posting : null;
 }
 
 function extractEmployerFromTitle(rawTitle: string): string {
@@ -1410,7 +1504,10 @@ export async function collectPublicFeed(
         next = earlier[0] ?? null;
         continue;
       }
-      const page = await input.readPage(current, { signal: input.signal });
+      const page = await input.readPage(current, {
+        signal: input.signal,
+        idleTimeoutMs: PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
+      });
       pagesRead++;
       const payload: unknown = JSON.parse(page.html);
       const rows = feed.items ? object(payload)[feed.items] : payload;
