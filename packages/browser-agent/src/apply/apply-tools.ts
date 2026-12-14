@@ -14,7 +14,8 @@ import { KEYBOARD_TOOL_DEFINITIONS } from "../keyboard-tools";
 const GROUNDED_IN_PARAMETER = {
   type: "array",
   items: { type: "string" },
-  description: "What you based the answer on, in plain words.",
+  description:
+    "What you based the answer on, in plain words. Missing history cannot support a negative answer. Ask for an unknown required fact via forPerson.",
 };
 
 const STORED_FACT_PARAMETER = {

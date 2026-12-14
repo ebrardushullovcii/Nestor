@@ -388,6 +388,14 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     ),
   },
   {
+    id: "needs_you.employer_answers",
+    screen: "Needs you",
+    action:
+      "See, correct, narrow, widen and withdraw answers kept for one employer, with Undo",
+    channels: ["needs-you:triage", "needs-you:run"],
+    coverage: tools("list_employer_answers", "change_employer_answer"),
+  },
+  {
     id: "tracking.commands",
     screen: "Applications",
     action: "Status, history, tags, saved views, export and per-change Undo",

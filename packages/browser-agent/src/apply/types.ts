@@ -846,6 +846,8 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   earlierQuestionAnswers?:
     | readonly {
         priorRole?: { company: string; title: string };
+        /** Pass as storedFactId when this answer is used on the form. */
+        storedFactId?: string;
         prompt: string;
         answer: string;
         options: string[];

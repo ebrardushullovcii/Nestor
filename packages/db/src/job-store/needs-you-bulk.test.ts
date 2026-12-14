@@ -961,6 +961,7 @@ it("keeps a dated employer answer for a later role, without answering for it or 
   });
   expect(memory.earlierEmployerAnswers(next!.id, origin)).toEqual([{
     priorRole: { company: "Rosa Software", title: "Engineer 0" },
+    storedFactId: `employerAnswer.${task.id}`,
     prompt, options, answer: "Yes", country: "", siteOrigin: origin,
     savedAt: memory.answeredFields(first!.id)[0]!.savedAt,
   }]);

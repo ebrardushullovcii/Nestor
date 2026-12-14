@@ -19,6 +19,7 @@ import {
   ELIGIBILITY_CONFLICT_SKIP_ANSWER,
   eligibilityConflictConfirmKey,
   type ApplicationDetails,
+  type EmployerAnswer,
   type FoundJob,
 } from "@nestor/contracts";
 import {
@@ -35,6 +36,8 @@ import { createNeedsYouCommandRunner } from "@nestor/job-finder/applications";
 import { createTrackerCommandRunner } from "../../../../main/services/tracker-commands";
 import { NeedsYouScreen } from "./needs-you-screen";
 import { ProfileAnswersTab } from "./profile-answers-tab";
+import { employerAnswerHistory } from "./employer-answers";
+import { formatDate } from "@renderer/features/job-finder/lib/format-date";
 import { createNeedsYouTriageRunner } from "../../../../main/routes/needs-you-triage";
 import { SourceNeedPane } from "./source-need-pane";
 import { workThrough } from "./work-through";
@@ -2948,6 +2951,66 @@ it("counts cards the way the Workbench shows them and holds back a click on a ca
   badge.unmount();
 });
 
+it("never lets the second press of a double press answer the employer left on a shared card", async () => {
+  useWorkbench();
+  const shared = [0, 1].map((index) =>
+    request(index, {
+      key: "prior",
+      prompt: "Have you previously worked at this company?",
+      input: "boolean",
+      options: ["Yes", "No"],
+      answerScope: "employer",
+    }),
+  );
+  expect(shared[1]!.id).toBe(shared[0]!.id);
+  show("/job-finder/actions");
+  const card = () =>
+    screen.getByRole("article", {
+      name: "Have you previously worked at this company?",
+    });
+  await screen.findByRole("article", {
+    name: "Have you previously worked at this company?",
+  });
+  const picker = await within(card()).findByRole("combobox", {
+    name: "Company or role",
+  });
+  const first = [...(picker as HTMLSelectElement).options].find((option) =>
+    option.label.startsWith("Employer 0"),
+  )!;
+  fireEvent.change(picker, { target: { value: first.value } });
+  fireEvent.click(within(card()).getByRole("button", { name: "Yes" }), {
+    detail: 1,
+  });
+  // Employer 0 is answered; the same card now answers Employer 1 by itself.
+  await waitFor(() =>
+    expect(
+      within(card()).queryByRole("combobox", { name: "Company or role" }),
+    ).toBeNull(),
+  );
+  const open = () =>
+    applications.needsYou
+      .triage()
+      .writeUpload.map((item) => item.task.id)
+      .concat(applications.needsYou.triage().answerOnce.flatMap((g) => g.taskIds));
+  const waiting = open();
+  expect(waiting).toHaveLength(1);
+  // The double press's second click, where the first one landed.
+  fireEvent.click(within(card()).getByRole("button", { name: "Yes" }), {
+    detail: 2,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(open()).toEqual(waiting);
+  expect(
+    applications.getApplication(claimed[1]!.id)?.state,
+  ).toBe("needs_you");
+  // A deliberate press once it has settled answers it.
+  await new Promise((resolve) => setTimeout(resolve, CARD_SETTLE_MS + 20));
+  fireEvent.click(within(card()).getByRole("button", { name: "Yes" }), {
+    detail: 1,
+  });
+  await waitFor(() => expect(open()).toEqual([]));
+});
+
 it("answers a shared field for selected applications without copying private answers or opting in another role", async () => {
   const start = useWorkbench();
   const common = ask(0);
@@ -4543,7 +4606,7 @@ it("Profile › Answers shows an answer kept for one employer, corrects it for l
   );
   // The every-site list is empty but no longer says nothing is kept.
   await screen.findByText(
-    "No answer saved for every site yet. Answers kept for one employer are below.",
+    "No answer saved for any employer yet. Answers kept for one employer are below.",
   );
   const list = await screen.findByRole("list", {
     name: "Answers kept for one employer",
@@ -4554,7 +4617,7 @@ it("Profile › Answers shows an answer kept for one employer, corrects it for l
     within(item as HTMLElement).getByText("Every role at Employer 0"),
   ).toBeTruthy();
   expect(
-    within(item as HTMLElement).getByText(/^Answered .* for Engineer 0$/u),
+    within(item as HTMLElement).getByText(/^Answered “Yes” .* for Engineer 0$/u),
   ).toBeTruthy();
 
   fireEvent.click(
@@ -4565,7 +4628,7 @@ it("Profile › Answers shows an answer kept for one employer, corrects it for l
   fireEvent.click(within(item as HTMLElement).getByRole("button", { name: "No" }));
   fireEvent.click(within(item as HTMLElement).getByRole("button", { name: "Save" }));
   await screen.findByText("Saved for later forms.");
-  await within(list).findByText(/given as “Yes”/u);
+  await within(list).findByText(/^Changed to “No” /u);
   expect(applications.needsYou.employerAnswers({}).rows[0]).toMatchObject({
     answer: "No",
     originalAnswer: "Yes",
@@ -4590,13 +4653,24 @@ it("Profile › Answers shows an answer kept for one employer, corrects it for l
     within(again as HTMLElement).getByRole("button", { name: "Withdraw" }),
   );
   await screen.findByText("Withdrawn from later forms.");
-  await waitFor(() =>
-    expect(
-      list
-        .querySelector(`[data-employer-answer="${task.id}"]`)
-        ?.getAttribute("data-employer-answer-use"),
-    ).toBe("withdrawn"),
-  );
+  // Listed apart, under Withdrawn: no later form uses it.
+  const withdrawnList = await screen.findByRole("list", {
+    name: "Withdrawn answers",
+  });
+  expect(
+    withdrawnList
+      .querySelector(`[data-employer-answer="${task.id}"]`)
+      ?.getAttribute("data-employer-answer-use"),
+  ).toBe("withdrawn");
+  expect(
+    within(withdrawnList).getByText(/^Withdrawn from later forms /u),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/^No later form uses any of them/u),
+  ).toBeTruthy();
+  expect(
+    document.querySelector("[data-employer-answers-count]")?.textContent,
+  ).toBe("0 · 1 withdrawn");
   expect(applications.needsYou.fieldAnswer(claimed[0]!.id, "prior")?.answer).toBe(
     "Yes",
   );
@@ -4606,7 +4680,7 @@ it("Needs you › Saved answers counts and lists answers kept for one employer a
   useWorkbench();
   employerAnswer(1);
   show(SAVED_ROUTE);
-  await screen.findByText("No answers saved for every site");
+  await screen.findByText("No answers saved for any employer");
   const list = await screen.findByRole("list", {
     name: "Answers kept for one employer",
   });
@@ -4614,8 +4688,120 @@ it("Needs you › Saved answers counts and lists answers kept for one employer a
   expect(
     await screen.findByRole("button", { name: "Saved answers 1" }),
   ).toBeTruthy();
+  // The header counts the same answers as the tab and the lists below.
+  await waitFor(() =>
+    expect(document.querySelector("[data-saved-summary]")?.textContent).toBe(
+      "1 saved answer · 0 for any employer · 1 kept for one employer",
+    ),
+  );
   fireEvent.change(screen.getByRole("searchbox", { name: "Filter Needs you" }), {
     target: { value: "Employer 2" },
   });
   await screen.findByText("No answer kept for one employer matches.");
+});
+
+it("Needs you › Saved answers never counts a withdrawn answer as one later forms use", async () => {
+  useWorkbench();
+  const kept = employerAnswer(1);
+  const withdrawn = employerAnswer(2);
+  applications.needsYou.changeEmployerAnswer({
+    taskId: withdrawn.id,
+    use: "withdrawn",
+  });
+  show(SAVED_ROUTE);
+  expect(
+    await screen.findByRole("button", { name: "Saved answers 1" }),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(document.querySelector("[data-saved-summary]")?.textContent).toBe(
+      "1 saved answer · 0 for any employer · 1 kept for one employer · 1 withdrawn",
+    ),
+  );
+  const inUse = await screen.findByRole("list", {
+    name: "Answers kept for one employer",
+  });
+  expect(inUse.querySelector(`[data-employer-answer="${kept.id}"]`)).toBeTruthy();
+  expect(inUse.querySelector(`[data-employer-answer="${withdrawn.id}"]`)).toBeNull();
+  const away = await screen.findByRole("list", { name: "Withdrawn answers" });
+  expect(away.querySelector(`[data-employer-answer="${withdrawn.id}"]`)).toBeTruthy();
+});
+
+it("shows every role an employer answer reached, in order, with what each was sent", () => {
+  const row: EmployerAnswer = {
+    taskId: 7,
+    employer: "Rosa Software",
+    roles: [
+      {
+        applicationId: 1,
+        jobId: 1,
+        title: "Backend Engineer",
+        sentAt: "2026-12-01T10:00:00.000Z",
+        recordedAnswer: "Yes",
+      },
+    ],
+    laterRoles: [
+      {
+        applicationId: 2,
+        jobId: 2,
+        title: "Platform Engineer",
+        company: "Rosa Software",
+        answer: "Yes",
+        sentAt: "2026-12-02T10:00:00.000Z",
+      },
+      {
+        applicationId: 4,
+        jobId: 4,
+        title: "QA Engineer",
+        company: "Rosa Software",
+        answer: "No",
+        sentAt: null,
+      },
+      {
+        applicationId: 3,
+        jobId: 3,
+        title: "Data Engineer",
+        company: "Rosa Software",
+        answer: "No",
+        sentAt: "2026-12-05T10:00:00.000Z",
+      },
+    ],
+    changes: [
+      { at: "2026-12-03T10:00:00.000Z", answer: "No", use: "employer" },
+      { at: "2026-12-06T10:00:00.000Z", answer: "No", use: "withdrawn" },
+    ],
+    prompt: "Have you previously worked at this company?",
+    input: "boolean",
+    options: ["Yes", "No"],
+    siteOrigin: "https://jobs.example.test",
+    country: "",
+    answer: "No",
+    originalAnswer: "Yes",
+    answeredAt: "2026-11-30T10:00:00.000Z",
+    use: "withdrawn",
+    originalUse: "employer",
+    editedAt: "2026-12-06T10:00:00.000Z",
+  };
+  const day = (iso: string) => formatDate(iso);
+  expect(employerAnswerHistory(row)).toEqual([
+    `Answered “Yes” ${day("2026-11-30T10:00:00.000Z")} for Backend Engineer`,
+    `Backend Engineer sent ${day("2026-12-01T10:00:00.000Z")} with “Yes”`,
+    `Used for Platform Engineer: sent ${day("2026-12-02T10:00:00.000Z")} with “Yes”`,
+    `Changed to “No” ${day("2026-12-03T10:00:00.000Z")}`,
+    `Used for Data Engineer: sent ${day("2026-12-05T10:00:00.000Z")} with “No”`,
+    `Withdrawn from later forms ${day("2026-12-06T10:00:00.000Z")}`,
+    "Used for QA Engineer: filled “No”, not sent",
+  ]);
+  // A role sent without a record naming the answer states no answer.
+  expect(
+    employerAnswerHistory({
+      ...row,
+      roles: [{ ...row.roles[0]!, recordedAnswer: null }],
+      laterRoles: [],
+      changes: [],
+      editedAt: null,
+    }),
+  ).toEqual([
+    `Answered “Yes” ${day("2026-11-30T10:00:00.000Z")} for Backend Engineer`,
+    `Backend Engineer sent ${day("2026-12-01T10:00:00.000Z")}`,
+  ]);
 });

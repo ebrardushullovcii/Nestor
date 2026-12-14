@@ -58,7 +58,7 @@ export function applicationResumeFactsMessage(
     | "uncertainSendObservations"
     | "pendingQuestions"
     | "earlierQuestionAnswers"
-  > & { sources?: Pick<ApplyAnswerSources, "documents"> },
+  > & { sources?: Pick<ApplyAnswerSources, "documents"> & Partial<Pick<ApplyAnswerSources, "posting">> },
   opening: string,
   priorSiteSends?: {
     origin: string;
@@ -169,7 +169,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.earlierQuestionAnswers?.length
       ? [
-          "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. Reuse facts that still apply to that employer (like prior employment there) without asking again. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. correctedAt marks the person's correction: answer is the corrected one. withdrawnAt means the person withdrew that answer from later forms; it is history, not an answer to reuse. Missing sites and countries are unknown.",
+          "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. Reuse facts that still apply to that employer (like prior employment there) without asking again, passing the entry's storedFactId. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. correctedAt marks the person's correction: answer is the corrected one. withdrawnAt means the person withdrew that answer from later forms; it is history, not an answer to reuse. Missing sites and countries are unknown.",
         ]
       : []),
     ...(input.pendingQuestions?.length
@@ -187,6 +187,11 @@ export function applicationResumeFactsMessage(
     ...(input.earlierAttemptProgress?.length || input.replay?.formUrl
       ? [
           "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff opens the observed public form URL in the person's browser when available, or the posting's apply link otherwise. The Answer sheet already preserves the filled values and selected resume path for the person's own browser; do not refill wiped fields or re-upload wiped files on a rejected Nestor tab before handing off with onPage: own_browser.",
+        ]
+      : []),
+    ...(input.sources?.posting?.company
+      ? [
+          `Employer for this form (data): ${JSON.stringify(input.sources.posting.company)}. Application history records attempts to apply. It cannot tell you whether the person ever worked there. Work history can be partial. For "Have you ever worked here?", use a fact about this employer or the person's answer for this employer. If neither supplies the answer, leave the field blank and ask via forPerson if required. Never infer No from a missing record.`,
         ]
       : []),
     "",

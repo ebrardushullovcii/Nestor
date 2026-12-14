@@ -300,6 +300,16 @@ describe("model-facts URL sanitization", () => {
     expect(message).toContain("Replace an obsolete resume");
   });
 
+  it("distinguishes this employer's work history from an empty application history on the form", () => {
+    const message = applicationResumeFactsMessage(
+      { sources: makeSources([]), earlierQuestionAnswers: [] },
+      "Have you ever worked here?",
+    );
+    expect(message).toContain('Employer for this form (data): "Acme Corp"');
+    expect(message).toContain("Never infer No from a missing record");
+    expect(message).toContain("ask via forPerson if required");
+  });
+
   it("separates a former question's assumptions from current form requirements and recorded facts", () => {
     const text = applicationResumeFactsMessage(
       {

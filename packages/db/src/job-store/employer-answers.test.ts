@@ -169,8 +169,11 @@ it("shows a Rosa answer kept to the employer, which the Saved answers list alone
         jobId: rosaA.jobId,
         title: "Backend Engineer",
         sentAt: null,
+        recordedAnswer: null,
       },
     ],
+    laterRoles: [],
+    changes: [],
     prompt: PRIOR,
     input: "boolean",
     options: ["Yes", "No"],
@@ -241,8 +244,9 @@ it("corrects an answer for later forms, keeps the given answer and the sent reco
   ).toEqual(sentBefore);
   expect(after.fieldAnswer(rosaA.id, "prior")?.answer).toBe("Yes");
 
+  // The edit and its line in the change history.
   expect(after.undoBulk({ undoId: corrected.undoId! })).toEqual({
-    changed: 1,
+    changed: 2,
     skipped: 0,
   });
   expect(after.earlierEmployerAnswers(rosaB.id, ORIGIN)).toMatchObject([
@@ -415,7 +419,7 @@ it("drops a correction when its answer is undone, so a new answer never inherits
   // The correction's own Undo finds nothing left to restore.
   expect(memory.undoBulk({ undoId: corrected.undoId! })).toEqual({
     changed: 0,
-    skipped: 1,
+    skipped: 2,
   });
 });
 
@@ -427,5 +431,177 @@ it("refuses a correction that does not fit the question's choices", () => {
   expect(memory.employerAnswers({}).rows[0]).toMatchObject({
     answer: "Yes",
     editedAt: null,
+  });
+});
+
+/** The form record a run keeps: what it entered and the source it named. */
+function recordForm(
+  jobs: JobStore,
+  applicationId: number,
+  answers: readonly { sourceId: string; answer: string }[],
+) {
+  const review = JSON.stringify({
+    siteLabel: "Replica",
+    pageUrl: null,
+    answers: answers.map(({ sourceId, answer }) => ({
+      sourceId,
+      question: PRIOR,
+      answer,
+      source: "chosen for this application",
+      written: true,
+      groundedIn: [],
+    })),
+    attachments: [],
+    letter: null,
+  });
+  const updated = jobs
+    .sql("UPDATE application_details SET review_json=? WHERE application_id=?")
+    .run(review, applicationId);
+  if (!updated.changes)
+    jobs
+      .sql(
+        `INSERT INTO application_details (application_id, attempt, resume_artifact_json, review_json, profile_digest)
+         VALUES (?, 1, '{}', ?, 'synthetic')`,
+      )
+      .run(applicationId, review);
+}
+
+function send(jobs: JobStore, applicationId: number, at: number) {
+  jobs
+    .sql("UPDATE applications SET state='submitted', submitted_at=? WHERE id=?")
+    .run(at, applicationId);
+}
+
+it("counts a withdrawn answer apart from the ones later forms use, and back after Undo", () => {
+  const { memory, task } = rosaAnswered();
+  expect(memory.counts()).toMatchObject({ employerAnswers: 1 });
+  expect(memory.counts().withdrawnEmployerAnswers).toBeUndefined();
+  const withdrawn = memory.changeEmployerAnswer({
+    taskId: task.id,
+    use: "withdrawn",
+  });
+  expect(memory.counts().employerAnswers).toBeUndefined();
+  expect(memory.counts().withdrawnEmployerAnswers).toBe(1);
+  expect(memory.employerAnswers({}).rows).toMatchObject([
+    { taskId: task.id, use: "withdrawn" },
+  ]);
+  memory.undoBulk({ undoId: withdrawn.undoId! });
+  expect(memory.counts()).toMatchObject({ employerAnswers: 1 });
+  expect(memory.counts().withdrawnEmployerAnswers).toBeUndefined();
+});
+
+it("keeps every change in order across a restart, and Undo takes back only its own", () => {
+  const file = tempFile();
+  const { memory, task } = rosaAnswered(file);
+  memory.changeEmployerAnswer({ taskId: task.id, answer: "No" });
+  memory.changeEmployerAnswer({ taskId: task.id, use: "role" });
+  const withdrawn = memory.changeEmployerAnswer({
+    taskId: task.id,
+    use: "withdrawn",
+  });
+  const expected = [
+    { at: anyString, answer: "No", use: "employer" },
+    { at: anyString, answer: "No", use: "role" },
+    { at: anyString, answer: "No", use: "withdrawn" },
+  ];
+  expect(memory.employerAnswers({}).rows[0]!.changes).toEqual(expected);
+  stores[0]!.close();
+  const after = open(file).applications.needsYou;
+  expect(after.employerAnswers({}).rows[0]!.changes).toEqual(expected);
+  after.undoBulk({ undoId: withdrawn.undoId! });
+  expect(after.employerAnswers({}).rows[0]).toMatchObject({
+    use: "role",
+    changes: expected.slice(0, 2),
+  });
+});
+
+it("shows each later Rosa role that used the answer, with what it entered and sent, and no role elsewhere", () => {
+  const store = open();
+  const [rosaA, rosaB, rosaC, meadow] = running(store, [
+    ["Rosa Software", "Backend Engineer"],
+    ["Rosa Software", "Platform Engineer"],
+    ["Rosa Software", "Data Engineer"],
+    ["Meadow Labs", "Backend Engineer"],
+  ]);
+  const memory = store.applications.needsYou;
+  const task = ask(store.applications, rosaA!);
+  memory.answerGroup({
+    taskIds: [task.id],
+    applicationIds: [rosaA!.id],
+    answerScope: "employer",
+    answer: "Yes",
+  });
+  // Apply offers it to another Rosa role under an ID the run can name.
+  const [offered] = memory.earlierEmployerAnswers(rosaB!.id, ORIGIN);
+  expect(offered).toMatchObject({
+    storedFactId: `employerAnswer.${task.id}`,
+    answer: "Yes",
+  });
+  const day = 86_400_000;
+  const start = Date.now() - 10 * day;
+  // Rosa Backend sent its own answer; Rosa Platform reused it and was sent.
+  recordForm(store.jobs, rosaA!.id, [
+    { sourceId: `answerLibrary.${rosaA!.id}_prior`, answer: "Yes" },
+  ]);
+  send(store.jobs, rosaA!.id, start);
+  recordForm(store.jobs, rosaB!.id, [
+    { sourceId: offered!.storedFactId, answer: "Yes" },
+  ]);
+  send(store.jobs, rosaB!.id, start + day);
+  // The person corrects it; Rosa Data then gets No and waits to be sent.
+  memory.changeEmployerAnswer({ taskId: task.id, answer: "No" });
+  recordForm(store.jobs, rosaC!.id, [
+    { sourceId: `employerAnswer.${task.id}`, answer: "No" },
+  ]);
+  // A Meadow form that names some other source is never counted.
+  recordForm(store.jobs, meadow!.id, [
+    { sourceId: "chosen.c3", answer: "Yes" },
+  ]);
+
+  const [row] = memory.employerAnswers({}).rows;
+  expect(row).toMatchObject({
+    answer: "No",
+    originalAnswer: "Yes",
+    roles: [
+      {
+        applicationId: rosaA!.id,
+        sentAt: new Date(start).toISOString(),
+        recordedAnswer: "Yes",
+      },
+    ],
+    laterRoles: [
+      {
+        applicationId: rosaB!.id,
+        title: "Platform Engineer",
+        company: "Rosa Software",
+        answer: "Yes",
+        sentAt: new Date(start + day).toISOString(),
+      },
+      {
+        applicationId: rosaC!.id,
+        title: "Data Engineer",
+        answer: "No",
+        sentAt: null,
+      },
+    ],
+  });
+  expect(row!.laterRoles).toHaveLength(2);
+  // Search finds it by a later role too.
+  expect(memory.employerAnswers({ text: "platform" }).rows).toHaveLength(1);
+  expect(
+    memory.employerAnswers({ employer: "Rosa Software" }).rows,
+  ).toHaveLength(1);
+  expect(memory.employerAnswers({ employer: "Meadow Labs" }).rows).toEqual([]);
+});
+
+it("states no sent answer for a role whose run did not name this answer", () => {
+  const { store, memory, rosaA } = rosaAnswered();
+  recordForm(store.jobs, rosaA.id, [{ sourceId: "chosen.c3", answer: "Yes" }]);
+  send(store.jobs, rosaA.id, Date.now());
+  expect(memory.employerAnswers({}).rows[0]).toMatchObject({
+    roles: [
+      { applicationId: rosaA.id, sentAt: anyString, recordedAnswer: null },
+    ],
+    laterRoles: [],
   });
 });

@@ -282,6 +282,18 @@ function citedStoredSource(
   config: ApplyAgentConfig,
   sourceId: string,
 ): Pick<ApplyAnswer, "sourceKind" | "provenanceLabel"> | null {
+  if (sourceId.startsWith("employerAnswer.")) {
+    // The person's answer given for another role at this employer.
+    const earlier = config.earlierQuestionAnswers?.find(
+      (entry) => entry.storedFactId === sourceId && entry.priorRole,
+    );
+    return earlier?.priorRole
+      ? {
+          sourceKind: "answer_library",
+          provenanceLabel: `your answer for ${earlier.priorRole.title} at ${earlier.priorRole.company}`,
+        }
+      : null;
+  }
   if (
     !sourceId.startsWith("profile.") &&
     !sourceId.startsWith("answerLibrary.")
