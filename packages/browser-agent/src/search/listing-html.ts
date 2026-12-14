@@ -191,6 +191,22 @@ function link(node: Element, base: string): string | null {
   }
 }
 
+/**
+ * A link to a section of this same page, such as `#positions`, leads to the
+ * listings already on it, never to another index. A `#/` or `#!` route is
+ * another page of a client-routed site.
+ */
+function samePageAnchor(href: string, page: string): boolean {
+  const target = URL.parse(href);
+  const current = URL.parse(page);
+  if (!target || !current || !target.hash) return false;
+  if (target.hash.startsWith("#/") || target.hash.startsWith("#!"))
+    return false;
+  target.hash = "";
+  current.hash = "";
+  return target.href === current.href;
+}
+
 function inventoryDocument(html: string) {
   const { markup, scripts } = takeScripts(html);
   return { nodes: descendants(parse(markup)), scripts };
@@ -968,7 +984,7 @@ function readInventoryDocument(
     )
     .flatMap((node) => {
       const href = link(node, url);
-      return href && href !== url ? [href] : [];
+      return href && href !== url && !samePageAnchor(href, url) ? [href] : [];
     });
   if (!cards.size) {
     for (const heading of nodes.filter(
@@ -999,6 +1015,7 @@ function readInventoryDocument(
           if (
             href &&
             href !== url &&
+            !samePageAnchor(href, url) &&
             new URL(href).origin === new URL(url).origin
           )
             portals.push(href);

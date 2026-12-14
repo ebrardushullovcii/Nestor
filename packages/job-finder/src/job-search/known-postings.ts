@@ -582,6 +582,74 @@ function strongerMatch(
   return left;
 }
 
+/**
+ * The saved job a listing's address joins by the board's posting number (a
+ * retitled address of a known posting), with the strongest status when the
+ * number ties several saved copies. The same rule the save applies.
+ */
+function postingNumberState(
+  store: JobStore,
+  listing: {
+    url: string;
+    sourceId: string;
+    sourceJobId?: string | null | undefined;
+    company?: string | null | undefined;
+  },
+  cache: Map<number, StoredJobState | null>,
+): StoredJobState | null {
+  let best: StoredJobState | null = null;
+  for (const id of store.samePostingNumberJobs({
+    url: listing.url,
+    sourceId: listing.sourceId,
+    sourceJobId: listing.sourceJobId ?? null,
+    company: listing.company ?? null,
+  })) {
+    const state = loadJobState(store, id, cache);
+    if (
+      state &&
+      (!best || STATUS_PRIORITY[state.status] > STATUS_PRIORITY[best.status])
+    )
+      best = state;
+  }
+  return best;
+}
+
+/**
+ * Saved jobs that incoming cards join by the board's posting number, for
+ * cards whose own address is not saved yet: a retitled address of a known
+ * posting. Read-only.
+ */
+export function postingNumberKnownCards(
+  store: JobStore,
+  cards: readonly ListingCard[],
+): Map<string, { jobId: number; foundBy: string | null; locked: boolean }> {
+  const cache = new Map<number, StoredJobState | null>();
+  const known = new Map<
+    string,
+    { jobId: number; foundBy: string | null; locked: boolean }
+  >();
+  for (const card of cards) {
+    if (known.has(card.url)) continue;
+    const state = postingNumberState(
+      store,
+      {
+        url: card.url,
+        sourceId: card.sourceId,
+        sourceJobId: card.sourceJobId,
+        company: card.companyHint ?? card.providerFacts?.company,
+      },
+      cache,
+    );
+    if (state)
+      known.set(card.url, {
+        jobId: state.id,
+        foundBy: state.foundBy,
+        locked: state.locked,
+      });
+  }
+  return known;
+}
+
 interface SourceJobIndex {
   byTitle: Map<string, Array<{ id: number; employer: string }>>;
 }
@@ -711,6 +779,24 @@ export function lookupKnownPostingsInStore(
           results.set(index, toMatch(state, "source_job_id"));
           continue;
         }
+      }
+    }
+
+    // 2b. The board's posting number in a retitled address of a saved job
+    if (sourceId && query.url?.trim()) {
+      const state = postingNumberState(
+        store,
+        {
+          url: query.url,
+          sourceId,
+          sourceJobId,
+          company: query.company,
+        },
+        stateCache,
+      );
+      if (state) {
+        results.set(index, toMatch(state, "source_job_id"));
+        continue;
       }
     }
 
@@ -925,6 +1011,19 @@ export function partitionBrowserReadCards(
         }
       }
     }
+
+    // A retitled address of a saved posting carries its board number.
+    if (!state)
+      state = postingNumberState(
+        store,
+        {
+          url: card.url,
+          sourceId: card.sourceId,
+          sourceJobId: card.sourceJobId,
+          company: card.companyHint ?? card.providerFacts?.company,
+        },
+        stateCache,
+      );
 
     if (!state) {
       read.push(card);

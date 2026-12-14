@@ -346,6 +346,86 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
     }
   });
 
+  it("counts the jobs only one site listed apart from jobs several sites listed", () => {
+    const store = openJobStore(":memory:");
+    try {
+      const sites = createJobSitesStore(store);
+      const usage = createAiUsageStore(store);
+      sites.add({
+        text: "https://careers.example.test/jobs\nhttps://ats.example.test/acme",
+      });
+      const [careers, ats] = sites.list().rows;
+      const posting = (site: typeof careers, url: string, title: string) => ({
+        title,
+        company: "Acme",
+        location: "Remote, US",
+        workModes: ["remote" as const],
+        url,
+        applyUrl: null,
+        sourceId: String(site!.id),
+        sourceLabel: site!.label,
+        sourceJobId: null,
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: `${title} at Acme.`,
+      });
+      // The employer's page and its hosted board list one posting each; the
+      // board also lists one the careers page left out.
+      const shared = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          posting(
+            careers,
+            "https://careers.example.test/jobs/backend-engineer",
+            "Backend Engineer",
+          ),
+          posting(
+            ats,
+            "https://ats.example.test/acme/jobs/700123",
+            "Backend Engineer",
+          ),
+          posting(
+            ats,
+            "https://ats.example.test/acme/jobs/700456",
+            "Platform Engineer",
+          ),
+        ],
+      });
+      expect(shared.added).toHaveLength(2);
+      store.setFit(
+        shared.added.map((id) => ({
+          id,
+          score: 80,
+          summary: "Strong fit",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+
+      const metrics = usage.siteYieldMetrics({ windowDays: 30 }).bySiteId;
+      expect(metrics[String(careers!.id)]).toMatchObject({
+        jobsFound: 1,
+        jobsOnlyHere: 0,
+        fit65Found: 1,
+        fit65OnlyHere: 0,
+      });
+      expect(metrics[String(ats!.id)]).toMatchObject({
+        jobsFound: 2,
+        jobsOnlyHere: 1,
+        fit65Found: 2,
+        fit65OnlyHere: 1,
+      });
+    } finally {
+      store.close();
+    }
+  });
+
   it("persists non-secret ai_provider_settings and per-stage overrides without API keys", () => {
     const store = openJobStore(":memory:");
     try {

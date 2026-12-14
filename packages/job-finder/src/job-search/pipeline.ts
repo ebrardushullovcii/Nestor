@@ -11,6 +11,7 @@ import { createCardWaves } from "./card-waves";
 import { abortable, concurrency } from "./async";
 import {
   lookupKnownPostingsInStore,
+  postingNumberKnownCards,
   partitionBrowserReadCards,
 } from "./known-postings";
 import { createSearchSourcesStore } from "@nestor/db/job-store";
@@ -922,6 +923,12 @@ export function createSearchPipeline(input: {
       const knownListings = deps.store.knownListingsByUrl(
         incomingCards.map((card) => card.url),
       );
+      // A retitled address of a saved posting carries the board's posting
+      // number: a sent or kept posting is known before it is screened again.
+      const numberKnown = postingNumberKnownCards(
+        deps.store,
+        incomingCards.filter((card) => !knownListings.has(card.url)),
+      );
       const inWindow: ListingCard[] = [];
       const excluded: ListingCard[] = [];
       for (const card of incomingCards) {
@@ -1060,7 +1067,10 @@ export function createSearchPipeline(input: {
         settings,
         signal,
         knownUrls: (urls) => {
-          const matched = deps.store.findKnownUrls(urls);
+          const matched = [
+            ...deps.store.findKnownUrls(urls),
+            ...urls.filter((url) => numberKnown.get(url)?.locked),
+          ];
           for (const url of matched) known.add(url);
           return matched;
         },
@@ -1116,8 +1126,11 @@ export function createSearchPipeline(input: {
           else {
             source.row.seen++;
             const stored = knownListings.get(card.url);
+            const numbered = numberKnown.get(card.url);
             if (stored && stored.foundBy !== input.searchId)
               previouslySeenIds.push(stored.id);
+            else if (!stored && numbered && numbered.foundBy !== input.searchId)
+              previouslySeenIds.push(numbered.jobId);
           }
         }
       }

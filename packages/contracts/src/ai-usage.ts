@@ -132,6 +132,13 @@ export const JobSiteYieldMetricsSchema = z.object({
   aiCalls: z.number().int().nonnegative(),
   jobsFound: z.number().int().nonnegative(),
   fit65Found: z.number().int().nonnegative(),
+  /**
+   * Jobs in jobsFound that no other job site listed: the openings this site
+   * alone added. Absent from older responses.
+   */
+  jobsOnlyHere: z.number().int().nonnegative().optional(),
+  /** fit65Found jobs that no other job site listed. */
+  fit65OnlyHere: z.number().int().nonnegative().optional(),
   costPerFit65Usd: z.number().finite().nonnegative().nullable(),
   applicationsStarted: z.number().int().nonnegative(),
   applicationsSubmitted: z.number().int().nonnegative(),
