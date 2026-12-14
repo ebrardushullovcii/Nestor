@@ -30,7 +30,47 @@ import {
   eligibilityScopeLine,
   itemDetailsRoute,
   plural,
+  stillNeedsLines,
 } from "./triage-format";
+
+/** The waiting roles at the employer of the first (asking) role. */
+function askingEmployerRoles(
+  roles: NeedsYouAnswerGroup["applications"],
+): number[] | undefined {
+  const company = roles[0]?.company.trim();
+  if (!company) return undefined;
+  return roles
+    .filter((role) => role.company === roles[0]!.company)
+    .map((role) => role.id);
+}
+
+/** What else the chosen waiting roles need after this answer. */
+function StillNeeds(props: { lines: readonly string[] }) {
+  if (!props.lines.length) return null;
+  const shown = props.lines.slice(0, 3);
+  return (
+    <ul
+      className="grid gap-0.5 text-(length:--text-small) text-foreground-soft"
+      data-still-needs
+    >
+      {shown.map((line) => (
+        <li className="break-words [overflow-wrap:anywhere]" key={line}>
+          {line}
+        </li>
+      ))}
+      {props.lines.length > shown.length ? (
+        <li>
+          {plural(
+            props.lines.length - shown.length,
+            "more application needs",
+            "more applications need",
+          )}{" "}
+          other steps too
+        </li>
+      ) : null}
+    </ul>
+  );
+}
 
 export function Bucket(props: {
   title: string;
@@ -327,6 +367,13 @@ export function AnswerCard(props: {
               </span>
             ) : null}
           </div>
+          <StillNeeds
+            lines={stillNeedsLines(
+              group.alsoWaiting,
+              group.applications,
+              scope === "employer" ? roles.ids : undefined,
+            )}
+          />
         </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -487,6 +534,9 @@ export function WriteCard(props: {
     onPage ? "role" : task.answerScope === "employer" ? "employer" : "selection",
     props.item.draft?.workbench?.applicationIds,
     (ids) => draft.change(value, false, ids, null),
+    // As on an Answer once card: start on the waiting roles at the employer
+    // whose form asked. Other employers are chosen by the person.
+    onPage ? undefined : askingEmployerRoles(props.item.applications),
   );
   const disabled = props.busy || !!working || draft.saving || !roles.ids.length;
   const applicationId = roles.ids[0];
@@ -608,6 +658,13 @@ export function WriteCard(props: {
               Rechecking with your saved answers before asking you
             </p>
           ) : null}
+          <StillNeeds
+            lines={stillNeedsLines(
+              props.item.alsoWaiting,
+              props.item.applications,
+              roles.ids.length ? roles.ids : undefined,
+            )}
+          />
         </div>
       </div>
       {onlyRole && roles.ids.length === 1 ? null : roles.picker}

@@ -1,4 +1,8 @@
-import { ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER, type NeedsYouTask } from "@nestor/contracts";
+import {
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  type NeedsYouAlsoWaiting,
+  type NeedsYouTask,
+} from "@nestor/contracts";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const STALE_DAYS = 14;
@@ -118,3 +122,46 @@ export const STEP_TITLE: Record<NeedsYouTask["kind"], string> = {
   mfa: "Verification",
   other: "Step on the site",
 };
+
+const STEP_NAMES: Record<NeedsYouAlsoWaiting["items"][number]["kind"], string> =
+  {
+    question: "",
+    sign_in: "a sign-in",
+    captcha: "a CAPTCHA",
+    mfa: "a verification code",
+    other: "a step on the site",
+  };
+
+/** One item another card holds, short enough to read beside this one. */
+export function shortItem(item: NeedsYouAlsoWaiting["items"][number]): string {
+  const name = STEP_NAMES[item.kind];
+  if (name) return name;
+  const text = item.prompt.replace(/\s+/gu, " ").trim();
+  return text.length > 70 ? `“${text.slice(0, 67).trimEnd()}…”` : `“${text}”`;
+}
+
+/**
+ * What each waiting role still needs after this answer, by role:
+ * "Growth also needs “Portfolio (PDF)”". Roles this answer alone continues
+ * are not listed.
+ */
+export function stillNeedsLines(
+  alsoWaiting: readonly NeedsYouAlsoWaiting[] | undefined,
+  roles: readonly { id: number; company: string; title: string }[],
+  only?: readonly number[],
+): string[] {
+  if (!alsoWaiting?.length) return [];
+  const shown = only?.length ? new Set(only) : null;
+  return alsoWaiting
+    .filter((entry) => !shown || shown.has(entry.applicationId))
+    .map((entry) => {
+      const role = roles.find((r) => r.id === entry.applicationId);
+      const who = role
+        ? [role.company, role.title].filter(Boolean).join(" · ")
+        : "Another application";
+      const items = entry.items.slice(0, 2).map(shortItem).join(" and ");
+      const more =
+        entry.items.length > 2 ? ` +${entry.items.length - 2} more` : "";
+      return `${who} also needs ${items}${more}`;
+    });
+}

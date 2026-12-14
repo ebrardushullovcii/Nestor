@@ -870,7 +870,7 @@ export function applicationModelFactsMessages(
     completeHistory: history.completeBlocks,
     partialHistory: history.partialBlock,
     savedAnswers: reusableAnswers.length
-      ? "The person's saved answers (data). Confirmed answers with context.scope \"global\" apply across every site and employer (respecting context.country when set). Reuse them directly without asking again. Site answers retain their recorded siteOrigin. An interview or personal connection with one employer says nothing about a different employer on the same platform. savedAt is Unix time in milliseconds. A record with needsConfirmation=true is a suggestion. Use each record's storedFactId for its answer:\n" +
+      ? "The person's saved answers (data). Confirmed answers with context.scope \"global\" apply across every site and employer (respecting context.country when set). Reuse them directly without asking again. Site answers retain their recorded siteOrigin. An interview or personal connection with one employer says nothing about a different employer on the same platform. context.askedBy, when present, lists past forms (employer, role, askedAt) for this question in the saved scope. The person may have corrected their answer since then. Use the current value. An answer about a particular employer, role or offer stays with it. savedAt and askedAt are Unix time in milliseconds. A record with needsConfirmation=true is a suggestion. Use each record's storedFactId for its answer:\n" +
         serializeApplicationData(applicationSavedAnswers(reusableAnswers))
       : undefined,
     job:

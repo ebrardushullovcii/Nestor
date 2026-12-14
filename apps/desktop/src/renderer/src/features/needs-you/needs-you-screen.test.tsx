@@ -3789,6 +3789,62 @@ it("explains why an answer is useful when the role still has more steps", async 
   expect(region.textContent).not.toContain("Unlocks 0");
 });
 
+it("says on each card what else a waiting role needs, and in the toast how many still wait", async () => {
+  useWorkbench();
+  const notice = request(0, { key: "notice", factKey: "notice" });
+  request(1, { key: "notice-1", factKey: "notice" });
+  request(1, { key: "city", factKey: "city", prompt: "Current city" });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: notice.prompt });
+  const still = within(card).getByText(/also needs “Current city”/u);
+  expect(still.closest("[data-still-needs]")).toBeTruthy();
+  fireEvent.click(within(card).getByRole("button", { name: "All sites" }));
+  fireEvent.change(within(card).getByRole("textbox"), {
+    target: { value: "Two weeks" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Save answer" }));
+  await screen.findByText(
+    /1 application queued\. 1 application still needs another answer or step\./u,
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
+  expect(applications.getApplication(claimed[1]!.id)?.state).toBe("needs_you");
+});
+
+it("starts an employer question shared by one employer's roles on those roles", async () => {
+  useWorkbench();
+  jobs
+    .sql("UPDATE jobs SET company='Acme' WHERE id IN (?,?)")
+    .run(claimed[0]!.jobId, claimed[1]!.jobId);
+  const task = request(0, {
+    key: "events",
+    prompt: "Can you attend our offsite twice a year?",
+    input: "boolean",
+    options: ["Yes", "No"],
+    answerScope: "employer",
+  });
+  request(1, {
+    key: "events",
+    prompt: "Can you attend our offsite twice a year?",
+    input: "boolean",
+    options: ["Yes", "No"],
+    answerScope: "employer",
+    existingQuestionId: task.id,
+  });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: task.prompt });
+  const picker = within(card).getByRole<HTMLSelectElement>("combobox", {
+    name: "Company or role",
+  });
+  expect(picker.selectedOptions[0]?.textContent).toBe(
+    "Acme · All 2 waiting roles",
+  );
+  fireEvent.click(within(card).getByRole("button", { name: "Yes" }));
+  await waitFor(() =>
+    expect(applications.getApplication(claimed[1]!.id)?.state).toBe("queued"),
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
+});
+
 it("opens an own-browser posting with the prepared answer sheet and résumé right on its card", async () => {
   useWorkbench();
   const task = request(0, {

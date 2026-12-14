@@ -3594,6 +3594,25 @@ export function readSavedApplicationAnswers(
     role_families_json: string;
     proof_entry_ids_json: string;
   }>;
+  // Previously answered forms identify context for the question. The
+  // saved value itself may have been corrected since it was first asked.
+  const asked = new Map<number, { company: string; title: string; askedAt: number }[]>();
+  const forms = store.sql(
+    `SELECT DISTINCT f.id AS answerId, j.company, j.title, t.opened_at AS askedAt
+     FROM needs_you t
+     JOIN application_needs_you l ON l.task_id = t.id
+     JOIN applications a ON a.id = l.application_id
+     JOIN jobs j ON j.id = a.job_id
+     JOIN form_answers f ON f.answer_key = t.answer_key AND f.country = t.country
+       AND (f.site_origin = '' OR f.site_origin = t.site_origin)
+     WHERE t.kind = 'question' AND t.answer IS NOT NULL
+     ORDER BY t.opened_at DESC, j.company, j.title`,
+  ).all() as { answerId: number; company: string; title: string; askedAt: number }[];
+  for (const { answerId, ...form } of forms) {
+    const list = asked.get(answerId) ?? [];
+    list.push(form);
+    asked.set(answerId, list);
+  }
   return rows.map((row) => ({
     context: {
       options: JSON.parse(row.options_json) as string[],
@@ -3602,6 +3621,7 @@ export function readSavedApplicationAnswers(
       savedAt: row.updated_at,
       givenBy: row.needs_confirmation ? "unconfirmed suggestion" : "person",
       country: row.country,
+      ...(asked.has(row.id) ? { askedBy: asked.get(row.id) } : {}),
     },
     needsConfirmation: row.needs_confirmation === 1,
     id: `form_answer_${row.id}`,
