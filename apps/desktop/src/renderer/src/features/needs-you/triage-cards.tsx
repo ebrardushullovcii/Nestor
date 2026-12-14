@@ -24,7 +24,13 @@ import { cn } from "@renderer/lib/cn";
 import { describeError } from "./task-pane";
 import { InlineAnswer } from "./inline-answer";
 import { useWorkbenchDraft } from "./use-workbench-draft";
-import { companiesLine, eligibilityScopeLine, itemDetailsRoute, plural } from "./triage-format";
+import {
+  companiesLine,
+  distinctRoleLabels,
+  eligibilityScopeLine,
+  itemDetailsRoute,
+  plural,
+} from "./triage-format";
 
 export function Bucket(props: {
   title: string;
@@ -88,12 +94,13 @@ export const savesOnClick = (task: Pick<NeedsYouTask, "input" | "options">) =>
 function useRolePicker(
   roles: NeedsYouAnswerGroup["applications"],
   busy: boolean,
-  singleRole = false,
+  scope: "role" | "employer" | "selection",
   restored?: number[],
   onPick?: (ids: number[]) => void,
   /** Roles to start on when nothing was chosen yet (the asking employer). */
   suggested?: number[],
 ) {
+  const singleRole = scope === "role";
   const [choice, setChoice] = useState(() =>
     restored?.length
       ? restored.join(",")
@@ -110,6 +117,14 @@ function useRolePicker(
     group.push(role);
     companies.set(company, group);
   }
+  const labels = distinctRoleLabels(
+    [...companies].flatMap(([company, group]) =>
+      group.map((role) => ({
+        id: role.id,
+        parts: [company || "Unknown company", role.title, role.location],
+      })),
+    ),
+  );
   const options = [...companies].flatMap(([company, group]) => [
     ...(!singleRole && group.length > 1 && company.trim()
       ? [
@@ -120,14 +135,7 @@ function useRolePicker(
         ]
       : []),
     ...group.map((role) => ({
-      label: [
-        company || "Unknown company",
-        role.title,
-        role.location,
-        `#${role.id}`,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      label: labels.get(role.id) ?? "",
       ids: [role.id],
     })),
   ]);
@@ -162,7 +170,7 @@ function useRolePicker(
     ) : (
       <p className="text-(length:--text-small) text-foreground-soft">
         {selected
-          ? `Only for ${selected.label}`
+          ? `${scope === "employer" ? "For" : "Only for"} ${selected.label}`
           : "No role waiting for this answer."}
       </p>
     );
@@ -228,7 +236,7 @@ export function AnswerCard(props: {
   const roles = useRolePicker(
     group.applications,
     busy,
-    false,
+    "selection",
     group.draft?.workbench?.applicationIds,
     (ids) => draft.change(value, scope === "global", ids, target),
     group.suggestedApplicationIds,
@@ -296,14 +304,14 @@ export function AnswerCard(props: {
               data-unlocks
               title={
                 group.unlocks > 0 && group.waiting > group.unlocks
-                  ? `${plural(group.waiting, "application waits", "applications wait")} on it; ${group.unlocks.toLocaleString()} can enter the queue.`
+                  ? `${plural(group.waiting, "application waits", "applications wait")} on it; your answer continues ${group.unlocks.toLocaleString()}.`
                   : undefined
               }
             >
               {scope === "employer"
                 ? `${group.waiting} waiting`
                 : group.unlocks
-                  ? `${plural(group.unlocks, "application", "applications")} ready to queue`
+                  ? `Continues ${plural(group.unlocks, "application", "applications")}`
                   : group.waiting
                     ? `${group.waiting} waiting · More steps after this`
                     : "No application waiting now"}
@@ -476,7 +484,7 @@ export function WriteCard(props: {
   const roles = useRolePicker(
     props.item.applications,
     props.busy || !!working || draft.saving || !!fileName,
-    onPage,
+    onPage ? "role" : task.answerScope === "employer" ? "employer" : "selection",
     props.item.draft?.workbench?.applicationIds,
     (ids) => draft.change(value, false, ids, null),
   );

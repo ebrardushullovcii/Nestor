@@ -62,6 +62,7 @@ import { SavedAnswerPane } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
+import { SiteProfileStepsNotice } from "./site-profile-steps";
 import {
   NeedsYouWorkbenchScreen,
   SavedAnswersLink,
@@ -73,6 +74,7 @@ import {
   countOpenNeedsYouTasks,
   refreshNeedsYouCounts,
   useNeedsYouCounts,
+  useSiteProfileSteps,
 } from "./use-needs-you-count";
 import { useNeedsSelection } from "./use-needs-selection";
 import {
@@ -927,6 +929,30 @@ function GroupHeader(props: {
  * Needs you opens on the workbench. A link to one kind or employer, an
  * Assistant view, or `?view=list` opens the full list of items.
  */
+/** The empty list's note on what still waits above it, in plain words. */
+export function describeWaitingAbove(above: {
+  aiAccount: boolean;
+  siteSetup: boolean;
+  uncertain: boolean;
+}): string {
+  const later =
+    "Questions from forms and site sign-ins also wait here when they come up.";
+  if (above.uncertain && !above.aiAccount && !above.siteSetup)
+    return `Check the uncertain sends above. ${later}`;
+  const parts = [
+    above.aiAccount ? "your AI account" : null,
+    above.siteSetup ? "job site setup" : null,
+    above.uncertain ? "uncertain sends" : null,
+  ].filter((part): part is string => part !== null);
+  if (!parts.length)
+    return "When a form asks something your profile cannot answer, or a site needs you to sign in, it waits here. Applications keep running meanwhile.";
+  const listed =
+    parts.length === 1
+      ? parts[0]!
+      : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)!}`;
+  return `${listed.charAt(0).toUpperCase()}${listed.slice(1)}, above, ${parts.length > 1 ? "are the only things" : "is the only thing"} waiting on you. ${later}`;
+}
+
 export function NeedsYouScreen() {
   const [recent, setRecent] = useState<AnswerRecipient[]>([]);
   const { showToast } = useToast();
@@ -1053,6 +1079,9 @@ function NeedsYouList(props: NeedsViewProps) {
   const snapshot = useNeedsYouCounts();
   const counts = snapshot ?? EMPTY_COUNTS;
   const accountNeeds = useAiAccountNeeds();
+  // Job site setup steps: one item each, apart from tasks and applications.
+  const siteSteps = useSiteProfileSteps();
+  const standalone = accountNeeds.length + siteSteps.length;
   // Until the counts are read they are unknown ("–"), never 0.
   const countsKnown = snapshot !== null;
   const list = useStoreList<
@@ -1389,13 +1418,13 @@ function NeedsYouList(props: NeedsViewProps) {
     ready.loading || uncertain.loading || ready.error || uncertain.error
       ? counts.applicationActions
       : ready.rows.length + uncertain.rows.length;
-  const allItems = totalTasks + accountNeeds.length + (applicationCount ?? 0);
+  const allItems = totalTasks + standalone + (applicationCount ?? 0);
   const allItemsKnown = countsKnown && applicationCount !== undefined;
   // The Workbench and the badge count cards: a question one answer covers
   // is one, however many items in this list it links.
   const workbenchCount =
     needsYouWorkload(counts).cards +
-    accountNeeds.length +
+    standalone +
     (applicationCount ?? 0);
   const { openReady } = useOpenReady();
   const [visibleReadyRows, visibleUncertainRows] = useMemo(() => {
@@ -1471,11 +1500,11 @@ function NeedsYouList(props: NeedsViewProps) {
               allItemsKnown &&
               (counts.parked || readyCount || uncertainCount)
             ? `${plural(allItems, "item", "items")}${counts.parked ? ` · ${counts.parked} parked` : ""}`
-            : blocked + (employer ? 0 : accountNeeds.length) === 0
+            : blocked + (employer ? 0 : standalone) === 0
               ? readyCount || uncertainCount || hasProgress
                 ? "No blocked steps"
                 : "Nothing needs you"
-              : `${plural(blocked + (employer ? 0 : accountNeeds.length), "item needs", "items need")} you`}
+              : `${plural(blocked + (employer ? 0 : standalone), "item needs", "items need")} you`}
         {/* The badge counts every waiting item; sign-ins on one host are
             one row and one step: say how many Work through takes when the
             two differ. */}
@@ -1663,7 +1692,7 @@ function NeedsYouList(props: NeedsViewProps) {
           {tab === "tasks" && (
             <AnswerProgress
               recipients={queues.progress}
-              compact={list.total > 0 || uncertainCount > 0 || accountNeeds.length > 0}
+              compact={list.total > 0 || uncertainCount > 0 || standalone > 0}
               onDismiss={() => props.followUp.dismiss(queues.progress)}
             />
           )}
@@ -1678,6 +1707,7 @@ function NeedsYouList(props: NeedsViewProps) {
                 />
               ))
             : null}
+          {tab === "tasks" ? <SiteProfileStepsNotice steps={siteSteps} /> : null}
           {tab === "tasks" && uncertainCount > 0 ? (
             <UncertainSendsCard
               compact={showingSheet || searchParams.has("stepId") || list.total > 0}
@@ -2022,17 +2052,13 @@ function NeedsYouList(props: NeedsViewProps) {
                     label: "See applications",
                     onClick: () => void navigateTo("/job-finder/applications"),
                   }}
-                  detail={
-                    accountNeeds.length > 0 && uncertainCount > 0
-                      ? "Your AI account and uncertain sends, above, are the only things waiting on you. Questions from forms and site sign-ins also wait here when they come up."
-                      : accountNeeds.length > 0
-                        ? "Your AI account, above, is the only thing waiting on you. Questions from forms and site sign-ins also wait here when they come up."
-                        : uncertainCount > 0
-                          ? "Check the uncertain sends above. Questions from forms and site sign-ins also wait here when they come up."
-                          : "When a form asks something your profile cannot answer, or a site needs you to sign in, it waits here. Applications keep running meanwhile."
-                  }
+                  detail={describeWaitingAbove({
+                    aiAccount: accountNeeds.length > 0,
+                    siteSetup: siteSteps.length > 0,
+                    uncertain: uncertainCount > 0,
+                  })}
                   title={
-                    accountNeeds.length > 0 || uncertainCount > 0
+                    standalone > 0 || uncertainCount > 0
                       ? "Nothing else needs you"
                       : "You're all caught up"
                   }

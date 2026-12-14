@@ -2,6 +2,7 @@ import {
   AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
   APPLICATION_NOT_SENT_BY_PERSON,
   APPLICATION_STOP_REASONS,
+  type ApplicationModelWait,
   type ApplicationStopCause,
   UpsertSavedFormAnswerInputSchema,
   SavedOptionFallbackSchema,
@@ -101,6 +102,7 @@ import {
   recordFactsRecheck,
 } from "./answer-recheck";
 import { RECEIPT_CHECK_PENDING } from "./application-schema";
+import { applicationModelWaits, modelWaitFor } from "./application-model-waits";
 import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
 import {
   CAN_QUEUE_BULK_APPLICATION,
@@ -181,7 +183,7 @@ const READY_REVIEW = `CASE
     OR json_extract(d.review_json, '$.intermediateSaved') THEN 'filled'
   ELSE 'empty' END AS ready_review`;
 
-function toRow(row: Row): ApplicationRow {
+function toStoredRow(row: Row): ApplicationRow {
   return {
     id: row.id,
     jobId: row.job_id,
@@ -368,6 +370,16 @@ export function createApplicationStore(store: JobStore) {
       ids,
       searchId: null,
     });
+  const modelWaits = applicationModelWaits(store);
+  const toRow = (row: Row): ApplicationRow => ({
+    ...toStoredRow(row),
+    ...modelWaitFor(store, {
+      id: row.id,
+      state: row.state,
+      attempt: row.attempt,
+      receiptCheckPending: row.receipt_check_pending,
+    }),
+  });
 
   const getApplication = (id: number): ApplicationRow | null => {
     const row = sql(
@@ -930,6 +942,35 @@ export function createApplicationStore(store: JobStore) {
       return row
         ? { conversationId: row.conversation_id, mode: row.mode }
         : null;
+    },
+
+    /**
+     * What a running attempt's AI request waits on (null once the model
+     * answers or the request ends). Memory only, so nothing is written.
+     */
+    setModelWait(
+      id: number,
+      attempt: number,
+      wait: ApplicationModelWait | null,
+    ): void {
+      const current = modelWaits.get(id);
+      if (current && current.attempt !== attempt && !wait) return;
+      if (current?.attempt === attempt && current.wait === wait) return;
+      if (!current && !wait) return;
+      // A late provider event must not replace the next attempt's label.
+      // Still release our own entry after the attempt ends or is removed.
+      const row = sql(
+        "SELECT job_id FROM applications WHERE id = ? AND attempt = ? AND state = 'running'",
+      ).get(id, attempt) as { job_id: number } | undefined;
+      if (!wait) modelWaits.delete(id);
+      if (!row) return;
+      if (wait) modelWaits.set(id, { attempt, wait });
+      store.notify({
+        cause: "application_progress",
+        stages: [],
+        ids: [row.job_id],
+        searchId: null,
+      });
     },
 
     forJobs(jobIds: readonly number[]): ApplicationRow[] {

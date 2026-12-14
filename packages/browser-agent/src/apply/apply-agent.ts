@@ -4649,7 +4649,15 @@ async function runApplyAgentPrivate(
   );
   const refreshVaultPage = createVaultPageReader(readPage, describeView);
   if (input.siteProfile)
-    domainTools.push(siteProfileReportTool(() => visitedProfilePages, input.siteProfile.save));
+    domainTools.push(
+      siteProfileReportTool(
+        {
+          currentUrl: () => page?.url,
+          visitedUrls: () => visitedProfilePages,
+        },
+        input.siteProfile.save,
+      ),
+    );
   domainTools.push(
     verificationLookup.tool,
     ...createAccountCredentialTools(vaultHands, refreshVaultPage),
@@ -5065,7 +5073,7 @@ async function runApplyAgentPrivate(
       function: {
         name: "record_send_investigation",
         description:
-          "Record each source separately after checking for this posting's receipt. Use unavailable if the source could not be accessed, no_receipt_observed for an empty search, and inconclusive for ambiguous evidence. A receipt must identify this posting. Record only the channel and result.",
+          "Record each source while viewing it, before changing pages. Use unavailable only when you cannot access the source. A readable page that reports pending, syncing or unknown status is inconclusive. Use no_receipt_observed for an empty search. A receipt must identify this posting. Record only the channel and result.",
         parameters: {
           type: "object",
           properties: {
@@ -5097,14 +5105,22 @@ async function runApplyAgentPrivate(
           status: "failed",
           content: parsed.error.message,
         });
-      // Only the browser can supply the location. A private auxiliary tab
-      // never supplies an address, even if the model names the wrong channel.
+      // Investigation calls can arrive after a tab switch or a redirect.
+      // A primary tab may also be showing private mail. Keep the model's
+      // result, but attribute a path only to the bound application origin.
       const tab = auxiliaryTab(page);
+      const applicationOrigin =
+        input.application.applicationOrigin ??
+        URL.parse(input.application.startingUrl)?.origin;
       const url =
         receiptOnly &&
         page &&
         parsed.data.channel === "employer_site" &&
         parsed.data.result !== "unavailable" &&
+        applicationOrigin &&
+        page.url &&
+        URL.parse(page.url)?.origin === applicationOrigin &&
+        !isVerificationMailboxUrl(page.url) &&
         (!tab || isTrackedEmployerAuxTab(page, tab.id))
           ? sanitizeRecordedUrl(page.url)
           : null;

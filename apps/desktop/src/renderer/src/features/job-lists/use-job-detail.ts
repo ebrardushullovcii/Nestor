@@ -36,6 +36,7 @@ function getDetailCache(): DetailCacheBucket | null {
     const target = bucket;
     try {
       jobs.onChange((change) => {
+        if (change.cause === "application_progress") return;
         target.generation += 1;
         if (change.ids === null) {
           target.entries.clear();
@@ -164,6 +165,7 @@ export function useJobDetail(id: number | null): {
 
   useEffect(() => {
     return window.nestor.jobs.onChange((change) => {
+      if (change.cause === "application_progress") return;
       const activeId = latestId.current;
       if (
         activeId !== null &&

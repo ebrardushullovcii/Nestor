@@ -42,10 +42,14 @@ const finishArgs = JobSiteProfileReportSchema.extend({
 /** Standalone setup finishes with the report. Apply records it immediately
  * and can continue on the job even if the board needs further work. */
 export function siteProfileReportTool(
-  visitedUrls: () => Iterable<string>,
-  save?: (report: JobSiteProfileReport) => boolean,
+  pages: {
+    currentUrl: () => string | null | undefined;
+    visitedUrls: () => Iterable<string>;
+  },
+  save?: (report: JobSiteProfileReport, uploadedDocumentId?: string) => boolean,
 ): AgentLoopTool {
   const name = save ? "record_site_profile" : "finish";
+  const applyArgs = finishArgs.omit({ personStep: true }).extend({ uploadedDocumentId: z.string().trim().min(1).optional() });
   return {
     definition: {
       type: "function",
@@ -65,55 +69,79 @@ export function siteProfileReportTool(
             },
             profile: { type: "string", enum: report.profile.options },
             resume: { type: "string", enum: report.resume.options },
+            ...(save ? {
+              uploadedDocumentId: {
+                ...nonBlank,
+                description: "When you uploaded a CV to this shared profile, give its exact upload documentId. Omit for an existing file.",
+              },
+            } : {
+              personStep: {
+                type: ["string", "null"],
+                minLength: 1,
+                pattern: "\\S",
+                description: "One short instruction for Needs you when only the person can supply a required fact or complete a step. Omit or use null for a review suggestion, optional detail, site problem or software failure. Never include secrets or private links.",
+              },
+            }),
             summary: nonBlank,
-            updatedFields: { type: "array", items: nonBlank },
+            updatedFields: {
+              type: "array",
+              items: nonBlank,
+              description: "Use the site's readable field labels, without internal data keys or field IDs.",
+            },
             remaining: {
               type: "array",
               items: nonBlank,
               description:
-                "Only unfinished requirements or requested changes. Use [] for a complete profile. Put optional suggestions and review reminders in summary.",
+                "List only unfinished requirements or requested changes as short field or step names, such as Phone number or Sign-in. Keep instructions out of these labels. Use [] for a complete profile. Put optional suggestions and review reminders in summary.",
             },
             profileUrl: {
               type: ["string", "null"],
               description:
-                "Observed stable job-site profile or review address, without private data, or null.",
+                'The review button takes the person here. Use "current_page" when viewing the saved profile or its editor. Otherwise use an absolute profile or review URL you visited. Omit the query and fragment. Use null if no stable profile page was available. Never use a login, verification or private link.',
             },
           },
-          required: Object.keys(report),
+          required: Object.keys(report).filter((key) => key !== "personStep"),
           additionalProperties: false,
         },
       },
     },
     execute: async (raw) => {
-      const parsed = await finishArgs.safeParseAsync(parseToolArguments(raw));
+      const parsed = await (save ? applyArgs : finishArgs).safeParseAsync(parseToolArguments(raw));
       if (!parsed.success)
         return {
           kind: "ok",
           status: "failed",
           content: name + " contract: " + parsed.error.message,
         };
-      const result = parsed.data;
+      const { uploadedDocumentId, ...result }: JobSiteProfileReport & { uploadedDocumentId?: string | undefined } = parsed.data;
       const summary = reportText(result.summary);
-      const url = profilePath(result.profileUrl);
+      const url = profilePath(
+        result.profileUrl === "current_page"
+          ? (pages.currentUrl() ?? null)
+          : result.profileUrl,
+      );
       const profileUrl =
         url &&
-        Array.from(visitedUrls()).some((seen) => profilePath(seen) === url)
+        Array.from(pages.visitedUrls()).some((seen) => profilePath(seen) === url)
           ? url
           : null;
       const data = {
         ...result,
+        ...(result.personStep ? { personStep: reportText(result.personStep) } : {}),
         profileUrl,
         summary,
         updatedFields: result.updatedFields.map(reportText),
         remaining: result.remaining.map(reportText),
       };
       if (save) {
-        const saved = save(data);
+        const saved = uploadedDocumentId ? save(data, uploadedDocumentId) : save(data);
         return {
           kind: "ok",
           status: saved ? "done" : "failed",
           content: saved
-            ? "Profile report saved in Job sites. Continue the selected job. This did not submit it."
+            ? profileUrl
+              ? "Profile report and review link saved in Job sites. Continue the selected job. This did not submit it."
+              : "Report saved without a direct profile link. The button will open the job site. If you saw a stable profile page, you can record the report again with that URL. Continue the selected job. This did not submit it."
             : "This job source changed or was removed. The report could not be saved. The board itself is unchanged by this tool.",
         };
       }
@@ -122,7 +150,7 @@ export function siteProfileReportTool(
         finish: {
           reason: summary,
           stuck: false,
-          needsPerson: result.account === "sign_in_needed",
+          needsPerson: result.account === "sign_in_needed" || !!result.personStep,
           data,
         },
       };

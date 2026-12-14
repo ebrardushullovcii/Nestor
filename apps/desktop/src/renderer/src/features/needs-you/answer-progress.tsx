@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { applicationOutcome } from "../applications/application-outcome";
+import { MODEL_WAIT_WORDS } from "../applications/tracker-format";
 import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
 import { onApplicationChanges } from "./application-changes";
 import { applicationNeedRoute } from "./triage-format";
@@ -72,7 +73,7 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
     const stop = onApplicationChanges(
       read,
       () => revision++,
-      ["move", "undo", "stage", "resume"],
+      ["move", "undo", "stage", "resume", "application_progress"],
       jobs,
     );
     void read();
@@ -203,7 +204,9 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
                       : row?.state === "queued"
                       ? "Queued for Apply"
                       : row?.state === "running"
-                        ? "Filling in application…"
+                        ? row.modelWait
+                          ? `${MODEL_WAIT_WORDS[row.modelWait].detail}…`
+                          : "Filling in application…"
                         : (status?.text ?? "Application no longer available.")}
                   </span>
                 </div>

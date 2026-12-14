@@ -93,6 +93,27 @@ describe("the ACTION NEEDED line", () => {
     );
   });
 
+  it("shows the employer and the decision instead of reading a whole eligibility prompt as a question", () => {
+    const task = {
+      ...question,
+      prompt: "Requirement — saved facts — Apply anyway?",
+      scope: { country: "UK", siteOrigin: "https://board.example.test" },
+      askReason: {
+        kind: "no_source" as const,
+        detail: "The employer requires a permit.",
+        eligibilityConflict: {
+          kind: "work_authorization" as const,
+          requirement: "A current work permit is required.",
+          applicantFact: "I don’t have a work permit.",
+        },
+      },
+    };
+    expect(actionSite(task, [{ company: "Stow Charts" }])).toBe("Stow Charts");
+    expect(taskAction(task, { onApplication: true })).toBe(
+      "Decide whether to apply anyway in Needs you. A current work permit is required.",
+    );
+  });
+
   it("names the site host and the recorded step for a site sign-in, without its address", () => {
     const signIn = {
       kind: "sign_in" as const,

@@ -8,6 +8,7 @@ import {
   describeNext,
   describeSince,
   describeStatus,
+  MODEL_WAIT_WORDS,
   WORK_HINT,
 } from "./tracker-format";
 import { formatTime } from "@renderer/features/job-finder/lib/format-date";
@@ -282,5 +283,63 @@ describe("tracker-format follow-up dates", () => {
     expect(toLocalInput(stored)).toBe("2026-12-14T09:30");
     expect(new Date(toLocalInput(stored)).toISOString()).toBe(stored);
     expect(toLocalInput(null)).toBe("");
+  });
+});
+
+describe("tracker-format AI request wait", () => {
+  it.each(["waiting", "reconnecting"] as const)(
+    "keeps the next step accurate while %s",
+    (modelWait) => {
+      const row = {
+        status: "applying",
+        work: "running",
+        nextAt: null,
+        nextTitle: null,
+        modelWait,
+      } as const;
+      expect(describeNext(row)).toEqual({
+        text: "Apply continues when AI responds",
+        act: false,
+      });
+      expect(describeNext({ ...row, work: "submitting" })?.text).not.toContain("AI responds");
+    },
+  );
+
+  it("names the wait only while Apply fills in the form", () => {
+    expect(
+      describeStatus({
+        status: "applying",
+        work: "running",
+        modelWait: "waiting",
+      }),
+    ).toEqual({ label: "Waiting for AI", tone: "active" });
+    expect(
+      describeStatus({
+        status: "applying",
+        work: "running",
+        modelWait: "reconnecting",
+      }),
+    ).toEqual({ label: "Reconnecting to AI", tone: "active" });
+    expect(describeStatus({ status: "applying", work: "running" }).label).toBe(
+      "Filling in the form",
+    );
+    expect(
+      describeStatus({
+        status: "applying",
+        work: "submitting",
+        modelWait: "reconnecting",
+      }).label,
+    ).toBe("Sending");
+    expect(
+      describeStatus({
+        status: "applying",
+        work: "uncertain",
+        receiptCheckPending: true,
+        modelWait: "waiting",
+      }).label,
+    ).toBe("Receipt check");
+    expect(MODEL_WAIT_WORDS.reconnecting.hint).toBe(
+      "An AI request failed. Apply is reconnecting to the AI provider.",
+    );
   });
 });

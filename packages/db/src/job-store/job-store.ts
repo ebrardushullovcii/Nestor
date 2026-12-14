@@ -429,6 +429,7 @@ export function openJobStore(
         "sites",
         "profile",
         "profile_activity",
+        "application_progress",
         "settings",
         "saved_answers",
         "ai_account",

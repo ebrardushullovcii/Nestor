@@ -235,27 +235,23 @@ export function ProfileDiscoveryTargetRow(
       className="surface-panel-shell flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
       id={detailId}
     >
-      <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-(--surface-panel-border) px-5 py-3.5">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-(--surface-panel-border) px-5 py-3">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 className="min-w-0 break-words font-display text-lg font-semibold">
             {site.label}
           </h2>
+          <p className="min-w-0 break-all text-xs text-foreground-muted">
+            <span className="text-sm text-foreground-soft">{site.url}</span>
+            {site.lastSearchedAt
+              ? ` · Last searched ${formatDateTime(site.lastSearchedAt)}`
+              : null}
+          </p>
           {verification ? (
             <StatusBadge className="shrink-0" tone={verification.tone}>
               {verification.detailLabel}
             </StatusBadge>
           ) : null}
         </div>
-        {/* One line of facts so the site account card starts higher. */}
-        <p className="min-w-0 text-xs text-foreground-muted">
-          <span className="break-all text-sm text-foreground-soft">
-            {site.url}
-          </span>
-          {" · "}
-          {site.lastSearchedAt
-            ? `Last searched ${formatDateTime(site.lastSearchedAt)}`
-            : "Not searched yet"}
-        </p>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"

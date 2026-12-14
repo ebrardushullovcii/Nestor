@@ -4,10 +4,9 @@ import {
   getJobFinderErrorDetail,
 } from "../job-finder/lib/describe-failure";
 
+/** One role in the review, without internal numbers. */
 export function reviewRole(row: WaitingQuestion) {
-  return [row.title, row.company, row.location, `#${row.applicationId}`]
-    .filter(Boolean)
-    .join(" · ");
+  return [row.title, row.company, row.location].filter(Boolean).join(" · ");
 }
 
 // Resolve only errors reported by the existing save path, against the

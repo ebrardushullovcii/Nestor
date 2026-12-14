@@ -64,7 +64,8 @@ function subscribe(listener: () => void) {
         latestRead++;
         dirty = true;
       },
-      ["tracker"],
+      // A finished site setup can add or clear a Job sites step.
+      ["tracker", "sites"],
     );
     void refreshNeedsYouCounts();
   }
@@ -83,6 +84,21 @@ export function useNeedsYouCounts() {
   return useSyncExternalStore(subscribe, () => counts);
 }
 
+const NO_SITE_STEPS: NonNullable<NeedsYouCounts["siteProfileSteps"]> = [];
+
+/**
+ * Steps finished job site setups left for the person, apart from
+ * application and search items: each counts once and holds up no application.
+ */
+export function useSiteProfileSteps(): NonNullable<
+  NeedsYouCounts["siteProfileSteps"]
+> {
+  return useSyncExternalStore(
+    subscribe,
+    () => counts?.siteProfileSteps ?? NO_SITE_STEPS,
+  );
+}
+
 /** Applications the open cards hold up, or null until read. */
 export function useNeedsYouBlocked(): number | null {
   return useSyncExternalStore(subscribe, () => counts?.blocked ?? null);
@@ -94,5 +110,9 @@ export function useNeedsYouCount(): number {
   const actions = useSyncExternalStore(subscribe, () =>
     counts ? countNeedsYouActions(counts) : 0,
   );
-  return actions + accountSteps;
+  const siteSteps = useSyncExternalStore(
+    subscribe,
+    () => counts?.siteProfileSteps?.length ?? 0,
+  );
+  return actions + accountSteps + siteSteps;
 }

@@ -17,6 +17,7 @@ import {
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { readNeedsYouWorkload } from "./needs-you-bulk";
+import { readSiteProfileSteps } from "./job-sites";
 import { createResumeStore } from "./resumes";
 import { APPLICATION_AWAITS_APPROVAL, SHORTLIST_STATUS } from "./shortlist-status";
 import { createTrackerStore } from "./tracker";
@@ -163,6 +164,7 @@ export function createHomeStore(store: JobStore) {
       ).all() as { kind: string; tasks: number; handoffs: number }[];
       const withoutHandoffs = (kind: string) =>
         open.find((row) => row.kind === kind)?.tasks ?? 0;
+      const siteProfiles = readSiteProfileSteps(store).length;
       // Open sign-ins by job site, as Needs you lists them: a search
       // sign-in is named by its job site's address, an application's by the
       // page's origin, and one host (without "www.") is one site however
@@ -243,6 +245,7 @@ export function createHomeStore(store: JobStore) {
           // As the Workbench shows them: one per answer card, so a
           // question that several forms ask is one to answer.
           questions: readNeedsYouWorkload(store).questionCards,
+          ...(siteProfiles ? { siteProfiles } : {}),
           signIns: withoutHandoffs("sign_in"),
           signInSites: signInSites(),
           checks: withoutHandoffs("captcha") + withoutHandoffs("mfa"),

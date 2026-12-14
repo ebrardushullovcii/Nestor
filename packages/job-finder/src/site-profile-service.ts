@@ -1,4 +1,3 @@
-import { win32 } from "node:path";
 import {
   getAiProviderAccessFailure,
   withModelUsageContext,
@@ -18,9 +17,8 @@ import {
 import type { JobFinderRepository } from "@nestor/db";
 import { readSavedApplicationAnswers } from "@nestor/db/applications";
 import { createJobSitesStore, type JobStore } from "@nestor/db/job-store";
-import { loadOriginalResumeBytes } from "./applications/resume-artifacts";
 import {
-  resolveApplicationDocumentMimeType,
+  originalProfileResume,
   toApplyLlmClient,
 } from "./internal/agent-application-preparation";
 
@@ -119,16 +117,12 @@ export function createSiteProfileService(deps: {
         repository.getSettings(),
       ]);
       signal.throwIfAborted();
-      const base = profile.baseResume;
-      const resume =
-        base.storagePath && base.sha256
-          ? {
-              name: win32.basename(base.fileName),
-              mimeType: resolveApplicationDocumentMimeType(base.fileName),
-              loadBytes: () => loadOriginalResumeBytes(base),
-            }
-          : null;
+      const original = originalProfileResume(profile.baseResume);
+      const resume = original
+        ? { name: original.fileName, mimeType: original.mimeType, loadBytes: original.loadBytes }
+        : null;
       const savedAnswers = readSavedApplicationAnswers(deps.store);
+      const intendedEmail = intendedAccountEmail(profile);
       issue =
         "Couldn't finish setup. Check what's saved on the site before trying again.";
       const { value: report, tabId } = await withModelUsageContext(
@@ -150,7 +144,7 @@ export function createSiteProfileService(deps: {
                 preferences,
                 savedAnswers,
                 browserPermissions: browserAgentPermissionsOf(settings),
-                intendedEmail: intendedAccountEmail(profile),
+                intendedEmail,
                 resume,
                 signal: taskSignal,
                 modelContextWindowTokens:
@@ -161,6 +155,7 @@ export function createSiteProfileService(deps: {
                 value,
                 keepOpen:
                   !value.profileUrl ||
+                  !!value.personStep ||
                   value.remaining.length > 0 ||
                   value.account === "sign_in_needed" ||
                   value.profile === "partial",
@@ -173,6 +168,7 @@ export function createSiteProfileService(deps: {
       const state = sites.recordSiteProfile(id, url, {
         during: "setup",
         startedAt: task.startedAt,
+        intendedEmail,
         report,
         originalFileName: resume?.name ?? null,
       });
@@ -221,6 +217,9 @@ export function createSiteProfileService(deps: {
         status: "running",
         startedAt: task.startedAt,
         reportedAt: prior?.reportedAt ?? null,
+        ...(prior?.intendedEmail !== undefined
+          ? { intendedEmail: prior.intendedEmail }
+          : {}),
         ...(prior?.reportedDuring
           ? { reportedDuring: prior.reportedDuring }
           : {}),

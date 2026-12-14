@@ -139,9 +139,12 @@ export function JobPosting(props: {
                     </button>
                   )}
                   {index < sightings.length - 1 ? (
-                    <span aria-hidden="true" className="text-foreground-muted">
-                      ,
-                    </span>
+                    <>
+                      <span aria-hidden="true" className="text-foreground-muted">
+                        ,
+                      </span>
+                      {/* Keeps the next board's name apart when read aloud. */}{" "}
+                    </>
                   ) : null}
                 </span>
               ))}
@@ -160,9 +163,11 @@ export function JobPosting(props: {
             <PostingLink label="Apply page" url={applyUrl} />
           </Fact>
         ) : null}
+        {/* The page Apply recorded the form on. It can be a job board's
+            form rather than the employer's own site. */}
         {formUrl ? (
-          <Fact label="Employer form">
-            <PostingLink label="Employer form" url={formUrl} />
+          <Fact label="Application form">
+            <PostingLink label="Application form" url={formUrl} />
           </Fact>
         ) : null}
         {job.location.trim() ? (

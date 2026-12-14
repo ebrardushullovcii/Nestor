@@ -31,6 +31,8 @@ export const JobSiteProfileReportSchema = z
     summary: z.string().trim().min(1),
     updatedFields: z.array(z.string().trim().min(1)),
     remaining: z.array(z.string().trim().min(1)),
+    /** One action only the person can take. Absent on older reports. */
+    personStep: z.string().trim().min(1).nullish(),
     /** An observed reusable profile path with no private query or fragment. */
     profileUrl: SiteUrlSchema.nullable(),
   })
@@ -45,6 +47,8 @@ export const JobSiteProfileStateSchema = z
     reportedAt: z.string().datetime().nullable(),
     /** The most recent report can also come from a job the person selected. */
     reportedDuring: z.enum(["setup", "application"]).optional(),
+    /** Address selected for this report, independent of later Profile edits. */
+    intendedEmail: z.string().min(1).nullish(),
     reviewedAt: z.string().datetime().nullable(),
     /** When setup first reported creating the site's account. */
     creationReportedAt: z.string().datetime().nullable().optional(),

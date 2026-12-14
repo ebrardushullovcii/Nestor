@@ -177,19 +177,20 @@ describe("resume generation proof-bank employer provenance", () => {
     for (const mode of ["conservative", "balanced", "aggressive"] as const) {
       for (const revising of [false, true]) {
         const prompt = buildResumeRewriteProposalPrompt(mode, revising);
-        expect(prompt).toContain("Pick the clearest single example");
         expect(prompt).toContain("what this employer needs the person to own");
         expect(prompt).toContain("keep the official title alongside it");
-        expect(prompt).toContain("who used the work and which decision mattered");
-        expect(prompt).toContain("would fit an unrelated vacancy");
-        expect(prompt).toContain("solved that problem and what changed");
         expect(prompt).toContain(
-          "Save the other achievements and detailed metrics for the experience section",
+          "strongest relevant result, scale of work or distinctive qualification",
         );
-        expect(prompt).toContain("Keep the list of tools in skills");
-        expect(prompt).toContain("reserve the strongest results for the bullets");
-        expect(prompt).toContain("a different example");
-        expect(prompt).toContain("the same achievement in different words");
+        expect(prompt).toContain("They can draw on the same work");
+        expect(prompt).not.toContain("reserve the strongest results");
+        expect(prompt).not.toContain("Use a different example");
+        expect(prompt).toContain("the person's actual proficiency");
+        expect(prompt).toContain("yearsExperience describes the whole career");
+        expect(prompt).toContain("keeping a method with the step it served");
+        expect(prompt).toContain("name exactly what the line or skill adds");
+        expect(prompt).toContain("cite the relevant timeline");
+        expect(prompt).toContain("keep the bullets intact");
         expect(prompt).toContain(
           "consistent resume voice in the summary, bullets and targeted edits",
         );

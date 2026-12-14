@@ -3,6 +3,7 @@ import {
   CLOSED_TRACKER_STATUSES,
   TRACKER_QUIET_DAYS,
   TRACKER_STATUS_LABEL,
+  type ApplicationModelWait,
   type ApplicationWorkState,
   type JobChange,
   type TrackerFilterStatus,
@@ -28,6 +29,7 @@ export function affectsTracker(change: JobChange): boolean | "immediate" {
   if (change.cause === "tracker") return "immediate";
   return (
     change.cause === "application" ||
+    change.cause === "application_progress" ||
     change.stages.includes("resume") ||
     change.stages.includes("applied")
   );
@@ -202,6 +204,26 @@ const WORK_LABEL: Record<ApplicationWorkState, string> = {
   uncertain: "Sent? Check the site",
 };
 
+/**
+ * While Apply fills in a form and its AI request has no model output yet:
+ * the short chip, the Activity line and the sentence under the badge.
+ */
+export const MODEL_WAIT_WORDS: Record<
+  ApplicationModelWait,
+  { label: string; detail: string; hint: string }
+> = {
+  waiting: {
+    label: "Waiting for AI",
+    detail: "Waiting for the AI provider",
+    hint: "Apply is waiting for the AI provider to answer.",
+  },
+  reconnecting: {
+    label: "Reconnecting to AI",
+    detail: "Reconnecting to the AI provider",
+    hint: "An AI request failed. Apply is reconnecting to the AI provider.",
+  },
+};
+
 /** What Apply's work state means for the person, under the badge. */
 export const WORK_HINT: Record<ApplicationWorkState, string> = {
   queued: "Apply will get to it soon, and it moves to Applied once sent.",
@@ -222,7 +244,15 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
 
 export function describeStatus(
   row: Pick<TrackerRow, "status" | "work"> &
-    Partial<Pick<TrackerRow, "workError" | "resumeApprovalRequired" | "receiptCheckPending">>,
+    Partial<
+      Pick<
+        TrackerRow,
+        | "workError"
+        | "resumeApprovalRequired"
+        | "receiptCheckPending"
+        | "modelWait"
+      >
+    >,
 ): {
   label: string;
   tone: BadgeTone;
@@ -236,6 +266,11 @@ export function describeStatus(
       return { label: "Receipt check", tone: "active" };
     if (work === "queued" && row.resumeApprovalRequired)
       return { label: "Needs resume approval", tone: "warning" };
+    if (work === "running" && row.modelWait)
+      return {
+        label: MODEL_WAIT_WORDS[row.modelWait].label,
+        tone: APPLICATION_WORK_TONE.running,
+      };
     const paused = work === "failed" && aiAccessWait(row.workError);
     if (paused) return { label: paused.label, tone: "warning" };
     if (
@@ -334,7 +369,7 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
  */
 export function describeNext(
   row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle"> &
-    Partial<Pick<TrackerRow, "workError" | "statusAt" | "archivedAt" | "resumeApprovalRequired" | "receiptCheckPending">>,
+    Partial<Pick<TrackerRow, "workError" | "statusAt" | "archivedAt" | "resumeApprovalRequired" | "receiptCheckPending" | "modelWait">>,
   now = Date.now(),
 ): { text: string; act: boolean } | null {
   if (row.nextAt)
@@ -352,6 +387,8 @@ export function describeNext(
     });
     if (work === "uncertain" && row.receiptCheckPending)
       return { text: "Nestor checks delivery automatically", act: false };
+    if (work === "running" && row.modelWait)
+      return { text: "Apply continues when AI responds", act: false };
     if (work === "queued" && row.resumeApprovalRequired)
       return { text: "Review in Shortlisted", act: true };
     const paused = work === "failed" && aiAccessWait(row.workError);

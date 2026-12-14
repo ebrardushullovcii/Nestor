@@ -1,7 +1,7 @@
 import type { WaitingQuestion } from "@nestor/contracts";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Button } from "@renderer/components/ui/button";
-import { plural } from "./triage-format";
+import { distinctRoleLabels, plural } from "./triage-format";
 
 /** The same task can come from different forms. Show the wording and role
  * for each recipient. A new application needs its own selection. */
@@ -19,6 +19,12 @@ export function OtherRecipients({
   disabled: boolean;
 }) {
   const selected = new Set(chosen.map((q) => q.applicationId));
+  const labels = distinctRoleLabels(
+    others.map((row) => ({
+      id: row.applicationId,
+      parts: [row.company, row.title, row.location],
+    })),
+  );
   const oneCompany = others.every(
     (q) => q.company === question.company && q.company.trim(),
   );
@@ -52,14 +58,7 @@ export function OtherRecipients({
           ) : null}
         </div>
         {others.map((row) => {
-          const label = [
-            row.company,
-            row.title,
-            row.location,
-            `#${row.applicationId}`,
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          const label = labels.get(row.applicationId) ?? "";
           const fields = [...new Set([row.prompt, ...row.fieldPrompts])];
           return (
             <label

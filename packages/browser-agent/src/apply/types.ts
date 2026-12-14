@@ -841,9 +841,11 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         }
       >
     | undefined;
-  /** Answers linked to this application without a surviving field or scope binding. */
+  /** Dated responses without a current field binding. Prior roles at this
+   * employer keep their provenance separate from the current application. */
   earlierQuestionAnswers?:
     | readonly {
+        priorRole?: { company: string; title: string };
         prompt: string;
         answer: string;
         options: string[];
@@ -917,7 +919,8 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   siteProfile?: {
     label: string;
     url: string;
-    save: (report: JobSiteProfileReport) => boolean;
+    original?: ApplyDocument | undefined;
+    save: (report: JobSiteProfileReport, uploadedDocumentId?: string) => boolean;
   } | undefined;
   saveSendObservation?:
     | ((
@@ -1036,6 +1039,9 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
     resultId?: string;
     applicationRecordId?: string;
     startingUrl: string;
+    /** Origin of the selected posting's application link, independent of
+     * the tab retained from a previous receipt investigation. */
+    applicationOrigin?: string;
     /** Current application guidance and the person's exact answers on resumption. */
     instructions?: readonly string[];
     /** The live page belongs to a paused application that is being continued. */

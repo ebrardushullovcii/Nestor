@@ -54,6 +54,7 @@ import {
   currentModelRequestYield,
   recordModelRequestEvent,
   recordModelRequestRejection,
+  recordModelRequestProgress,
   finishModelRequestProgress,
 } from "./model-request-events";
 import {
@@ -1473,6 +1474,7 @@ async function performModelRequestAttempts(
     const onModelEvent = (event: ModelStreamEvent) => {
       if (attemptController.signal.aborted) return;
       if (isModelStreamProgress(event)) {
+        recordModelRequestProgress(input);
         armModelProgressIdle();
         if (traceId) {
           const at = Date.now();

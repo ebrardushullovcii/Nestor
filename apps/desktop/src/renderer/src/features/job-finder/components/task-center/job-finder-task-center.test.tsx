@@ -124,6 +124,43 @@ describe("JobFinderTaskCenter", () => {
     });
   });
 
+  test("names a running application's AI wait; sending and receipt checks keep their words", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const detail = (application: ActivityFeed["applications"][number]) =>
+      toActivityItems({ ...feed, applications: [application] }).running.find(
+        (item) => item.kind === "application",
+      );
+    const base = feed.applications[0]!;
+    expect(
+      detail({ ...base, state: "running", modelWait: "waiting" }),
+    ).toMatchObject({
+      status: "running",
+      badge: "In progress",
+      detail: "Ledger · Waiting for the AI provider",
+    });
+    expect(
+      detail({ ...base, state: "running", modelWait: "reconnecting" }),
+    ).toMatchObject({ detail: "Ledger · Reconnecting to the AI provider" });
+    expect(detail({ ...base, state: "running" })).toMatchObject({
+      detail: "Ledger · Filling in the form",
+    });
+    expect(
+      detail({ ...base, state: "submitting", modelWait: "reconnecting" }),
+    ).toMatchObject({ badge: "Sending", detail: "Ledger · Sending it" });
+    expect(
+      detail({
+        ...base,
+        state: "uncertain",
+        receiptCheckPending: true,
+        receiptCheckRunning: true,
+        modelWait: "waiting",
+      }),
+    ).toMatchObject({
+      badge: "Receipt check",
+      detail: "Ledger · Checking delivery without sending again",
+    });
+  });
+
   test("explains the network wait only on queued applications", async () => {
     const { toActivityItems } = await import("./activity-items");
     const pending: ActivityFeed = {

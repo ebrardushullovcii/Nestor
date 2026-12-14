@@ -3276,6 +3276,7 @@ it("shows Apply the matching board profile, even before review, while leaving a 
   for (const site of sites.list().rows) {
     sites.setSiteProfile(site.id,site.url,{
       status:"finished",startedAt:date,reportedAt:date,reviewedAt:null,
+      intendedEmail:"selected@example.test",
       originalFileName:"Original.pdf",error:null,
       report:{account:"created",profile:"partial",resume:"uploaded",summary:site.label,updatedFields:["Resume"],remaining:["Years of experience"],profileUrl:null},
     });
@@ -3288,6 +3289,7 @@ it("shows Apply the matching board profile, even before review, while leaving a 
   const facts = f.execute.mock.calls[0]![1].instructions?.join(" ");
   expect(facts).toContain("https://replica.test/board");
   expect(facts).toContain("Original.pdf");
+  expect(facts).toContain("selected@example.test");
   expect(facts).toContain("Years of experience");
   expect(facts).not.toContain("other.test");
   const board = sites.list().rows.find(site=>site.url==="https://replica.test/board")!;

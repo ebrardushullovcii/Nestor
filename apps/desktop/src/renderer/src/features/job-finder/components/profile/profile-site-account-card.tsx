@@ -9,6 +9,7 @@ import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 import { openUrlInJobFinderBrowser } from "../open-outside-links";
 import { StatusBadge } from "../status-badge";
+import { refreshNeedsYouCounts } from "@renderer/features/needs-you/use-needs-you-count";
 
 /**
  * The person's candidate profile on the job site itself, which Easy Apply
@@ -98,6 +99,9 @@ export function ProfileSiteAccountCard(props: {
   const [reviewedLocally, setReviewedLocally] = useState<string | null>(null);
   const state = latestState(site.siteProfile, local);
   const report = state?.report ?? null;
+  const emailAtReport = report && state?.intendedEmail !== undefined
+    ? state.intendedEmail
+    : props.accountEmail ?? null;
   const running = state?.status === "running";
   const status = describeSiteProfile(state);
   const reviewed =
@@ -105,6 +109,14 @@ export function ProfileSiteAccountCard(props: {
     ((!!state.reviewedAt && state.reviewedAt >= state.reportedAt) ||
       reviewedLocally === state.reportedAt);
   const headingId = `site-${site.id}-account-heading`;
+  // Mirrors what Needs you lists: an unreviewed finished setup report that
+  // left the person a step (a sign-in counts). Reports from Apply do not.
+  const remindsInNeedsYou =
+    !reviewed &&
+    state?.status === "finished" &&
+    state.reportedDuring !== "application" &&
+    !!report &&
+    (!!report.personStep || report.account === "sign_in_needed");
 
   const setup = async () => {
     setPending("setup");
@@ -156,7 +168,11 @@ export function ProfileSiteAccountCard(props: {
         id: site.id,
         reportedAt,
       });
-      if (marked) setReviewedLocally(reportedAt);
+      if (marked) {
+        setReviewedLocally(reportedAt);
+        // Its Needs you reminder clears now, not on the next site change.
+        void refreshNeedsYouCounts();
+      }
       else setError("A newer report arrived. Review it before marking it.");
     } catch (reason) {
       setError(messageOf(reason, "Could not mark this report reviewed."));
@@ -178,7 +194,9 @@ export function ProfileSiteAccountCard(props: {
     ? "Watch in browser"
     : !report || report.account === "sign_in_needed"
       ? "Sign in yourself"
-      : "Open site profile";
+      : report.profileUrl
+        ? "Open site profile"
+        : "Open job site";
 
   const reportedAt = state?.reportedAt ?? null;
   const reviewedAt = reviewed
@@ -188,8 +206,11 @@ export function ProfileSiteAccountCard(props: {
   return (
     <section
       aria-labelledby={headingId}
-      className="grid min-w-0 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) p-3"
+      className="grid min-w-0 scroll-mt-3 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) p-3 focus-ring"
       data-testid="site-account-card"
+      // A Needs you step opens the site with this card in view and focused.
+      id={`site-${site.id}-account`}
+      tabIndex={-1}
       data-status={state?.status ?? "none"}
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -201,8 +222,8 @@ export function ProfileSiteAccountCard(props: {
         </h3>
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
       </div>
-      {report && report.remaining.length > 0 ? (
-        <SiteProfileGaps report={report} />
+      {report && (report.personStep || report.remaining.length > 0) ? (
+        <SiteProfileGaps report={report} reviewed={reviewed} />
       ) : null}
       {report && reportedAt ? (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -223,6 +244,14 @@ export function ProfileSiteAccountCard(props: {
             >
               Mark reviewed
             </Button>
+          ) : null}
+          {remindsInNeedsYou ? (
+            <p
+              className="basis-full text-xs text-foreground-muted"
+              data-testid="site-account-reminder"
+            >
+              Mark reviewed clears this reminder from Needs you.
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -286,7 +315,7 @@ export function ProfileSiteAccountCard(props: {
         {running && state
           ? `Working in the browser since ${formatDateTime(state.startedAt)}. Changes save on the site as it goes.`
           : state?.status === "stopped"
-            ? "Setup stopped. Changes already saved on the site remain."
+            ? "Setup stopped. The site keeps any changes it already saved."
             : null}
       </p>
       {state?.status === "failed" && state.error ? (
@@ -304,7 +333,8 @@ export function ProfileSiteAccountCard(props: {
       ) : null}
       {state && (report || props.accountEmail) ? (
         <SiteProfileFacts
-          accountEmail={props.accountEmail ?? null}
+          accountEmail={emailAtReport}
+          currentEmail={props.accountEmail ?? null}
           creationReportedAt={state.creationReportedAt ?? null}
           fileName={state.originalFileName}
           report={report}
@@ -315,32 +345,60 @@ export function ProfileSiteAccountCard(props: {
   );
 }
 
-/** What the person still has to add or check on the site, shown first. */
-function SiteProfileGaps(props: { report: JobSiteProfileReport }) {
-  const missing = props.report.profile === "partial";
+/** Keep the next action beside the outstanding fields, above the review. */
+function SiteProfileGaps({
+  report,
+  reviewed,
+}: {
+  report: JobSiteProfileReport;
+  reviewed: boolean;
+}) {
+  const missing = report.profile === "partial";
+  const quiet = reviewed && report.personStep;
+  const label = quiet
+    ? "font-medium text-foreground-muted"
+    : "font-medium text-(--warning-text)";
   return (
-    <div className="grid min-w-0 gap-1 rounded-(--radius-small) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-2">
-      <p className="text-(length:--text-small) font-medium text-(--warning-text)">
-        {missing ? "Still missing" : "To review"}
-      </p>
-      <ul
-        aria-label={
-          missing ? "Still missing on the site" : "To review on the site"
-        }
-        className="grid min-w-0 list-disc gap-0.5 pl-4 text-(length:--text-small) leading-5 text-foreground marker:text-(--warning-text)"
-      >
-        {props.report.remaining.map((field, index) => (
-          <li key={`${index}:${field}`} className="min-w-0 break-words">
-            {field}
-          </li>
-        ))}
-      </ul>
+    <div
+      className={`grid min-w-0 gap-1.5 rounded-(--radius-small) border px-2.5 py-2 text-(length:--text-small) leading-5 ${
+        quiet
+          ? "border-(--surface-panel-border)"
+          : "border-(--warning-border) bg-(--warning-surface)"
+      }`}
+    >
+      {report.personStep ? (
+        <p
+          className="min-w-0 break-words text-foreground"
+          data-testid="site-account-person-step"
+        >
+          <span className={`${label} mr-2`}>Your step</span>{" "}
+          {report.personStep}
+        </p>
+      ) : null}
+      {report.remaining.length > 0 ? (
+        <div className="flex min-w-0 flex-wrap gap-x-2">
+          <p className={label}>{missing ? "Still missing" : "To review"}</p>
+          <ul
+            aria-label={
+              missing ? "Still missing on the site" : "To review on the site"
+            }
+            className="grid min-w-0 flex-[1_1_12rem] list-disc gap-0.5 pl-4 text-foreground marker:text-foreground-muted"
+          >
+            {report.remaining.map((field, index) => (
+              <li key={`${index}:${field}`} className="min-w-0 break-words">
+                {field}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 function SiteProfileFacts(props: {
   accountEmail: string | null;
+  currentEmail: string | null;
   creationReportedAt: string | null;
   report: JobSiteProfileReport | null;
   reportedAt: string | null;
@@ -364,6 +422,14 @@ function SiteProfileFacts(props: {
             <dt className="text-foreground-muted">Intended email</dt>
             <dd className="min-w-0 break-words text-foreground">
               {props.accountEmail}
+            </dd>
+          </>
+        ) : null}
+        {props.currentEmail && props.accountEmail !== props.currentEmail ? (
+          <>
+            <dt className="text-foreground-muted">Selected now</dt>
+            <dd className="min-w-0 break-words text-foreground">
+              {props.currentEmail}
             </dd>
           </>
         ) : null}

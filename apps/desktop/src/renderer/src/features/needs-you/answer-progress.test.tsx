@@ -54,8 +54,8 @@ function mount(roles: AnswerRecipient[], read: ReturnType<typeof vi.fn>, compact
       <AnswerProgress recipients={roles} onLeave={leave} compact={compact} />
     </MemoryRouter>,
   );
-  const change = (ids: number[] | null) =>
-    listen?.({ ids, cause: "application", stages: [], searchId: null });
+  const change = (ids: number[] | null, cause: JobChange["cause"] = "application") =>
+    listen?.({ ids, cause, stages: [], searchId: null });
   return { run, change, leave, stop, view };
 }
 
@@ -218,4 +218,24 @@ it("shows every progress row in the page flow, never cut off in a small scroll b
   expect(list.querySelectorAll("li")).toHaveLength(8);
   fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
   expect(list.querySelectorAll("li")).toHaveLength(6);
+});
+
+it("says when a running application waits on or reconnects to the AI provider", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce([
+      { ...first, attempt: 1, state: "running", modelWait: "waiting" },
+      { ...other, attempt: 1, state: "running", modelWait: "reconnecting" },
+    ])
+    .mockResolvedValueOnce([
+      { ...first, attempt: 1, state: "running" },
+      { ...other, attempt: 1, state: "submitting", modelWait: "reconnecting" },
+    ]);
+  const { change } = mount([first, other], read);
+  expect(await screen.findByText("Waiting for the AI provider…")).toBeTruthy();
+  expect(screen.getByText("Reconnecting to the AI provider…")).toBeTruthy();
+  // Model output clears it; sending keeps its own words.
+  act(() => change([first.jobId, other.jobId], "application_progress"));
+  expect(await screen.findByText("Filling in application…")).toBeTruthy();
+  expect(screen.queryByText(/AI provider/)).toBeNull();
 });

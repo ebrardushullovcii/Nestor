@@ -938,6 +938,70 @@ it("restores the last waiting role on Undo without changing a retired sibling", 
   expect(memory.answeredFields(one!.id)).toEqual([]);
 });
 
+it("keeps a dated employer answer for a later role, without answering for it or another employer", () => {
+  const store = open();
+  const { jobs, applications } = store;
+  const [first, next, other] = running(store, ["Rosa Software", "Rosa Software", "Rosa Support"]);
+  const memory = applications.needsYou;
+  const origin = "https://board.example.test";
+  const prompt = "Have you previously worked at this company?";
+  const options = ["Yes", "No"];
+  const task = ask(applications, first!, {
+    key: "prior",
+    answerScope: "employer",
+    scope: { siteOrigin: origin },
+    prompt,
+    input: "boolean",
+    options,
+  });
+  expect(memory.earlierEmployerAnswers(next!.id, origin)).toEqual([]);
+  const saved = memory.answerGroup({
+    taskIds: [task.id], applicationIds: [first!.id],
+    answerScope: "employer", answer: "Yes",
+  });
+  expect(memory.earlierEmployerAnswers(next!.id, origin)).toEqual([{
+    priorRole: { company: "Rosa Software", title: "Engineer 0" },
+    prompt, options, answer: "Yes", country: "", siteOrigin: origin,
+    savedAt: memory.answeredFields(first!.id)[0]!.savedAt,
+  }]);
+  expect(memory.answeredFields(next!.id)).toEqual([]);
+  expect(memory.earlierEmployerAnswers(first!.id, origin)).toEqual([]);
+  expect(memory.earlierEmployerAnswers(other!.id, origin)).toEqual([]);
+  expect(readSavedApplicationAnswers(jobs)).toEqual([]);
+  expect(memory.undoBulk({ undoId: saved.undoId! }).skipped).toBe(0);
+  expect(memory.earlierEmployerAnswers(next!.id, origin)).toEqual([]);
+});
+
+it.each([true, false])(
+  "keeps a shared question narrowed by the person on the chosen role (other roles waiting: %s)",
+  (shared) => {
+    const store = open();
+    const { applications } = store;
+    const [first, next] = running(store, ["Rosa Software", "Rosa Software"]);
+    const memory = applications.needsYou;
+    const origin = "https://board.example.test";
+    const question = {
+      answerScope: "global" as const,
+      scope: { siteOrigin: origin },
+      key: "notice",
+    };
+    const task = ask(applications, first!, question);
+    if (shared) {
+      expect(ask(applications, next!, question).id).toBe(task.id);
+    }
+    memory.answerGroup({
+      taskIds: [task.id],
+      applicationIds: [first!.id],
+      answerScope: "employer",
+      answer: "Three weeks",
+    });
+    expect(memory.answeredFields(first!.id)[0]?.answer).toBe("Three weeks");
+    expect(memory.answeredFields(next!.id)).toEqual([]);
+    expect(memory.earlierEmployerAnswers(next!.id, origin)).toEqual([]);
+    expect(readSavedApplicationAnswers(store.jobs)).toEqual([]);
+  },
+);
+
 it("applies explicit employer scope to answer_need even if remember was set", () => {
   const store = open();
   const { applications } = store;

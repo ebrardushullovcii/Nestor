@@ -32,7 +32,8 @@ export function useHomeSummary(): {
   }, []);
 
   useEffect(() => {
-    return window.nestor.jobs.onChange(() => {
+    return window.nestor.jobs.onChange((change) => {
+      if (change.cause === "application_progress") return;
       if (onShownChangeRef.current) {
         onShownChangeRef.current();
       } else {

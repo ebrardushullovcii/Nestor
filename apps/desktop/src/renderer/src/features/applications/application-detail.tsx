@@ -59,6 +59,7 @@ import {
   formatWhen,
   isQuietAppliedRow,
   OPEN_STATUSES,
+  MODEL_WAIT_WORDS,
   WORK_HINT,
 } from "./tracker-format";
 import {
@@ -571,10 +572,11 @@ export function ApplicationDetail(props: {
       ? null
       : rawStopReason;
   const applyOwned = row.status === "applying" || row.status === "not_sent";
+  // The tracker follows live progress. The full form and receipt are only
+  // read again when saved application details change.
+  const modelWait = effectiveWork === "running" ? row.modelWait : undefined;
   const baseStatus = describeStatus(
-    applyOwned
-      ? { ...row, work: effectiveWork }
-      : row,
+    applyOwned ? { ...row, work: effectiveWork } : row,
   );
   const status =
     structuredOutcome?.badgeLabel && applyOwned
@@ -804,7 +806,9 @@ export function ApplicationDetail(props: {
                         ? "You’re offline. This application stays in the queue and can continue when you reconnect."
                         : effectiveWork === "stopped" && !stopReason
                           ? "Apply stopped (no reason recorded)."
-                          : WORK_HINT[effectiveWork ?? "queued"]}
+                          : modelWait
+                            ? MODEL_WAIT_WORDS[modelWait].hint
+                            : WORK_HINT[effectiveWork ?? "queued"]}
                 </p>
                 {effectiveWork === "stopped" &&
                 canRetryOutcome &&

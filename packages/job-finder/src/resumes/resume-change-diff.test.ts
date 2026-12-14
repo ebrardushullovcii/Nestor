@@ -7,6 +7,7 @@ import {
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
+  CandidateProfileSchema,
   CandidateProjectSchema,
   JobDetailSchema,
   ResumeDraftSchema,
@@ -17,7 +18,10 @@ import {
 import { createResumeStore, openJobStore } from "@nestor/db/job-store";
 import { describe, expect, it, vi } from "vitest";
 
-import { buildResumeRenderDocument } from "../internal/resume-workspace-helpers";
+import {
+  buildResumeDraftFromTailoredDraft,
+  buildResumeRenderDocument,
+} from "../internal/resume-workspace-helpers";
 import { createSeed } from "../test-fixtures";
 import {
   TAILOR_APPLIED_NOTE_SOURCE_ID,
@@ -29,6 +33,7 @@ import {
   extractUserRewriteNoteFromDraft,
 } from "./resume-change-diff";
 import { createResumeService } from "./resume-service";
+import { buildResumeWriterReview } from "./resume-writer-review";
 import { writeResume, type ResumeWriterDeps } from "./write-resume";
 
 function makeTestJob(seed: ReturnType<typeof createSeed>) {
@@ -66,6 +71,84 @@ function makeTestJob(seed: ReturnType<typeof createSeed>) {
 }
 
 describe("all-modes resume craft, change reasons, and Regenerate with note", () => {
+  it.each(["conservative", "balanced", "aggressive"] as const)(
+    "%s gives the writer and review the same dated role and qualification sources",
+    (tailoringMode) => {
+      const seed = createSeed();
+      const job = {
+        ...seed.savedJobs[0]!,
+        summary: "Lead a French-speaking team.",
+      };
+      const profile = CandidateProfileSchema.parse({
+        ...seed.profile,
+        yearsExperience: 9,
+        experiences: [
+          {
+            id: "lead",
+            title: "Shift lead",
+            startDate: "2024",
+            isCurrent: true,
+          },
+          { id: "clerk", title: "Clerk", endDate: "2023" },
+        ],
+        spokenLanguages: [
+          {
+            id: "fr",
+            language: "French",
+            proficiency: "C1",
+            notes: "Written correspondence",
+          },
+        ],
+        education: [{ id: "degree", degree: "BA", fieldOfStudy: "French" }],
+        certifications: [{ id: "cert", name: "DALF C1", issueDate: "2021" }],
+      });
+      const request = {
+        profile,
+        job,
+        settings: seed.settings,
+        searchPreferences: { ...seed.searchPreferences, tailoringMode },
+        resumeText: null,
+      };
+      const expected = {
+        "profile:yearsExperience":
+          "Total professional experience across roles: 9 years.",
+        "experience:lead:role": "Shift lead · Start: 2024 · Current role",
+        "experience:clerk:role": "Clerk · End: 2023",
+        "language:fr": "French · C1 · Written correspondence",
+        "education:degree": "BA · French",
+        "certification:cert": "DALF C1 · Issued: 2021",
+      };
+      const { groundingEvidence, asOfDate, targetJob } =
+        buildGroundedResumeRewriteModelPayload(request);
+      expect(asOfDate).toBe(new Date().toISOString().slice(0, 10));
+      expect(targetJob.summary).toBe(job.summary);
+      const written = completeTailoredResumeDraft(
+        {
+          summary: {
+            text: "Shift lead with nine years across two roles and C1 French.",
+            evidenceRefs: Object.keys(expected),
+          },
+        },
+        request,
+      );
+      const draft = buildResumeDraftFromTailoredDraft({
+        profile,
+        job,
+        templateId: seed.settings.resumeTemplateId,
+        draft: written,
+        createdAt: job.discoveredAt,
+        generationMethod: "ai",
+      });
+      const review = buildResumeWriterReview(request, written, draft);
+      for (const [id, text] of Object.entries(expected)) {
+        expect(
+          groundingEvidence.items.find((item) => item.id === id)?.text,
+        ).toBe(text);
+        expect(review.sources.find((item) => item.id === id)?.text).toBe(text);
+      }
+    },
+  );
+
   it("applies identical craft context across light, tailored, and aggressive modes (ADR 0018)", async () => {
     const seed = createSeed();
     const job = makeTestJob(seed);
@@ -870,12 +953,10 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
     expect(context.companyNotes[0]).toContain(
       "Trim the 2019 internship to 1 bullet.",
     );
-    expect(context.priorityThemes.slice(1).join(" ")).toContain(
-      "a different example",
-    );
-    expect(context.priorityThemes.slice(1).join(" ")).toContain(
-      "work this employer needs done",
-    );
+    const guidance = context.priorityThemes.slice(1).join(" ");
+    expect(guidance).toContain("work this employer needs done");
+    expect(guidance).toContain("lead bullets add detail");
+    expect(guidance).not.toContain("a different example");
     expect(context.domainVocabulary).toEqual(["Go", "PostgreSQL"]);
   });
 });

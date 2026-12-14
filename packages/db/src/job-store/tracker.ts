@@ -27,6 +27,7 @@ import type { SQLInputValue } from "node:sqlite";
 
 import { applicationSendReviews, reviewQueue } from "./application-send-review";
 import { RECEIPT_CHECK_PENDING } from "./application-schema";
+import { modelWaitFor } from "./application-model-waits";
 import { invalidateEmployerFits } from "./applications";
 import type { JobStore } from "./job-store";
 import { toIso, toTextMatch } from "./job-list";
@@ -40,6 +41,7 @@ const DAY_MS = 86_400_000;
 
 type RowRecord = {
   application_id: number | null;
+  application_attempt: number | null;
   job_id: number;
   title: string;
   company: string;
@@ -67,7 +69,7 @@ type EventRecord = {
   place: string | null;
 };
 
-const ROW_COLUMNS = `a.id AS application_id, t.job_id, j.title, j.company, j.location,
+const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, t.job_id, j.title, j.company, j.location,
   CASE WHEN t.status = 'not_sent' AND ${APPLICATION_AWAITS_AI} THEN 'applying' ELSE t.status END AS status,
   t.status_at,
   t.applied_at, t.next_at, t.next_title, t.archived_at,
@@ -274,6 +276,14 @@ export function createTrackerStore(store: JobStore) {
         statusAt: toIso(row.status_at),
         ...(attemptedAt ? { attemptedAt } : {}),
         ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+        ...(uncertain || settled
+          ? {}
+          : modelWaitFor(store, {
+              id: row.application_id,
+              state: row.work,
+              attempt: row.application_attempt,
+              receiptCheckPending: row.receipt_check_pending,
+            })),
         work: uncertain ? "uncertain" : settled ? "stopped" : row.work,
         workError: settled ? null : row.work_error,
         ...(!uncertain && !settled && row.resume_approval_required

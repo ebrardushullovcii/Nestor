@@ -22,6 +22,7 @@ import {
   APPLICATION_AWAITS_APPROVAL,
 } from "./shortlist-status";
 import { RECEIPT_CHECK_PENDING } from "./application-schema";
+import { modelWaitFor } from "./application-model-waits";
 
 /** Finished work stays in Activity this long. */
 const FINISHED_FOR_MS = 86_400_000;
@@ -196,7 +197,7 @@ function openActivityStore(store: JobStore) {
       });
       const applications = (
         sql(
-          `SELECT a.id, a.job_id, j.title, j.company, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state, a.updated_at, a.error,
+          `SELECT a.id, a.attempt, a.job_id, j.title, j.company, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state, a.updated_at, a.error,
             ${RECEIPT_CHECK_PENDING} AS receipt_check_pending, ${CHECK_RUNNING} AS checking
            FROM applications a JOIN jobs j ON j.id = a.job_id
            WHERE a.state IN ('running', 'submitting') OR ${APPLY_WAITING}
@@ -207,6 +208,7 @@ function openActivityStore(store: JobStore) {
            LIMIT ?3`,
         ).all(checkIds, since, LIMIT + activity.applying) as {
           id: number;
+          attempt: number;
           job_id: number;
           title: string;
           company: string;
@@ -221,6 +223,12 @@ function openActivityStore(store: JobStore) {
           id: row.id,
           ...(row.checking ? { receiptCheckRunning: true } : {}),
           ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+          ...modelWaitFor(store, {
+            id: row.id,
+            state: row.state,
+            attempt: row.attempt,
+            receiptCheckPending: row.receipt_check_pending,
+          }),
           jobId: row.job_id,
           title: row.title,
           company: row.company,

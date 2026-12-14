@@ -247,7 +247,10 @@ beforeEach(() => {
           Promise.resolve(applications.applyJobs(input)),
         stopApplication: ({ id }: { id: number }) =>
           Promise.resolve(applications.stopByCause(id, "person")),
-        onApplicationsChange: onChange,
+        onApplicationsChange: (listener: Parameters<JobStore["onChange"]>[0]) =>
+          onChange((change) => {
+            if (change.cause !== "application_progress") listener(change);
+          }),
         writeClipboardText,
       },
     },
@@ -914,7 +917,7 @@ describe("Applications", () => {
       url: "https://board.example.test/jobs/1",
     });
     fireEvent.click(
-      within(posting).getByRole("button", { name: /^Employer form:/u }),
+      within(posting).getByRole("button", { name: /^Application form:/u }),
     );
     expect(browserCommand).toHaveBeenLastCalledWith({
       type: "open",
@@ -964,6 +967,98 @@ describe("Applications", () => {
     expect(writeClipboardText).toHaveBeenLastCalledWith(letter.text);
   });
 
+  it("names the job and the recorded page's host for recorded fields, and keeps each value apart from its source", async () => {
+    // A job board's form: the card's site label names the employer, the
+    // recorded page is the board's.
+    pageUrl = "https://www.board.example.test/jobs/1/easy-apply";
+    const original = window.nestor.jobFinder.getApplicationDetails;
+    window.nestor.jobFinder.getApplicationDetails = async (input) => {
+      const base = await original(input);
+      if (!base?.reviewCard) return base;
+      return {
+        ...base,
+        reviewCard: {
+          ...base.reviewCard,
+          intendedEmail: "selected@example.test",
+          answers: [
+            ...base.reviewCard.answers,
+            {
+              question: "Create account — Full name",
+              answer: "Sam Sample",
+              sourceId: "profile.fullName",
+              source: "profile.fullName",
+              written: false,
+              groundedIn: [],
+            },
+            {
+              question: "Preferred arrangement",
+              answer: "Remote",
+              sourceId: "profile.workArrangement",
+              source: "profile.workArrangement",
+              written: false,
+              groundedIn: [],
+            },
+          ],
+        },
+      };
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 1",
+    });
+    const recordedFor = await waitFor(() => {
+      const line = detail.querySelector("[data-fields-recorded-for]");
+      expect(line).toBeTruthy();
+      return line!;
+    });
+    expect(recordedFor.textContent).toMatch(
+      /^Fields recorded for Product Designer 1 at Northfield 1 on board\.example\.test · /u,
+    );
+    expect(within(detail).queryByText(/Northfield careers/u)).toBeNull();
+    expect(
+      within(detail).getByText("Intended email for this application · selected@example.test"),
+    ).toBeTruthy();
+    const answers = within(detail).getByRole("region", {
+      name: "Recorded answers",
+    });
+    expect(
+      within(answers).getByText(
+        /They can include account sign-up and site profile fields, not only answers sent to the employer\./u,
+      ),
+    ).toBeTruthy();
+    // Read aloud as "Recorded answers 6", not "Recorded answers6".
+    expect(
+      within(answers).getByRole("heading", { level: 4 }).textContent,
+    ).toBe("Recorded answers 6");
+    const values = [...answers.querySelectorAll("dd")].map(
+      (dd) => dd.textContent,
+    );
+    expect(values).toContain(
+      "I build design systems for clinics. chosen for this application Based on your original resume",
+    );
+    // Internal keys read as words: a known profile fact by its profile
+    // name, any other key spelled out.
+    expect(values).toContain("Sam Sample based on Profile full name");
+    expect(values).toContain("Remote based on profile work arrangement");
+    expect(within(answers).queryByText(/fullName|workArrangement/u)).toBeNull();
+    // Copying one value copies the value alone.
+    fireEvent.click(
+      within(answers).getByRole("button", {
+        name: "Copy answer to “Create account — Full name”",
+      }),
+    );
+    await waitFor(() =>
+      expect(writeClipboardText).toHaveBeenLastCalledWith("Sam Sample"),
+    );
+    const posting = within(detail).getByRole("region", { name: "Job posting" });
+    expect(
+      within(posting)
+        .getByRole("button", { name: /^Application form:/u })
+        .getAttribute("title"),
+    ).toBe(pageUrl);
+    expect(within(posting).queryByText("Employer form")).toBeNull();
+  });
+
   it.each([
     ["https://jobs.northfield.test/apply/2", false],
     ["https://jobs.northfield.test/apply/2?source=board", false],
@@ -980,7 +1075,7 @@ describe("Applications", () => {
       await screen.findByRole("button", { name: "Check with AI" });
       const posting = screen.getByRole("region", { name: "Job posting" });
       expect(
-        within(posting).queryByRole("button", { name: /^Employer form:/u }),
+        within(posting).queryByRole("button", { name: /^Application form:/u }),
       ).toBeNull();
       expect(within(posting).queryByTitle(pageUrl)).toBeNull();
       expect(
@@ -1072,7 +1167,7 @@ describe("Applications", () => {
       within(posting).queryByRole("button", { name: /^Apply page:/u }),
     ).toBeNull();
     expect(
-      within(posting).queryByRole("button", { name: /^Employer form/iu }),
+      within(posting).queryByRole("button", { name: /^Application form/iu }),
     ).toBeNull();
     expect(within(posting).getByText("Employer form mirror")).toBeTruthy();
     expect(within(posting).queryByTitle(sighting)).toBeNull();
@@ -1146,7 +1241,7 @@ describe("Applications", () => {
     ).toBeNull();
     const posting = within(detail).getByRole("region", { name: "Job posting" });
     expect(
-      within(posting).getByRole("button", { name: /^Employer form:/u }),
+      within(posting).getByRole("button", { name: /^Application form:/u }),
     ).toBeTruthy();
   });
 
@@ -1507,10 +1602,21 @@ describe("Applications", () => {
         name: "Application to Northfield 2",
       });
       fireEvent.click(await within(detail).findByText("More actions…"));
-      fireEvent.click(
-        within(detail).getByRole("button", { name: "It went through" }),
-      );
-      await screen.findByText("Moved to Applied");
+      if (state === "ready") {
+        fireEvent.click(
+          within(detail).getByRole("button", { name: "It went through" }),
+        );
+        await screen.findByText("Moved to Applied");
+      } else {
+        // Beside Apply by hand, the person's own send is one named control.
+        expect(
+          within(detail).queryByRole("button", { name: "It went through" }),
+        ).toBeNull();
+        fireEvent.click(
+          within(detail).getByRole("button", { name: "I sent it myself" }),
+        );
+        await screen.findByText("Recorded that you sent it yourself");
+      }
       fireEvent.click(
         within(detail).getByRole("button", { name: "It didn’t go through" }),
       );
@@ -1885,6 +1991,35 @@ describe("Applications", () => {
     },
   );
 
+  it("names a running application's AI wait on its card and in its details until the model answers", async () => {
+    applyWrites(ids[1]!, "state = 'running'");
+    const applications = createApplicationStore(store);
+    const [row] = applications.forJobs([ids[1]!]);
+    applications.setModelWait(row!.id, row!.attempt, "reconnecting");
+    const board = await renderBoard();
+    const card = await within(board).findByRole("button", {
+      name: /^Northfield 2/,
+    });
+    expect(card.textContent).toContain("Reconnecting to AI");
+    fireEvent.click(card);
+    const sheet = await screen.findByRole("dialog", {
+      name: "Application details",
+    });
+    await within(sheet).findByText(
+      "An AI request failed. Apply is reconnecting to the AI provider.",
+    );
+    const readDetails = vi.spyOn(window.nestor.jobFinder, "getApplicationDetails");
+    act(() => applications.setModelWait(row!.id, row!.attempt, null));
+    await within(sheet).findByText("Apply is filling in the form.");
+    await waitFor(() =>
+      expect(
+        within(board).getByRole("button", { name: /^Northfield 2/ })
+          .textContent,
+      ).toContain("Filling in the form"),
+    );
+    expect(readDetails).not.toHaveBeenCalled();
+  });
+
   it("offers a bulk move only when the selection includes a hiring stage", async () => {
     const list = renderScreen();
     await within(list).findByText("Northfield 2");
@@ -1992,7 +2127,96 @@ describe("Applications", () => {
       await screen.findByRole("region", { name: "Application to Northfield 2" }),
     );
     expect(await detail.findByRole("button", { name: "Check site" })).toBeTruthy();
-    expect(detail.queryByRole("button", { name: /Apply again|Apply by hand/ })).toBeNull();
+    expect(
+      detail.queryByRole("button", {
+        name: /Apply again|Apply by hand|I sent it myself/,
+      }),
+    ).toBeNull();
+  });
+
+  it("records a stopped application the person sent by hand as their own report, and keeps it after a restart", async () => {
+    const application = createApplicationStore(store).forJobs([ids[1]!])[0]!;
+    createApplicationStore(store).stopByCause(application.id, "person");
+    emptyAnswers = true;
+    const report = vi.fn(() => Promise.resolve(true));
+    Object.assign(window.nestor.jobFinder, { reportApplicationSend: report });
+    const list = renderScreen();
+    fireEvent.click(
+      await within(list).findByRole("button", { name: /^Northfield 2,/ }),
+    );
+    const detail = within(
+      await screen.findByRole("region", { name: "Application to Northfield 2" }),
+    );
+    // Opening the page by hand records nothing and sends nothing.
+    fireEvent.click(await detail.findByRole("button", { name: "Apply by hand" }));
+    expect(browserCommand).toHaveBeenCalledOnce();
+    expect(report).not.toHaveBeenCalled();
+    expect(createApplicationStore(store).getApplication(application.id)?.state).toBe(
+      "stopped",
+    );
+    fireEvent.click(detail.getByRole("button", { name: "I sent it myself" }));
+    await screen.findByText("Recorded that you sent it yourself");
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      id: application.id,
+      sent: true,
+    });
+    expect(window.nestor.jobFinder.sendApplication).not.toHaveBeenCalled();
+    expect(openApplication).not.toHaveBeenCalled();
+
+    // A file prepared before Stop is still accessible. The person's
+    // confirmation establishes delivery, not which document they chose.
+    cleanup();
+    sentResume = {
+      fileName: "Prepared.pdf",
+      available: true,
+      level: "original",
+      provenance: "archived_no_pdf_upload_recorded",
+      matchesPreflightHash: false,
+      textContent: null,
+    };
+    applyWrites(
+      ids[1]!,
+      "state = 'submitted', error = NULL, submitted_at = updated_at",
+    );
+    missingReviewCard = true;
+    const at = new Date().toISOString();
+    receipt = {
+      outcome: "submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: "person_report",
+          kind: "operator_confirmation",
+          observedAt: at,
+          destination: { origin: "https://board.example.test", safePath: "/jobs/2" },
+          artifactRefId: null,
+          summary: "You reported that this application was sent.",
+        },
+      ],
+    } as unknown as ApplicationDetails["receipt"];
+    const restarted = renderScreen();
+    fireEvent.click(
+      await within(restarted).findByRole("button", { name: /^Northfield 2,/ }),
+    );
+    const record = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    const shown = await within(record).findByText(
+      "You reported that this application was sent.",
+    );
+    expect(
+      shown.closest("[data-submission-receipt]")?.getAttribute("data-receipt-basis"),
+    ).toBe("person");
+    expect(record.textContent).not.toMatch(/recorded by the AI|Browser’s note|AI’s note/u);
+    expect(within(record).getByText("Copy prepared by Nestor")).toBeTruthy();
+    expect(record.textContent).toContain("can’t verify which résumé you used");
+    expect(record.textContent).not.toMatch(/no PDF upload recorded/i);
+    expect(
+      within(record).queryByRole("button", {
+        name: /I sent it myself|Apply by hand|Apply again/,
+      }),
+    ).toBeNull();
   });
 
   it("explains a queued application while offline and updates on reconnect", async () => {
@@ -3115,7 +3339,7 @@ describe("the ACTION NEEDED line on an application", () => {
         expect(document.querySelector("[data-submission-receipt]")).toBeNull();
         expect(document.querySelector("[data-attachment-status]")).toBeNull();
         expect(screen.queryByText("What Apply filled in")).toBeNull();
-        expect(screen.queryByText(/^Form recorded on /u)).toBeNull();
+        expect(screen.queryByText(/^Fields recorded for /u)).toBeNull();
         fireEvent.click(
           screen.getByRole("button", { name: "Copy answer to “Email”" }),
         );
@@ -3652,7 +3876,10 @@ describe("the ACTION NEEDED line on an application", () => {
     ).toBeTruthy();
 
     expect(screen.queryByText(/no file upload was requested/i)).toBeNull();
-    expect(screen.getByText("Saved résumé used on the site")).toBeTruthy();
+    const used = screen.getByText("Saved résumé used on the site");
+    expect(used.parentElement?.textContent).toContain("Saved_Profile_CV.pdf");
+    expect(used.parentElement?.textContent).not.toContain("Resume - Northfield.pdf");
+    expect(screen.getByText("Copy prepared by Nestor")).toBeTruthy();
     expect(screen.getByText(/the two files may differ/i)).toBeTruthy();
     expect(screen.queryByText(/no PDF upload recorded/i)).toBeNull();
   });

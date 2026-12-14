@@ -2,6 +2,8 @@ import { ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER, type NeedsYouTask } from "@ne
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const STALE_DAYS = 14;
+export const EMPLOYER_ANSWER_SCOPE =
+  "Nestor can reuse facts about this employer for later jobs there. Choices about a specific role stay with that role.";
 export const plural = (count: number, one: string, many: string) =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
 
@@ -22,14 +24,65 @@ export function eligibilityOption(
     : "Always apply · More steps needed";
 }
 
+/** The kind of requirement a confirmation's waiting group shares. */
+const CONFLICT_KIND: Partial<Record<string, string>> = {
+  work_authorization: "work-permit",
+  residence: "residence",
+  language: "language",
+  place: "location",
+};
+
+/** Where the person changes what "Always apply" turned on. */
+export const ELIGIBILITY_SETTING_PATH = "Settings › Applying";
+
+/**
+ * What "Always apply" does, in the person's words: it continues the waiting
+ * jobs counted on its button (those with the same kind of requirement) and
+ * turns on the Applying setting for every job they pick later.
+ */
 export function eligibilityScopeLine(task: NeedsYouTask): string {
   const group = task.eligibilityContinuation;
-  const picks = group && group.applicationIds.length > 1
-    ? `${plural(group.applicationIds.length, "job", "jobs")} at ${companiesLine(group.companies)}`
-    : "this job";
+  const kind = CONFLICT_KIND[task.askReason?.eligibilityConflict?.kind ?? ""];
+  const label = kind ? `waiting ${kind} job` : "waiting job";
+  const many = group && group.applicationIds.length > 1 ? group : undefined;
   const remaining = group ? group.applicationIds.length - group.ready : 0;
-  return `“Always” covers ${picks} and future jobs you pick.` +
-    (remaining ? ` ${plural(remaining, "job still needs", "jobs still need")} another step.` : "");
+  const notes = [
+    ...(many ? [companiesLine(many.companies)] : []),
+    ...(remaining ? [`${plural(remaining, "needs", "need")} another step`] : []),
+  ];
+  const picks = many
+    ? plural(many.applicationIds.length, label, `${label}s`)
+    : "this job";
+  return `“Always” continues ${picks}${notes.length ? ` (${notes.join("; ")})` : ""}. ` +
+    "Jobs you pick later with any residence, work-permit or language requirement you don’t meet continue too. " +
+    `Change it in ${ELIGIBILITY_SETTING_PATH}.`;
+}
+
+/** The Undo toast after "Always apply". */
+export function eligibilityAlwaysToast(resolved: number) {
+  return {
+    title: `Always apply is on. ${plural(resolved, "waiting job", "waiting jobs")} confirmed.`,
+    description: `Jobs you pick later with a residence, work-permit or language requirement continue too, with your true details. Change it in ${ELIGIBILITY_SETTING_PATH}.`,
+  };
+}
+
+/**
+ * Plain role labels for a list. An internal number is never shown; two
+ * applications that read the same are told apart as "(2)", "(3)".
+ */
+export function distinctRoleLabels(
+  rows: readonly { id: number; parts: readonly string[] }[],
+): Map<number, string> {
+  const labels = new Map<number, string>();
+  const seen = new Map<string, number>();
+  for (const { id, parts } of rows) {
+    if (labels.has(id)) continue;
+    const base = parts.filter(Boolean).join(" · ");
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    labels.set(id, count > 1 ? `${base} (${count})` : base);
+  }
+  return labels;
 }
 
 /** The list view, opened on one item (its full details and every action). */

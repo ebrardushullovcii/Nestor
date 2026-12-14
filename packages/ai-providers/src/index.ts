@@ -50,7 +50,9 @@ export {
 export { modelConversationKeys } from "./model-request-identity";
 export {
   withModelProviderProgress,
+  withModelRequestWait,
   withModelRequestYield,
   withoutModelRequestYield,
   type ModelRequestYieldControl,
+  type ModelRequestWait,
 } from "./model-request-events";

@@ -268,6 +268,33 @@ test("the first pointer gesture in a new document waits for one shared paint", a
   ]);
 });
 
+test("pipelined typing follows the pointer that focused its field, including on the first paint", async () => {
+  const activity = vi.fn();
+  const { transport, page } = await fixture({ onAutomationCommand: activity });
+  const client = await connect(transport);
+  await client.send("Target.setAutoAttach", { autoAttach: true });
+  const session = String(
+    client.messages.find((m) => m.method === "Target.attachedToTarget")?.params?.sessionId,
+  );
+  const native = vi.spyOn(page.contents.debugger, "sendCommand");
+  let paint!: () => void;
+  native.mockReturnValueOnce(new Promise<Record<string, unknown>>((resolve) => {
+    paint = () => resolve({});
+  }));
+  const pressed = client.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 2, y: 3 }, session);
+  const typed = client.send("Input.insertText", { text: "A" }, session);
+  await vi.waitFor(() => expect(activity.mock.calls.filter((args) => args[1])).toHaveLength(2));
+  const before = native.mock.calls.map(([method]) => method);
+  paint();
+  expect((await Promise.all([pressed, typed])).every((reply) => !reply.error)).toBe(true);
+  expect(before).toEqual(["Runtime.evaluate"]);
+  expect(native.mock.calls.map(([method]) => method)).toEqual([
+    "Runtime.evaluate",
+    "Input.dispatchMouseEvent",
+    "Input.insertText",
+  ]);
+});
+
 test("closing the bridge releases pending page claims immediately", async () => {
   const { bridge } = await fixture();
   const pending = bridge.waitForToken("synthetic-claim", 60_000);
@@ -860,5 +887,51 @@ describe("scoped embedded browser transport", () => {
       undefined,
     );
     expect(loading.sendCommand).not.toHaveBeenCalled();
+  });
+
+  test("pointer paint wait wakes the compositor with a scoped frame subscription", async () => {
+    const { transport, page } = await fixture();
+    const beginFrameSubscription = vi.fn();
+    const endFrameSubscription = vi.fn();
+    Object.assign(page.contents, {
+      beginFrameSubscription,
+      endFrameSubscription,
+    });
+    const client = await connect(transport);
+    await client.send("Target.setAutoAttach", { autoAttach: true });
+    const session = String(
+      client.messages.find(
+        (message) => message.method === "Target.attachedToTarget",
+      )?.params?.sessionId,
+    );
+    const native = vi.spyOn(page.contents.debugger, "sendCommand");
+    let finishPaint!: () => void;
+    native.mockReturnValueOnce(
+      new Promise<Record<string, unknown>>((resolve) => {
+        finishPaint = () => resolve({});
+      }),
+    );
+
+    const gesture = Promise.all(
+      ["mouseMoved", "mousePressed", "mouseReleased"].map((type) =>
+        client.send(
+          "Input.dispatchMouseEvent",
+          { type, x: 30, y: 40 },
+          session,
+        ),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(beginFrameSubscription).toHaveBeenCalledTimes(1),
+    );
+    expect(beginFrameSubscription).toHaveBeenCalledWith(
+      true,
+      expect.any(Function),
+    );
+    expect(endFrameSubscription).not.toHaveBeenCalled();
+
+    finishPaint();
+    expect((await gesture).every((reply) => !reply.error)).toBe(true);
+    expect(endFrameSubscription).toHaveBeenCalledTimes(1);
   });
 });

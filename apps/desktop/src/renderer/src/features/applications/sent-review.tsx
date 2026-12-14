@@ -70,6 +70,13 @@ function reviewAnswerText(answer: string): string {
   }
 }
 
+/** The host of the page the run recorded, as its address shows it. */
+function pageHost(url: string | null): string | null {
+  if (!url) return null;
+  const host = URL.parse(url)?.host;
+  return host ? host.replace(/^www\./u, "") : null;
+}
+
 /** The record's sections (`data-record-section`), for the detail's jump links. */
 export type RecordSection = "sent" | "resume" | "letter" | "answers";
 
@@ -86,8 +93,10 @@ function Subheading(props: {
         tabIndex={-1}
       >
         {props.children}
+        {/* A real space, so the heading reads "Recorded answers 26". */}
+        {props.count ? " " : null}
         {props.count ? (
-          <span className="ml-2 font-normal tabular-nums text-foreground-muted">
+          <span className="ml-1.5 font-normal tabular-nums text-foreground-muted">
             {props.count}
           </span>
         ) : null}
@@ -186,6 +195,7 @@ function AttachmentNote({
 
 function ResumeFile(props: {
   resume: SentResume | null | undefined;
+  reportedWithoutSnapshot: boolean;
   attachmentReceipt?: ApplicationAttachmentReceipt | undefined;
   earlierPdfUpload: ApplicationDetails["earlierPdfUpload"];
   id: number;
@@ -208,6 +218,8 @@ function ResumeFile(props: {
   const isVerified =
     displayProvenance === "verified_sent_pdf" ||
     displayProvenance === "verified_sent_docx";
+  const preparedCopy = props.reportedWithoutSnapshot && available && !isVerified;
+  const siteCopy = attachmentReceipt?.mode === "stored_profile" && !isVerified;
   async function act(action: "open" | "reveal") {
     setBusy(action);
     try {
@@ -242,6 +254,12 @@ function ResumeFile(props: {
       data-resume-provenance={displayProvenance}
     >
       <Subheading>Resume</Subheading>
+      {siteCopy ? (
+        <div className="grid gap-1">
+          <p className="font-medium">Saved résumé used on the site</p>
+          <AttachmentNote receipt={attachmentReceipt} />
+        </div>
+      ) : null}
       {/* A quiet well, not a third box: the panel is the only frame. */}
       <div className="grid min-w-0 gap-3 rounded-(--radius-field) bg-(--surface-well) p-3">
         <div className="flex min-w-0 items-start gap-3">
@@ -274,17 +292,21 @@ function ResumeFile(props: {
               className="justify-self-start text-left"
               tone={isVerified ? "positive" : "neutral"}
             >
-              {attachmentReceipt?.mode === "stored_profile" && available && !isVerified
-                ? "Saved résumé used on the site"
+              {preparedCopy || (siteCopy && available)
+                ? "Copy prepared by Nestor"
                 : resumeProvenanceLabel(displayProvenance, isWordFile)}
             </StatusBadge>
             {props.attachment ? (
               <AttachmentEvidence file={props.attachment} />
             ) : null}
-            <AttachmentNote receipt={attachmentReceipt} />
-            {attachmentReceipt?.mode === "stored_profile" && available && !isVerified ? (
+            {!siteCopy ? <AttachmentNote receipt={attachmentReceipt} /> : null}
+            {preparedCopy ? (
               <p className="text-xs text-foreground-soft">
-                Nestor archived your selected file. The site used its own saved copy, so the two files may differ.
+                You confirmed the application was sent. Nestor can’t verify which résumé you used.
+              </p>
+            ) : siteCopy && available ? (
+              <p className="text-xs text-foreground-soft">
+                The site used its saved résumé. The two files may differ.
               </p>
             ) : resume &&
             "matchesPreflightHash" in resume &&
@@ -416,6 +438,29 @@ function CoverLetter(props: { text: string }) {
   );
 }
 
+/** An internal key such as `profile.workArrangement`, with no words around it. */
+const INTERNAL_KEY = /^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)*$/u;
+
+/**
+ * The recorded source in words. Known fact keys get their profile names; any
+ * other bare internal key is spelled out ("profile work arrangement") rather
+ * than shown in camelCase. Anything else is kept exactly as recorded.
+ */
+function readableSource(
+  answer: ApplicationReviewAnswer,
+  details: ApplicationDetails,
+): string {
+  const source =
+    formatReviewGrounding([answer.source], answer.source, details)[0] ??
+    formatReviewLabel(answer.source, answer.source, details);
+  if (!INTERNAL_KEY.test(source) || !/[.A-Z_]/u.test(source)) return source;
+  return source
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .replace(/[._-]+/gu, " ")
+    .toLowerCase()
+    .trim();
+}
+
 /**
  * Where the record says an answer came from, in the run's own words. A stored
  * profile fact or saved answer the run cited reads "based on …". An answer
@@ -427,7 +472,7 @@ function answerAttribution(
   answer: ApplicationReviewAnswer,
   details: ApplicationDetails,
 ): string {
-  const source = formatReviewLabel(answer.source, answer.source, details);
+  const source = readableSource(answer, details);
   const storedSource =
     !answer.written &&
     (answer.sourceId?.startsWith("profile.") ||
@@ -462,15 +507,20 @@ function AnswerRow(props: {
       <dt className="text-foreground-soft">{question}</dt>
       <dd className="relative whitespace-pre-wrap break-words text-foreground">
         {text}
-        {/* Profile details to copy are introduced as coming from the profile. */}
+        {/* Profile details to copy are introduced as coming from the profile.
+            Real spaces keep the value and its source apart when read aloud. */}
         {props.profileOnly ? null : (
-          <span
-            className="ml-2 text-xs text-foreground-muted"
-            data-answer-source
-          >
-            {answerAttribution(answer, details)}
-          </span>
+          <>
+            {" "}
+            <span
+              className="ml-1.5 text-xs text-foreground-muted"
+              data-answer-source
+            >
+              {answerAttribution(answer, details)}
+            </span>
+          </>
         )}
+        {groundedIn.length > 0 ? " " : null}
         {groundedIn.length > 0 ? (
           <span className="block text-xs text-foreground-muted">
             Based on {groundedIn.join(" · ")}
@@ -514,6 +564,15 @@ function RecordedAnswers({
         reviewAnswerText(item.answer),
     )
     .join("\n\n");
+  // The run records every field it filled on the site's pages, which on a
+  // job board can include signing up and the board's own profile.
+  const recordedFieldsNote = (
+    <p className="text-xs text-foreground-soft" data-recorded-fields-note>
+      Fields Apply recorded on the site’s pages for this job. They can include
+      account sign-up and site profile fields, not only answers sent to the
+      employer.
+    </p>
+  );
   return (
     <section
       aria-label="Recorded answers"
@@ -540,6 +599,7 @@ function RecordedAnswers({
           >
             Recorded answers
           </Subheading>
+          {recordedFieldsNote}
           {answers.length > 3 ? (
             <label className="relative min-w-0">
               <Search
@@ -557,7 +617,9 @@ function RecordedAnswers({
             </label>
           ) : null}
         </>
-      ) : null}
+      ) : (
+        recordedFieldsNote
+      )}
       {!matching.length ? (
         <p role="status" className="py-2 text-sm text-foreground-soft">
           No matching answers.
@@ -1045,10 +1107,23 @@ export function SentReview(props: { details: ApplicationDetails }) {
     </div>
   ) : null;
 
+  // The job the fields were recorded for, and the host of the page the run
+  // recorded them on. The card's site label names the employer, which need
+  // not be the site that showed the form (a job board, say).
+  const { title, company } = props.details.application;
+  const recordedHost = card ? pageHost(card.pageUrl) : null;
   const filledLine =
     card && hasFormContent ? (
-      <p className="text-xs text-foreground-soft">
-        {`Form recorded on ${card.siteLabel} · ${formatWhen(card.preparedAt)}`}
+      <p className="text-xs text-foreground-soft" data-fields-recorded-for>
+        {[
+          `Fields recorded for ${
+            title.trim() && company.trim()
+              ? `${title} at ${company}`
+              : title.trim() || company.trim() || "this job"
+          }`,
+          recordedHost ? ` on ${recordedHost}` : "",
+          ` · ${formatWhen(card.preparedAt)}`,
+        ].join("")}
       </p>
     ) : null;
 
@@ -1192,11 +1267,17 @@ export function SentReview(props: { details: ApplicationDetails }) {
           </p>
         ) : null}
         {filledLine}
+        {card?.intendedEmail ? (
+          <p className="min-w-0 break-words text-xs text-foreground-soft">
+            Intended email for this application · {card.intendedEmail}
+          </p>
+        ) : null}
       </div>
       <ResumeFile
         key={`${props.details.application.id}:${resume?.provenance ?? "none"}:${resume?.fileName ?? ""}`}
         attachmentReceipt={card?.attachmentReceipt}
         attachment={resumeAttachment}
+        reportedWithoutSnapshot={!card && !!receipt && receiptBasis(receipt) === "person"}
         id={props.details.application.id}
         resume={resume}
         earlierPdfUpload={props.details.earlierPdfUpload}

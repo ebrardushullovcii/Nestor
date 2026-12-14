@@ -14,6 +14,9 @@ import {
   serializeApplicationAuthorityDecisionPolicyForDigest,
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { ExecuteApplicationFlowInput } from "@nestor/browser-runtime";
 import type { ApplyPageSession, RawApplyPage } from "@nestor/contracts";
@@ -26,6 +29,7 @@ import {
   buildApplyReviewCard,
   createApplyFormPreparer as createProductionApplyFormPreparer,
   mergeApplyReviewCards,
+  originalProfileResume,
   resolveApplicationDocumentMimeType,
   resolveApplicationPreparationTarget,
   resolveApplySiteLabel,
@@ -1190,6 +1194,7 @@ describe("the review card shown before you press send", () => {
     const longNote = `Resume line: ${"x".repeat(400)}`;
     const card = buildApplyReviewCard({
       preparedAt: "2026-09-14T10:05:00.000Z",
+      intendedEmail: "contact@example.test",
       siteLabel: "Fixture Board",
       result: {
         outcome: "prepared",
@@ -1232,6 +1237,7 @@ describe("the review card shown before you press send", () => {
       },
     });
 
+    expect(card.intendedEmail).toBe("contact@example.test");
     expect(card.letter?.groundedIn).toHaveLength(10);
     expect(card.letter?.groundedIn[0]).toBe(longNote);
     expect(card.answers[0]?.groundedIn[0]).toBe(longNote);
@@ -1898,6 +1904,35 @@ describe("a real application form reaching the record", () => {
 });
 
 describe("toApplyDocuments", () => {
+  test("keeps a board's original CV separate from the selected application export and reads verified bytes only on upload", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "application-profile-document-"));
+    try {
+      const input = executionInput();
+      const base = input.profile.baseResume;
+      expect(originalProfileResume(base)).toBeUndefined();
+      const storagePath = join(dir, "original.pdf");
+      const bytes = Buffer.from("Synthetic original document");
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      const original = originalProfileResume({
+        ...base, storagePath, fileName: "folder/original.pdf", sha256: digest,
+      });
+      const documents = toApplyDocuments(input, original);
+      expect(documents.map(file => file.fileName)).toEqual([
+        input.resumeArtifact.fileName, "original.pdf",
+      ]);
+      expect(documents[0]?.id).toBe(`document_resume_${input.resumeArtifact.id}`);
+      expect(documents[1]).toMatchObject({ kind: "resume", mimeType: "application/pdf", sha256: digest });
+      await writeFile(storagePath, bytes);
+      expect(Buffer.from(await original!.loadBytes())).toEqual(bytes);
+      await writeFile(storagePath, "Something different");
+      await expect(original!.loadBytes()).rejects.toThrow("Original resume changed");
+      input.resumeArtifact.source = "original_upload";
+      expect(toApplyDocuments(input, original)).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("keeps the kind of the person's own files so a saved cover letter counts as available", () => {
     const documents = toApplyDocuments({
       resumeArtifact: {

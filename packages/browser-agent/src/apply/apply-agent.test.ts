@@ -10154,6 +10154,32 @@ test("receiptOnly check refuses waiting outcome, fresh submit_application, and v
   );
 });
 
+test.each([
+  ["https://apply.example.test/status?private=value", true],
+  ["https://mail.example.test/inbox", false],
+])("a receipt check attributes only the employer's own address, even on a retained primary page at %s", async (url, onSite) => {
+  const save = vi.fn<NonNullable<ApplyAgentConfig["saveAttemptProgress"]>>();
+  const input = config(page({ url, controls: [], actions: [] }), {
+    receiptOnly: true,
+    saveAttemptProgress: save,
+    priorUncertainSendIds: ["earlier"],
+  });
+  input.application.applicationOrigin = "https://apply.example.test";
+  input.application.startingUrl = url;
+  const claim = { channel: "employer_site", result: "inconclusive" };
+  await runApplyAgent(input, model([
+    { name: "record_send_investigation", args: claim },
+    { name: "record_send_investigation", args: { channel: "mailbox", result: "no_receipt_observed" } },
+    done,
+  ]));
+  expect(save.mock.calls.at(-1)?.[0].investigations).toEqual([
+    onSite
+      ? { ...claim, observedPage: { origin: "https://apply.example.test", safePath: "/status" } }
+      : claim,
+    { channel: "mailbox", result: "no_receipt_observed" },
+  ]);
+});
+
 test("seeds repeating unsettled-send facts from priorUncertainSendIds and instructs record_send_outcome until settled", async () => {
   const input = config(page(), {
     priorUncertainSendIds: ["prior-uncertain-1"],
@@ -19434,6 +19460,32 @@ test("Apply records a reusable profile before Send and distinguishes a saved boa
   const prompt=JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[0]);
   expect(prompt).toContain("record_site_profile");
   expect(prompt).toContain("every supplied work entry");
+});
+
+test("Apply retains a stable profile path when the model chooses the open page", async () => {
+  const save = vi.fn(() => true);
+  const source = page({
+    url: "https://example.test:8088/candidate/edit?from=application#saved",
+    bodyText: "Profile saved",
+    controls: [],
+  });
+  const input = config(source, {
+    siteProfile: { label: "Job board", url: "https://example.test:8088/", save },
+  });
+  const report = {
+    account: "created",
+    profile: "saved",
+    resume: "uploaded",
+    summary: "Your profile is ready.",
+    updatedFields: ["Work history", "Resume"],
+    remaining: [],
+    profileUrl: "current_page",
+  };
+  await runApplyAgent(input, model([{ name: "record_site_profile", args: report }, done]));
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    ...report,
+    profileUrl: "https://example.test:8088/candidate/edit",
+  });
 });
 
 test("a partial Apply report cannot retain an unvisited link or cause a send", async () => {

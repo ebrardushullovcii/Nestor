@@ -8,6 +8,7 @@ import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
 } from "@nestor/contracts";
 import { aiAccessWait } from "@renderer/features/applications/ai-access-wait";
+import { MODEL_WAIT_WORDS } from "@renderer/features/applications/tracker-format";
 
 import {
   EXCLUSION_KIND_LABEL,
@@ -350,6 +351,11 @@ export function toActivityItems(
       };
     } else if (effectiveState === "queued") {
       words = queuedWork(feed, offline, false);
+    } else if (effectiveState === "running" && application.modelWait) {
+      words = {
+        ...APPLICATION_WORDS.running,
+        detail: MODEL_WAIT_WORDS[application.modelWait].detail,
+      };
     }
     items.push({
       id: `application:${application.id}:${application.state}:${application.at}`,

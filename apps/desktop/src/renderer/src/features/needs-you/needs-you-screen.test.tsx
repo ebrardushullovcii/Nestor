@@ -1982,6 +1982,48 @@ it("keeps the AI account's card live through the store and says nothing else wai
   expect(await screen.findByText("You're all caught up")).toBeTruthy();
 });
 
+// A finished job site setup left the person a step: one item in All items,
+// apart from application tasks, with a way to that site's card.
+it("lists a job site setup step once in All items and says nothing else waits", async () => {
+  const { run } = window.nestor.needsYou as {
+    run: (name: string, input: unknown) => Promise<unknown>;
+  };
+  const step = {
+    siteId: 42,
+    label: "Board B",
+    kind: "details" as const,
+    instruction: "Add your national ID on the site; it isn't in your profile.",
+    reportedAt: "2026-12-14T09:05:00.000Z",
+  };
+  window.nestor.needsYou.run = (async (name: string, input: unknown) => {
+    const value = await run(name, input);
+    if (name === "needs_you_counts")
+      return { ...(value as object), siteProfileSteps: [step] };
+    if (name === "list_needs_you")
+      return {
+        ...(value as { counts: object }),
+        counts: {
+          ...(value as { counts: object }).counts,
+          siteProfileSteps: [step],
+        },
+      };
+    return value;
+  }) as typeof window.nestor.needsYou.run;
+  show();
+  expect(
+    await screen.findByRole("heading", { name: "A job site setup needs you" }),
+  ).toBeTruthy();
+  await screen.findByText("1 item needs you");
+  expect(screen.getByRole("button", { name: "All items 1" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Workbench 1" })).toBeTruthy();
+  expect(screen.getByText(step.instruction)).toBeTruthy();
+  expect(screen.getByText("Nothing else needs you")).toBeTruthy();
+  expect(screen.queryByText("You're all caught up")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Open Board B in Job sites" }),
+  ).toBeTruthy();
+});
+
 it("renders multi-sentence CAPTCHA handoff instructions once and keeps Open in browser beside Check again", async () => {
   const handoff =
     "A CAPTCHA challenge on Firstup's Greenhouse page stopped submission after Nestor filled the form. Open the page in Nestor's browser, solve the CAPTCHA, and confirm the form is ready. Then press Check again.";
@@ -2782,7 +2824,7 @@ it("opens on the workbench with Answer once, Browser steps and Write or upload, 
     name: "What is your notice period?",
   });
   expect(card.textContent).toMatch(
-    /2 applications ready to queue · Employer [01], Employer [01]/u,
+    /Continues 2 applications · Employer [01], Employer [01]/u,
   );
   expect(
     within(card)
@@ -2843,6 +2885,15 @@ it("counts cards the way the Workbench shows them and holds back a click on a ca
     name: "Answer for one employer",
   });
   expect(within(employer).getAllByRole("article")).toHaveLength(2);
+  // Plain labels: no internal application numbers, no role chooser promised.
+  expect(employer.textContent).not.toMatch(/#\d/u);
+  expect(employer.textContent).not.toMatch(/roles you choose/u);
+  expect(employer.textContent).toContain("reuse facts about this employer");
+  expect(employer.textContent).toContain("Choices about a specific role stay with that role.");
+  expect(employer.textContent).not.toMatch(/Only for Employer/u);
+  expect(
+    screen.getByRole("button", { name: /^For one employer \d+$/u }),
+  ).toBeTruthy();
   expect(screen.queryByRole("region", { name: "Write or upload" })).toBeNull();
   // Five raw items, four cards holding up three applications: the badge,
   // the Workbench tab and its header all say four.
@@ -3281,6 +3332,8 @@ it("requires a role or employer before a scoped answer and keeps the other compa
     name: "Acme · All 2 waiting roles",
   });
   expect(within(picker).getAllByRole("option")).toHaveLength(5);
+  for (const option of within(picker).getAllByRole("option"))
+    expect(option.textContent).not.toMatch(/#\d/u);
   fireEvent.change(picker, { target: { value: company.value } });
   fireEvent.change(within(card).getByRole("textbox"), {
     target: { value: "Two weeks" },
@@ -4244,11 +4297,9 @@ it("starts a question no model labeled on the employer that asked it, says where
       .getAttribute("aria-pressed"),
   ).toBe("true");
   expect(
-    (
-      card.getByRole("combobox", {
-        name: "Company or role",
-      }) as HTMLSelectElement
-    ).selectedOptions[0]?.textContent,
+    card.getByRole<HTMLSelectElement>("combobox", {
+      name: "Company or role",
+    }).selectedOptions[0]?.textContent,
   ).toMatch(/^Employer 0 · Engineer 0/u);
   expect(
     card.getByText(
@@ -4338,7 +4389,15 @@ it("renders eligibility-conflict counts, continues matching picks only, and supp
   expect(card0.getByText(/I have a work permit for Portugal only/u)).toBeTruthy();
   expect(card0.queryByText(/Only for Employer 0/u)).toBeNull();
   expect(card0.getAllByRole("button", { name: /^Skip/u })).toHaveLength(1);
-  expect(card0.getByText(/covers 2 jobs at Employer 0, Employer 2 and future jobs you pick/u)).toBeTruthy();
+  expect(
+    card0.getByText(
+      "“Always” continues 2 waiting work-permit jobs (Employer 0, Employer 2). " +
+        "Jobs you pick later with any residence, work-permit or language requirement you don’t meet continue too. " +
+        "Change it in Settings › Applying.",
+    ),
+  ).toBeTruthy();
+  // Eligibility decisions are choices about applying, not employer answers.
+  expect(screen.queryByRole("button", { name: /^For one employer/u })).toBeNull();
   expect(within(screen.getByRole("article", { name: prompt1 })).getByRole("button", {
     name: "Always apply · Continue 1 job",
   })).toBeTruthy();
@@ -4375,6 +4434,15 @@ it("renders eligibility-conflict counts, continues matching picks only, and supp
       preferences.settings.read().aiBehavior ?? {},
     ).applying.eligibilityConflictBehavior,
   ).toBe("always_apply");
+  // The toast names the breadth and where to change it.
+  expect(
+    await screen.findByText("Always apply is on. 2 waiting jobs confirmed."),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      /Jobs you pick later with a residence, work-permit or language requirement continue too, with your true details\. Change it in Settings › Applying\./u,
+    ),
+  ).toBeTruthy();
 
   // Undo reverts the setting and reopens both work-permit choices.
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));

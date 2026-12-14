@@ -395,6 +395,7 @@ function ApplyActions(props: {
     | "retry"
     | "send"
     | "sent"
+    | "own_send"
     | "not_sent"
     | "check_ai"
     | "reopen"
@@ -478,6 +479,14 @@ function ApplyActions(props: {
     canRetry
       ? props.applyUrl
       : null;
+  // After Apply stopped or failed without a send, the person may finish on
+  // the employer's site themselves. Their report is recorded as theirs
+  // (an operator confirmation), never as Apply's send, and nothing is sent.
+  // An unconfirmed earlier send keeps its own checking controls instead.
+  const canReportOwnSend =
+    (application.state === "failed" || application.state === "stopped") &&
+    canRetry &&
+    canSettle;
   // A line only leads a handoff (needs you, or an unconfirmed send), and
   // both always offer an action below it.
   // A send recorded as confirmed can be reopened for checking when the
@@ -526,8 +535,8 @@ function ApplyActions(props: {
     }
   };
 
-  const settle = async (sent: boolean) => {
-    setBusy(sent ? "sent" : "not_sent");
+  const settle = async (sent: boolean, ownSend = false) => {
+    setBusy(ownSend ? "own_send" : sent ? "sent" : "not_sent");
     try {
       const report =
         (unconfirmed && window.nestor.jobFinder.resolveUncertainSend) ||
@@ -538,12 +547,18 @@ function ApplyActions(props: {
       });
       showToast(
         done
-          ? sent
-            ? { title: "Moved to Applied", tone: "success" }
-            : {
-                title: "Marked as not sent",
+          ? ownSend
+            ? {
+                title: "Recorded that you sent it yourself",
+                description: "Moved to Applied. Nestor didn’t send anything.",
                 tone: "success",
               }
+            : sent
+              ? { title: "Moved to Applied", tone: "success" }
+              : {
+                  title: "Marked as not sent",
+                  tone: "success",
+                }
           : { title: "It had already moved on.", tone: "warning" },
       );
     } catch (error) {
@@ -798,6 +813,19 @@ function ApplyActions(props: {
             Apply by hand
           </Button>
         ) : null}
+        {canReportOwnSend ? (
+          <Button
+            disabled={busy !== null}
+            onClick={() => void settle(true, true)}
+            pending={busy === "own_send"}
+            size="toolbar"
+            title="Record that you sent this application yourself on the employer’s site. Nestor won’t send anything."
+            variant="outline"
+          >
+            <Check aria-hidden />
+            I sent it myself
+          </Button>
+        ) : null}
         {unconfirmed ? (
           <>
             {canCheck ? (
@@ -908,16 +936,19 @@ function ApplyActions(props: {
           contentClassName="flex flex-wrap gap-2 pl-7.5"
           summary="More actions…"
         >
-          <Button
-            disabled={busy !== null}
-            onClick={() => void settle(true)}
-            pending={busy === "sent"}
-            size="toolbar"
-            variant="outline"
-          >
-            <Check aria-hidden />
-            It went through
-          </Button>
+          {/* "I sent it myself" above already records the person's send. */}
+          {canReportOwnSend ? null : (
+            <Button
+              disabled={busy !== null}
+              onClick={() => void settle(true)}
+              pending={busy === "sent"}
+              size="toolbar"
+              variant="outline"
+            >
+              <Check aria-hidden />
+              It went through
+            </Button>
+          )}
           <Button
             disabled={busy !== null}
             onClick={() => void settle(false)}

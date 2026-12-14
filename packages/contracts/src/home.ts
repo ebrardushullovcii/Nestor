@@ -91,6 +91,8 @@ export interface HomeSummary {
     questions: number;
     signIns: number;
     signInSites: number;
+    /** Personal actions requested by job-site profile setup. */
+    siteProfiles?: number;
     checks: number;
     applicationHandoffs: number;
   };

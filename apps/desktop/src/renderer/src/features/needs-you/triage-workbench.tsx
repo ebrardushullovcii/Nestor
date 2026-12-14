@@ -37,9 +37,11 @@ import { AnswerTogether } from "./answer-together";
 import { PageGroup, useOpenPageTasks } from "./page-steps";
 import {
   DAY_MS,
+  EMPLOYER_ANSWER_SCOPE,
   STALE_DAYS,
   STEP_TITLE,
   companiesLine,
+  eligibilityAlwaysToast,
   plural,
 } from "./triage-format";
 
@@ -66,7 +68,9 @@ function units(triage: NeedsYouTriage) {
     waiting: item.waiting,
     closed: item.closed,
     antiBot: item.antiBot,
-    roleSpecific: item.bucket === "write_upload",
+    // An eligibility decision is a choice about applying, not an answer.
+    roleSpecific:
+      item.bucket === "write_upload" && !isEligibilityChoice(item),
     stale: stale(item.task.openedAt, now),
   }));
   return [...answer, ...items];
@@ -112,7 +116,7 @@ export const CARD_SETTLE_MS = 500;
 const QUICK = [
   { key: "antiBot", label: "Site checks" },
   { key: "closed", label: "Closed" },
-  { key: "roleSpecific", label: "Role-specific" },
+  { key: "roleSpecific", label: "For one employer" },
   { key: "stale", label: `Older than ${STALE_DAYS} days` },
 ] as const;
 
@@ -345,7 +349,7 @@ export function TriageWorkbench(props: {
             ? answer === ELIGIBILITY_CONFLICT_SKIP_ANSWER
               ? "Skipped this job."
               : answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
-                ? `Confirmed for ${plural(result.resolved, "job", "jobs")} and future jobs you pick.`
+                ? eligibilityAlwaysToast(result.resolved)
                 : "Confirmed for this job."
             : result.queued
               ? `Saved. ${plural(result.queued, "application queued", "applications queued")}.`
@@ -605,7 +609,7 @@ export function TriageWorkbench(props: {
       {employerChoices.length ? (
         <Bucket
           count={employerChoices.length}
-          description="Questions one employer asked. Your answer goes only to the roles you choose there."
+          description={EMPLOYER_ANSWER_SCOPE}
           title="Answer for one employer"
         >
           {employerChoices.map(writeCard)}

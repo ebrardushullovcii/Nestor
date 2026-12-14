@@ -74,17 +74,17 @@ const eligibilityConflictBehaviorOptions: readonly ChoiceCardOption<EligibilityC
     {
       id: "ask_once",
       label: "Ask me once",
-      detail: "Confirm once per job when the form accepts your accurate details.",
+      detail: "Ask in Needs you before applying to each job.",
     },
     {
       id: "always_apply",
       label: "Always apply",
-      detail: "Apply to jobs you pick using your real, accurate details.",
+      detail: "Apply anyway, giving employers your true details.",
     },
     {
       id: "skip",
       label: "Skip",
-      detail: "Skip jobs with a hard residence, permit, or language conflict.",
+      detail: "Don’t apply to these jobs.",
     },
   ];
 
@@ -386,9 +386,10 @@ export function SettingsApplyingWritingSection(props: {
           value={draft.applying.eligibilityConflictBehavior}
         />
         <p className="text-(length:--text-small) leading-5 text-muted-foreground">
-          Applies only to jobs you select when the form accepts your real
-          details. Answers to employers stay accurate. A low fit score is never
-          an eligibility conflict, and Daily run selection is unchanged.
+          A conflict is a residence, work-permit or language requirement you
+          don’t meet. This covers jobs you pick yourself when the form accepts
+          your true details. Daily run picks don’t change, and a low fit score
+          never counts. Choosing “Always apply” in Needs you turns this on.
         </p>
       </Field>
       <div

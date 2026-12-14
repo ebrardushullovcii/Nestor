@@ -63,7 +63,7 @@ Distinguish how the person gained access from the final signed-in state. If this
 Complete missing fields and update clearly outdated details from the person's saved facts, original CV and applicable answers. Respect answer scope. Drafts, unconfirmed suggestions and job preferences are not personal facts. Never invent facts. Preserve accurate entries, richer manual edits, unrelated files and privacy choices. Leave uncertain conflicts for review. Use only the supplied original CV for the profile. Never tailor or generate a document. Check for an existing copy before uploading. Review imported fields for errors before saving. If the file or an optional answer is absent, continue with the rest.
 Use fill_profile_fields for independent visible text fields together, including work history. Use the dedicated account tools for passwords. After a redraw, use the new controls. Save and inspect what the site retained. An upload attempt does not prove the file was saved.
 Report account, profile and CV independently. If required details or requested edits remain unresolved, mark the profile partial and list those steps in remaining. An invitation to review and optional fields without supplied facts are not blockers. If complete, return remaining: [] and put any optional note in summary. Use a short sentence or two. List readable field labels for confirmed changes. Leave the relevant page open.
-Ask for help only for missing personal facts or secrets, actions the person reserved, or a step that still needs them after a real attempt. For a manual step, use finish with instructions in remaining. Report app failures as errors. Never include private mail, codes, credentials, tokens, local paths or raw page text in the report. Keep links out of prose. For profileUrl use a stable path you viewed on this job site that takes the person back to their saved profile or review page. It can require ordinary sign-in. Omit private data, query and fragment. Use null for an account redirect, verification or login link, a temporary editor, or if unsure.`;
+Ask for help only for missing personal facts or secrets, actions the person reserved, or a step that still needs them after a real attempt. When only the person can complete a required step, name the missing field or step in remaining and give one short action in personStep in finish. Both appear together on the site card. The action also appears in Needs you. For example, if a required phone number is missing from their records, use ["Phone number"] and "Add your phone number on the open profile page." Keep explanations in summary. Leave personStep empty (null) for reviews, optional details or software errors. Report app failures as errors. Never include private mail, codes, credentials, tokens, local paths or raw page text in the report. Keep links out of prose. For profileUrl use "current_page" while viewing the saved profile or its review page, or the full address of another stable profile page you viewed here. It can require ordinary sign-in. Omit private data, query and fragment. Use null for an account redirect, verification or login link, a temporary editor, or if unsure.`;
 
 function describePage(page: ApplyFormObservation): string {
   if (isVerificationMailboxUrl(page.url)) {
@@ -275,6 +275,7 @@ export async function runSiteProfileAgent(
           customInstructions: site.customInstructions,
           signInState: site.signInState,
           previousReport: site.siteProfile?.report,
+          previousIntendedEmail: site.siteProfile?.intendedEmail,
         },
         intendedEmail: input.intendedEmail,
         profile: personal,
@@ -311,7 +312,10 @@ export async function runSiteProfileAgent(
           ...page.tools,
           profileEditsTool(page),
           uploadTool(hands, page, resume),
-          siteProfileReportTool(() => page.state.visitedUrls),
+          siteProfileReportTool({
+            currentUrl: () => page.state.observation?.url,
+            visitedUrls: () => page.state.visitedUrls,
+          }),
         ],
         signal,
         staleToolResultChars: null,

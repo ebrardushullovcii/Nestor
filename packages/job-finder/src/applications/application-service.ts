@@ -6,7 +6,9 @@ import {
   getRejectedModelRequest,
   isAiProviderAccessMessage,
   parseUsageSiteId,
+  withModelRequestWait,
   withModelUsageContext,
+  type ModelRequestWait,
   withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
@@ -159,6 +161,7 @@ import {
   buildApplyReviewCard,
   createApplyFormPreparer,
   mergeApplyReviewCards,
+  originalProfileResume,
   resumeDocumentLabel,
   scopeReviewCardToSameOrigin,
 } from "../internal/agent-application-preparation";
@@ -969,7 +972,7 @@ export const PERSON_SEND_INSTRUCTION =
  * in a second tab) and settles the existing sendCallId without re-submitting.
  */
 export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
-  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Check the retained application page if open and the employer's portal or applied list. If that leaves delivery unclear, check for this posting in the person's signed-in mailbox in a separate tab (Gmail at https://mail.google.com/mail/u/0/). Call record_send_investigation separately for each source. Report unavailable if a source cannot be accessed. Never record mailbox queries, subjects, message text or verification codes. Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
+  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Check the retained application page if open and the employer's portal or applied list. If that leaves delivery unclear, check for this posting in the person's signed-in mailbox in a separate tab (Gmail at https://mail.google.com/mail/u/0/). Call record_send_investigation on each source before leaving it. Use inconclusive when a page loads but delivery status is unclear, unavailable only when you cannot access the source. Never record mailbox queries, subjects, message text or verification codes. Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
 
 /**
  * An apply link that is not a web page, told to the run as a fact. No tab
@@ -1045,6 +1048,31 @@ export function jobFitFactsInstruction(
 
 export function createApplicationService(deps: ApplicationServiceDeps) {
   const { jobs, applications, browser } = deps;
+  /**
+   * Shows what Apply's AI request is waiting on while it fills in a form,
+   * and nothing once the model answers, the run ends or it is stopped.
+   */
+  const observeModelWait = async <T>(
+    row: { id: number; attempt: number },
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    let ended = false;
+    const report = (wait: ModelRequestWait | null) => {
+      try {
+        applications.setModelWait(row.id, row.attempt, wait);
+      } catch {
+        // A status line cannot change the run.
+      }
+    };
+    try {
+      return await withModelRequestWait((wait) => {
+        if (!ended) report(wait);
+      }, work);
+    } finally {
+      ended = true;
+      report(null);
+    }
+  };
   let sharedHttpPageReader: ReadDiscoveryPostingPage | null =
     deps.readHttpPage ?? null;
   const getHttpPageReader = (): ReadDiscoveryPostingPage => {
@@ -1667,16 +1695,33 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     return siteId ? createJobSitesStore(jobs).get(siteId) : null;
   }
 
-  function siteProfileFor(site: JobSite | null, artifact: ApplicationResumeArtifact, signal: AbortSignal) {
+  function siteProfileFor(
+    site: JobSite | null,
+    artifact: ApplicationResumeArtifact,
+    profile: CandidateProfile,
+    signal: AbortSignal,
+  ) {
     if (!site) return undefined;
+    const original = artifact.source === "original_upload"
+      ? undefined
+      : originalProfileResume(profile.baseResume);
     return {
       label: site.label,
       url: site.url,
-      save: (report: JobSiteProfileReport) => {
+      original,
+      save: (report: JobSiteProfileReport, uploadedDocumentId?: string) => {
         signal.throwIfAborted();
+        const originalFileName =
+          original && uploadedDocumentId === original.id
+            ? original.fileName
+            : artifact.source === "original_upload" &&
+                (!uploadedDocumentId || uploadedDocumentId === `document_resume_${artifact.id}`)
+              ? artifact.fileName
+              : null;
         return Boolean(createJobSitesStore(jobs).recordSiteProfile(site.id, site.url, {
           during: "application",
-          originalFileName: artifact.source === "original_upload" ? artifact.fileName : null,
+          intendedEmail: intendedAccountEmail(profile),
+          originalFileName,
           report,
         }));
       },
@@ -1704,6 +1749,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         "Earlier job-board profile report, for context only. Check which site, account, role and resume are actually shown. A saved profile does not establish a submission. " +
         JSON.stringify({
           site: site.label, url: site.url, reportedAt: siteProfile.reportedAt,
+          previousIntendedEmail: siteProfile.intendedEmail,
           reviewedAt: siteProfile.reviewedAt, originalFileName: siteProfile.originalFileName,
           report: siteProfile.report,
         }),
@@ -3175,7 +3221,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           },
           () =>
             withTraceScope({ runId: identity.resultId }, () =>
-              usageRecorder.run(() => browser.executeApplicationFlow(...args)),
+              usageRecorder.run(() =>
+                observeModelWait(row, () =>
+                  browser.executeApplicationFlow(...args),
+                ),
+              ),
             ),
         );
     const earlierStep = previous?.execution.stepReceipts?.findLast(
@@ -3204,6 +3254,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           finalUrl: prePress.observation.pageUrl,
         },
         siteLabel: job.company,
+        intendedEmail: intendedAccountEmail(profile),
         preparedAt,
       });
       const scopedRetained = retainedReview
@@ -3451,7 +3502,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           shouldRetainFailedApplicationPage,
           canReclaimWaitingPage,
           prepareApplicationForm: createApplyFormPreparer({
-            siteProfile: siteProfileFor(sourceSite, artifact, signal),
+            siteProfile: siteProfileFor(sourceSite, artifact, profile, signal),
             history: applications.history(),
             relatedPostings: job.relatedPostings,
             onProgress: () => {
@@ -3460,7 +3511,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             },
             reusableAnswers: initialAnswers,
             openNeedsYouQuestions: applications.needsYou.openQuestions(),
-            earlierQuestionAnswers,
+            earlierQuestionAnswers: [
+              ...applications.needsYou.earlierEmployerAnswers(row.id, origin),
+              ...earlierQuestionAnswers,
+            ],
             pendingQuestions: openQuestions.map(({ fieldKey, task }) => {
               // A shared card can use different wording, choices and even a
               // different origin from this application's previous field.
@@ -6810,7 +6864,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     updateUncertainCheckSiteKey(id, nextSiteKey);
                   },
                   prepareApplicationForm: createApplyFormPreparer({
-                    siteProfile: siteProfileFor(sourceSite, facts.resumeArtifact, signal),
+                    siteProfile: siteProfileFor(sourceSite, facts.resumeArtifact, profile, signal),
                     history: applications.history(),
                     relatedPostings: job.relatedPostings,
                     executionInput: facts,

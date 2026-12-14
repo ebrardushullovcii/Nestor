@@ -121,6 +121,14 @@ export const ApplyJobsQueueResultSchema = ApplyJobsResultSchema.extend({
 export type ApplyJobsQueueResult = z.infer<typeof ApplyJobsQueueResultSchema>;
 
 export const ApplicationIdSchema = z.number().int().positive();
+/**
+ * While Apply fills in the form, its AI request has no model output yet:
+ * `waiting` for the provider to answer or for a free provider slot,
+ * `reconnecting` after an attempt failed and another one is on its way.
+ * Transient and in memory only; absent once the model answers.
+ */
+export const ApplicationModelWaitSchema = z.enum(["waiting", "reconnecting"]);
+export type ApplicationModelWait = z.infer<typeof ApplicationModelWaitSchema>;
 export const ApplicationRowSchema = z.object({
   id: ApplicationIdSchema,
   jobId: JobIdSchema,
@@ -141,6 +149,8 @@ export const ApplicationRowSchema = z.object({
   receiptCheck: ReceiptCheckSchema.optional(),
   /** The same retained outcome note shown in the application's send history. */
   receiptCheckNote: z.string().optional(),
+  /** Only while `state` is `running`: what the AI request is waiting on. */
+  modelWait: ApplicationModelWaitSchema.optional(),
   attempt: z.number().int().nonnegative(),
   queuedAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -516,6 +526,14 @@ export function formatMultiChoiceAnswer(
 }
 
 export const NeedsYouCountsSchema = z.object({
+  /** Separate from application tasks and from search sign-ins. */
+  siteProfileSteps: z.array(z.object({
+    siteId: z.number().int().positive(),
+    label: z.string(),
+    kind: z.enum(["sign_in", "details"]),
+    instruction: z.string().trim().min(1),
+    reportedAt: z.string().datetime(),
+  })).optional(),
   // Per-kind totals include parked items so All items can still page them.
   parked: z.number().int().nonnegative().optional(),
   applicationActions: z.number().int().nonnegative().optional(),

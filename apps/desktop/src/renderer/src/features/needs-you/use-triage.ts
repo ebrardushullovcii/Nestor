@@ -79,7 +79,9 @@ export function useTriage(progressOnly = false) {
 }
 
 /** What the action's toast says; a warning when it did not do what was asked. */
-export type UndoableTitle = string | { title: string; tone: "warning" };
+export type UndoableTitle =
+  | string
+  | { title: string; description?: string; tone?: "warning" };
 
 /**
  * Runs one workbench action and offers its Undo for ten seconds. The undo
@@ -107,7 +109,10 @@ export function useUndoableAction(refresh: () => Promise<void>) {
           : title(result);
         showToast({
           title: typeof said === "string" ? said : said.title,
-          tone: typeof said === "string" ? "success" : said.tone,
+          ...(typeof said !== "string" && said.description
+            ? { description: said.description }
+            : {}),
+          tone: typeof said === "string" ? "success" : (said.tone ?? "success"),
           duration: UNDO_MS,
           ...(undoId
             ? {

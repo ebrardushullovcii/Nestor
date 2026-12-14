@@ -10,6 +10,8 @@ import { TriageWorkbench } from "./triage-workbench";
 import { QuestionsByApplication } from "./questions-by-application";
 import type { AnswerFollowUp } from "./answer-progress";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
+import { SiteProfileStepsNotice } from "./site-profile-steps";
+import { useSiteProfileSteps } from "./use-needs-you-count";
 import type { useTriage } from "./use-triage";
 
 /**
@@ -115,18 +117,19 @@ export function NeedsYouWorkbenchScreen(props: {
 }) {
   const { triage, setTriage, error, refresh } = props.workbench;
   const accountNeeds = useAiAccountNeeds();
+  // Job site setup steps count once each and hold up no application.
+  const siteSteps = useSiteProfileSteps();
+  const standalone = accountNeeds.length + siteSteps.length;
   const navigate = useNavigate();
   const known = triage && props.applicationCount !== null;
   // All items lists every raw item, parked ones included.
   const total = known
-    ? triage.total + accountNeeds.length + props.applicationCount!
+    ? triage.total + standalone + props.applicationCount!
     : null;
   // What the Workbench shows and the badge counts: one per card.
   const work = triage ? workbenchWorkload(triage) : null;
   const actionable =
-    work && known
-      ? work.cards + accountNeeds.length + props.applicationCount!
-      : null;
+    work && known ? work.cards + standalone + props.applicationCount! : null;
   return (
     <LockedScreenLayout
       topContent={
@@ -196,7 +199,7 @@ export function NeedsYouWorkbenchScreen(props: {
           <TriageWorkbench
             followUp={props.followUp}
             notices={
-              error || accountNeeds.length || props.applicationNeeds ? (
+              error || standalone || props.applicationNeeds ? (
                 <div className="grid gap-3">
                   {error ? (
                     <div
@@ -225,6 +228,7 @@ export function NeedsYouWorkbenchScreen(props: {
                       }
                     />
                   ))}
+                  <SiteProfileStepsNotice steps={siteSteps} />
                 </div>
               ) : null
             }

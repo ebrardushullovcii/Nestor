@@ -200,8 +200,8 @@ export function buildAllModesResumeCraftContext(
     );
   }
   priorityThemes.push(
-    `Choose the strongest accomplishments for ${roleLabel} as bullets. Open with the work this employer needs done. Use a different example from the candidate’s history to show how they do that work.`,
-    "Keep detailed metrics with the work they measure. Write actions in the candidate’s voice, as in the rest of the resume.",
+    `Choose the strongest accomplishments for ${roleLabel}. Open with the best evidence of doing the work this employer needs done. Let the lead bullets add detail about how the person did it.`,
+    "Keep decisive qualifications visible and results close to the actions they measure. Cut repetition before cutting evidence.",
     "Order core and additional skills with the posting's own technologies first, followed only by candidate skills relevant to this posting.",
   );
   return {

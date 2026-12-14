@@ -8,7 +8,7 @@ import { InlineAnswer } from "./inline-answer";
 import { useJobFinderOverlayOwnership } from "../job-finder/lib/job-finder-overlay-ownership";
 import { describeError } from "./task-pane";
 import { reviewedAnswerError, reviewRole } from "./reviewed-answer-error";
-import { plural } from "./triage-format";
+import { distinctRoleLabels, plural } from "./triage-format";
 import { runTriage, useUndoableAction } from "./use-triage";
 
 type Props = {
@@ -62,6 +62,12 @@ export function AnswerTogether({ taskIds, refresh, onClose, onSaved }: Props) {
     ? rows[0]?.prompt
     : undefined;
   const lead = shared[0];
+  const roleLabels = distinctRoleLabels(
+    (rows ?? []).map((q) => ({
+      id: q.applicationId,
+      parts: [q.title, q.company, q.location],
+    })),
+  );
   const count = new Set(shared.map((q) => q.applicationId)).size;
   const answers = chosen.map((question) => ({
     question,
@@ -206,7 +212,7 @@ export function AnswerTogether({ taskIds, refresh, onClose, onSaved }: Props) {
           )}
           {rows.map((q) => {
             const key = waitingQuestionKey(q);
-            const role = reviewRole(q);
+            const role = roleLabels.get(q.applicationId) ?? reviewRole(q);
             const separate = edits.get(key);
             const selected = !excluded.has(key);
             const editLabel =

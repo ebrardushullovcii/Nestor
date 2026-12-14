@@ -321,6 +321,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   // Needs you workbench: optional fact links the apply model gives at ask time; empty in older rows.
   { table: "needs_you", column: "answer_scope", definition: "TEXT" },
+  { table: "needs_you", column: "question_employer_key", definition: "TEXT" },
   { table: "needs_you", column: "profile_target", definition: "TEXT" },
   { table: "needs_you", column: "fact_key", definition: "TEXT" },
   { table: "needs_you", column: "same_as_task_id", definition: "INTEGER" },

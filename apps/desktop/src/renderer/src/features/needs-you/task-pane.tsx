@@ -38,7 +38,15 @@ import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
 import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
-import { applicationStepsRoute, eligibilityOption, eligibilityScopeLine, itemDetailsRoute } from "./triage-format";
+import {
+  applicationStepsRoute,
+  ELIGIBILITY_SETTING_PATH,
+  EMPLOYER_ANSWER_SCOPE,
+  eligibilityAlwaysToast,
+  eligibilityOption,
+  eligibilityScopeLine,
+  itemDetailsRoute,
+} from "./triage-format";
 import { SourceNeedPane } from "./source-need-pane";
 import { siteCheck, useWorkThrough } from "./work-through";
 
@@ -423,6 +431,8 @@ export function TaskPane(props: {
         id,
         result.applyStartError
           ? `Answer saved. Apply couldn’t start. ${result.applyStartError}`
+          : always
+            ? `${eligibilityAlwaysToast(result.resolved).title} Change it in ${ELIGIBILITY_SETTING_PATH}.`
           : result.queued === 1
             ? "Answer saved. One application queued."
             : result.queued
@@ -913,7 +923,11 @@ export function TaskPane(props: {
                 <p className="text-xs text-foreground-muted">
                   {isEligibilityConflictConfirmKey(task.key)
                     ? eligibilityScopeLine(task)
-                    : "This is for this application only. Nothing is saved for other forms."}
+                    : task.answerScope === "employer" &&
+                        task.input !== "file" &&
+                        !isStepHandoverPrompt(task.prompt)
+                      ? EMPLOYER_ANSWER_SCOPE
+                      : "This is for this application only. Nothing is saved for other forms."}
                 </p>
               ) : (
                 <>

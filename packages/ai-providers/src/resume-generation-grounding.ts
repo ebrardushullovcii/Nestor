@@ -90,7 +90,7 @@ export function buildResumeGenerationEvidenceCatalog(
   addProfileEvidence(
     "profile:yearsExperience",
     input.profile.yearsExperience !== null && input.profile.yearsExperience > 0
-      ? `${input.profile.yearsExperience} years of professional experience.`
+      ? `Total professional experience across roles: ${input.profile.yearsExperience} years.`
       : null,
   );
   addProfileEvidence(
@@ -156,7 +156,61 @@ export function buildResumeGenerationEvidenceCatalog(
     );
   }
 
+  // These records also appear in the outline. Give the writer a precise
+  // source to cite even when the selected resume leaves a qualification out.
+  for (const record of input.profile.spokenLanguages) {
+    addProfileEvidence(
+      `language:${record.id}`,
+      [record.language, record.proficiency, record.notes]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+  for (const record of input.profile.education) {
+    addProfileEvidence(
+      `education:${record.id}`,
+      [
+        record.degree,
+        record.fieldOfStudy,
+        record.schoolName,
+        record.startDate && `Start: ${record.startDate}`,
+        record.endDate && `End: ${record.endDate}`,
+        record.summary,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+  for (const record of input.profile.certifications) {
+    addProfileEvidence(
+      `certification:${record.id}`,
+      [
+        record.name,
+        record.issuer,
+        record.issueDate && `Issued: ${record.issueDate}`,
+        record.expiryDate && `Expires: ${record.expiryDate}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+
   input.profile.experiences.forEach((experience) => {
+    pushEvidenceItem(items, seenIds, {
+      id: `experience:${experience.id}:role`,
+      text: [
+        experience.title,
+        experience.companyName,
+        experience.employmentType,
+        experience.startDate && `Start: ${experience.startDate}`,
+        experience.endDate && `End: ${experience.endDate}`,
+        experience.isCurrent && "Current role",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      scope: "experience",
+      profileRecordId: experience.id,
+    });
     // Give scope its own citation. Owning a delivery and managing the people
     // on it are separate facts even when the same person did both.
     for (const field of ["ownershipScope", "peopleManagementScope"] as const) {
@@ -299,6 +353,7 @@ export function buildGroundedResumeRewriteModelPayload(
       version: 1,
       items: buildResumeGenerationEvidenceCatalog(input),
     },
+    asOfDate: new Date().toISOString().slice(0, 10),
     ...("language" in input
       ? {
           targetLanguage:
@@ -311,6 +366,7 @@ export function buildGroundedResumeRewriteModelPayload(
     targetJob: {
       title: input.job.title,
       company: input.job.company,
+      summary: input.job.summary,
       description: compactJobDescriptionForModel(input.job.description),
       responsibilities: input.job.responsibilities,
       minimumQualifications: input.job.minimumQualifications,

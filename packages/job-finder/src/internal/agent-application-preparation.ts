@@ -20,6 +20,7 @@ import {
 } from "@nestor/browser-runtime";
 import {
   browserAgentPermissionsOf,
+  intendedAccountEmail,
   isNonApplicationFormNoiseAnswer,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   normalizeFormQuestionPrompt,
@@ -29,6 +30,8 @@ import {
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { win32 } from "node:path";
+import { loadOriginalResumeBytes } from "../applications/resume-artifacts";
 import { resolveListingCountry } from "../applications/questions";
 import type { ApplicationLetterDependencies } from "./application-letter-provider";
 import { createApplicationLetterProvider } from "./application-letter-provider";
@@ -267,8 +270,26 @@ export function resumeDocumentLabel(
   return `Your CV (${file}, ${artifact.approvedAt ? "approved" : "not marked approved"})`;
 }
 
+/** Standalone setup and Apply use the same original. Loading is deferred
+ * until the model chooses an upload, including the normal byte check. */
+export function originalProfileResume(
+  base: CandidateProfile["baseResume"],
+): ApplyDocument | undefined {
+  if (!base.id || !base.storagePath || !base.sha256) return undefined;
+  return {
+    id: `document_profile_original_${base.sha256}`,
+    fileName: win32.basename(base.fileName),
+    mimeType: resolveApplicationDocumentMimeType(base.fileName),
+    kind: "resume",
+    sha256: base.sha256,
+    label: "Original CV for a reusable job site profile",
+    loadBytes: () => loadOriginalResumeBytes(base),
+  };
+}
+
 export function toApplyDocuments(
   executionInput: ApplyPreparationInput,
+  original?: ApplyDocument,
 ): ApplyDocument[] {
   const resume: ApplyDocument = {
     id: `document_resume_${executionInput.resumeArtifact.id}`,
@@ -310,7 +331,9 @@ export function toApplyDocuments(
     }),
   );
 
-  return [resume, ...attachments];
+  return original && executionInput.resumeArtifact.source !== "original_upload"
+    ? [resume, ...attachments, original]
+    : [resume, ...attachments];
 }
 
 /**
@@ -800,7 +823,7 @@ export async function runAgentApplicationPreparation(
         ? { siteQuotaCooldown: input.siteQuotaCooldown }
         : {}),
       reusableAnswers: input.reusableAnswers ?? [],
-      documents: toApplyDocuments(executionInput),
+      documents: toApplyDocuments(executionInput, input.siteProfile?.original),
     },
     application: {
       jobId: executionInput.job.id,
@@ -812,6 +835,9 @@ export async function runAgentApplicationPreparation(
         ? { applicationRecordId: input.applicationRecordId }
         : {}),
       startingUrl: targetUrl,
+      ...(input.receiptOnly
+        ? { applicationOrigin: new URL(executionInput.job.applicationUrl ?? executionInput.job.canonicalUrl).origin }
+        : {}),
       ...(executionInput.instructions?.length
         ? { instructions: executionInput.instructions }
         : {}),
@@ -925,6 +951,7 @@ export async function runAgentApplicationPreparation(
   const reviewCard = buildApplyReviewCard({
     result,
     siteLabel: input.siteLabel,
+    intendedEmail: intendedAccountEmail(executionInput.profile),
     preparedAt: now().toISOString(),
     intermediateSaved,
   });
@@ -1531,6 +1558,7 @@ export function buildApplyReviewCard(input: {
         | "reviewObservedFieldKeys"
       >;
   siteLabel: string;
+  intendedEmail?: string | null;
   preparedAt: string;
   intermediateSaved?: boolean;
 }): ApplicationReviewCard {
@@ -1581,6 +1609,7 @@ export function buildApplyReviewCard(input: {
 
   return ApplicationReviewCardSchema.parse({
     siteLabel: fullText(input.siteLabel),
+    ...(input.intendedEmail ? { intendedEmail: input.intendedEmail } : {}),
     pageUrl: input.result.finalUrl,
     ...(input.intermediateSaved ? { intermediateSaved: true } : {}),
     ...(input.result.reviewObservedFieldKeys

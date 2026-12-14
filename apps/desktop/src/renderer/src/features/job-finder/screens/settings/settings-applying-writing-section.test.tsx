@@ -327,6 +327,16 @@ describe("SettingsApplyingWritingSection", () => {
     expect(
       screen.getByRole("radio", { name: /^Ask me once/ }).getAttribute("aria-checked"),
     ).toBe("true");
+    // The choice says what a conflict is, what it covers, and that Needs
+    // you's "Always apply" is the same setting.
+    expect(
+      screen.getByRole("radio", { name: /^Always apply.*true details/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /residence, work-permit or language requirement you\s+don’t meet.*Daily run picks don’t change.*“Always apply” in Needs you turns this on/s,
+      ),
+    ).toBeTruthy();
 
     fireEvent.click(representSwitch);
     await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(1));

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyObservationView,
   createApplySystemPrompt,
+  createApplyUserPrompt,
   describeObservation,
   describeObservationUpdate,
   formatApplyObservationView,
@@ -39,6 +40,32 @@ function promptConfig(
 }
 
 describe("createApplySystemPrompt", () => {
+  it("distinguishes reusable board setup from a job submission, including a saved file when no source was registered", () => {
+    const config = promptConfig();
+    const sources = {
+      ...config.sources,
+      posting: { ...config.sources.posting, title: "Analyst", company: "Acme" },
+    };
+    expect(createApplySystemPrompt(config)).toContain(
+      "Signup and profile saves never confirm submission",
+    );
+    const ordinary = createApplyUserPrompt({ ...config, sources });
+    expect(ordinary).toContain("savedResume in submit_application");
+    expect(ordinary).not.toContain("record_site_profile");
+    const board = createApplyUserPrompt({
+      ...config,
+      sources,
+      siteProfile: {
+        label: "Example",
+        url: "https://board.test/",
+        save: () => true,
+      },
+    });
+    expect(board).toContain("Upload only the original CV to the shared profile");
+    expect(board).toContain("record_site_profile");
+    expect(board).toContain("savedResume in submit_application");
+  });
+
   it("stays at or under 12 KiB (12,288 UTF-8 bytes) across realistic configs", () => {
     const allDeclarations: ApplyAgentConfig["authority"]["preApprovedAttestationKinds"] =
       [

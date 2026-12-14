@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import type { ContextType } from "react";
+import { UNSAFE_LocationContext as LocationContext } from "react-router-dom";
 import type {
   JobSiteListSort,
   JobSiteYieldMetrics,
@@ -26,6 +28,7 @@ import { AddSites } from "@renderer/features/job-lists/add-sites";
 import { ListEmpty } from "@renderer/features/job-lists/list-empty";
 import { AskAssistantButton } from "../../assistant/ask-assistant-button";
 import { SourceLeadsButton } from "../source-leads";
+import { getJobFinderScrollBehavior } from "../../lib/job-finder-scroll-behavior";
 
 export interface FindJobSitesPromptContext {
   targetRoles?: readonly string[] | undefined;
@@ -55,6 +58,23 @@ export function buildFindJobSitesStarterPrompt(
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/**
+ * `site=` in the route: the site whose card a link (a Needs you step) asked
+ * to open, with the visit's key so the same link opened again still counts.
+ * Read without throwing where no router is mounted.
+ */
+function useRequestedSite(): { id: number; visit: string } | null {
+  const context = useContext(LocationContext) as ContextType<
+    typeof LocationContext
+  > | null;
+  const location = context?.location;
+  if (!location) return null;
+  const id = Number(new URLSearchParams(location.search).get("site"));
+  return Number.isInteger(id) && id > 0
+    ? { id, visit: `${location.key}:${id}` }
+    : null;
 }
 
 /** A source's health in a sentence-case word or two. */
@@ -91,9 +111,37 @@ export function ProfileJobSourcesTab(
   const [yieldBySiteId, setYieldBySiteId] = useState<
     Record<string, JobSiteYieldMetrics>
   >({});
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const requestedSite = useRequestedSite();
+  // A linked site opens straight away, on any page and whatever the filter.
+  const [activeId, setActiveId] = useState<number | null>(
+    requestedSite?.id ?? null,
+  );
   const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
   const { site, error: detailError } = useSiteDetail(activeId);
+  const revealSite = useRef<number | null>(null);
+  const requestedVisit = requestedSite?.visit ?? null;
+  const requestedId = requestedSite?.id ?? null;
+  useEffect(() => {
+    if (requestedId === null) return;
+    setActiveId(requestedId);
+    revealSite.current = requestedId;
+  }, [requestedVisit, requestedId]);
+  // Once its details show, bring the site's account card into view.
+  useEffect(() => {
+    const id = revealSite.current;
+    if (id === null || site?.id !== id) return;
+    // Cleared once shown, so a reload of the site before the frame retries.
+    const frame = window.requestAnimationFrame(() => {
+      revealSite.current = null;
+      const card = document.getElementById(`site-${id}-account`);
+      card?.scrollIntoView?.({
+        behavior: getJobFinderScrollBehavior(window),
+        block: "start",
+      });
+      card?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [site, requestedVisit]);
   useEffect(() => {
     const aiBridge = window.nestor?.ai;
     if (!aiBridge) return;
@@ -122,10 +170,16 @@ export function ProfileJobSourcesTab(
       stop();
     };
   }, []);
+  // A new search, filter or sort starts from its own first row; the first
+  // render keeps a linked site.
+  const query = JSON.stringify([text, filter, sort]);
+  const shownQuery = useRef(query);
   useEffect(() => {
+    if (shownQuery.current === query) return;
+    shownQuery.current = query;
     setSelection(clearSelected);
     setActiveId(null);
-  }, [text, filter, sort]);
+  }, [query]);
   useEffect(() => {
     if (activeId === null && !list.loading)
       setActiveId(list.rows[0]?.id ?? null);
@@ -182,13 +236,13 @@ export function ProfileJobSourcesTab(
       className="grid grid-cols-[minmax(0,1fr)] gap-4"
       aria-label="Job sites"
     >
-      <div className="relative">
+      <div className="relative flex min-w-0 flex-wrap items-start gap-2 [&>div:has(textarea)]:basis-full">
         <AddSites
           onAdded={(id) => {
             setActiveId(id);
           }}
         />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <SourceLeadsButton />
           <AskAssistantButton
             label="Find sites with Assistant"
@@ -292,7 +346,9 @@ export function ProfileJobSourcesTab(
                   ? describeSiteProfile(row.siteProfile).label
                   : null;
                 const statusLine = [
-                  describeHealth(row.health),
+                  row.health === "unknown" && (siteProfile || yieldLine || row.lastSearchedAt)
+                    ? null
+                    : describeHealth(row.health),
                   siteProfile,
                   yieldLine,
                 ]

@@ -1,4 +1,7 @@
-import type { ApplicationWorkState } from "./applications";
+import type {
+  ApplicationModelWait,
+  ApplicationWorkState,
+} from "./applications";
 import type { JobStage, TriageStage } from "./jobs";
 import type {
   ResumeFailure,
@@ -60,6 +63,8 @@ export interface ActivityApplication {
   receiptCheckPending?: boolean;
   /** True only while a worker is investigating this pending receipt. */
   receiptCheckRunning?: boolean;
+  /** Only while filling in the form: what the AI request is waiting on. */
+  modelWait?: ApplicationModelWait;
   at: string;
   error: string | null;
 }

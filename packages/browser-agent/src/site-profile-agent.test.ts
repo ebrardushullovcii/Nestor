@@ -390,6 +390,19 @@ test("reuses a manually created saved login and leaves a complete profile and CV
   expect(f.loadBytes).not.toHaveBeenCalled();
 });
 
+test("the model can request a personal action separately from the status report", async () => {
+  const report = {
+    ...saved,
+    profile: "partial",
+    remaining: ["Phone"],
+    personStep: "Add your phone number to finish this profile.",
+    profileUrl: null,
+  };
+  const f = fixture(["finish", report]);
+  expect(await runSiteProfileAgent(f.input)).toEqual(report);
+  expect(f.history[0]).toContain("personStep");
+});
+
 test("keeps partial work separate from a missing original CV and omits a guessed link", async () => {
   const report = {
     ...saved,
@@ -436,6 +449,7 @@ test("hands off sign-in on the open form without retaining mailbox text, codes o
         resume: "unknown",
         updatedFields: [],
         remaining: ["Confirm the sign-in on your device."],
+        personStep: "Confirm on your device. " + subject + " " + code,
         summary: "Sign-in still needs your device. " + subject + " " + code,
         profileUrl: inbox,
       },
@@ -468,6 +482,7 @@ test("hands off sign-in on the open form without retaining mailbox text, codes o
   expect(result.account).toBe("sign_in_needed");
   expect(result.profileUrl).toBeNull();
   expect(result.remaining).toEqual(["Confirm the sign-in on your device."]);
+  expect(result.personStep).toContain("Confirm on your device.");
   expect(JSON.stringify(result)).not.toContain(code);
   expect(JSON.stringify(result)).not.toContain(subject);
   expect(f.page.url).toBe(form);
@@ -541,6 +556,12 @@ test("stopping during file loading never starts the browser upload", async () =>
   expect(f.cleanup).toHaveBeenCalledOnce();
 });
 
+test("the current profile page can be used for review without a redirect or fragment", async () => {
+  const f = fixture(["finish", { ...saved, profileUrl: "current_page" }]);
+  f.page.url = publicUrl + "?returnTo=jobs#saved";
+  expect((await runSiteProfileAgent(f.input)).profileUrl).toBe(publicUrl);
+});
+
 test.each([
   "/candidate/alex%40example.test",
   "/verify/abcDEF123456",
@@ -550,4 +571,7 @@ test.each([
   const f = fixture(["finish", { ...saved, profileUrl: url }]);
   f.page.url = url;
   expect((await runSiteProfileAgent(f.input)).profileUrl).toBeNull();
+  const current = fixture(["finish", { ...saved, profileUrl: "current_page" }]);
+  current.page.url = url;
+  expect((await runSiteProfileAgent(current.input)).profileUrl).toBeNull();
 });

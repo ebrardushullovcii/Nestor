@@ -147,14 +147,14 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
   const bar = await screen.findByRole("region", { name: "Bulk site check" });
   await waitFor(() =>
     expect(bar.textContent).toContain(
-      "3 of 4 enabled sites need site guidance",
+      "3 of 4 enabled sites have no verified search guidance",
     ),
   );
   expect(bar.textContent).toContain("1 site needs attention");
   expect(bar.textContent).toContain(blockedB.label);
 
   fireEvent.click(
-    within(bar).getByRole("button", { name: "Check all enabled sites" }),
+    within(bar).getByRole("button", { name: "Check 3 sites" }),
   );
 
   await waitFor(() =>

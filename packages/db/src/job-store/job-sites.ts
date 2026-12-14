@@ -25,11 +25,35 @@ import {
   type JobSite,
   type JobSiteListQuery,
   type JobSitePage,
+  type NeedsYouCounts,
   type UpdateJobSiteInput,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 import { createRowUndo } from "./row-undo";
 import type { JobStore } from "./job-store";
+
+// Read reminders from the current report. Reviewing, replacing or removing
+// it cannot leave a detached task. Apply has its own handoff on the job.
+const SITE_PROFILE_STEP = `
+  site_profile_json IS NOT NULL
+  AND json_extract(site_profile_json, '$.status') = 'finished'
+  AND json_extract(site_profile_json, '$.reportedAt') IS NOT NULL
+  AND json_extract(site_profile_json, '$.reportedDuring') IS NOT 'application'
+  AND json_extract(site_profile_json, '$.reviewedAt') IS NULL
+  AND (json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
+    OR json_extract(site_profile_json, '$.report.personStep') IS NOT NULL)`;
+
+export function readSiteProfileSteps(store: JobStore) {
+  return store.sql(`SELECT id AS siteId, label,
+      CASE WHEN json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
+        THEN 'sign_in' ELSE 'details' END AS kind,
+      COALESCE(json_extract(site_profile_json, '$.report.personStep'),
+        json_extract(site_profile_json, '$.report.remaining[0]'),
+        'Sign in on the job site to continue setup.') AS instruction,
+      json_extract(site_profile_json, '$.reportedAt') AS reportedAt
+    FROM job_sites WHERE ${SITE_PROFILE_STEP}
+    ORDER BY label, id`).all() as NonNullable<NeedsYouCounts["siteProfileSteps"]>;
+}
 
 export const JOB_SITES_SCHEMA = `
 CREATE TABLE IF NOT EXISTS job_site_undo (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, items_json TEXT NOT NULL);
@@ -66,6 +90,7 @@ CREATE INDEX IF NOT EXISTS job_sites_health ON job_sites(health, label, id);
 CREATE INDEX IF NOT EXISTS job_sites_searched ON job_sites(last_searched_at, id);
 CREATE INDEX IF NOT EXISTS job_sites_sign_in ON job_sites(sign_in_state, label, id);
 CREATE INDEX IF NOT EXISTS job_sites_batch_id ON job_sites(batch_id, id);
+CREATE INDEX IF NOT EXISTS job_sites_profile_steps ON job_sites(label, id) WHERE ${SITE_PROFILE_STEP};
 CREATE VIRTUAL TABLE IF NOT EXISTS job_sites_fts USING fts5(label, url, content='job_sites', content_rowid='rowid', tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS job_sites_fts_add AFTER INSERT ON job_sites BEGIN
   INSERT INTO job_sites_fts(rowid, label, url) VALUES (new.rowid, new.label, new.url);
@@ -152,6 +177,7 @@ export function createJobSitesStore(store: JobStore) {
       input: {
         report: JobSiteProfileReport;
         originalFileName: string | null;
+        intendedEmail?: string | null;
       } & ({ during: "setup"; startedAt: string } | { during: "application" }),
     ) {
       return store.transaction(() => {
@@ -171,6 +197,7 @@ export function createJobSitesStore(store: JobStore) {
           startedAt: input.during === "setup" ? input.startedAt : running ? prior.startedAt : reportedAt,
           reportedAt,
           reportedDuring: input.during,
+          intendedEmail: input.intendedEmail ?? null,
           reviewedAt: null,
           creationReportedAt: prior?.creationReportedAt ?? (report.account === "created" ? reportedAt : null),
           originalFileName: report.resume === "uploaded" ? input.originalFileName : null,

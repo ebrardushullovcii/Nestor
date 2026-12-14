@@ -175,7 +175,9 @@ function makeContents(id: string) {
     getOSProcessId: () => 100,
     debugger: {
       isAttached: () => true,
-      sendCommand: vi.fn(() => Promise.resolve()),
+      sendCommand: vi.fn<
+        (method: string, params?: Record<string, unknown>) => Promise<unknown>
+      >(() => Promise.resolve()),
     },
     getTitle: () => id,
     getURL: () => `https://jobs.example/${id}`,
@@ -3132,4 +3134,94 @@ test("placePage skips redundant setBounds and setVisible calls when layout is un
   expect(view.setBounds).toHaveBeenCalledTimes(1);
   expect(view.setVisible).toHaveBeenCalledTimes(2);
   expect(view.setVisible).toHaveBeenLastCalledWith(true);
+});
+
+test("a rejected focus command clears the shared transition and a later gesture can retry", async () => {
+  const { browser, pages } = makeBrowser();
+  const page = pages.get("search")!;
+  const policy = browser as unknown as {
+    noteAutomationCommand(id: string, active: boolean): Promise<void>;
+    focusEmulationSync: Map<string, Promise<void>>;
+  };
+  page.debugger.sendCommand.mockRejectedValueOnce(new Error("Tab disconnected"));
+  const start = () => policy.noteAutomationCommand("search", true);
+  const finish = () => policy.noteAutomationCommand("search", false);
+  const results = await Promise.allSettled([start(), start()]);
+  expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+  expect(policy.focusEmulationSync.size).toBe(0);
+  await Promise.all([finish(), finish()]);
+  await start();
+  expect(page.debugger.sendCommand).toHaveBeenLastCalledWith(
+    "Emulation.setFocusEmulationEnabled", { enabled: true },
+  );
+  await finish();
+  expect(policy.focusEmulationSync.size).toBe(0);
+});
+
+test("pipelined focused commands await the in-flight focus transition in arrival order", async () => {
+  const { browser, pages } = makeBrowser();
+  const page = pages.get("search")!;
+  const enableGate = deferred();
+  const disableGate = deferred();
+  const focusCalls: Array<{ enabled: boolean }> = [];
+  page.debugger.sendCommand.mockImplementation(
+    (method: string, params?: Record<string, unknown>) => {
+      if (method === "Emulation.setFocusEmulationEnabled") {
+        const enabled = Boolean(params?.enabled);
+        focusCalls.push({ enabled });
+        return enabled ? enableGate.promise : disableGate.promise;
+      }
+      return Promise.resolve({});
+    },
+  );
+  const policy = browser as unknown as {
+    noteAutomationCommand(
+      id: string,
+      active: boolean,
+      emulateFocus?: boolean,
+    ): Promise<void>;
+  };
+
+  // Simulate pipelined mouseMoved -> mousePressed -> mouseReleased arriving in one tick.
+  const order: string[] = [];
+  const moved = policy
+    .noteAutomationCommand("search", true, true)
+    .then(() => order.push("moved"));
+  const pressed = policy
+    .noteAutomationCommand("search", true, true)
+    .then(() => order.push("pressed"));
+  const released = policy
+    .noteAutomationCommand("search", true, true)
+    .then(() => order.push("released"));
+
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(focusCalls).toEqual([{ enabled: true }]);
+  expect(order).toEqual([]);
+
+  enableGate.resolve();
+  await Promise.all([moved, pressed, released]);
+  expect(order).toEqual(["moved", "pressed", "released"]);
+
+  // Completing the gesture starts focus disable; a new gesture arriving mid-disable
+  // serializes strictly after disable finishes.
+  await policy.noteAutomationCommand("search", false, true);
+  await policy.noteAutomationCommand("search", false, true);
+  const disabling = policy.noteAutomationCommand("search", false, true);
+  await vi.waitFor(() =>
+    expect(focusCalls).toEqual([{ enabled: true }, { enabled: false }]),
+  );
+
+  const nextMoved = policy.noteAutomationCommand("search", true, true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(focusCalls).toEqual([{ enabled: true }, { enabled: false }]);
+
+  disableGate.resolve();
+  await Promise.all([disabling, nextMoved]);
+  expect(focusCalls).toEqual([
+    { enabled: true },
+    { enabled: false },
+    { enabled: true },
+  ]);
 });

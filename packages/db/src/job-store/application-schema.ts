@@ -25,6 +25,9 @@ const NEEDS_YOU_TABLE = `CREATE TABLE IF NOT EXISTS needs_you (
   answer TEXT,
   -- Optional links the apply model gives at ask time (Needs you workbench).
   answer_scope TEXT,
+  -- A question for one employer at ask time. A role selection made
+  -- while answering a shared question never creates this association.
+  question_employer_key TEXT,
   profile_target TEXT,
   fact_key TEXT,
   same_as_task_id INTEGER,
@@ -49,7 +52,7 @@ export function migrateNeedsYouKinds(db: DatabaseSync): void {
   if (!table || table.sql.includes("'other'")) return;
   const columns = `ask_reason_json, blocked_url, page_url, id, kind, answer_key,
     country, site_origin, prompt, prompt_key, reuse_prompt, input, multiple,
-    options_json, opened_at, resolved_at, answer, answer_scope, profile_target,
+    options_json, opened_at, resolved_at, answer, answer_scope, question_employer_key, profile_target,
     fact_key, same_as_task_id, parked_at`;
   db.exec(`
     ${NEEDS_YOU_TABLE.replace("IF NOT EXISTS needs_you", "needs_you_expanded")}
@@ -297,6 +300,8 @@ CREATE INDEX IF NOT EXISTS needs_you_site_access ON needs_you(site_origin,id)
   WHERE resolved_at IS NULL AND kind <> 'question';
 CREATE INDEX IF NOT EXISTS needs_you_open ON needs_you(id) WHERE resolved_at IS NULL;
 CREATE INDEX IF NOT EXISTS needs_you_by_kind ON needs_you(kind, id) WHERE resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS needs_you_employer_history ON needs_you(question_employer_key, resolved_at)
+  WHERE question_employer_key IS NOT NULL AND resolved_at IS NOT NULL AND answer IS NOT NULL;
 CREATE INDEX IF NOT EXISTS needs_you_by_prompt ON needs_you(prompt_key,country,site_origin) WHERE kind='question' AND resolved_at IS NULL AND reuse_prompt=1;
 CREATE TABLE IF NOT EXISTS needs_you_counts (kind TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
 INSERT OR IGNORE INTO needs_you_counts (kind, n) VALUES ('question',0),('sign_in',0),('captcha',0),('mfa',0),('other',0),('saved',0);

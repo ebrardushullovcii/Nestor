@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { JobSiteProfileState } from "@nestor/contracts";
 import { expect, test } from "vitest";
 import { createJobSitesStore, openJobStore } from "./job-store";
+import { createApplicationStore } from "./applications";
+import { createHomeStore } from "./home";
 
 const stamp = "2026-12-14T00:00:00.000Z";
 const profile: JobSiteProfileState = {
@@ -32,6 +34,7 @@ test("a legacy source acquires one reviewable report, without confusing reads wi
     const initial = createJobSitesStore(db);
     const id = initial.add({ text: "https://board.test/" }).firstAddedId!;
     const url = initial.get(id)!.url;
+    db.sql("DROP INDEX job_sites_profile_steps").run();
     db.sql("ALTER TABLE job_sites DROP COLUMN site_profile_json").run();
     db.close();
     db = openJobStore(file);
@@ -63,6 +66,67 @@ test("a legacy source acquires one reviewable report, without confusing reads wi
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("only an explicit personal step from current standalone setup belongs in Needs you", () => {
+  const db = openJobStore(":memory:");
+  try {
+    const sites = createJobSitesStore(db);
+    const id = sites.add({ text: "https://board.test/" }).firstAddedId!;
+    const { url, label } = sites.get(id)!;
+    const { needsYou } = createApplicationStore(db);
+    const home = () => createHomeStore(db).summary({ utcOffsetMinutes: 0 });
+    const detail = {
+      ...profile,
+      reportedDuring: "setup" as const,
+      report: { ...profile.report!, personStep: "Add your phone number." },
+    };
+    const expected = [{
+      siteId: id,
+      label,
+      kind: "details",
+      instruction: detail.report.personStep,
+      reportedAt: stamp,
+    }];
+    for (const state of [
+      profile,
+      { ...detail, reportedDuring: "application" as const },
+      { ...detail, status: "stopped" as const },
+      { ...detail, status: "failed" as const },
+      { ...detail, status: "running" as const },
+    ]) {
+      sites.setSiteProfile(id, url, state);
+      expect(needsYou.counts().siteProfileSteps).toBeUndefined();
+      expect(home().needsYou.siteProfiles).toBeUndefined();
+    }
+    sites.setSiteProfile(id, url, detail);
+    expect(needsYou.counts()).toMatchObject({
+      siteProfileSteps: expected, blocked: 0, cards: 0, question: 0, sign_in: 0,
+    });
+    expect(needsYou.list().counts.siteProfileSteps).toEqual(expected);
+    expect(home().needsYou).toMatchObject({
+      siteProfiles: 1, questions: 0, signIns: 0,
+    });
+    expect(sites.reviewSiteProfile(id, "2024-01-01T00:00:00.000Z")).toBe(false);
+    expect(needsYou.counts().siteProfileSteps).toEqual(expected);
+    expect(sites.reviewSiteProfile(id, stamp)).toBe(true);
+    expect(needsYou.counts().siteProfileSteps).toBeUndefined();
+    expect(sites.get(id)?.siteProfile?.report).toEqual(detail.report);
+
+    // Old setup reports already had an explicit sign-in outcome. Their
+    // free-form list of other outstanding details is never classified.
+    sites.setSiteProfile(id, url, {
+      ...profile,
+      report: { ...profile.report!, account: "sign_in_needed", remaining: ["Finish sign-in."] },
+    });
+    expect(needsYou.counts().siteProfileSteps).toEqual([
+      { ...expected[0], kind: "sign_in", instruction: "Finish sign-in." },
+    ]);
+    sites.update({ id, url: "https://other.test/" });
+    expect(needsYou.counts().siteProfileSteps).toBeUndefined();
+  } finally {
+    db.close();
   }
 });
 

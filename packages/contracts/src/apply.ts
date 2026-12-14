@@ -1028,6 +1028,8 @@ export type ApplicationAttachmentReceipt = z.infer<
 export const ApplicationReviewCardSchema = z
   .object({
     siteLabel: NonEmptyStringSchema,
+    /** Contact selected when preparing the form, not proof of the account used. */
+    intendedEmail: NonEmptyStringSchema.optional(),
     pageUrl: UrlStringSchema.nullable().default(null),
     answers: z.array(ApplicationReviewAnswerSchema).default([]),
     /** Fields checked on the live form, including values the person cleared. */

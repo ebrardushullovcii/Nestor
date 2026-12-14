@@ -435,8 +435,8 @@ export function StoredProfileScreen() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="min-w-0 flex-1 text-foreground">
             {enabledSites.unguided.length > 0
-              ? `${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site needs" : "sites need"} site guidance`
-              : `All ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site has" : "sites have"} validated guidance`}
+              ? `${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site has" : "sites have"} no verified search guidance`
+              : `Search guidance verified for ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"}`}
             {enabledSites.blocked.length > 0 ? (
               <span className="text-foreground-soft">
                 {` · ${enabledSites.blocked.length} ${enabledSites.blocked.length === 1 ? "site needs" : "sites need"} attention (${blockedNames}${blockedMore})`}
@@ -474,7 +474,9 @@ export function StoredProfileScreen() {
                 size="toolbar"
                 variant="outline"
               >
-                Check all enabled sites
+                {enabledSites.unguided.length
+                  ? `Check ${enabledSites.unguided.length} ${enabledSites.unguided.length === 1 ? "site" : "sites"}`
+                  : "All sites checked"}
               </Button>
             )}
           </div>

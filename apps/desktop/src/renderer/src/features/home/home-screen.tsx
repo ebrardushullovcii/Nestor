@@ -525,6 +525,14 @@ export function nextSteps(
       action: "Sign in",
       to: `${NEEDS_YOU_PATH}?kind=sign_in`,
     });
+  if (summary.needsYou.siteProfiles)
+    steps.push({
+      id: "needs-you-site-profiles",
+      text: `Finish setting up ${plural(summary.needsYou.siteProfiles, "job site profile")}`,
+      detail: "See which details or sign-ins are still needed.",
+      action: "Open Needs you",
+      to: NEEDS_YOU_PATH,
+    });
   if (checks > 0)
     steps.push({
       id: "needs-you-checks",

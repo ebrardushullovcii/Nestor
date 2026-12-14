@@ -149,6 +149,7 @@ test("one explicit setup reuses the intended address and verified original and h
     await vi.waitFor(() => expect(f.current()?.status).toBe("finished"));
     const prior = f.current()!;
     expect(prior.report).toEqual(report);
+    expect(prior.intendedEmail).toBe(input.intendedEmail);
     expect(prior.reviewedAt).toBeNull();
     expect(prior.creationReportedAt).toBe(prior.reportedAt);
     expect(prior.originalFileName).toBe("alex-vanguard.pdf");

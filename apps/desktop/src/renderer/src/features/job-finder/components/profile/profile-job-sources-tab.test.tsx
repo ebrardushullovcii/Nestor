@@ -297,3 +297,67 @@ test("the selected site's detail offers its site account and profile setup above
   ).toBe("button");
   expect(screen.getByRole("button", { name: "Sign in yourself" })).toBeTruthy();
 });
+
+test("a linked site opens its account card even off the first page and outside the filter", async () => {
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: Array.from(
+      { length: 60 },
+      (_, index) =>
+        `https://board-${String(index).padStart(3, "0")}.example.test/jobs`,
+    ).join("\n"),
+  });
+  const page = await window.nestor.jobs.run("list_sites", {
+    text: "board-055",
+    filter: "all",
+    sort: "label",
+    limit: 25,
+  });
+  const target = page.rows[0]!;
+  const first = (
+    await window.nestor.jobs.run("list_sites", {
+      text: "",
+      filter: "all",
+      sort: "label",
+      limit: 25,
+    })
+  ).rows[0]!;
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  render(
+    <MemoryRouter
+      initialEntries={[`/job-finder/profile?section=sources&site=${target.id}`]}
+    >
+      <ProfileJobSourcesTab {...props} requestedFilter="needs_attention" />
+    </MemoryRouter>,
+  );
+  // The empty pane holds the region until the site loads, so read it fresh.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("region", { name: "Site details" }).querySelector("h2")
+        ?.textContent,
+    ).toBe(target.label),
+  );
+  const card = await screen.findByRole("region", {
+    name: "Account and profile on this site",
+  });
+  await waitFor(() => expect(document.activeElement).toBe(card));
+  expect(scrollIntoView).toHaveBeenCalled();
+  expect(
+    requests.some(
+      (request) =>
+        request.name === "get_site" &&
+        (request.input as { id: number }).id === target.id,
+    ),
+  ).toBe(true);
+  // A new filter starts from its own first row, as before.
+  fireEvent.change(screen.getByRole("combobox", { name: "Site filter" }), {
+    target: { value: "all" },
+  });
+  await waitFor(() =>
+    expect(
+      screen.getByRole("region", { name: "Site details" }).querySelector("h2")
+        ?.textContent,
+    ).toBe(first.label),
+  );
+});

@@ -1,4 +1,5 @@
 import { IN_SEND_REVIEW, reviewQueue } from "./application-send-review";
+import { readSiteProfileSteps } from "./job-sites";
 import {
   sameSavedChoice,
   SavedOptionFallbackSchema,
@@ -690,7 +691,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     };
     for (const row of sql(
       "SELECT kind, n FROM needs_you_counts",
-    ).all() as Array<{ kind: keyof NeedsYouCounts; n: number }>)
+    ).all() as Array<{ kind: Exclude<keyof NeedsYouCounts, "siteProfileSteps">; n: number }>)
       value[row.kind] = row.n;
     const { parked, applicationActions } = sql(
       `SELECT (SELECT COUNT(*) FROM needs_you
@@ -701,6 +702,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     ).get(reviewQueue(sql)) as { parked: number; applicationActions: number };
     if (parked) value.parked = parked;
     if (applicationActions) value.applicationActions = applicationActions;
+    const siteProfileSteps = readSiteProfileSteps(store);
+    if (siteProfileSteps.length) value.siteProfileSteps = siteProfileSteps;
     // The Workbench's own units: its cards and the applications they hold up.
     const { cards, blocked } = readNeedsYouWorkload(store);
     value.cards = cards;
@@ -2275,9 +2278,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         ) {
           // The model's links for this fact; a later ask without them keeps them.
           sql(`UPDATE needs_you SET answer_scope=COALESCE(?,answer_scope),
+            question_employer_key=CASE WHEN ? IS NULL THEN question_employer_key ELSE ? END,
             profile_target=COALESCE(?,profile_target), fact_key=COALESCE(?,fact_key),
             same_as_task_id=COALESCE(?,same_as_task_id) WHERE id=?`).run(
             value.answerScope ?? null,
+            value.answerScope ?? null,
+            value.answerScope === "employer" ? appEmployer.strictKey : null,
             value.profileTarget ?? null,
             value.factKey ?? null,
             value.sameAsTaskId && value.sameAsTaskId !== task.id
@@ -2592,6 +2598,69 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         options: JSON.parse(row.options_json) as string[],
         savedAt: row.resolved_at,
       }));
+    },
+
+    /** Dated answers on other roles at this employer. Keep their original
+     * context separate from the current form and from reusable answers.
+     * Reading history never resolves a question or grants a new permission. */
+    earlierEmployerAnswers(applicationId: number, siteOrigin: string) {
+      const current = employerIdentityForApplication(applicationId);
+      if (!current.strictKey) return [];
+      const rows = sql(
+        `SELECT DISTINCT j.company, j.title, j.url, j.apply_url,
+           t.resolved_at, t.answer, n.field_key, t.answer_key,
+           COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
+           COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
+           COALESCE(json_extract(n.question_context_json, '$.country'), t.country) AS country,
+           COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json
+         FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
+         JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
+         WHERE t.question_employer_key = ? AND n.application_id <> ?
+           AND t.kind = 'question' AND t.input <> 'file'
+           AND t.answer_scope = 'employer' AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
+         ORDER BY t.resolved_at, n.application_id`,
+      ).all(current.strictKey, applicationId) as Array<{
+        company: string;
+        title: string;
+        url: string;
+        apply_url: string | null;
+        resolved_at: number;
+        answer: string;
+        field_key: string;
+        answer_key: string;
+        prompt: string;
+        site_origin: string;
+        country: string;
+        options_json: string;
+      }>;
+      const keys = new Set([current.strictKey]);
+      return rows.flatMap((row) => {
+        const key = strictEmployerKey(row.company);
+        if (
+          !key ||
+          !keys.has(key) ||
+          isEligibilityConflictConfirmKey(row.field_key) ||
+          isEligibilityConflictConfirmKey(row.answer_key) ||
+          !employerIdentitiesCompatible({
+            appStrictKey: key,
+            appUrls: [row.apply_url, row.url],
+            appSiteOrigin: row.site_origin,
+            targetStrictKeys: keys,
+            targetUrls: current.urls,
+            targetSiteOrigin: siteOrigin,
+            requireSameEmployer: true,
+          })
+        ) return [];
+        return [{
+          priorRole: { company: row.company, title: row.title },
+          prompt: row.prompt,
+          answer: row.answer,
+          options: JSON.parse(row.options_json) as string[],
+          country: row.country,
+          siteOrigin: row.site_origin,
+          savedAt: row.resolved_at,
+        }];
+      });
     },
 
     /** The words of the open item this application waits on for a field. */

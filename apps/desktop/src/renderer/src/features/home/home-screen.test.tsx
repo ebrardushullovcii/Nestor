@@ -12,6 +12,7 @@ import {
 import { createApplicationStore } from "@nestor/db/applications";
 import {
   createHomeStore,
+  createJobSitesStore,
   createResumeStore,
   createTrackerStore,
   approveOriginalResumesForTests,
@@ -235,6 +236,38 @@ describe("Home", () => {
     await waitFor(() =>
       expect(screen.queryByText(/Apply is working/)).toBeNull(),
     );
+  });
+
+  it("links a personal site profile step to Needs you independently of search or applications", async () => {
+    const sites = createJobSitesStore(store);
+    const url = "https://profile.test/";
+    const id = sites.add({ text: url }).firstAddedId!;
+    const now = new Date().toISOString();
+    sites.setSiteProfile(id, sites.get(id)!.url, {
+      status: "finished",
+      reportedDuring: "setup",
+      reportedAt: now,
+      startedAt: now,
+      reviewedAt: null,
+      originalFileName: null,
+      error: null,
+      report: {
+        account: "signed_in",
+        profile: "partial",
+        resume: "already_present",
+        summary: "The site needs a phone number.",
+        updatedFields: [],
+        remaining: ["Phone"],
+        personStep: "Add your phone number.",
+        profileUrl: null,
+      },
+    });
+    renderHome();
+    expect(await screen.findByText("Finish setting up 1 job site profile")).toBeTruthy();
+    expect(screen.queryByText("Sign in to 1 job site")).toBeNull();
+    expect(screen.queryByText(/questions? for your applications/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Open Needs you/ }));
+    expect(await screen.findByText(/Needs you opened at/)).toBeTruthy();
   });
 
   it("names site sign-ins as sign-ins and opens Needs you on them", async () => {

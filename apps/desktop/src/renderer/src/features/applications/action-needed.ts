@@ -1,4 +1,8 @@
-import type { ApplicationDetails, NeedsYouTask } from "@nestor/contracts";
+import {
+  isEligibilityConflictConfirmKey,
+  type ApplicationDetails,
+  type NeedsYouTask,
+} from "@nestor/contracts";
 import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 
 import { formProgress } from "./form-progress";
@@ -27,7 +31,7 @@ export type ActionNeededTask = Pick<
   NeedsYouTask,
   "kind" | "prompt" | "input" | "scope"
 > &
-  Partial<Pick<NeedsYouTask, "askReason" | "blockedUrl" | "pageUrl">>;
+  Partial<Pick<NeedsYouTask, "key" | "askReason" | "blockedUrl" | "pageUrl">>;
 
 const STEP_PROMPT = /^Press (.+) on the site, then continue$/u;
 const UPLOAD_PROMPT = /^(.+) — upload (failed|not confirmed)$/u;
@@ -90,6 +94,11 @@ export function taskAction(
       ? "The site blocked Nestor’s browser. Check whether the application was received before sending again."
       : "The site blocked Nestor’s browser. Open the job in your own browser to continue.";
   if (task.kind === "question") {
+    if (task.askReason?.eligibilityConflict || (task.key && isEligibilityConflictConfirmKey(task.key))) {
+      const requirement = task.askReason?.eligibilityConflict?.requirement;
+      const detail = requirement ? ` ${sentence(requirement)}` : "";
+      return `Decide whether to apply anyway${here}.${detail}`;
+    }
     const step = STEP_PROMPT.exec(prompt);
     // Nestor already pressed it once and the page did not confirm the step.
     if (step && task.askReason?.check === "step_not_confirmed")
@@ -136,20 +145,20 @@ export function taskAction(
   return `${reason || fallback} Then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
 }
 
-/** Where the person acts: the item's site when it names one, else the employer. */
+/** Questions belong to the employer. Browser steps belong to the site. */
 export function actionSite(
   task:
     | (Pick<ActionNeededTask, "scope"> &
-        Partial<Pick<ActionNeededTask, "pageUrl" | "blockedUrl">>)
+        Partial<Pick<ActionNeededTask, "kind" | "pageUrl" | "blockedUrl">>)
     | null,
   applications: readonly { company: string }[],
 ): string {
   // Read defensively: a partial record must not take the pane down.
   const origin = task?.scope?.siteOrigin || task?.pageUrl || task?.blockedUrl;
   const host = origin ? hostOf(origin) : null;
-  if (host) return host;
   const [first] = applications;
-  if (!first) return "this application";
+  if (host && (task?.kind !== "question" || task.blockedUrl)) return host;
+  if (!first?.company.trim()) return host ?? "this application";
   const more = applications.length - 1;
   return more > 0 ? `${first.company} and ${more} more` : first.company;
 }

@@ -169,7 +169,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.earlierQuestionAnswers?.length
       ? [
-          "earlierQuestionAnswers contains dated responses linked to this application. The earlier field binding is unavailable. Consider their wording and scope alongside the current facts and any later edits. Missing sites and countries are unknown. These records do not establish global answers.",
+          "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. Reuse facts that still apply to that employer (like prior employment there) without asking again. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. Missing sites and countries are unknown.",
         ]
       : []),
     ...(input.pendingQuestions?.length

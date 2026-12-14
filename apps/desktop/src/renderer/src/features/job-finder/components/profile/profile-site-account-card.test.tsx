@@ -19,6 +19,8 @@ const site = {
   label: "Example Jobs",
   url: "https://jobs.example.test/",
 };
+const follows = (a: Node, b: Node) =>
+  Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 const report = {
   account: "created",
   profile: "partial",
@@ -135,7 +137,7 @@ test("running work can be stopped and a stopped run offers a retry", async () =>
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   expect(screen.getByRole("status").textContent).toContain(
-    "Changes already saved on the site remain.",
+    "The site keeps any changes it already saved.",
   );
 });
 
@@ -186,8 +188,6 @@ test("the report puts what remains and the review first, then account, profile a
   // Gaps and the review come before the actions and the report details.
   const markReviewed = screen.getByRole("button", { name: "Mark reviewed" });
   const update = screen.getByRole("button", { name: "Update with AI" });
-  const follows = (a: Node, b: Node) =>
-    Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   expect(follows(missing, markReviewed)).toBe(true);
   expect(follows(markReviewed, update)).toBe(true);
   expect(follows(update, reportEl)).toBe(true);
@@ -221,6 +221,25 @@ test("the report puts what remains and the review first, then account, profile a
   expect(card.textContent).toContain("Reviewed");
 });
 
+test("without a saved profile link, the button promises only to open the job site", async () => {
+  run.mockResolvedValueOnce(true);
+  render(
+    <ProfileSiteAccountCard
+      site={{
+        ...site,
+        siteProfile: {
+          ...finished,
+          reportedDuring: "application",
+          report: { ...report, profileUrl: null },
+        },
+      }}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "Open site profile" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open job site" }));
+  await waitFor(() => expect(run).toHaveBeenCalledWith("open_site_profile", { id: site.id }));
+});
+
 test("Open site profile asks the app, which reuses a parked tab", async () => {
   run.mockResolvedValueOnce(true);
   render(<ProfileSiteAccountCard site={{ ...site, siteProfile: finished }} />);
@@ -250,6 +269,17 @@ test("an earlier account creation is told apart from this report's time", () => 
   expect(screen.getByTestId("site-account-report").textContent).toContain(
     "Account creation reported",
   );
+});
+
+test("changing the current email never rewrites the address intended for the saved report", () => {
+  render(
+    <ProfileSiteAccountCard
+      accountEmail="new@example.test"
+      site={{ ...site, siteProfile: { ...finished, intendedEmail: "at-setup@example.test" } }}
+    />,
+  );
+  expect(screen.getByText("Intended email").nextElementSibling?.textContent).toBe("at-setup@example.test");
+  expect(screen.getByText("Selected now").nextElementSibling?.textContent).toBe("new@example.test");
 });
 
 test("the intended email stays visible while setup runs without repeating the intro", () => {
@@ -361,4 +391,87 @@ test("list status words stay honest about each state", () => {
       report: { ...report, profile: "unchanged", remaining: [] },
     }),
   ).toEqual({ label: "Profile ready", tone: "positive" });
+});
+
+test("a setup step left for the person shows first and says Mark reviewed clears its Needs you reminder", async () => {
+  run.mockResolvedValueOnce(true);
+  render(
+    <ProfileSiteAccountCard
+      site={{
+        ...site,
+        siteProfile: {
+          ...finished,
+          reportedDuring: "setup",
+          report: {
+            ...report,
+            account: "sign_in_needed",
+            personStep: "Confirm the code the site emailed you.",
+          },
+        },
+      }}
+    />,
+  );
+  const card = screen.getByRole("region", {
+    name: "Account and profile on this site",
+  });
+  expect(card.id).toBe("site-7-account");
+  expect(
+    screen.getByTestId("site-account-person-step").textContent,
+  ).toContain("Confirm the code the site emailed you.");
+  expect(screen.getByTestId("site-account-reminder").textContent).toMatch(
+    /Mark reviewed clears this reminder from Needs you/u,
+  );
+  const gaps = within(card).getByRole("list", { name: "Still missing on the site" });
+  expect(follows(screen.getByTestId("site-account-person-step"), gaps)).toBe(true);
+  expect(follows(gaps, within(card).getByRole("button", { name: "Mark reviewed" }))).toBe(true);
+  expect(
+    within(card).getByRole("button", { name: "Sign in yourself" }),
+  ).toBeTruthy();
+  fireEvent.click(within(card).getByRole("button", { name: "Mark reviewed" }));
+  await waitFor(() =>
+    expect(screen.queryByTestId("site-account-reminder")).toBeNull(),
+  );
+  expect(run).toHaveBeenCalledWith("review_site_profile", {
+    id: 7,
+    reportedAt: finished.reportedAt,
+  });
+  // The step stays readable after review, no longer as a warning.
+  expect(screen.getByTestId("site-account-person-step")).toBeTruthy();
+});
+
+test("a sign-in needed counts as a step; reports from Apply, running or failed setups and plain gaps do not", () => {
+  const cases: [JobSiteProfileState, boolean][] = [
+    [
+      {
+        ...finished,
+        report: { ...report, account: "sign_in_needed" },
+      },
+      true,
+    ],
+    [
+      {
+        ...finished,
+        reportedDuring: "application",
+        report: { ...report, personStep: "Verify your phone number." },
+      },
+      false,
+    ],
+    [
+      {
+        ...finished,
+        status: "failed",
+        error: "Stopped",
+        report: { ...report, personStep: "Verify your phone number." },
+      },
+      false,
+    ],
+    [finished, false],
+  ];
+  for (const [siteProfile, reminds] of cases) {
+    render(<ProfileSiteAccountCard site={{ ...site, siteProfile }} />);
+    expect(Boolean(screen.queryByTestId("site-account-reminder"))).toBe(
+      reminds,
+    );
+    cleanup();
+  }
 });
