@@ -58,6 +58,28 @@ export function buildResumeWriterReview(
     });
   };
 
+  const fallbackHeadlineRole =
+    request.profile.experiences.find(
+      (entry) => !entry.isDraft && entry.isCurrent,
+    ) ?? request.profile.experiences.find((entry) => !entry.isDraft);
+  const profileHeadline =
+    request.profile.headline?.trim() ||
+    fallbackHeadlineRole?.title?.trim() ||
+    "";
+  const fallbackHeadlineEvidenceRefs = request.profile.headline?.trim()
+    ? ["profile:headline"]
+    : fallbackHeadlineRole
+      ? [`experience:${fallbackHeadlineRole.id}:role`]
+      : [];
+  const fallbackHeadlineAssumption = (headlineText: string) => {
+    const targetContext = request.job.company?.trim()
+      ? `the ${request.job.company.trim()} listing`
+      : "the target listing";
+    return profileHeadline
+      ? `Target-role headline "${headlineText}" aligned to ${targetContext} (recorded Profile headline: "${profileHeadline}"); any role title or domain framing beyond your Profile is a draft-only alignment.`
+      : `Target-role headline "${headlineText}" aligned to ${targetContext}; any role title or domain framing beyond your Profile is a draft-only alignment.`;
+  };
+
   const previousReview = previousDraft?.writerReview ?? draft.writerReview;
   let lastRevision: ResumeWriterReview["lastRevision"];
   if (written.revision) {
@@ -85,6 +107,65 @@ export function buildResumeWriterReview(
           after: edit.text,
         });
       const previousLine = previousLinesByFieldId.get(edit.fieldId);
+      if (edit.fieldId === "headline") {
+        const trimmedHeadline = edit.text.trim();
+        const matchesRecordedHeadline =
+          Boolean(profileHeadline) &&
+          trimmedHeadline.toLowerCase() === profileHeadline.toLowerCase();
+        const trimmedAssumption = edit.assumption?.trim() || null;
+        const changedFromPrevious =
+          !previousLine ||
+          previousLine.writtenText.trim().toLowerCase() !==
+            trimmedHeadline.toLowerCase();
+        if (
+          edit.evidenceRefs === undefined &&
+          edit.jobRef === undefined &&
+          edit.inferred === undefined &&
+          edit.assumption === undefined &&
+          previousLine &&
+          !changedFromPrevious
+        )
+          continue;
+        const inferred =
+          edit.inferred === false
+            ? false
+            : edit.inferred === true || Boolean(trimmedAssumption)
+              ? true
+              : matchesRecordedHeadline
+                ? false
+                : previousLine
+                  ? previousLine.inferred || !matchesRecordedHeadline
+                  : request.searchPreferences.tailoringMode === "aggressive" &&
+                    !matchesRecordedHeadline;
+        const assumption = inferred
+          ? (trimmedAssumption ??
+            (!changedFromPrevious ? previousLine?.assumption : null) ??
+            fallbackHeadlineAssumption(trimmedHeadline))
+          : null;
+        const evidenceRefs =
+          edit.evidenceRefs ??
+          (previousLine?.evidenceRefs.length
+            ? previousLine.evidenceRefs
+            : inferred
+              ? fallbackHeadlineEvidenceRefs
+              : []);
+        const jobRefs =
+          edit.jobRef !== undefined
+            ? [edit.jobRef]
+            : previousLine?.jobRefs.length
+              ? previousLine.jobRefs
+              : inferred
+                ? ["description"]
+                : [];
+        record(edit.fieldId, edit.text, {
+          text: edit.text,
+          inferred,
+          assumption,
+          evidenceRefs,
+          jobRefs,
+        });
+        continue;
+      }
       // Wording-only edits supply no new attribution. Keep the earlier line
       // with its own writtenText so the UI can identify its sources as historical.
       if (
@@ -196,24 +277,9 @@ export function buildResumeWriterReview(
       }
     }
     const writtenHeadline = draft.identity?.headline?.trim() ?? "";
-    const profileHeadline =
-      request.profile.headline?.trim() ||
-      request.profile.experiences.find(
-        (entry) => !entry.isDraft && entry.isCurrent,
-      )?.title?.trim() ||
-      request.profile.experiences.find((entry) => !entry.isDraft)?.title?.trim() ||
-      "";
     const headlineChanged =
       Boolean(writtenHeadline) &&
       writtenHeadline.toLowerCase() !== profileHeadline.toLowerCase();
-    const fallbackHeadlineAssumption = () => {
-      const targetContext = request.job.company?.trim()
-        ? `the ${request.job.company.trim()} listing`
-        : "the target listing";
-      return profileHeadline
-        ? `Target-role headline "${writtenHeadline}" aligned to ${targetContext} (recorded Profile headline: "${profileHeadline}"); any role title or domain framing beyond your Profile is a draft-only alignment.`
-        : `Target-role headline "${writtenHeadline}" aligned to ${targetContext}; any role title or domain framing beyond your Profile is a draft-only alignment.`;
-    };
     const writerHeadline = written.headlineSource;
     if (
       writtenHeadline &&
@@ -228,14 +294,13 @@ export function buildResumeWriterReview(
         ...writerHeadline,
         inferred,
         assumption: inferred
-          ? writerHeadline.assumption?.trim() || fallbackHeadlineAssumption()
+          ? writerHeadline.assumption?.trim() ||
+            fallbackHeadlineAssumption(writtenHeadline)
           : null,
         evidenceRefs:
           writerHeadline.evidenceRefs.length > 0
             ? writerHeadline.evidenceRefs
-            : request.profile.headline?.trim()
-              ? ["profile:headline"]
-              : [],
+            : fallbackHeadlineEvidenceRefs,
         jobRef: writerHeadline.jobRef ?? (headlineChanged ? "description" : null),
       });
     } else if (
@@ -251,10 +316,8 @@ export function buildResumeWriterReview(
       record("headline", writtenHeadline, {
         text: writtenHeadline,
         inferred: true,
-        assumption: fallbackHeadlineAssumption(),
-        evidenceRefs: request.profile.headline?.trim()
-          ? ["profile:headline"]
-          : [],
+        assumption: fallbackHeadlineAssumption(writtenHeadline),
+        evidenceRefs: fallbackHeadlineEvidenceRefs,
         jobRef: "description",
       });
     }

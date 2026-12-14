@@ -2632,6 +2632,8 @@ describe("tool-using AI capabilities", () => {
       expect(prompt).toContain(
         "account for that target title or domain framing",
       );
+      expect(prompt).toContain("careerTimeline.datedSkillSpans");
+      expect(prompt).toContain("must use past tense throughout");
     }
 
     const draft = ResumeDraftSchema.parse({

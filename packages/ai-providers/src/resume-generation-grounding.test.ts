@@ -408,6 +408,7 @@ describe("career and draft timeline facts", () => {
         startDate: "2022-09",
         endDate: null,
         isCurrent: true,
+        status: "current",
         duration: "4 years 3 months as of 2026-12-14",
       },
       {
@@ -418,6 +419,7 @@ describe("career and draft timeline facts", () => {
         startDate: "2020-04",
         endDate: "2022-08",
         isCurrent: false,
+        status: "ended",
         duration: "2 years 5 months",
       },
     ]);
@@ -547,5 +549,143 @@ describe("career and draft timeline facts", () => {
     expect(payload.currentResumeTimeline?.roleSpans[0]?.startDate).toBe(
       "2021-03",
     );
+  });
+
+  it("computes per-role status and datedSkillSpans so skills named only in newer roles stay scoped to their dated span", () => {
+    const timeline = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 15,
+      skills: ["React", "TypeScript", "JavaScript", "testing"],
+      experiences: [
+        {
+          id: "exp_1",
+          title: "Principal Frontend Engineer",
+          companyName: "Northstar Parcel Software",
+          startDate: "2021-03",
+          endDate: null,
+          isCurrent: true,
+          achievements: [
+            "Led architecture for a React and TypeScript platform used by 18 product teams.",
+            "Built an accessible component system with automated testing.",
+          ],
+        },
+        {
+          id: "exp_2",
+          title: "Senior Software Engineer",
+          companyName: "Cedar Ledger",
+          startDate: "2015-06",
+          endDate: "2021-02",
+          isCurrent: false,
+          achievements: [
+            "Built account-management workflows and led testing improvements.",
+          ],
+        },
+        {
+          id: "exp_3",
+          title: "Software Engineer",
+          companyName: "Alder Web Studio",
+          startDate: "2011-07",
+          endDate: "2015-05",
+          isCurrent: false,
+          achievements: ["Delivered standards-based web applications."],
+        },
+      ],
+    });
+
+    expect(timeline.roleSpans.map((r) => [r.experienceId, r.status, r.namedSkills])).toEqual([
+      ["exp_1", "current", ["React", "TypeScript", "testing"]],
+      ["exp_2", "ended", ["testing"]],
+      ["exp_3", "ended", []],
+    ]);
+    expect(timeline.datedSkillSpans).toEqual([
+      {
+        skill: "React",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        roleRefs: ["experience:exp_1:role"],
+        spansAllDatedRoles: false,
+      },
+      {
+        skill: "TypeScript",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        roleRefs: ["experience:exp_1:role"],
+        spansAllDatedRoles: false,
+      },
+      {
+        skill: "testing",
+        datedSpan: "11 years 6 months (2015-06 to 2026-12-14)",
+        roleRefs: ["experience:exp_1:role", "experience:exp_2:role"],
+        spansAllDatedRoles: false,
+      },
+    ]);
+    expect(timeline.undatedProfileSkills).toEqual(["JavaScript"]);
+
+    const draftTimeline = buildDraftTimelineFacts(
+      [
+        {
+          id: "section_experience",
+          kind: "experience",
+          included: true,
+          entries: [
+            {
+              id: "experience_exp_1",
+              included: true,
+              title: "Principal Frontend Engineer",
+              subtitle: "Northstar Parcel Software",
+              dateRange: "Mar 2021 – Present",
+              startDate: "2021-03",
+              endDate: null,
+              isCurrent: true,
+              bullets: [
+                {
+                  text: "Led architecture for a React and TypeScript platform.",
+                  included: true,
+                },
+              ],
+            },
+            {
+              id: "experience_exp_2",
+              included: true,
+              title: "Senior Software Engineer",
+              subtitle: "Cedar Ledger",
+              dateRange: "Jun 2015 – Feb 2021",
+              startDate: "2015-06",
+              endDate: "2021-02",
+              isCurrent: false,
+              bullets: [{ text: "Built shared frontend infrastructure.", included: true }],
+            },
+          ],
+        },
+        {
+          id: "section_skills",
+          kind: "skills",
+          label: "Core Skills",
+          included: true,
+          bullets: [
+            { text: "React", included: true },
+            { text: "TypeScript", included: true },
+          ],
+          entries: [],
+        },
+      ],
+      "2026-12-14",
+    );
+    expect(draftTimeline.roleSpans.map((r) => [r.entryId, r.status, r.namedSkills])).toEqual([
+      ["experience_exp_1", "current", ["React", "TypeScript"]],
+      ["experience_exp_2", "ended", []],
+    ]);
+    expect(draftTimeline.datedSkillSpans).toEqual([
+      {
+        skill: "React",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        entryIds: ["experience_exp_1"],
+        spansAllDatedRoles: false,
+      },
+      {
+        skill: "TypeScript",
+        datedSpan: "5 years 9 months (2021-03 to 2026-12-14)",
+        entryIds: ["experience_exp_1"],
+        spansAllDatedRoles: false,
+      },
+    ]);
   });
 });
