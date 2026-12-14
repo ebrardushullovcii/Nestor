@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   getAttemptProgress: vi.fn(),
   earlierAttemptProgress: vi.fn(),
   needDetails: vi.fn(),
+  answeredFields: vi.fn().mockReturnValue([]),
   openExternal: vi.fn(),
   getJob: vi.fn(),
   getSubmissionOutcomeRecord: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock("../services/job-finder/application-store", () => ({
     earlierAttemptProgress: mocks.earlierAttemptProgress,
     needsYou: {
       details: mocks.needDetails,
+      answeredFields: mocks.answeredFields,
       answer: mocks.answer,
       answerGroup: mocks.answerGroup,
       changeAnswers: (update: () => unknown) => ({
@@ -277,6 +279,32 @@ describe("application commands in main", () => {
       mocks.resumePathsByHash.mockReturnValue([]);
       mocks.resumePdfAssetsThrough.mockReturnValue([]);
       mocks.openPath.mockResolvedValue("");
+    });
+
+    it("reports the saved instruction of the exact send, never a later choice", async () => {
+      const review = { siteLabel: "Replica", preparedAt: at };
+      const first = { sendCallId: "press", review };
+      const saved = { ...first, eligibilityInstruction: "always_apply" };
+      const details = async () =>
+        (await readApplicationRecord(getApplicationStore(), target.id))?.details;
+      mocks.earlierAttemptProgress.mockReturnValue([
+        { attempt: 1, sends: [first, { ...saved, sendCallId: "other" }] },
+      ]);
+      const decision = {
+        fieldKey: "eligibility_conflict_confirm:5",
+        answer: "Always apply to jobs I pick",
+        savedAt: Date.parse(at),
+      };
+      mocks.answeredFields.mockReturnValueOnce([{ ...decision, savedAt: decision.savedAt + 1 }]);
+      expect((await details())?.eligibilityChoice).toBeUndefined();
+      mocks.answeredFields.mockReturnValueOnce([decision]);
+      expect((await details())?.eligibilityChoice).toBe("always_for_picks");
+      mocks.answeredFields.mockReturnValueOnce([
+        { ...decision, answer: "Apply anyway (this job)" },
+      ]);
+      expect((await details())?.eligibilityChoice).toBe("this_job");
+      mocks.earlierAttemptProgress.mockReturnValue([{ attempt: 1, sends: [saved] }]);
+      expect((await details())?.eligibilityChoice).toBe("saved_setting");
     });
 
     it.each([

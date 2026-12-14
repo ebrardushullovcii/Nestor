@@ -1080,6 +1080,18 @@ export function SentReview(props: { details: ApplicationDetails }) {
       entry.outcome === "outcome_uncertain" &&
       entry.browserAction?.reason !== "awaiting_email_verification",
   );
+  const decision = props.details.eligibilityChoice;
+  const choiceNote = decision ? (
+    <p className="text-xs text-foreground-soft" data-eligibility-choice={decision}>
+      {decision === "this_job"
+        ? "You chose to apply despite the eligibility conflict for this job only."
+        : decision === "always_for_picks"
+          ? "You chose Always apply for this job and future jobs you pick."
+          : decision === "saved_setting"
+            ? "Eligibility setting at the time · Always apply to jobs I pick."
+            : "You confirmed applying to this job despite the eligibility conflict."}
+    </p>
+  ) : null;
   const receiptBlock = receipt ? (
     <div className="grid gap-3">
       {unresolved.length > 1 ? (
@@ -1200,6 +1212,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
           </p>
         ) : null}
         {receiptBlock}
+        {choiceNote}
         <SendHistory details={props.details} />
         {filledLine}
         {otherFilesList}
@@ -1260,6 +1273,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
           Submission record
         </h3>
         {receiptBlock}
+        {choiceNote}
         <SendHistory details={props.details} />
         {!receipt ? (
           <p className="text-xs text-foreground-soft">

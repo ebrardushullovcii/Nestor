@@ -331,6 +331,10 @@ export const ApplicationDetailsSchema = z.object({
     .optional(),
   reviewCard: ApplicationReviewCardSchema.nullable(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
+  /** The choice in effect for this receipt. Never read from today's preferences. */
+  eligibilityChoice: z
+    .enum(["this_job", "always_for_picks", "saved_setting", "confirmed_for_job"])
+    .optional(),
   otherSendReceipts: z.array(SubmissionOutcomeRecordSchema).optional(),
   /**
    * Every ledger record for this application, oldest first, when a later

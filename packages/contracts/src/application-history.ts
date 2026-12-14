@@ -116,6 +116,8 @@ export const ApplicationAttemptProgressSchema = z.object({
     .array(
       z.object({
         sendCallId: z.string(),
+        /** Instruction supplied to Apply on this pick, never a finding of ineligibility. */
+        eligibilityInstruction: z.enum(["always_apply", "confirmed_for_job"]).optional(),
         observation: ApplicationPrePressObservationSchema,
         review: ApplicationReviewCardSchema,
         afterPress: z.array(ApplicationAfterPressObservationSchema).optional(),

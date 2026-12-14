@@ -4,6 +4,9 @@ import path from "node:path";
 import {
   ApplicationBlockerCodeSchema,
   ApplicationDetailsSchema,
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER,
+  eligibilityConflictConfirmKey,
   preferredUploadOrder,
   resumeDocumentReference,
   type ApplicationAttemptProgress,
@@ -499,9 +502,27 @@ export async function readApplicationRecord(
           : undefined;
     }
   }
-  const sendReview = progress?.sends?.find(
+  const sendSnapshot = progress?.sends?.find(
     (s) => s.sendCallId === receipt?.idempotencyKey,
-  )?.review;
+  );
+  const sendReview = sendSnapshot?.review;
+  // An earlier application may have a dated confirmation but no saved
+  // instruction. A later choice must never explain an earlier send.
+  const eligibilityChoice = (() => {
+    if (!receipt) return;
+    if (sendSnapshot?.eligibilityInstruction === "always_apply")
+      return "saved_setting";
+    const key = eligibilityConflictConfirmKey(id);
+    const choice = store.needsYou.answeredFields(id).findLast(
+      (field) =>
+        field.fieldKey === key && field.savedAt <= Date.parse(receipt.attemptedAt),
+    );
+    if (choice?.answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER)
+      return "always_for_picks";
+    if (choice?.answer === ELIGIBILITY_CONFLICT_APPLY_ONCE_ANSWER)
+      return "this_job";
+    return sendSnapshot?.eligibilityInstruction;
+  })();
   // Reporting a send settles the outcome, but cannot establish what an
   // external browser submitted. Only a snapshot of this send can do that.
   const reportedWithoutSnapshot =
@@ -578,6 +599,7 @@ export async function readApplicationRecord(
       application,
       reviewCard,
       receipt,
+      ...(eligibilityChoice ? { eligibilityChoice } : {}),
       ...(review?.others.length ? { otherSendReceipts: review.others } : {}),
       ...(sendHistory ? { sendHistory } : {}),
       ...(sendHistoryInEffect?.length ? { sendHistoryInEffect } : {}),

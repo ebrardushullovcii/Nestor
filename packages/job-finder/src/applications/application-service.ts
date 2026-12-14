@@ -3415,6 +3415,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const filteredRecorded = review ?? reviewForPress(prePress, preparedAt);
       sendSnapshots.set(sendCallId, {
         sendCallId,
+        ...(eligibilityConflictPolicy === "always_apply"
+          ? {
+              eligibilityInstruction: conflictConfirmed
+                ? ("confirmed_for_job" as const)
+                : ("always_apply" as const),
+            }
+          : {}),
         observation: prePress.observation,
         review: filteredRecorded,
       });
