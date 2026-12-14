@@ -27,6 +27,7 @@ import {
 
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
+import { useDetailSwitchMotion } from "@renderer/lib/motion";
 import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
 import { JOB_FINDER_SETTINGS_AI_HREF } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { Checkbox } from "@renderer/components/ui/checkbox";
@@ -462,6 +463,12 @@ export function ApplicationDetail(props: {
       .find((button) => button !== null);
     (next ?? timelineHeadingRef.current)?.focus({ preventScroll: true });
   });
+  // Another application settles into the pane rather than snapping in.
+  const detailRef = useRef<HTMLElement>(null);
+  useDetailSwitchMotion(
+    detailRef,
+    application?.job.id === props.jobId ? props.jobId : null,
+  );
   const { kind, title, body, due, place, tag } =
     props.jobId === null ? EMPTY_DRAFT : (drafts[props.jobId] ?? EMPTY_DRAFT);
   const editDraft = (patch: Partial<ApplicationDraft>) => {
@@ -670,6 +677,7 @@ export function ApplicationDetail(props: {
     <section
       aria-label={`Application to ${job.company}`}
       data-job-detail-id={job.id}
+      ref={detailRef}
       className={cn(
         "flex min-h-0 min-w-0 flex-col",
         framed

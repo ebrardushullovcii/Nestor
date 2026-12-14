@@ -1500,7 +1500,109 @@
   transform-origin: bottom right;
 }
 
+/* A screen arriving in the content area (a kept list shown again, or a
+   screen mounted fresh) settles in over 140 ms: it starts at 60% opacity and
+   2 px low, never blank, and never more than 2 px off its place, so the
+   heading under the pointer barely moves. Opacity and transform only, run by
+   the compositor; nothing waits for it, and the click lands in the same
+   frame as before. A transform makes the screen the containing block of its
+   fixed descendants, so while a details sheet is laid over the assistant
+   (its box is `position: fixed`) the screen only fades. */
+@keyframes route-enter {
+  from {
+    opacity: 0.6;
+    transform: translateY(2px);
+  }
+}
+
+@keyframes route-enter-fade {
+  from {
+    opacity: 0.6;
+  }
+}
+
+[data-job-finder-route-container] > [data-kept-route="shown"],
+[data-job-finder-route-container] > :not([data-kept-route]) {
+  animation: route-enter 140ms var(--ease-standard);
+}
+
+:root[data-reading-over-assistant]
+  [data-job-finder-route-container]
+  > [data-kept-route="shown"],
+:root[data-reading-over-assistant]
+  [data-job-finder-route-container]
+  > :not([data-kept-route]) {
+  animation-name: route-enter-fade;
+}
+
+/* An opened disclosure's content eases in under its summary (the chevron
+   already turns): a fade and a 2 px drop, 160 ms. The rows below make room
+   in the same frame, as before, so nothing ever overlaps. */
+@keyframes disclosure-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+[data-slot="disclosure"][open] > [data-slot="disclosure-content"] {
+  animation: disclosure-reveal var(--duration-base) var(--ease-standard);
+}
+
+/* The segmented thumb (or the tabs' underline) glides from the old choice
+   to the new one. While it glides the chosen segment draws its thumb on
+   ::before (lib/motion.ts moves it by transform), so the real thumb is
+   painted once, in motion; the attribute goes when the glide ends. The
+   track is the stacking context, so the moving thumb (z-index -1) passes
+   over the track's own fill and under every segment's label, never over a
+   neighbour's words. */
+[data-slot="segmented-control"] {
+  isolation: isolate;
+}
+
+[data-slot="segmented-control-segment"][data-thumb-glide] {
+  position: relative;
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+[data-slot="segmented-control-segment"][data-thumb-glide]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  transform-origin: left center;
+}
+
+[data-variant="segmented"]
+  > [data-slot="segmented-control-segment"][data-thumb-glide]::before {
+  inset: -1px;
+  border: 1px solid var(--segment-thumb-border);
+  border-radius: inherit;
+  background: var(--segment-thumb);
+  box-shadow: var(--elevation-raised);
+}
+
+[data-variant="tabs"]
+  > [data-slot="segmented-control-segment"][data-thumb-glide]::before {
+  inset-inline: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--primary);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  [data-job-finder-route-container] > *,
+  [data-slot="disclosure"][open] > [data-slot="disclosure-content"] {
+    animation: none !important;
+  }
+
+  /* No press shrink: the pressed colour alone answers the click. */
+  [data-slot="button"]:active {
+    scale: none !important;
+  }
+
   [data-row-entering],
   [data-row-moving],
   [data-exiting] {

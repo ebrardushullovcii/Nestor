@@ -19,28 +19,37 @@ import { cn } from "@renderer/lib/utils";
 // surface. A disabled outline button used to keep a grey outline, so it
 // differed from an enabled one only by its label's grey. Ghost and link
 // controls stay without a surface when disabled.
+//
+// A press answers in the hand as well as the colour: an enabled button
+// (links aside) settles to 98% while held and springs back on release, over
+// the same 120 ms as its colour. `scale` is composited, so the row around it
+// never moves, and the click fires on release as before. Reduced motion
+// keeps it still (styles/globals.css).
+const PRESS_CLASS =
+  "active:not-disabled:not-aria-disabled:scale-[0.98]";
+
 const buttonVariants = cva(
-  "relative inline-flex shrink-0 items-center justify-center gap-2 rounded-(--radius-button) whitespace-nowrap transition-[background-color,border-color,color,box-shadow] duration-(--duration-fast) ease-(--ease-standard) outline-none focus-ring disabled:cursor-not-allowed disabled:border-(--disabled-border-button) disabled:bg-(--disabled-surface-button) disabled:text-(--disabled-foreground) disabled:shadow-none aria-disabled:cursor-not-allowed aria-disabled:border-(--disabled-border-button) aria-disabled:bg-(--disabled-surface-button) aria-disabled:text-(--disabled-foreground) aria-disabled:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "relative inline-flex shrink-0 items-center justify-center gap-2 rounded-(--radius-button) whitespace-nowrap transition-[background-color,border-color,color,box-shadow,scale] duration-(--duration-fast) ease-(--ease-standard) outline-none focus-ring disabled:cursor-not-allowed disabled:border-(--disabled-border-button) disabled:bg-(--disabled-surface-button) disabled:text-(--disabled-foreground) disabled:shadow-none aria-disabled:cursor-not-allowed aria-disabled:border-(--disabled-border-button) aria-disabled:bg-(--disabled-surface-button) aria-disabled:text-(--disabled-foreground) aria-disabled:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         // The one filled control: pine fill, white label. Hover darkens one
         // step and pressed one more, so every press answers immediately.
         primary:
-          "border border-primary-fill bg-primary-fill text-primary-fill-foreground hover:border-(--primary-fill-hover) hover:bg-(--primary-fill-hover) active:border-(--primary-fill-pressed) active:bg-(--primary-fill-pressed)",
+          `border border-primary-fill bg-primary-fill text-primary-fill-foreground hover:border-(--primary-fill-hover) hover:bg-(--primary-fill-hover) active:border-(--primary-fill-pressed) active:bg-(--primary-fill-pressed) ${PRESS_CLASS}`,
         destructive:
-          "border border-destructive bg-destructive text-destructive-foreground hover:opacity-90 active:opacity-80",
+          `border border-destructive bg-destructive text-destructive-foreground hover:opacity-90 active:opacity-80 ${PRESS_CLASS}`,
         // Outline and secondary have no fill difference from the surface they
         // sit on, so the border is their entire boundary and clears the 3:1
         // non-text floor (`--control-border`). Hover adds a neutral wash;
         // pressed a deeper one.
         outline:
-          "border border-(--control-border) bg-transparent text-foreground hover:border-(--control-border-hover) hover:bg-accent active:bg-pressed",
+          `border border-(--control-border) bg-transparent text-foreground hover:border-(--control-border-hover) hover:bg-accent active:bg-pressed ${PRESS_CLASS}`,
         secondary:
-          "border border-(--control-border) bg-secondary text-secondary-foreground hover:border-(--control-border-hover) hover:bg-accent active:bg-pressed",
+          `border border-(--control-border) bg-secondary text-secondary-foreground hover:border-(--control-border-hover) hover:bg-accent active:bg-pressed ${PRESS_CLASS}`,
         // Ghost is quiet chrome: no border at rest, a neutral wash on hover.
         ghost:
-          "border border-transparent bg-transparent text-foreground-soft hover:bg-accent hover:text-foreground active:bg-pressed disabled:bg-transparent aria-disabled:bg-transparent",
+          `border border-transparent bg-transparent text-foreground-soft hover:bg-accent hover:text-foreground active:bg-pressed disabled:bg-transparent aria-disabled:bg-transparent ${PRESS_CLASS}`,
         // One link treatment app-wide: hue is never the sole carrier, so the
         // underline is always painted rather than appearing on hover.
         link: "text-(--link) underline decoration-from-font underline-offset-4 hover:text-(--link-hover) disabled:bg-transparent aria-disabled:bg-transparent",

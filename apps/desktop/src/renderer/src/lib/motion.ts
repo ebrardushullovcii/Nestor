@@ -58,6 +58,130 @@ export function useEnterMotion(
 }
 
 /**
+ * A details pane showing a different job settles in over 140 ms: 70%
+ * opacity and 2 px low to its place. The first job it shows is its own
+ * entrance and is drawn at once.
+ */
+export const DETAIL_SWITCH_FROM: Keyframe = {
+  opacity: 0.7,
+  transform: "translateY(2px)",
+};
+const DETAIL_SWITCH_MS = 140;
+
+export function useDetailSwitchMotion(
+  ref: RefObject<Element | null>,
+  id: unknown,
+): void {
+  useEnterMotion(ref, id, {
+    from: DETAIL_SWITCH_FROM,
+    duration: DETAIL_SWITCH_MS,
+  });
+}
+
+/** How long the segmented thumb takes to glide to a new choice. */
+const THUMB_GLIDE_MS = 160;
+const latestGlide = new WeakMap<Element, Animation>();
+
+/** Ends a segment's glide in the same frame: its thumb is not drawn again. */
+function stopGlide(segment: Element): void {
+  const glide = latestGlide.get(segment);
+  if (!glide) return;
+  latestGlide.delete(segment);
+  segment.removeAttribute("data-thumb-glide");
+  glide.cancel();
+}
+
+/**
+ * The segmented control's thumb (or its tabs' underline) glides from the
+ * segment chosen before to the one chosen now. The new segment draws its
+ * thumb on ::before while `data-thumb-glide` is set (styles/globals.css);
+ * that pseudo-element starts over the old segment (a translate and a
+ * horizontal scale from the new one's box) and settles by transform alone.
+ * The choice itself is already made; nothing waits for the glide.
+ */
+export function glideSegmentThumb(
+  from: HTMLElement | null | undefined,
+  to: HTMLElement | null | undefined,
+): void {
+  if (
+    !from ||
+    !to ||
+    from === to ||
+    typeof to.animate !== "function" ||
+    !prefersMotion()
+  )
+    return;
+  let fromLeft = from.offsetLeft;
+  let fromWidth = from.offsetWidth;
+  const toWidth = to.offsetWidth;
+  if (fromWidth <= 0 || toWidth <= 0) return;
+  // A choice made mid-glide picks the thumb up where it is now, so one
+  // thumb moves on and no second one is ever drawn.
+  const running = latestGlide.get(from);
+  if (running && typeof DOMMatrixReadOnly === "function") {
+    const now = getComputedStyle(from, "::before").transform;
+    if (now && now !== "none") {
+      const matrix = new DOMMatrixReadOnly(now);
+      fromLeft += matrix.m41;
+      fromWidth *= matrix.a;
+    }
+  }
+  for (const segment of to.parentElement?.children ?? []) {
+    if (segment !== to) stopGlide(segment);
+  }
+  const dx = fromLeft - to.offsetLeft;
+  to.setAttribute("data-thumb-glide", "");
+  const glide = to.animate(
+    [
+      { transform: `translateX(${dx}px) scaleX(${fromWidth / toWidth})` },
+      { transform: "none" },
+    ],
+    { duration: THUMB_GLIDE_MS, easing: EASE_OUT, pseudoElement: "::before" },
+  );
+  latestGlide.set(to, glide);
+  const settle = () => {
+    // A newer glide on the same segment owns the attribute now.
+    if (latestGlide.get(to) !== glide) return;
+    latestGlide.delete(to);
+    to.removeAttribute("data-thumb-glide");
+  };
+  glide.addEventListener?.("finish", settle);
+  glide.addEventListener?.("cancel", settle);
+}
+
+/**
+ * A toast that leaves on its own or by its × fades and lifts 2 px over
+ * 120 ms, then goes; `done` runs at once when there is no motion.
+ */
+export function animateOut(
+  element: Element | null | undefined,
+  to: Keyframe,
+  duration: number,
+  done: () => void,
+): void {
+  if (!element || typeof element.animate !== "function" || !prefersMotion()) {
+    done();
+    return;
+  }
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    done();
+  };
+  const exit = element.animate([{ opacity: 1, transform: "none" }, to], {
+    duration,
+    easing: EASE_OUT,
+    fill: "forwards",
+  });
+  exit.addEventListener?.("finish", finish);
+  exit.addEventListener?.("cancel", finish);
+  // Never later than its own length: a window in the background can hold
+  // animation frames back, and the toast must still go on time.
+  window.setTimeout(finish, duration + 40);
+}
+
+/**
  * When one or a few rows leave a list (shortlisted, hidden, removed), the rows
  * that move up slide from their old slot into the new one; a row that comes
  * back (Undo) fades in and the rows under it slide down. Rows in these lists

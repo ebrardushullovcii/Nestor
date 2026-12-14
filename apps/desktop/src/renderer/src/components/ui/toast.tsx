@@ -2,6 +2,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { CheckCircle2, CircleAlert, Info, X } from "lucide-react";
 
+import { animateOut } from "@renderer/lib/motion";
 import { cn } from "@renderer/lib/utils";
 
 import { Button } from "./button";
@@ -555,6 +556,8 @@ function useToastsWaiting(
 }
 
 let toastSequence = 0;
+/** A toast's exit: a fade and a 2 px drift, then it goes. */
+const TOAST_EXIT_MS = 120;
 
 function sameMessage(a: ToastInput, b: ToastInput): boolean {
   return (
@@ -768,10 +771,33 @@ function ToastCard({
   // restart each time another toast arrives.
   const dismissRef = React.useRef(onDismiss);
   dismissRef.current = onDismiss;
+  // Leaving on its own or by its ×, the card fades and drifts 2 px back the
+  // way it came (up in the header, down at the bottom) over 120 ms, then
+  // goes. It takes no clicks meanwhile. An action, or a newer toast, still
+  // replaces it at once.
+  const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const leavingRef = React.useRef(false);
+  const leave = React.useCallback(() => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    const card = cardRef.current;
+    if (card) card.style.pointerEvents = "none";
+    animateOut(
+      card,
+      {
+        opacity: 0,
+        transform: compact ? "translateY(-2px)" : "translateY(2px)",
+      },
+      TOAST_EXIT_MS,
+      () => dismissRef.current(),
+    );
+  }, [compact]);
+  const leaveRef = React.useRef(leave);
+  leaveRef.current = leave;
 
   React.useEffect(() => {
     if (held || paused) return undefined;
-    const timer = window.setTimeout(() => dismissRef.current(), duration);
+    const timer = window.setTimeout(() => leaveRef.current(), duration);
     return () => window.clearTimeout(timer);
   }, [duration, held, paused]);
 
@@ -800,13 +826,14 @@ function ToastCard({
       aria-atomic="true"
       aria-live="polite"
       className={cn(
-        "pointer-events-auto flex items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow) animate-in fade-in-0 motion-reduce:animate-none",
+        "pointer-events-auto flex items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow) animate-in fade-in-0 duration-(--duration-base) ease-(--ease-standard) motion-reduce:animate-none",
         compact
           ? "max-w-full py-1.5 slide-in-from-top-1"
           : "py-3 slide-in-from-bottom-2",
         hidden && "hidden",
       )}
       data-toast
+      ref={cardRef}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           setHeld(false);
@@ -872,7 +899,7 @@ function ToastCard({
       <Button
         aria-label="Dismiss"
         className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-        onClick={onDismiss}
+        onClick={leave}
         size="icon-xs"
         type="button"
         variant="ghost"
