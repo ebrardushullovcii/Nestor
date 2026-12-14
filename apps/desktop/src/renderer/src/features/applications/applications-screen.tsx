@@ -21,6 +21,8 @@ import {
   Columns3,
   Download,
   ListChecks,
+  Loader2,
+  MailCheck,
   Save,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -97,6 +99,9 @@ import {
   STAGE_GROUPS,
 } from "./tracker-format";
 import { describeError } from "./use-application";
+import { ReplyTracking } from "./reply-tracking";
+import { ReplyCheckNotice } from "./reply-check-notice";
+import { useReplyCheck } from "./use-reply-check";
 import { savedFileToast } from "@renderer/features/job-finder/lib/saved-file-toast";
 
 type Layout = "list" | "board";
@@ -489,6 +494,14 @@ export function ApplicationsScreen() {
     (sum, s) => sum + (counts[s] ?? 0),
     0,
   );
+  const sentTrackedCount =
+    total -
+    (counts.applying ?? 0) -
+    (counts.ready ?? 0) -
+    (counts.needs_you ?? 0) -
+    (counts.not_sent ?? 0);
+  const hasSentApplications = sentTrackedCount > 0 || archivedCount > 0;
+  const replyCheck = useReplyCheck(hasSentApplications);
   const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
@@ -912,6 +925,31 @@ export function ApplicationsScreen() {
                     Follow up on {plural(dueCount, "application")}
                   </Button>
                 ) : null}
+                <div className="inline-flex items-center">
+                {hasSentApplications ? (
+                  <Button
+                    className="rounded-r-none"
+                    aria-busy={replyCheck.isRunning || undefined}
+                    data-check-replies
+                    disabled={replyCheck.isRunning}
+                    onClick={() => void replyCheck.checkReplies()}
+                    size="toolbar"
+                    title="Check your signed-in mailbox for employer replies, interviews and rejections"
+                    variant="outline"
+                  >
+                    {replyCheck.isRunning ? (
+                      <Loader2 aria-hidden className="animate-spin" />
+                    ) : (
+                      <MailCheck aria-hidden />
+                    )}
+                    {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
+                  </Button>
+                ) : null}
+                <ReplyTracking
+                  adjacent={hasSentApplications}
+                  updates={replyCheck.state.undoId === null ? 0 : replyCheck.state.updatedApplications}
+                />
+                </div>
                 <Button
                   onClick={() => void exportCsv()}
                   size="toolbar"
@@ -955,6 +993,13 @@ export function ApplicationsScreen() {
             description="Every application, where it stands and what is next."
             title="Applications"
           />
+          {replyCheck.showNotice ? (
+            <ReplyCheckNotice
+              ambiguous={replyCheck.ambiguous}
+              onDismiss={replyCheck.dismissNotice}
+              state={replyCheck.state}
+            />
+          ) : null}
           {filters}
         </div>
       }

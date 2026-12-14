@@ -15,6 +15,8 @@ import {
   Check,
   CalendarClock,
   ChartColumn,
+  Loader2,
+  MailCheck,
   MessagesSquare,
 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
@@ -34,6 +36,8 @@ import {
   describeDue,
   describeDueTime,
 } from "@renderer/features/applications/tracker-format";
+import { ReplyCheckNotice } from "@renderer/features/applications/reply-check-notice";
+import { useReplyCheck } from "@renderer/features/applications/use-reply-check";
 
 import { ActivityChart, StandingBar } from "./home-charts";
 import { formatHomePercent } from "./home-percent";
@@ -603,6 +607,20 @@ export function HomeScreen() {
   const searchStatus = useSearchStatus();
   const aiAccount = useAiAccountNeeds();
   const navigate = useNavigate();
+  const hasSentApplications = Boolean(
+    summary &&
+      ((summary.sentTotal ?? 0) > 0 ||
+        summary.tracker.applied +
+          summary.tracker.replied +
+          summary.tracker.assessment +
+          summary.tracker.interview +
+          summary.tracker.offer +
+          summary.tracker.rejected +
+          summary.tracker.withdrawn +
+          summary.tracker.no_reply >
+          0),
+  );
+  const replyCheck = useReplyCheck(hasSentApplications);
   const shown = summary !== null;
   // Launch is measured to this mark: the first frame with Home's numbers.
   // Main holds its background services until then, so they never compete
@@ -670,18 +688,45 @@ export function HomeScreen() {
       <PageHeader
         actions={
           setupDone ? (
-            <Button
-              onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.discovery)}
-              size="toolbar"
-              variant="outline"
-            >
-              Find jobs
-            </Button>
+            <>
+              {hasSentApplications ? (
+                <Button
+                  aria-busy={replyCheck.isRunning || undefined}
+                  data-check-replies
+                  disabled={replyCheck.isRunning}
+                  onClick={() => void replyCheck.checkReplies()}
+                  size="toolbar"
+                  title="Check your signed-in mailbox for employer replies, interviews and rejections"
+                  variant="outline"
+                >
+                  {replyCheck.isRunning ? (
+                    <Loader2 aria-hidden className="animate-spin" />
+                  ) : (
+                    <MailCheck aria-hidden />
+                  )}
+                  {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
+                </Button>
+              ) : null}
+              <Button
+                onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.discovery)}
+                size="toolbar"
+                variant="outline"
+              >
+                Find jobs
+              </Button>
+            </>
           ) : null
         }
         description={describeApply(summary)}
         title="Home"
       />
+      {replyCheck.showNotice ? (
+        <ReplyCheckNotice
+          ambiguous={replyCheck.ambiguous}
+          onDismiss={replyCheck.dismissNotice}
+          state={replyCheck.state}
+        />
+      ) : null}
 
       {hasApplications ? (
         <HomeDashboard

@@ -85,6 +85,9 @@
       "@nestor/job-finder/applications": [
         "packages/job-finder/src/applications/index.ts"
       ],
+      "@nestor/job-finder/replies": [
+        "packages/job-finder/src/replies/index.ts"
+      ],
       "@nestor/job-finder/application-identity": [
         "packages/job-finder/src/applications/application-identity.ts"
       ],

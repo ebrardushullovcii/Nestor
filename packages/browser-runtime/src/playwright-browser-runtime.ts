@@ -5,12 +5,17 @@ import {
   configureTaskPageOwner,
   taskSendPage,
 } from "./task-page-tabs";
-import { traceEvent, withTraceScope } from "@nestor/core/run-trace";
+import {
+  isVerificationMailboxUrl,
+  traceEvent,
+  withTraceScope,
+} from "@nestor/core/run-trace";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import {
   bindTracePage,
   traceFinalPage,
   configureTraceCapture,
+  markPrivateTracePage,
   tracePage,
   pageTraceIsPrivate,
   verificationInputMasks,
@@ -2901,7 +2906,7 @@ export function createBrowserAgentRuntime(
   }
 
   return {
-    async withTaskPage({ url, signal, host }, run) {
+    async withTaskPage({ url, signal, host, privatePage }, run) {
       signal.throwIfAborted();
       const context = await getContext(signal);
       const releaseReservation = usesEmbeddedBrowserHost
@@ -2935,6 +2940,9 @@ export function createBrowserAgentRuntime(
         signal.throwIfAborted();
         const page = await context.newPage();
         releaseReservation?.();
+        if (privatePage || isVerificationMailboxUrl(url)) {
+          markPrivateTracePage(page);
+        }
         abort.onPageResolved(page);
         await claim(page);
         // The session keeps live popup openers intact across account redirects.

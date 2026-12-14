@@ -6,6 +6,7 @@ import { PROFILE_SCHEMA } from "./profile-store";
 import { PREFERENCES_SCHEMA } from "./preferences-store";
 import { PROFILE_WORKFLOW_SCHEMA } from "./profile-workspace";
 import { SITE_INSTRUCTIONS_SCHEMA } from "./site-instructions";
+import { REPLY_SCHEDULE_SCHEMA } from "./reply-schedule";
 import { ACTIVITY_CONTROL_SCHEMA } from "./activity-control";
 import { SEND_GUARDS_SCHEMA } from "./send-guards";
 import { SENT_POSTING_INDEX_SCHEMA } from "./sent-postings";
@@ -416,6 +417,34 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     table: "application_receipt_checks",
     column: "check_at",
     definition: "INTEGER",
+  },
+  // Reply tracking attribution & manual-edit preservation on tracker rows and events.
+  {
+    table: "tracker",
+    column: "status_source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'manual' CHECK (status_source IN ('apply', 'manual', 'mailbox'))",
+  },
+  {
+    table: "tracker",
+    column: "manual_status_at",
+    definition: "INTEGER",
+  },
+  {
+    table: "tracker_events",
+    column: "source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox'))",
+  },
+  {
+    table: "tracker_events",
+    column: "edited_at",
+    definition: "INTEGER",
+  },
+  {
+    table: "tracker_events",
+    column: "message_fingerprint",
+    definition: "TEXT",
   },
 ];
 
@@ -1756,6 +1785,7 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   PROFILE_IMPORT_SCHEMA,
   SITE_INSTRUCTIONS_SCHEMA,
   ACTIVITY_CONTROL_SCHEMA,
+  REPLY_SCHEDULE_SCHEMA,
   SEND_GUARDS_SCHEMA,
   PREPARED_FORMS_SCHEMA,
   DAILY_RUN_SCHEMA,

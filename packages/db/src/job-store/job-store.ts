@@ -119,6 +119,11 @@ export {
 } from "./search-sources";
 export { createTrackerStore, type TrackerStore } from "./tracker";
 export {
+  computeReplyFingerprint,
+  type ApplyReplyFindingsResult,
+  type ReplyCheckEligibleApplication,
+} from "./tracker-replies";
+export {
   createDailyRunStore,
   type DailyRunEligibleFoundJobsInput,
   type DailyRunEligibleJobCandidate,
@@ -924,6 +929,7 @@ export function openJobStore(
 export type { JobSearches } from "./searches";
 
 export { resetJobStore } from "./reset";
+export { createReplyScheduleStore } from "./reply-schedule";
 export {
   RESET_IN_PROGRESS_PAUSE,
   createActivityControlStore,

@@ -25,7 +25,7 @@ export function createRowUndo(
     const { table, ...key } = target;
     const columns =
       table === "tracker"
-        ? "job_id, status, status_at, status_change_id, archived_at"
+        ? "job_id, status, status_at, status_change_id, status_source, manual_status_at, archived_at"
         : table === "job_sites"
           ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason, added_by, batch_id, added_reason, added_request_summary, site_profile_json"
           : "*";
@@ -39,8 +39,14 @@ export function createRowUndo(
         .get(...Object.values(key)) as Row | undefined) ?? null
     );
   };
-  const same = (a: Row | null, b: Row | null) =>
-    JSON.stringify(a) === JSON.stringify(b);
+  const same = (a: Row | null, b: Row | null) => {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
+  };
   // Pre-upgrade undo snapshots lacked later additive columns; fill their
   // schema defaults so upgrading never skips untouched legacy rows.
   const normalizeLegacyRow = (
@@ -48,8 +54,21 @@ export function createRowUndo(
     row: Row | null,
   ): Row | null => {
     if (!row) return null;
-    if (table === "tracker" && !("archived_at" in row)) {
-      return { ...row, archived_at: null };
+    if (table === "tracker") {
+      return {
+        ...("archived_at" in row ? {} : { archived_at: null }),
+        ...("status_source" in row ? {} : { status_source: "manual" }),
+        ...("manual_status_at" in row ? {} : { manual_status_at: null }),
+        ...row,
+      };
+    }
+    if (table === "tracker_events") {
+      return {
+        ...("source" in row ? {} : { source: "manual" }),
+        ...("edited_at" in row ? {} : { edited_at: null }),
+        ...("message_fingerprint" in row ? {} : { message_fingerprint: null }),
+        ...row,
+      };
     }
     if (table === "job_sites" && !("added_by" in row)) {
       row = {
@@ -99,9 +118,15 @@ export function createRowUndo(
         },
       };
     },
-    undo(undoId: number) {
+    undo(undoId: number, onlyJobId?: number) {
       return store.transaction(() => {
-        const items = changes(undoId);
+        const all = changes(undoId);
+        const items = onlyJobId === undefined ? all : all.filter(
+          (item) => (item.before?.job_id ?? item.after?.job_id) === onlyJobId,
+        );
+        const remaining = onlyJobId === undefined ? [] : all.filter(
+          (item) => (item.before?.job_id ?? item.after?.job_id) !== onlyJobId,
+        );
         const ids = new Set<number>();
         let changed = 0;
         let skipped = 0;
@@ -217,7 +242,12 @@ export function createRowUndo(
           }
           changed++;
         }
-        store.sql(`DELETE FROM ${options.journal} WHERE id = ?`).run(undoId);
+        if (remaining.length) {
+          store.sql(`UPDATE ${options.journal} SET items_json = ? WHERE id = ?`)
+            .run(JSON.stringify(remaining), undoId);
+        } else {
+          store.sql(`DELETE FROM ${options.journal} WHERE id = ?`).run(undoId);
+        }
         if (changed)
           store.notify({
             cause: options.cause,

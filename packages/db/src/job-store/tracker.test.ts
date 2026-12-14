@@ -67,6 +67,34 @@ function sent(count: number) {
 }
 
 describe("applications tracker", () => {
+  it("lets one application in a reply batch be undone independently, preserving later edits", () => {
+    const { store, tracker, ids, send } = sent(3);
+    send(ids);
+    const first = ids[0]!;
+    const second = ids[1]!;
+    const journal = tracker.setStatus([first, second], "rejected").undoId!;
+    for (const id of [first, second]) {
+      store.sql(
+        "INSERT INTO tracker_reply_changes VALUES (?, ?, 'applied', 'rejected', 'rejected', 1)",
+      ).run(journal, id);
+    }
+    expect(tracker.replyChanges()).toHaveLength(2);
+    expect(tracker.undoChange(journal, ids[2])).toEqual({ changed: 0, skipped: 0 });
+    expect(tracker.replyChanges()).toHaveLength(2);
+    expect(tracker.undoChange(journal, first).changed).toBeGreaterThan(0);
+    expect(tracker.getRow(first)?.status).toBe("applied");
+    expect(tracker.getRow(second)?.status).toBe("rejected");
+    expect(tracker.replyChanges()).toEqual([expect.objectContaining({
+      undoId: journal, jobId: second, automatic: true,
+      statusBefore: "applied", statusAfter: "rejected",
+    })]);
+    expect(tracker.undoChange(journal, first).changed).toBe(0);
+    tracker.setStatus([second], "interview");
+    expect(tracker.undoChange(journal).skipped).toBeGreaterThan(0);
+    expect(tracker.getRow(second)?.status).toBe("interview");
+    expect(tracker.replyChanges()).toEqual([]);
+  });
+
   it("projects historical presses once per application and respects operator decisions, Undo and archive", async () => {
     const { store, tracker, ids } = sent(5);
     const apps = createApplicationStore(store);

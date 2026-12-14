@@ -6,6 +6,8 @@ export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   )),
   status_at INTEGER NOT NULL,
   status_change_id TEXT,
+  status_source TEXT NOT NULL DEFAULT 'manual' CHECK (status_source IN ('apply', 'manual', 'mailbox')),
+  manual_status_at INTEGER,
   applied_at INTEGER,
   -- The soonest open interview or reminder, kept by the event triggers.
   next_at INTEGER,
@@ -68,7 +70,10 @@ CREATE TABLE IF NOT EXISTS tracker_events (
   body TEXT,
   due_at INTEGER,
   done_at INTEGER,
-  place TEXT
+  place TEXT,
+  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox')),
+  edited_at INTEGER,
+  message_fingerprint TEXT
 );
 CREATE INDEX IF NOT EXISTS tracker_events_by_job ON tracker_events (job_id, at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS tracker_agenda ON tracker_events (due_at, id) WHERE due_at IS NOT NULL AND done_at IS NULL;
@@ -79,6 +84,33 @@ CREATE INDEX IF NOT EXISTS tracker_events_by_kind ON tracker_events (kind, at);
 -- Open interviews and reminders by when they are due, for Home's Coming up.
 CREATE INDEX IF NOT EXISTS tracker_events_due ON tracker_events (kind, due_at)
   WHERE due_at IS NOT NULL AND done_at IS NULL;
+
+-- Privacy-safe latest reply check status (no raw email content, headers, codes or mailbox URLs).
+CREATE TABLE IF NOT EXISTS tracker_reply_checks (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'completed', 'unavailable', 'failed')),
+  started_at INTEGER,
+  finished_at INTEGER,
+  checked_applications INTEGER NOT NULL DEFAULT 0,
+  updated_applications INTEGER NOT NULL DEFAULT 0,
+  added_events INTEGER NOT NULL DEFAULT 0,
+  updated_events INTEGER NOT NULL DEFAULT 0,
+  ambiguous_count INTEGER NOT NULL DEFAULT 0,
+  undo_id INTEGER,
+  availability TEXT CHECK (availability IN ('available', 'signed_out', 'unavailable', 'no_applications', 'ai_unavailable')),
+  summary TEXT,
+  error TEXT
+);
+
+-- Opaque SHA-256 message fingerprints processed by reply checking so repeats and restarts never duplicate.
+CREATE TABLE IF NOT EXISTS tracker_reply_dedupe (
+  fingerprint TEXT PRIMARY KEY,
+  job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+  event_id INTEGER,
+  kind TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tracker_reply_dedupe_by_job ON tracker_reply_dedupe (job_id);
 
 CREATE TABLE IF NOT EXISTS tracker_tags (
   tag TEXT NOT NULL,
@@ -149,9 +181,10 @@ END;
 DROP TRIGGER IF EXISTS tracker_on_submit;
 CREATE TRIGGER tracker_on_submit AFTER UPDATE OF state ON applications
 WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
-  INSERT OR IGNORE INTO tracker (job_id, status, status_at)
-  VALUES (NEW.job_id, 'applying', NEW.updated_at);
+  INSERT OR IGNORE INTO tracker (job_id, status, status_at, status_source)
+  VALUES (NEW.job_id, 'applying', NEW.updated_at, 'apply');
   UPDATE tracker SET status = 'applied', status_at = COALESCE(NEW.submitted_at, NEW.updated_at),
+    status_source = 'apply', manual_status_at = NULL,
     applied_at = COALESCE(NEW.submitted_at, NEW.updated_at)
   WHERE job_id = NEW.job_id AND status IN ('applying', 'not_sent');
   UPDATE jobs

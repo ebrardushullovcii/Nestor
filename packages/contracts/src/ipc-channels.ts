@@ -22,6 +22,7 @@ export const NEEDS_YOU_TRIAGE_CHANNEL = "needs-you:triage";
 
 export const TRACKER_RUN_CHANNEL = "tracker:run";
 export const TRACKER_EXPORT_CHANNEL = "tracker:export";
+export const TRACKER_REPLY_SCHEDULE_CHANNEL = "tracker:reply-schedule";
 
 export const DAILY_RUN_GET_CHANNEL = "daily-run:get";
 export const DAILY_RUN_UPDATE_CHANNEL = "daily-run:update";

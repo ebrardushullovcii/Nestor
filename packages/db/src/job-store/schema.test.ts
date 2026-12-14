@@ -23,6 +23,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   legacy_workspace_imports: "source completed_at counts_json",
   legacy_workspace_jobs: "old_id job_id",
   activity_control: "id paused paused_at reason pause_behavior",
+  reply_check_schedule: "id enabled next_check_at last_checked_at last_failed_at",
   application_answer_runs:
     "id application_id task_id origin answered_attempt queued_at started_at cancelled_at dismissed",
   application_attempt_progress: "application_id attempt progress_json",
@@ -133,7 +134,11 @@ const RELEASED_COLUMNS: Record<string, string> = {
   tracker:
     "job_id status status_at status_change_id applied_at next_at next_title",
   tracker_counts: "status n",
+  tracker_reply_changes: "undo_id job_id status_before status_after outcome automatic",
   tracker_events: "id job_id kind at title body due_at done_at place",
+  tracker_reply_checks:
+    "id status started_at finished_at checked_applications updated_applications added_events updated_events ambiguous_count undo_id availability summary error",
+  tracker_reply_dedupe: "fingerprint job_id event_id kind recorded_at",
   tracker_tags: "tag job_id",
   tracker_undo: "id at items_json",
   tracker_views: "id name filter_json sort",
@@ -228,6 +233,8 @@ function seedRows(db: DatabaseSync, tables: ReadonlySet<string>) {
       if (table === "applications" && column.name === "mode")
         return "confirm_before_submit";
       if (table === "applications" && column.name === "state") return "queued";
+      if (table === "tracker" && column.name === "status") return "applied";
+      if (table === "tracker_events" && column.name === "kind") return "reply";
       return /INT|REAL|NUM/iu.test(column.type) ? 1 : "seed";
     });
     db.prepare(

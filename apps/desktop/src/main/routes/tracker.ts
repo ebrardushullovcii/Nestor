@@ -1,6 +1,9 @@
 import {
   TRACKER_EXPORT_CHANNEL,
   TRACKER_RUN_CHANNEL,
+  TRACKER_REPLY_SCHEDULE_CHANNEL,
+  ReplyCheckScheduleSchema,
+  SetReplyCheckScheduleSchema,
   TrackerExportInputSchema,
   type TrackerCommandName,
 } from "@nestor/contracts";
@@ -15,6 +18,10 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { getJobStore } from "../services/job-store";
+import {
+  checkApplicationReplies,
+  getReplyCheckStatus,
+} from "../services/replies";
 import {
   createTrackerCommandRunner,
   type RunTrackerCommand,
@@ -32,6 +39,12 @@ export function runTrackerCommand<K extends TrackerCommandName>(
 ) {
   runner ??= createTrackerCommandRunner(getJobStore(), {
     exportApplications: (input) => exportTrackerCsv(input),
+    checkReplies: (input) =>
+      checkApplicationReplies({
+        trigger: "manual",
+        ...(input.jobIds ? { jobIds: input.jobIds } : {}),
+      }),
+    getReplyCheckStatus: () => getReplyCheckStatus(),
   });
   return runner(name, input);
 }
@@ -48,6 +61,15 @@ export function registerTrackerRoutes(ipcMain: IpcMain): void {
       input?: unknown;
     };
     return runTrackerCommand(String(name) as TrackerCommandName, input);
+  });
+
+  ipcMain.handle(TRACKER_REPLY_SCHEDULE_CHANNEL, async (event, payload: unknown) => {
+    if (!fromMainFrame(event)) throw new Error("Not allowed.");
+    const choice = SetReplyCheckScheduleSchema.optional().parse(payload);
+    const { startJobFinderRuntime } = await import("../services/job-finder/runtime");
+    const { replySchedule } = await startJobFinderRuntime();
+    if (choice) replySchedule.setEnabled(choice.enabled);
+    return ReplyCheckScheduleSchema.parse(replySchedule.state());
   });
 
   // Exports what the list shows, as CSV a spreadsheet opens.

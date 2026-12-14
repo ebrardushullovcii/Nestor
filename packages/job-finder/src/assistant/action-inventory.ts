@@ -45,6 +45,13 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     channels: ["jobs:run"],
     coverage: tools("start_search"),
   },
+  {
+    id: "home.check_replies",
+    screen: "Home",
+    action: "Check mailbox for employer replies",
+    channels: ["tracker:run"],
+    coverage: tools("check_replies", "get_reply_check_status"),
+  },
 
   // Profile
   {
@@ -398,9 +405,12 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
   {
     id: "tracking.commands",
     screen: "Applications",
-    action: "Status, history, tags, saved views, export and per-change Undo",
+    action:
+      "Status, history, reply checks, tags, saved views, export and per-change Undo",
     channels: ["tracker:run", "tracker:export"],
     coverage: tools(
+      "check_replies",
+      "get_reply_check_status",
       "list_applications",
       "get_application",
       "set_status",
@@ -412,6 +422,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "save_view",
       "delete_view",
       "export_applications",
+      "list_reply_changes",
       "undo_tracker_change",
       "list_tracker_agenda",
     ),

@@ -342,6 +342,8 @@ export interface BrowserSessionRuntime {
       url: string;
       label: string;
       signal: AbortSignal;
+      /** Mark the task's primary page private so traces retain zero pixels or mailbox text. */
+      privatePage?: boolean;
       /** The original task tab, while work is in progress. Never persisted. */
       onTab?: (tabId: string) => void;
       /** Main-process adapter hooks, scoped to this automation claim. */

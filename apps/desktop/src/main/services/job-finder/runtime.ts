@@ -25,6 +25,7 @@ import {
   type SiteProfileService,
   type ProfileService,
 } from "@nestor/job-finder/profile-service";
+import type { ReplyCheckService } from "@nestor/job-finder/replies";
 import type { createJobSearchRunner } from "./search-engine";
 import {
   type BrowserVisualAnalysisInput,
@@ -50,6 +51,8 @@ import {
   startApplicationService,
   stopApplicationService,
 } from "../applications";
+import { startReplyCheckSchedule } from "../reply-check-schedule";
+import { startReplyCheckService, stopReplyCheckService } from "../replies";
 import { getEmbeddedBrowser } from "../browser/embedded-browser";
 import {
   closeEmbeddedBrowserIfLoaded,
@@ -88,6 +91,7 @@ import {
   getTestBrowserSessionDetail,
   getTestBrowserSessionLabel,
   getTestBrowserSessionStatus,
+  getTestReplyMailboxUrl,
   isBrowserAgentEnabled,
   isBrowserHeadlessEnabled,
   isDesktopTestApiEnabled,
@@ -425,6 +429,8 @@ export interface JobFinderRuntime {
   applicationService: ApplicationService;
   profileService: ProfileService;
   siteProfiles: SiteProfileService;
+  replyChecks: ReplyCheckService;
+  replySchedule: ReturnType<typeof startReplyCheckSchedule>;
 }
 
 async function createJobFinderRuntime(
@@ -690,6 +696,24 @@ async function createJobFinderRuntime(
     ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
   activeSiteProfiles = siteProfiles;
+  const replyChecks = startReplyCheckService({
+    repository,
+    browser: browserRuntime,
+    aiClient,
+    ...(usesEmbeddedBrowser ? { embeddedBrowser: getEmbeddedBrowser() } : {}),
+    testMailboxUrl: getTestReplyMailboxUrl(env),
+    onExplicitUserStart: noteExplicitUserStart,
+    ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
+  });
+  const replySchedule = startReplyCheckSchedule(
+    store,
+    async (signal) => {
+      const check = await replyChecks.checkReplies({ trigger: "scheduled", signal });
+      return check.status === "completed";
+    },
+    usesEmbeddedBrowser ? getEmbeddedBrowser() : undefined,
+  );
+  activeReplySchedule = replySchedule;
   return {
     repository,
     aiClient,
@@ -699,11 +723,14 @@ async function createJobFinderRuntime(
     applicationService,
     profileService,
     siteProfiles,
+    replyChecks,
+    replySchedule,
   };
 }
 
 let runtimePromise: Promise<JobFinderRuntime> | undefined;
 let activeSiteProfiles: SiteProfileService | undefined;
+let activeReplySchedule: JobFinderRuntime["replySchedule"] | undefined;
 let overrideEnv: Partial<NodeJS.ProcessEnv> | null = null;
 let closing = false;
 let stopWatchingApplyActivity: (() => void) | null = null;
@@ -751,6 +778,9 @@ export function beginJobFinderShutdown(): void {
   beginJobSearchShutdown();
   activeSiteProfiles?.shutdown();
   activeSiteProfiles = undefined;
+  activeReplySchedule?.shutdown();
+  activeReplySchedule = undefined;
+  stopReplyCheckService();
   stopApplicationService();
   stopResumeService();
 }

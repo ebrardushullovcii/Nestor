@@ -25,6 +25,7 @@ import { handleSelfId } from "./self-id.mjs";
 import { handleRenderedPostings } from "./rendered-postings.mjs";
 import { handleImageChallenge } from "./image-challenge.mjs";
 import { handleVerificationReplica } from "./verification-replica.mjs";
+import { handleReplyMailboxReplica } from "./reply-mailbox-replica.mjs";
 import { handleScheduledSendReplica } from "./scheduled-send.mjs";
 import { handleLongboard } from "./longboard.mjs";
 import { handleBroadfield } from "./broadfield.mjs";
@@ -503,6 +504,7 @@ const server = http.createServer(async (req, res) => {
       })
     )
       return;
+    if (await handleReplyMailboxReplica(req, res, url, { send })) return;
     if (
       await handleScheduledSendReplica(req, res, url, {
         send,
