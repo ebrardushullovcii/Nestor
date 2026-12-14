@@ -13,7 +13,9 @@ import {
 import { buildApplyFormObservation } from "./page-hands";
 import type { ApplyAgentConfig, ApplyPageHands } from "./types";
 
-function makePage(overrides: Partial<RawApplyPage> = {}): RawApplyPage {
+type ScheduledPage = RawApplyPage & { url: string };
+
+function makePage(): ScheduledPage {
   return {
     url: "https://replica.example.test/apply/1",
     title: "Apply",
@@ -27,11 +29,10 @@ function makePage(overrides: Partial<RawApplyPage> = {}): RawApplyPage {
     loading: false,
     validationErrors: [],
     stepLabel: null,
-    ...overrides,
   };
 }
 
-function makeHands(source: RawApplyPage): ApplyPageHands {
+function makeHands(source: ScheduledPage): ApplyPageHands {
   return {
     observe: () =>
       Promise.resolve(
@@ -45,14 +46,16 @@ function makeHands(source: RawApplyPage): ApplyPageHands {
     goBack: () => Promise.resolve({ ok: true, url: source.url }),
     readText: () => Promise.resolve(source.bodyText),
     fillText: () => Promise.resolve({ ok: true, observedValue: "" }),
-    selectOption: () => Promise.resolve({ ok: true, observedValue: "" }),
-    checkControl: () => Promise.resolve({ ok: true, observedValue: "" }),
+    chooseOption: () => Promise.resolve({ ok: true, observedValue: "" }),
+    clickAction: () => Promise.resolve({ ok: true, observedValue: "clicked" }),
+    followLink: () => Promise.resolve({ ok: true, url: source.url }),
+    setToggle: () => Promise.resolve({ ok: true, observedValue: "" }),
     uploadFile: () => Promise.resolve({ ok: true, observedValue: "" }),
   };
 }
 
 function makeConfig(
-  source: RawApplyPage,
+  source: ScheduledPage,
   overrides: Partial<ApplyAgentConfig> = {},
 ): ApplyAgentConfig {
   const profile = CandidateProfileSchema.parse({
@@ -81,6 +84,8 @@ function makeConfig(
     now: () => new Date("2026-12-14T11:16:18.000Z"),
     authority: {
       mode: "autonomous_submit",
+      submitAuthorized: true,
+      allowedOrigins: [new URL(source.url).origin],
       preApprovedAttestationKinds: [],
       salaryDisclosure: "pause_for_user",
       representMe: true,
@@ -93,30 +98,19 @@ function makeConfig(
         tailoringMode: "balanced",
       }),
       posting: {
-        id: "job_1",
         title: "Platform Engineer",
         company: "Replica Co",
         location: "Remote",
-        url: source.url,
         description: "Synthetic role",
       },
       reusableAnswers: [],
       documents: [],
-      resume: {
-        id: "resume_1",
-        jobId: "job_1",
-        source: "original_upload",
-        sourceDocumentId: "res_1",
-        exportArtifactId: null,
-        fileName: "resume.pdf",
-        filePath: "/tmp/resume.pdf",
-        sha256: "a".repeat(64),
-        approvedAt: "2026-12-01T00:00:00.000Z",
-        level: "original",
-      },
+      resumeText: null,
+      selectedResume: { source: "original_upload", level: "original" },
     },
     application: {
-      id: "app_1",
+      jobId: "job_1",
+      applicationId: "app_1",
       startingUrl: source.url,
     },
     hands: makeHands(source),

@@ -251,10 +251,9 @@ describe("applications tracker", () => {
       expect(apps.resolveUncertainSend(closed.id, outcome)).toBe(true);
     }
     expect(apps.getSendReview(closed.id)?.uncertainCount).toBe(0);
-    expect(tracker.getRow(closed.jobId)).toMatchObject({
-      work: "closed",
-      archivedAt: expect.any(String),
-    });
+    const closedRow = tracker.getRow(closed.jobId);
+    expect(closedRow?.work).toBe("closed");
+    expect(closedRow?.archivedAt).toEqual(expect.any(String));
     expect(
       store
         .sql(
@@ -288,10 +287,9 @@ describe("applications tracker", () => {
         })
       ).status,
     ).toBe("recorded");
-    expect(tracker.getRow(stopped.jobId)).toMatchObject({
-      status: "applied",
-      archivedAt: expect.any(String),
-    });
+    const stoppedRow = tracker.getRow(stopped.jobId);
+    expect(stoppedRow?.status).toBe("applied");
+    expect(stoppedRow?.archivedAt).toEqual(expect.any(String));
     expect(apps.getSubmissionReceipt(stopped.id)).toEqual(confirmed);
   });
 

@@ -287,7 +287,7 @@ describe("model-facts URL sanitization", () => {
       kind: "resume" as const,
       fileName: old.fileName,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      loadBytes: async () => new Uint8Array(),
+      loadBytes: () => Promise.resolve(new Uint8Array()),
     };
     const message = applicationResumeFactsMessage({
       sources: { documents: [doc] },

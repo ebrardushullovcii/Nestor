@@ -172,7 +172,10 @@ async function createHarness(options?: {
           {
             method: "POST",
             status: 200,
-            url: `${observation.page.origin}/send`,
+            host: new URL(activeJobUrl).host,
+            path: "/send",
+            failure: null,
+            finalSubmit: true,
           },
         ],
       },
@@ -261,7 +264,7 @@ async function createHarness(options?: {
           .digest("hex"),
       },
     });
-    await authorityRepository.commitApplicationAuthorityEnvelope({ envelope });
+    await authorityRepository.commitApplicationAuthorityEnvelope({ envelope, expectedRevision: null });
     return envelope;
   });
   const makeDeps = (
@@ -353,6 +356,10 @@ describe("model-scheduled automatic receipt checks", () => {
             "Application scheduled with Undo window",
           );
           prep.saveAttemptProgress?.({
+            pageUrl: input.job.applicationUrl ?? "https://replica-1.example.test/jobs/1",
+            step: { label: null, index: null, total: null },
+            filledFields: [],
+            uploadedFiles: [],
             investigations: [
               { channel: "employer_site", result: "receipt_observed" },
             ],
@@ -444,6 +451,10 @@ describe("model-scheduled automatic receipt checks", () => {
       handler: async (input, prep) => {
         if (!input.submitAuthorized) {
           prep.saveAttemptProgress?.({
+            pageUrl: input.job.applicationUrl ?? "https://replica-1.example.test/jobs/1",
+            step: { label: null, index: null, total: null },
+            filledFields: [],
+            uploadedFiles: [],
             investigations: [{ channel: "employer_site", result: "inconclusive" }],
           });
           await prep.recordSendOutcome?.({
@@ -506,6 +517,10 @@ describe("model-scheduled automatic receipt checks", () => {
         if (!input.submitAuthorized) {
           checkExecutedAt = Date.now();
           prep.saveAttemptProgress?.({
+            pageUrl: input.job.applicationUrl ?? "https://replica-1.example.test/jobs/1",
+            step: { label: null, index: null, total: null },
+            filledFields: [],
+            uploadedFiles: [],
             investigations: [
               { channel: "employer_site", result: "receipt_observed" },
             ],
@@ -581,6 +596,10 @@ describe("model-scheduled automatic receipt checks", () => {
       handler: async (input, prep) => {
         if (!input.submitAuthorized) {
           prep.saveAttemptProgress?.({
+            pageUrl: input.job.applicationUrl ?? "https://replica-1.example.test/jobs/1",
+            step: { label: null, index: null, total: null },
+            filledFields: [],
+            uploadedFiles: [],
             investigations: [
               { channel: "employer_site", result: "receipt_observed" },
             ],

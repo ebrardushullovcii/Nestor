@@ -1,6 +1,10 @@
 import { createScaleRouter } from "./scale/router.mjs";
 import { handlePermitFit } from "./sites/permit-fit.mjs";
 import http from "node:http";
+import { Buffer } from "node:buffer";
+import console from "node:console";
+import process from "node:process";
+import { URL } from "node:url";
 import { appendFileSync, readFileSync } from "node:fs";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { handleMoreSites, moreSites } from "./sites/router.mjs";
@@ -419,7 +423,7 @@ async function readPost(req) {
   const body = Buffer.concat(chunks);
   const type = req.headers["content-type"] || "";
   if (type.includes("application/json")) return JSON.parse(body.toString());
-  const data = await new Request("http://localhost/", {
+  const data = await new globalThis.Request("http://localhost/", {
     method: "POST",
     headers: { "content-type": type },
     body,
