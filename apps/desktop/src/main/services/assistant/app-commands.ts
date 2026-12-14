@@ -110,6 +110,20 @@ export function assistantAppCommands() {
         group: "tracking",
         results: {
           ...trackerReadReceipts,
+          check_replies: (value, _input, context) =>
+            trackerChange(
+              value,
+              value.summary ?? "Checked mailbox for employer replies.",
+              context,
+            ),
+          get_reply_check_status: (value) => ({
+            summary:
+              value.summary ??
+              (value.status === "running"
+                ? "Checking mailbox for employer replies."
+                : "No reply check has run yet."),
+            data: value,
+          }),
           set_status: (value, input, context) =>
             trackerChange(
               value,

@@ -401,6 +401,34 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "check_at",
     definition: "INTEGER",
   },
+  // Reply tracking attribution & manual-edit preservation on tracker rows and events.
+  {
+    table: "tracker",
+    column: "status_source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'manual' CHECK (status_source IN ('apply', 'manual', 'mailbox'))",
+  },
+  {
+    table: "tracker",
+    column: "manual_status_at",
+    definition: "INTEGER",
+  },
+  {
+    table: "tracker_events",
+    column: "source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox'))",
+  },
+  {
+    table: "tracker_events",
+    column: "edited_at",
+    definition: "INTEGER",
+  },
+  {
+    table: "tracker_events",
+    column: "message_fingerprint",
+    definition: "TEXT",
+  },
 ];
 
 const JOBS = `

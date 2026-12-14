@@ -234,11 +234,12 @@ export function toLocalInput(iso: string | null): string {
 /** Every local tracker change offers the same guarded store Undo. */
 export function useTrackerChangeToast() {
   const { showToast } = useToast();
-  return (title: string, change: TrackerChange) => {
+  return (title: string, change: TrackerChange, description?: string) => {
     const undoId = change.undoId;
     showToast({
       ...(undoId === null ? {} : { id: `tracker-change-${undoId}` }),
       title,
+      ...(description ? { description } : {}),
       tone: "success",
       ...(undoId === null
         ? {}
@@ -858,6 +859,7 @@ export function ApplicationDetail(props: {
             canArchive={!row.archivedAt && isArchivableStatus(row.status)}
             canMarkNoReply={isQuietAppliedRow(row)}
             markingNoReply={markingNoReply}
+            statusSource={row.statusSource}
             onArchive={() => {
               setArchiving(true);
               void setArchived({ ids: [job.id] }, true).finally(() =>
@@ -1081,6 +1083,7 @@ export function ApplicationDetail(props: {
  */
 function StageStatus(props: {
   status: TrackerStatus;
+  statusSource?: TrackerRow["statusSource"];
   onChange: (status: Exclude<TrackerStatus, "applying" | "not_sent">) => void;
   archived?: boolean;
   canArchive?: boolean;
@@ -1200,6 +1203,14 @@ function StageStatus(props: {
                   </span>
                 </span>
               ))}
+          {props.statusSource === "mailbox" ? (
+            <span
+              className="ml-1.5 whitespace-nowrap text-xs text-foreground-muted"
+              data-status-source="mailbox"
+            >
+              · Updated from mailbox
+            </span>
+          ) : null}
         </p>
       </div>
     </div>
@@ -1409,11 +1420,29 @@ function TimelineItem(props: {
       <div className="min-w-0 flex-1">
         <p className={cn(event.doneAt && "text-foreground-muted line-through")}>
           {event.kind === "status" ? (
-            <span className="text-foreground-soft">Moved to {event.title}</span>
+            <span className="text-foreground-soft">
+              Moved to {event.title}
+              {event.source === "mailbox" ? (
+                <span
+                  className="ml-1.5 text-xs text-foreground-muted"
+                  data-event-source="mailbox"
+                >
+                  · from mailbox
+                </span>
+              ) : null}
+            </span>
           ) : (
             <>
               <span className="font-semibold capitalize">{event.kind}</span>{" "}
               {event.title}
+              {event.source === "mailbox" ? (
+                <span
+                  className="ml-2 inline-flex items-center rounded-full border border-(--surface-panel-border) px-1.5 py-0.5 align-middle text-[11px] font-normal text-foreground-muted no-underline"
+                  data-event-source="mailbox"
+                >
+                  {event.editedAt ? "From mailbox · edited" : "From mailbox"}
+                </span>
+              ) : null}
             </>
           )}
         </p>

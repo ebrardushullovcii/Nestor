@@ -1,0 +1,60 @@
+import type { ReplyCheckAmbiguous, ReplyCheckState } from "@nestor/contracts";
+import { AlertCircle, ExternalLink, X } from "lucide-react";
+
+import { Button } from "@renderer/components/ui/button";
+
+export function ReplyCheckNotice(props: {
+  state: ReplyCheckState;
+  ambiguous: readonly ReplyCheckAmbiguous[];
+  onDismiss: () => void;
+}) {
+  const { state, ambiguous, onDismiss } = props;
+  const needsBrowser =
+    state.availability === "signed_out" || state.availability === "unavailable";
+  const openBrowser = () => {
+    void window.nestor.browser.command({ type: "open" });
+  };
+  const message =
+    state.status === "unavailable" || state.status === "failed"
+      ? (state.summary ?? state.error ?? "Couldn't check your mailbox right now.")
+      : ambiguous.length > 0
+        ? ambiguous
+            .map((entry) => `${entry.company}: ${entry.reason}`)
+            .join(" · ")
+        : (state.summary ??
+          `${state.ambiguousCount} ${state.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${state.ambiguousCount === 1 ? "was" : "were"} left unchanged.`);
+
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-card px-3 py-2 text-xs text-foreground-soft"
+      data-reply-check-notice
+      role="status"
+    >
+      <AlertCircle
+        aria-hidden
+        className="size-4 shrink-0 text-(--warning-text)"
+      />
+      <p className="min-w-0 flex-1 break-words text-foreground">{message}</p>
+      {needsBrowser ? (
+        <Button
+          onClick={openBrowser}
+          size="compact"
+          type="button"
+          variant="outline"
+        >
+          <ExternalLink aria-hidden />
+          Open Browser
+        </Button>
+      ) : null}
+      <Button
+        aria-label="Dismiss reply check notice"
+        onClick={onDismiss}
+        size="icon-sm"
+        type="button"
+        variant="ghost"
+      >
+        <X aria-hidden />
+      </Button>
+    </div>
+  );
+}

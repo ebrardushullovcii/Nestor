@@ -75,7 +75,10 @@ export function createHomeStore(store: JobStore) {
       );
       const replies = perDay(
         `SELECT CAST((at + ?) / ${DAY_MS} AS INTEGER) AS d, COUNT(*) AS n
-         FROM tracker_events WHERE kind = 'reply' AND at >= ? GROUP BY d`,
+         FROM tracker_events
+         WHERE (kind = 'reply' OR (kind = 'interview' AND source = 'mailbox'))
+           AND at >= ?
+         GROUP BY d`,
         since,
         offset,
       );

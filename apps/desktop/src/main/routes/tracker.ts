@@ -16,6 +16,10 @@ import path from "node:path";
 
 import { getJobStore } from "../services/job-store";
 import {
+  checkApplicationReplies,
+  getReplyCheckStatus,
+} from "../services/replies";
+import {
   createTrackerCommandRunner,
   type RunTrackerCommand,
 } from "../services/tracker-commands";
@@ -32,6 +36,12 @@ export function runTrackerCommand<K extends TrackerCommandName>(
 ) {
   runner ??= createTrackerCommandRunner(getJobStore(), {
     exportApplications: (input) => exportTrackerCsv(input),
+    checkReplies: (input) =>
+      checkApplicationReplies({
+        trigger: "manual",
+        ...(input.jobIds ? { jobIds: input.jobIds } : {}),
+      }),
+    getReplyCheckStatus: () => getReplyCheckStatus(),
   });
   return runner(name, input);
 }

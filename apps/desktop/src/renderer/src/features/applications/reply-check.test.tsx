@@ -1,0 +1,414 @@
+// @vitest-environment jsdom
+
+import {
+  JobListingFactsSchema,
+  trackerFilterStatusValues,
+  type CheckRepliesResult,
+  type HomeSummary,
+  type ReplyCheckState,
+  type TrackedApplication,
+  type TrackerPage,
+  type TrackerRow,
+  type TrackerStatusCounts,
+} from "@nestor/contracts";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ToastProvider } from "@renderer/components/ui/toast";
+import { HomeScreen } from "@renderer/features/home/home-screen";
+
+import { ApplicationsScreen } from "./applications-screen";
+
+const EMPTY_COUNTS = Object.fromEntries(
+  trackerFilterStatusValues.map((status) => [status, 0]),
+) as TrackerStatusCounts;
+
+const IDLE_REPLY_STATE: ReplyCheckState = {
+  status: "idle",
+  startedAt: null,
+  finishedAt: null,
+  checkedApplications: 0,
+  updatedApplications: 0,
+  addedEvents: 0,
+  updatedEvents: 0,
+  ambiguousCount: 0,
+  undoId: null,
+  availability: null,
+  summary: null,
+  error: null,
+};
+
+function makeRow(overrides: Partial<TrackerRow> = {}): TrackerRow {
+  return {
+    id: 1,
+    title: "Staff Backend Engineer",
+    company: "Acme Corp",
+    location: "Remote",
+    status: "applied",
+    statusAt: "2026-12-10T10:00:00.000Z",
+    appliedAt: "2026-12-10T10:00:00.000Z",
+    archivedAt: null,
+    work: "submitted",
+    workError: null,
+    resumeApprovalRequired: false,
+    nextAt: null,
+    nextTitle: null,
+    tags: [],
+    ...overrides,
+  };
+}
+
+function makeApplication(
+  row: TrackerRow,
+  events: TrackedApplication["events"] = [],
+): TrackedApplication {
+  return {
+    row,
+    job: {
+      id: row.id,
+      stage: "applied",
+      stageChangedAt: row.statusAt,
+      stageNote: null,
+      title: row.title,
+      company: row.company,
+      location: row.location,
+      workModes: ["remote"],
+      salaryText: null,
+      employmentType: "Full-time",
+      seniority: null,
+      fitScore: 90,
+      fitSummary: "Strong match",
+      postedAt: "2026-12-09T10:00:00.000Z",
+      foundAt: "2026-12-09T10:00:00.000Z",
+      searchId: null,
+      sourceLabel: "Board",
+      sourceCount: 1,
+      url: `https://board.example.test/jobs/${row.id}`,
+      applyUrl: null,
+      seenAt: "2026-12-09T10:00:00.000Z",
+      summary: null,
+      salary: null,
+      description: "Build distributed services.",
+      fit: null,
+      facts: JobListingFactsSchema.parse({}),
+      sightings: [],
+    },
+    events,
+  };
+}
+
+function makeHomeSummary(overrides: Partial<HomeSummary> = {}): HomeSummary {
+  return {
+    jobs: { found: 0, hidden: 0, shortlisted: 0, resume: 0, applied: 2 },
+    tracker: { ...EMPTY_COUNTS, applied: 2 },
+    resumes: { writing: 0, toReview: 0, failed: 0 },
+    readyToApply: 0,
+    applyWorking: 0,
+    applyWaiting: { needsYou: 0, ready: 0 },
+    needsYou: {
+      questions: 0,
+      signIns: 0,
+      signInSites: 0,
+      checks: 0,
+      applicationHandoffs: 0,
+    },
+    interviewsThisWeek: 0,
+    followUpsDue: 0,
+    quietApplied: 0,
+    sentTotal: 2,
+    upcomingTotal: 0,
+    foundToday: 0,
+    days: [{ day: "2026-12-14", sent: 2, replies: 0 }],
+    recent: {
+      applying: 0,
+      not_sent: 0,
+      applied: 2,
+      replied: 0,
+      assessment: 0,
+      interview: 0,
+      offer: 0,
+      rejected: 0,
+      withdrawn: 0,
+      no_reply: 0,
+    },
+    upcoming: [],
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("Check replies UI on Applications and Home", () => {
+  it("runs Check replies on Applications, displays mailbox attribution, handles ambiguous notice and Undo", async () => {
+    const listeners = new Set<
+      (change: {
+        cause: string;
+        stages: string[];
+        ids: number[] | null;
+        searchId: string | null;
+      }) => void
+    >();
+    const emitTracker = () => {
+      for (const listener of listeners) {
+        listener({
+          cause: "tracker",
+          stages: ["applied"],
+          ids: [1],
+          searchId: null,
+        });
+      }
+    };
+
+    let row = makeRow();
+    let events: TrackedApplication["events"] = [];
+    let replyState: ReplyCheckState = IDLE_REPLY_STATE;
+
+    const trackerRun = vi.fn(
+      (name: string, input: Record<string, unknown>) => {
+        if (name === "list_applications") {
+          const page: TrackerPage = {
+            rows: [row],
+            nextCursor: null,
+            total: 1,
+            totalCapped: false,
+            counts: { ...EMPTY_COUNTS, [row.status]: 1 },
+            archivedCount: 0,
+          };
+          return Promise.resolve(page);
+        }
+        if (name === "get_application") {
+          return Promise.resolve(makeApplication(row, events));
+        }
+        if (name === "list_views") return Promise.resolve({ views: [] });
+        if (name === "list_tags") return Promise.resolve({ tags: [] });
+        if (name === "get_reply_check_status") {
+          return Promise.resolve(replyState);
+        }
+        if (name === "check_replies") {
+          row = makeRow({
+            status: "interview",
+            statusSource: "mailbox",
+            nextAt: "2026-12-16T15:00:00.000Z",
+            nextTitle: "Technical interview with Acme",
+          });
+          events = [
+            {
+              id: 50,
+              kind: "interview",
+              at: "2026-12-14T11:00:00.000Z",
+              title: "Technical interview with Acme",
+              body: "45-minute architecture discussion.",
+              dueAt: "2026-12-16T15:00:00.000Z",
+              doneAt: null,
+              place: "Google Meet",
+              source: "mailbox",
+            },
+          ];
+          const result: CheckRepliesResult = {
+            status: "completed",
+            startedAt: "2026-12-14T12:00:00.000Z",
+            finishedAt: "2026-12-14T12:00:04.000Z",
+            checkedApplications: 1,
+            updatedApplications: 1,
+            addedEvents: 1,
+            updatedEvents: 0,
+            ambiguousCount: 1,
+            undoId: 77,
+            undoCount: 3,
+            availability: "available",
+            summary:
+              "Updated 1 application. 1 email could match multiple roles and was left unchanged.",
+            error: null,
+            updates: [
+              {
+                jobId: 1,
+                company: "Acme Corp",
+                title: "Staff Backend Engineer",
+                outcome: "interview",
+                statusBefore: "applied",
+                statusAfter: "interview",
+                statusChanged: true,
+                eventTitles: ["Technical interview with Acme"],
+              },
+            ],
+            ambiguous: [
+              {
+                candidateJobIds: [1, 2],
+                company: "Acme Corp",
+                reason: "Email did not specify which Acme role it referred to.",
+              },
+            ],
+          };
+          replyState = result;
+          emitTracker();
+          return Promise.resolve(result);
+        }
+        if (name === "undo_tracker_change" && input.undoId === 77) {
+          row = makeRow();
+          events = [];
+          emitTracker();
+          return Promise.resolve({ changed: 3, skipped: 0 });
+        }
+        return Promise.resolve({});
+      },
+    );
+
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: {
+        tracker: { run: trackerRun, exportCsv: vi.fn() },
+        jobs: {
+          run: vi.fn(() =>
+            Promise.resolve({
+              found: 0,
+              hidden: 0,
+              shortlisted: 0,
+              resume: 0,
+              applied: 1,
+            }),
+          ),
+          onChange: (
+            cb: (change: {
+              cause: string;
+              stages: string[];
+              ids: number[] | null;
+              searchId: string | null;
+            }) => void,
+          ) => {
+            listeners.add(cb);
+            return () => listeners.delete(cb);
+          },
+        },
+        jobFinder: {
+          applicationsForJobs: vi.fn(() => Promise.resolve([])),
+          getApplicationDetails: vi.fn(() => Promise.resolve(null)),
+          onApplicationsChange: () => () => undefined,
+        },
+        browser: { command: vi.fn(() => Promise.resolve({})) },
+        needsYou: { run: vi.fn(() => Promise.resolve({ items: [] })) },
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <ApplicationsScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    const checkBtn = await screen.findByRole("button", {
+      name: "Check replies",
+    });
+    fireEvent.click(checkBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText("From mailbox")).toBeTruthy();
+      expect(screen.getByText(/Updated from mailbox/u)).toBeTruthy();
+      expect(
+        screen.getByText(/Email did not specify which Acme role/u),
+      ).toBeTruthy();
+    });
+
+    const undoBtn = await screen.findByRole("button", { name: "Undo" });
+    fireEvent.click(undoBtn);
+
+    await waitFor(() => {
+      expect(trackerRun).toHaveBeenCalledWith("undo_tracker_change", {
+        undoId: 77,
+      });
+      expect(screen.queryByText("From mailbox")).toBeNull();
+    });
+  });
+
+  it("shows Check replies on Home when sent applications exist and surfaces signed-out mailbox notice", async () => {
+    const openBrowser = vi.fn(() => Promise.resolve({}));
+    const trackerRun = vi.fn((name: string) => {
+      if (name === "get_reply_check_status") {
+        return Promise.resolve(IDLE_REPLY_STATE);
+      }
+      if (name === "check_replies") {
+        const result: CheckRepliesResult = {
+          status: "unavailable",
+          startedAt: "2026-12-14T12:00:00.000Z",
+          finishedAt: "2026-12-14T12:00:02.000Z",
+          checkedApplications: 2,
+          updatedApplications: 0,
+          addedEvents: 0,
+          updatedEvents: 0,
+          ambiguousCount: 0,
+          undoId: null,
+          undoCount: 0,
+          availability: "signed_out",
+          summary:
+            "Your mailbox is signed out in Nestor's browser. Sign in under Browser, then check replies again.",
+          error: null,
+          updates: [],
+          ambiguous: [],
+        };
+        return Promise.resolve(result);
+      }
+      return Promise.resolve({});
+    });
+
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: {
+        home: { summary: vi.fn(() => Promise.resolve(makeHomeSummary())) },
+        tracker: { run: trackerRun, exportCsv: vi.fn() },
+        jobs: {
+          run: vi.fn(() =>
+            Promise.resolve({
+              search: null,
+              parked: null,
+              fitRunning: false,
+              fitChecking: 0,
+              fitWaitingOnApply: false,
+            }),
+          ),
+          onChange: () => () => undefined,
+        },
+        needsYou: {
+          run: vi.fn(() => Promise.resolve({ items: [] })),
+        },
+        ai: {
+          getSettings: vi.fn(() => Promise.resolve({ ready: true })),
+        },
+        browser: { command: openBrowser },
+        launchContext: vi.fn(() =>
+          Promise.resolve({
+            profileSetupState: { status: "completed" },
+          }),
+        ),
+        firstScreenShown: vi.fn(),
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <HomeScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    const checkBtn = await screen.findByRole("button", {
+      name: "Check replies",
+    });
+    fireEvent.click(checkBtn);
+
+    const openBtn = await screen.findByRole("button", { name: "Open Browser" });
+    fireEvent.click(openBtn);
+    expect(openBrowser).toHaveBeenCalledWith({ type: "open" });
+  });
+});

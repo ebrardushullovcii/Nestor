@@ -9,6 +9,8 @@ import {
   normalizeEmployerKey,
   trackerFilterStatusValues,
   type AddTrackerEventInput,
+  type ReplyCheckFinding,
+  type ReplyCheckState,
   type TrackerEvent,
   type TrackerFilter,
   type TrackerFilterInput,
@@ -18,6 +20,7 @@ import {
   type TrackerSort,
   type TrackerStatus,
   type TrackerStatusCounts,
+  type TrackerStatusSource,
   type TrackerSelectionInput,
   type TrackerView,
   type UpdateTrackerEventInput,
@@ -36,6 +39,12 @@ import {
   APPLICATION_AWAITS_AI,
   APPLICATION_AWAITS_APPROVAL,
 } from "./shortlist-status";
+import {
+  applyReplyFindings,
+  eligibleApplicationsForReplyCheck,
+  readReplyCheckState,
+  saveReplyCheckState,
+} from "./tracker-replies";
 
 const DAY_MS = 86_400_000;
 
@@ -49,6 +58,7 @@ type RowRecord = {
   location: string;
   status: TrackerStatus;
   status_at: number;
+  status_source: TrackerStatusSource;
   applied_at: number | null;
   next_at: number | null;
   next_title: string | null;
@@ -69,11 +79,13 @@ type EventRecord = {
   due_at: number | null;
   done_at: number | null;
   place: string | null;
+  source: "manual" | "mailbox";
+  edited_at: number | null;
 };
 
 const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, a.submission_outcome_id, t.job_id, j.title, j.company, j.location,
   CASE WHEN t.status = 'not_sent' AND ${APPLICATION_AWAITS_AI} THEN 'applying' ELSE t.status END AS status,
-  t.status_at,
+  t.status_at, t.status_source,
   t.applied_at, t.next_at, t.next_title, t.archived_at,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error,
@@ -111,6 +123,8 @@ function toEvent(row: EventRecord): TrackerEvent {
     dueAt: row.due_at === null ? null : toIso(row.due_at),
     doneAt: row.done_at === null ? null : toIso(row.done_at),
     place: row.place,
+    source: row.source,
+    ...(row.edited_at !== null ? { editedAt: toIso(row.edited_at) } : {}),
   };
 }
 
@@ -280,6 +294,9 @@ export function createTrackerStore(store: JobStore) {
         location: row.location,
         status: uncertain ? "applying" : settled ? "not_sent" : row.status,
         statusAt: toIso(row.status_at),
+        ...(row.status_source === "mailbox"
+          ? { statusSource: "mailbox" as const }
+          : {}),
         ...(attemptedAt ? { attemptedAt } : {}),
         ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
         ...(checkedNotSent ? { checkedNotSent: true } : {}),
@@ -325,11 +342,14 @@ export function createTrackerStore(store: JobStore) {
 
   const writeStatus = (jobId: number, status: TrackerStatus, at: number) => {
     sql(
-      "UPDATE tracker SET status = ?, status_at = ?, status_change_id = ? WHERE job_id = ?",
-    ).run(status, at, randomUUID(), jobId);
+      `UPDATE tracker
+       SET status = ?, status_at = ?, status_change_id = ?,
+           status_source = 'manual', manual_status_at = ?
+       WHERE job_id = ?`,
+    ).run(status, at, randomUUID(), at, jobId);
     return Number(
       sql(
-        "INSERT INTO tracker_events (job_id, kind, at, title) VALUES (?, 'status', ?, ?)",
+        "INSERT INTO tracker_events (job_id, kind, at, title, source) VALUES (?, 'status', ?, ?, 'manual')",
       ).run(jobId, at, TRACKER_STATUS_LABEL[status]).lastInsertRowid,
     );
   };
@@ -600,8 +620,14 @@ export function createTrackerStore(store: JobStore) {
           throw new Error("That entry cannot be edited.");
         const change = undo.begin();
         change.capture({ table: "tracker_events", id: patch.id });
+        const contentEdited =
+          patch.title !== undefined ||
+          patch.body !== undefined ||
+          patch.dueAt !== undefined ||
+          patch.place !== undefined;
+        const nextEditedAt = contentEdited ? Date.now() : event.edited_at;
         sql(
-          `UPDATE tracker_events SET title = ?, body = ?, due_at = ?, place = ?, done_at = ?
+          `UPDATE tracker_events SET title = ?, body = ?, due_at = ?, place = ?, done_at = ?, edited_at = ?
            WHERE id = ?`,
         ).run(
           patch.title ?? event.title,
@@ -613,6 +639,7 @@ export function createTrackerStore(store: JobStore) {
             : patch.done
               ? (event.done_at ?? Date.now())
               : null,
+          nextEditedAt,
           patch.id,
         );
         invalidateEmployerFitsForJobs([event.job_id]);
@@ -725,6 +752,30 @@ export function createTrackerStore(store: JobStore) {
         if (deleted) changed([]);
         return result;
       });
+    },
+
+    replyCheckStatus(): ReplyCheckState {
+      return readReplyCheckState(store);
+    },
+
+    saveReplyCheckStatus(state: ReplyCheckState): ReplyCheckState {
+      return saveReplyCheckState(store, state);
+    },
+
+    eligibleApplicationsForReplyCheck(jobIds?: readonly number[], limit?: number) {
+      return eligibleApplicationsForReplyCheck(store, jobIds, limit);
+    },
+
+    applyReplyFindings(input: {
+      findings: readonly ReplyCheckFinding[];
+      now?: number;
+    }) {
+      return applyReplyFindings(
+        store,
+        undo,
+        { invalidateEmployerFitsForJobs, changed },
+        input,
+      );
     },
   };
 }

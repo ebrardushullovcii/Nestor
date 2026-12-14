@@ -25,6 +25,7 @@ import {
   type SiteProfileService,
   type ProfileService,
 } from "@nestor/job-finder/profile-service";
+import type { ReplyCheckService } from "@nestor/job-finder/replies";
 import type { createJobSearchRunner } from "./search-engine";
 import {
   type BrowserVisualAnalysisInput,
@@ -50,6 +51,7 @@ import {
   startApplicationService,
   stopApplicationService,
 } from "../applications";
+import { startReplyCheckService, stopReplyCheckService } from "../replies";
 import { getEmbeddedBrowser } from "../browser/embedded-browser";
 import {
   closeEmbeddedBrowserIfLoaded,
@@ -88,6 +90,7 @@ import {
   getTestBrowserSessionDetail,
   getTestBrowserSessionLabel,
   getTestBrowserSessionStatus,
+  getTestReplyMailboxUrl,
   isBrowserAgentEnabled,
   isBrowserHeadlessEnabled,
   isDesktopTestApiEnabled,
@@ -418,6 +421,7 @@ export interface JobFinderRuntime {
   applicationService: ApplicationService;
   profileService: ProfileService;
   siteProfiles: SiteProfileService;
+  replyChecks: ReplyCheckService;
 }
 
 async function createJobFinderRuntime(
@@ -683,6 +687,15 @@ async function createJobFinderRuntime(
     ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
   activeSiteProfiles = siteProfiles;
+  const replyChecks = startReplyCheckService({
+    repository,
+    browser: browserRuntime,
+    aiClient,
+    ...(usesEmbeddedBrowser ? { embeddedBrowser: getEmbeddedBrowser() } : {}),
+    testMailboxUrl: getTestReplyMailboxUrl(env),
+    onExplicitUserStart: noteExplicitUserStart,
+    ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
+  });
   return {
     repository,
     aiClient,
@@ -692,6 +705,7 @@ async function createJobFinderRuntime(
     applicationService,
     profileService,
     siteProfiles,
+    replyChecks,
   };
 }
 
@@ -744,6 +758,7 @@ export function beginJobFinderShutdown(): void {
   beginJobSearchShutdown();
   activeSiteProfiles?.shutdown();
   activeSiteProfiles = undefined;
+  stopReplyCheckService();
   stopApplicationService();
   stopResumeService();
 }

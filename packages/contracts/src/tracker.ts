@@ -136,6 +136,18 @@ export const TrackerListQuerySchema = TrackerFilterSchema.extend({
 }).strict();
 export type TrackerListQueryInput = z.input<typeof TrackerListQuerySchema>;
 
+export const trackerStatusSourceValues = [
+  "apply",
+  "manual",
+  "mailbox",
+] as const;
+export const TrackerStatusSourceSchema = z.enum(trackerStatusSourceValues);
+export type TrackerStatusSource = z.infer<typeof TrackerStatusSourceSchema>;
+
+export const trackerEventSourceValues = ["manual", "mailbox"] as const;
+export const TrackerEventSourceSchema = z.enum(trackerEventSourceValues);
+export type TrackerEventSource = z.infer<typeof TrackerEventSourceSchema>;
+
 export const TrackerRowSchema = z.object({
   id: JobIdSchema,
   title: z.string(),
@@ -143,6 +155,8 @@ export const TrackerRowSchema = z.object({
   location: z.string(),
   status: TrackerStatusSchema,
   statusAt: z.string(),
+  /** Where the current tracker status came from (manual, apply, or mailbox reply check). */
+  statusSource: TrackerStatusSourceSchema.optional(),
   /** The original send time can predate a later correction or status change. */
   attemptedAt: z.string().optional(),
   receiptCheckPending: z.boolean().optional(),
@@ -200,6 +214,10 @@ export const TrackerEventSchema = z.object({
   doneAt: z.string().nullable(),
   /** Interviews: where, or the meeting link. */
   place: z.string().nullable(),
+  /** Honest attribution: entered manually or detected from the signed-in mailbox. */
+  source: TrackerEventSourceSchema.optional(),
+  /** Set when the person manually edited this entry after creation. */
+  editedAt: z.string().nullable().optional(),
 });
 export type TrackerEvent = z.infer<typeof TrackerEventSchema>;
 
@@ -262,8 +280,145 @@ export const TrackerExportInputSchema = TrackerFilterSchema.extend({
 }).strict();
 export type TrackerExportInput = z.input<typeof TrackerExportInputSchema>;
 
+export const replyCheckOutcomeValues = [
+  "replied",
+  "assessment",
+  "interview",
+  "interview_rescheduled",
+  "offer",
+  "rejected",
+] as const;
+export const ReplyCheckOutcomeSchema = z.enum(replyCheckOutcomeValues);
+export type ReplyCheckOutcome = z.infer<typeof ReplyCheckOutcomeSchema>;
+
+/**
+ * Ephemeral message identity used ONLY in memory to compute an opaque SHA-256
+ * dedupe fingerprint; raw fields are never persisted to SQLite, logs or traces.
+ */
+export const ReplyCheckMessageRefSchema = z
+  .object({
+    messageDate: z.string().trim().min(1).max(120),
+    senderHint: z.string().trim().min(1).max(160),
+    subjectKey: z.string().trim().min(1).max(300),
+  })
+  .strict();
+export type ReplyCheckMessageRef = z.infer<typeof ReplyCheckMessageRefSchema>;
+
+export const ReplyCheckFindingSchema = z
+  .object({
+    jobId: JobIdSchema,
+    outcome: ReplyCheckOutcomeSchema,
+    title: z.string().trim().min(1).max(200),
+    summary: z.string().trim().max(1000).nullable().default(null),
+    receivedAt: z.string().datetime({ offset: true }).nullable().default(null),
+    dueAt: z.string().datetime({ offset: true }).nullable().default(null),
+    place: z.string().trim().max(500).nullable().default(null),
+    rescheduleEventId: z.number().int().positive().nullable().default(null),
+    cancelEventIds: z.array(z.number().int().positive()).max(10).default([]),
+    messageRef: ReplyCheckMessageRefSchema,
+  })
+  .strict();
+export type ReplyCheckFinding = z.infer<typeof ReplyCheckFindingSchema>;
+
+export const ReplyCheckAmbiguousSchema = z
+  .object({
+    candidateJobIds: z.array(JobIdSchema).min(1).max(20),
+    company: z.string().trim().min(1).max(160),
+    reason: z.string().trim().min(1).max(300),
+  })
+  .strict();
+export type ReplyCheckAmbiguous = z.infer<typeof ReplyCheckAmbiguousSchema>;
+
+export const ReplyCheckAgentResultSchema = z
+  .object({
+    mailboxStatus: z.enum(["available", "signed_out", "unavailable"]),
+    statusNote: z.string().trim().max(400).nullable().default(null),
+    findings: z.array(ReplyCheckFindingSchema).max(200).default([]),
+    ambiguous: z.array(ReplyCheckAmbiguousSchema).max(50).default([]),
+  })
+  .strict();
+export type ReplyCheckAgentResult = z.infer<typeof ReplyCheckAgentResultSchema>;
+
+export const replyCheckAvailabilityValues = [
+  "available",
+  "signed_out",
+  "unavailable",
+  "no_applications",
+  "ai_unavailable",
+] as const;
+export const ReplyCheckAvailabilitySchema = z.enum(replyCheckAvailabilityValues);
+export type ReplyCheckAvailability = z.infer<
+  typeof ReplyCheckAvailabilitySchema
+>;
+
+export const replyCheckStatusValues = [
+  "idle",
+  "running",
+  "completed",
+  "unavailable",
+  "failed",
+] as const;
+export const ReplyCheckStatusSchema = z.enum(replyCheckStatusValues);
+export type ReplyCheckStatus = z.infer<typeof ReplyCheckStatusSchema>;
+
+export const ReplyCheckUpdateSummarySchema = z.object({
+  jobId: JobIdSchema,
+  company: z.string(),
+  title: z.string(),
+  outcome: ReplyCheckOutcomeSchema,
+  statusBefore: TrackerStatusSchema,
+  statusAfter: TrackerStatusSchema,
+  statusChanged: z.boolean(),
+  eventTitles: z.array(z.string()),
+});
+export type ReplyCheckUpdateSummary = z.infer<
+  typeof ReplyCheckUpdateSummarySchema
+>;
+
+/** Privacy-safe persisted state of the latest reply check (no raw email data). */
+export const ReplyCheckStateSchema = z.object({
+  status: ReplyCheckStatusSchema,
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  checkedApplications: z.number().int().min(0),
+  updatedApplications: z.number().int().min(0),
+  addedEvents: z.number().int().min(0),
+  updatedEvents: z.number().int().min(0),
+  ambiguousCount: z.number().int().min(0),
+  undoId: z.number().int().positive().nullable(),
+  availability: ReplyCheckAvailabilitySchema.nullable(),
+  summary: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type ReplyCheckState = z.infer<typeof ReplyCheckStateSchema>;
+
+export const CheckRepliesInputSchema = z
+  .object({
+    /** Optional specific tracked job IDs to check; omit to check all eligible tracked applications. */
+    jobIds: z.array(JobIdSchema).min(1).max(200).optional(),
+  })
+  .strict();
+export type CheckRepliesInput = z.input<typeof CheckRepliesInputSchema>;
+
+export interface CheckRepliesResult extends ReplyCheckState, TrackerChange {
+  updates: ReplyCheckUpdateSummary[];
+  ambiguous: ReplyCheckAmbiguous[];
+}
+
 /** The tracker's commands; the screen and the Assistant both call these. */
 export const TRACKER_COMMANDS = {
+  check_replies: {
+    effect: "local_write",
+    description:
+      "Checks the already signed-in mailbox in Nestor's browser for real employer replies, interview invites, reschedules, assessments, offers and rejections for tracked applications, updating statuses and next dates with Undo. Read-only in the mailbox; never sends mail or RSVPs.",
+    input: CheckRepliesInputSchema,
+  },
+  get_reply_check_status: {
+    effect: "read",
+    description:
+      "Reads the current or most recent reply-check run status, counts and availability without opening the mailbox.",
+    input: z.object({}).strict(),
+  },
   export_applications: {
     effect: "local_write",
     description:
@@ -394,6 +549,8 @@ export interface TrackerChange {
 }
 
 export interface TrackerCommandOutputs {
+  check_replies: CheckRepliesResult;
+  get_reply_check_status: ReplyCheckState;
   export_applications: TrackerExportResult;
   list_tracker_agenda: { jobId: number; job: string; event: TrackerEvent }[];
   list_applications: TrackerPage;

@@ -118,6 +118,11 @@ export {
 } from "./search-sources";
 export { createTrackerStore, type TrackerStore } from "./tracker";
 export {
+  computeReplyFingerprint,
+  type ApplyReplyFindingsResult,
+  type ReplyCheckEligibleApplication,
+} from "./tracker-replies";
+export {
   createDailyRunStore,
   type DailyRunEligibleFoundJobsInput,
   type DailyRunEligibleJobCandidate,

@@ -1,5 +1,8 @@
 import {
   TRACKER_COMMANDS,
+  type CheckRepliesInput,
+  type CheckRepliesResult,
+  type ReplyCheckState,
   type TrackerCommandName,
   type TrackerExportInput,
   type TrackerExportResult,
@@ -25,17 +28,29 @@ export type RunTrackerCommand = <K extends TrackerCommandName>(
  */
 export function createTrackerCommandRunner(
   store: JobStore,
-  exports?: {
-    exportApplications: (
+  options?: {
+    exportApplications?: (
       input: TrackerExportInput,
     ) => Promise<TrackerExportResult>;
+    checkReplies?: (input: CheckRepliesInput) => Promise<CheckRepliesResult>;
+    getReplyCheckStatus?: () => ReplyCheckState | Promise<ReplyCheckState>;
   },
 ): RunTrackerCommand {
   const tracker = createTrackerStore(store);
   const handlers: Handlers = {
+    check_replies: (input) => {
+      if (!options?.checkReplies)
+        throw new Error("Reply checking is unavailable here.");
+      return options.checkReplies(input);
+    },
+    get_reply_check_status: () =>
+      options?.getReplyCheckStatus
+        ? options.getReplyCheckStatus()
+        : tracker.replyCheckStatus(),
     export_applications: (input) => {
-      if (!exports) throw new Error("Export is unavailable here.");
-      return exports.exportApplications(input);
+      if (!options?.exportApplications)
+        throw new Error("Export is unavailable here.");
+      return options.exportApplications(input);
     },
     list_tracker_agenda: ({ days, limit }) => tracker.agenda(days, limit),
     list_applications: (input) => tracker.list(input),

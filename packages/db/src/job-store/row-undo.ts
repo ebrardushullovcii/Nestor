@@ -5,6 +5,7 @@ import type { JobStore } from "./job-store";
 type Target =
   | { table: "tracker"; job_id: number }
   | { table: "tracker_events"; id: number }
+  | { table: "tracker_reply_dedupe"; fingerprint: string }
   | { table: "tracker_tags"; job_id: number; tag: string }
   | { table: "tracker_views"; id: number }
   | { table: "job_sites"; id: number }
@@ -25,7 +26,7 @@ export function createRowUndo(
     const { table, ...key } = target;
     const columns =
       table === "tracker"
-        ? "job_id, status, status_at, status_change_id, archived_at"
+        ? "job_id, status, status_at, status_change_id, status_source, manual_status_at, archived_at"
         : table === "job_sites"
           ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason, added_by, batch_id, added_reason, added_request_summary, site_profile_json"
           : "*";
@@ -39,8 +40,14 @@ export function createRowUndo(
         .get(...Object.values(key)) as Row | undefined) ?? null
     );
   };
-  const same = (a: Row | null, b: Row | null) =>
-    JSON.stringify(a) === JSON.stringify(b);
+  const same = (a: Row | null, b: Row | null) => {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
+  };
   // Pre-upgrade undo snapshots lacked later additive columns; fill their
   // schema defaults so upgrading never skips untouched legacy rows.
   const normalizeLegacyRow = (
@@ -48,8 +55,21 @@ export function createRowUndo(
     row: Row | null,
   ): Row | null => {
     if (!row) return null;
-    if (table === "tracker" && !("archived_at" in row)) {
-      return { ...row, archived_at: null };
+    if (table === "tracker") {
+      return {
+        ...("archived_at" in row ? {} : { archived_at: null }),
+        ...("status_source" in row ? {} : { status_source: "manual" }),
+        ...("manual_status_at" in row ? {} : { manual_status_at: null }),
+        ...row,
+      };
+    }
+    if (table === "tracker_events") {
+      return {
+        ...("source" in row ? {} : { source: "manual" }),
+        ...("edited_at" in row ? {} : { edited_at: null }),
+        ...("message_fingerprint" in row ? {} : { message_fingerprint: null }),
+        ...row,
+      };
     }
     if (table === "job_sites" && !("added_by" in row)) {
       row = {
@@ -186,6 +206,17 @@ export function createRowUndo(
                 table === "job_sites" ? item.before.url! : item.before.name!,
                 item.before.id!,
               )
+          ) {
+            skipped++;
+            continue;
+          }
+          if (
+            table === "tracker_reply_dedupe" &&
+            before === null &&
+            typeof after?.event_id === "number" &&
+            store
+              .sql("SELECT id FROM tracker_events WHERE id = ?")
+              .get(after.event_id)
           ) {
             skipped++;
             continue;

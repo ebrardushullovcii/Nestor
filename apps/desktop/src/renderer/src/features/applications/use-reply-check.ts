@@ -1,0 +1,143 @@
+import type {
+  CheckRepliesResult,
+  ReplyCheckAmbiguous,
+  ReplyCheckState,
+} from "@nestor/contracts";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { useToast } from "@renderer/components/ui/toast";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
+
+import { useTrackerChangeToast } from "./application-detail";
+import { describeError } from "./use-application";
+
+const IDLE_STATE: ReplyCheckState = {
+  status: "idle",
+  startedAt: null,
+  finishedAt: null,
+  checkedApplications: 0,
+  updatedApplications: 0,
+  addedEvents: 0,
+  updatedEvents: 0,
+  ambiguousCount: 0,
+  undoId: null,
+  availability: null,
+  summary: null,
+  error: null,
+};
+
+/**
+ * Shared state and action for checking employer replies from the already
+ * signed-in embedded mailbox. Keeps Home and Applications in sync over
+ * `jobs.onChange` without polling or background timers.
+ */
+export function useReplyCheck(enabled: boolean) {
+  const { showToast } = useToast();
+  const showChange = useTrackerChangeToast();
+  const [state, setState] = useState<ReplyCheckState>(IDLE_STATE);
+  const [checking, setChecking] = useState(false);
+  const [ambiguous, setAmbiguous] = useState<ReplyCheckAmbiguous[]>([]);
+  const [dismissedAt, setDismissedAt] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadStatus = useCallback(() => {
+    if (!enabled || !window.nestor?.tracker?.run) return;
+    const seq = ++seqRef.current;
+    void window.nestor.tracker
+      .run("get_reply_check_status", {})
+      .then((next) => {
+        if (!mountedRef.current || !next || seq !== seqRef.current) return;
+        setState(next);
+        if (next.status !== "running") setChecking(false);
+      })
+      .catch(() => undefined);
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled || !window.nestor?.jobs?.onChange) return;
+    return window.nestor.jobs.onChange((change) => {
+      if (change.cause === "tracker") loadStatus();
+    });
+  }, [enabled, loadStatus]);
+
+  useEffectWhileKeptRouteShown(() => {
+    if (enabled) loadStatus();
+  }, [enabled, loadStatus]);
+
+  const checkReplies = useCallback(async (): Promise<CheckRepliesResult | null> => {
+    if (checking) return null;
+    const seq = ++seqRef.current;
+    setChecking(true);
+    setDismissedAt(null);
+    setState((current) => ({
+      ...current,
+      status: "running",
+      error: null,
+    }));
+    try {
+      const result = await window.nestor.tracker.run("check_replies", {});
+      if (!mountedRef.current) return result;
+      seqRef.current = Math.max(seqRef.current, seq) + 1;
+      setState(result);
+      setAmbiguous(result.ambiguous);
+      setChecking(false);
+
+      if (result.status === "unavailable" || result.status === "failed") {
+        showToast({
+          title: result.summary ?? "Couldn't check replies",
+          tone: "warning",
+        });
+      } else if (result.undoId !== null && result.updatedApplications > 0) {
+        const title = `Checked replies · updated ${result.updatedApplications} ${result.updatedApplications === 1 ? "application" : "applications"}`;
+        const ambiguousNote =
+          result.ambiguousCount > 0
+            ? `${result.ambiguousCount} ${result.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${result.ambiguousCount === 1 ? "was" : "were"} left unchanged.`
+            : undefined;
+        showChange(title, result, ambiguousNote);
+      } else {
+        showToast({
+          title: result.summary ?? "No new employer replies found.",
+          tone: result.ambiguousCount > 0 ? "warning" : "success",
+        });
+      }
+      return result;
+    } catch (error) {
+      if (mountedRef.current) {
+        setChecking(false);
+        setState((current) => ({
+          ...current,
+          status: "failed",
+          error: describeError(error),
+        }));
+      }
+      showToast({ title: describeError(error), tone: "warning" });
+      return null;
+    }
+  }, [checking, showChange, showToast]);
+
+  const isRunning = checking || state.status === "running";
+  const noticeKey = state.finishedAt ?? state.startedAt ?? state.status;
+  const showNotice =
+    !isRunning &&
+    dismissedAt !== noticeKey &&
+    (state.status === "unavailable" ||
+      state.status === "failed" ||
+      state.ambiguousCount > 0);
+
+  return {
+    state,
+    isRunning,
+    ambiguous,
+    showNotice,
+    dismissNotice: () => setDismissedAt(noticeKey),
+    checkReplies,
+  };
+}

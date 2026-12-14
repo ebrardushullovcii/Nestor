@@ -114,6 +114,10 @@ export default defineConfig({
         currentDir,
         "packages/job-finder/src/applications/index.ts",
       ),
+      "@nestor/job-finder/replies": path.resolve(
+        currentDir,
+        "packages/job-finder/src/replies/index.ts",
+      ),
       "@nestor/job-finder/application-identity": path.resolve(
         currentDir,
         "packages/job-finder/src/applications/application-identity.ts",
