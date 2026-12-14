@@ -118,6 +118,7 @@ export interface ApplyToolDefinition {
       type: "object";
       properties: Record<string, unknown>;
       required?: string[];
+      additionalProperties?: boolean;
     };
   };
 }
@@ -256,6 +257,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           'Type into one field, replacing any existing text (no separate ControlOrMeta+A turn is needed). Pass text: "" (empty string) to clear an unwanted or bogus text or <input type="date"> field cleanly instead of using ControlOrMeta+A + Backspace or pixel clicks. To fill several fields at once, use fill_fields. Compose the answer from the complete applicant facts and settings; Job Finder executes and records your decision.',
         parameters: {
           type: "object",
+          additionalProperties: false,
           properties: {
             ref: { type: "string" },
             text: {
@@ -277,6 +279,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
         description: "Choose an option in a list or dropdown.",
         parameters: {
           type: "object",
+          additionalProperties: false,
           properties: {
             ref: { type: "string" },
             storedFactId: STORED_FACT_PARAMETER,
@@ -298,6 +301,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           "Tick or untick a checkbox or radio. Anything the person has to declare themselves — certifying answers are true, consenting to a background check, equal-opportunity questions — is only ticked when they approved that kind in advance; otherwise it waits for them.",
         parameters: {
           type: "object",
+          additionalProperties: false,
           properties: {
             ref: { type: "string" },
             storedFactId: STORED_FACT_PARAMETER,
@@ -735,6 +739,18 @@ export function parseApplyProposal(
     }
   }
   const args = asRecord(parsedArguments);
+  const properties = writeArguments.get(toolName);
+  if (properties) {
+    const error = fieldArgumentError(toolName, args, properties);
+    if (error) return { ok: false, error };
+  }
+  return parseProposalArguments(toolName, args);
+}
+
+function parseProposalArguments(
+  toolName: string,
+  args: Record<string, unknown>,
+): ApplyProposalParse {
   const ref = asString(args.ref);
   const reason = asString(args.reason);
   const storedFactId = asString(args.storedFactId);
@@ -755,7 +771,7 @@ export function parseApplyProposal(
     case "observe":
       return { ok: true, proposal: { tool: "observe" } };
     case "inspect_pickers": {
-      const parsed = InspectPickersSchema.safeParse(parsedArguments);
+      const parsed = InspectPickersSchema.safeParse(args);
       if (!parsed.success) {
         return {
           ok: false,
@@ -1024,7 +1040,7 @@ export function parseApplyProposal(
 }
 
 /** A batch carries the same proposals as the single-field tools. */
-export const FILL_FIELDS_TOOL_DEFINITION: ApplyToolDefinition = {
+export const FILL_FIELDS_TOOL_DEFINITION = {
   type: "function",
   function: {
     name: "fill_fields",
@@ -1048,6 +1064,7 @@ export const FILL_FIELDS_TOOL_DEFINITION: ApplyToolDefinition = {
           minItems: 1,
           items: {
             type: "object",
+            additionalProperties: false,
             properties: {
               tool: {
                 type: "string",
@@ -1087,7 +1104,37 @@ export const FILL_FIELDS_TOOL_DEFINITION: ApplyToolDefinition = {
       required: ["fields"],
     },
   },
-};
+} satisfies ApplyToolDefinition;
+
+const writeArguments = new Map(
+  getApplyToolDefinitions().flatMap(({ function: { name, parameters } }) =>
+    parameters.additionalProperties === false &&
+    "storedFactId" in parameters.properties
+      ? [[name, parameters.properties] as const]
+      : [],
+  ),
+);
+
+// A malformed argument name can carry the source ID itself. Report the
+// contract to the caller without echoing untrusted keys or guessing the ID.
+function fieldArgumentError(
+  name: string,
+  args: Record<string, unknown>,
+  properties: Record<string, unknown>,
+): string | undefined {
+  if (Object.keys(args).some((key) => !Object.hasOwn(properties, key))) {
+    return `${name} has an unknown argument. Use only these exact keys: ${Object.keys(properties).join(", ")}. For a saved answer, copy its ID as a separate JSON value like "storedFactId":"<id>". No fields were written by this call.`;
+  }
+  if (args.storedFactId !== undefined && typeof args.storedFactId !== "string")
+    return `${name} needs storedFactId as a string.`;
+  if (
+    args.groundedIn !== undefined &&
+    (!Array.isArray(args.groundedIn) ||
+      args.groundedIn.some((value) => typeof value !== "string"))
+  )
+    return `${name} needs groundedIn as an array of strings.`;
+  return undefined;
+}
 
 export type FillFieldsEntry = Extract<
   ApplyProposal,
@@ -1141,8 +1188,17 @@ export function parseFillFields(rawArguments: string):
     };
   }
   const fields: FillFieldsEntry[] = [];
-  for (const entry of entries) {
+  const properties =
+    FILL_FIELDS_TOOL_DEFINITION.function.parameters.properties.fields.items
+      .properties;
+  for (const [index, entry] of entries.entries()) {
     const record = asRecord(entry);
+    const error = fieldArgumentError(
+      `fill_fields.fields[${index}]`,
+      record,
+      properties,
+    );
+    if (error) return { ok: false, error };
     if (
       record.tool !== "type" &&
       record.tool !== "select" &&
@@ -1162,7 +1218,7 @@ export function parseFillFields(rawArguments: string):
         error: "A set_checkbox field action needs checked: true or false.",
       };
     }
-    const result = parseApplyProposal(record.tool, JSON.stringify(record));
+    const result = parseProposalArguments(record.tool, record);
     if (!result.ok) return result;
     const proposal = result.proposal;
     if (

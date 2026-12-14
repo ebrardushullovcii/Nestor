@@ -782,11 +782,11 @@ test.each(["type", "fill_fields"])(
       ],
     });
     const input = config(source);
-    const write = { tool: "type", ref: "c0", text: secret };
+    const write = { ref: "c0", text: secret };
     const result = await runApplyAgent(
       input,
       model([
-        { name: tool, args: tool === "type" ? write : { fields: [write] } },
+        { name: tool, args: tool === "type" ? write : { fields: [{ tool: "type", ...write }] } },
         done,
       ]),
     );
@@ -3843,6 +3843,62 @@ test("Stop interrupts the attempt and prevents the next batch write", async () =
   expect(result.outcome).toBe("interrupted");
   expect(source.controls[1]?.value).toBe("");
 });
+test("the model can correct a malformed source key before the batch writes and retain employer history", async () => {
+  const source = page({
+    controls: [
+      { ...nameControl(), value: "" },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "prior",
+        name: "prior",
+        label: "Have you worked here?",
+        tagName: "select",
+        inputType: "select",
+        value: "",
+      },
+    ],
+  });
+  const input = config(source, {
+    earlierQuestionAnswers: [{
+      priorRole: { title: "Engineer", company: "Northwind Tools" },
+      prompt: "Have you worked here?",
+      answer: "Yes",
+      options: ["Yes", "No"],
+      storedFactId: "employerAnswer.19",
+      country: "",
+      siteOrigin: "https://apply.example.test",
+      savedAt: 123,
+    }],
+  });
+  input.hands.fillText = vi.fn(input.hands.fillText);
+  input.hands.chooseOption = vi.fn((_ref: string, option: string) => {
+    source.controls[1].value = option;
+    source.controls[1].selectedOptionLabel = option;
+    return Promise.resolve({ ok: true as const, observedValue: option });
+  });
+  const batch = (key: string) => ({
+    name: "fill_fields",
+    args: {
+      fields: [
+        { tool: "type", ref: "c0", text: "Robin Ashford" },
+        { tool: "select", ref: "c1", option: "Yes", [key]: "employerAnswer.19" },
+      ],
+    },
+  });
+  const client = model([batch("storedFactId_fake"), batch("storedFactId"), done]);
+  const result = await runApplyAgent(input, client);
+  expect(JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[1][0]))
+    .toContain("fill_fields.fields[1] has an unknown argument");
+  expect(input.hands.fillText).toHaveBeenCalledTimes(1);
+  expect(input.hands.chooseOption).toHaveBeenCalledTimes(1);
+  expect(result.filled[1]?.answer).toMatchObject({
+    value: "Yes",
+    sourceId: "employerAnswer.19",
+    sourceKind: "answer_library",
+  });
+});
+
 test("malformed and stale calls return a contract failure before writing", async () => {
   const input = config(page());
   const outcome = await executeApplyProposal(

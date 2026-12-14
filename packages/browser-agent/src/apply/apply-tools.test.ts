@@ -62,7 +62,8 @@ test("batch entries parse to the same proposals as the single-field tools", () =
     fields,
   });
   for (const field of fields) {
-    expect(parseApplyProposal(field.tool, JSON.stringify(field))).toEqual({
+    const { tool, ...args } = field;
+    expect(parseApplyProposal(tool, JSON.stringify(args))).toEqual({
       ok: true,
       proposal: field,
     });
@@ -203,12 +204,44 @@ test("stored fact references survive single-field and batch parsing", () => {
       storedFactId: "profile.skills.1",
     },
   ]) {
-    const single = parseApplyProposal(field.tool, JSON.stringify(field));
+    const { tool, ...args } = field;
+    const single = parseApplyProposal(tool, JSON.stringify(args));
     expect(single).toEqual({ ok: true, proposal: field });
     expect(parseFillFields(JSON.stringify({ fields: [field] }))).toEqual({
       ok: true,
       fields: [field],
     });
+  }
+});
+
+test("field schemas report malformed source arguments without guessing the source or echoing it", () => {
+  const items = FILL_FIELDS_TOOL_DEFINITION.function.parameters.properties.fields.items;
+  expect(items.additionalProperties).toBe(false);
+  for (const tool of ["type", "select", "set_checkbox"]) {
+    const definition = getApplyToolDefinitions().find((d) => d.function.name === tool);
+    expect(definition?.function.parameters.additionalProperties).toBe(false);
+    const args = { ref: "c1", ...(
+      tool === "type" ? { text: "Yes" } :
+      tool === "select" ? { option: "Yes" } : { checked: true }
+    ) };
+    for (const malformed of [
+      { "storedFactId private-data": "employerAnswer.4" },
+      { storedFactId: 4 },
+      { groundedIn: ["saved", 4] },
+    ]) {
+      const bad = { ...args, ...malformed };
+      for (const parsed of [
+        parseApplyProposal(tool, JSON.stringify(bad)),
+        parseFillFields(JSON.stringify({ fields: [{ tool, ...bad }] })),
+      ]) {
+        expect(parsed.ok).toBe(false);
+        if (!parsed.ok) {
+          expect(parsed.error).toMatch(/storedFactId|groundedIn/);
+          expect(parsed.error).not.toContain("private-data");
+        }
+      }
+    }
+    expect(parseApplyProposal(tool, JSON.stringify(args)).ok).toBe(true);
   }
 });
 
