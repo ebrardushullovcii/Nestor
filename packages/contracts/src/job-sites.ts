@@ -364,6 +364,15 @@ export function siteComparisonKey(value: string): string {
   return `${host}${pathname}${query}`;
 }
 
+/** Host (with any port) without a leading www, for matching a page to the
+ * saved site it belongs to. Null for an address that is not a site URL. */
+export function siteHostKey(value: string): string | null {
+  const canonical = canonicalJobSiteUrl(value);
+  return canonical
+    ? new URL(canonical).host.toLowerCase().replace(/^www\./u, "")
+    : null;
+}
+
 export const BatchJobSourceEntrySchema = z
   .object({
     url: z.string().trim().min(1),

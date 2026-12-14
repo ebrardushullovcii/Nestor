@@ -3309,6 +3309,39 @@ it("shows Apply the matching board profile, even before review, while leaving a 
   expect(sites.get(board.id)?.siteProfile).toBeUndefined();
 });
 
+it.each(["saved from an open page", "found on another board"] as const)(
+  "a job %s still reuses the account site on the host where it applies",
+  async (how) => {
+    const f = await setup(1);
+    const sites = createJobSitesStore(f.jobs);
+    sites.add({ text: "https://replica.test/board\nhttps://aggregator.test/" });
+    const board = sites.list().rows.find((site) => site.url === "https://replica.test/board")!;
+    const aggregator = sites.list().rows.find((site) => site.id !== board.id)!;
+    const date = "2026-12-14T00:00:00.000Z";
+    sites.setSiteProfile(board.id, board.url, {
+      status: "finished", startedAt: date, reportedAt: date, reviewedAt: date,
+      intendedEmail: "selected@example.test", originalFileName: "Original.pdf", error: null,
+      report: { account: "created", profile: "saved", resume: "uploaded", summary: "Board profile ready.", updatedFields: ["Phone"], remaining: [], profileUrl: "https://replica.test/board/me" },
+    });
+    sites.update({ id: aggregator.id, customInstructions: "Aggregator note for this person." });
+    f.jobs
+      .sql("UPDATE job_sightings SET source_id=? WHERE job_id=?")
+      .run(how === "saved from an open page" ? "page:replica.test" : String(aggregator.id), f.ids[0]!);
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const facts = f.execute.mock.calls[0]![1].instructions?.join(" ") ?? "";
+    expect(facts).toContain("Board profile ready.");
+    expect(facts).toContain("https://replica.test/board");
+    if (how === "found on another board") expect(facts).toContain("Aggregator note for this person.");
+    expect(preparation.siteProfile?.url).toBe(board.url);
+    const report = { ...sites.get(board.id)!.siteProfile!.report!, summary: "Updated during Apply." };
+    expect(preparation.siteProfile!.save(report)).toBe(true);
+    expect(sites.get(board.id)?.siteProfile).toMatchObject({ report, reportedDuring: "application" });
+    expect(sites.get(aggregator.id)?.siteProfile).toBeUndefined();
+  },
+);
+
 it("keeps the sighting's historical source after its configured site URL changes", async () => {
   const f = await setup(1),
     sites = createJobSitesStore(f.jobs);

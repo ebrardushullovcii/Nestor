@@ -11,29 +11,66 @@ import { openUrlInJobFinderBrowser } from "../open-outside-links";
 import { StatusBadge } from "../status-badge";
 import { refreshNeedsYouCounts } from "@renderer/features/needs-you/use-needs-you-count";
 
+/** What searches last recorded about signing in to the site. */
+export type SiteAccountFacts = Partial<Pick<JobSite, "health" | "lastSearchedAt">>;
+
+function reviewedReport(state: JobSiteProfileState): boolean {
+  return (
+    !!state.reportedAt && !!state.reviewedAt && state.reviewedAt >= state.reportedAt
+  );
+}
+
+/** When a search after the last report found the site asking for sign-in
+ * again, the saved session has lapsed even though the account exists. */
+export function siteSignedOutAt(
+  state: JobSiteProfileState | null | undefined,
+  site: SiteAccountFacts | null | undefined,
+): string | null {
+  const account = state?.report?.account;
+  if (
+    !state?.reportedAt ||
+    (account !== "created" && account !== "signed_in") ||
+    site?.health !== "needs_sign_in" ||
+    !site.lastSearchedAt
+  )
+    return null;
+  const searched = Date.parse(site.lastSearchedAt);
+  return searched > Date.parse(state.reportedAt) ? site.lastSearchedAt : null;
+}
+
 /**
  * The person's candidate profile on the job site itself, which Easy Apply
  * flows reuse. Separate from Nestor's local Profile.
  */
 export function describeSiteProfile(
   state: JobSiteProfileState | null | undefined,
+  site?: SiteAccountFacts | null,
 ): { label: string; tone: BadgeTone } {
-  if (!state) return { label: "Not checked", tone: "muted" };
+  if (!state) return { label: "Not set up", tone: "muted" };
   if (state.status === "running")
     return { label: "Setting up…", tone: "active" };
   const report = state.report;
   if (state.status === "failed")
     return { label: "Setup failed", tone: "critical" };
-  if (state.status === "stopped") return { label: "Stopped", tone: "neutral" };
+  // An interrupted update keeps the last report, which still describes the site.
+  if (state.status === "stopped" && !report)
+    return { label: "Stopped", tone: "neutral" };
   if (!report) return { label: "Not confirmed", tone: "neutral" };
   if (report.account === "sign_in_needed")
     return { label: "Sign-in needed", tone: "warning" };
+  if (siteSignedOutAt(state, site))
+    return { label: "Signed out", tone: "warning" };
+  const reviewed = reviewedReport(state);
+  if (report.personStep && !reviewed)
+    return { label: "Your step needed", tone: "warning" };
   if (report.profile === "partial")
     return { label: "Profile incomplete", tone: "warning" };
   if (report.remaining.length > 0)
     return { label: "To review", tone: "neutral" };
   if (report.profile === "saved" || report.profile === "unchanged")
-    return { label: "Profile ready", tone: "positive" };
+    return reviewed
+      ? { label: "Profile ready", tone: "positive" }
+      : { label: "Ready to review", tone: "positive" };
   if (report.profile === "unavailable")
     return { label: "No site profile", tone: "neutral" };
   return { label: "Not confirmed", tone: "neutral" };
@@ -88,7 +125,8 @@ function messageOf(reason: unknown, fallback: string): string {
 
 export function ProfileSiteAccountCard(props: {
   accountEmail?: string | null;
-  site: Pick<JobSite, "id" | "label" | "url" | "siteProfile">;
+  site: Pick<JobSite, "id" | "label" | "url" | "siteProfile"> &
+    SiteAccountFacts;
 }) {
   const { site } = props;
   const [local, setLocal] = useState<JobSiteProfileState | null>(null);
@@ -103,11 +141,17 @@ export function ProfileSiteAccountCard(props: {
     ? state.intendedEmail
     : props.accountEmail ?? null;
   const running = state?.status === "running";
-  const status = describeSiteProfile(state);
   const reviewed =
     !!state?.reportedAt &&
     ((!!state.reviewedAt && state.reviewedAt >= state.reportedAt) ||
       reviewedLocally === state.reportedAt);
+  const status = describeSiteProfile(
+    state && reviewed && !reviewedReport(state)
+      ? { ...state, reviewedAt: state.reportedAt }
+      : state,
+    site,
+  );
+  const signedOutAt = running ? null : siteSignedOutAt(state, site);
   const headingId = `site-${site.id}-account-heading`;
   // Mirrors what Needs you lists: an unreviewed finished setup report that
   // left the person a step (a sign-in counts). Reports from Apply do not.
@@ -187,14 +231,18 @@ export function ProfileSiteAccountCard(props: {
       ? "Set up with AI"
       : state.status === "failed" || state.status === "stopped"
         ? "Try again"
-        : report?.account === "sign_in_needed"
+        : report?.account === "sign_in_needed" || remindsInNeedsYou
           ? "Continue with AI"
-          : "Update with AI";
+          : signedOutAt
+            ? "Sign in again with AI"
+            : "Update with AI";
   const openLabel = running
     ? "Watch in browser"
-    : !report || report.account === "sign_in_needed"
+    : !report || report.account === "sign_in_needed" || signedOutAt
       ? "Sign in yourself"
-      : report.profileUrl
+      : remindsInNeedsYou
+        ? "Open site for your step"
+        : report.profileUrl
         ? "Open site profile"
         : "Open job site";
 
@@ -257,15 +305,16 @@ export function ProfileSiteAccountCard(props: {
       ) : null}
       {!state ? (
         <p className="break-words text-(length:--text-small) leading-5 text-foreground-soft">
-          Nestor can sign in or create an account using your browser settings
+          Nestor can create an account or sign in with your saved logins
           {props.accountEmail ? (
             <>
               {" "}
               and <strong>{props.accountEmail}</strong>
             </>
           ) : null}
-          . It fills your profile for Easy Apply and can upload your original
-          resume. Setup never applies to a job.
+          , then fill your profile for Easy Apply and upload your original
+          resume. You can also sign in yourself first and let Nestor finish the
+          profile. Setup never applies to a job.
         </p>
       ) : null}
       <div className="flex min-w-0 flex-wrap gap-2">
@@ -316,7 +365,9 @@ export function ProfileSiteAccountCard(props: {
           ? `Working in the browser since ${formatDateTime(state.startedAt)}. Changes save on the site as it goes.`
           : state?.status === "stopped"
             ? "Setup stopped. The site keeps any changes it already saved."
-            : null}
+            : signedOutAt
+              ? `A search on ${formatDateTime(signedOutAt)} found this site signed out. Nestor can sign in again with your saved login, or you can sign in yourself.`
+              : null}
       </p>
       {state?.status === "failed" && state.error ? (
         <p role="alert" className="text-(length:--text-small) text-destructive">
@@ -353,7 +404,10 @@ function SiteProfileGaps({
   report: JobSiteProfileReport;
   reviewed: boolean;
 }) {
-  const missing = report.profile === "partial";
+  // A step left for the person or a sign-in is unfinished, not a suggestion.
+  const missing =
+    report.profile === "partial" ||
+    (!reviewed && (!!report.personStep || report.account === "sign_in_needed"));
   const quiet = reviewed && report.personStep;
   const label = quiet
     ? "font-medium text-foreground-muted"

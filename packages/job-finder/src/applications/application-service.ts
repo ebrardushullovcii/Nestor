@@ -82,6 +82,7 @@ import {
   isUploadRepairPrompt,
   isWebPageUrl,
   jobSiteTarget,
+  siteHostKey,
   normalizeEmployerKey,
   normalizeFormQuestionPrompt,
   NESTOR_REQUEST_REJECTED_MESSAGE,
@@ -1753,6 +1754,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     return siteId ? createJobSitesStore(jobs).get(siteId) : null;
   }
 
+  /** The saved source whose account and profile this application reuses:
+   * the board the job was found on when the application happens there,
+   * otherwise a saved site with a reported account on the application's
+   * host (a job saved from an open page, or found on another board). */
+  function accountSiteFor(
+    job: JobDetail,
+    sighted: JobSite | null,
+  ): JobSite | null {
+    const target = job.applyUrl ?? job.url;
+    const host = siteHostKey(target);
+    if (sighted && host && siteHostKey(sighted.url) === host) return sighted;
+    return createJobSitesStore(jobs).findAccountSiteForUrl(target) ?? sighted;
+  }
+
   function siteProfileFor(
     site: JobSite | null,
     artifact: ApplicationResumeArtifact,
@@ -1791,19 +1806,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     sourceInstructionArtifacts: readonly SourceInstructionArtifact[],
     includeProfile = false,
     resumeArtifact?: ApplicationResumeArtifact,
+    accountSite: JobSite | null = site,
   ): string[] {
-    if (!site) return [];
-    const instructions = uniqueStrings([
-      site.customInstructions ?? "",
-      ...buildInstructionGuidance(
-        resolveActiveSourceInstructionArtifact(
-          jobSiteTarget(site),
-          sourceInstructionArtifacts,
-        ),
-      ),
-    ]);
-    const siteProfile = site?.siteProfile;
-    if (includeProfile && siteProfile?.report) {
+    const instructions = site
+      ? uniqueStrings([
+          site.customInstructions ?? "",
+          ...buildInstructionGuidance(
+            resolveActiveSourceInstructionArtifact(
+              jobSiteTarget(site),
+              sourceInstructionArtifacts,
+            ),
+          ),
+        ])
+      : [];
+    const siteProfile = accountSite?.siteProfile;
+    if (includeProfile && accountSite && siteProfile?.report) {
       const tailoredPortalNote =
         resumeArtifact && resumeArtifact.source !== "original_upload"
           ? ` For this job's tailored PDF (${resumeArtifact.fileName}, documentId document_resume_${resumeArtifact.id}), if this account-profile portal or wizard has a resume upload/replacement step and no separate per-job upload field at Apply, upload or replace with document_resume_${resumeArtifact.id} rather than leaving an older or empty profile CV.`
@@ -1813,7 +1830,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           tailoredPortalNote +
           " " +
           JSON.stringify({
-            site: site.label, url: site.url, reportedAt: siteProfile.reportedAt,
+            site: accountSite.label, url: accountSite.url, reportedAt: siteProfile.reportedAt,
             previousIntendedEmail: siteProfile.intendedEmail,
             reviewedAt: siteProfile.reviewedAt, originalFileName: siteProfile.originalFileName,
             report: siteProfile.report,
@@ -2511,11 +2528,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       : null;
     const identity = applicationIdentity(row.id, row.attempt);
     const sourceSite = sourceFor(job);
+    const accountSite = accountSiteFor(job, sourceSite);
     const instructions = instructionsFor(
       sourceSite,
       sourceInstructionArtifacts,
       true,
       artifact,
+      accountSite,
     );
     const applyLink = applyLinkInstruction(job);
     if (applyLink) instructions.push(applyLink);
@@ -3639,7 +3658,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           shouldRetainFailedApplicationPage,
           canReclaimWaitingPage,
           prepareApplicationForm: createApplyFormPreparer({
-            siteProfile: siteProfileFor(sourceSite, artifact, profile, signal),
+            siteProfile: siteProfileFor(accountSite, artifact, profile, signal),
             history: applications.history(),
             relatedPostings: job.relatedPostings,
             onProgress: () => {
@@ -7059,6 +7078,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       ];
     });
     const sourceSite = sourceFor(job);
+    const accountSite = accountSiteFor(job, sourceSite);
     const instructions = [
       ...instructionsFor(sourceSite, sourceInstructionArtifacts),
       UNCERTAIN_SEND_CHECK_INSTRUCTION,
@@ -7235,7 +7255,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     updateUncertainCheckSiteKey(id, nextSiteKey);
                   },
                   prepareApplicationForm: createApplyFormPreparer({
-                    siteProfile: siteProfileFor(sourceSite, facts.resumeArtifact, profile, signal),
+                    siteProfile: siteProfileFor(accountSite, facts.resumeArtifact, profile, signal),
                     history: applications.history(),
                     relatedPostings: job.relatedPostings,
                     executionInput: facts,
