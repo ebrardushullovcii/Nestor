@@ -3,7 +3,11 @@ import {
   ModelUsageTotalsSchema,
   type ModelRequestUsage,
 } from "@nestor/contracts";
-import { createModelUsageRecorder } from "./model-usage-scope";
+import {
+  createModelUsageRecorder,
+  registerModelUsageSink,
+  withModelUsageContext,
+} from "./model-usage-scope";
 import { performModelRequest } from "./model-request-transport";
 import { createOpenAiCompatibleJobFinderAiClient } from "./openai-compatible";
 
@@ -168,6 +172,79 @@ test.each([false, true])(
     );
   },
 );
+
+test("a scoped purpose leads the console request and usage lines, as in ai_usage", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() =>
+      Promise.resolve(
+        json({
+          status: "completed",
+          usage: numbers,
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "Done" }],
+            },
+          ],
+        }),
+      ),
+    ),
+  );
+  const sunk: Array<{ purpose: string; scoped: string | null | undefined }> =
+    [];
+  const detach = registerModelUsageSink((event, context) =>
+    sunk.push({ purpose: event.purpose, scoped: context.purpose }),
+  );
+  const typeKeys = [
+    {
+      type: "function" as const,
+      function: {
+        name: "type_keys",
+        description: "Synthetic typing",
+        parameters: { type: "object" as const, properties: {} },
+      },
+    },
+  ];
+  try {
+    // A reply check runs on the apply model under its own usage purpose.
+    await withModelUsageContext({ purpose: "reply_check" }, () =>
+      client().chatWithTools([{ role: "user", content: "Check" }], typeKeys, {
+        reasoningTask: "apply",
+      }),
+    );
+    // Without a scoped purpose the operation label is unchanged.
+    await client().chatWithTools(
+      [{ role: "user", content: "Apply" }],
+      typeKeys,
+      {
+        reasoningTask: "apply",
+      },
+    );
+  } finally {
+    detach();
+  }
+  const logged = (label: string) =>
+    vi
+      .mocked(console.info)
+      .mock.calls.filter(([first]) => first === label)
+      .map(
+        ([, line]) => (JSON.parse(String(line)) as { purpose: string }).purpose,
+      );
+  expect(logged("[AI request]")).toEqual([
+    "reply_check:apply:type_keys",
+    "apply:type_keys",
+  ]);
+  expect(logged("[AI usage]")).toEqual([
+    "reply_check:apply:type_keys",
+    "apply:type_keys",
+  ]);
+  expect(sunk).toEqual([
+    { purpose: "reply_check:apply:type_keys", scoped: "reply_check" },
+    { purpose: "apply:type_keys", scoped: undefined },
+  ]);
+});
 
 test("a truncated Chat answer still collects the later usage chunk, then refuses the answer", async () => {
   const scope = createModelUsageRecorder();

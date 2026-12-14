@@ -317,6 +317,64 @@ test("finishWhenReady names new validation errors when it does not finish", asyn
   );
 });
 
+test("a fill_fields batch counts its field writes and uploads on its request", async () => {
+  const source = form();
+  source.controls.push({
+    ...field(2, "Resume"),
+    inputType: "file",
+    required: false,
+  });
+  const input = config(source, refusingCity(source), "prepare_only");
+  input.sources.documents = [
+    {
+      id: "resume_test",
+      fileName: "resume.pdf",
+      mimeType: "application/pdf",
+      label: "Your CV",
+      kind: "resume",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    },
+  ];
+  const client = model([
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          { tool: "type", ref: "c0", text: "Robin Ashford" },
+          { tool: "upload", ref: "c2", documentId: "resume_test" },
+          { tool: "type", ref: "c1", text: "Manchester" },
+        ],
+      },
+    },
+    { name: "type", args: { ref: "c0", text: "Robin Ashford" } },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, client);
+
+  expect(client.toolResults[0]).toContain("2. upload c2");
+  // Both typed entries were attempted, one went through; the upload attached.
+  expect(result.timing?.requests[0]).toMatchObject({
+    toolNames: ["fill_fields"],
+    fieldsAttempted: 2,
+    fieldsFilled: 1,
+    uploadsAttached: 1,
+  });
+  // A single field tool call counts on its own request, not the batch's.
+  expect(result.timing?.requests[1]).toMatchObject({
+    toolNames: ["type"],
+    fieldsAttempted: 1,
+    fieldsFilled: 1,
+    uploadsAttached: 0,
+  });
+  expect(result.timing?.requests[2]).toMatchObject({
+    toolNames: ["finish"],
+    fieldsAttempted: 0,
+    fieldsFilled: 0,
+    uploadsAttached: 0,
+  });
+});
+
 test("a reply in words without a tool call is recorded on its request", async () => {
   const source = form();
   const input = config(source, refusingCity(source), "prepare_only");

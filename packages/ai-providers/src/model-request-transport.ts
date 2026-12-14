@@ -1364,7 +1364,7 @@ async function performModelRequestAttempts(
       traceEvent("provider_request", {
         id: traceId,
         endpoint: input.url,
-        purpose: input.purpose,
+        purpose: usage.metadata.purpose,
         apiMode: input.apiMode,
         attempt,
         openCodeSessionId: input.headers[OPENCODE_SESSION_HEADER],
@@ -1764,7 +1764,7 @@ async function performModelRequestAttempts(
             ...(typeof input.body.model === "string"
               ? { model: input.body.model }
               : {}),
-            ...(input.purpose ? { purpose: input.purpose } : {}),
+            purpose: usage.metadata.purpose,
             attempt,
             httpStatus: 429,
             ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),

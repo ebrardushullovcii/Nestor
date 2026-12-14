@@ -3187,6 +3187,9 @@ async function runApplyAgentPrivate(
     if (!auxiliaryTab(before) && "ref" in proposal && proposal.ref)
       receipts.wrote(before, proposal.ref);
     latestSelectResult = null;
+    // Single tool calls and fill_fields entries both run here, so the
+    // per-request counters are kept in this one place.
+    timingRecord.onProposalStart(proposal);
     const outcome = await executeApplyProposal(proposal, before.signature, {
       config:
         proposalSignal === runConfig.signal
@@ -3207,6 +3210,7 @@ async function runApplyAgentPrivate(
         return id;
       },
     });
+    timingRecord.onProposalOutcome(proposal, before, outcome);
     if (outcome.kind === "finished") {
       await readHandedOptions(outcome.forPerson);
       const result = finish(

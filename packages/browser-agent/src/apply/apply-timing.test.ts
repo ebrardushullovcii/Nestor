@@ -435,6 +435,119 @@ test("field counts belong to their decision turn and snapshots do not change lat
   ]);
 });
 
+test("each operation's outcome counts on the request that decided it", async () => {
+  const page = (stepLabel: string): RawApplyPage => ({
+    url: "https://apply.example.test/form",
+    title: "Apply",
+    bodyText: "Apply",
+    controls: [],
+    actions: [{ index: 0, label: "Continue", visible: true, disabled: false }],
+    links: [],
+    headings: [],
+    clickables: [],
+    openedTabs: [],
+    loading: false,
+    validationErrors: [],
+    stepLabel,
+  });
+  const first = buildApplyFormObservation(
+    page("Step 1"),
+    "2026-09-14T10:00:00.000Z",
+  );
+  const second = buildApplyFormObservation(
+    page("Step 2"),
+    "2026-09-14T10:00:00.000Z",
+  );
+  const advance = first.actions[0];
+  expect(advance.kind).toBe("advance");
+  const filled = (sourceKind: "profile" | "generated") => ({
+    kind: "filled" as const,
+    filled: {
+      ref: "c0",
+      label: "Name",
+      questionKind: "personal_info" as const,
+      answer: {
+        value: "x",
+        kind: "personal_info" as const,
+        sourceId: "s",
+        sourceKind,
+        provenanceLabel: "p",
+        groundedIn: [],
+      },
+      at: "2026-09-14T10:00:00.000Z",
+    },
+    observation: first,
+  });
+  const timing = createApplyTiming(() => new Date(0));
+  const model = timing.model({ chatWithTools: () => Promise.resolve({}) });
+  await model.chatWithTools([], [], { parallelToolCalls: true });
+  const type = { tool: "type" as const, ref: "c0", text: "x" };
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, filled("profile"));
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, filled("generated"));
+  // A write on a clickable ref reports "moved" and still went through.
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, {
+    kind: "moved",
+    note: "",
+    observation: first,
+    progress: false,
+  });
+  timing.onProposalStart(type);
+  timing.onProposalOutcome(type, first, {
+    kind: "refused",
+    reason: "no",
+    observation: first,
+  });
+  const upload = { tool: "upload" as const, ref: "c1", documentId: "d" };
+  timing.onProposalStart(upload);
+  timing.onProposalOutcome(upload, first, {
+    kind: "attached",
+    attachment: {
+      documentId: "d",
+      fileName: "cv.pdf",
+      label: "CV",
+      controlLabel: "Resume",
+      at: "2026-09-14T10:00:00.000Z",
+    },
+    observation: first,
+  });
+  const click = { tool: "click" as const, ref: advance.ref };
+  timing.onProposalStart(click);
+  timing.onProposalOutcome(click, first, {
+    kind: "moved",
+    note: "",
+    observation: first,
+    progress: false,
+  });
+  timing.onProposalOutcome(click, first, {
+    kind: "moved",
+    note: "",
+    observation: second,
+    progress: true,
+  });
+  await model.chatWithTools([], [], { parallelToolCalls: true });
+  expect(
+    ApplyAgentTimingSchema.parse(timing.snapshot()).requests,
+  ).toMatchObject([
+    {
+      fieldsAttempted: 4,
+      fieldsFilled: 3,
+      storedFactFills: 1,
+      uploadsAttached: 1,
+      stepsAdvanced: 1,
+    },
+    {
+      fieldsAttempted: 0,
+      fieldsFilled: 0,
+      uploadsAttached: 0,
+      stepsAdvanced: 0,
+    },
+  ]);
+  expect(timing.answerSourcesPerTurn()[0]?.storedFactFills).toBe(1);
+});
+
 test("records question reading separately from answer checks and persists stored fills per turn", async () => {
   let ms = 0;
   const timing = createApplyTiming(() => new Date(ms));

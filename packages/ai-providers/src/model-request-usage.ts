@@ -5,6 +5,7 @@ import type {
   ModelUsagePayload,
 } from "./openai-compatible-transport";
 import { normalizeModelUsage } from "./model-token-usage";
+import { scopedModelRequestPurpose } from "./model-usage-scope";
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -58,7 +59,7 @@ export function createModelRequestUsage(
     startedAt: new Date().toISOString(),
     provider,
     model: typeof input.body.model === "string" ? input.body.model : "unknown",
-    purpose: input.purpose ?? "unspecified",
+    purpose: scopedModelRequestPurpose(input.purpose) ?? "unspecified",
     attempt,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   };
