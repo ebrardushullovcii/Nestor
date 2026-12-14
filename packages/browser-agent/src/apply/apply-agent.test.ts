@@ -3888,6 +3888,9 @@ test("the model can correct a malformed source key before the batch writes and r
   });
   const client = model([batch("storedFactId_fake"), batch("storedFactId"), done]);
   const result = await runApplyAgent(input, client);
+  const tools = vi.mocked(client.chatWithTools).mock.calls[0][1];
+  const fill = tools.find((tool) => tool.function.name === "fill_fields");
+  expect(fill?.function.description).toContain('{"storedFactId":"employerAnswer.19"}');
   expect(JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[1][0]))
     .toContain("fill_fields.fields[1] has an unknown argument");
   expect(input.hands.fillText).toHaveBeenCalledTimes(1);
@@ -3897,6 +3900,38 @@ test("the model can correct a malformed source key before the batch writes and r
     sourceId: "employerAnswer.19",
     sourceKind: "answer_library",
   });
+});
+
+test("credits a source ID in groundedIn without guessing from the question or answer", async () => {
+  const input = config(page(), {
+    earlierQuestionAnswers: [{
+      priorRole: { title: "Analyst", company: "Northwind Tools" },
+      prompt: "Contact name",
+      answer: "Robin",
+      options: [],
+      storedFactId: "employerAnswer.2",
+      country: "",
+      siteOrigin: "https://apply.example.test",
+      savedAt: 123,
+    }],
+  });
+  const run = (groundedIn: string[]) => runApplyAgent(input, model([
+    { name: "type", args: { ref: "c0", text: "Robin Ashford", groundedIn } },
+    done,
+  ]));
+  const result = await run(["employerAnswer.2"]);
+  expect(result.filled[0]?.answer).toMatchObject({
+    sourceId: "employerAnswer.2",
+    provenanceLabel: "your answer for Analyst at Northwind Tools",
+    groundedIn: ["your answer for Analyst at Northwind Tools"],
+  });
+  for (const entries of [
+    ["employerAnswer.5"],
+    ["Refer to employerAnswer.2"],
+    ["employerAnswer.2", "profile.fullName"],
+  ]) {
+    expect((await run(entries)).filled[0]?.answer.sourceId).toBe("chosen.c0");
+  }
 });
 
 test("malformed and stale calls return a contract failure before writing", async () => {

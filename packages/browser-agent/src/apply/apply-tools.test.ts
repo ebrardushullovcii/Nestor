@@ -6,6 +6,7 @@ import {
 } from "../visual-page-tools";
 import {
   FILL_FIELDS_TOOL_DEFINITION,
+  fillFieldsDefinition,
   getApplyToolDefinitions,
   parseFillFields,
   parseApplyProposal,
@@ -186,6 +187,27 @@ test("thenContinue accepts a ref or a blank string and rejects non-strings", () 
   expect(
     FILL_FIELDS_TOOL_DEFINITION.function.parameters.properties,
   ).toHaveProperty("thenContinue");
+});
+
+test("field tools supply only the current employer's available source arguments", () => {
+  const answer = {
+    priorRole: { title: "Analyst", company: "Northwind" },
+    storedFactId: "employerAnswer.2",
+    prompt: "Have you worked here?",
+    answer: "Yes",
+    options: ["Yes", "No"],
+    siteOrigin: "https://careers.example.test",
+    country: "",
+    savedAt: 123,
+  };
+  const withdrawn = { ...answer, storedFactId: "employerAnswer.9", withdrawnAt: 125 };
+  const description = fillFieldsDefinition([answer, withdrawn]).function.description;
+  expect(description).toContain('{"storedFactId":"employerAnswer.2"}');
+  expect(description).not.toContain("employerAnswer.9");
+  expect(description).not.toContain(answer.prompt);
+  expect(fillFieldsDefinition([withdrawn])).toBe(FILL_FIELDS_TOOL_DEFINITION);
+  expect(fillFieldsDefinition([])).toBe(FILL_FIELDS_TOOL_DEFINITION);
+  expect(FILL_FIELDS_TOOL_DEFINITION.function.description).not.toContain(answer.storedFactId);
 });
 
 test("stored fact references survive single-field and batch parsing", () => {

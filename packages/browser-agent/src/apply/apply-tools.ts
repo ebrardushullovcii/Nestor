@@ -7,7 +7,7 @@ import {
   PROFILE_ANSWER_TARGETS,
 } from "@nestor/contracts";
 import { z } from "zod";
-import type { ApplyProposal } from "./types";
+import type { ApplyAgentConfig, ApplyProposal } from "./types";
 import { VISUAL_PAGE_TOOL_DEFINITIONS } from "../visual-page-tools";
 import { KEYBOARD_TOOL_DEFINITIONS } from "../keyboard-tools";
 
@@ -15,7 +15,7 @@ const GROUNDED_IN_PARAMETER = {
   type: "array",
   items: { type: "string" },
   description:
-    "What you based the answer on, in plain words. Missing history cannot support a negative answer. Ask for an unknown required fact via forPerson.",
+    "Optional context beyond the storedFactId. Cite saved answers in storedFactId first. Missing history cannot support a negative answer. Ask for an unknown required fact via forPerson.",
 };
 
 const STORED_FACT_PARAMETER = {
@@ -1105,6 +1105,34 @@ export const FILL_FIELDS_TOOL_DEFINITION = {
     },
   },
 } satisfies ApplyToolDefinition;
+
+/** Put the available source argument beside the field actions, even if the
+ * application opens several pages after the initial history was supplied. */
+export function fillFieldsDefinition(
+  answers: ApplyAgentConfig["earlierQuestionAnswers"],
+): ApplyToolDefinition {
+  const ids = new Set(
+    answers?.flatMap((entry) =>
+      entry.priorRole && entry.storedFactId && entry.withdrawnAt === undefined
+        ? [entry.storedFactId]
+        : [],
+    ),
+  );
+  if (!ids.size) return FILL_FIELDS_TOOL_DEFINITION;
+  const definition = FILL_FIELDS_TOOL_DEFINITION.function;
+  const sources = [...ids].map((storedFactId) => JSON.stringify({ storedFactId }));
+  return {
+    type: "function",
+    function: {
+      ...definition,
+      description:
+        "When reusing an employer answer, copy its source into that same fields entry alongside tool and ref, before option, text or checked. Source arguments for this employer in earlierQuestionAnswers: " +
+        sources.join(", ") +
+        ". Use the matching ID even if you also explain it in groundedIn. " +
+        definition.description,
+    },
+  };
+}
 
 const writeArguments = new Map(
   getApplyToolDefinitions().flatMap(({ function: { name, parameters } }) =>

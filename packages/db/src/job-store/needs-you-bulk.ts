@@ -2112,17 +2112,27 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
    */
   function recordedUses(sourceIds: readonly string[]) {
     if (!sourceIds.length) return [];
-    return sql(`SELECT d.application_id, a.job_id, a.state, a.submitted_at,
-        j.title, j.company,
-        json_extract(x.value, '$.sourceId') AS source_id,
-        json_extract(x.value, '$.answer') AS answer
-      FROM application_details d
-      JOIN applications a ON a.id = d.application_id
-      JOIN jobs j ON j.id = a.job_id,
-      json_each(d.review_json, '$.answers') x
-      WHERE d.review_json IS NOT NULL
-        AND (d.review_json LIKE '%"employerAnswer.%' OR d.review_json LIKE '%"answerLibrary.%')
-        AND json_extract(x.value, '$.sourceId') IN (SELECT value FROM json_each(?))
+    // Older reviews can cite an ID in the list of sources even when the
+    // primary source is chosen.cN. Only a whole ID is a reference.
+    return sql(`WITH fields AS (
+        SELECT d.application_id, x.value AS field
+        FROM application_details d, json_each(d.review_json, '$.answers') x
+        WHERE d.review_json IS NOT NULL AND
+          (d.review_json LIKE '%"employerAnswer.%' OR d.review_json LIKE '%"answerLibrary.%')
+      ), citations AS (
+        SELECT application_id, field, json_extract(field, '$.sourceId') AS source_id
+        FROM fields
+        UNION ALL
+        SELECT f.application_id, f.field, g.value
+        FROM fields f, json_each(f.field, '$.groundedIn') g
+        WHERE g.type = 'text' AND json_type(f.field, '$.groundedIn') = 'array'
+      )
+      SELECT c.application_id, a.job_id, a.state, a.submitted_at,
+        j.title, j.company, c.source_id, json_extract(c.field, '$.answer') AS answer
+      FROM citations c
+      JOIN applications a ON a.id = c.application_id
+      JOIN jobs j ON j.id = a.job_id
+      WHERE c.source_id IN (SELECT value FROM json_each(?))
       ORDER BY COALESCE(a.submitted_at, a.updated_at), a.id`).all(
       JSON.stringify(sourceIds),
     ) as Array<{

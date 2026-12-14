@@ -438,18 +438,18 @@ it("refuses a correction that does not fit the question's choices", () => {
 function recordForm(
   jobs: JobStore,
   applicationId: number,
-  answers: readonly { sourceId: string; answer: string }[],
+  answers: readonly { sourceId: string; answer: string; groundedIn?: string[] }[],
 ) {
   const review = JSON.stringify({
     siteLabel: "Replica",
     pageUrl: null,
-    answers: answers.map(({ sourceId, answer }) => ({
+    answers: answers.map(({ sourceId, answer, groundedIn }) => ({
       sourceId,
       question: PRIOR,
       answer,
       source: "chosen for this application",
       written: true,
-      groundedIn: [],
+      groundedIn: groundedIn ?? [],
     })),
     attachments: [],
     letter: null,
@@ -592,6 +592,24 @@ it("shows each later Rosa role that used the answer, with what it entered and se
     memory.employerAnswers({ employer: "Rosa Software" }).rows,
   ).toHaveLength(1);
   expect(memory.employerAnswers({ employer: "Meadow Labs" }).rows).toEqual([]);
+});
+
+it("reads explicit IDs in saved form sources without matching prose or the answer value", () => {
+  const { store, memory, rosaB, task } = rosaAnswered();
+  const id = `employerAnswer.${task.id}`;
+  const field = { sourceId: "chosen.c3", answer: "Yes" };
+  recordForm(store.jobs, rosaB.id, [{ ...field, groundedIn: [`Possibly ${id}`] }]);
+  expect(memory.employerAnswers({}).rows[0]?.laterRoles).toEqual([]);
+  recordForm(store.jobs, rosaB.id, [{ ...field, groundedIn: [id, id] }]);
+  const at = Date.now();
+  send(store.jobs, rosaB.id, at);
+  expect(memory.employerAnswers({}).rows[0]?.laterRoles).toEqual([
+    expect.objectContaining({
+      applicationId: rosaB.id,
+      answer: "Yes",
+      sentAt: new Date(at).toISOString(),
+    }),
+  ]);
 });
 
 it("states no sent answer for a role whose run did not name this answer", () => {

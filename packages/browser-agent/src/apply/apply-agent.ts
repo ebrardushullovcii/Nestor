@@ -88,7 +88,7 @@ import {
   type ApplyObservationView,
 } from "./apply-prompts";
 import {
-  FILL_FIELDS_TOOL_DEFINITION,
+  fillFieldsDefinition,
   getApplyToolDefinitions,
   parseApplyProposal,
   parseFillFields,
@@ -4699,7 +4699,7 @@ async function runApplyAgentPrivate(
     ...createAccountCredentialTools(vaultHands, refreshVaultPage),
   );
   domainTools.push({
-    definition: FILL_FIELDS_TOOL_DEFINITION,
+    definition: fillFieldsDefinition(input.earlierQuestionAnswers),
     execute: async (raw, context) =>
       modelActivity.run(context, async () => {
         const parsed = parseFillFields(raw);

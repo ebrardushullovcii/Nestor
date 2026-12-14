@@ -1016,7 +1016,16 @@ export async function executeApplyProposal(
         observation: after,
         progress: true,
       };
-    const sourceId = proposal.storedFactId ?? `chosen.${control.ref}`;
+    // A field may cite a single stored ID in groundedIn instead of the
+    // dedicated argument. Resolve only a complete ID supplied to the model.
+    // A list of several sources has no implicit primary source.
+    const reference = proposal.groundedIn?.length === 1
+      ? proposal.groundedIn[0]
+      : undefined;
+    const citedId = proposal.storedFactId ?? reference;
+    const source = citedId ? citedStoredSource(config, citedId) : null;
+    const sourceId = proposal.storedFactId ??
+      (source && reference ? reference : `chosen.${control.ref}`);
     if (proposal.tool === "set_checkbox" && observedControl) {
       value =
         control.kind === "radio"
@@ -1039,7 +1048,6 @@ export async function executeApplyProposal(
             valueReadability,
           )
         : value;
-    const source = citedStoredSource(config, sourceId);
     const provenanceLabel = source?.provenanceLabel ?? CHOSEN_ANSWER_SOURCE;
     const answer: ApplyAnswer = {
       value: entered,
@@ -1047,10 +1055,12 @@ export async function executeApplyProposal(
       sourceId,
       sourceKind: source?.sourceKind ?? "generated",
       provenanceLabel,
-      groundedIn: sanitizeReviewGroundingEntries(proposal.groundedIn, {
-        answerSource: provenanceLabel,
-        savedAnswersById,
-      }),
+      groundedIn: sanitizeReviewGroundingEntries(
+        proposal.groundedIn?.map((entry) =>
+          source && entry === sourceId ? provenanceLabel : entry,
+        ),
+        { answerSource: provenanceLabel, savedAnswersById },
+      ),
     };
     return {
       kind: "filled",
