@@ -715,6 +715,25 @@ it("in the header, gives the title the card's whole width and puts the action af
   );
 });
 
+// A card switching to the header's tighter padding must take it at once: a
+// transition on it (any `duration-*` with the default `transition-property:
+// all`) was measured mid-way, taller than the header, and sent the toast to
+// the content's bottom under normal motion only.
+it("enters the header slot with its own keyframes and no transition on the card", () => {
+  mockHeader(38);
+  render(
+    <ToastProvider>
+      <HeaderFixture action />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByText("Raise"));
+  const stack = document.querySelector<HTMLElement>("[data-toast-viewport]")!;
+  expect(stack.dataset.toastPlacement).toBe("header");
+  const card = stack.querySelector<HTMLElement>("[data-toast]")!;
+  expect(card.hasAttribute("data-toast-compact")).toBe(true);
+  expect(card.className).not.toMatch(/(^|\s)(duration-|transition|animate-)/u);
+});
+
 it("leaves the header for the content's bottom when large text needs more room than the header's middle", () => {
   mockHeader();
   document.documentElement.style.fontSize = "32px";

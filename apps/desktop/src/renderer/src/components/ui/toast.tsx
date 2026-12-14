@@ -826,13 +826,13 @@ function ToastCard({
       aria-atomic="true"
       aria-live="polite"
       className={cn(
-        "pointer-events-auto flex items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow) animate-in fade-in-0 duration-(--duration-base) ease-(--ease-standard) motion-reduce:animate-none",
-        compact
-          ? "max-w-full py-1.5 slide-in-from-top-1"
-          : "py-3 slide-in-from-bottom-2",
+        "pointer-events-auto flex items-start gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover pl-3.5 pr-2 text-popover-foreground shadow-(--select-shadow)",
+        // Its entrance (a fade and a 2 px drift, 160 ms) is in globals.css.
+        compact ? "max-w-full py-1.5" : "py-3",
         hidden && "hidden",
       )}
       data-toast
+      data-toast-compact={compact || undefined}
       ref={cardRef}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {

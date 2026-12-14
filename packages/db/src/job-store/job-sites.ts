@@ -44,6 +44,20 @@ const SITE_PROFILE_STEP = `
   AND (json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
     OR json_extract(site_profile_json, '$.report.personStep') IS NOT NULL)`;
 
+// A site needs attention when searching it fails or its account setup waits
+// on something: failed, a sign-in, an incomplete profile or an unreviewed
+// step for the person. The card's warning states, so the filter, the Job
+// sites banner and the rows agree. (A signed-out site already has
+// needs_sign_in health.)
+const NEEDS_ATTENTION = `(attention = 1 OR (site_profile_json IS NOT NULL AND (
+  json_extract(site_profile_json, '$.status') = 'failed'
+  OR (json_extract(site_profile_json, '$.status') <> 'running' AND (
+    json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
+    OR json_extract(site_profile_json, '$.report.profile') = 'partial'
+    OR (json_extract(site_profile_json, '$.report.personStep') IS NOT NULL
+      AND NOT coalesce(json_extract(site_profile_json, '$.reviewedAt')
+        >= json_extract(site_profile_json, '$.reportedAt'), 0)))))))`;
+
 export function readSiteProfileSteps(store: JobStore) {
   return store.sql(`SELECT id AS siteId, label,
       CASE WHEN json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
@@ -280,7 +294,7 @@ export function createJobSitesStore(store: JobStore) {
       }
       const counts =
         sql(`SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled,
-        coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(attention), 0) AS needs_attention
+        coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention
         FROM job_sites s WHERE ${match}`).get(
           ...values,
         ) as JobSitePage["counts"];
@@ -290,7 +304,7 @@ export function createJobSitesStore(store: JobStore) {
           : query.filter === "disabled"
             ? "s.enabled = 0"
             : query.filter === "needs_attention"
-              ? "s.attention = 1"
+              ? NEEDS_ATTENTION
               : "1";
       let cursor = "1";
       const sort = query.sort;
@@ -537,7 +551,7 @@ export function createJobSitesStore(store: JobStore) {
     },
     counts(): JobSitePage["counts"] {
       return sql(
-        `SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled, coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(attention), 0) AS needs_attention FROM job_sites`,
+        `SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled, coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention FROM job_sites`,
       ).get() as JobSitePage["counts"];
     },
     healthCounts() {
@@ -607,7 +621,7 @@ export function createJobSitesStore(store: JobStore) {
             : value.filter === "disabled"
               ? "enabled = 0"
               : value.filter === "needs_attention"
-                ? "attention = 1"
+                ? NEEDS_ATTENTION
                 : "1";
         const change = undo.begin();
         const selected =

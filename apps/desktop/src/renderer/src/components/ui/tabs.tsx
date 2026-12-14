@@ -75,8 +75,9 @@ function TabsTrigger({
         // The active tab is a 2 px accent underline sitting on the list's
         // hairline, plus a weight step, so the state never rests on colour.
         // It draws out from its centre as it fades in (160 ms, opacity and
-        // scale only); the old one folds back the same way.
-        "after:absolute after:scale-x-50 after:opacity-0 after:transition-[opacity,scale] after:duration-(--duration-base) after:ease-(--ease-standard) data-[state=active]:after:scale-x-100 group-data-[orientation=horizontal]/tabs:after:inset-x-2 group-data-[orientation=horizontal]/tabs:after:-bottom-px group-data-[orientation=horizontal]/tabs:after:h-0.5 group-data-[orientation=horizontal]/tabs:after:rounded-full group-data-[orientation=vertical]/tabs:after:hidden data-[state=active]:after:bg-primary data-[state=active]:after:opacity-100",
+        // scale only); the old one goes in the same frame, so two
+        // underlines are never drawn at once.
+        "after:absolute after:scale-x-50 after:opacity-0 after:transition-none data-[state=active]:after:transition-[opacity,scale] after:duration-(--duration-base) after:ease-(--ease-standard) data-[state=active]:after:scale-x-100 group-data-[orientation=horizontal]/tabs:after:inset-x-2 group-data-[orientation=horizontal]/tabs:after:-bottom-px group-data-[orientation=horizontal]/tabs:after:h-0.5 group-data-[orientation=horizontal]/tabs:after:rounded-full group-data-[orientation=vertical]/tabs:after:hidden data-[state=active]:after:bg-primary data-[state=active]:after:opacity-100",
         className,
       )}
       {...props}

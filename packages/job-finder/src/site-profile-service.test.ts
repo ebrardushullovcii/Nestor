@@ -233,6 +233,7 @@ test("provider failures do not erase a prior report, leak an internal address or
     await vi.waitFor(() => expect(f.current()?.status).toBe("failed"));
     expect(f.current()).toMatchObject({ report, reportedAt: prior.reportedAt });
     expect(f.current()?.error).not.toContain("private-context");
+    expect(f.current()?.failure).toBeNull();
   } finally {
     f.close();
   }
@@ -297,6 +298,8 @@ test("manual sign-in is available when no AI is configured", async () => {
     f.service.start(f.id);
     await vi.waitFor(() => expect(f.current()?.status).toBe("failed"));
     expect(f.current()?.error).toContain("Settings");
+    // The card offers Settings for this reason instead of a retry that fails again.
+    expect(f.current()?.failure).toBe("ai_not_connected");
     expect(await f.service.open(f.id)).toBe(true);
     expect(f.openSession).toHaveBeenCalledOnce();
     expect(f.signals).toHaveLength(0);

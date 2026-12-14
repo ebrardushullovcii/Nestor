@@ -55,6 +55,11 @@ export const JobSiteProfileStateSchema = z
     originalFileName: z.string().nullable(),
     report: JobSiteProfileReportSchema.nullable(),
     error: z.string().nullable(),
+    /**
+     * Why a failed run could not use AI: no AI account is connected, or the
+     * connected one refused access. Settings is where either is fixed.
+     */
+    failure: z.enum(["ai_not_connected", "ai_access"]).nullish(),
   })
   .strict();
 export type JobSiteProfileState = z.infer<typeof JobSiteProfileStateSchema>;

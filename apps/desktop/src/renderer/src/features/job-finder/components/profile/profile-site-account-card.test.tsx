@@ -9,9 +9,11 @@ import {
   within,
 } from "@testing-library/react";
 import type { JobSiteProfileState } from "@nestor/contracts";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import {
   describeSiteProfile,
   ProfileSiteAccountCard,
+  siteSetupNeedsAttention,
   siteSignedOutAt,
 } from "./profile-site-account-card";
 
@@ -267,7 +269,10 @@ test("an earlier account creation is told apart from this report's time", () => 
     />,
   );
   const card = screen.getByTestId("site-account-card");
-  expect(card.textContent).toContain("Reported during Apply");
+  expect(
+    screen.getByTestId("site-account-report-heading").textContent,
+  ).toMatch(/^Last report during Apply · /u);
+  expect(card.textContent).not.toContain("Last setup report");
   expect(screen.getByTestId("site-account-report").textContent).toContain(
     "Account creation reported",
   );
@@ -530,14 +535,45 @@ test("a search that found the site signed out after the report offers sign-in ag
   ).toBe("Profile ready");
 
   run.mockResolvedValueOnce(false);
-  render(<ProfileSiteAccountCard site={signedOut} />);
+  render(
+    <ProfileSiteAccountCard
+      site={{
+        ...signedOut,
+        siteProfile: {
+          ...ready,
+          report: {
+            ...report,
+            profile: "saved",
+            remaining: [],
+            account: "signed_in",
+            summary: "Signed in and confirmed your profile is up to date.",
+          },
+        },
+      }}
+    />,
+  );
   const card = screen.getByRole("region", {
     name: "Account and profile on this site",
   });
-  expect(within(card).getByText("Signed out")).toBeTruthy();
+  expect(within(card).getAllByText("Signed out")).toHaveLength(2);
   expect(within(card).getByRole("status").textContent).toContain(
     "found this site signed out",
   );
+  // The account's state now comes first and never reads as signed in.
+  const now = screen.getByTestId("site-account-now");
+  expect(now.textContent).toMatch(/^AccountSigned outFound by a search /u);
+  const heading = screen.getByTestId("site-account-report-heading");
+  expect(heading.textContent).toMatch(
+    /^Last setup report · .+ · Reviewed /u,
+  );
+  expect(follows(now, heading)).toBe(true);
+  expect(within(card).queryByText("Signed in")).toBeNull();
+  // The old summary is history behind its heading, not a present claim.
+  const summary = screen.getByTestId("site-account-report-summary");
+  expect(summary.hasAttribute("open")).toBe(false);
+  expect(follows(heading, summary)).toBe(true);
+  // No review line competes with the signed-out alert above the actions.
+  expect(within(card).queryByText(/^Reviewed/u)).toBeNull();
   expect(
     within(card).getByRole("button", { name: "Sign in again with AI" }),
   ).toBeTruthy();
@@ -603,12 +639,220 @@ test("a verification step after signup reads as unfinished and points to the sit
     within(card).getByRole("list", { name: "Still missing on the site" }).textContent,
   ).toBe("Email verification");
   expect(within(card).getByRole("button", { name: "Continue with AI" })).toBeTruthy();
-  expect(
-    within(card).getByRole("button", { name: "Open site for your step" }),
-  ).toBeTruthy();
+  // The person's step happens on the site first, so that is the filled action.
+  const openStep = within(card).getByRole("button", {
+    name: "Open site for your step",
+  });
+  const continueAi = within(card).getByRole("button", {
+    name: "Continue with AI",
+  });
+  expect(openStep.getAttribute("data-variant")).toBe("primary");
+  expect(continueAi.getAttribute("data-variant")).toBe("outline");
+  expect(follows(openStep, continueAi)).toBe(true);
   fireEvent.click(within(card).getByRole("button", { name: "Mark reviewed" }));
   // Once the person has taken the step, the report reads as an ordinary one.
-  await within(card).findByRole("button", { name: "Update with AI" });
+  const update = await within(card).findByRole("button", {
+    name: "Update with AI",
+  });
+  expect(update.getAttribute("data-variant")).toBe("primary");
   expect(within(card).getByRole("button", { name: "Open job site" })).toBeTruthy();
   expect(within(card).getByRole("list", { name: "To review on the site" })).toBeTruthy();
+});
+
+test("a sign-in only the person can finish makes Sign in yourself the filled action", () => {
+  render(
+    <ProfileSiteAccountCard
+      site={{
+        ...site,
+        siteProfile: {
+          ...finished,
+          reportedDuring: "setup",
+          report: {
+            ...report,
+            account: "sign_in_needed",
+            profile: "unknown",
+            resume: "unknown",
+            remaining: ["Sign-in"],
+            summary: "The board asks for a one-time code sent by text message to sign in.",
+          },
+        },
+      }}
+    />,
+  );
+  const signIn = screen.getByRole("button", { name: "Sign in yourself" });
+  const continueAi = screen.getByRole("button", { name: "Continue with AI" });
+  expect(signIn.getAttribute("data-variant")).toBe("primary");
+  expect(continueAi.getAttribute("data-variant")).toBe("outline");
+  expect(follows(signIn, continueAi)).toBe(true);
+});
+
+test("a reviewed report reads as history: no review prompt, its summary folded under a dated heading", async () => {
+  run.mockResolvedValueOnce(true);
+  render(
+    <ProfileSiteAccountCard
+      site={{
+        ...site,
+        siteProfile: {
+          ...finished,
+          creationReportedAt: finished.reportedAt,
+          report: {
+            ...report,
+            profile: "saved",
+            remaining: [],
+            summary:
+              "Created the account and saved your candidate profile. Review it on the board.",
+          },
+        },
+      }}
+    />,
+  );
+  const card = screen.getByTestId("site-account-card");
+  expect(within(card).getByText("Not reviewed yet")).toBeTruthy();
+  // Before review, the summary is what the person checks.
+  expect(within(card).getByText(/Review it on the board\./u).closest("details")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Mark reviewed" }));
+  await within(card).findByText("Profile ready");
+  expect(within(card).queryByText("Not reviewed yet")).toBeNull();
+  const heading = screen.getByTestId("site-account-report-heading");
+  expect(heading.textContent).toMatch(/^Last setup report · .+ · Reviewed /u);
+  const summary = screen.getByTestId("site-account-report-summary");
+  expect(summary.tagName).toBe("DETAILS");
+  expect(summary.hasAttribute("open")).toBe(false);
+  expect(
+    within(card).getByText(/Review it on the board\./u).closest("details"),
+  ).toBe(summary);
+  expect(within(summary).getByRole("list", { name: "Fields reported as saved" })).toBeTruthy();
+});
+
+test("setup that failed for want of an AI account offers Settings instead of a retry, and Settings opens", async () => {
+  const noAi: JobSiteProfileState = {
+    ...finished,
+    status: "failed",
+    reportedAt: null,
+    report: null,
+    failure: "ai_not_connected",
+    error:
+      "Connect your AI account in Settings, then try again. You can also sign in yourself.",
+  };
+  expect(describeSiteProfile(noAi)).toEqual({
+    label: "AI not connected",
+    tone: "warning",
+  });
+  const Where = () => {
+    const location = useLocation();
+    return <p data-testid="where">{`${location.pathname}${location.hash}`}</p>;
+  };
+  render(
+    <MemoryRouter initialEntries={["/job-finder/profile"]}>
+      <Routes>
+        <Route
+          path="/job-finder/profile"
+          element={<ProfileSiteAccountCard site={{ ...site, siteProfile: noAi }} />}
+        />
+        <Route path="/job-finder/settings" element={<Where />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const card = screen.getByTestId("site-account-card");
+  expect(within(card).getByText("AI not connected")).toBeTruthy();
+  expect(within(card).queryByText("Setup failed")).toBeNull();
+  expect(within(card).queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(within(card).queryByRole("alert")).toBeNull();
+  expect(within(card).getByRole("status").textContent).toContain(
+    "needs a connected AI account",
+  );
+  expect(within(card).getByRole("button", { name: "Sign in yourself" })).toBeTruthy();
+  const settings = within(card).getByRole("button", { name: "Open Settings" });
+  expect(settings.getAttribute("data-variant")).toBe("primary");
+  fireEvent.click(settings);
+  expect((await screen.findByTestId("where")).textContent).toBe(
+    "/job-finder/settings#settings-ai-behavior",
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+
+test("once an AI account is connected, the same failure offers the retry again", async () => {
+  Object.assign(window.nestor, {
+    ai: {
+      getState: () => Promise.resolve({ effective: { hasApiKey: true } }),
+    },
+  });
+  render(
+    <MemoryRouter>
+      <ProfileSiteAccountCard
+        site={{
+          ...site,
+          siteProfile: {
+            ...finished,
+            status: "failed",
+            reportedAt: null,
+            report: null,
+            failure: "ai_not_connected",
+            error: "Connect your AI account in Settings, then try again.",
+          },
+        }}
+      />
+    </MemoryRouter>,
+  );
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(retry.getAttribute("data-variant")).toBe("primary");
+  expect(screen.getByText("Ready to try again")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain(
+    "connected now",
+  );
+});
+
+test("an AI account that refused access points to Settings first and keeps a retry", () => {
+  render(
+    <MemoryRouter>
+      <ProfileSiteAccountCard
+        site={{
+          ...site,
+          siteProfile: {
+            ...finished,
+            status: "failed",
+            failure: "ai_access",
+            error: "Restore access to your AI account in Settings, then try again.",
+          },
+        }}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("AI access needed")).toBeTruthy();
+  const settings = screen.getByRole("button", { name: "Open Settings" });
+  const retry = screen.getByRole("button", { name: "Try again" });
+  expect(settings.getAttribute("data-variant")).toBe("primary");
+  expect(retry.getAttribute("data-variant")).toBe("outline");
+  expect(follows(settings, retry)).toBe(true);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("attention counts the same setups the list shows with a warning", () => {
+  const ready: JobSiteProfileState = {
+    ...finished,
+    report: { ...report, profile: "saved", remaining: [] },
+  };
+  expect(siteSetupNeedsAttention(undefined)).toBe(false);
+  expect(siteSetupNeedsAttention(ready)).toBe(false);
+  expect(
+    siteSetupNeedsAttention({
+      ...ready,
+      report: { ...ready.report!, personStep: "Enter the emailed code." },
+    }),
+  ).toBe(true);
+  expect(
+    siteSetupNeedsAttention({
+      ...ready,
+      report: { ...ready.report!, account: "sign_in_needed" },
+    }),
+  ).toBe(true);
+  expect(siteSetupNeedsAttention({ ...ready, status: "failed" })).toBe(true);
+  expect(siteSetupNeedsAttention({ ...ready, status: "running" })).toBe(false);
+  expect(
+    siteSetupNeedsAttention(ready, {
+      health: "needs_sign_in",
+      lastSearchedAt: "2026-12-14T12:00:00.000Z",
+    }),
+  ).toBe(true);
 });

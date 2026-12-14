@@ -20,6 +20,7 @@ import { Input } from "@renderer/components/ui/input";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeaderStack } from "@renderer/features/job-finder/components/page-header";
+import { siteSetupNeedsAttention } from "@renderer/features/job-finder/components/profile/profile-site-account-card";
 import { Button } from "@renderer/components/ui/button";
 import { ListReadError } from "@renderer/features/job-lists";
 import { ScreenReadWarning } from "./screen-read-warning";
@@ -89,12 +90,15 @@ function useEnabledSitesSummary(active: boolean): EnabledSitesSummary {
         const unguided = enabled
           .filter((site) => site.instructionStatus !== "validated")
           .map((site) => ({ id: String(site.id), label: site.label }));
+        // A site search can't use and a site whose account setup waits on
+        // something both need attention, as their list rows say.
         const blocked = enabled
           .filter(
             (site) =>
               site.health === "blocked" ||
               site.health === "needs_sign_in" ||
-              site.health === "failed",
+              site.health === "failed" ||
+              siteSetupNeedsAttention(site.siteProfile, site),
           )
           .map((site) => ({
             id: site.id,
