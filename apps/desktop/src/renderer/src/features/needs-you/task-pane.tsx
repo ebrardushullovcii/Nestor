@@ -9,6 +9,7 @@ import type {
   NeedsYouTask,
 } from "@nestor/contracts";
 import {
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
   PROFILE_ANSWER_TARGETS,
   STEP_PRESSED_ANSWER,
   UPLOAD_ATTACHED_ANSWER,
@@ -17,6 +18,7 @@ import {
   isUploadRepairPrompt,
   reusableAnswerCountry,
 } from "@nestor/contracts";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { TextLink } from "@renderer/components/ui/text-link";
@@ -36,7 +38,7 @@ import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
 import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
-import { applicationStepsRoute, itemDetailsRoute } from "./triage-format";
+import { applicationStepsRoute, eligibilityOption, eligibilityScopeLine, itemDetailsRoute } from "./triage-format";
 import { SourceNeedPane } from "./source-need-pane";
 import { siteCheck, useWorkThrough } from "./work-through";
 
@@ -396,20 +398,23 @@ export function TaskPane(props: {
     if (needsRole) return;
     await saveDraft();
     const { workbench, remember, revision, answer: text } = latest.current;
-    if (workbench) {
+    const always = text === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+      ? details?.task.eligibilityContinuation
+      : undefined;
+    if (workbench || always) {
       // An editor opened from All items can share its question with several
       // roles. Keep the destination already chosen in Workbench.
       const result = await window.nestor.needsYou.triage(
         "answer_needs_you_group",
         {
-          taskIds: workbench.taskIds ?? [id],
+          taskIds: workbench?.taskIds ?? [id],
           answer: text,
           draftRevision: revision,
-          ...(remember
+          ...(remember && workbench && !always
             ? { answerScope: "global", profileTarget: workbench.profileTarget }
             : {
                 answerScope: "employer",
-                applicationIds: workbench.applicationIds,
+                applicationIds: always?.applicationIds ?? workbench?.applicationIds,
               }),
         },
       );
@@ -427,7 +432,7 @@ export function TaskPane(props: {
                 : "Answer saved. Other steps are still waiting.",
         {
           roles: (details?.applications ?? []).filter(
-            (role) => remember || workbench.applicationIds.includes(role.id),
+            (role) => remember || (always ?? workbench)?.applicationIds.includes(role.id),
           ),
           failedStart: !!result.applyStartError,
         },
@@ -907,7 +912,7 @@ export function TaskPane(props: {
               ) : perApplication ? (
                 <p className="text-xs text-foreground-muted">
                   {isEligibilityConflictConfirmKey(task.key)
-                    ? "Choose whether to apply to this job once, remember always for jobs you pick, or skip it."
+                    ? eligibilityScopeLine(task)
                     : "This is for this application only. Nothing is saved for other forms."}
                 </p>
               ) : (
@@ -978,7 +983,11 @@ export function TaskPane(props: {
                   onClick={() => void act(answer)}
                   variant="primary"
                 >
-                  {busy ? "Saving…" : "Save and continue"}
+                  {busy
+                    ? "Saving…"
+                    : task.eligibilityContinuation && draft.answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+                      ? eligibilityOption(task, draft.answer)
+                      : "Save and continue"}
                 </Button>
               ) : null}
             </>
@@ -1112,7 +1121,7 @@ export function TaskPane(props: {
                     })
                   }
                 >
-                  Check again
+                  {CONFIRM_STEP_DONE_ACTION}
                 </Button>
               </div>
             </>

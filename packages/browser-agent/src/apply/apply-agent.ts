@@ -2903,6 +2903,7 @@ async function runApplyAgentPrivate(
     includePage = true,
     onUploadAttempt?: (attempt: UploadAttemptRecord) => void,
     toolContext?: { signal?: AbortSignal; onProgress?: () => void },
+    reuseSeenObservation = false,
   ): Promise<AgentLoopToolOutcome> => {
     const proposalSignal = toolContext?.signal
       ? AbortSignal.any([signal, toolContext.signal])
@@ -3187,6 +3188,7 @@ async function runApplyAgentPrivate(
       guardState,
       storeContextPart,
       seenObservation: before,
+      ...(reuseSeenObservation ? { reuseSeenObservation: true } : {}),
       ...(toolContext?.onProgress
         ? { onProgress: toolContext.onProgress }
         : {}),
@@ -4701,6 +4703,7 @@ async function runApplyAgentPrivate(
               (entry, index) =>
                 `${from + index + 1}. ${entry.tool}${"ref" in entry ? ` ${entry.ref}` : ""}: not attempted (${reason}).`,
             );
+        let pageFresh = false;
         for (const [index, entry] of steps.entries()) {
           let step = entry;
           context.signal?.throwIfAborted();
@@ -4740,7 +4743,9 @@ async function runApplyAgentPrivate(
               false,
               captureUpload,
               context,
+              pageFresh,
             );
+            pageFresh = Boolean(page);
             let uploadSiteRejected =
               step.tool === "upload" &&
               isObservedUploadRejection(stepUploadAttempt);
@@ -4765,7 +4770,9 @@ async function runApplyAgentPrivate(
                 false,
                 captureUpload,
                 context,
+                pageFresh,
               );
+              pageFresh = Boolean(page);
               uploadSiteRejected =
                 step.tool === "upload" &&
                 isObservedUploadRejection(stepUploadAttempt);
@@ -4818,7 +4825,9 @@ async function runApplyAgentPrivate(
             );
             try {
               await readPage();
+              pageFresh = Boolean(page);
             } catch (readError) {
+              pageFresh = false;
               const reason = describeBrowserError(
                 readError,
                 "The page could not be read; observe again.",

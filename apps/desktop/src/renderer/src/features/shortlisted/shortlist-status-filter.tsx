@@ -7,6 +7,7 @@ const labels: Record<ShortlistStatus, string> = {
   needs_you: "Needs you",
   ready: "Ready to send",
   uncertain: "Check the site",
+  checking_receipt: "Checking for a receipt",
   applying: "Applying",
   apply_paused: "Waiting for AI access",
   apply_failed: "Could not apply",

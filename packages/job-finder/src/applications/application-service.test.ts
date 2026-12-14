@@ -2239,6 +2239,8 @@ async function setup(
     draft?: { level: ResumeLevel; approve: boolean };
     /** The listings' own apply link, such as an email address. */
     applyUrl?: string;
+    /** Keep all jobs on the same scheduler site key instead of distinct board paths. */
+    sameSite?: boolean;
   } = {},
 ) {
   const directory = await mkdtemp(path.join(tmpdir(), "nestor-apply-"));
@@ -2267,7 +2269,10 @@ async function setup(
         company: "Replica",
         location: options.locations?.[i] ?? "Remote",
         workModes: ["remote"],
-        url: `https://replica.test/jobs/${i}`,
+        url:
+          options.sameSite || i === 0
+            ? `https://replica.test/jobs/${i}`
+            : `https://replica.test/site-${i}/jobs/${i}`,
         applyUrl: options.applyUrl ?? null,
         sourceId: "replica",
         sourceLabel: "Replica",
@@ -4502,7 +4507,7 @@ it("checks two postings independently after one site sign-in", async () => {
 });
 
 it("opens each same-site CAPTCHA handoff on its own retained page or saved form URL", async () => {
-  const f = await setup(2);
+  const f = await setup(2, undefined, { sameSite: true });
   const postings = [
     {
       prompt: "Reattach the resume on the first form.",
@@ -4524,12 +4529,13 @@ it("opens each same-site CAPTCHA handoff on its own retained page or saved form 
   }
   await f.service.start();
   f.applications.applyJobs({ selection: { ids: f.ids } });
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
-  for (const [index, [, input]] of f.execute.mock.calls.entries()) {
+  for (let index = 0; index < postings.length; index += 1) {
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(index + 1));
+    const input = f.execute.mock.calls[index]![1];
     const posting = postings.find((_, i) =>
       input.job.canonicalUrl.endsWith(`/jobs/${i}`),
     )!;
-    f.releases[index]!(
+    f.releases.shift()!(
       ApplyExecutionResultSchema.parse({
         ...ready(),
         state: "paused",
@@ -8394,6 +8400,20 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   await vi.waitFor(() =>
     expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 3),
   );
+  const progressBeforeCheck = f.applications.getAttemptProgress(
+    appStillUncertain!.id, appStillUncertain!.attempt,
+  );
+  preparation.saveProgress!({
+    pageUrl: "https://replica.test/status",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    investigations: [
+      {channel: "auxiliary_tab", result: "visited"},
+      {channel: "employer_site", result: "inconclusive"},
+      {channel: "mailbox", result: "no_receipt_observed"},
+    ],
+  });
   await preparation.recordSendOutcome!({
     sendCallId: `send_call_${appStillUncertain!.id}`,
     outcome: "uncertain",
@@ -8413,6 +8433,18 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   expect(f.applications.getApplication(appStillUncertain!.id)?.state).toBe(
     "uncertain",
   );
+  expect(f.applications.getAttemptProgress(
+    appStillUncertain!.id, appStillUncertain!.attempt,
+  )).toEqual(progressBeforeCheck);
+  expect(f.applications.listApplications({ state: "uncertain" }).rows.find(
+    (item) => item.id === appStillUncertain!.id,
+  )?.receiptCheck).toEqual({
+    automatic: false,
+    investigations: [
+      {channel: "employer_site", result: "inconclusive"},
+      {channel: "mailbox", result: "no_receipt_observed"},
+    ],
+  });
   expect(
     f.applications.getSubmissionReceipt(appStillUncertain!.id)?.evidence[0]
       ?.summary,
@@ -13881,10 +13913,20 @@ it("pauses a concurrently claimed untouched Daily sibling on earlySiteCooldown w
   const origin = "https://quota-concurrent.example.test";
   f.jobs
     .sql("UPDATE jobs SET company=?, url=?, apply_url=? WHERE id=?")
-    .run("QuotaFirst", `${origin}/jobs/1`, `${origin}/apply/1`, quotaJob1);
+    .run(
+      "QuotaFirst",
+      `${origin}/first/jobs/1`,
+      `${origin}/first/apply/1`,
+      quotaJob1,
+    );
   f.jobs
     .sql("UPDATE jobs SET company=?, url=?, apply_url=? WHERE id=?")
-    .run("QuotaSibling", `${origin}/jobs/2`, `${origin}/apply/2`, quotaJob2);
+    .run(
+      "QuotaSibling",
+      `${origin}/second/jobs/2`,
+      `${origin}/second/apply/2`,
+      quotaJob2,
+    );
   f.jobs.setFit([
     { id: quotaJob1, score: 95, summary: "Fit", reasons: [], gaps: [] },
     { id: quotaJob2, score: 94, summary: "Fit", reasons: [], gaps: [] },
@@ -15595,7 +15637,7 @@ describe("connectivity lost before any send", () => {
     expect(f.execute).toHaveBeenCalledOnce();
   });
 
-  it("does not requeue a failed attempt whose ledger shows a possible send", async () => {
+  it("checks an interrupted send once on reconnect, without ever requeueing it", async () => {
     const f = await setup(1);
     const net = network(true);
     f.deps.connectivity = net.watch;
@@ -15633,13 +15675,77 @@ describe("connectivity lost before any send", () => {
     f.applications.applyJobs({ selection: { ids: f.ids } });
     await vi.waitFor(() => expect(row).not.toBeNull());
     await vi.waitFor(() =>
-      expect(f.applications.getApplication(row!.id)?.state).toBe("uncertain"),
+      expect(f.applications.getApplication(row!.id)).toMatchObject({
+        state: "uncertain", receiptCheckPending: true, attempt: 1,
+      }),
     );
+    expect(f.applications.listApplications({state: "uncertain"}).rows).toEqual([]);
+    expect(f.applications.getSendReview(row!.id)?.uncertainCount).toBe(1);
+    expect(f.execute).toHaveBeenCalledOnce();
     net.set(true);
     f.service.wake();
+    f.service.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    const check = f.execute.mock.calls[1]![1];
+    expect(check.submitAuthorized).toBe(false);
+    expect(check.instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
+    expect(check.instructions?.join(" ")).toContain("sendCallId=model-send");
+    const joined = f.service.checkUncertainSend(row!.id);
+    f.releases.shift()!();
+    expect(await joined).toMatchObject({checked: true, state: "uncertain"});
+    f.service.wake();
+    await settle();
+    expect(f.execute).toHaveBeenCalledTimes(2);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    expect(f.applications.hasPendingReceiptCheck()).toBe(false);
+    expect(f.applications.listApplications({state:"uncertain"}).rows).toMatchObject([
+      {id: row!.id, state: "uncertain", attempt: 1, uncertainSendCount: 1},
+    ]);
+  });
+
+  it("keeps an interrupted receipt check through restart and pause, without sweeping other uncertain sends", async () => {
+    const f = await setup(2, 1, { onDisk: true });
+    f.applications.applyJobs({selection:{ids:f.ids}});
+    const interrupted = f.applications.claimNext()!;
+    const other = f.applications.claimNext()!;
+    for (const row of [interrupted, other]) {
+      f.applications.beginSubmission(row.id, row.attempt);
+      if (row === interrupted) f.applications.scheduleReceiptCheck(row.id, row.attempt);
+    }
+    f.applications.submissionUnknown(other.id, other.attempt);
+    f.service.stop();
+    f.jobs.close();
+    const jobs = openJobStore(f.dbPath);
+    const applications = createApplicationStore(jobs);
+    const net = network(false);
+    let paused = false;
+    const restarted = createApplicationService({
+      ...f.deps, jobs, applications, connectivity: net.watch, isPaused: async () => paused,
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs.close();
+    });
+    await restarted.start();
+    await settle();
+    expect(applications.pendingReceiptChecks().map(r => r.id)).toEqual([interrupted.id]);
+    expect(applications.listApplications({state: "uncertain"}).rows.map(r => r.id)).toEqual([other.id]);
+    paused = true;
+    net.set(true);
+    restarted.wake();
+    await settle();
+    expect(f.execute).not.toHaveBeenCalled();
+    paused = false;
+    restarted.wake();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    expect(f.execute.mock.calls[0]![1].instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
+    expect(await restarted.stopApplication(interrupted.id)).toBe(true);
+    restarted.wake();
     await settle();
     expect(f.execute).toHaveBeenCalledOnce();
-    expect(f.applications.getApplication(row!.id)?.state).toBe("uncertain");
+    expect(applications.hasPendingReceiptCheck()).toBe(false);
+    expect(applications.listApplications({state: "uncertain"}).rows).toHaveLength(2);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
   });
 
   it("keeps the requeued application across a restart and runs it once the network is back", async () => {

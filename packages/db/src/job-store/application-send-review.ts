@@ -162,8 +162,17 @@ export function applicationSendReviews(sql: Statements) {
 
 /** One action per application, even when several presses need checking. */
 export function reviewQueue(sql: Statements) {
-  const ids = [...applicationSendReviews(sql).values()]
-    .filter((review) => review.uncertainCount > 0)
+  const reviews = applicationSendReviews(sql);
+  if (!reviews.size) return "[]";
+  // Keep the original uncertainty for deduplication and the send history.
+  // Only the person's work queue waits for the automatic check to finish.
+  const pending = new Set(
+    sql("SELECT application_id FROM application_receipt_checks")
+      .all()
+      .map((row) => Number(row.application_id)),
+  );
+  const ids = [...reviews.values()]
+    .filter((review) => review.uncertainCount > 0 && !pending.has(review.id))
     .map((review) => review.id);
   return JSON.stringify(ids);
 }

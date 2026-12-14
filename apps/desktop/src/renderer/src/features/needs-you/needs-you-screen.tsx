@@ -9,6 +9,7 @@ import {
 } from "react";
 import { ChevronRight, Sparkles } from "lucide-react";
 import {
+  needsYouWorkload,
   normalizeEmployerKey,
   type ApplicationListPage,
   type ApplicationRow,
@@ -82,6 +83,7 @@ import {
   type WorkItem,
 } from "./work-through";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
+import { unclearReceiptCheck } from "@renderer/features/applications/receipt-basis";
 import { ApplicationDetail } from "@renderer/features/applications/application-detail";
 import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
@@ -807,6 +809,11 @@ function UncertainSendsCard(props: {
                     )}
                   </span>
                 ) : null}
+                {row.receiptCheck && !finding ? (
+                  <span className="text-xs text-foreground-soft">
+                    {unclearReceiptCheck(row.receiptCheck)}
+                  </span>
+                ) : null}
                 {finding ? (
                   <span className="text-xs text-foreground-soft">
                     {finding}
@@ -1373,6 +1380,12 @@ function NeedsYouList(props: NeedsViewProps) {
       : ready.rows.length + uncertain.rows.length;
   const allItems = totalTasks + accountNeeds.length + (applicationCount ?? 0);
   const allItemsKnown = countsKnown && applicationCount !== undefined;
+  // The Workbench and the badge count cards: a question one answer covers
+  // is one, however many items in this list it links.
+  const workbenchCount =
+    needsYouWorkload(counts).cards +
+    accountNeeds.length +
+    (applicationCount ?? 0);
   const { openReady } = useOpenReady();
   const [visibleReadyRows, visibleUncertainRows] = useMemo(() => {
     if (!employer) return [ready.rows, uncertain.rows] as const;
@@ -1585,7 +1598,20 @@ function NeedsYouList(props: NeedsViewProps) {
                 : setTab(value)
             }
             options={[
-              { value: "workbench" as const, label: "Workbench" },
+              {
+                value: "workbench" as const,
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    Workbench
+                    <CountFigure
+                      count={workbenchCount}
+                      known={allItemsKnown}
+                      slot="needs-you:workbench"
+                    />
+                  </span>
+                ),
+                ariaLabel: `Workbench ${countText(workbenchCount, allItemsKnown)}`,
+              },
               { value: "application" as const, label: "By application" },
               {
                 value: "tasks",

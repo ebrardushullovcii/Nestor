@@ -2141,3 +2141,122 @@ it("isolates job-conditional and country-less eligibility, blocks cross-country 
   expect(applications.needsYou.details(taskCycleA.id)).not.toBeNull();
   expect(applications.needsYou.details(taskCycleB.id)).not.toBeNull();
 });
+
+it("counts Needs you in Workbench cards and held-up applications, matching the cards across park, drafts, answers and restart", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-needs-cards-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const store = open(file);
+  const { jobs, applications } = store;
+  // The live six-job run: one language question two forms ask, two office
+  // questions the model linked to one fact, and two prior-employment Yes/No
+  // questions, each for its own employer.
+  const [a, b, c, d, rosa, meadow] = running(store, [
+    "Acme",
+    "Globex",
+    "Initech",
+    "Umbrella",
+    "Rosa",
+    "Meadow",
+  ]);
+  for (const app of [a!, b!])
+    ask(applications, app, {
+      key: "portuguese",
+      prompt: "Do you speak Portuguese at B2 level or above?",
+      input: "boolean",
+    });
+  const office = [
+    ask(applications, c!, {
+      key: "office-c",
+      prompt: "Can you work from our Lisbon office three days a week?",
+      input: "boolean",
+      factKey: "lisbon_office",
+    }),
+    ask(applications, d!, {
+      key: "office-d",
+      prompt: "Are you able to work on-site in Lisbon?",
+      input: "boolean",
+      factKey: "lisbon_office",
+    }),
+  ];
+  const employers = [rosa!, meadow!].map((app, i) =>
+    ask(applications, app, {
+      key: `prior-${i}`,
+      prompt: `Have you previously worked at ${i ? "Meadow" : "Rosa"}?`,
+      input: "boolean",
+      answerScope: "employer",
+    }),
+  );
+  const memory = applications.needsYou;
+  const home = () => createHomeStore(jobs).summary({ utcOffsetMinutes: 0 });
+  const shown = () => {
+    const triage = memory.triage();
+    return {
+      cards:
+        triage.answerOnce.length +
+        triage.onPage.reduce((sum, group) => sum + group.items.length, 0) +
+        triage.writeUpload.length,
+      blocked: new Set(
+        [
+          ...triage.answerOnce,
+          ...triage.onPage.flatMap((group) => group.items),
+          ...triage.writeUpload,
+        ].flatMap((unit) => unit.applications.map((role) => role.id)),
+      ).size,
+    };
+  };
+
+  // Every raw item stays; the person sees four cards holding up six jobs.
+  expect(memory.counts()).toMatchObject({ question: 5, cards: 4, blocked: 6 });
+  expect(shown()).toEqual({ cards: 4, blocked: 6 });
+  expect(home().needsYou.questions).toBe(4);
+  expect(memory.triage().writeUpload.map((item) => item.task.input)).toEqual([
+    "boolean",
+    "boolean",
+  ]);
+
+  // Two drafts on the linked office questions are two editors, two cards.
+  for (const task of office)
+    memory.saveDraft({
+      id: task.id,
+      answer: "Yes",
+      revision: 0,
+      remember: false,
+    });
+  expect(memory.counts()).toMatchObject({ cards: 5, blocked: 6 });
+  expect(shown()).toEqual({ cards: 5, blocked: 6 });
+  for (const task of office)
+    memory.saveDraft({ id: task.id, answer: "", revision: 1, remember: false });
+  expect(memory.counts().cards).toBe(4);
+
+  // A parked card holds nothing up and is not counted.
+  const parked = memory.park({ taskIds: [employers[1]!.id], parked: true });
+  expect(memory.counts()).toMatchObject({
+    question: 5,
+    parked: 1,
+    cards: 3,
+    blocked: 5,
+  });
+  expect(shown()).toEqual({ cards: 3, blocked: 5 });
+  expect(home().needsYou.questions).toBe(3);
+  memory.undoBulk({ undoId: parked.undoId! });
+
+  // Answering Rosa's question takes its card and its job off both counts.
+  memory.answerGroup({
+    taskIds: [employers[0]!.id],
+    answer: "Yes",
+    answerScope: "employer",
+    applicationIds: [rosa!.id],
+  });
+  expect(memory.counts()).toMatchObject({ question: 4, cards: 3, blocked: 5 });
+  expect(shown()).toEqual({ cards: 3, blocked: 5 });
+
+  // The same numbers come back after a restart.
+  jobs.close();
+  const reopened = open(file).applications.needsYou;
+  expect(reopened.counts()).toMatchObject({
+    question: 4,
+    cards: 3,
+    blocked: 5,
+  });
+});

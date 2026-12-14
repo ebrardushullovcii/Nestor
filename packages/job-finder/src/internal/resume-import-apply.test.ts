@@ -8,6 +8,7 @@ import {
 
 import { createSeed } from "../test-fixtures";
 import { applyResolvedResumeImportCandidatesToWorkspace } from "./resume-import-apply";
+import { resolveResumeIdentity } from "./resume-identity";
 
 const createdAt = "2026-08-02T10:00:00.000Z";
 
@@ -49,6 +50,38 @@ function applyImportedContacts(
     analysisWarnings: [],
   }).profile;
 }
+
+describe("imported name components", () => {
+  test.each([
+    ["Inês Carvalho Moreira", "Inês", "Carvalho Moreira", null],
+    ["João Miguel da Costa", "João Miguel", "da Costa", null],
+    ["João Pedro da Costa", "João", "da Costa", "Pedro"],
+    ["Maria Teresa Rosa Cruz", "Maria Teresa", "Cruz", "Rosa"],
+    ["Ana Ana Cruz", "Ana", "Cruz", "Ana"],
+  ])("does not count any part of %s twice", (fullName, firstName, lastName, middleName) => {
+    const seed = createSeed();
+    const profile = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: { ...seed.profile, baseResume: { ...seed.profile.baseResume, textContent: fullName, sourceIdentity: { fullName, email: null } } },
+      searchPreferences: seed.searchPreferences,
+      candidates: Object.entries({ fullName, firstName, lastName }).map(([key, value]) =>
+        ResumeImportFieldCandidateSchema.parse({
+          ...contactCandidate("email", value),
+          target: { section: "identity", key, recordId: null },
+          id: `person_${key}`,
+          label: key,
+          sourceKind: "model_identity_summary",
+        }),
+      ),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Deterministic test provider",
+      analysisWarnings: [],
+    }).profile;
+    expect(profile).toMatchObject({ fullName, firstName, middleName, lastName });
+    const identity = resolveResumeIdentity(profile);
+    expect(identity.identity.fullName).toBe(fullName);
+    expect(identity.mismatchReasons).toEqual([]);
+  });
+});
 
 describe("resume import preferred contact synchronization", () => {
   test("moves mirrored preferred contacts with accepted new primary contacts", () => {

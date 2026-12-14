@@ -36,10 +36,13 @@ import {
 import { cn } from "@renderer/lib/cn";
 import { formProgress } from "./form-progress";
 import {
+  evidenceDestination,
   evidenceSource,
+  formatReceiptMoment,
   hasRecordedChecker,
   isReopenedForCheck,
   receiptBasis,
+  receiptCheckSource,
   receiptCheckedBy,
 } from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
@@ -405,6 +408,26 @@ function CoverLetter(props: { text: string }) {
   );
 }
 
+/**
+ * Where the record says an answer came from, in the run's own words. A stored
+ * profile fact or saved answer the run cited reads "based on …". An answer
+ * Apply chose for this application, a value shown on the form, and a value
+ * recorded without a source each keep the phrase the run recorded. Nothing
+ * here is inferred from the question or the value.
+ */
+function answerAttribution(
+  answer: ApplicationReviewAnswer,
+  details: ApplicationDetails,
+): string {
+  const source = formatReviewLabel(answer.source, answer.source, details);
+  const storedSource =
+    !answer.written &&
+    (answer.sourceId?.startsWith("profile.") ||
+      answer.sourceId?.startsWith("answerLibrary.")) &&
+    answer.source !== "chosen for this application";
+  return storedSource ? `based on ${source}` : source;
+}
+
 function AnswerRow(props: {
   answer: ApplicationReviewAnswer;
   details: ApplicationDetails;
@@ -431,15 +454,15 @@ function AnswerRow(props: {
       <dt className="text-foreground-soft">{question}</dt>
       <dd className="relative whitespace-pre-wrap break-words text-foreground">
         {text}
-        {answer.sourceId?.startsWith("observed.") ? (
-          <span className="ml-2 text-xs text-foreground-muted">
-            {answer.source}
+        {/* Profile details to copy are introduced as coming from the profile. */}
+        {props.profileOnly ? null : (
+          <span
+            className="ml-2 text-xs text-foreground-muted"
+            data-answer-source
+          >
+            {answerAttribution(answer, details)}
           </span>
-        ) : answer.written ? (
-          <span className="ml-2 text-xs text-foreground-muted">
-            written for this job
-          </span>
-        ) : null}
+        )}
         {groundedIn.length > 0 ? (
           <span className="block text-xs text-foreground-muted">
             Based on {groundedIn.join(" · ")}
@@ -666,6 +689,7 @@ function SendReceipt({
   record,
   omitTried = false,
   omitRequestLine = false,
+  position,
 }: {
   receipt: NonNullable<ApplicationDetails["receipt"]>;
   originalSentAt?: string | null;
@@ -679,39 +703,48 @@ function SendReceipt({
   omitTried?: boolean;
   /** An earlier revision of this send already showed the same request line. */
   omitRequestLine?: boolean;
+  /** In Send history: this record's place among its send's records. */
+  position?: { index: number; count: number };
 }) {
   const reopened = isReopenedForCheck(receipt);
   const basis = receiptBasis(receipt);
   const checkedBy = receiptCheckedBy(receipt);
-  const triedText = formatWhen(receipt.attemptedAt);
+  // Send history tells apart records written within the same minute.
+  const when = inHistory ? formatReceiptMoment : formatWhen;
+  const triedText = when(receipt.attemptedAt);
   // When this record was tried, then what it records after that.
   const after: string[] = [];
   if (receipt.outcome === "submitted") {
-    const sentText = originalSentAt ? formatWhen(originalSentAt) : null;
-    const verifiedText = receipt.verifiedAt
-      ? formatWhen(receipt.verifiedAt)
-      : null;
+    const sentText = originalSentAt ? when(originalSentAt) : null;
+    const verifiedText = receipt.verifiedAt ? when(receipt.verifiedAt) : null;
     if (sentText && verifiedText && sentText !== verifiedText)
       after.push(`first recorded ${sentText}`);
     if (verifiedText) after.push(`${checkedBy} ${verifiedText}`);
   } else if (reopened) {
     const reopenedAt = receipt.evidence[0]?.observedAt
-      ? formatWhen(receipt.evidence[0].observedAt)
+      ? when(receipt.evidence[0].observedAt)
       : null;
     if (reopenedAt) after.push(`you reopened it ${reopenedAt}`);
   } else if (receipt.outcome === "not_submitted") {
     const checkedAt =
       receipt.verifiedAt ?? receipt.evidence[0]?.observedAt ?? null;
-    if (checkedAt) after.push(`${checkedBy} ${formatWhen(checkedAt)}`);
+    if (checkedAt) after.push(`${checkedBy} ${when(checkedAt)}`);
   } else {
     const checkedAt = receipt.evidence[0]?.observedAt ?? null;
-    const checkedText = checkedAt ? formatWhen(checkedAt) : null;
+    const checkedText = checkedAt ? when(checkedAt) : null;
     if (checkedText && checkedText !== triedText)
       after.push(`${checkedBy} ${checkedText}`);
   }
   const timingLine = (
     omitTried ? after : [`Tried ${triedText}`, ...after]
   ).join(" · ");
+  // Moments the timing line already gives; an evidence entry observed at
+  // another moment says when, in Send history.
+  const shownMoments = new Set(
+    [receipt.attemptedAt, receipt.verifiedAt, receipt.evidence[0]?.observedAt]
+      .filter((value): value is string => Boolean(value))
+      .map((value) => when(value)),
+  );
 
   const visibleEvidence = (
     reopened && !inHistory
@@ -726,12 +759,19 @@ function SendReceipt({
           text: entry.summary,
           typedByPerson: false,
         }))
-  ).map(({ entry, text, typedByPerson }) => ({
-    id: entry.id,
-    kind: entry.kind,
-    source: typedByPerson ? "Your note" : evidenceSource(entry, receipt),
-    text,
-  }));
+  ).map(({ entry, text, typedByPerson }) => {
+    const noted = inHistory ? when(entry.observedAt) : "";
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      source: typedByPerson ? "Your note" : evidenceSource(entry, receipt),
+      text,
+      check: entry.receiptCheck ? receiptCheckSource(entry.receiptCheck) : null,
+      // Older evidence can point to either the form or the confirmation page.
+      destination: evidenceDestination(entry),
+      notedAt: noted && !shownMoments.has(noted) ? noted : null,
+    };
+  });
   // A record with no recorded checker is shown as recorded, not as a
   // confirmation: it carries no positive weight.
   const tone =
@@ -748,6 +788,14 @@ function SendReceipt({
       data-outcome-tone={tone}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {position ? (
+          <span
+            className="text-xs tabular-nums text-foreground-muted"
+            data-send-history-position={position.index}
+          >
+            {`Record ${position.index} of ${position.count}`}
+          </span>
+        ) : null}
         {record ? (
           <span
             className={
@@ -780,8 +828,16 @@ function SendReceipt({
               key={entry.id}
               data-evidence-kind={entry.kind}
             >
+              {entry.check && <span className="block font-medium">{entry.check}</span>}
               <span className="text-foreground-muted">{entry.source}: </span>
-              <span>{entry.text}</span>
+              <span data-evidence-note>{entry.text}</span>
+              <span
+                className="block text-foreground-muted"
+                data-evidence-destination
+              >
+                {`Recorded address: ${entry.destination}`}
+                {entry.notedAt ? ` · noted ${entry.notedAt}` : ""}
+              </span>
             </li>
           ))}
         </ul>
@@ -870,7 +926,7 @@ function SendHistory({ details }: { details: ApplicationDetails }) {
                   ? `Send attempt ${index + 1} of ${groups.length}`
                   : "Send attempt"}
                 <span className="font-normal text-foreground-soft">
-                  {` · tried ${formatWhen(first.attemptedAt)}`}
+                  {` · tried ${formatReceiptMoment(first.attemptedAt)}`}
                   {group.length > 1
                     ? ` · ${group.length} revisions of one record`
                     : ""}
@@ -884,6 +940,14 @@ function SendHistory({ details }: { details: ApplicationDetails }) {
                       <SendReceipt
                         inHistory
                         receipt={entry}
+                        {...(group.length > 1
+                          ? {
+                              position: {
+                                index: revision + 1,
+                                count: group.length,
+                              },
+                            }
+                          : {})}
                         omitTried={entry.attemptedAt === first.attemptedAt}
                         omitRequestLine={
                           previous !== undefined &&

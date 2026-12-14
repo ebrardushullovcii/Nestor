@@ -43,6 +43,28 @@ import {
 const stores: JobStore[] = [];
 const folders: string[] = [];
 
+it("counts recent outcomes once per normalized employer using the same rolling window as Apply", () => {
+  const { jobs, applications } = open();
+  const ids = add(jobs, 6);
+  applications.applyJobs({ selection: { ids } });
+  const now = Date.now();
+  const week = 7 * 24 * 60 * 60 * 1000;
+  for (const [i, id] of ids.entries()) {
+    jobs.sql("UPDATE jobs SET company=? WHERE id=?").run(i % 2 ? "ACME" : "Acme", id);
+    jobs.sql("UPDATE applications SET state=?, updated_at=?, submitted_at=? WHERE job_id=?").run(
+      i === 5 ? "queued" : i % 2 ? "uncertain" : "submitted",
+      i === 3 ? now - week - 1 : now - week,
+      i === 4 ? now - week - 1 : i === 0 ? now : null,
+      id,
+    );
+  }
+  const counts = applications.recentEmployerOutcomes(now);
+  expect(counts.size).toBe(1);
+  const [both] = counts.values();
+  expect(both).toEqual({ submittedCount: 2, totalCount: 3 });
+  expect(applications.countEmployerApplicationsInWindow("Acme", week, { now })).toMatchObject(both!);
+});
+
 it("stores the model's closed-posting outcome and retires the job out of shortlisted into hidden closed_listing", () => {
   const { jobs, applications } = open();
   const [jobId] = add(jobs, 1);
@@ -2725,6 +2747,8 @@ describe("applications on the job store", () => {
       mfa: 0,
       other: 0,
       saved: 1,
+      cards: 1,
+      blocked: 1,
     });
   });
 

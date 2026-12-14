@@ -43,6 +43,7 @@ import {
   type DesktopBrowserState,
 } from "@nestor/contracts";
 import {
+  CONFIRM_STEP_DONE_ACTION,
   JOB_FINDER_BROWSER_LABEL,
   JOB_FINDER_BROWSER_NAME,
   OPEN_JOB_FINDER_BROWSER_ACTION,
@@ -1537,7 +1538,7 @@ export function BrowserPeek(props: {
                       ) : (
                         <Check size={14} aria-hidden="true" />
                       )}
-                      {checkingNow ? "Checking…" : "Done — check now"}
+                      {checkingNow ? "Checking…" : CONFIRM_STEP_DONE_ACTION}
                     </button>
                   ) : null}
                   {notice && !addingJob && !progress?.pending ? (

@@ -164,7 +164,7 @@ describe("Apply representation and eligibility-conflict preferences", () => {
     ]);
   });
 
-  it("handles one-job confirm, always apply without silently accepting siblings, undo, skip, and real claim/resume while keeping Daily unchanged", async () => {
+  it("confirms one pick or the displayed waiting group, undoes the group, and releases a skipped form without changing Daily", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "nestor-apply-prefs-form-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const { pdfPath, pdfSha } = await seedResumePdf(dir);
@@ -232,6 +232,11 @@ describe("Apply representation and eligibility-conflict preferences", () => {
                   kind: "no_source",
                   check: "eligibility_conflict_confirmation",
                   detail: "UK right to work required (no UK permit in profile).",
+                  eligibilityConflict: {
+                    kind: "work_authorization",
+                    requirement: "UK right to work required.",
+                    applicantFact: "No UK permit.",
+                  },
                 },
               },
               { reuseAnswers: false, degradeOnConflict: true },
@@ -513,8 +518,6 @@ describe("Apply representation and eligibility-conflict preferences", () => {
       eligibilityConflictPolicy: "always_apply",
       eligibilityConflictConfirmed: true,
     });
-    resumedService.stop();
-
     // 2) Skip app2 explicitly: app2 skipped; app3 & app4 still waiting; setting still ask_once.
     const skipResult = applications.needsYou.answerGroup({
       taskIds: [task2.id],
@@ -524,25 +527,36 @@ describe("Apply representation and eligibility-conflict preferences", () => {
     });
     expect(skipResult.resolved).toBe(1);
     expect(skipResult.queued).toBe(0);
-    expect(applications.getApplication(app2.id)?.state).toBe("skipped");
+    expect(applications.getApplication(app2.id)).toMatchObject({
+      state: "skipped",
+      error: "You skipped this job. Nestor didn’t send an application. UK right to work required.",
+    });
     expect(applications.isEligibilityConflictConfirmed(app2.id)).toBe(false);
     expect(skipResult.undoId).not.toBeNull();
+    await vi.waitFor(
+      () => expect(browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+        "target_site",
+        `application_${app2.id}_attempt_${app2.attempt}`,
+      ),
+      { timeout: 5_000 },
+    );
+    resumedService.stop();
 
-    // 3) Choose "Always apply to jobs I pick" on app3: updates durable setting, confirms ONLY app3,
-    // does NOT silently accept sibling app4, and Undo reverts cleanly!
+    // 3) Both remaining picks are waiting on work authorization.
+    const scope = applications.needsYou.details(task3.id)?.task.eligibilityContinuation;
+    expect(scope).toMatchObject({ applicationIds: [app3.id, app4.id], ready: 2 });
     const alwaysResult = applications.needsYou.answerGroup({
       taskIds: [task3.id],
       answer: ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
       answerScope: "employer",
-      applicationIds: [app3.id],
+      applicationIds: scope!.applicationIds,
     });
-    expect(alwaysResult.resolved).toBe(1);
-    expect(alwaysResult.queued).toBe(1);
+    expect(alwaysResult.resolved).toBe(2);
+    expect(alwaysResult.queued).toBe(2);
     expect(applications.isEligibilityConflictConfirmed(app3.id)).toBe(true);
-    // Sibling app4 MUST NOT be silently confirmed or resolved!
-    expect(applications.isEligibilityConflictConfirmed(app4.id)).toBe(false);
-    expect(applications.getApplication(app4.id)?.state).toBe("needs_you");
-    expect(applications.needsYou.details(task4.id)).not.toBeNull();
+    expect(applications.isEligibilityConflictConfirmed(app4.id)).toBe(true);
+    expect(applications.getApplication(app4.id)?.state).toBe("queued");
+    expect(applications.needsYou.details(task4.id)).toBeNull();
     expect(
       AiBehaviorPreferenceSchema.parse(
         preferences.settings.read().aiBehavior ?? {},
@@ -550,7 +564,7 @@ describe("Apply representation and eligibility-conflict preferences", () => {
     ).toBe("always_apply");
     expect(alwaysResult.undoId).not.toBeNull();
 
-    // Undo cleanly reverts durable setting, clears app3 confirmation, and reopens task3.
+    // One Undo restores the preference and both pending decisions.
     const undone = applications.needsYou.undoBulk({
       undoId: alwaysResult.undoId!,
     });
@@ -562,6 +576,12 @@ describe("Apply representation and eligibility-conflict preferences", () => {
     ).toBe("ask_once");
     expect(applications.isEligibilityConflictConfirmed(app3.id)).toBe(false);
     expect(applications.getApplication(app3.id)?.state).toBe("needs_you");
+    expect(applications.isEligibilityConflictConfirmed(app4.id)).toBe(false);
+    expect(applications.getApplication(app4.id)?.state).toBe("needs_you");
+    expect(applications.needsYou.details(task4.id)).not.toBeNull();
+    expect(applications.needsYou.answerProgress().filter(
+      ({ id }) => id === app3.id || id === app4.id,
+    )).toEqual([]);
     expect(onError).not.toHaveBeenCalled();
   });
 

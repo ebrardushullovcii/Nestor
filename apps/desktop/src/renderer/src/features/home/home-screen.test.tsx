@@ -210,6 +210,10 @@ describe("Home", () => {
     };
     expect(countNeedsYouActions(counts)).toBe(3);
     expect(countOpenNeedsYouTasks(counts)).toBe(2);
+    // The badge counts Workbench cards: five open questions on four cards.
+    const grouped = { ...counts, question: 5, sign_in: 0, parked: 0, cards: 4, blocked: 6 };
+    expect(countNeedsYouActions(grouped)).toBe(6);
+    expect(countOpenNeedsYouTasks(grouped)).toBe(5);
   });
 
   it("says Apply is working only while an application is unfinished", async () => {

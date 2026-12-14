@@ -9,7 +9,7 @@ import {
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
-import { STOPPED_WITHOUT_RECORDED_REASON } from "./application-schema";
+import { RECEIPT_CHECK_PENDING, STOPPED_WITHOUT_RECORDED_REASON } from "./application-schema";
 
 /** A shortlisted/approved job with a written resume in `ready` state (can be approved). */
 export const HAS_WRITTEN_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND EXISTS (
@@ -127,6 +127,7 @@ export const SHORTLIST_STATUS = `CASE
   WHEN a.state IN ('queued', 'needs_you') AND r.state = 'ready' AND r.level = 'aggressive'
     AND r.approved_at IS NULL THEN 'needs_approval'
   WHEN a.state IN ('queued', 'running', 'submitting') THEN 'applying'
+  WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt'
   WHEN a.state IN ('needs_you', 'ready', 'uncertain') THEN a.state
   WHEN ${APPLICATION_AWAITS_AI} THEN 'apply_paused'
   WHEN a.state IN ('failed', 'stopped') AND a.error = '${APPLICATION_NOT_SENT_BY_PERSON}' THEN 'not_sent'

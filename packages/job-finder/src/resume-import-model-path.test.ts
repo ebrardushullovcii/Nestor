@@ -458,23 +458,27 @@ describe("resume import with a model (ADR 0041)", () => {
   });
 });
 
-test("refresh reimports each complete accomplishment once and keeps saved answers", async () => {
-  const seed = freshSeed();
-  const accomplishment =
-    "Lowered hosting costs by 18%. Moved idle workers to on-demand instances. Kept availability unchanged.";
-  const source = `${TEXT}\n- ${accomplishment}`;
-  const reader = modelClient({
-    identity_summary: IDENTITY,
-    experience: [
-      { ...ROLE, value: { ...ROLE.value, achievements: [accomplishment] } },
-    ],
-  });
-  const client = {
-    ...reader,
+/**
+ * A model reading that keeps the saved role's id, as the import prompt asks.
+ * `experienceReads` lists what each successive work-history reading returns;
+ * the last one repeats.
+ */
+function savedRoleReader(experienceReads: string[][]) {
+  let reads = 0;
+  return {
+    ...modelClient({ identity_summary: IDENTITY }),
     async extractResumeImportStage(
-      input: Parameters<typeof reader.extractResumeImportStage>[0],
+      input: Parameters<
+        ReturnType<typeof modelClient>["extractResumeImportStage"]
+      >[0],
     ) {
-      const result = await reader.extractResumeImportStage(input);
+      const achievements =
+        experienceReads[Math.min(reads, experienceReads.length - 1)]!;
+      if (input.stage === "experience") reads += 1;
+      const result = await modelClient({
+        identity_summary: IDENTITY,
+        experience: [{ ...ROLE, value: { ...ROLE.value, achievements } }],
+      }).extractResumeImportStage(input);
       return {
         ...result,
         candidates: result.candidates.map((candidate) => ({
@@ -491,24 +495,31 @@ test("refresh reimports each complete accomplishment once and keeps saved answer
       };
     },
   };
+}
+
+const ACCOMPLISHMENT =
+  "Lowered hosting costs by 18%. Moved idle workers to on-demand instances. Kept availability unchanged.";
+const ACCOMPLISHMENT_FRAGMENTS = [
+  "Lowered hosting costs by 18%.",
+  "Moved idle workers to on-demand instances.",
+  "Kept availability unchanged.",
+];
+
+test("refresh reimports each complete accomplishment once and keeps saved answers", async () => {
+  const seed = freshSeed();
+  const source = `${TEXT}\n- ${ACCOMPLISHMENT}`;
+  // An earlier reading saved the accomplishment as three sentence fragments;
+  // reading the same resume again returns it whole.
   const { profileWork, repository, savedAnswers, readSavedAnswerRows } =
-    createProfileServiceHarness({ seed, aiClient: client });
+    createProfileServiceHarness({
+      seed,
+      aiClient: savedRoleReader([ACCOMPLISHMENT_FRAGMENTS, [ACCOMPLISHMENT]]),
+    });
   const first = await profileWork.runResumeImport(importInput(seed, source));
-  expect(first.profile.experiences[0]?.achievements).toEqual([accomplishment]);
+  expect(first.profile.experiences[0]?.achievements).toEqual(
+    ACCOMPLISHMENT_FRAGMENTS,
+  );
   const role = first.profile.experiences[0]!;
-  await repository.commitProfileUpdate((profile) => ({
-    ...profile,
-    experiences: [
-      {
-        ...role,
-        achievements: [
-          "Lowered hosting costs by 18%.",
-          "Moved idle workers to on-demand instances.",
-          "Kept availability unchanged.",
-        ],
-      },
-    ],
-  }));
   savedAnswers.upsert({
     key: "notice_period",
     kind: "other",
@@ -525,6 +536,57 @@ test("refresh reimports each complete accomplishment once and keeps saved answer
   const after = await repository.getProfile();
   expect(after.experiences).toHaveLength(1);
   expect(after.experiences[0]?.id).toBe(role.id);
-  expect(after.experiences[0]?.achievements).toEqual([accomplishment]);
+  expect(after.experiences[0]?.achievements).toEqual([ACCOMPLISHMENT]);
   expect(readSavedAnswerRows()).toEqual(beforeAnswers);
+
+  // Refreshing again, replacing the CV with the same resume, and reopening
+  // the profile keep the one complete accomplishment and raise no new card.
+  const openRoleCards = (
+    snapshot: Awaited<ReturnType<typeof profileWork.read>>,
+  ) =>
+    snapshot.profileSetupState.reviewItems.filter(
+      (item) =>
+        item.status === "pending" && item.target.domain === "experience",
+    );
+  for (const snapshot of [
+    await profileWork.analyzeProfileFromResume(),
+    await profileWork.runResumeImport(
+      importInput(seed, source, "resume_model_path_replacement"),
+    ),
+    await profileWork.read(),
+  ]) {
+    expect(
+      snapshot.profile.experiences.map((entry) => [
+        entry.id,
+        entry.achievements,
+      ]),
+    ).toEqual([[role.id, [ACCOMPLISHMENT]]]);
+    expect(openRoleCards(snapshot)).toEqual([]);
+  }
+  expect(readSavedAnswerRows()).toEqual(beforeAnswers);
+});
+
+test("refresh keeps an accomplishment the person split themselves, once", async () => {
+  const seed = freshSeed();
+  const source = `${TEXT}\n- ${ACCOMPLISHMENT}`;
+  const { profileWork, repository } = createProfileServiceHarness({
+    seed,
+    aiClient: savedRoleReader([[ACCOMPLISHMENT]]),
+  });
+  const first = await profileWork.runResumeImport(importInput(seed, source));
+  const role = first.profile.experiences[0]!;
+  await profileWork.saveProfile({
+    ...first.profile,
+    experiences: [{ ...role, achievements: ACCOMPLISHMENT_FRAGMENTS }],
+  });
+  const refreshed = await profileWork.analyzeProfileFromResume();
+  expect(
+    refreshed.profileSetupState.reviewItems.filter(
+      (item) =>
+        item.status === "pending" && item.target.domain === "experience",
+    ),
+  ).toEqual([]);
+  const after = await repository.getProfile();
+  expect(after.experiences).toHaveLength(1);
+  expect(after.experiences[0]?.achievements).toEqual(ACCOMPLISHMENT_FRAGMENTS);
 });

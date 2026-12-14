@@ -5,7 +5,10 @@ import type {
   SubmissionOutcomeEvidenceEntry,
   SubmissionOutcomeRecord,
 } from "./application-authority";
-import { SubmissionActionRequestSchema } from "./application-authority";
+import {
+  ApplicationSendInvestigationSchema,
+  SubmissionActionRequestSchema,
+} from "./application-authority";
 import type { TrackerEvent, TrackerStatus } from "./tracker";
 import {
   ApplicationReviewAttachmentSchema,
@@ -62,18 +65,6 @@ export const ApplicationSendPressSchema = z
 export type ApplicationSendPress = z.infer<typeof ApplicationSendPressSchema>;
 
 /** A receipt check's result, without private URLs, queries or message text. */
-export const ApplicationSendInvestigationSchema = z
-  .object({
-    channel: z.enum(["auxiliary_tab", "mailbox", "employer_site"]),
-    result: z.enum([
-      "visited",
-      "receipt_observed",
-      "no_receipt_observed",
-      "inconclusive",
-    ]),
-  })
-  .strict();
-
 export const ApplicationUploadReceiptSchema =
   ApplicationReviewAttachmentSchema.extend({
     origin: z.string().url().optional(),

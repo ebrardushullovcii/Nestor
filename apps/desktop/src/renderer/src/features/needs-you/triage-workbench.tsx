@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type {
   NeedsYouAnswerGroup,
   NeedsYouAnswerScope,
@@ -20,6 +28,7 @@ import {
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
 import { Disclosure } from "@renderer/components/ui/disclosure";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 import { cn } from "@renderer/lib/cn";
 import { runTriage, useUndoableAction } from "./use-triage";
 import { AnswerCard, Bucket, WriteCard } from "./triage-cards";
@@ -63,6 +72,43 @@ function units(triage: NeedsYouTriage) {
   return [...answer, ...items];
 }
 
+/**
+ * An employer's own question with a short set of choices. It is answered,
+ * not written or uploaded, so it gets its own bucket beside the reusable
+ * ones. Its scope and records stay as the asking model left them.
+ */
+export function isEmployerChoice(item: NeedsYouTriageItem): boolean {
+  const { task } = item;
+  return (
+    task.kind === "question" &&
+    (task.input === "boolean" ||
+      task.input === "choice" ||
+      task.input === "multi_choice") &&
+    !isStepHandoverPrompt(task.prompt) &&
+    !isUploadRepairPrompt(task.prompt) &&
+    !isEligibilityConflictConfirmKey(task.key)
+  );
+}
+
+const writeKey = (item: NeedsYouTriageItem) => `write:${item.task.id}`;
+
+const isEligibilityChoice = (item: NeedsYouTriageItem) =>
+  isEligibilityConflictConfirmKey(item.task.key);
+const isWritingOrUpload = (item: NeedsYouTriageItem) =>
+  !isEligibilityChoice(item) && !isEmployerChoice(item);
+
+function cardOrder(triage: NeedsYouTriage): string[] {
+  return [
+    ...triage.answerOnce.map((group) => group.key),
+    ...triage.writeUpload.filter(isEmployerChoice).map(writeKey),
+    ...triage.writeUpload.filter(isEligibilityChoice).map(writeKey),
+    ...triage.writeUpload.filter(isWritingOrUpload).map(writeKey),
+  ];
+}
+
+/** A double click can land on a different employer after the first answer saves. */
+export const CARD_SETTLE_MS = 500;
+
 const QUICK = [
   { key: "antiBot", label: "Site checks" },
   { key: "closed", label: "Closed" },
@@ -71,10 +117,8 @@ const QUICK = [
 ] as const;
 
 /**
- * Needs you as three calm buckets, most leverage first: questions answered
- * once for every application that asks them, steps done on a page, and
- * employer-specific writing or uploads. Every action is one click and comes
- * with ten seconds of Undo.
+ * Show shared questions first, followed by employer-specific decisions,
+ * browser steps and any writing or files the person still needs to supply.
  */
 export function TriageWorkbench(props: {
   followUp: AnswerFollowUp;
@@ -92,8 +136,44 @@ export function TriageWorkbench(props: {
   const [together, setTogether] = useState<number[]>();
   const [busy, setBusy] = useState(false);
   const inputs = useRef(new Map<string, HTMLElement>());
-  const [focusNext, setFocusNext] = useState<string | null>(null);
+  // Where focus goes once the answered card (`from`) has left the screen.
+  const [focusNext, setFocusNext] = useState<{
+    from: string;
+    to: string | null;
+  } | null>(null);
   const all = useMemo(() => units(triage), [triage]);
+  const employerChoices = triage.writeUpload.filter(isEmployerChoice);
+  const eligibilityChoices = triage.writeUpload.filter(isEligibilityChoice);
+  const writeItems = triage.writeUpload.filter(isWritingOrUpload);
+  // Cards in the order they are shown, for moving focus to the next one.
+  const order = cardOrder(triage);
+  const nextAfter = (key: string) => {
+    const index = order.indexOf(key);
+    return order[index + 1] ?? order[index - 1] ?? null;
+  };
+  // Only ignore a second press where the removed button was. A different
+  // choice, an unrelated refresh and keyboard input are immediately usable.
+  const lastPress = useRef<{
+    card: Element;
+    button: DOMRect;
+    at: number;
+  } | null>(null);
+  const settling = useCallback((event: MouseEvent) => {
+    const button = (event.target as Element).closest("button");
+    if (!button || !event.detail) {
+      lastPress.current = null;
+      return false;
+    }
+    const previous = lastPress.current;
+    const now = performance.now();
+    if (previous && !previous.card.isConnected && now - previous.at < CARD_SETTLE_MS) {
+      const { left, right, top, bottom } = previous.button;
+      if (event.clientX >= left && event.clientX <= right &&
+          event.clientY >= top && event.clientY <= bottom) return true;
+    }
+    lastPress.current = { card: event.currentTarget, button: button.getBoundingClientRect(), at: now };
+    return false;
+  }, []);
   // Items that closed since they were picked are no longer selected.
   const open = useMemo(() => new Set(all.flatMap((unit) => unit.ids)), [all]);
   const chosen = useMemo(
@@ -102,13 +182,15 @@ export function TriageWorkbench(props: {
   );
   useEffect(() => {
     if (!focusNext) return;
+    setFocusNext(null);
+    // A card still waiting on other roles keeps the person where they are.
+    if (cardOrder(triage).includes(focusNext.from)) return;
     // The next card, or the first one left when it closed too (a linked
     // question answered along with this one).
-    const first = triage.answerOnce[0]?.key;
+    const first = cardOrder(triage).find((key) => inputs.current.has(key));
     const target =
-      inputs.current.get(focusNext) ??
+      (focusNext.to ? inputs.current.get(focusNext.to) : undefined) ??
       (first ? inputs.current.get(first) : undefined);
-    setFocusNext(null);
     target?.focus();
   }, [focusNext, triage]);
 
@@ -191,13 +273,7 @@ export function TriageWorkbench(props: {
     draftRevision: number,
   ) =>
     act(async () => {
-      const index = triage.answerOnce.findIndex(
-        (entry) => entry.key === group.key,
-      );
-      const next =
-        triage.answerOnce[index + 1]?.key ??
-        triage.answerOnce[index - 1]?.key ??
-        null;
+      const next = nextAfter(group.key);
       const done = await undoable(
         () =>
           runTriage("answer_needs_you_group", {
@@ -235,10 +311,11 @@ export function TriageWorkbench(props: {
       }
       if (done && scope === "global" && !done.leftOpen.length) {
         drop(group.taskIds);
-        setFocusNext(next);
+        setFocusNext({ from: group.key, to: next });
       } else if (done) {
         toggle(group.taskIds, false);
         await refresh();
+        setFocusNext({ from: group.key, to: next });
       }
       return done !== null;
     });
@@ -249,6 +326,11 @@ export function TriageWorkbench(props: {
     draftRevision?: number,
   ) =>
     act(async () => {
+      const always = answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+        ? item.task.eligibilityContinuation
+        : undefined;
+      const recipients = always?.applicationIds ?? applicationIds;
+      const next = nextAfter(writeKey(item));
       const done = await undoable(
         () =>
           runTriage("answer_needs_you_group", {
@@ -256,26 +338,28 @@ export function TriageWorkbench(props: {
             ...(draftRevision === undefined ? {} : { draftRevision }),
             answer,
             answerScope: "employer",
-            applicationIds,
+            applicationIds: recipients,
           }),
         (result) =>
           isEligibilityConflictConfirmKey(item.task.key)
             ? answer === ELIGIBILITY_CONFLICT_SKIP_ANSWER
               ? "Skipped this job."
               : answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
-                ? "Confirmed for this job and future jobs you pick."
+                ? `Confirmed for ${plural(result.resolved, "job", "jobs")} and future jobs you pick.`
                 : "Confirmed for this job."
             : result.queued
               ? `Saved. ${plural(result.queued, "application queued", "applications queued")}.`
               : "Saved.",
       );
       if (done) {
-        const selectedRoles = new Set(applicationIds);
-        setRecipients(
-          item.applications.filter((role) => selectedRoles.has(role.id)),
-        );
+        const selectedRoles = new Set(recipients);
+        const affected = always
+          ? triage.writeUpload.flatMap((row) => row.applications)
+          : item.applications;
+        setRecipients(affected.filter((role) => selectedRoles.delete(role.id)));
         toggle([item.task.id], false);
         await refresh();
+        setFocusNext({ from: writeKey(item), to: next });
       }
       return done !== null;
     });
@@ -328,6 +412,24 @@ export function TriageWorkbench(props: {
     questions.length > 1 ||
     (firstQuestion !== undefined &&
       all.some((item) => item.waiting > 1 && item.ids.includes(firstQuestion)));
+  const writeCard = (item: NeedsYouTriageItem) => (
+    <WriteCard
+      busy={busy}
+      inputRef={(element) => {
+        if (element) inputs.current.set(writeKey(item), element);
+        else inputs.current.delete(writeKey(item));
+      }}
+      item={item}
+      key={item.task.id}
+      onAnswer={(answer, applicationIds, revision) =>
+        answerItem(item, answer, applicationIds, revision)
+      }
+      onSelect={(on) => toggle([item.task.id], on)}
+      onSkip={() => void skip([item.task.id])}
+      selected={isOn([item.task.id])}
+      settling={settling}
+    />
+  );
   const empty =
     triage.answerOnce.length === 0 &&
     triage.onPage.length === 0 &&
@@ -493,15 +595,36 @@ export function TriageWorkbench(props: {
               onSelect={(on) => toggle(group.taskIds, on)}
               onSkip={() => void skip(group.taskIds)}
               selected={isOn(group.taskIds)}
+              settling={settling}
             />
           ))}
+        </Bucket>
+      ) : null}
+
+      {employerChoices.length ? (
+        <Bucket
+          count={employerChoices.length}
+          description="Questions one employer asked. Your answer goes only to the roles you choose there."
+          title="Answer for one employer"
+        >
+          {employerChoices.map(writeCard)}
+        </Bucket>
+      ) : null}
+
+      {eligibilityChoices.length ? (
+        <Bucket
+          count={eligibilityChoices.length}
+          description="Choose whether to apply. Nestor will still answer each employer accurately."
+          title="Eligibility decisions"
+        >
+          {eligibilityChoices.map(writeCard)}
         </Bucket>
       ) : null}
 
       {triage.onPage.length ? (
         <Bucket
           count={triage.onPage.reduce((sum, g) => sum + g.items.length, 0)}
-          description="In Nestor, select Done — check now to continue. If you finish in your own browser, check the employer’s confirmation and record the result here."
+          description={`After finishing the step in Nestor, select “${CONFIRM_STEP_DONE_ACTION}”. If you finish in your own browser, check the employer’s confirmation and record the result here.`}
           title="Browser steps"
         >
           {triage.onPage.map((group) => (
@@ -520,25 +643,13 @@ export function TriageWorkbench(props: {
         </Bucket>
       ) : null}
 
-      {triage.writeUpload.length ? (
+      {writeItems.length ? (
         <Bucket
-          count={triage.writeUpload.length}
+          count={writeItems.length}
           description="Answers and files for one employer."
           title="Write or upload"
         >
-          {triage.writeUpload.map((item) => (
-            <WriteCard
-              busy={busy}
-              item={item}
-              key={item.task.id}
-              onAnswer={(answer, applicationIds, revision) =>
-                answerItem(item, answer, applicationIds, revision)
-              }
-              onSelect={(on) => toggle([item.task.id], on)}
-              onSkip={() => void skip([item.task.id])}
-              selected={isOn([item.task.id])}
-            />
-          ))}
+          {writeItems.map(writeCard)}
         </Bucket>
       ) : null}
 

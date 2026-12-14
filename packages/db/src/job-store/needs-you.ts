@@ -67,6 +67,7 @@ import { createRowUndo } from "./row-undo";
 import {
   createNeedsYouBulk,
   readNeedsYouDraft,
+  readNeedsYouWorkload,
   SHARED_ANSWER_TARGET,
 } from "./needs-you-bulk";
 
@@ -700,6 +701,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     ).get(reviewQueue(sql)) as { parked: number; applicationActions: number };
     if (parked) value.parked = parked;
     if (applicationActions) value.applicationActions = applicationActions;
+    // The Workbench's own units: its cards and the applications they hold up.
+    const { cards, blocked } = readNeedsYouWorkload(store);
+    value.cards = cards;
+    value.blocked = blocked;
     return NeedsYouCountsSchema.parse(value);
   };
   const savedAnswer = (id: number): SavedFormAnswer | null => {
@@ -1294,7 +1299,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         "SELECT answer, remember, revision, workbench_json FROM needs_you_drafts WHERE task_id = ?",
       ).get(id);
       return {
-        task: toTask(task),
+        task: bulk.withEligibilityChoice(toTask(task)),
         applications,
         ...(applications.some((application) => application.checkPending)
           ? { checkPending: true }

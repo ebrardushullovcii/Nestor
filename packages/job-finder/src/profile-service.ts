@@ -215,12 +215,13 @@ export function createProfileService(options: ProfileServiceOptions) {
     searchPreferences: JobSearchPreferences,
     persistedState: ProfileSetupState,
   ) {
+    const currentRun = await readCurrentResumeImportRun(repository, profile);
     await deriveAndPersistProfileSetupState(ctx, {
       persistedState,
       profile,
       searchPreferences,
-      latestResumeImportRunId:
-        (await readCurrentResumeImportRun(repository, profile))?.id ?? null,
+      latestResumeImportRunId: currentRun?.id ?? null,
+      latestResumeImportRunStatus: currentRun?.status ?? null,
     });
   }
 

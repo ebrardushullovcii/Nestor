@@ -1,4 +1,5 @@
 import { SentReview } from "./sent-review";
+import { unclearReceiptCheck } from "./receipt-basis";
 import { aiAccessWait } from "./ai-access-wait";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import {
@@ -50,7 +51,11 @@ let viewedApplicationId: number | null = null;
 /** State-aware post-Send toast copy so every outcome reports what happened. */
 export function postSendToast(
   state: ApplicationWorkState | null | undefined,
+  receiptCheckPending = false,
 ): Omit<ToastInput, "id"> {
+  if (receiptCheckPending) {
+    return { title: "Nestor will check for a receipt without sending again." };
+  }
   switch (state) {
     case "submitted":
       return { title: "Application sent.", tone: "success" };
@@ -180,8 +185,9 @@ export function ApplicationWork(props: {
   const unfilledDeclined = isUnfilledDeclinedReady(details);
   const detail =
     details.alreadyApplied?.evidence ||
+    (skipped ? details.application.error : null) ||
     details.detail ||
-    (skipped || stopped || unfilledDeclined
+    (stopped || unfilledDeclined
       ? details.application.error
       : null) ||
     details.summary;
@@ -221,7 +227,8 @@ function canStopApply(details: ApplicationDetails) {
   return (
     !isConfirmedSent(details) &&
     !isUnfilledDeclinedReady(details) &&
-    (["queued", "running", "needs_you", "ready"].includes(
+    (details.application.receiptCheckPending ||
+      ["queued", "running", "needs_you", "ready"].includes(
       details.application.state,
     ) ||
       (details.application.state === "failed" &&
@@ -258,7 +265,7 @@ export function StopApply(props: { details: ApplicationDetails | null }) {
       });
       showToast(
         done
-          ? { title: "Stop requested." }
+          ? { title: details.application.receiptCheckPending ? "Receipt check stopped." : "Application stopped." }
           : { title: "It had already moved on.", tone: "warning" },
       );
     } catch (error) {
@@ -277,7 +284,7 @@ export function StopApply(props: { details: ApplicationDetails | null }) {
       variant="ghost"
     >
       <CircleStop aria-hidden />
-      Stop
+      {details.application.receiptCheckPending ? "Stop check" : "Stop"}
     </Button>
   );
 }
@@ -398,6 +405,7 @@ function ApplyActions(props: {
   // A later failure or handoff can still carry an unsettled earlier attempt.
   const unconfirmed =
     !confirmedSent &&
+    !application.receiptCheckPending &&
     ((application.state === "uncertain" && !receipt) ||
       (receipt?.outcome === "outcome_uncertain" &&
         [
@@ -442,6 +450,7 @@ function ApplyActions(props: {
     (receipt === null || receipt.outcome === "not_submitted");
   const canSettle =
     !confirmedSent &&
+    !application.receiptCheckPending &&
     (application.state !== "skipped" || !!props.details.alreadyApplied);
   const canSend =
     !confirmedSent && application.state === "ready" && !unfilledDeclined;
@@ -537,12 +546,8 @@ function ApplyActions(props: {
       showToast(
         queued
           ? {
-              title:
-                application.state !== "failed"
-                  ? "Applying again"
-                  : "Trying again",
-              description:
-                "Apply will use your saved answers on a new attempt.",
+              title: "New attempt queued",
+              description: "Follow its progress in Applications.",
             }
           : {
               title: "It couldn't start again",
@@ -577,7 +582,9 @@ function ApplyActions(props: {
                   ? !opened?.retained
                     ? "The earlier page is gone. Opened the application URL."
                     : "Opened the application page"
-                  : "Stop requested.",
+                  : application.receiptCheckPending
+                    ? "Receipt check stopped."
+                    : "Application stopped.",
             }
           : {
               title:
@@ -661,6 +668,7 @@ function ApplyActions(props: {
             next?.receipt?.outcome === "outcome_uncertain"
               ? "uncertain"
               : next?.application.state,
+            next?.application.receiptCheckPending,
           ),
         });
       }
@@ -696,7 +704,13 @@ function ApplyActions(props: {
           Checking an earlier send won’t restart Apply.
         </p>
       ) : null}
-      {line ? <ActionNeededLine line={line} /> : null}
+      {unconfirmed && !waiting && receipt?.evidence[0]?.receiptCheck ? (
+        <p className="max-w-prose text-sm text-foreground">
+          {unclearReceiptCheck(receipt.evidence[0].receiptCheck)}{" "}
+          Check the employer’s site or your email, then mark what you find.
+          Checking again won’t resend the application.
+        </p>
+      ) : line ? <ActionNeededLine line={line} /> : null}
       {application.resumeApprovalRequired && needsAggressiveResumeReview ? (
         <p className="text-sm text-foreground-soft">
           {application.state === "needs_you"
@@ -845,7 +859,7 @@ function ApplyActions(props: {
             variant="outline"
           >
             <CircleStop aria-hidden />
-            Stop
+            {application.receiptCheckPending ? "Stop check" : "Stop"}
           </Button>
         ) : null}
       </div>

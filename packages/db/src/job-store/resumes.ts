@@ -21,6 +21,7 @@ import type { JobStore } from "./job-store";
 import type { Statements } from "./statements";
 import { toFilterSql } from "./job-list";
 import { FIT_LOCKED_JOB } from "./fit";
+import { RECEIPT_CHECK_PENDING } from "./application-schema";
 import { syncListingCardRecordFingerprint } from "./listing-card-evidence";
 import {
   APPLICATION_IN_PROGRESS_OR_CLOSED,
@@ -663,7 +664,9 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
     openApplications(ids) {
       const rows = sql(
-        `SELECT a.job_id, a.id, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE a.state END AS state, a.error, a.updated_at FROM applications a
+        `SELECT a.job_id, a.id, CASE WHEN a.posting_closed=1 THEN 'closed'
+           WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt' ELSE a.state END AS state,
+           a.error, a.updated_at FROM applications a
          WHERE a.job_id IN (SELECT value FROM json_each(?))
            AND (${APPLICATION_IN_PROGRESS_OR_CLOSED}
              OR (a.state = 'failed' AND a.disposition IS NULL AND a.submitted_at IS NULL))
@@ -689,6 +692,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
                 id: row.id,
                 status:
                   row.state === "ready" ||
+                  row.state === "checking_receipt" ||
                   row.state === "needs_you" ||
                   row.state === "uncertain"
                     ? row.state

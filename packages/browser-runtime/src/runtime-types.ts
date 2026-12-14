@@ -300,6 +300,13 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    * waits for one (a tab the person closes, or a sent application's page).
    */
   onWaitingForBrowserTab?: () => void | Promise<void>;
+  /**
+   * Called when this preparation's held scheduler site key changes (for
+   * example after a cross-site redirect or while temporarily suspended waiting
+   * for a browser tab), so the application queue can release the old site and
+   * avoid claiming a second run on the destination site.
+   */
+  onApplicationSiteKeyChange?: (siteKey: string | null) => void;
   captureVisualSnapshot?: (
     request: BrowserVisualSnapshotRequest,
   ) => Promise<BrowserVisualSnapshotRef>;
@@ -363,6 +370,8 @@ export interface BrowserSessionRuntime {
     input: ExecuteApplicationFlowInput,
     options?: BrowserApplicationExecutionOptions,
   ): Promise<ApplyExecutionResult>;
+  /** Earliest timestamp (ms) when a rate-limited application site can start again, or null. */
+  applicationSitePausedUntil?(url: string): number | null;
   /** Hold the exact prepared page and its site while a final action is checked and run. */
   withApplicationPageExecution?<T>(
     source: JobSource,

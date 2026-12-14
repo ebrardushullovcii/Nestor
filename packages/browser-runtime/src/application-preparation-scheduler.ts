@@ -70,6 +70,7 @@ export interface ApplicationPreparationScheduler {
     url: string,
     signal?: AbortSignal,
     priority?: "normal" | "continuation",
+    onSiteKeyChange?: (siteKey: string | null) => void,
   ) => Promise<ApplicationPreparationLease>;
   /** Records a site's response; returns its earliest retry time when limited. */
   recordResponse: (
@@ -77,6 +78,8 @@ export interface ApplicationPreparationScheduler {
     status: number,
     retryAfter: string | null,
   ) => number | null;
+  /** Earliest timestamp (ms) when a rate-limited site can start again, or null. */
+  pausedUntil: (url: string) => number | null;
 }
 
 export function createApplicationPreparationScheduler(
@@ -93,6 +96,8 @@ export function createApplicationPreparationScheduler(
     active: boolean;
     granted: boolean;
     priority: "normal" | "continuation";
+    lastReportedKey: string | null;
+    onSiteKeyChange?: (siteKey: string | null) => void;
     resolve: () => void;
     onAbort: () => void;
   };
@@ -101,6 +106,15 @@ export function createApplicationPreparationScheduler(
   let running = 0;
   let wake: ReturnType<typeof setTimeout> | undefined;
   const pausedUntil = (key: string) => sites.get(key)?.until ?? 0;
+  const reportSiteKey = (request: Request, next: string | null): void => {
+    if (request.lastReportedKey === next) return;
+    request.lastReportedKey = next;
+    try {
+      request.onSiteKeyChange?.(next);
+    } catch {
+      /* A listener error cannot break scheduler state. */
+    }
+  };
 
   const drain = (): void => {
     clearTimeout(wake);
@@ -132,6 +146,7 @@ export function createApplicationPreparationScheduler(
         running += 1;
       }
       request.granted = true;
+      reportSiteKey(request, request.key);
       request.resolve();
     }
     if (Number.isFinite(nextWake)) {
@@ -176,6 +191,7 @@ export function createApplicationPreparationScheduler(
       });
       requests.add(request);
       drain();
+      if (!request.granted) reportSiteKey(request, null);
     }).finally(() => {
       request.signal?.removeEventListener("abort", request.onAbort);
       if (process.env.NESTOR_APPLY_PROFILE === "1")
@@ -218,13 +234,21 @@ export function createApplicationPreparationScheduler(
       drain();
       return until;
     },
-    async acquire(url, signal, priority = "normal") {
+    pausedUntil(url) {
+      const key = applicationSiteKey(url);
+      if (!key) return null;
+      const until = pausedUntil(key);
+      return until > Date.now() ? until : null;
+    },
+    async acquire(url, signal, priority = "normal", onSiteKeyChange) {
       const request: Request = {
         key: "",
         ...(signal ? { signal } : {}),
         active: false,
         granted: false,
         priority,
+        lastReportedKey: null,
+        ...(onSiteKeyChange ? { onSiteKeyChange } : {}),
         resolve: () => undefined,
         onAbort: () => undefined,
       };
@@ -272,6 +296,7 @@ export function createApplicationPreparationScheduler(
             }
             // Out of the queue while suspended; waitFor puts it back.
             requests.delete(request);
+            reportSiteKey(request, null);
             drain();
             try {
               return await work();

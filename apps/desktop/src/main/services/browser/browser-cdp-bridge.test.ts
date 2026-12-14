@@ -667,4 +667,198 @@ describe("scoped embedded browser transport", () => {
       null,
     ]);
   });
+
+  test("syncFocusEmulation skips unchanged tabs so a held navigation does not stall another tab", async () => {
+    const createMockPage = (id: string, targetId: string) => {
+      const events = new EventEmitter();
+      let attached = false;
+      const sendCommand = vi.fn((method: string) => {
+        if (method === "Target.getTargetInfo")
+          return Promise.resolve({ targetInfo: { targetId } });
+        return Promise.resolve({});
+      });
+      const contents = Object.assign(new EventEmitter(), {
+        debugger: Object.assign(events, {
+          isAttached: () => attached,
+          attach: () => {
+            attached = true;
+          },
+          detach: () => {
+            attached = false;
+          },
+          sendCommand,
+        }),
+        isDestroyed: () => false,
+        isLoading: () => id === "held-tab",
+        getTitle: () => id,
+        getURL: () => `https://${id}.example.test/`,
+      }) as unknown as WebContents;
+      return { page: { id, contents } as BrowserCdpPage, sendCommand };
+    };
+    const held = createMockPage("held-tab", "held-target");
+    const ready = createMockPage("ready-tab", "ready-target");
+    const focused = new Set<string>();
+    const bridge = new BrowserCdpBridge({
+      pages: () => [held.page, ready.page],
+      createPage: () => Promise.reject(new Error("Not used")),
+      closePage: () => undefined,
+      selectPage: () => undefined,
+      onPageCreated: () => () => undefined,
+      userAgent: () => "Synthetic browser",
+      emulateFocus: (pageId) => Boolean(pageId && focused.has(pageId)),
+    });
+    await bridge.start();
+    resources.push(() => bridge.close());
+
+    // Simulate held-tab stalling on any renderer-bound focus command mid-navigation.
+    held.sendCommand.mockImplementation((method: string) => {
+      if (method === "Emulation.setFocusEmulationEnabled")
+        return new Promise<Record<string, unknown>>(() => {});
+      return Promise.resolve({});
+    });
+    ready.sendCommand.mockClear();
+    held.sendCommand.mockClear();
+
+    focused.add("ready-tab");
+    await bridge.syncFocusEmulation();
+    expect(ready.sendCommand).toHaveBeenCalledWith(
+      "Emulation.setFocusEmulationEnabled",
+      { enabled: true },
+    );
+    expect(held.sendCommand).not.toHaveBeenCalled();
+
+    // Host-applied focus changes recorded through noteFocusEmulation are not re-sent.
+    ready.sendCommand.mockClear();
+    focused.delete("ready-tab");
+    bridge.noteFocusEmulation("ready-tab", false);
+    await bridge.syncFocusEmulation();
+    expect(ready.sendCommand).not.toHaveBeenCalled();
+    expect(held.sendCommand).not.toHaveBeenCalled();
+  });
+
+  test("Target.createTarget waits only for the created tab attachment, not an unrelated pending attachment", async () => {
+    const createdListeners = new Set<(page: BrowserCdpPage) => void>();
+    const pages: BrowserCdpPage[] = [];
+    const makePage = (
+      id: string,
+      targetId: string,
+      holdTargetInfo?: Promise<Record<string, unknown>>,
+    ): BrowserCdpPage => {
+      let attached = false;
+      const contents = Object.assign(new EventEmitter(), {
+        debugger: Object.assign(new EventEmitter(), {
+          isAttached: () => attached,
+          attach: () => {
+            attached = true;
+          },
+          detach: () => {
+            attached = false;
+          },
+          sendCommand: (method: string) => {
+            if (method === "Target.getTargetInfo")
+              return (
+                holdTargetInfo ?? Promise.resolve({ targetInfo: { targetId } })
+              );
+            return Promise.resolve({});
+          },
+        }),
+        isDestroyed: () => false,
+        getTitle: () => id,
+        getURL: () => "about:blank",
+      }) as unknown as WebContents;
+      return { id, contents };
+    };
+
+    const initial = makePage("initial-tab", "initial-target");
+    pages.push(initial);
+    const bridge = new BrowserCdpBridge({
+      pages: () => pages,
+      createPage: () => {
+        const created = makePage("site-b-tab", "site-b-target");
+        pages.push(created);
+        for (const listener of createdListeners) listener(created);
+        return Promise.resolve(created);
+      },
+      closePage: () => undefined,
+      selectPage: () => undefined,
+      onPageCreated: (listener) => {
+        createdListeners.add(listener);
+        return () => createdListeners.delete(listener);
+      },
+      userAgent: () => "Synthetic browser",
+    });
+    const transport = await bridge.start();
+    resources.push(() => bridge.close());
+
+    // Start attaching an unrelated slow tab that stays pending.
+    let releaseSlow!: () => void;
+    const slowTargetInfo = new Promise<Record<string, unknown>>((resolve) => {
+      releaseSlow = () => resolve({ targetInfo: { targetId: "slow-target" } });
+    });
+    const slow = makePage("slow-tab", "slow-target", slowTargetInfo);
+    pages.push(slow);
+    for (const listener of createdListeners) listener(slow);
+
+    const client = await connect(transport);
+    const created = await client.send("Target.createTarget", {
+      url: "about:blank",
+    });
+    expect(created.error).toBeUndefined();
+    expect(created.result).toEqual({ targetId: "site-b-target" });
+    releaseSlow();
+  });
+
+  test("Storage.getCookies prefers a settled tab over a loading tab", async () => {
+    const makePage = (id: string, targetId: string, loading: boolean) => {
+      let attached = false;
+      const sendCommand = vi.fn((method: string) => {
+        if (method === "Target.getTargetInfo")
+          return Promise.resolve({ targetInfo: { targetId } });
+        if (method === "Network.getAllCookies")
+          return Promise.resolve({ cookies: [] });
+        return Promise.resolve({});
+      });
+      const contents = Object.assign(new EventEmitter(), {
+        debugger: Object.assign(new EventEmitter(), {
+          isAttached: () => attached,
+          attach: () => {
+            attached = true;
+          },
+          detach: () => {
+            attached = false;
+          },
+          sendCommand,
+        }),
+        isDestroyed: () => false,
+        isLoading: () => loading,
+        getTitle: () => id,
+        getURL: () => `https://${id}.example.test/`,
+      }) as unknown as WebContents;
+      return { page: { id, contents } as BrowserCdpPage, sendCommand };
+    };
+    const loading = makePage("loading-tab", "loading-target", true);
+    const settled = makePage("settled-tab", "settled-target", false);
+    const bridge = new BrowserCdpBridge({
+      pages: () => [loading.page, settled.page],
+      createPage: () => Promise.reject(new Error("Not used")),
+      closePage: () => undefined,
+      selectPage: () => undefined,
+      onPageCreated: () => () => undefined,
+      userAgent: () => "Synthetic browser",
+    });
+    const transport = await bridge.start();
+    resources.push(() => bridge.close());
+
+    loading.sendCommand.mockClear();
+    settled.sendCommand.mockClear();
+    const client = await connect(transport);
+    const reply = await client.send("Storage.getCookies");
+    expect(reply.result).toEqual({ cookies: [] });
+    expect(settled.sendCommand).toHaveBeenCalledWith(
+      "Network.getAllCookies",
+      {},
+      undefined,
+    );
+    expect(loading.sendCommand).not.toHaveBeenCalled();
+  });
 });

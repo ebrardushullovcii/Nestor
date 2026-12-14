@@ -142,6 +142,18 @@ describe("tracker-format unified declined application state", () => {
     });
   });
 
+  it("dates a send by the original attempt when it was reopened or corrected days later", () => {
+    const dates = {
+      attemptedAt: "2026-12-05T12:00:00.000Z",
+      statusAt: "2026-12-13T12:00:00.000Z",
+    };
+    expect(describeSince({ ...dates, status: "applying", work: "uncertain" })).toBe("Tried Dec 5");
+    expect(describeSince({
+      ...dates, status: "not_sent", work: "failed", workError: APPLICATION_NOT_SENT_BY_PERSON,
+    })).toBe("Tried Dec 5");
+    expect(describeSince({ status: "applying", work: "uncertain", statusAt: dates.statusAt })).toBe("Since Dec 13");
+  });
+
   it("formats persisted not_sent tracker rows truthfully", () => {
     expect(
       describeStatus({

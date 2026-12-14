@@ -438,3 +438,80 @@ test("explicit board tokens separate employers on a shared embedding route", () 
     applicationSiteKey("https://shared.example/embed/job?for=acme&token=789"),
   ).toBe("shared.example/acme");
 });
+
+test("reports held site key changes across redirects, busy moves, suspend, and rate-limit pauses", async () => {
+  vi.useFakeTimers();
+  try {
+    const scheduler = createApplicationPreparationScheduler(2);
+    const changes: Array<string | null> = [];
+    const first = await scheduler.acquire(
+      "https://one.example/apply",
+      undefined,
+      "normal",
+      (key) => changes.push(key),
+    );
+    expect(changes).toEqual(["one.example"]);
+
+    // Redirecting to a free site transitions directly without emitting null.
+    await first.moveTo("https://two.example/form");
+    expect(changes).toEqual(["one.example", "two.example"]);
+
+    // Redirecting to a busy site releases the old site (null) until granted.
+    const busy = await scheduler.acquire("https://three.example/apply");
+    const waitingMove = first.moveTo("https://three.example/form");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changes).toEqual(["one.example", "two.example", null]);
+    busy.release();
+    await waitingMove;
+    expect(changes).toEqual([
+      "one.example",
+      "two.example",
+      null,
+      "three.example",
+    ]);
+
+    // Suspend releases the site (null) and re-emits it when resumed.
+    let resumeTab!: () => void;
+    const suspended = first.suspend(
+      () => new Promise<void>((resolve) => (resumeTab = resolve)),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changes).toEqual([
+      "one.example",
+      "two.example",
+      null,
+      "three.example",
+      null,
+    ]);
+    resumeTab();
+    await suspended;
+    expect(changes).toEqual([
+      "one.example",
+      "two.example",
+      null,
+      "three.example",
+      null,
+      "three.example",
+    ]);
+
+    // Release leaves the final site key for the caller's post-execution cleanup.
+    first.release();
+    expect(changes).toEqual([
+      "one.example",
+      "two.example",
+      null,
+      "three.example",
+      null,
+      "three.example",
+    ]);
+
+    // pausedUntil reports active server cooldown deadlines and clears after expiry.
+    const until = scheduler.recordResponse("https://four.example/form", 429, "5");
+    expect(until).not.toBeNull();
+    expect(scheduler.pausedUntil("https://four.example/other")).toBe(until);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(scheduler.pausedUntil("https://four.example/other")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

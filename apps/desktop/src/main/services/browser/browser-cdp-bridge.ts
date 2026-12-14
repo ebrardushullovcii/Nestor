@@ -60,6 +60,7 @@ interface AttachedPage {
   page: BrowserCdpPage;
   info: TargetInfo;
   sessions: Set<string>;
+  focusEmulated?: boolean;
   pointerFrame?: Promise<unknown>;
   dispose: () => void;
 }
@@ -97,7 +98,7 @@ export class BrowserCdpBridge {
   private discover = false;
   private disposed = false;
   private removeCreatedListener: (() => void) | null = null;
-  private readonly pendingAttachments = new Set<Promise<void>>();
+  private readonly pendingAttachments = new Map<string, Promise<void>>();
   private readonly tokenWaiters = new Map<
     string,
     (tabId: string | null) => void
@@ -262,10 +263,11 @@ export class BrowserCdpBridge {
       });
     });
     this.removeCreatedListener = this.host.onPageCreated((page) => {
-      const pending = this.attachPage(page).finally(() =>
-        this.pendingAttachments.delete(pending),
-      );
-      this.pendingAttachments.add(pending);
+      const pending = this.attachPage(page).finally(() => {
+        if (this.pendingAttachments.get(page.id) === pending)
+          this.pendingAttachments.delete(page.id);
+      });
+      this.pendingAttachments.set(page.id, pending);
       void pending.catch(() => undefined); // A page closed during attachment has no live target.
     });
     await Promise.all(this.host.pages().map((page) => this.attachPage(page)));
@@ -295,8 +297,9 @@ export class BrowserCdpBridge {
       return;
     const debuggerApi = page.contents.debugger;
     if (!debuggerApi.isAttached()) debuggerApi.attach("1.3");
+    const focusEmulated = this.host.emulateFocus?.(page.id) ?? false;
     await debuggerApi.sendCommand("Emulation.setFocusEmulationEnabled", {
-      enabled: this.host.emulateFocus?.(page.id) ?? false,
+      enabled: focusEmulated,
     });
     const native: unknown = await debuggerApi.sendCommand(
       "Target.getTargetInfo",
@@ -325,6 +328,7 @@ export class BrowserCdpBridge {
       page,
       info,
       sessions: new Set(),
+      focusEmulated,
       dispose: () => undefined,
     };
     this.targets.set(page.id, target);
@@ -592,7 +596,7 @@ export class BrowserCdpBridge {
       if (p.browserContextId && p.browserContextId !== this.contextId)
         throw new Error("Unknown browser context.");
       const page = await this.host.createPage(string(p.url) || "about:blank");
-      await Promise.all([...this.pendingAttachments]);
+      await this.pendingAttachments.get(page.id);
       const target = this.targets.get(page.id);
       if (!target)
         throw new Error("The new browser page closed before it was ready.");
@@ -635,9 +639,13 @@ export class BrowserCdpBridge {
         p.browserContextId !== this.contextId
       )
         throw new Error("Unknown browser context.");
-      const target = [...this.targets.values()].find(
+      const liveTargets = [...this.targets.values()].filter(
         (candidate) => !candidate.page.contents.isDestroyed(),
       );
+      const target =
+        liveTargets.find(
+          (candidate) => !candidate.page.contents.isLoading?.(),
+        ) ?? liveTargets[0];
       if (!target)
         throw new Error("A browser page is required for session cookies.");
       // Playwright's APIRequestContext syncs cookies using browser-level Storage
@@ -676,9 +684,15 @@ export class BrowserCdpBridge {
     // Native geometry stays host-owned. Focus emulation is decided by the
     // host (see syncFocusEmulation), never by the automation client.
     if (request.method === "Emulation.setFocusEmulationEnabled") {
-      return this.forward(binding, request.method, {
-        enabled: this.host.emulateFocus?.(binding.target.page.id) ?? false,
-      });
+      const enabled = this.host.emulateFocus?.(binding.target.page.id) ?? false;
+      binding.target.focusEmulated = enabled;
+      try {
+        return await this.forward(binding, request.method, { enabled });
+      } catch (error) {
+        if (binding.target.focusEmulated === enabled)
+          delete binding.target.focusEmulated;
+        throw error;
+      }
     }
     if (
       [
@@ -796,22 +810,39 @@ export class BrowserCdpBridge {
     }
   }
 
+  /** Records a host-applied focus-emulation state for one attached tab. */
+  noteFocusEmulation(pageId: string, enabled: boolean): void {
+    const target = this.targets.get(pageId);
+    if (target) target.focusEmulated = enabled;
+  }
+
   /**
-   * Re-apply the host's focus-emulation decision to every attached page.
-   * Emulated focus lets pages fire focus events and report document.hasFocus()
-   * while automation drives a tab the user is not looking at.
+   * Re-apply the host's focus-emulation decision to attached pages whose
+   * focus state changed. Unchanged tabs (including pages mid-navigation) are
+   * skipped so syncing focus never blocks unrelated work on another tab.
    */
-  async syncFocusEmulation(): Promise<void> {
+  async syncFocusEmulation(pageId?: string): Promise<void> {
+    const targets = pageId
+      ? [this.targets.get(pageId)].filter(
+          (target): target is AttachedPage => Boolean(target),
+        )
+      : [...this.targets.values()];
     await Promise.all(
-      [...this.targets.values()]
+      targets
         .filter((target) => !target.page.contents.isDestroyed())
-        .map((target) =>
-          target.page.contents.debugger
-            .sendCommand("Emulation.setFocusEmulationEnabled", {
-              enabled: this.host.emulateFocus?.(target.page.id) ?? false,
-            })
-            .catch(() => undefined),
-        ),
+        .map(async (target) => {
+          const enabled = this.host.emulateFocus?.(target.page.id) ?? false;
+          if (target.focusEmulated === enabled) return;
+          target.focusEmulated = enabled;
+          try {
+            await target.page.contents.debugger.sendCommand(
+              "Emulation.setFocusEmulationEnabled",
+              { enabled },
+            );
+          } catch {
+            if (target.focusEmulated === enabled) delete target.focusEmulated;
+          }
+        }),
     );
   }
 

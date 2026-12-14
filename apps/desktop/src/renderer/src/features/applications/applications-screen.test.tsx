@@ -186,7 +186,8 @@ beforeEach(() => {
                               {
                                 question: "Why Northfield?",
                                 answer: "I build design systems for clinics.",
-                                source: "Written for this job",
+                                sourceId: "chosen.c1",
+                                source: "chosen for this application",
                                 written: true,
                                 groundedIn: ["your original resume"],
                               },
@@ -194,8 +195,8 @@ beforeEach(() => {
                               {
                                 question: "Select your skills",
                                 answer: '["Writing, editing","Mentoring"]',
-                                source:
-                                  "your matching saved answer or profile fact",
+                                sourceId: "answerLibrary.skills",
+                                source: 'your saved answer "Your skills"',
                                 written: false,
                                 groundedIn: [],
                               },
@@ -204,14 +205,13 @@ beforeEach(() => {
                                 answer: "Yes",
                                 sourceId: "observed.c4",
                                 source: "shown on the form",
-                                written: true,
+                                written: false,
                                 groundedIn: [],
                               },
                               {
                                 question: "Anything else?",
                                 answer: '["not", 1] is what I wrote',
-                                source:
-                                  "your matching saved answer or profile fact",
+                                source: "recorded before submission",
                                 written: false,
                                 groundedIn: [],
                               },
@@ -994,6 +994,28 @@ describe("Applications", () => {
     },
   );
 
+  it("shows the pending receipt check without asking the person to investigate or send again", async () => {
+    const jobId = ids[1]!;
+    applyWrites(jobId, "state = 'uncertain', attempt = 1");
+    const apps = createApplicationStore(store);
+    const [row] = apps.forJobs([jobId]);
+    apps.scheduleReceiptCheck(row!.id, 1);
+    Object.assign(window.nestor.jobFinder, {
+      checkUncertainSend: vi.fn(),
+      stopApplication: ({ id }: { id: number }) =>
+        Promise.resolve(apps.finishReceiptCheck(id, 1)),
+    });
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    const stop = await screen.findByRole("button", { name: "Stop check" });
+    expect(screen.getByText(/won’t send this application again/)).toBeTruthy();
+    expect(screen.queryByRole("button", {name: /Check with AI|It went through|Check site|Apply again/})).toBeNull();
+    expect(screen.queryByText("Sent? Check the site")).toBeNull();
+    fireEvent.click(stop);
+    await screen.findByRole("button", {name: "Check with AI"});
+    expect(apps.getApplication(row!.id)).toMatchObject({attempt:1, state:"uncertain"});
+    expect(window.nestor.jobFinder.checkUncertainSend).not.toHaveBeenCalled();
+  });
+
   it("hides an uncertain employer form even when saved as the original listing or a sighting", async () => {
     const id = ids[1]!;
     pageUrl = "https://board.example.test/jobs/2";
@@ -1201,6 +1223,21 @@ describe("Applications", () => {
       }
     },
   );
+
+  it("shows the decision to skip instead of the earlier request for confirmation", async () => {
+    preparationDetail = "Confirmation is needed before sending.";
+    const reason = "You skipped this job. Nestor didn’t send an application.";
+    applyWrites(
+      ids[1]!,
+      `state = 'stopped', disposition = 'skipped', error = '${reason}'`,
+    );
+    renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    await within(detail).findByText(reason);
+    expect(detail.textContent).not.toContain(preparationDetail);
+  });
 
   it("does not infer an earlier submission from a skipped posting", async () => {
     const reason =
@@ -2063,8 +2100,16 @@ describe("Applications", () => {
     expect(
       within(detail).getByText("I build design systems for clinics."),
     ).toBeTruthy();
+    // Each answer says what the record knows about its source, never more.
     expect(within(detail).getByText("shown on the form")).toBeTruthy();
-    expect(within(detail).getAllByText("written for this job")).toHaveLength(1);
+    expect(within(detail).getByText("recorded before submission")).toBeTruthy();
+    expect(
+      within(detail).getByText('based on your saved answer "Your skills"'),
+    ).toBeTruthy();
+    expect(
+      within(detail).getByText("chosen for this application"),
+    ).toBeTruthy();
+    expect(within(detail).queryByText("written for this job")).toBeNull();
     expect(
       within(detail).getByText("Based on your original resume"),
     ).toBeTruthy();
@@ -2083,7 +2128,7 @@ describe("Applications", () => {
     await waitFor(() => expect(openApplication).toHaveBeenCalledTimes(1));
 
     fireEvent.click(within(detail).getByRole("button", { name: "Stop" }));
-    await screen.findByText("Stop requested.");
+    await screen.findByText("Application stopped.");
     await waitFor(() =>
       expect(within(detail).queryByRole("button", { name: "Stop" })).toBeNull(),
     );
@@ -2197,7 +2242,7 @@ describe("a failed application is never a dead end", () => {
       fireEvent.click(
         await within(detail).findByRole("button", { name: "Apply again" }),
       );
-      await screen.findByText("Trying again");
+      await screen.findByText("New attempt queued");
       expect(
         createApplicationStore(store).getApplication(
           createApplicationStore(store).forJobs([ids[1]!])[0]!.id,
@@ -2380,7 +2425,7 @@ describe("a stopped or unconfirmed application is never a dead end", () => {
     fireEvent.click(
       await within(detail).findByRole("button", { name: "Apply again" }),
     );
-    await screen.findByText("Applying again");
+    await screen.findByText("New attempt queued");
     const applications = createApplicationStore(store);
     expect(
       applications.getApplication(applications.forJobs([ids[1]!])[0]!.id)
@@ -3429,15 +3474,15 @@ describe("the ACTION NEEDED line on an application", () => {
       browserAction: undefined,
       basis: "page_note",
       by: /· recorded [A-Z][a-z]{2} \d/u,
-      source: "Note from board.example.test/thanks:",
+      source: "Recorded note:",
       tone: "neutral",
     },
     {
       label: "a model-checked page",
       browserAction: { reason: "model_observed_outcome" },
       basis: "model",
-      by: /· the AI checked the page [A-Z][a-z]{2} \d/u,
-      source: "AI’s note from board.example.test/thanks:",
+      by: /· recorded by the AI [A-Z][a-z]{2} \d/u,
+      source: "AI’s note:",
       tone: "positive",
     },
   ])(
@@ -3470,7 +3515,14 @@ describe("the ACTION NEEDED line on an application", () => {
       expect(note.getAttribute("data-evidence-kind")).toBe(
         "employer_site_state",
       );
-      expect(note.textContent).toBe(`${source} ${summary}`);
+      // The address is the send destination, never the note's page.
+      expect(note.textContent).toBe(
+        `${source} ${summary}Recorded address: board.example.test/thanks`,
+      );
+      expect(shown.textContent).not.toMatch(
+        / from board\.example\.test|checked the page/u,
+      );
+      expect(shown.textContent).not.toMatch(/[“”"]/u);
     },
   );
 
@@ -3806,6 +3858,138 @@ describe("reopening a recorded confirmation", () => {
       "Your confirmation number is plain-recv-1.",
     ])
       expect(history.textContent).toContain(note);
+    // Each revision says its place in the send, in the ledger's order.
+    expect(
+      [...attempts[0]!.querySelectorAll("[data-send-history-position]")].map(
+        (entry) => entry.textContent,
+      ),
+    ).toEqual([
+      "Record 1 of 4",
+      "Record 2 of 4",
+      "Record 3 of 4",
+      "Record 4 of 4",
+    ]);
+  });
+
+  it("orders one send's records written within the same minute, and never names the send destination as the AI's page", async () => {
+    // The shape of a real run: the press, the AI's first look a second
+    // later, then its confirmation from the employer's status page, all
+    // recorded against the form the application was sent from.
+    const jobId = ids[0]!;
+    recordConfirmedReceipt(jobId);
+    const destination = {
+      origin: "http://127.0.0.1:62032",
+      safePath: "/form/plain",
+    };
+    const attemptedAt = "2026-12-13T23:19:34.235Z";
+    const base = {
+      ...receipt!,
+      idempotencyKey: "send_plain",
+      attemptedAt,
+      verifiedAt: null,
+      outcome: "outcome_uncertain" as const,
+      retry: { eligible: false, blockReason: "outcome_uncertain" as const },
+    };
+    const pressed = SubmissionOutcomeRecordSchema.parse({
+      ...base,
+      id: "plain_pressed",
+      evidence: [],
+      browserAction: { reason: "action_issued" },
+    });
+    const looked = SubmissionOutcomeRecordSchema.parse({
+      ...base,
+      id: "plain_looked",
+      evidence: [
+        {
+          id: "plain_looked_ev",
+          kind: "employer_site_state",
+          observedAt: "2026-12-13T23:19:35.503Z",
+          destination,
+          artifactRefId: null,
+          summary: "No replica receipt was visible after the press.",
+        },
+      ],
+      browserAction: { reason: "model_observed_outcome" },
+    });
+    const statusNote =
+      "Employer status for Ridge Display shows Application received. Receipt plain-recv-1.";
+    const confirmed = SubmissionOutcomeRecordSchema.parse({
+      ...base,
+      id: "plain_confirmed",
+      outcome: "submitted",
+      verifiedAt: "2026-12-13T23:19:48.818Z",
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+      evidence: [
+        {
+          id: "plain_confirmed_ev",
+          kind: "employer_site_state",
+          observedAt: "2026-12-13T23:19:48.818Z",
+          destination,
+          artifactRefId: null,
+          summary: statusNote,
+        },
+      ],
+      browserAction: { reason: "model_observed_outcome" },
+    });
+    receipt = confirmed;
+    const original = window.nestor.jobFinder.getApplicationDetails;
+    window.nestor.jobFinder.getApplicationDetails = async (input) => {
+      const details = await original(input);
+      return details
+        ? {
+            ...details,
+            sendHistory: [pressed, looked, confirmed],
+            sendHistoryInEffect: [confirmed.id],
+          }
+        : details;
+    };
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    const record = await screen.findByRole("region", {
+      name: "Submission record",
+    });
+    const shown = record.querySelector("[data-submission-receipt]")!;
+    expect(shown.getAttribute("data-receipt-basis")).toBe("model");
+    expect(shown.textContent).toMatch(/· recorded by the AI [A-Z][a-z]{2} \d/u);
+    const note = within(shown as HTMLElement)
+      .getByText(statusNote)
+      .closest("li")!;
+    // The AI's own words, with the address it was recorded against named
+    // as the send destination, not the page the note came from.
+    expect(note.textContent).toBe(
+      `AI’s note: ${statusNote}Recorded address: 127.0.0.1:62032/form/plain`,
+    );
+    expect(record.textContent).not.toMatch(/note from|checked the page|[“”]/u);
+
+    fireEvent.click(
+      within(record).getByText("Send history (1 send attempt, 3 records)"),
+    );
+    const history = record.querySelector("[data-send-history]")!;
+    expect(history.querySelector("p")?.textContent).toMatch(
+      /^Send attempt · tried [A-Z][a-z]{2} \d+, \d+:19:34\s?[AP]M · 3 revisions of one record$/u,
+    );
+    const rows = [...history.querySelectorAll("[data-submission-receipt]")];
+    expect(
+      rows.map(
+        (row) => row.querySelector("[data-send-history-position]")?.textContent,
+      ),
+    ).toEqual(["Record 1 of 3", "Record 2 of 3", "Record 3 of 3"]);
+    expect(
+      rows.map(
+        (row) => row.querySelector("[data-send-history-record]")?.textContent,
+      ),
+    ).toEqual(["Replaced", "Replaced", "In effect"]);
+    // Seconds tell the same-minute revisions apart.
+    expect(rows[1]!.textContent).toMatch(
+      /recorded by the AI [A-Z][a-z]{2} \d+, \d+:19:35\s?[AP]M/u,
+    );
+    expect(rows[2]!.textContent).toMatch(
+      /recorded by the AI [A-Z][a-z]{2} \d+, \d+:19:48\s?[AP]M/u,
+    );
+    // Every stored note stays, verbatim.
+    expect(history.textContent).toContain(
+      "No replica receipt was visible after the press.",
+    );
+    expect(history.textContent).toContain(statusNote);
   });
 
   it("reopens a scheduled-delivery confirmation for checking without sending, and shows the original record in the send history", async () => {
@@ -4284,6 +4468,12 @@ describe("reopening a recorded confirmation", () => {
 
 describe("following up from Home", () => {
   it("opens Home's due view, corrects a follow-up date in place, and Undo puts it back", async () => {
+    // "Due now" is for today. An hour ago can be yesterday on a night run.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 14, 12));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const tracker = createTrackerStore(store);
     const due = new Date(Date.now() - 60 * 60_000).toISOString();
     const reminder = tracker.addEvent({

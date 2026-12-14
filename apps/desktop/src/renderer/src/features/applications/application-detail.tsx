@@ -716,7 +716,14 @@ export function ApplicationDetail(props: {
                 <StopApply details={work} />
               </div>
             </div>
-            {effectiveWork === "failed" ? (
+            {effectiveWork === "uncertain" && (work?.application.receiptCheckPending ?? row.receiptCheckPending) ? (
+              <p role="status" className="min-w-0 break-words text-sm text-foreground-soft">
+                {offline
+                  ? "The connection dropped after Send. When you reconnect, Nestor will check the employer’s site and your signed-in mailbox for a receipt."
+                  : "Nestor will check the employer’s site and your signed-in mailbox for a receipt."}{" "}
+                It won’t send this application again.
+              </p>
+            ) : effectiveWork === "failed" ? (
               <div
                 className="grid gap-0.5"
                 data-outcome-kind={structuredOutcome?.kind}

@@ -53,6 +53,7 @@ export interface ActivityApplication {
   title: string;
   company: string;
   state: ApplicationWorkState;
+  receiptCheckPending?: boolean;
   at: string;
   error: string | null;
 }

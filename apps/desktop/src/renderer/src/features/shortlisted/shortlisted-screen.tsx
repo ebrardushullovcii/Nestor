@@ -783,19 +783,26 @@ export function ShortlistedScreen() {
   );
   // Jobs announced as waiting for AI access, watched until the wait ends.
   const announcedPause = useRef(new Set<number>());
+  const showOfflineWait = useCallback(() => {
+    const waiting = [...applyWatch.current].filter(
+      (id) => !announcedPause.current.has(id),
+    ).length;
+    if (!waiting) {
+      applyNotice.current = null;
+      dismissToast("shortlisted-apply");
+      return;
+    }
+    applyNotice.current = "offline";
+    showToast({
+      id: "shortlisted-apply",
+      title: `${plural(waiting, "application")} waiting for a connection`,
+      description: "Apply continues when you reconnect.",
+      tone: "warning",
+    });
+  }, [dismissToast, showToast]);
   useEffect(() => {
     const offline = () => {
-      const waiting = [...applyWatch.current].filter(
-        (id) => !announcedPause.current.has(id),
-      ).length;
-      if (applyNotice.current !== "applying" || waiting === 0) return;
-      applyNotice.current = "offline";
-      showToast({
-        id: "shortlisted-apply",
-        title: `${plural(waiting, "application")} waiting for a connection`,
-        description: "Apply continues when you reconnect.",
-        tone: "warning",
-      });
+      if (applyNotice.current === "applying") showOfflineWait();
     };
     const online = () => {
       if (applyNotice.current !== "offline") return;
@@ -807,8 +814,9 @@ export function ShortlistedScreen() {
     return () => {
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);
+      if (applyNotice.current === "offline") dismissToast("shortlisted-apply");
     };
-  }, [dismissToast, showToast]);
+  }, [dismissToast, showOfflineWait]);
   useEffect(() => {
     // Absent where only resumes are bridged (some screen tests).
     const jobFinder = (window.nestor as Partial<typeof window.nestor>)
@@ -831,6 +839,7 @@ export function ShortlistedScreen() {
         .then((pages) => pages.flat())
         .then((rows) => {
           const announced = announcedPause.current;
+          const before = applyWatch.current.size;
           let waitEnded = false;
           for (const row of rows) {
             const waiting = row.state === "failed" && aiAccessWait(row.error);
@@ -838,6 +847,15 @@ export function ShortlistedScreen() {
             if (announced.delete(row.jobId)) waitEnded = true;
             if (!waiting && !["queued", "running"].includes(row.state))
               applyWatch.current.delete(row.jobId);
+          }
+          // A lost reply after Send needs a check, never an automatic retry.
+          // Retire the old notice as soon as work leaves the resumable queue.
+          if (before !== applyWatch.current.size) {
+            if (applyNotice.current === "offline") showOfflineWait();
+            else if (applyNotice.current === "applying" && !applyWatch.current.size) {
+              applyNotice.current = null;
+              dismissToast("shortlisted-apply");
+            }
           }
           // Stopped, or picked up again: "Apply will retry automatically"
           // no longer holds, and must not show again from under a newer
@@ -883,7 +901,7 @@ export function ShortlistedScreen() {
         })
         .catch(() => undefined);
     });
-  }, [dismissToast, showToast]);
+  }, [dismissToast, showOfflineWait, showToast]);
 
   /**
    * Applies the ticked jobs or open job, or makes a bulk choice across
@@ -1195,7 +1213,7 @@ export function ShortlistedScreen() {
   // Status totals cover all matching pages. The picker also includes statuses
   // outside the current selection so a person can switch between them.
   const appliesBy = (
-    status: "applying" | "ready" | "needs_you" | "uncertain",
+    status: "applying" | "checking_receipt" | "ready" | "needs_you" | "uncertain",
   ) => {
     if (shortlistStatus && shortlistStatus !== status) return 0;
     if (list.statusCounts) return list.statusCounts[status] ?? 0;
@@ -1205,6 +1223,9 @@ export function ShortlistedScreen() {
     const parts = [
       appliesBy("applying") > 0
         ? `Applying to ${jobsText(appliesBy("applying"))}`
+        : null,
+      appliesBy("checking_receipt") > 0
+        ? `Checking delivery for ${jobsText(appliesBy("checking_receipt"))}`
         : null,
       appliesBy("needs_you") > 0
         ? `${appliesBy("needs_you").toLocaleString()} waiting on you`

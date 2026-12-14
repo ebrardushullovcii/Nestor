@@ -8,9 +8,10 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { ChoiceCards } from "@renderer/features/job-finder/components/choice-cards";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { eligibilityOption } from "./triage-format";
 
 export function AnswerField(props: {
-  question: Pick<NeedsYouTask, "prompt" | "input" | "options">;
+  question: Pick<NeedsYouTask, "prompt" | "input" | "options" | "eligibilityContinuation">;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
@@ -133,7 +134,7 @@ function SingleChoice(
           aria-label={question.prompt}
           columns={2}
           onChange={onChange}
-          options={options.map((option) => ({ id: option, label: option }))}
+          options={options.map((option) => ({ id: option, label: eligibilityOption(question, option) }))}
           value={value}
         />
       )}

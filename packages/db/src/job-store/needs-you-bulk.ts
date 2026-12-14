@@ -16,6 +16,7 @@ import {
   ProfileAnswerTargetSchema,
   WorkbenchDraftSchema,
   cleanFormQuestionPrompt,
+  ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX,
   isEligibilityConflictConfirmKey,
   isRoleAnswerDraft,
   isStepHandoverPrompt,
@@ -51,7 +52,12 @@ import { invalidateEmployerFits } from "./confirmed-submission-details";
 import { normalizeEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
-import { effectiveTaskCountryScope, type Task } from "./needs-you";
+import {
+  effectiveTaskCountryScope,
+  inputOf,
+  toTask,
+  type Task,
+} from "./needs-you";
 import { createProfileStore } from "./profile-store";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
@@ -421,6 +427,149 @@ const perApplicationTask = (task: Pick<Task, "prompt" | "answer_key">) =>
   perApplicationPrompt(task.prompt) ||
   isEligibilityConflictConfirmKey(task.answer_key);
 
+/**
+ * The Workbench's answer cards over the open items. Reusable questions join
+ * when the model linked them, or when they ask in the same words with the
+ * same kind of control. Choice lists may differ: an answer resolves each
+ * member whose own options include it, and a member whose options do not
+ * stays open for its form's model. Every other item is a card of its own.
+ * `open` holds the reusable question ids; `cards` may include parked members.
+ */
+function answerCards(
+  tasks: readonly Task[],
+  /** A non-empty draft answer: the person is editing this question. */
+  hasDraft: (id: number) => boolean,
+  deps: Pick<NeedsYouBulkDeps, "toTask" | "inputOf">,
+) {
+  const parent = new Map<number, number>();
+  const find = (id: number): number => {
+    let root = id;
+    while (parent.get(root) !== undefined && parent.get(root) !== root)
+      root = parent.get(root)!;
+    parent.set(id, root);
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const [ra, rb] = [find(a), find(b)];
+    if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
+  };
+  const reusable = tasks.filter(
+    (task) =>
+      task.kind === "question" &&
+      task.source_id == null &&
+      task.input !== "file" &&
+      task.answer_scope !== "employer" &&
+      !perApplicationTask(task),
+  );
+  const open = new Set(reusable.map((task) => task.id));
+  const byKey = new Map<string, number>();
+  const join = (key: string, id: number) => {
+    const first = byKey.get(key);
+    if (first === undefined) byKey.set(key, id);
+    else union(first, id);
+  };
+  const countryById = new Map<number, string>();
+  for (const task of reusable) {
+    countryById.set(task.id, effectiveCountryScope(task, deps.toTask(task)));
+  }
+  for (const task of reusable) {
+    find(task.id);
+    const country = countryById.get(task.id)!;
+    if (task.fact_key) join(`fact|${country}|${task.fact_key}`, task.id);
+    if (task.profile_target)
+      join(`profile|${country}|${task.profile_target}`, task.id);
+    if (task.same_as_task_id) {
+      if (
+        open.has(task.same_as_task_id) &&
+        countryById.get(task.same_as_task_id) === country
+      )
+        union(task.id, task.same_as_task_id);
+      join(`sameAs|${country}|${task.same_as_task_id}`, task.id);
+    }
+    join(
+      `prompt|${country}|${deps.inputOf(task)}|${normalizeFormQuestionPrompt(task.prompt)}`,
+      task.id,
+    );
+  }
+  const groups = new Map<number, Task[]>();
+  for (const task of reusable)
+    groups.set(find(task.id), [...(groups.get(find(task.id)) ?? []), task]);
+  // A question may acquire a sibling after the person starts typing. Keep
+  // their editor as the lead and never combine two independent drafts.
+  const cards = [...groups.values()].flatMap((members) => {
+    const editing = members.filter((m) => !m.parked_at && hasDraft(m.id));
+    if (!editing.length) return [members];
+    return [
+      [editing[0]!, ...members.filter((m) => !editing.includes(m))],
+      ...editing.slice(1).map((m) => [m]),
+    ];
+  });
+  return { open, cards };
+}
+
+/**
+ * What the Workbench shows, counted the way it shows it, without building
+ * the cards: one per answer card (however many items it covers), page step
+ * and employer item, parked items left out; and the distinct applications
+ * those cards hold up. Raw items are untouched and still counted by kind.
+ */
+export function readNeedsYouWorkload(store: JobStore): {
+  cards: number;
+  questionCards: number;
+  blocked: number;
+} {
+  const { sql } = store;
+  const tasks = sql(`SELECT t.*, s.id AS source_id FROM needs_you t
+      LEFT JOIN source_needs_you sn ON sn.task_id = t.id
+      LEFT JOIN job_sites s ON s.id = sn.source_id
+      WHERE t.resolved_at IS NULL ORDER BY t.id`).all() as Task[];
+  if (!tasks.length) return { cards: 0, questionCards: 0, blocked: 0 };
+  const drafted = new Set(
+    (
+      sql(`SELECT d.task_id, d.answer FROM needs_you_drafts d
+        JOIN needs_you t ON t.id=d.task_id
+        WHERE t.resolved_at IS NULL AND t.kind='question'`).all() as {
+        task_id: number;
+        answer: string;
+      }[]
+    )
+      .filter((row) => row.answer.trim())
+      .map((row) => Number(row.task_id)),
+  );
+  const { open, cards: groups } = answerCards(
+    tasks,
+    (id) => drafted.has(id),
+    { toTask, inputOf },
+  );
+  let cards = 0;
+  let questionCards = 0;
+  for (const members of groups)
+    if (members.some((m) => !m.parked_at)) {
+      cards++;
+      questionCards++;
+    }
+  for (const task of tasks) {
+    if (open.has(task.id) || task.parked_at) continue;
+    cards++;
+    // A handoff to the person's own browser finishes a page, not a question.
+    if (task.kind === "question" && !task.blocked_url) questionCards++;
+  }
+  const blocked = new Set(
+    (
+      sql(`SELECT n.application_id, t.kind, a.state, a.posting_closed, j.hide_owner,
+          a.disposition, a.submitted_at
+        FROM application_needs_you n
+        JOIN needs_you t ON t.id = n.task_id
+        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+        JOIN jobs j ON j.id = a.job_id
+        WHERE t.resolved_at IS NULL AND t.parked_at IS NULL`).all() as unknown as Link[]
+    )
+      .filter(isLive)
+      .map((link) => link.application_id),
+  ).size;
+  return { cards, questionCards, blocked };
+}
+
 export interface NeedsYouBulkDeps {
   changed: () => void;
   get: (id: number) => Task | undefined;
@@ -569,8 +718,75 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     );
   }
 
+  /**
+   * The waiting picks behind the Always option. A work-permit decision can
+   * continue other work-permit decisions. It is never a saved answer to a
+   * form question. Keep earlier untyped decisions and personal drafts local.
+   */
+  function eligibilityChoices() {
+    const rows = sql(`SELECT t.id AS taskId, a.id AS applicationId, j.company,
+        json_extract(t.ask_reason_json, '$.eligibilityConflict.kind') AS kind,
+        t.parked_at IS NOT NULL AS parked,
+        EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id AND trim(d.answer)<>'') AS drafted,
+        NOT EXISTS (
+          SELECT 1 FROM application_needs_you n2 JOIN needs_you t2 ON t2.id=n2.task_id
+          WHERE n2.application_id=a.id AND n2.attempt=a.attempt
+            AND t2.resolved_at IS NULL AND t2.id<>t.id
+        ) AS ready
+      FROM needs_you t JOIN application_needs_you n ON n.task_id=t.id
+      JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
+      JOIN jobs j ON j.id=a.job_id
+      WHERE t.resolved_at IS NULL AND t.kind='question'
+        AND t.answer_key=? || a.id AND n.field_key=t.answer_key
+        AND a.state='needs_you' AND a.disposition IS NULL AND a.daily_run_owned=0
+        AND a.submitted_at IS NULL AND a.posting_closed=0 AND j.hide_owner IS NOT 'closed_listing'
+      ORDER BY t.id`).all(ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX) as Array<{
+        taskId: number;
+        applicationId: number;
+        company: string;
+        kind: string | null;
+        parked: number;
+        drafted: number;
+        ready: number;
+      }>;
+    const byTask = new Map(rows.map((row) => [row.taskId, row]));
+    const byKind = new Map<string, typeof rows>();
+    for (const row of rows) {
+      if (!row.kind || row.kind === "other" || row.parked || row.drafted) continue;
+      const group = byKind.get(row.kind) ?? [];
+      group.push(row);
+      byKind.set(row.kind, group);
+    }
+    return (id: number) => {
+      const lead = byTask.get(id);
+      if (!lead) return [];
+      const group = lead.kind && !lead.parked ? byKind.get(lead.kind) : undefined;
+      return [lead, ...(group ?? []).filter((row) => row.taskId !== id)];
+    };
+  }
+
+  function withEligibilityChoice(
+    task: NeedsYouTask,
+    choices?: ReturnType<typeof eligibilityChoices>,
+  ): NeedsYouTask {
+    if (!isEligibilityConflictConfirmKey(task.key)) return task;
+    const group = (choices ?? eligibilityChoices())(task.id);
+    if (!group.length) return task;
+    return {
+      ...task,
+      eligibilityContinuation: {
+        applicationIds: group.map((row) => row.applicationId),
+        companies: [...new Set(group.map((row) => row.company))],
+        ready: group.filter((row) => row.ready).length,
+      },
+    };
+  }
+
   function triage(): NeedsYouTriage {
     const tasks = openTasks();
+    const choices = tasks.some((task) => isEligibilityConflictConfirmKey(task.answer_key))
+      ? eligibilityChoices()
+      : undefined;
     // One read for the entire Workbench. Keep drafts out of the question facts
     // supplied to Apply, including when the person reopens a parked card.
     const drafts = new Map(
@@ -646,7 +862,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         waitingIds.size > 0 &&
         [...waitingIds].every((id) => due.has(id));
       return {
-        task: deps.toTask(task),
+        task: withEligibilityChoice(deps.toTask(task), choices),
         ...(drafts.has(task.id) ? { draft: drafts.get(task.id) } : {}),
         ...(accessCheck ? { accessCheck } : {}),
         ...(rechecking ? { rechecking: true as const } : {}),
@@ -660,79 +876,15 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       };
     };
 
-    // Reusable questions join when the model linked them, or when they ask
-    // in the same words with the same kind of control. Choice lists may
-    // differ: an answer resolves each member whose own options include it,
-    // and a member whose options do not stays open for its form's model.
-    const parent = new Map<number, number>();
-    const find = (id: number): number => {
-      let root = id;
-      while (parent.get(root) !== undefined && parent.get(root) !== root)
-        root = parent.get(root)!;
-      parent.set(id, root);
-      return root;
-    };
-    const union = (a: number, b: number) => {
-      const [ra, rb] = [find(a), find(b)];
-      if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
-    };
-    const reusable = tasks.filter(
-      (task) =>
-        task.kind === "question" &&
-        task.source_id == null &&
-        task.input !== "file" &&
-        task.answer_scope !== "employer" &&
-        !perApplicationTask(task),
+    const { open, cards } = answerCards(
+      tasks,
+      (id) => !!drafts.get(id)?.answer.trim(),
+      deps,
     );
-    const open = new Set(reusable.map((task) => task.id));
-    const byKey = new Map<string, number>();
-    const join = (key: string, id: number) => {
-      const first = byKey.get(key);
-      if (first === undefined) byKey.set(key, id);
-      else union(first, id);
-    };
-    const countryById = new Map<number, string>();
-    for (const task of reusable) {
-      countryById.set(task.id, effectiveCountryScope(task, deps.toTask(task)));
-    }
-    for (const task of reusable) {
-      find(task.id);
-      const country = countryById.get(task.id)!;
-      if (task.fact_key) join(`fact|${country}|${task.fact_key}`, task.id);
-      if (task.profile_target)
-        join(`profile|${country}|${task.profile_target}`, task.id);
-      if (task.same_as_task_id) {
-        if (
-          open.has(task.same_as_task_id) &&
-          countryById.get(task.same_as_task_id) === country
-        )
-          union(task.id, task.same_as_task_id);
-        join(`sameAs|${country}|${task.same_as_task_id}`, task.id);
-      }
-      join(
-        `prompt|${country}|${deps.inputOf(task)}|${normalizeFormQuestionPrompt(task.prompt)}`,
-        task.id,
-      );
-    }
-    const groups = new Map<number, Task[]>();
-    for (const task of reusable)
-      groups.set(find(task.id), [...(groups.get(find(task.id)) ?? []), task]);
 
     const parked: NeedsYouTriageItem[] = [];
     const writeUpload: NeedsYouTriageItem[] = [];
     const answerOnce: NeedsYouAnswerGroup[] = [];
-    // A question may acquire a sibling after the person starts typing. Keep
-    // their editor as the lead and never combine two independent drafts.
-    const cards = [...groups.values()].flatMap((members) => {
-      const editing = members.filter(
-        (m) => !m.parked_at && drafts.get(m.id)?.answer.trim(),
-      );
-      if (!editing.length) return [members];
-      return [
-        [editing[0]!, ...members.filter((m) => !editing.includes(m))],
-        ...editing.slice(1).map((m) => [m]),
-      ];
-    });
     for (const members of cards) {
       const lead = members[0]!;
       const companies = rankCompanies(liveLinks(members.map((m) => m.id)));
@@ -1351,8 +1503,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           const appMeta = sql(
             `SELECT j.company FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.id = ?`,
           ).get(primaryAppId) as { company: string } | undefined;
-          const skipDetail =
-            deps.toTask(lead).askReason?.detail?.trim() || lead.prompt;
+          const requirement = deps.toTask(lead).askReason?.eligibilityConflict?.requirement;
+          const skipDetail = [
+            "You skipped this job. Nestor didn’t send an application.",
+            ...(requirement ? [requirement] : []),
+          ].join(" ");
           entry.captureWhere("application_needs_you", "application_id = ?", [
             primaryAppId,
           ]);
@@ -1379,6 +1534,15 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         }
 
         if (answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER) {
+          // Use the set displayed on the button. A later arrival must not
+          // silently enlarge it, and work already handled stays handled.
+          const displayed = value.applicationIds && new Set(value.applicationIds);
+          const picks = eligibilityChoices()(lead.id).filter(
+            (row) => !displayed || displayed.has(row.applicationId),
+          );
+          if (!picks.some((row) => row.applicationId === primaryAppId)) {
+            throw new Error("This application is no longer waiting for confirmation.");
+          }
           const hasSettingsRow = Boolean(
             sql("SELECT 1 FROM profile_settings WHERE id = 1").get(),
           );
@@ -1395,14 +1559,18 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
                VALUES (1, 'always_apply')`,
             ).run();
           }
-          sql(
-            "UPDATE applications SET eligibility_conflict_confirmed = 1 WHERE id = ?",
-          ).run(primaryAppId);
-          queued += deps.resolve(lead, answer);
-          resolved += 1;
-          // Do NOT silently accept or queue other open eligibility-conflict
-          // confirmations for sibling jobs: this choice only confirms the
-          // selected job and updates the setting for future selected jobs.
+          for (const pick of picks) {
+            const task = pick.taskId === lead.id ? lead : deps.get(pick.taskId);
+            if (!task) continue;
+            entry.capture("applications", { id: pick.applicationId });
+            entry.capture("needs_you", { id: pick.taskId });
+            entry.capture("needs_you_drafts", { task_id: pick.taskId });
+            sql(
+              "UPDATE applications SET eligibility_conflict_confirmed = 1 WHERE id = ?",
+            ).run(pick.applicationId);
+            queued += deps.resolve(task, answer);
+            resolved++;
+          }
           store.notify({
             cause: "settings",
             stages: [],
@@ -1918,6 +2086,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
 
   return {
     triage,
+    withEligibilityChoice,
     answerProgress,
     dismissAnswerProgress,
     waitingQuestions,

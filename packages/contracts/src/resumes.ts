@@ -164,6 +164,7 @@ export const ShortlistedApplicationSchema = z.object({
    */
   status: z.enum([
     "applying",
+    "checking_receipt",
     "ready",
     "needs_you",
     "uncertain",

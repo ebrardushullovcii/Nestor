@@ -319,6 +319,11 @@ import {
   readEmployerPacingLimitFromSettings,
   resolvePacingAndCooldownExclusions,
 } from "./pacing-and-quota";
+import {
+  expectedApplicationSiteTarget,
+  mergeDeferredApplicationIds,
+  resolveSiteQueueExclusions,
+} from "./site-queue-scheduling";
 
 const WATCH_CLOSE_MS = 2_000;
 const WATCH_CLOSE_FOR_MS = 120_000;
@@ -1061,6 +1066,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       jobId: number;
       attempt: number;
       artifact: ApplicationResumeArtifact | null;
+      siteKey: string | null;
       hasOpenPress: () => boolean;
     }
   >();
@@ -1080,7 +1086,60 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     number,
     Promise<CheckUncertainSendResult>
   >();
+  const checkingUncertainSiteKeys = new Map<number, string | null>();
   const uncertainCheckControllers = new Map<number, AbortController>();
+  const workerCount = () => active.size + checkingUncertain.size;
+  let siteCooldownWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearSiteCooldownWake = () => {
+    if (siteCooldownWakeTimer) {
+      clearTimeout(siteCooldownWakeTimer);
+      siteCooldownWakeTimer = null;
+    }
+  };
+  const scheduleSiteCooldownWake = (nextWakeAt: number | null) => {
+    clearSiteCooldownWake();
+    if (stopped || nextWakeAt === null) return;
+    siteCooldownWakeTimer = setTimeout(
+      () => {
+        siteCooldownWakeTimer = null;
+        wake();
+      },
+      Math.min(2_147_483_647, Math.max(1, nextWakeAt - Date.now())),
+    );
+    siteCooldownWakeTimer.unref?.();
+  };
+  const occupiedSiteKeys = (): Set<string> => {
+    const keys = new Set<string>();
+    for (const state of activeRunState.values()) {
+      if (state.siteKey) keys.add(state.siteKey);
+    }
+    for (const key of checkingUncertainSiteKeys.values()) {
+      if (key) keys.add(key);
+    }
+    return keys;
+  };
+  const updateActiveSiteKey = (
+    id: number,
+    attempt: number,
+    nextSiteKey: string | null,
+  ) => {
+    const tracker = activeRunState.get(id);
+    if (!tracker || tracker.attempt !== attempt) return;
+    if (tracker.siteKey === nextSiteKey) return;
+    const previousSiteKey = tracker.siteKey;
+    tracker.siteKey = nextSiteKey;
+    if (previousSiteKey !== null) wake();
+  };
+  const updateUncertainCheckSiteKey = (
+    id: number,
+    nextSiteKey: string | null,
+  ) => {
+    if (!checkingUncertainSiteKeys.has(id)) return;
+    const previousSiteKey = checkingUncertainSiteKeys.get(id) ?? null;
+    if (previousSiteKey === nextSiteKey) return;
+    checkingUncertainSiteKeys.set(id, nextSiteKey);
+    if (previousSiteKey !== null) wake();
+  };
   // Read at each pump, so a Speed change applies to the next application.
   const capacity = () =>
     applicationPreparationConcurrency(
@@ -1117,7 +1176,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   // The queue pump sees the durable edit once the profile and answers settle.
   const factsRecheck = () => ({
     settledBy: Date.now() - APPLICATION_FACTS_QUIET_MS,
-    activeIds: active.keys(),
+    activeIds: [...active.keys()],
   });
   /**
    * Once the person's facts settle after a change, the model reviews every
@@ -1176,7 +1235,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         !activityControl.read().paused &&
         access().status() !== "blocked" &&
         !offline() &&
-        applications.hasClaimableWork(rejectedRequests, factsRecheck())
+        (applications.hasPendingReceiptCheck() ||
+          applications.hasClaimableWork(rejectedRequests, factsRecheck()))
       ) {
         return true;
       }
@@ -1295,7 +1355,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   /** Reads the platform's network state; while it is down, every running attempt saw it. */
   const noteConnectivity = (): boolean => {
     const down = offline();
-    if (down) for (const id of active.keys()) lostNetwork.add(id);
+    if (down) {
+      for (const [id, run] of activeRunState) {
+        lostNetwork.add(id);
+        // During the press the ledger can already be armed while the row
+        // still says Running. A quit now must not lose the need to check it.
+        if (run.hasOpenPress()) applications.scheduleReceiptCheck(id, run.attempt);
+      }
+    }
     return down;
   };
   /**
@@ -1337,8 +1404,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   }
   /** The check while the account refuses: one waiting application, claimed now. */
   const checkWithOneApplication = (): boolean => {
-    if (stopped || active.size > 0 || lastKnownPaused) return false;
+    if (stopped || workerCount() > 0 || lastKnownPaused) return false;
     const waitingRow =
+      applications.hasPendingReceiptCheck() ||
       retryRefusedApplications("oldest") ||
       (applications.hasClaimableWork(rejectedRequests, factsRecheck()) &&
         deps.aiClient.getStatus("apply").ready);
@@ -1957,6 +2025,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 askReason: {
                   kind: "no_source",
                   check: "eligibility_conflict_confirmation",
+                  eligibilityConflict: {
+                    kind: error.exclusionKind === "language" ? "language" : "place",
+                    requirement: error.postingResult.reason,
+                  },
                   detail: error.message,
                 },
               },
@@ -3324,6 +3396,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         "target_site",
         {
           ...facts,
+          onApplicationSiteKeyChange: (nextSiteKey) => {
+            updateActiveSiteKey(row.id, row.attempt, nextSiteKey);
+          },
           shouldRetainFailedApplicationPage,
           canReclaimWaitingPage,
           prepareApplicationForm: createApplyFormPreparer({
@@ -3601,6 +3676,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               });
               const receipt = "outcome" in sent ? sent.outcome : null;
               if (receipt) {
+                if (receipt.outcome === "outcome_uncertain" &&
+                    !isWaitingSendOutcome(receipt) && offline()) {
+                  lostNetwork.add(row.id);
+                  applications.scheduleReceiptCheck(row.id, row.attempt);
+                }
                 retainSend(receipt);
                 if (receipt.outcome === "submitted") {
                   persistConfirmedSubmissionDetails(receipt);
@@ -4712,6 +4792,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             askReason: {
               kind: "no_source",
               check: "eligibility_conflict_confirmation",
+              eligibilityConflict: conflict,
               detail:
                 sanitizedResult.detail?.trim() ||
                 `${conflict.requirement} (${conflict.applicantFact})`,
@@ -4720,9 +4801,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           { reuseAnswers: false, degradeOnConflict: true },
         );
       } else if (isDailyRun || eligibilityConflictPolicy === "skip") {
-        const conflictSkipReason =
-          sanitizedResult.detail?.trim() ||
-          `Skipped: ${conflict.requirement} (${conflict.applicantFact})`;
+        const conflictSkipReason = [
+          isDailyRun
+            ? "Daily skipped this job because of an eligibility requirement."
+            : "Your eligibility preference is set to skip this job.",
+          conflict.requirement,
+          conflict.applicantFact,
+        ].join(" ");
         if (
           !applications.skip(row.id, row.attempt, conflictSkipReason) &&
           current(row)
@@ -5410,6 +5495,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       url: new URL(pageUrl),
     });
     if (!applications.recordSubmission(row.id, attempt, receipt)) return false;
+    if (offline()) applications.scheduleReceiptCheck(row.id, attempt);
     waiting.delete(row.id);
     return true;
   }
@@ -5495,7 +5581,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         const row = applications.getApplication(id);
         if (
           !row ||
-          ["stopped", "failed", "submitted", "uncertain"].includes(row.state)
+          ["stopped", "skipped", "failed", "submitted", "uncertain"].includes(row.state)
         ) {
           await closePage(id, attempt);
           continue;
@@ -5529,6 +5615,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
   }
 
+  /** A receipt check uses a browser slot, but never claims another Apply attempt. */
+  function nextReceiptCheck(): ApplicationRow | null {
+    if (!applications.hasPendingReceiptCheck()) return null;
+    const occupied = occupiedSiteKeys();
+    for (const row of applications.pendingReceiptChecks()) {
+      if (active.has(row.id) || checkingUncertain.has(row.id)) continue;
+      const target = expectedApplicationSiteTarget(row, jobs.getJob(row.jobId), applications);
+      if (occupied.has(target.siteKey)) continue;
+      if (target.url && (browser.applicationSitePausedUntil?.(target.url) ?? 0) > Date.now()) continue;
+      return row;
+    }
+    return null;
+  }
+
   function wake(): void {
     if (stopped) return;
     void reviewWaitingForms();
@@ -5538,7 +5638,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
     pumping = withoutModelRequestYield(() =>
       (async () => {
-        while (!stopped && active.size < capacity() && !(await readPaused())) {
+        while (!stopped && workerCount() < capacity() && !(await readPaused())) {
+          if (stopped || workerCount() >= capacity()) break;
           // Access is unknown on launch. Prefer work already in the queue.
           // Otherwise one previously refused application can establish that
           // access is back. Leave the rest failed until a call succeeds.
@@ -5546,7 +5647,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             checkAccessOnStart = false;
             if (
               access().status() === "unknown" &&
-              active.size === 0 &&
+              workerCount() === 0 &&
+              !applications.hasPendingReceiptCheck() &&
               !applications.hasClaimableWork(rejectedRequests, factsRecheck())
             ) {
               retryRefusedApplications("oldest");
@@ -5557,41 +5659,59 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           if (access().status() === "blocked" && checksAllowed === 0) break;
           // No network: queued work waits for it instead of each failing.
           if (noteConnectivity()) break;
-          const deferredByPacing = await resolvePacingAndCooldownExclusions({
-            applications,
-            jobs,
-            activeIds: active.keys(),
-            readEmployerLimit: async () =>
-              readEmployerPacingLimitFromSettings(
-                (await deps.readInputs()).settings,
-              ),
-          });
-          if (stopped || active.size >= capacity() || (await readPaused()))
-            break;
-          if (!browserReady && deps.waitForBrowserReady) {
-            if (
-              !applications.hasClaimableWork(
-                rejectedRequests,
-                factsRecheck(),
-                deferredByPacing,
-              )
-            )
-              break;
-            await deps.waitForBrowserReady();
-            if (stopped || active.size >= capacity() || (await readPaused()))
-              break;
-            browserReady = true;
+          const pendingCheck = nextReceiptCheck();
+          if (pendingCheck) {
+            if (access().status() === "blocked") checksAllowed--;
+            void checkUncertainSend(pendingCheck.id).catch((error) => {
+              if (!stopped) onError(error);
+            });
+            continue;
           }
+          // An idle queue must not hydrate every form that still needs a person.
+          if (!applications.hasClaimableWork(rejectedRequests, factsRecheck())) {
+            clearSiteCooldownWake();
+            break;
+          }
+          let employerLimit: number | null = null;
+          try {
+            employerLimit = readEmployerPacingLimitFromSettings(
+              (await deps.readInputs()).settings,
+            );
+          } catch {
+            // A failed settings read is reported by the run itself.
+          }
+          if ((await readPaused()) || stopped || workerCount() >= capacity())
+            break;
           // Network or account access can change while loading settings or
           // starting the browser. Leave the attempt untouched until ready.
           if (noteConnectivity()) break;
           const checkingAccess = access().status() === "blocked";
           if (checkingAccess && checksAllowed === 0) break;
-          const row = applications.claimNext(
-            rejectedRequests,
-            factsRecheck(),
-            deferredByPacing,
-          );
+          // Use one cutoff and active set through the synchronous claim.
+          const recheck = factsRecheck();
+          const deferredByPacing = resolvePacingAndCooldownExclusions({
+            applications,
+            candidates: applications.claimableWork(rejectedRequests, recheck),
+            activeIds: recheck.activeIds,
+            employerLimit,
+          });
+          const sites = resolveSiteQueueExclusions({
+            applications,
+            candidates: applications.claimableWork(rejectedRequests, recheck, deferredByPacing),
+            occupiedSiteKeys: occupiedSiteKeys(),
+            sitePausedUntil: browser.applicationSitePausedUntil?.bind(browser),
+          });
+          scheduleSiteCooldownWake(sites.nextWakeAt);
+          const deferred = mergeDeferredApplicationIds(deferredByPacing, sites.deferred);
+          if (!browserReady && deps.waitForBrowserReady) {
+            if (!applications.hasClaimableWork(rejectedRequests, recheck, deferred))
+              break;
+            await deps.waitForBrowserReady();
+            browserReady = true;
+            // Sites, account access and connectivity may have changed meanwhile.
+            continue;
+          }
+          const row = applications.claimNext(rejectedRequests, recheck, deferred);
           if (!row) break;
           if (checkingAccess) checksAllowed--;
           void runClaimed(row, new AbortController());
@@ -5621,6 +5741,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       jobId: row.jobId,
       attempt: row.attempt,
       artifact: null,
+      siteKey: expectedApplicationSiteTarget(
+        row,
+        jobs.getJob(row.jobId),
+        applications,
+      ).siteKey,
       hasOpenPress: () => false,
     });
     notifyActivityChange();
@@ -5714,6 +5839,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
       .finally(() => {
         if (active.get(row.id) === controller) {
+          if (!stopped && !controller.signal.aborted &&
+              (lostNetwork.has(row.id) || offline()) &&
+              applications.getApplication(row.id)?.state === "uncertain") {
+            applications.scheduleReceiptCheck(row.id, row.attempt);
+          }
           active.delete(row.id);
           activeRunState.delete(row.id);
           lostNetwork.delete(row.id);
@@ -5938,6 +6068,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       wake();
     },
     stop() {
+      if (!stopped) noteConnectivity();
       stopped = true;
       browserReady = !deps.waitForBrowserReady;
       unsubscribe?.();
@@ -5948,6 +6079,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       unsubscribePersonSend = null;
       if (timer) clearInterval(timer);
       timer = null;
+      clearSiteCooldownWake();
       for (const [jobId, lease] of activeWriteLeases) {
         resumes.releaseWriteLease(jobId, lease);
       }
@@ -6076,17 +6208,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       }
       return reportSendByPerson(id, sent);
     },
-    checkUncertainSend(id: number): Promise<CheckUncertainSendResult> {
-      const pending = checkingUncertain.get(id);
-      if (pending) return pending;
-      const operation = runCheckUncertainSend(id).finally(() => {
-        checkingUncertain.delete(id);
-        notifyActivityChange();
-      });
-      checkingUncertain.set(id, operation);
-      notifyActivityChange();
-      return operation;
-    },
+    checkUncertainSend,
     /**
      * Stops one application. The caller says who stopped it, and the row
      * keeps that as its reason; without a cause the row records none.
@@ -6096,6 +6218,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       cause?: ApplicationStopCause,
     ): Promise<boolean> {
       const row = applications.getApplication(id);
+      if (row?.receiptCheckPending) {
+        uncertainCheckControllers.get(id)?.abort();
+        return applications.finishReceiptCheck(id, row.attempt);
+      }
       if (
         !row ||
         !(cause ? applications.stopByCause(id, cause) : applications.stop(id))
@@ -6316,6 +6442,40 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     });
   }
 
+  /** Manual checks and the reconnect worker share one investigation per row. */
+  function checkUncertainSend(id: number): Promise<CheckUncertainSendResult> {
+    const existing = checkingUncertain.get(id);
+    if (existing) return existing;
+    const row = applications.getApplication(id);
+    const controller = new AbortController();
+    uncertainCheckControllers.set(id, controller);
+    if (row) {
+      checkingUncertainSiteKeys.set(
+        id,
+        expectedApplicationSiteTarget(row, jobs.getJob(row.jobId), applications).siteKey,
+      );
+    }
+    const operation = runCheckUncertainSend(id, controller.signal).finally(() => {
+      try {
+        // A second outage, lost AI access or shutdown leaves the same check
+        // queued. Once investigated, any remaining doubt belongs in Needs you.
+        if (row?.receiptCheckPending && !controller.signal.aborted &&
+            !offline() && access().status() !== "blocked") {
+          applications.finishReceiptCheck(id, row.attempt);
+        }
+      } finally {
+        uncertainCheckControllers.delete(id);
+        checkingUncertainSiteKeys.delete(id);
+        checkingUncertain.delete(id);
+        notifyActivityChange();
+        wake();
+      }
+    });
+    checkingUncertain.set(id, operation);
+    notifyActivityChange();
+    return operation;
+  }
+
   /**
    * Verification-only AI pass for an uncertain send (ADR 0079).
    * Inspects the retained page / employer portal and signed-in mailbox (e.g.
@@ -6324,6 +6484,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
    */
   async function runCheckUncertainSend(
     id: number,
+    signal: AbortSignal,
   ): Promise<CheckUncertainSendResult> {
     const row = applications.getApplication(id);
     if (!row || row.state === "submitted" || row.submittedAt !== null) {
@@ -6540,6 +6701,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       },
     };
     const checkedReceipts = new Map<string, SubmissionOutcomeRecord>();
+    let investigations: NonNullable<ApplicationAttemptProgress["investigations"]> = [];
     let checkedReceipt: SubmissionOutcomeRecord | null = null;
     let checkedSummary: string | null = null;
     const retainCheckedReceipt = (receipt: SubmissionOutcomeRecord) => {
@@ -6548,9 +6710,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ...checkedReceipts.values(),
       ]);
     };
-    const controller = new AbortController();
-    uncertainCheckControllers.set(id, controller);
-    const { signal } = controller;
+    signal.throwIfAborted();
     const usageRecorder = createModelUsageRecorder();
     try {
       const result = await withModelUsageContext(
@@ -6566,6 +6726,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 "target_site",
                 {
                   ...facts,
+                  onApplicationSiteKeyChange: (nextSiteKey) => {
+                    updateUncertainCheckSiteKey(id, nextSiteKey);
+                  },
                   prepareApplicationForm: createApplyFormPreparer({
                     history: applications.history(),
                     relatedPostings: job.relatedPostings,
@@ -6580,6 +6743,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       .filter((send) => !isWaitingSendOutcome(send))
                       .map((send) => send.idempotencyKey),
                     receiptOnly: true,
+                    // Only the channel and outcome of a check go on its receipt.
+                    // Preserve the attempted form's original answers and uploads.
+                    saveAttemptProgress: (progress) => {
+                      if (progress.investigations) {
+                        investigations = progress.investigations.filter(
+                          (entry) => entry.channel !== "auxiliary_tab",
+                        );
+                      }
+                    },
                     readPriorSiteSendOutcomes: (siteOrigin) =>
                       readPriorSiteSendOutcomes(
                         deps.authorityRepository,
@@ -6692,6 +6864,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         kind: "employer_site_state" as const,
                         observedAt: at,
                         destination: destinationRecord,
+                        receiptCheck: {
+                          automatic: !!row.receiptCheckPending,
+                          investigations,
+                        },
                         artifactRefId: null,
                         summary: sanitizedEvidence,
                       };
@@ -6879,6 +7055,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ),
           ),
       );
+      signal.throwIfAborted();
       const recordedSummary = checkedSummary as string | null;
       const summary =
         recordedSummary?.trim() ||
@@ -6950,9 +7127,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         await browser
           .releaseApplicationPageBinding?.("target_site", checkKey)
           .catch(onError);
-      }
-      if (uncertainCheckControllers.get(id) === controller) {
-        uncertainCheckControllers.delete(id);
       }
     }
   }

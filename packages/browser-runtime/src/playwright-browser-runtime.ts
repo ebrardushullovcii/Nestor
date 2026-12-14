@@ -1571,6 +1571,14 @@ export function createBrowserAgentRuntime(
         }
         return;
       }
+      if (
+        recovery.saved.snapshot &&
+        recovery.saved.reason === null &&
+        JSON.stringify(recovery.saved.snapshot) === JSON.stringify(snapshot) &&
+        JSON.stringify(recovery.saved.attachments) ===
+          JSON.stringify(attachments)
+      )
+        return;
       // Keep recovery.snapshot unset while the page remains live; it marks an
       // evicted or cold-loaded form that must be restored before reuse.
       recovery.saved = {
@@ -1752,18 +1760,24 @@ export function createBrowserAgentRuntime(
       .catch(() => undefined);
   }
 
-  async function readPreparedPageMark(page: Page): Promise<string | null> {
+  async function readPreparedPageMark(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
     if (typeof page.evaluate !== "function") return null;
-    return withBrowserReadLiveness(page, () =>
-      page.evaluate((mark) => {
-        const value = (window as unknown as Record<string, unknown>)[mark];
-        if (typeof value === "string") return value;
-        try {
-          return window.sessionStorage.getItem(mark);
-        } catch {
-          return null;
-        }
-      }, PREPARED_PAGE_MARK),
+    return withBrowserReadLiveness(
+      page,
+      () =>
+        page.evaluate((mark) => {
+          const value = (window as unknown as Record<string, unknown>)[mark];
+          if (typeof value === "string") return value;
+          try {
+            return window.sessionStorage.getItem(mark);
+          } catch {
+            return null;
+          }
+        }, PREPARED_PAGE_MARK),
+      signal,
     ).catch(() => null);
   }
 
@@ -1865,19 +1879,37 @@ export function createBrowserAgentRuntime(
       .getOpenBrowser()
       .catch(() => null);
     if (!browser) return;
-    for (const context of browser.contexts()) {
-      for (const page of context.pages()) {
-        if (page.isClosed()) continue;
-        if ((await readPreparedPageMark(page)) !== key) continue;
-        preparedApplicationPages.set(key, page);
-        // The in-page half of the prepare-only guard lives in the tab and
-        // survived; its network half went with the old connection.
-        await ensurePrepareOnlyMutationGuard(page, false).catch(
-          () => undefined,
-        );
-        return;
+    const candidates = browser
+      .contexts()
+      .flatMap((context) => context.pages())
+      .filter((page) => !page.isClosed());
+    if (!candidates.length) return;
+    const probe = new AbortController();
+    const matched = await new Promise<Page | null>((resolve) => {
+      let remaining = candidates.length;
+      let settled = false;
+      for (const page of candidates) {
+        void readPreparedPageMark(page, probe.signal).then((mark) => {
+          if (settled) return;
+          if (mark === key) {
+            settled = true;
+            probe.abort();
+            resolve(page);
+            return;
+          }
+          remaining -= 1;
+          if (remaining === 0) {
+            settled = true;
+            resolve(null);
+          }
+        });
       }
-    }
+    });
+    if (!matched || matched.isClosed()) return;
+    preparedApplicationPages.set(key, matched);
+    // The in-page half of the prepare-only guard lives in the tab and
+    // survived; its network half went with the old connection.
+    await ensurePrepareOnlyMutationGuard(matched, false).catch(() => undefined);
   }
 
   /** Move only key-scoped recovery state; native ownership needs no CDP Page. */
@@ -3076,14 +3108,24 @@ export function createBrowserAgentRuntime(
           return false;
         }
         if (recovery.saved && preparedFormStore) {
-          recovery.saved = {
-            ...recovery.saved,
-            snapshot,
-            attachments: attachments ?? [],
-            reason: null,
-            savedAt: new Date().toISOString(),
-          };
-          await preparedFormStore.save(recovery.saved);
+          const nextAttachments = attachments ?? [];
+          const unchanged =
+            recovery.saved.snapshot !== null &&
+            recovery.saved.reason === null &&
+            JSON.stringify(recovery.saved.snapshot) ===
+              JSON.stringify(snapshot) &&
+            JSON.stringify(recovery.saved.attachments) ===
+              JSON.stringify(nextAttachments);
+          if (!unchanged) {
+            recovery.saved = {
+              ...recovery.saved,
+              snapshot,
+              attachments: nextAttachments,
+              reason: null,
+              savedAt: new Date().toISOString(),
+            };
+            await preparedFormStore.save(recovery.saved);
+          }
         }
         // The readback and save awaited: a Send, ownership move, or the person
         // may have taken the page since. Close it only if it is still free right now.
@@ -3370,6 +3412,9 @@ export function createBrowserAgentRuntime(
         }),
       );
     },
+    applicationSitePausedUntil(url: string): number | null {
+      return applicationPreparationScheduler.pausedUntil(url);
+    },
     executeApplicationFlow(
       source,
       input: ExecuteApplicationFlowInput,
@@ -3386,6 +3431,8 @@ export function createBrowserAgentRuntime(
         const preparationLease = await applicationPreparationScheduler.acquire(
           requestedUrl,
           options?.signal,
+          "normal",
+          input.onApplicationSiteKeyChange,
         );
         console.info(
           `[apply] timing application=${input.applicationPageBindingKey ?? "unbound"} stage=preparation_queue startedAt=${new Date(queuedAt).toISOString()} completedAt=${new Date().toISOString()} durationMs=${Date.now() - queuedAt}`,

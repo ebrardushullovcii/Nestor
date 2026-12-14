@@ -1007,6 +1007,8 @@ export function createWorkspaceProfileCopilotMethods(input: {
             searchPreferences: patched.searchPreferences,
             latestResumeImportRunId:
               currentSetupContext.latestResumeImportRun?.id ?? null,
+            latestResumeImportRunStatus:
+              currentSetupContext.latestResumeImportRun?.status ?? null,
             latestResumeImportReviewCandidates:
               refreshedLatestResumeImportReviewCandidates,
             persist: false,

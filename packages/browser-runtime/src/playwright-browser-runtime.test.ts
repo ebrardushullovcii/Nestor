@@ -5529,3 +5529,116 @@ test("Stop interrupts a pending CDP handshake without starting another attach", 
   expect(attach).toHaveBeenCalledOnce();
   expect(endpointReady).not.toHaveBeenCalled();
 });
+
+test("rebindPreparedApplicationPage matches a prepared tab without stalling behind an earlier held navigation", async () => {
+  const userDataDir = await mkdtemp(
+    join(tmpdir(), "nestor-browser-runtime-rebind-concurrent-"),
+  );
+  try {
+    const key = "application_site_b_attempt_1";
+    const heldStopCalls: string[] = [];
+    const heldPage = {
+      isClosed: () => false,
+      url: () => "about:blank",
+      on: vi.fn(),
+      off: vi.fn(),
+      once: vi.fn(),
+      context: () => ({}),
+      evaluate: vi.fn((fn: unknown) => {
+        if (String(fn).includes("window.stop")) {
+          heldStopCalls.push("stop");
+          return Promise.resolve(undefined);
+        }
+        return new Promise<never>(() => {});
+      }),
+    } as unknown as Page;
+    const bringToFront = vi.fn().mockResolvedValue(undefined);
+    const readyPage = {
+      isClosed: () => false,
+      url: () => "http://127.0.0.1:4100/b/form/b1",
+      on: vi.fn(),
+      off: vi.fn(),
+      once: vi.fn(),
+      bringToFront,
+      context: () => ({}),
+      evaluate: vi.fn(() => Promise.resolve(key)),
+    } as unknown as Page;
+    const openBrowser = {
+      isConnected: () => true,
+      contexts: () => [{ pages: () => [heldPage, readyPage] }],
+    } as unknown as Browser;
+
+    const { createBrowserAgentRuntime } = await import(
+      "./playwright-browser-runtime"
+    );
+
+    // Seed markedPreparedApplicationKeys by binding and then simulating CDP detach.
+    const initialPages: Page[] = [readyPage];
+    const initialContext = {
+      pages: () => initialPages,
+      newPage: vi.fn().mockResolvedValue(readyPage),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    const initialBrowser = {
+      isConnected: () => true,
+      contexts: () => [initialContext],
+    } as unknown as Browser;
+    let closeListener: (() => void) | undefined;
+    (readyPage.once as ReturnType<typeof vi.fn>).mockImplementation(
+      (event: string, listener: () => void) => {
+        if (event === "close") closeListener = listener;
+      },
+    );
+    const runtime = createBrowserAgentRuntime({
+      userDataDir,
+      browserHost: {
+        connect: vi.fn().mockResolvedValue(initialBrowser),
+        getOpenBrowser: vi.fn().mockResolvedValue(openBrowser),
+        close: vi.fn().mockResolvedValue(undefined),
+        assertAutomationSafe: vi.fn(),
+      },
+    });
+    const resumePath = join(userDataDir, "resume.pdf");
+    await writeFile(resumePath, "%PDF-1.4\n", "utf8");
+    await runtime.executeApplicationFlow("target_site", {
+      job: {
+        ...createTestJob(),
+        title: "Frontend Engineer",
+        company: "Elm Travel",
+        canonicalUrl: "http://127.0.0.1:4100/b/jobs/b1",
+        applicationUrl: readyPage.url(),
+      },
+      mode: "prepare_only",
+      profile: createTestProfile(),
+      settings: createTestSettings(),
+      resumeArtifact: { ...createTestResumeArtifact(), filePath: resumePath },
+      applicationPageBindingKey: key,
+      prepareApplicationForm: () =>
+        Promise.resolve(
+          ApplyExecutionResultSchema.parse({
+            state: "ready",
+            summary: "Ready",
+            detail: "Ready",
+            submittedAt: null,
+            outcome: null,
+            replay: { lastUrl: readyPage.url() },
+            nextActionLabel: "Send",
+          }),
+        ),
+    });
+
+    // Simulate CDP detach dropping the live Page map while keeping the mark.
+    closeListener?.();
+
+    const focused = await runtime.focusApplicationPageBinding!(
+      "target_site",
+      key,
+    );
+    expect(focused).toBe(true);
+    expect(bringToFront).toHaveBeenCalled();
+    expect(heldStopCalls).toEqual([]);
+  } finally {
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});

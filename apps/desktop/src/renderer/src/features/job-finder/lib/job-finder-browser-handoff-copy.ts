@@ -90,7 +90,7 @@ export const REOPEN_JOB_FINDER_BROWSER_ACTION = `Reopen ${JOB_FINDER_BROWSER_NAM
  * pending, and a failed check is reported beside it rather than by renaming
  * it.
  */
-export const CONFIRM_STEP_DONE_ACTION = "Check whether this step is done";
+export const CONFIRM_STEP_DONE_ACTION = "Check again";
 
 /** In-flight label for {@link CONFIRM_STEP_DONE_ACTION}. */
 export const CONFIRM_STEP_DONE_PENDING_LABEL = "Checking the application page…";

@@ -404,7 +404,7 @@ describe("done so far and sent", () => {
         evidence: [page],
         browserAction: { reason: "model_observed_outcome" },
       }),
-    ).toMatch(/^yes, the AI checked the page /u);
+    ).toMatch(/^yes, recorded by the AI /u);
     expect(
       sent({ evidence: [{ ...page, kind: "operator_confirmation" }] }),
     ).toMatch(/^yes, you confirmed /u);

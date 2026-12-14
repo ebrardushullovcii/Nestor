@@ -1,7 +1,28 @@
-import type { ApplicationDetails } from "@nestor/contracts";
+import type { ApplicationDetails, ReceiptCheck } from "@nestor/contracts";
+import { formatDate } from "@renderer/features/job-finder/lib/format-date";
 
 type Receipt = NonNullable<ApplicationDetails["receipt"]>;
 type Evidence = Receipt["evidence"][number];
+
+/** Name only channels the model recorded, never a tab it merely visited. */
+export function receiptCheckSource(check: ReceiptCheck): string {
+  const channels = new Set(check.investigations.map((entry) => entry.channel));
+  const mailbox = channels.has("mailbox");
+  const employer = channels.has("employer_site");
+  const source = employer && mailbox
+    ? "the employer’s site and your mailbox"
+    : employer
+      ? "the employer’s site"
+      : mailbox
+        ? "your mailbox"
+        : null;
+  const who = check.automatic ? "Automatic receipt check" : "Receipt check";
+  return source ? `${who} on ${source}` : who;
+}
+
+export function unclearReceiptCheck(check: ReceiptCheck): string {
+  return `${receiptCheckSource(check)} couldn’t confirm delivery.`;
+}
 
 /** Reason the ledger gives a confirmation the person reopened for checking. */
 export const REOPENED_FOR_CHECK = "reopened_for_check";
@@ -51,7 +72,11 @@ export function isReopenedForCheck(receipt: Receipt): boolean {
   );
 }
 
-/** Who checked, and how, for the receipt's timing line ("… Dec 13"). */
+/**
+ * Who recorded the outcome, for the receipt's timing line ("… Dec 13"). The
+ * AI's and the browser's records say who recorded them, not where they
+ * looked: the ledger does not store the page the AI read.
+ */
 export function receiptCheckedBy(receipt: Receipt): string {
   switch (receiptBasis(receipt)) {
     case "person":
@@ -65,17 +90,22 @@ export function receiptCheckedBy(receipt: Receipt): string {
     case "confirmation_artifact":
       return "confirmation saved";
     case "model":
-      return "the AI checked the page";
+      return "recorded by the AI";
     case "browser":
-      return "Nestor’s browser checked the page";
+      return "recorded by Nestor’s browser";
     case "page_note":
     case "none":
       return "recorded";
   }
 }
 
-/** Where a page note came from, without the scheme: `host/path`. */
-function pageAddress(entry: Evidence): string {
+/**
+ * The send destination an evidence entry was recorded against, without the
+ * scheme: `host/path`. It is where the application was sent, not the page
+ * the note was read from: the AI may have found its proof on a status page,
+ * in a mailbox or on another site, and the ledger does not store which.
+ */
+export function evidenceDestination(entry: Evidence): string {
   const host = entry.destination.origin.replace(
     /^[a-z][a-z0-9+.-]*:\/\//iu,
     "",
@@ -99,7 +129,8 @@ export function hasRecordedChecker(receipt: Receipt): boolean {
  * page note is a description of what was seen, not the employer speaking.
  * A note on the person's answer or reopen is Nestor's wording of what they
  * chose, not their own words; only text they typed is "Your note", and the
- * caller says when that is what it shows.
+ * caller says when that is what it shows. No label names a page: the entry's
+ * destination is where the application was sent (`evidenceDestination`).
  */
 export function evidenceSource(entry: Evidence, receipt: Receipt): string {
   switch (entry.kind) {
@@ -109,13 +140,42 @@ export function evidenceSource(entry: Evidence, receipt: Receipt): string {
       return "Saved confirmation";
     case "employer_site_state": {
       const basis = receiptBasis(receipt);
-      const who =
-        basis === "model"
-          ? "AI’s note"
-          : basis === "browser"
-            ? "Browser’s note"
-            : "Note";
-      return `${who} from ${pageAddress(entry)}`;
+      return basis === "model"
+        ? "AI’s note"
+        : basis === "browser"
+          ? "Browser’s note"
+          : "Recorded note";
     }
   }
+}
+
+const preciseTimeFormat = (() => {
+  let built: { formatter: Intl.DateTimeFormat; key: string } | null = null;
+  return (): Intl.DateTimeFormat => {
+    // Rebuilt when the device's time zone changes, like the shared formats.
+    const key = `${new Date(0).getTimezoneOffset()}|${new Date(962409600000).getTimezoneOffset()}`;
+    if (built?.key !== key)
+      built = {
+        formatter: new Intl.DateTimeFormat(undefined, {
+          hour: "numeric",
+          minute: "2-digit",
+          second: "2-digit",
+        }),
+        key,
+      };
+    return built.formatter;
+  };
+})();
+
+/**
+ * A ledger moment to the second ("Dec 14, 12:19:35 AM"), for Send history,
+ * where one send's records are often written within the same minute.
+ */
+export function formatReceiptMoment(iso: string | null): string {
+  const day = formatDate(iso);
+  if (!iso || !day) return "";
+  const time = preciseTimeFormat()
+    .format(new Date(iso))
+    .replace(/\s/gu, "\u00a0");
+  return `${day}, ${time}`;
 }

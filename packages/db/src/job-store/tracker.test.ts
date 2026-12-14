@@ -193,6 +193,7 @@ describe("applications tracker", () => {
         (r) => r.work === "uncertain" && r.status === "applying",
       ),
     ).toBe(true);
+    expect(active.rows.every((row) => row.attemptedAt === at)).toBe(true);
     expect(tracker.selectedIds({ filter: filters, except: [] })).toEqual(
       expect.arrayContaining(active.rows.map((r) => r.id)),
     );
@@ -331,6 +332,69 @@ describe("applications tracker", () => {
     expect(row.work).toBeNull();
     expect(store.getJob(ids[0]!)?.stage).toBe("applied");
     expect(tracker.counts()).toMatchObject({ applying: 1, applied: 1 });
+  });
+
+  it("counts a pending receipt check as work and keeps the send uncertain until the check ends", () => {
+    const { store, tracker, send } = sent(2);
+    const apps = createApplicationStore(store);
+    const resumes = createResumeStore(store);
+    const shortlist = JobFilterSchema.parse({ stage: "resume" });
+    const scheduled = apps.claimNext()!;
+    const other = apps.claimNext()!;
+    const { id, attempt, jobId } = scheduled;
+    expect(apps.scheduleReceiptCheck(id, attempt + 1)).toBe(false);
+    expect(apps.beginSubmission(id, attempt)).toBe(true);
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(true);
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(false);
+    expect(apps.hasPendingReceiptCheck()).toBe(false);
+    apps.submissionUnknown(id, attempt);
+    expect(apps.beginSubmission(other.id, other.attempt)).toBe(true);
+    apps.submissionUnknown(other.id, other.attempt);
+
+    expect(apps.pendingReceiptChecks().map((row) => row.id)).toEqual([id]);
+    expect(apps.getSendReview(id)?.uncertainCount).toBe(1);
+    expect(apps.getApplication(id)).toMatchObject({
+      receiptCheckPending: true,
+      state: "uncertain",
+    });
+    expect(tracker.counts()).toMatchObject({ applying: 1, needs_you: 1 });
+    expect(tracker.list({ statuses: ["applying"] }).rows).toMatchObject([
+      { id: jobId, receiptCheckPending: true, work: "uncertain" },
+    ]);
+    expect(tracker.list({ statuses: ["needs_you"] }).rows).toMatchObject([
+      { id: other.jobId },
+    ]);
+    expect(apps.listApplications({ state: "uncertain" }).rows).toMatchObject([
+      { id: other.id },
+    ]);
+    expect(apps.needsYou.counts().applicationActions).toBe(1);
+    expect(resumes.statusCounts(shortlist)).toMatchObject({
+      checking_receipt: 1,
+      uncertain: 1,
+    });
+    expect(
+      store.listJobs({ ...shortlist, shortlistStatus: "checking_receipt" }).rows,
+    ).toMatchObject([{ id: jobId }]);
+
+    expect(apps.finishReceiptCheck(id, attempt + 1)).toBe(false);
+    expect(apps.hasPendingReceiptCheck()).toBe(true);
+    expect(apps.finishReceiptCheck(id, attempt)).toBe(true);
+    expect(apps.hasPendingReceiptCheck()).toBe(false);
+    expect(apps.needsYou.counts().applicationActions).toBe(2);
+    expect(tracker.counts()).toMatchObject({ applying: 0, needs_you: 2 });
+    const afterCheck = resumes.statusCounts(shortlist);
+    expect(afterCheck.checking_receipt ?? 0).toBe(0);
+    expect(afterCheck.uncertain).toBe(2);
+
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(true);
+    send([jobId]);
+    expect(apps.scheduleReceiptCheck(id, attempt)).toBe(false);
+    // Reopening the same receipt later must not revive the interrupted check.
+    store.sql(
+      "UPDATE applications SET state='uncertain', submitted_at=NULL WHERE id=?",
+    ).run(id);
+    expect(apps.hasPendingReceiptCheck()).toBe(false);
+    expect(apps.needsYou.counts().applicationActions).toBe(2);
   });
 
   it("keeps a recoverable account pause active in the tracker and Shortlisted until Stop", () => {

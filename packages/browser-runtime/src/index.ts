@@ -26,6 +26,7 @@ export {
 export {
   applicationSiteKey,
   applicationPreparationConcurrency,
+  createApplicationPreparationScheduler,
 } from "./application-preparation-scheduler";
 
 export {

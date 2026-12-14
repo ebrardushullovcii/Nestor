@@ -31,6 +31,7 @@ import {
 } from "./apply-send-outcome";
 import {
   ApplicationApplyModeSchema,
+  ReceiptCheckSchema,
   SubmissionOutcomeRecordSchema,
 } from "./application-authority";
 
@@ -132,6 +133,10 @@ export const ApplicationRowSchema = z.object({
   resumeApprovalRequired: z.boolean().optional(),
   /** Number of unresolved presses for this application in the review queue. */
   uncertainSendCount: z.number().int().positive().optional(),
+  /** The original send awaits an automatic, verification-only receipt check. */
+  receiptCheckPending: z.boolean().optional(),
+  /** Latest investigation shown on the unresolved delivery card. */
+  receiptCheck: ReceiptCheckSchema.optional(),
   attempt: z.number().int().nonnegative(),
   queuedAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -418,6 +423,14 @@ export {
 
 export const NeedsYouTaskSchema = z.object({
   askReason: ApplicationQuestionAskReasonSchema.optional(),
+  /** The exact picks offered by Always, including this job first. */
+  eligibilityContinuation: z
+    .object({
+      applicationIds: z.array(z.number().int().positive()).min(1),
+      companies: z.array(z.string()),
+      ready: z.number().int().nonnegative(),
+    })
+    .optional(),
   id: z.number().int().positive(),
   kind: NeedsYouKindSchema,
   key: z.string().min(1),
@@ -508,10 +521,19 @@ export const NeedsYouCountsSchema = z.object({
   mfa: z.number().int().nonnegative(),
   other: z.number().int().nonnegative().default(0),
   saved: z.number().int().nonnegative(),
+  /**
+   * Workbench cards, parked items left out: a question one answer covers is
+   * one card however many items (and applications) it links.
+   */
+  cards: z.number().int().nonnegative().optional(),
+  /** Distinct applications those cards hold up. */
+  blocked: z.number().int().nonnegative().optional(),
 });
 export type NeedsYouCounts = z.infer<typeof NeedsYouCountsSchema>;
 /** Unfiltered Workbench totals. Parked items stay in All items and the
- * application list supplies the ready and uncertain rows separately. */
+ * application list supplies the ready and uncertain rows separately.
+ * `total` counts what the person acts on: Workbench cards plus ready or
+ * uncertain applications; `activeTasks` keeps the raw unparked items. */
 export function needsYouWorkload(counts: NeedsYouCounts) {
   const parked = counts.parked ?? 0;
   const applicationActions = counts.applicationActions ?? 0;
@@ -522,11 +544,14 @@ export function needsYouWorkload(counts: NeedsYouCounts) {
     counts.mfa +
     counts.other -
     parked;
+  const cards = counts.cards ?? activeTasks;
   return {
     activeTasks,
+    cards,
+    blocked: counts.blocked ?? null,
     parked,
     applicationActions,
-    total: activeTasks + applicationActions,
+    total: cards + applicationActions,
   };
 }
 export const NeedsYouPageSchema = z.object({
@@ -898,7 +923,9 @@ export function formatEligibilityConflictConfirmPrompt(conflict: {
 }): string {
   const requirement = conflict.requirement.trim();
   const applicantFact = conflict.applicantFact?.trim();
-  return applicantFact
-    ? `This job states an eligibility requirement that conflicts with your profile: ${requirement} (your profile: ${applicantFact}). Apply anyway? Nestor will still answer the employer accurately using your real details.`
-    : `This job states an eligibility requirement that conflicts with your profile: ${requirement}. Apply anyway? Nestor will still answer the employer accurately using your real details.`;
+  return [
+    requirement,
+    ...(applicantFact ? [applicantFact] : []),
+    "Apply anyway? Nestor will still answer the employer accurately.",
+  ].join("\n");
 }

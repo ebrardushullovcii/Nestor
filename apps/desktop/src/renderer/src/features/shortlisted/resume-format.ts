@@ -182,6 +182,7 @@ const APPLICATION_BADGE: Record<
   { label: string; tone: BadgeTone }
 > = {
   applying: { label: "Applying…", tone: APPLICATION_WORK_TONE.running },
+  checking_receipt: { label: "Receipt check", tone: APPLICATION_WORK_TONE.running },
   ready: { label: "Ready to send", tone: APPLICATION_WORK_TONE.ready },
   needs_you: { label: "Needs you", tone: APPLICATION_WORK_TONE.needs_you },
   // Sent, but Apply could not confirm it: the same words Applications uses.

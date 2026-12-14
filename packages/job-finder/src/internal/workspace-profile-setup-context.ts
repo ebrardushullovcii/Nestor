@@ -298,6 +298,7 @@ export function createWorkspaceProfileSetupContextHelpers(ctx: ProfileContext) {
       profile,
       searchPreferences,
       latestResumeImportRunId: latestResumeImportRun?.id ?? null,
+      latestResumeImportRunStatus: latestResumeImportRun?.status ?? null,
       latestResumeImportReviewCandidates,
     });
     const syncedImportState =

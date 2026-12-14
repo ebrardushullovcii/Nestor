@@ -9,6 +9,7 @@ import type {
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { applyFailureLine } from "@renderer/features/applications/apply-failure";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 import { describeError, useWaitingApplication } from "./task-pane";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { OwnBrowserFinish } from "./own-browser-finish";
@@ -75,7 +76,7 @@ export function PageGroup(props: {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-medium">
           {group.waiting
-            ? `Blocking ${plural(group.waiting, "queued job", "queued jobs")} at ${group.label}`
+            ? `${plural(group.waiting, "application", "applications")} waiting at ${group.label}`
             : group.label}
         </h3>
         {antiBot.length > 1 ? (
@@ -291,7 +292,7 @@ function PageStep(props: {
         <div className="grid min-w-0 flex-1 gap-1">
           <h4 className="font-medium">{title}</h4>
           {!onlyFailures && task.prompt.trim() ? (
-            <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
+            <p className="whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
               {handoffText(task.prompt, record)}
             </p>
           ) : null}
@@ -382,7 +383,7 @@ function PageStep(props: {
               ? "Check queued"
               : working === "check" || sourceCheck === "checking" || accessCheck
                 ? "Checking…"
-                : "Done — check now"}
+                : CONFIRM_STEP_DONE_ACTION}
           </Button>
         )}
         <Button
@@ -449,7 +450,7 @@ function PageStep(props: {
                 ? "Use Nestor to review the page. Finish in your browser, then record the result here."
                 : props.openInNestor === false
                   ? "This step is no longer open in Nestor. Any sign-in you finished stays kept on this device — you can reopen this page here."
-                  : "Opened in Nestor's browser. Use Hide (not Close browser) to step back without losing the form, return from the Browser button at the top, then press Done — check now.")}
+                  : `Opened in Nestor’s browser. Use Hide to keep the form open. Return with the Browser button at the top, then press “${CONFIRM_STEP_DONE_ACTION}”.`)}
         </p>
       ) : null}
     </article>

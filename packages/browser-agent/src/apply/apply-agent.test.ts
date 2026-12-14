@@ -17770,6 +17770,87 @@ test("excludes job-board search-box noise from reviewFilled and rewrites interna
   );
 });
 
+test("records only sources the model cited, including when it adapted a value", async () => {
+  const field = (index: number, label: string): RawApplyControl => ({
+    ...nameControl(),
+    index,
+    id: `f${index}`,
+    name: `f${index}`,
+    label,
+    value: "",
+  });
+  const source = page({
+    controls: [
+      field(0, "Full name"),
+      field(1, "Name on your badge"),
+      field(2, "Is pay gross or net?"),
+      field(3, "Anything else?"),
+    ],
+  });
+  const input = config(source);
+  input.sources.reusableAnswers = [
+    CandidateReusableAnswerSchema.parse({
+      id: "form_answer_7",
+      label: "Pay basis",
+      question: "Is the pay range gross or net?",
+      answer: "Net (after tax)",
+    }),
+  ];
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "type",
+        args: {
+          ref: "c0",
+          text: "Robin Ashford",
+          storedFactId: "profile.fullName",
+        },
+      },
+      {
+        name: "type",
+        args: {
+          ref: "c1",
+          text: "R. Ashford",
+          storedFactId: "profile.fullName",
+        },
+      },
+      {
+        name: "type",
+        args: {
+          ref: "c2",
+          text: "Net (after tax)",
+          storedFactId: "answerLibrary.form_answer_7",
+        },
+      },
+      { name: "type", args: { ref: "c3", text: "Robin Ashford" } },
+      done,
+    ]),
+  );
+
+  expect(
+    (result.reviewFilled ?? result.filled).map(({ label, answer }) => [
+      label,
+      answer.sourceId,
+      answer.sourceKind,
+      answer.provenanceLabel,
+    ]),
+  ).toEqual([
+    ["Full name", "profile.fullName", "profile", "your name"],
+    // The actual badge text can differ from the name it was based on.
+    ["Name on your badge", "profile.fullName", "profile", "your name"],
+    [
+      "Is pay gross or net?",
+      "answerLibrary.form_answer_7",
+      "answer_library",
+      'your saved answer "Is the pay range gross or net?"',
+    ],
+    // No named source: the profile value is never matched in afterwards.
+    ["Anything else?", "chosen.c3", "generated", "chosen for this application"],
+  ]);
+});
+
 test("review-hardening edge cases: unrecognized OWA webmail stays isolated, abandoned aux tab cannot steal primary receipt, redirected/CV-only unlinked aux tabs recover, failed-send deferred rejections flush, and chip-only confirms keep clean progress", async () => {
   const cvBytes = new TextEncoder().encode("%PDF-1.4\nhardening-cv");
   const cvSha = createHash("sha256").update(cvBytes).digest("hex");
@@ -20472,4 +20553,71 @@ test("finish validates sameAsTaskId collisions with settledQuestionIds/consolida
     factKey: "salary_expectation_eur",
     sameAsTaskId: 52,
   });
+});
+
+test("fill_fields reuses the fresh post-write observation between consecutive entries instead of double-observing", async () => {
+  const values: Record<string, string> = { c0: "", c1: "", c2: "" };
+  const makePage = (): RawApplyPage =>
+    page({
+      url: "https://apply.example.test/jobs/batch-observe",
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "first_name",
+          name: "first_name",
+          label: "First name",
+          value: values.c0 ?? "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "last_name",
+          name: "last_name",
+          label: "Last name",
+          value: values.c1 ?? "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          id: "city",
+          name: "city",
+          label: "City",
+          value: values.c2 ?? "",
+        },
+      ],
+    });
+  const input = config(makePage());
+  const observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(makePage(), "2026-12-14T00:00:00.000Z"),
+    ),
+  );
+  input.hands = {
+    ...input.hands,
+    observe,
+    fillText: vi.fn((ref: string, text: string) => {
+      values[ref] = text;
+      return Promise.resolve({ ok: true as const, observedValue: text });
+    }),
+  };
+  const client = model([
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          { tool: "type", ref: "c0", text: "Robin" },
+          { tool: "type", ref: "c1", text: "Ashford" },
+          { tool: "type", ref: "c2", text: "Austin" },
+        ],
+      },
+    },
+    done,
+  ]);
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("prepared");
+  expect(values).toEqual({ c0: "Robin", c1: "Ashford", c2: "Austin" });
+  // Initial page read (1) + entry 0 pre-write observe (1) + 3 post-write observes (3) = 5,
+  // avoiding the 2 redundant back-to-back pre-write observes on entries 1 and 2 (which made 7).
+  expect(observe).toHaveBeenCalledTimes(5);
 });

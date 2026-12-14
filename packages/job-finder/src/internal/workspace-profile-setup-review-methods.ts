@@ -447,6 +447,7 @@ export function createWorkspaceProfileSetupReviewMethods(input: {
       searchPreferences: nextSearchPreferences,
       latestResumeImportRunId:
         currentSetupContext.latestResumeImportRun?.id ?? null,
+      latestResumeImportRunStatus: resolvedRun()?.status ?? null,
       latestResumeImportReviewCandidates: nextCandidates.filter(
         (candidate) =>
           candidate.resolution === "needs_review" ||

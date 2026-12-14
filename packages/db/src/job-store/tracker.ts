@@ -1,4 +1,5 @@
 import {
+  APPLICATION_NOT_SENT_BY_PERSON,
   AddTrackerEventInputSchema,
   TRACKER_STATUS_LABEL,
   TrackerFilterSchema,
@@ -25,6 +26,7 @@ import { randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 
 import { applicationSendReviews, reviewQueue } from "./application-send-review";
+import { RECEIPT_CHECK_PENDING } from "./application-schema";
 import { invalidateEmployerFits } from "./applications";
 import type { JobStore } from "./job-store";
 import { toIso, toTextMatch } from "./job-list";
@@ -51,6 +53,7 @@ type RowRecord = {
   work: TrackerRow["work"];
   work_error: string | null;
   resume_approval_required: number;
+  receipt_check_pending: number;
 };
 
 type EventRecord = {
@@ -70,6 +73,7 @@ const ROW_COLUMNS = `a.id AS application_id, t.job_id, j.title, j.company, j.loc
   t.applied_at, t.next_at, t.next_title, t.archived_at,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error,
+  ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
 /**
@@ -111,7 +115,7 @@ const parseTime = (value: string | null | undefined) =>
 /** The same read-only bucket drives every page, selection and counter. */
 const APPLY_BUCKET = `CASE
   WHEN a.id IN (SELECT value FROM json_each(?)) THEN 'needs_you'
-  WHEN ${APPLICATION_AWAITS_AI} THEN 'applying'
+  WHEN ${RECEIPT_CHECK_PENDING} OR ${APPLICATION_AWAITS_AI} THEN 'applying'
   WHEN t.status = 'not_sent' OR a.state IN ('stopped', 'uncertain')
     OR (a.state = 'failed' AND a.disposition IS NULL)
     OR a.posting_closed = 1 OR a.disposition = 'skipped' THEN 'not_sent'
@@ -255,6 +259,12 @@ export function createTrackerStore(store: JobStore) {
         review?.receipt?.outcome === "not_submitted" &&
         (row.work === "uncertain" ||
           (row.work === "blocked" && row.status === "not_sent"));
+      // Keep sorting by the latest status change. A correction never changes
+      // the date of the earlier send that the person is checking.
+      const attemptedAt =
+        uncertain || row.work_error === APPLICATION_NOT_SENT_BY_PERSON
+          ? review?.receipt?.attemptedAt
+          : undefined;
       return {
         id: row.job_id,
         title: row.title,
@@ -262,6 +272,8 @@ export function createTrackerStore(store: JobStore) {
         location: row.location,
         status: uncertain ? "applying" : settled ? "not_sent" : row.status,
         statusAt: toIso(row.status_at),
+        ...(attemptedAt ? { attemptedAt } : {}),
+        ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
         work: uncertain ? "uncertain" : settled ? "stopped" : row.work,
         workError: settled ? null : row.work_error,
         ...(!uncertain && !settled && row.resume_approval_required

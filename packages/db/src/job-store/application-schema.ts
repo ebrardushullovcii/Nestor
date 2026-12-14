@@ -148,6 +148,11 @@ export function migrateSiteQuotaCooldowns(db: DatabaseSync): void {
   `);
 }
 
+/** The send remains uncertain in the ledger until its receipt is resolved. */
+export const RECEIPT_CHECK_PENDING = `(a.state = 'uncertain' AND a.id IN (
+  SELECT application_id FROM application_receipt_checks
+))`;
+
 export const APPLICATION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS applications (
   posting_closed INTEGER NOT NULL DEFAULT 0,
@@ -195,6 +200,21 @@ CREATE TABLE IF NOT EXISTS applications (
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_queue ON applications(state, queued_at, id);
+
+-- Only an outage during this particular send schedules a check. A later
+-- reopening of an old receipt must never inherit its previous check.
+CREATE TABLE IF NOT EXISTS application_receipt_checks (
+  application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS applications_receipt_check_done
+AFTER UPDATE OF state, attempt, submitted_at, posting_closed, disposition ON applications
+WHEN OLD.state IN ('running','submitting','uncertain') AND (
+  NEW.attempt <> OLD.attempt OR NEW.state NOT IN ('running','submitting','uncertain')
+  OR NEW.submitted_at IS NOT NULL OR NEW.posting_closed <> 0 OR NEW.disposition IS NOT NULL
+) BEGIN
+  DELETE FROM application_receipt_checks WHERE application_id = NEW.id;
+END;
 
 -- Persist the latest edit so a restart during the quiet period keeps the work.
 CREATE TABLE IF NOT EXISTS application_facts_revision (

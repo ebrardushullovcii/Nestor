@@ -821,7 +821,7 @@ describe("BrowserPeek application check results", () => {
     render(<BrowserPeek onOpenApplication={open} onOpenNeed={openNeed} />);
     const click = async () =>
       fireEvent.click(
-        await screen.findByRole("button", { name: "Done — check now" }),
+        await screen.findByRole("button", { name: "Check again" }),
       );
     const update = (ids: number[] | null = [51]) => act(() => changed({ ids }));
     const reclaimed = { ...openPage, tabs: bound.tabs, revision: 6 };
@@ -854,7 +854,7 @@ describe("BrowserPeek application check results", () => {
     });
     act(() => f.emit(f.reclaimed));
     expect(screen.getByText("Checking application…")).toBeTruthy();
-    expect(screen.queryByText("Done — check now")).toBeNull();
+    expect(screen.queryByText("Check again")).toBeNull();
     done.resolve(true);
     await waitFor(() =>
       expect(f.applicationsForJobs).toHaveBeenCalledExactlyOnceWith({
@@ -912,7 +912,7 @@ describe("BrowserPeek application check results", () => {
     };
     act(() => f.emit(source));
     f.run.mockResolvedValueOnce(true);
-    fireEvent.click(await screen.findByRole("button", { name: "Done — check now" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
     await waitFor(() => expect(f.run).toHaveBeenCalledWith("retry_need", { id: 89 }));
     act(() =>
       f.emit({
@@ -935,7 +935,7 @@ describe("BrowserPeek application check results", () => {
       attention: { ...attention, detail: "This site still needs you to sign in." },
     }));
     expect(screen.getByText(/still needs you to sign in/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Done — check now" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Check again" }).hasAttribute("disabled")).toBe(false);
     expect(screen.queryByText(/Checking this site/)).toBeNull();
   });
 
@@ -955,7 +955,7 @@ describe("BrowserPeek application check results", () => {
     };
     act(() => f.emit(source));
     expect(screen.queryByText("Checking application…")).toBeNull();
-    expect(screen.getByText("Done — check now")).toBeTruthy();
+    expect(screen.getByText("Check again")).toBeTruthy();
     f.applicationsForJobs.mockResolvedValue([{ ...f.row, state: "ready" }]);
     act(() => f.emit({ ...f.reclaimed, revision: 8 }));
     await screen.findByText("Ready to review");
@@ -972,7 +972,7 @@ describe("BrowserPeek application check results", () => {
     await screen.findByText(/no longer waiting/);
     expect(f.command).not.toHaveBeenCalled();
     expect(f.run).toHaveBeenCalledExactlyOnceWith("get_need", { id: 78 });
-    expect(screen.queryByText("Done — check now")).toBeNull();
+    expect(screen.queryByText("Check again")).toBeNull();
   });
 
   it("keeps a queue claim pending, then lets the person retry the still-bound step", async () => {
@@ -984,12 +984,12 @@ describe("BrowserPeek application check results", () => {
       .mockResolvedValueOnce({ ...f.need, checkPending: true });
     await f.click();
     await waitFor(() => expect(f.run).toHaveBeenCalledTimes(3));
-    expect(screen.queryByText("Done — check now")).toBeNull();
+    expect(screen.queryByText("Check again")).toBeNull();
     f.update();
     await screen.findByText(/Finish the step on this page/);
     f.run.mockRejectedValueOnce(new Error("Connection lost"));
     await f.click();
-    await screen.findByText("Done — check now");
+    await screen.findByText("Check again");
     expect(screen.queryByText("Application submitted")).toBeNull();
   });
 
@@ -1039,7 +1039,7 @@ describe("BrowserPeek application check results", () => {
     });
     expect(f.command).not.toHaveBeenCalled();
     expect(f.run).toHaveBeenCalledOnce();
-    expect(screen.getByText("Done — check now")).toBeTruthy();
+    expect(screen.getByText("Check again")).toBeTruthy();
   });
 
   it("never borrows status from another application when the row is missing or a read fails", async () => {
@@ -1084,7 +1084,7 @@ describe("BrowserPeek application check results", () => {
   );
 });
 
-describe("BrowserPeek Done — check now handback bar", () => {
+describe("BrowserPeek Check again handback bar", () => {
   it("checks the bound task after a redirect, preserves another held form and keeps a failed check retryable", async () => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -1125,7 +1125,7 @@ describe("BrowserPeek Done — check now handback bar", () => {
     try {
       render(<BrowserPeek hasUnresolvedAttention={false} />);
       const done = await screen.findByRole("button", {
-        name: "Done — check now",
+        name: "Check again",
       });
       expect(screen.getByText(/Engineer · Lantern/)).toBeTruthy();
       fireEvent.click(done);
@@ -1151,7 +1151,7 @@ describe("BrowserPeek Done — check now handback bar", () => {
       expect(
         screen.queryByText(/Nestor is checking this application/),
       ).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Done — check now" }));
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       await waitFor(() =>
         expect(run).toHaveBeenLastCalledWith("retry_need", { id: 93 }),
       );
@@ -1166,7 +1166,7 @@ describe("BrowserPeek Done — check now handback bar", () => {
     }
   });
 
-  it("resumes held automation before checking matching Needs you tasks (including scope.siteOrigin) and keeps Done — check now reachable", async () => {
+  it("resumes held automation before checking matching Needs you tasks (including scope.siteOrigin) and keeps Check again reachable", async () => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -1258,7 +1258,7 @@ describe("BrowserPeek Done — check now handback bar", () => {
     try {
       render(<BrowserPeek hasUnresolvedAttention />);
       const doneButton = await screen.findByRole("button", {
-        name: "Done — check now",
+        name: "Check again",
       });
       expect(doneButton.hasAttribute("data-browser-done-check-now")).toBe(true);
       fireEvent.click(doneButton);
@@ -1281,7 +1281,7 @@ describe("BrowserPeek Done — check now handback bar", () => {
       ).toBeTruthy();
       // Button stays 1-click reachable even while feedback text is shown.
       expect(
-        screen.getByRole("button", { name: "Done — check now" }),
+        screen.getByRole("button", { name: "Check again" }),
       ).toBeTruthy();
     } finally {
       cleanup();
@@ -1390,7 +1390,7 @@ describe("BrowserPeek Done — check now handback bar", () => {
     try {
       render(<BrowserPeek hasUnresolvedAttention />);
       const doneButton = await screen.findByRole("button", {
-        name: "Done — check now",
+        name: "Check again",
       });
       fireEvent.click(doneButton);
       await waitFor(() => {

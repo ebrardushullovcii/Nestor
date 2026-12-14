@@ -1,4 +1,5 @@
 import type { ApplicationDetails, NeedsYouTask } from "@nestor/contracts";
+import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 
 import { formProgress } from "./form-progress";
 import { receiptCheckedBy } from "./receipt-basis";
@@ -120,8 +121,8 @@ export function taskAction(
   if (options.promptInBody) {
     const detail = accessDetail ? sentence(accessDetail) : "";
     if (detail && detail !== sentence(prompt))
-      return `${summary}. ${detail} Then press “Check again”${options.onApplication ? here : ""}.`;
-    return `${summary}, then press “Check again”${options.onApplication ? here : ""}.`;
+      return `${summary}. ${detail} Then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
+    return `${summary}, then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
   }
   const reason = [sentence(prompt), accessDetail ? sentence(accessDetail) : ""]
     .filter((part, index, parts) => part && parts.indexOf(part) === index)
@@ -132,7 +133,7 @@ export function taskAction(
       : task.kind === "mfa"
         ? "Enter the verification code in the browser."
         : "Finish this step on the site in the browser.";
-  return `${reason || fallback} Then press “Check again”${options.onApplication ? here : ""}.`;
+  return `${reason || fallback} Then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
 }
 
 /** Where the person acts: the item's site when it names one, else the employer. */

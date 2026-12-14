@@ -37,6 +37,7 @@ export {
   normalizeSharedMemoryCandidates,
   promoteGroundedSharedMemoryCandidates,
 } from "./resume-import-shared-memory-candidates";
+import { anchorImportedRecordsToSavedRecords } from "./resume-import-saved-record-anchor";
 import {
   validateResumeImportSourceCandidate,
   splitImportedRole,
@@ -48,6 +49,7 @@ import {
   PROFILE_PLACEHOLDER_SUMMARY,
 } from "./workspace-defaults";
 import {
+  deriveResumeNameParts,
   findResumeImportIdentityConflicts,
   isLikelyPersonName as isLikelyPersonNameFromIdentity,
 } from "./resume-identity";
@@ -2016,20 +2018,6 @@ function isStrongLiteralIdentityCandidate(
   );
 }
 
-function getDerivedNameParts(fullName: string): {
-  firstName: string | null;
-  middleName: string | null;
-  lastName: string | null;
-} {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-
-  return {
-    firstName: parts[0] ?? null,
-    middleName: parts.length > 2 ? parts.slice(1, -1).join(" ") : null,
-    lastName: parts.length > 1 ? (parts[parts.length - 1] ?? null) : null,
-  };
-}
-
 function isLikelyLocationValue(value: string): boolean {
   const cleaned = value
     .trim()
@@ -3159,7 +3147,19 @@ function resolveRedundantFreshStartNamePartCandidates(
     return [...candidates];
   }
 
-  const derivedNameParts = getDerivedNameParts(autoAppliedFullName.value);
+  const appliedPart = (key: "firstName" | "lastName") => {
+    const value = candidates.find(
+      (candidate) =>
+        candidate.target.section === "identity" &&
+        candidate.target.key === key &&
+        candidate.resolution === "auto_applied",
+    )?.value;
+    return typeof value === "string" ? value : null;
+  };
+  const derivedNameParts = deriveResumeNameParts(autoAppliedFullName.value, {
+    firstName: appliedPart("firstName"),
+    lastName: appliedPart("lastName"),
+  });
 
   return candidates.map((candidate) => {
     if (
@@ -3741,10 +3741,9 @@ export function reconcileCandidates(
     ),
     bundle,
   );
-  const reconciled = resolveCandidatesAlreadyAppliedInRun(
+  const reconciled = anchorImportedRecordsToSavedRecords(
     profile,
-    searchPreferences,
-    promoted,
+    resolveCandidatesAlreadyAppliedInRun(profile, searchPreferences, promoted),
   );
   if (!differentPersonConflict) {
     return reconciled;

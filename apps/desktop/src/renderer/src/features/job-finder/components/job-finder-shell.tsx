@@ -106,7 +106,10 @@ interface JobFinderShellProps {
   platform: "darwin" | "linux" | "win32";
   /** Jobs per stage in the job store, for the list badges. */
   stageCounts?: JobStageCounts | null;
+  /** Needs you cards (a question one answer covers is one) and applications to act on. */
   needsYouCount?: number;
+  /** Applications those cards hold up; null until read. */
+  needsYouBlocked?: number | null;
   /** Settings and setup state read at launch. */
   startupContext?: LaunchContext | null;
 }
@@ -480,6 +483,7 @@ export function JobFinderShell({
   platform,
   stageCounts = null,
   needsYouCount = 0,
+  needsYouBlocked = null,
   startupContext = null,
 }: JobFinderShellProps) {
   const settings = startupContext?.settings ?? {};
@@ -1130,7 +1134,11 @@ export function JobFinderShell({
                   needsYouActive && HEADER_TOOL_ACTIVE_CLASS,
                 )}
                 onClick={() => handleScreenChange("actions")}
-                title={`Needs you: ${needsYouBadge} unresolved`}
+                title={`Needs you: ${needsYouBadge} unresolved${
+                  needsYouBadge > 0 && needsYouBlocked
+                    ? ` · ${needsYouBlocked.toLocaleString()} ${needsYouBlocked === 1 ? "application" : "applications"} waiting`
+                    : ""
+                }`}
                 type="button"
               >
                 {/* The count follows the label in the button's row, so

@@ -17,6 +17,7 @@ import { toIso } from "./job-list";
 import { STILL_FROM_MOVE } from "./job-moves";
 import { resumeStatusDetail } from "./resumes";
 import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
+import { RECEIPT_CHECK_PENDING } from "./application-schema";
 
 /** Finished work stays in Activity this long. */
 const FINISHED_FOR_MS = 86_400_000;
@@ -105,12 +106,14 @@ export function createActivityStore(store: JobStore) {
       });
       const applications = (
         sql(
-          `SELECT a.id, a.job_id, j.title, j.company, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state, a.updated_at, a.error
+          `SELECT a.id, a.job_id, j.title, j.company, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state, a.updated_at, a.error,
+            ${RECEIPT_CHECK_PENDING} AS receipt_check_pending
            FROM applications a JOIN jobs j ON j.id = a.job_id
            WHERE (a.state IN ('queued', 'running', 'submitting') AND NOT (${APPLICATION_AWAITS_APPROVAL}))
+              OR ${RECEIPT_CHECK_PENDING}
               OR ((a.state IN ('ready', 'submitted', 'stopped', 'failed', 'uncertain') OR a.disposition='blocked')
                   AND a.updated_at >= ?)
-           ORDER BY a.state IN ('queued', 'running', 'submitting') DESC, a.updated_at DESC
+           ORDER BY (a.state IN ('queued', 'running', 'submitting') OR ${RECEIPT_CHECK_PENDING}) DESC, a.updated_at DESC
            LIMIT ${LIMIT}`,
         ).all(since) as {
           id: number;
@@ -118,12 +121,14 @@ export function createActivityStore(store: JobStore) {
           title: string;
           company: string;
           state: ApplicationWorkState;
+          receipt_check_pending: number;
           updated_at: number;
           error: string | null;
         }[]
       ).map(
         (row): ActivityApplication => ({
           id: row.id,
+          ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
           jobId: row.job_id,
           title: row.title,
           company: row.company,
@@ -139,7 +144,8 @@ export function createActivityStore(store: JobStore) {
           SELECT error FROM resumes WHERE state IN ('queued', 'writing')
           UNION ALL
           SELECT a.error FROM applications a JOIN jobs j ON j.id=a.job_id
-          WHERE a.state IN ('queued', 'running', 'submitting') AND NOT (${APPLICATION_AWAITS_APPROVAL})
+          WHERE (a.state IN ('queued', 'running', 'submitting') AND NOT (${APPLICATION_AWAITS_APPROVAL}))
+            OR ${RECEIPT_CHECK_PENDING}
         )
         SELECT COUNT(*) - COUNT(CASE WHEN error = ?1 THEN 1 END) AS running,
                COUNT(CASE WHEN error = ?1 THEN 1 END) AS parked

@@ -1,4 +1,5 @@
 import { buildProfileSetupReviewItems } from "../../internal/profile-setup-review-items";
+import { isFinishedResumeImportRunStatus } from "../../internal/profile-workspace-state";
 import { guardResumeEditor } from "../resume-command-receipts";
 import type { AssistantPersonalState } from "../store-reads";
 import { findBulletsOnTwoCards } from "@nestor/ai-providers";
@@ -389,6 +390,11 @@ function setupReadiness(snapshot: AssistantPersonalState) {
     candidates: snapshot.latestResumeImportReviewCandidates,
     documentBundle: snapshot.latestResumeImportBundle,
     now: snapshot.generatedAt,
+    currentRunId: isFinishedResumeImportRunStatus(
+      snapshot.latestResumeImportRun?.status,
+    )
+      ? (snapshot.latestResumeImportRun?.id ?? null)
+      : null,
   })
     .filter(isProfileSetupFinishBlockingReviewItem)
     .map((item) => ({

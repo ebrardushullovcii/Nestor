@@ -152,7 +152,7 @@ export function isQuietAppliedRow(
  */
 export function describeSince(
   row: Pick<TrackerRow, "status" | "work" | "statusAt"> &
-    Partial<Pick<TrackerRow, "workError" | "resumeApprovalRequired">>,
+    Partial<Pick<TrackerRow, "attemptedAt" | "workError" | "resumeApprovalRequired">>,
 ): string {
   const day = formatDate(row.statusAt);
   if (row.status !== "applying" && row.status !== "not_sent")
@@ -164,6 +164,9 @@ export function describeSince(
   switch (work) {
     case "failed":
     case "uncertain":
+      if (row.attemptedAt) return `Tried ${formatDate(row.attemptedAt)}`;
+      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) return `Marked not sent ${day}`;
+      if (work === "uncertain") return `Since ${day}`;
       return `Tried ${day}`;
     case "skipped":
       return `Checked ${day}`;
@@ -219,7 +222,7 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
 
 export function describeStatus(
   row: Pick<TrackerRow, "status" | "work"> &
-    Partial<Pick<TrackerRow, "workError" | "resumeApprovalRequired">>,
+    Partial<Pick<TrackerRow, "workError" | "resumeApprovalRequired" | "receiptCheckPending">>,
 ): {
   label: string;
   tone: BadgeTone;
@@ -229,6 +232,8 @@ export function describeStatus(
       state: row.work,
       error: row.workError,
     });
+    if (work === "uncertain" && row.receiptCheckPending)
+      return { label: "Receipt check", tone: "active" };
     if (work === "queued" && row.resumeApprovalRequired)
       return { label: "Needs resume approval", tone: "warning" };
     const paused = work === "failed" && aiAccessWait(row.workError);
@@ -329,7 +334,7 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
  */
 export function describeNext(
   row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle"> &
-    Partial<Pick<TrackerRow, "workError" | "statusAt" | "archivedAt" | "resumeApprovalRequired">>,
+    Partial<Pick<TrackerRow, "workError" | "statusAt" | "archivedAt" | "resumeApprovalRequired" | "receiptCheckPending">>,
   now = Date.now(),
 ): { text: string; act: boolean } | null {
   if (row.nextAt)
@@ -345,6 +350,8 @@ export function describeNext(
       state: row.work,
       error: row.workError,
     });
+    if (work === "uncertain" && row.receiptCheckPending)
+      return { text: "Nestor checks delivery automatically", act: false };
     if (work === "queued" && row.resumeApprovalRequired)
       return { text: "Review in Shortlisted", act: true };
     const paused = work === "failed" && aiAccessWait(row.workError);

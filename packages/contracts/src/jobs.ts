@@ -68,7 +68,7 @@ export type SavedJobReview = z.infer<typeof SavedJobReviewSchema>;
 
 export const ShortlistStatusSchema = z.enum([
   "can_apply", "needs_approval", "approved_ready", "resume_ready", "on_demand", "ready", "needs_you", "uncertain",
-  "applying", "apply_paused", "apply_failed", "not_sent", "stopped", "writing", "paused", "waiting",
+  "applying", "checking_receipt", "apply_paused", "apply_failed", "not_sent", "stopped", "writing", "paused", "waiting",
   "ai_access", "write_failed", "unverified", "place", "person_exclusion", "mismatch", "closed", "not_a_listing",
 ]);
 export type ShortlistStatus = z.infer<typeof ShortlistStatusSchema>;

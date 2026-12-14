@@ -41,6 +41,7 @@ import {
   shouldPreferCandidateOverExistingValue,
 } from "./resume-import-reconciliation";
 import { normalizeText, uniqueStrings } from "./shared";
+import { deriveResumeNameParts } from "./resume-identity";
 
 type ResolvedResumeImportSelection = {
   scalarFields: Partial<
@@ -788,18 +789,7 @@ function mergeResolvedSelectionIntoWorkspace(
   const currentLocation =
     selection.scalarFields.currentLocation ?? profile.currentLocation;
   const fullName = selection.scalarFields.fullName ?? profile.fullName;
-  const [derivedFirstName, ...remainingNameParts] =
-    typeof fullName === "string"
-      ? fullName.trim().split(/\s+/).filter(Boolean)
-      : [];
-  const derivedLastName =
-    remainingNameParts.length > 0
-      ? remainingNameParts[remainingNameParts.length - 1]
-      : null;
-  const derivedMiddleName =
-    remainingNameParts.length > 1
-      ? remainingNameParts.slice(0, -1).join(" ")
-      : null;
+  const name = deriveResumeNameParts(fullName, selection.scalarFields);
   // An unrelated later stage must not parse the old display line again.
   // A blank region can be the correct value, as in "Rotterdam, NL".
   const locationParts = parseLocationParts(selection.scalarFields.currentLocation);
@@ -928,21 +918,17 @@ function mergeResolvedSelectionIntoWorkspace(
   return {
     profile: CandidateProfileSchema.parse({
       ...profile,
-      firstName:
-        selection.scalarFields.firstName ??
-        (selection.scalarFields.fullName
-          ? (derivedFirstName ?? profile.firstName)
-          : profile.firstName),
-      lastName:
-        selection.scalarFields.lastName ??
-        (selection.scalarFields.fullName
-          ? (derivedLastName ?? profile.lastName)
-          : profile.lastName),
+      firstName: selection.scalarFields.fullName
+        ? name.firstName
+        : (selection.scalarFields.firstName ?? profile.firstName),
+      lastName: selection.scalarFields.fullName
+        ? name.lastName
+        : (selection.scalarFields.lastName ?? profile.lastName),
       middleName:
         selection.scalarFields.middleName !== undefined
           ? selection.scalarFields.middleName
           : selection.scalarFields.fullName
-            ? derivedMiddleName
+            ? name.middleName
             : profile.middleName,
       fullName,
       headline: selection.scalarFields.headline ?? profile.headline,

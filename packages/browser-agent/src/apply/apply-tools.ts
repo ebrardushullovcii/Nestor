@@ -20,7 +20,7 @@ const GROUNDED_IN_PARAMETER = {
 const STORED_FACT_PARAMETER = {
   type: "string",
   description:
-    "Optional provenance: the id from the stored-fact catalog that informed this answer. You may format, calculate, combine and write answers without an exact source binding.",
+    "Pass the stored fact or saved answer ID you used, including for name and email. The record shows this source alongside what you entered, even when you format, calculate, combine or adapt values. Omit it for answers you chose without a stored source.",
 };
 const NEEDS_YOU_FACT_LINK_PROPERTIES = {
   answerScope: {

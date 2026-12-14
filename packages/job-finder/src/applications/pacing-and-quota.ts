@@ -6,8 +6,10 @@ import {
   normalizeEmployerKey,
   type SiteQuotaCooldown,
 } from "@nestor/contracts";
-import type { ApplicationStore } from "@nestor/db/applications";
-import type { JobStore } from "@nestor/db/job-store";
+import type {
+  ApplicationStore,
+  ClaimableApplication,
+} from "@nestor/db/applications";
 
 export function formatEmployerPacingPauseReason(
   company: string,
@@ -40,26 +42,16 @@ function findMatchingCooldownForRow(
   return null;
 }
 
-export async function resolvePacingAndCooldownExclusions(input: {
+export function resolvePacingAndCooldownExclusions(input: {
   applications: ApplicationStore;
-  jobs: JobStore;
+  candidates: Iterable<ClaimableApplication>;
   activeIds: Iterable<number>;
-  readEmployerLimit: () => Promise<number | null>;
-}): Promise<Set<number>> {
-  const { applications, jobs, activeIds, readEmployerLimit } = input;
+  employerLimit: number | null;
+}): Set<number> {
+  const { applications, candidates, activeIds, employerLimit } = input;
   const deferred = new Set<number>();
-  const queued = applications.listWorkInState("queued");
-  const needsYou = applications.listWorkInState("needs_you");
-  if (queued.length === 0 && needsYou.length === 0) return deferred;
-
   const activeCooldowns = applications.listActiveSiteQuotaCooldowns();
-
-  let employerLimit: number | null = null;
-  try {
-    employerLimit = await readEmployerLimit();
-  } catch {
-    employerLimit = null;
-  }
+  if (activeCooldowns.length === 0 && employerLimit === null) return deferred;
 
   const inFlightAutonomousByEmployer = new Map<string, number>();
   if (employerLimit !== null) {
@@ -75,129 +67,56 @@ export async function resolvePacingAndCooldownExclusions(input: {
     }
   }
 
-  const pacingCache = new Map<
-    string,
-    ReturnType<typeof applications.countEmployerApplicationsInWindow>
-  >();
-  const readPacing = (company: string, key: string) => {
-    let cached = pacingCache.get(key);
-    if (!cached) {
-      cached = applications.countEmployerApplicationsInWindow(company);
-      pacingCache.set(key, cached);
-    }
-    return cached;
-  };
-
-  for (const row of queued) {
-    if (applications.isPersonSend(row.id)) continue;
-    const bulkQueued = applications.isQueuedInBulk(row.id);
+  const recent = employerLimit === null ? null : applications.recentEmployerOutcomes();
+  // Finish reading the SQLite cursor before a pause changes any queued rows.
+  for (const row of Array.from(candidates)) {
+    if (row.personSend) continue;
+    const bulkQueued = row.queuedInBulk === 1;
 
     if (activeCooldowns.length > 0) {
-      const job = jobs.getJob(row.jobId);
-      const targetOrigin = job
-        ? (URL.parse(applicationPageUrl(job))?.origin ?? null)
-        : null;
-      const candidateOrigins = [
-        ...(targetOrigin ? [targetOrigin] : []),
-        ...applications.originsForApplications([row.id]),
-      ];
+      const targetOrigin = URL.parse(applicationPageUrl(row))?.origin;
       const cooldown = findMatchingCooldownForRow(
         activeCooldowns,
-        candidateOrigins,
+        [
+          ...(targetOrigin ? [targetOrigin] : []),
+          ...applications.originsForApplications([row.id]),
+        ],
         row.company,
       );
-      if (
-        cooldown &&
-        (bulkQueued ||
-          Date.parse(row.queuedAt) <= Date.parse(cooldown.recordedAt))
-      ) {
-        applications.pauseQueuedForSiteQuota(
-          cooldown.origin,
-          formatSiteQuotaPauseReason(cooldown),
-          {
-            scope: cooldown.scope,
-            employerKey: cooldown.employerKey,
-          },
-        );
+      if (cooldown && (bulkQueued || row.queuedAt <= Date.parse(cooldown.recordedAt))) {
+        if (row.state === "queued") {
+          applications.pauseQueuedForSiteQuota(
+            cooldown.origin,
+            formatSiteQuotaPauseReason(cooldown),
+            { scope: cooldown.scope, employerKey: cooldown.employerKey },
+          );
+        }
         deferred.add(row.id);
         continue;
       }
     }
 
-    if (employerLimit !== null) {
-      const employerKey = normalizeEmployerKey(row.company);
-      if (!employerKey) continue;
-      const pacing = readPacing(row.company, employerKey);
-      if (
-        pacing.submittedCount >= employerLimit ||
-        (bulkQueued && pacing.totalCount >= employerLimit)
-      ) {
+    if (employerLimit === null) continue;
+    const key = normalizeEmployerKey(row.company);
+    if (!key) continue;
+    const { submittedCount = 0, totalCount = 0 } = recent?.get(key) ?? {};
+    if (submittedCount >= employerLimit || (bulkQueued && totalCount >= employerLimit)) {
+      if (row.state === "queued") {
         applications.pauseQueuedForEmployerPacing(
           row.company,
           formatEmployerPacingPauseReason(row.company, employerLimit),
-          { bulkOnly: pacing.submittedCount < employerLimit },
+          { bulkOnly: submittedCount < employerLimit },
         );
-        deferred.add(row.id);
-        continue;
       }
-      if (
-        bulkQueued &&
-        row.mode === "autonomous_submit" &&
-        pacing.totalCount +
-          (inFlightAutonomousByEmployer.get(employerKey) ?? 0) >=
-          employerLimit
-      ) {
-        deferred.add(row.id);
-      }
+      deferred.add(row.id);
+    } else if (
+      bulkQueued &&
+      row.mode === "autonomous_submit" &&
+      totalCount + (inFlightAutonomousByEmployer.get(key) ?? 0) >= employerLimit
+    ) {
+      deferred.add(row.id);
     }
   }
-
-  for (const row of needsYou) {
-    if (applications.isPersonSend(row.id)) continue;
-    const bulkQueued = applications.isQueuedInBulk(row.id);
-
-    if (activeCooldowns.length > 0) {
-      const job = jobs.getJob(row.jobId);
-      const targetOrigin = job
-        ? (URL.parse(applicationPageUrl(job))?.origin ?? null)
-        : null;
-      const candidateOrigins = [
-        ...(targetOrigin ? [targetOrigin] : []),
-        ...applications.originsForApplications([row.id]),
-      ];
-      const cooldown = findMatchingCooldownForRow(
-        activeCooldowns,
-        candidateOrigins,
-        row.company,
-      );
-      if (
-        cooldown &&
-        (bulkQueued ||
-          Date.parse(row.queuedAt) <= Date.parse(cooldown.recordedAt))
-      ) {
-        deferred.add(row.id);
-        continue;
-      }
-    }
-
-    if (employerLimit !== null) {
-      const employerKey = normalizeEmployerKey(row.company);
-      if (!employerKey) continue;
-      const pacing = readPacing(row.company, employerKey);
-      if (
-        pacing.submittedCount >= employerLimit ||
-        (bulkQueued && pacing.totalCount >= employerLimit) ||
-        (bulkQueued &&
-          row.mode === "autonomous_submit" &&
-          pacing.totalCount +
-            (inFlightAutonomousByEmployer.get(employerKey) ?? 0) >=
-            employerLimit)
-      ) {
-        deferred.add(row.id);
-      }
-    }
-  }
-
   return deferred;
 }
 

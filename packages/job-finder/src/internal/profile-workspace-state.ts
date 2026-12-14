@@ -8,6 +8,7 @@ import {
   type JobSearchPreferences,
   type ProfileSetupState,
   type ResumeImportFieldCandidate,
+  type ResumeImportRunStatus,
   type ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
 
@@ -76,6 +77,13 @@ export async function readCurrentResumeImportRun(
     : newest;
 }
 
+/** An import that has finished reading: its open suggestions are current. */
+export function isFinishedResumeImportRunStatus(
+  status: ResumeImportRunStatus | null | undefined,
+): boolean {
+  return status === "review_ready" || status === "applied";
+}
+
 export function summarizeReviewCandidates(
   candidates: readonly ResumeImportFieldCandidate[],
 ): ResumeImportFieldCandidateSummary[] {
@@ -107,6 +115,8 @@ export async function deriveAndPersistProfileSetupState(
     searchPreferences: JobSearchPreferences;
     persistedState: ProfileSetupState;
     latestResumeImportRunId?: string | null;
+    /** Its status: a finished import's suggestions replace earlier ones. */
+    latestResumeImportRunStatus?: ResumeImportRunStatus | null;
     latestResumeImportReviewCandidates?: readonly ResumeImportFieldCandidate[];
     persist?: boolean;
   },
@@ -145,6 +155,11 @@ export async function deriveAndPersistProfileSetupState(
       profile: input.profile,
       candidates: reviewCandidates,
       searchPreferences: input.searchPreferences,
+      currentRunId: isFinishedResumeImportRunStatus(
+        input.latestResumeImportRunStatus,
+      )
+        ? (input.latestResumeImportRunId ?? null)
+        : null,
     }),
   });
   // Search history can complete only an in-progress, otherwise ready setup.
@@ -226,6 +241,7 @@ export async function landProfileSetupAfterImport(
     profile,
     searchPreferences: rawSearchPreferences,
     latestResumeImportRunId,
+    latestResumeImportRunStatus: latestRun?.status ?? null,
     persist: false,
   });
   const landingStep =
@@ -244,5 +260,6 @@ export async function landProfileSetupAfterImport(
     profile,
     searchPreferences: rawSearchPreferences,
     latestResumeImportRunId,
+    latestResumeImportRunStatus: latestRun?.status ?? null,
   });
 }

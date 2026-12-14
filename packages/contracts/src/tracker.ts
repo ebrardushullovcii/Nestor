@@ -140,6 +140,9 @@ export const TrackerRowSchema = z.object({
   location: z.string(),
   status: TrackerStatusSchema,
   statusAt: z.string(),
+  /** The original send time can predate a later correction or status change. */
+  attemptedAt: z.string().optional(),
+  receiptCheckPending: z.boolean().optional(),
   /** Apply's step while `applying` or `not_sent`; null once sent or when added by hand. */
   work: ApplicationWorkStateSchema.nullable(),
   workError: z.string().nullable(),

@@ -887,7 +887,7 @@ it.each(["page", "account"])("distinguishes a failed page from an automatic acco
   ).toBeTruthy();
 });
 
-it.each(["before", "after"])(
+it.each(["before", "after", "lost receipt"])(
   "says an application queued offline waits for a connection (offline %s Apply)",
   async (when) => {
     approveOriginalResumesForTests(store, ids);
@@ -924,8 +924,9 @@ it.each(["before", "after"])(
       });
       if (when === "before") goOffline();
       fireEvent.click(within(pane).getByRole("button", { name: "Apply" }));
-      if (when === "after") {
+      if (when !== "before") {
         await screen.findByText("Applying to 1 job");
+        if (when === "lost receipt") act(() => { applications.claimNext(); });
         goOffline();
       }
       expect(
@@ -933,6 +934,18 @@ it.each(["before", "after"])(
       ).toBeTruthy();
       expect(screen.getByText("Apply continues when you reconnect.")).toBeTruthy();
       expect(screen.queryByText("Applying to 1 job")).toBeNull();
+      if (when === "lost receipt") {
+        const row = applications.forJobs([ids[0]!])[0]!;
+        act(() => {
+          expect(applications.beginSubmission(row.id, row.attempt)).toBe(true);
+          applications.submissionUnknown(row.id, row.attempt);
+        });
+        await waitFor(() =>
+          expect(screen.queryByText("Apply continues when you reconnect.")).toBeNull(),
+        );
+        expect(applications.getApplication(row.id)?.state).toBe("uncertain");
+        return;
+      }
       expect(applications.forJobs([ids[0]!])[0]?.state).toBe("queued");
 
       // Back online, the wait is over and the notice leaves.

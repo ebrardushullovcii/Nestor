@@ -16,6 +16,7 @@ import {
 
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
+import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { createResumeStore } from "./resumes";
 import { APPLICATION_AWAITS_APPROVAL, SHORTLIST_STATUS } from "./shortlist-status";
 import { createTrackerStore } from "./tracker";
@@ -239,7 +240,9 @@ export function createHomeStore(store: JobStore) {
           ),
         },
         needsYou: {
-          questions: withoutHandoffs("question"),
+          // As the Workbench shows them: one per answer card, so a
+          // question that several forms ask is one to answer.
+          questions: readNeedsYouWorkload(store).questionCards,
           signIns: withoutHandoffs("sign_in"),
           signInSites: signInSites(),
           checks: withoutHandoffs("captcha") + withoutHandoffs("mfa"),

@@ -166,6 +166,32 @@ export function createPacingAndQuotaMethods(
       return row?.queued_in_bulk === 1;
     },
 
+    /** One history read for the whole queue, irrespective of employer count. */
+    recentEmployerOutcomes(now = Date.now()) {
+      const cutoff = now - EMPLOYER_PACING_WINDOW_MS;
+      const rows = sql(
+        `SELECT j.company, a.state, COUNT(*) AS n
+         FROM applications a JOIN jobs j ON j.id = a.job_id
+         WHERE (a.state = 'submitted' AND COALESCE(a.submitted_at, a.updated_at) >= ?)
+            OR (a.state = 'uncertain' AND a.updated_at >= ?)
+         GROUP BY j.company, a.state`,
+      ).iterate(cutoff, cutoff) as Iterable<{
+        company: string;
+        state: "submitted" | "uncertain";
+        n: number;
+      }>;
+      const counts = new Map<string, { submittedCount: number; totalCount: number }>();
+      for (const row of rows) {
+        const key = normalizeEmployerKey(row.company);
+        if (!key) continue;
+        const count = counts.get(key) ?? { submittedCount: 0, totalCount: 0 };
+        if (row.state === "submitted") count.submittedCount += row.n;
+        count.totalCount += row.n;
+        counts.set(key, count);
+      }
+      return counts;
+    },
+
     countEmployerApplicationsInWindow(
       company: string,
       windowMs: number = EMPLOYER_PACING_WINDOW_MS,

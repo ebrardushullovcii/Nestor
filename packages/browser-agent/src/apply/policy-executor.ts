@@ -17,6 +17,7 @@ import type {
   ApplyWriteResult,
 } from "@nestor/contracts";
 import { meaningHash, meaningTargetHash } from "./answer-meaning";
+import { storedFacts } from "./application-facts";
 import { inferActionKind, normalizeSignal } from "./control-classification";
 import {
   formatBoundedOfferedOptions,
@@ -60,6 +61,8 @@ export function createApplyGuardState(
 }
 export interface ApplyExecutorDeps {
   seenObservation?: ApplyFormObservation;
+  /** True only when `seenObservation` came from an immediately preceding `observe()` with no intervening browser work. */
+  reuseSeenObservation?: boolean;
   config: ApplyAgentConfig;
   now: () => Date;
   guardState: ApplyGuardState;
@@ -265,6 +268,41 @@ export function buildPendingQuestion(input: {
     ...(note ? { note } : {}),
     submittedAnswer: null,
     status: "detected",
+  };
+}
+
+/** The record's phrase for a value the model entered without a stored source. */
+const CHOSEN_ANSWER_SOURCE = "chosen for this application";
+
+/**
+ * Resolve the source the model cited. The value on the page is recorded
+ * separately, since a source can be adapted or combined with other facts.
+ */
+function citedStoredSource(
+  config: ApplyAgentConfig,
+  sourceId: string,
+): Pick<ApplyAnswer, "sourceKind" | "provenanceLabel"> | null {
+  if (
+    !sourceId.startsWith("profile.") &&
+    !sourceId.startsWith("answerLibrary.")
+  )
+    return null;
+  const fact = storedFacts(config.sources, {
+    payDisclosed: config.authority.salaryDisclosure === "answer_from_profile",
+  }).find((entry) => entry.sourceId === sourceId);
+  if (!fact) return null;
+  const saved =
+    fact.sourceKind === "answer_library"
+      ? config.sources.reusableAnswers.find(
+          (answer) => `answerLibrary.${answer.id}` === sourceId,
+        )
+      : undefined;
+  return {
+    sourceKind: fact.sourceKind,
+    // The same words the review uses when a grounding note names this answer.
+    provenanceLabel: saved
+      ? `your saved answer "${saved.question}"`
+      : fact.provenanceLabel,
   };
 }
 
@@ -528,7 +566,13 @@ export async function executeApplyProposal(
         : {}),
       forPerson: proposal.forPerson ?? [],
     };
-  const observation = await config.hands.observe();
+  const observation =
+    deps.reuseSeenObservation &&
+    deps.seenObservation &&
+    proposal.tool !== "observe" &&
+    proposal.tool !== "submit_application"
+      ? deps.seenObservation
+      : await config.hands.observe();
   const failed = (
     reason: string,
     uploadFailed = false,
@@ -961,9 +1005,6 @@ export async function executeApplyProposal(
         progress: true,
       };
     const sourceId = proposal.storedFactId ?? `chosen.${control.ref}`;
-    const saved = config.sources.reusableAnswers.find(
-      (a) => `answerLibrary.${a.id}` === sourceId,
-    );
     if (proposal.tool === "set_checkbox" && observedControl) {
       value =
         control.kind === "radio"
@@ -977,26 +1018,22 @@ export async function executeApplyProposal(
     const savedAnswersById = new Map(
       config.sources.reusableAnswers.map((a) => [a.id, a.question]),
     );
-    const provenanceLabel = saved
-      ? `your saved answer "${saved.question}"`
-      : "chosen for this application";
+    const entered =
+      proposal.tool === "type" || proposal.tool === "select"
+        ? readBackFilledValue(
+            proposal,
+            result,
+            observedControl,
+            valueReadability,
+          )
+        : value;
+    const source = citedStoredSource(config, sourceId);
+    const provenanceLabel = source?.provenanceLabel ?? CHOSEN_ANSWER_SOURCE;
     const answer: ApplyAnswer = {
-      value:
-        proposal.tool === "type" || proposal.tool === "select"
-          ? readBackFilledValue(
-              proposal,
-              result,
-              observedControl,
-              valueReadability,
-            )
-          : value,
+      value: entered,
       kind: control.questionKind,
       sourceId,
-      sourceKind: saved
-        ? "answer_library"
-        : sourceId.startsWith("profile.")
-          ? "profile"
-          : "generated",
+      sourceKind: source?.sourceKind ?? "generated",
       provenanceLabel,
       groundedIn: sanitizeReviewGroundingEntries(proposal.groundedIn, {
         answerSource: provenanceLabel,

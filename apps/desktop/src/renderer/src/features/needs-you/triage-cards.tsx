@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, Check } from "lucide-react";
 import {
@@ -24,7 +24,7 @@ import { cn } from "@renderer/lib/cn";
 import { describeError } from "./task-pane";
 import { InlineAnswer } from "./inline-answer";
 import { useWorkbenchDraft } from "./use-workbench-draft";
-import { companiesLine, itemDetailsRoute, plural } from "./triage-format";
+import { companiesLine, eligibilityScopeLine, itemDetailsRoute, plural } from "./triage-format";
 
 export function Bucket(props: {
   title: string;
@@ -66,6 +66,16 @@ export function SelectBox(props: {
       onCheckedChange={(value) => props.onChange(value === true)}
     />
   );
+}
+
+/** Ignore a double click that would otherwise activate a replacement card. */
+function holdWhileSettling(settling?: (event: MouseEvent) => boolean) {
+  return (event: MouseEvent) => {
+    if (!settling || !(event.target as HTMLElement).closest("button")) return;
+    if (!settling(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
 }
 
 /** One click on a short choice saves it: there is nothing else to decide. */
@@ -173,6 +183,8 @@ export function AnswerCard(props: {
     draftRevision: number,
   ) => Promise<boolean>;
   onSkip: () => void;
+  /** True for a pointer click that arrived while the cards were moving. */
+  settling?: (event: MouseEvent) => boolean;
 }) {
   const { group } = props;
   const lead = group.lead;
@@ -245,6 +257,7 @@ export function AnswerCard(props: {
       className={CARD_CLASS}
       data-answer-group={group.key}
       onBlur={draft.persist}
+      onClickCapture={holdWhileSettling(props.settling)}
       // A one-click choice takes focus on its card, never on a chip: a
       // second Enter must not answer the next question by itself.
       ref={instant ? props.inputRef : undefined}
@@ -435,9 +448,17 @@ export function WriteCard(props: {
     draftRevision?: number,
   ) => Promise<boolean>;
   onSkip: () => void;
+  /** Takes the card for a one-click answer, else its answer field. */
+  inputRef?: (element: HTMLElement | null) => void;
+  /** True for a pointer click that arrived while the cards were moving. */
+  settling?: (event: MouseEvent) => boolean;
 }) {
   const { task } = props.item;
   const confirmation = isEligibilityConflictConfirmKey(task.key);
+  const conflict = confirmation ? task.askReason?.eligibilityConflict : undefined;
+  const onlyRole = confirmation && props.item.applications.length === 1
+    ? props.item.applications[0]
+    : undefined;
   const navigate = useNavigate();
   const { showToast } = useToast();
   const draft = useWorkbenchDraft(task.id, props.item.draft);
@@ -523,6 +544,11 @@ export function WriteCard(props: {
       className={CARD_CLASS}
       data-write-item={task.id}
       onBlur={draft.persist}
+      onClickCapture={holdWhileSettling(props.settling)}
+      // As on an answer card, a one-click choice takes focus on its card,
+      // never on a chip: a second Enter must not answer the next question.
+      ref={instant ? props.inputRef : undefined}
+      tabIndex={instant ? -1 : undefined}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.nativeEvent.isComposing || instant)
           return;
@@ -543,12 +569,21 @@ export function WriteCard(props: {
         />
         <div className="grid min-w-0 flex-1 gap-1">
           <h3 className="whitespace-pre-wrap break-words font-medium [overflow-wrap:anywhere]">
-            {task.prompt}
+            {onlyRole ? [onlyRole.company, onlyRole.title].filter(Boolean).join(" · ") : task.prompt}
           </h3>
+          {onlyRole && conflict ? (
+            <div className="grid gap-1 break-words [overflow-wrap:anywhere]">
+              <p>{conflict.requirement}</p>
+              {conflict.applicantFact ? (
+                <p className="text-foreground-soft">Your profile · {conflict.applicantFact}</p>
+              ) : null}
+            </div>
+          ) : onlyRole ? (
+            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{task.prompt}</p>
+          ) : null}
           {confirmation ? (
             <p className="text-(length:--text-small) text-foreground-soft">
-              “Always” covers this job and future jobs you pick. Other jobs
-              already waiting for your decision stay here.
+              {eligibilityScopeLine(task)}
             </p>
           ) : null}
           {props.item.applications.length > 1 && props.item.companies.length ? (
@@ -567,8 +602,9 @@ export function WriteCard(props: {
           ) : null}
         </div>
       </div>
-      {roles.picker}
-      {!onPage &&
+      {onlyRole && roles.ids.length === 1 ? null : roles.picker}
+      {!confirmation &&
+      !onPage &&
       task.kind === "question" &&
       !task.answerScope &&
       !task.factKey &&
@@ -650,6 +686,7 @@ export function WriteCard(props: {
                 else draft.change(next, false, roles.ids, null);
               }}
               question={task}
+              ref={instant ? undefined : props.inputRef}
               value={value}
             />
           </div>

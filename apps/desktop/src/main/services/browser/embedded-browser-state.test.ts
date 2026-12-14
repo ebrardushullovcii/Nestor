@@ -2945,3 +2945,191 @@ test("captureNativePreparedForm aborts on mid-read rename or send evidence, and 
   await Promise.resolve();
   expect(synced).toEqual(["next"]);
 });
+
+test("runAutomation does not stall when another tab holds bridge focus sync", async () => {
+  const { browser } = makeBrowser();
+  const syncFocusEmulation = vi.fn(() => new Promise<void>(() => {}));
+  Object.assign(browser, {
+    bridge: {
+      releasePage: vi.fn(),
+      syncFocusEmulation,
+      noteFocusEmulation: vi.fn(),
+    },
+  });
+
+  const observed = await browser.runAutomation(
+    "Reading application",
+    undefined,
+    () => Promise.resolve("observed-site-b"),
+  );
+  const sent = await browser.runAutomation(
+    "Reviewing authorized action",
+    undefined,
+    () => Promise.resolve("sent-site-b"),
+  );
+
+  expect(observed).toBe("observed-site-b");
+  expect(sent).toBe("sent-site-b");
+});
+
+test("ownedApplicationPage resolves immediately for an owned tab without waiting on an unrelated held page", async () => {
+  const { browser, state } = makeBrowser();
+  state.ownedTabs.set("site-b-app", new Set(["prepared"]));
+
+  const heldPage = {
+    isClosed: () => false,
+    evaluate: vi.fn(() => new Promise<never>(() => {})),
+  } as unknown as Page;
+  const readyPage = {
+    isClosed: () => false,
+    evaluate: vi.fn(() => Promise.resolve("ok")),
+  } as unknown as Page;
+  const fakeBrowser = {
+    contexts: () => [{ pages: () => [heldPage, readyPage] }],
+  } as unknown as Browser;
+
+  vi.spyOn(browser, "getOpenBrowser").mockResolvedValue(fakeBrowser);
+  let resolveHeld!: (value: string | null) => void;
+  const heldLookup = new Promise<string | null>((resolve) => {
+    resolveHeld = resolve;
+  });
+  const identify = vi
+    .spyOn(browser, "identifyAutomationPage")
+    .mockImplementation((page) =>
+      page === (heldPage as unknown)
+        ? heldLookup
+        : Promise.resolve("prepared"),
+    );
+
+  const owned = await browser.ownedApplicationPage("site-b-app");
+  expect(owned).toEqual({ page: readyPage });
+  expect(identify).toHaveBeenCalledTimes(2);
+
+  // A transient null timeout on the held tab must not poison later lookups once it settles.
+  resolveHeld(null);
+  await Promise.resolve();
+  state.ownedTabs.set("site-a-app", new Set(["search"]));
+  identify.mockImplementation((page) =>
+    page === (heldPage as unknown)
+      ? Promise.resolve("search")
+      : Promise.resolve("prepared"),
+  );
+  const ownedAfter = await browser.ownedApplicationPage("site-a-app");
+  expect(ownedAfter).toEqual({ page: heldPage });
+});
+
+test("excess waiting-form reclamation defers during active automation and runs once work goes quiet", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 5);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(3);
+
+    // Wave 1 completes 5 forms while automation is still active: no excess-count
+    // duplicate-page reclamation contends with active work.
+    await browser.runAutomation("Preparing wave 1", undefined, () => {
+      for (const owner of owners) browser.markPreparedForm(owner);
+      return Promise.resolve();
+    });
+    expect(reclaimed).toEqual([]);
+
+    // Another wave starting inside the short quiet window cancels the pending
+    // idle reclamation so back-to-back waves stay contention-free.
+    await vi.advanceTimersByTimeAsync(100);
+    await browser.runAutomation("Preparing wave 2", undefined, async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(reclaimed).toEqual([]);
+
+    // Once active work actually finishes and stays quiet, excess waiting forms
+    // reclaim cleanly down to the preset cap (3).
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reclaimed).toEqual(["app-1", "app-2"]);
+    expect([...state.ownedTabs.keys()]).toEqual(["app-3", "app-4", "app-5"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("real memory pressure still reclaims waiting forms during active automation", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 4);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(3);
+  for (const owner of owners) browser.markPreparedForm(owner);
+  // Start active work before triggering pressure.
+  const activeGate = deferred();
+  const activeRun = browser.runAutomation(
+    "Preparing next wave",
+    undefined,
+    () => activeGate.promise,
+  );
+  const originalMemory = browser.getWaitingFormMemory();
+  vi.spyOn(browser, "getWaitingFormMemory").mockImplementation(() => ({
+    ...originalMemory,
+    totalBytes: reclaimed.length === 0 ? originalMemory.budgetBytes + 1 : 0,
+    overBudget: reclaimed.length === 0,
+  }));
+  // Capacity check under real memory pressure triggers immediate reclamation even while active.
+  expect(browser.hasAutomationTabCapacity()).toBe(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(reclaimed).toEqual(["app-1"]);
+  activeGate.resolve();
+  await activeRun;
+});
+
+test("placePage skips redundant setBounds and setVisible calls when layout is unchanged", () => {
+  const { browser } = makeBrowser();
+  const view = {
+    setVisible: vi.fn(),
+    setBounds: vi.fn(),
+  };
+  const host = {
+    isDestroyed: () => false,
+    contentView: {
+      addChildView: vi.fn(),
+      removeChildView: vi.fn(),
+    },
+  };
+  const page = { view, host: null as unknown };
+  const placePage = (
+    browser as unknown as {
+      placePage(
+        target: typeof page,
+        nextHost: typeof host,
+        bounds: ViewRect,
+        visible: boolean,
+      ): void;
+    }
+  ).placePage.bind(browser);
+  const bounds = { x: 0, y: 0, width: 1200, height: 800 };
+  placePage(page, host, bounds, false);
+  expect(view.setBounds).toHaveBeenCalledTimes(1);
+  expect(view.setVisible).toHaveBeenCalledTimes(1);
+  expect(host.contentView.addChildView).toHaveBeenCalledTimes(1);
+
+  // Repeated layout with identical host, bounds, and visibility is a no-op.
+  placePage(page, host, { ...bounds }, false);
+  expect(view.setBounds).toHaveBeenCalledTimes(1);
+  expect(view.setVisible).toHaveBeenCalledTimes(1);
+
+  // Visibility toggle updates visibility without re-setting unchanged bounds.
+  placePage(page, host, { ...bounds }, true);
+  expect(view.setBounds).toHaveBeenCalledTimes(1);
+  expect(view.setVisible).toHaveBeenCalledTimes(2);
+  expect(view.setVisible).toHaveBeenLastCalledWith(true);
+});

@@ -11,6 +11,7 @@ import {
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
 import { cn } from "@renderer/lib/cn";
+import { eligibilityOption } from "./triage-format";
 
 /** Above this many options a choice is a menu, not a row of chips. */
 const CHIP_LIMIT = 8;
@@ -43,7 +44,7 @@ function proposedItems(value: string): string[] {
 export const InlineAnswer = forwardRef<
   HTMLElement,
   {
-    question: Pick<NeedsYouTask, "prompt" | "input" | "options">;
+    question: Pick<NeedsYouTask, "prompt" | "input" | "options" | "eligibilityContinuation">;
     value: string;
     onChange: (value: string) => void;
     disabled?: boolean;
@@ -115,7 +116,7 @@ export const InlineAnswer = forwardRef<
                 }
                 type="button"
               >
-                {option}
+                {eligibilityOption(question, option)}
               </button>
             ))}
           </div>

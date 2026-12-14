@@ -235,7 +235,15 @@ export function toActivityItems(
     const markedNotSent =
       (effectiveState === "failed" || effectiveState === "stopped") &&
       application.error === APPLICATION_NOT_SENT_BY_PERSON;
-    const words = markedNotSent
+    const words = application.receiptCheckPending
+      ? {
+          ...APPLICATION_WORDS.queued,
+          badge: offline ? "Offline" : "Receipt check",
+          detail: offline
+            ? "Will check for a receipt when you reconnect"
+            : "Checking delivery without sending again",
+        }
+      : markedNotSent
       ? { ...APPLICATION_WORDS.stopped, badge: "Not sent" }
       : accessWait
       ? {

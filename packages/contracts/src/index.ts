@@ -107,7 +107,6 @@ export {
 } from "./ipc-channels";
 export {
   ApplicationAttemptProgressSchema,
-  ApplicationSendInvestigationSchema,
   ApplicationSendPressSchema,
   ApplicationUploadInvalidationSchema,
   ApplicationUploadReceiptSchema,

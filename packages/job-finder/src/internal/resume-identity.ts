@@ -74,6 +74,22 @@ function composedProfileName(profile: CandidateProfile): string | null {
   );
 }
 
+/** Derive only missing parts. A supplied given or family name can span words. */
+export function deriveResumeNameParts(
+  fullName: string | null,
+  known: { firstName?: string | null; lastName?: string | null } = {},
+) {
+  const parts = fullName?.trim().split(/\s+/u).filter(Boolean) ?? [];
+  const givenCount = known.firstName?.trim().split(/\s+/u).length ?? 1;
+  const familyCount = known.lastName?.trim().split(/\s+/u).length ?? 1;
+  const middle = parts.slice(givenCount, Math.max(0, parts.length - familyCount));
+  return {
+    firstName: known.firstName ?? (parts.length > familyCount || !known.lastName ? parts[0] ?? null : null),
+    middleName: middle.length ? middle.join(" ") : null,
+    lastName: known.lastName ?? (parts.length > givenCount ? parts.at(-1) ?? null : null),
+  };
+}
+
 function isLikelyPersonNamePart(value: string): boolean {
   const trimmed = value.trim();
 
@@ -448,17 +464,9 @@ export function useResumeSourceNameForProfile(
     return profile;
   }
 
-  const nameParts = sourceFullName.split(/\s+/).filter(Boolean);
-  const firstName = nameParts[0] ?? null;
-  const lastName = nameParts.length > 1 ? (nameParts.at(-1) ?? null) : null;
-  const middleName =
-    nameParts.length > 2 ? nameParts.slice(1, -1).join(" ") : null;
-
   return {
     ...profile,
-    firstName,
-    middleName,
-    lastName,
+    ...deriveResumeNameParts(sourceFullName),
     fullName: sourceFullName,
     preferredDisplayName: null,
     resumeIdentityOwnership: null,

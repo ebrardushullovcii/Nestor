@@ -100,6 +100,7 @@ import {
   NOT_ELIGIBILITY_CONFLICT_CONFIRM,
   recordFactsRecheck,
 } from "./answer-recheck";
+import { RECEIPT_CHECK_PENDING } from "./application-schema";
 import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
 import {
   CAN_QUEUE_BULK_APPLICATION,
@@ -152,6 +153,7 @@ type Row = {
   location: string;
   state: ApplicationRow["state"];
   resume_approval_required: number;
+  receipt_check_pending: number;
   attempt: number;
   queued_at: number;
   updated_at: number;
@@ -161,6 +163,7 @@ type Row = {
 
 const COLUMNS = `a.id, a.job_id, a.mode, j.title, j.company, j.location, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state,
   a.attempt, a.queued_at, a.updated_at, a.submitted_at, a.error,
+  ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
 // Match the detail view's empty-review evidence without loading a resume or
@@ -184,6 +187,7 @@ function toRow(row: Row): ApplicationRow {
     company: row.company,
     location: row.location,
     state: row.state,
+    ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
     ...(row.resume_approval_required ? { resumeApprovalRequired: true } : {}),
     attempt: row.attempt,
     queuedAt: toIso(row.queued_at),
@@ -218,6 +222,20 @@ const APPLY_FILTER_STAGES: ReadonlySet<string> = new Set([
 ]);
 
 type FactsRecheck = { settledBy: number; activeIds: Iterable<number> };
+
+/** The queue needs routing and pacing facts, never the full form or résumé. */
+export interface ClaimableApplication {
+  id: number;
+  attempt: number;
+  mode: ApplicationApplyMode;
+  state: "queued" | "needs_you";
+  queuedAt: number;
+  queuedInBulk: number;
+  personSend: number;
+  company: string;
+  url: string;
+  applyUrl: string | null;
+}
 
 // A waiting form reads its facts again only when an answer linked to it
 // arrived or the model named it after a change of facts (answer-recheck.ts).
@@ -916,6 +934,45 @@ export function createApplicationStore(store: JobStore) {
           JSON.stringify(jobIds),
         ) as Row[]
       ).map(toRow);
+    },
+
+    /** Remember an interrupted send, including across a quit before it settles. */
+    scheduleReceiptCheck(id: number, attempt: number): boolean {
+      return store.transaction(() => {
+        const scheduled = sql(`INSERT OR IGNORE INTO application_receipt_checks (application_id, attempt)
+          SELECT id, attempt FROM applications WHERE id=? AND attempt=?
+            AND state IN ('running','submitting','uncertain') AND submitted_at IS NULL
+            AND posting_closed=0 AND disposition IS NULL
+            AND (state='running' OR submission_outcome_json IS NULL OR
+              (json_extract(submission_outcome_json,'$.outcome') = 'outcome_uncertain'
+                AND json_extract(submission_outcome_json,'$.resultId') = 'application_' || id || '_attempt_' || attempt
+                AND json_extract(submission_outcome_json,'$.browserAction.reason') IS NOT 'awaiting_email_verification'))`)
+          .run(id, attempt);
+        if (scheduled.changes) changed([getApplication(id)!.jobId]);
+        return Boolean(scheduled.changes);
+      });
+    },
+
+    hasPendingReceiptCheck(): boolean {
+      return !!sql(`SELECT 1 FROM application_receipt_checks c
+        JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        WHERE a.state='uncertain' LIMIT 1`).get();
+    },
+
+    pendingReceiptChecks(): ApplicationRow[] {
+      return (sql(`SELECT ${COLUMNS} FROM application_receipt_checks c
+        JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        JOIN jobs j ON j.id=a.job_id WHERE a.state='uncertain'
+        ORDER BY a.updated_at, a.id`).all() as Row[]).map(toRow);
+    },
+
+    finishReceiptCheck(id: number, attempt: number): boolean {
+      return store.transaction(() => {
+        const removed = sql(`DELETE FROM application_receipt_checks
+          WHERE application_id=? AND attempt=?`).run(id, attempt);
+        if (removed.changes) changed([getApplication(id)!.jobId]);
+        return Boolean(removed.changes);
+      });
     },
 
     getSendReview(id: number) {
@@ -2303,8 +2360,14 @@ export function createApplicationStore(store: JobStore) {
       const last = page.at(-1);
       return {
         rows: page.map((row) => {
-          const count = reviews?.get(row.id)?.uncertainCount;
-          if (count) return { ...toRow(row), uncertainSendCount: count };
+          const review = reviews?.get(row.id);
+          if (review?.uncertainCount) {
+            const receiptCheck = review.receipt?.evidence.find((entry) => entry.receiptCheck)?.receiptCheck;
+            return {
+              ...toRow(row), uncertainSendCount: review.uncertainCount,
+              ...(receiptCheck ? { receiptCheck } : {}),
+            };
+          }
           return row.ready_review === "empty" ||
             (row.ready_review === "none" && row.error?.trim())
             ? { ...toRow(row), unfilledReady: true }
@@ -2328,6 +2391,21 @@ export function createApplicationStore(store: JobStore) {
         WHERE ${CLAIMABLE_APPLICATION} LIMIT 1`).get(
         ...claimParameters(rejectedIds, factsRecheck, deferredIds),
       );
+    },
+
+    /** In claim order, with exactly the same eligibility and exclusions as claimNext. */
+    *claimableWork(
+      rejectedIds: ReadonlySet<number>,
+      factsRecheck: FactsRecheck,
+      deferredIds?: ReadonlySet<number>,
+    ): Iterable<ClaimableApplication> {
+      yield* sql(`SELECT a.id, a.attempt, a.mode, a.state, a.queued_at AS queuedAt,
+          a.queued_in_bulk AS queuedInBulk, a.person_send AS personSend,
+          j.company, j.url, j.apply_url AS applyUrl
+        FROM applications a JOIN jobs j ON j.id=a.job_id
+        WHERE ${CLAIMABLE_APPLICATION} ORDER BY a.queued_at, a.id`).iterate(
+        ...claimParameters(rejectedIds, factsRecheck, deferredIds),
+      ) as Iterable<ClaimableApplication>;
     },
 
     /** Claims one queued row or a parked form due to be read again. */
