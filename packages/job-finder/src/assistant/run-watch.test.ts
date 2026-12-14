@@ -153,6 +153,8 @@ it("follows the search and the picked applications the chat started, so their re
     "The search (2 sites)",
   );
   expect(started.summary).toContain("continues with its results when it ends");
+  expect(started.summary).toContain("finish this turn");
+  expect(started.summary).toContain("search_status");
   watchRun.mockClear();
   const idle = await followStartedSearch(
     { search: null, parked: null } as unknown as Parameters<

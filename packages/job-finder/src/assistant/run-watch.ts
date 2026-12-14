@@ -122,7 +122,7 @@ export async function followStartedSearch(
     `${what} (${search.sourcesTotal} ${search.sourcesTotal === 1 ? "site" : "sites"})`,
   );
   return {
-    summary: `${what} is running on ${search.sourcesTotal} ${search.sourcesTotal === 1 ? "job site" : "job sites"} in the background. This chat continues with its results when it ends; nothing needs checking until then.`,
+    summary: `${what} is running on ${search.sourcesTotal} ${search.sourcesTotal === 1 ? "job site" : "job sites"} in the background. This chat automatically continues with its results when it ends. Report the start and finish this turn. No need to poll search_status or list_jobs. After completion, use the results to answer the original request.`,
     data: status,
   };
 }
