@@ -1,9 +1,10 @@
-import type {
-  IndexPageLog,
-  ListingCard,
-  ListingSearchReader,
-  SourceInventory,
-  WorkMode,
+import {
+  DiscoveryPageReadError,
+  type IndexPageLog,
+  type ListingCard,
+  type ListingSearchReader,
+  type SourceInventory,
+  type WorkMode,
 } from "@nestor/contracts";
 import { publicationDate } from "./posting-date";
 import { htmlToPlainText } from "./listing-detail-extraction";
@@ -904,20 +905,69 @@ function extractEmployerFromTitle(rawTitle: string): string {
   return firstLine.replace(/\s*(?:[|–-]\s*)?(?:Jobs|Careers)\s*$/iu, "").trim();
 }
 
+const readOutcome = (error: unknown): string =>
+  error instanceof DiscoveryPageReadError
+    ? `HTTP ${error.status}`
+    : error instanceof Error && error.message
+      ? error.message.replace(/\.+$/u, "")
+      : "unreadable";
+
+/**
+ * The employer name is optional evidence. A hosted board or metadata page
+ * that fails must not discard listings its working public feed returned.
+ */
 async function readFeedEmployer(
   input: ListingSearchReader,
   boardUrl: string,
   metadata: string | null,
+): Promise<{
+  company: string;
+  companyEvidence: string;
+  unavailable?: { url: string; outcome: string };
+}> {
+  const url = metadata ?? boardUrl;
+  try {
+    const companyEvidence = metadata
+      ? (await input.readPage(metadata, { signal: input.signal })).html
+      : ((await input.readPage(boardUrl, { signal: input.signal })).html.match(
+          /<title\b[^>]*>([\s\S]*?)<\/title>/iu,
+        )?.[1] ?? "");
+    const company = metadata
+      ? string(object(JSON.parse(companyEvidence)).name)
+      : extractEmployerFromTitle(companyEvidence);
+    return { company, companyEvidence };
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    return {
+      company: "",
+      companyEvidence: "",
+      unavailable: { url, outcome: readOutcome(error) },
+    };
+  }
+}
+
+/**
+ * When the provider's own page for this board failed, read one hosted posting
+ * page so each card carries what the hosted pages answered, not a guess.
+ */
+async function hostedPageEvidence(
+  input: ListingSearchReader,
+  unavailable: { url: string; outcome: string },
+  postingUrl: string,
 ) {
-  const companyEvidence = metadata
-    ? (await input.readPage(metadata, { signal: input.signal })).html
-    : ((await input.readPage(boardUrl, { signal: input.signal })).html.match(
-        /<title\b[^>]*>([\s\S]*?)<\/title>/iu,
-      )?.[1] ?? "");
-  const company = metadata
-    ? string(object(JSON.parse(companyEvidence)).name)
-    : extractEmployerFromTitle(companyEvidence);
-  return { company, companyEvidence };
+  let posting = "loaded";
+  try {
+    await input.readPage(postingUrl, { signal: input.signal });
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    posting = `answered ${readOutcome(error)}`;
+  }
+  // No clock in card text: it keys screening and stored card evidence, so the
+  // same observation on a later search must not look like a changed card.
+  return {
+    card: `Provider hosted page check when this listing was collected: ${unavailable.url} answered ${unavailable.outcome}; sampled posting page ${postingUrl} ${posting}. This listing was read from the provider's public job feed.`,
+    note: `The provider page ${unavailable.url} answered ${unavailable.outcome}, so the employer name was not read from it; listings were read from the public job feed. A sampled hosted posting page ${postingUrl} ${posting}.`,
+  };
 }
 
 function formatMetadataValue(
@@ -1061,6 +1111,10 @@ function formatFeedCardText(input: {
   return lines.join("\n");
 }
 
+/** The provider's hosted posting page for one feed row. */
+const feedRowUrl = (job: Record<string, unknown>): string =>
+  string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
+
 function feedCards(
   rows: readonly unknown[],
   source: { id: string; label: string },
@@ -1074,8 +1128,7 @@ function feedCards(
       const job = object(row),
         categories = object(job.categories);
       const title = string(job.title) || string(job.text);
-      const url =
-        string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
+      const url = feedRowUrl(job);
       const { jobLocations, locationDetails, locationHint, offices } =
         extractPostingLocations(job);
       const extraLocationDetails = locationDetails.filter(
@@ -1257,6 +1310,7 @@ export async function collectPublicFeed(
     ...(feed.listsOnlyActiveOpenings ? { listsOnlyActiveOpenings: true } : {}),
   });
   let employer: Awaited<ReturnType<typeof readFeedEmployer>> | undefined;
+  let hostedPages: Awaited<ReturnType<typeof hostedPageEvidence>> | undefined;
   let pagesRead = 0;
   let resumed = false;
   let next: string | null = feed.url;
@@ -1287,6 +1341,18 @@ export async function collectPublicFeed(
           feed.metadata,
         );
         pagesRead++;
+        const sample = rows
+          .filter((row) => object(row).isListed !== false)
+          .map((row) => feedRowUrl(object(row)))
+          .find((url) => /^https?:/u.test(url));
+        if (employer.unavailable && sample) {
+          hostedPages = await hostedPageEvidence(
+            input,
+            employer.unavailable,
+            sample,
+          );
+          pagesRead++;
+        }
       }
       const pageCards = employer
         ? feedCards(
@@ -1295,6 +1361,10 @@ export async function collectPublicFeed(
             employer,
             feed.listsOnlyActiveOpenings,
             feed.provider,
+          ).map((card) =>
+            hostedPages
+              ? { ...card, text: `${card.text}\n${hostedPages.card}` }
+              : card,
           )
         : [];
       const freshRaw = pageCards.filter((card) => !seenInRun.has(card.url));
@@ -1396,6 +1466,13 @@ export async function collectPublicFeed(
     notes: [
       `${cards.size} listings collected from the public provider feed; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : (incomplete ?? "coverage incomplete: no listings were read")}.`,
       ...(stopNote ? [stopNote] : []),
+      ...(hostedPages
+        ? [hostedPages.note]
+        : employer?.unavailable
+          ? [
+              `The provider page ${employer.unavailable.url} answered ${employer.unavailable.outcome}, so the employer name was not read from it.`,
+            ]
+          : []),
     ],
   };
 }

@@ -210,27 +210,96 @@ test("a feed continues beyond the former page cap without dropping listings", as
   expect(result?.cards).toHaveLength(260);
 });
 
-test("a shrinking Workday total stays incomplete even when all initially reported rows arrive", async () => {
+// Workday reports its total on the first page only; later pages say 0.
+const workdayPages =
+  (pages: Array<{ total: number; ids: readonly string[] }>) =>
+  (url: string, options: { jsonQuery?: Record<string, unknown> }) => {
+    const index = Number(options.jsonQuery?.offset ?? 0) / 2;
+    const page = pages[index] ?? { total: 0, ids: [] };
+    return Promise.resolve({
+      finalUrl: url,
+      html: JSON.stringify({
+        total: page.total,
+        jobPostings: page.ids.map((id) => ({
+          title: "Engineer " + id,
+          externalPath: "/job/Engineer_" + id,
+        })),
+      }),
+    });
+  };
+
+test("a later Workday page answering total 0 does not restate the first page total", async () => {
+  // Recorded Genesys corpus: 197 on page one, 0 on nine non-empty later pages.
   const result = await collectAtsFeed({
     source: workday,
-    readPage: (url, options) =>
-      Promise.resolve({
-        finalUrl: url,
-        html: JSON.stringify({
-          total: options.jsonQuery?.offset ? 0 : 2,
-          jobPostings: [
-            {
-              title: "Engineer",
-              externalPath:
-                "/job/Engineer_" + String(options.jsonQuery?.offset),
-            },
-          ],
-        }),
-      }),
+    readPage: workdayPages([
+      { total: 5, ids: ["a", "b"] },
+      { total: 0, ids: ["c", "d"] },
+      { total: 0, ids: ["e"] },
+    ]),
   });
-  expect(result?.cards).toHaveLength(2);
+  expect(result?.cards).toHaveLength(5);
+  expect(result?.complete).toBe(true);
+  expect(result?.notes.join(" ")).toContain(
+    "5 distinct listings collected from 3 public provider pages; 5 reported by the site; all reported listings covered.",
+  );
+  expect(result?.notes.join(" ")).not.toContain("total");
+});
+
+test("a real Workday total change during pagination stays visible and incomplete", async () => {
+  const shrank = await collectAtsFeed({
+    source: workday,
+    readPage: workdayPages([
+      { total: 3, ids: ["a", "b"] },
+      { total: 2, ids: ["c"] },
+    ]),
+  });
+  expect(shrank?.cards).toHaveLength(3);
+  expect(shrank?.complete).toBe(false);
+  expect(shrank?.notes.join(" ")).toContain("total shrank during pagination (3, then 2)");
+  const grew = await collectAtsFeed({
+    source: workday,
+    readPage: workdayPages([
+      { total: 3, ids: ["a", "b"] },
+      { total: 4, ids: ["c", "d"] },
+    ]),
+  });
+  expect(grew?.cards).toHaveLength(4);
+  expect(grew?.complete).toBe(false);
+  expect(grew?.notes.join(" ")).toContain("total grew during pagination (3, then 4)");
+});
+
+test("missing and repeated Workday rows keep coverage incomplete and visible", async () => {
+  // A later page repeated an earlier listing: one reported listing never arrived.
+  const result = await collectAtsFeed({
+    source: workday,
+    readPage: workdayPages([
+      { total: 4, ids: ["a", "b"] },
+      { total: 0, ids: ["b", "c"] },
+    ]),
+  });
+  expect(result?.cards.map((card) => card.title)).toEqual([
+    "Engineer a",
+    "Engineer b",
+    "Engineer c",
+  ]);
   expect(result?.complete).toBe(false);
-  expect(result?.notes.join(" ")).toContain("total shrank");
+  expect(result?.notes.join(" ")).toContain(
+    "3 distinct listings collected from 2 public provider pages; 4 reported by the site; coverage incomplete.",
+  );
+  expect(result?.notes.join(" ")).toContain(
+    "1 listing appeared again on a later provider page and was counted once.",
+  );
+  const truncated = await collectAtsFeed({
+    source: workday,
+    readPage: workdayPages([
+      { total: 5, ids: ["a", "b"] },
+      { total: 0, ids: ["c", "d"] },
+      { total: 0, ids: [] },
+    ]),
+  });
+  expect(truncated?.cards).toHaveLength(4);
+  expect(truncated?.complete).toBe(false);
 });
 
 test("one malformed Workday row keeps the valid cards and makes coverage incomplete", async () => {
