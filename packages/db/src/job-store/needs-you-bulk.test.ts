@@ -1473,6 +1473,7 @@ it("adds the workbench columns and Profile facts to an existing file, keeping it
   const db = new DatabaseSync(file);
   db.exec("DROP INDEX IF EXISTS needs_you_fact_key");
   db.exec("DROP INDEX IF EXISTS needs_you_parked");
+  db.exec("DROP INDEX IF EXISTS needs_you_employer_answers");
   for (const column of [
     "answer_scope",
     "profile_target",

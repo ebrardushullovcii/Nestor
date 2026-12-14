@@ -62,6 +62,12 @@ import {
   summarizeEmployerNeedsYouRows,
 } from "./employer-needs-you";
 import { ensureFactsSnapshot } from "./answer-recheck";
+import {
+  EFFECTIVE_ANSWER,
+  EFFECTIVE_EMPLOYER_SCOPE,
+  EMPLOYER_ANSWER_EDIT_JOIN,
+  KEPT_EMPLOYER_ANSWER,
+} from "./employer-answer-edits";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
@@ -98,6 +104,7 @@ export type Task = {
   blocked_url?: string | null;
   page_url?: string | null;
   answer_scope?: string | null;
+  question_employer_key?: string | null;
   profile_target?: string | null;
   fact_key?: string | null;
   same_as_task_id?: number | null;
@@ -431,6 +438,17 @@ function splitLegacyApplicationAccess(store: JobStore): void {
 export function createNeedsYouStore(store: JobStore, changed: () => void) {
   const { sql } = store;
   splitLegacyApplicationAccess(store);
+  /** The application's own earlier answer as the person now wants it reused:
+   * corrected, or none when withdrawn. The stored row is left as it was. */
+  const asCorrected = (task: Task | undefined): Task | undefined => {
+    if (!task || task.answer === null) return task;
+    const edit = sql(
+      "SELECT answer, scope FROM employer_answer_edits WHERE task_id = ?",
+    ).get(task.id) as { answer: string | null; scope: string | null } | undefined;
+    if (!edit) return task;
+    if (edit.scope === "withdrawn") return undefined;
+    return edit.answer === null ? task : { ...task, answer: edit.answer };
+  };
   const savedAnswersChanged = () =>
     store.notify({
       cause: "saved_answers",
@@ -702,6 +720,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     ).get(reviewQueue(sql)) as { parked: number; applicationActions: number };
     if (parked) value.parked = parked;
     if (applicationActions) value.applicationActions = applicationActions;
+    const { kept } = sql(
+      `SELECT COUNT(*) AS kept FROM needs_you t WHERE ${KEPT_EMPLOYER_ANSWER}`,
+    ).get() as { kept: number };
+    if (kept) value.employerAnswers = kept;
     const siteProfileSteps = readSiteProfileSteps(store);
     if (siteProfileSteps.length) value.siteProfileSteps = siteProfileSteps;
     // The Workbench's own units: its cards and the applications they hold up.
@@ -1534,11 +1556,13 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         origin,
       ) as SavedLookup[];
       const localRows = sql(
-        `SELECT DISTINCT t.id, t.answer, t.country,
+        `SELECT DISTINCT t.id,
+          CASE WHEN e.scope = 'withdrawn' THEN NULL ELSE ${EFFECTIVE_ANSWER} END AS answer, t.country,
           COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
           COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS answer_key,
           COALESCE(json_extract(n.question_context_json, '$.reusePrompt'), t.reuse_prompt) AS reuse_prompt
           FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
+          ${EMPLOYER_ANSWER_EDIT_JOIN}
           WHERE n.application_id=? AND t.kind='question' ORDER BY t.id DESC`,
       ).all(applicationId) as Array<{
         id: number;
@@ -1830,17 +1854,19 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           options.reuseAnswers !== false &&
           !value.consolidateQuestionIds?.length
         ) {
-          let previous = sql(
-            `SELECT t.* FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
-             WHERE n.application_id = ? AND t.kind = 'question' AND t.answer_key = ?
-               AND t.country = ? AND t.site_origin = ? AND t.answer IS NOT NULL
-             ORDER BY t.id DESC LIMIT 1`,
-          ).get(
-            value.applicationId,
-            value.key,
-            value.scope.country,
-            value.scope.siteOrigin,
-          ) as Task | undefined;
+          let previous = asCorrected(
+            sql(
+              `SELECT t.* FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
+               WHERE n.application_id = ? AND t.kind = 'question' AND t.answer_key = ?
+                 AND t.country = ? AND t.site_origin = ? AND t.answer IS NOT NULL
+               ORDER BY t.id DESC LIMIT 1`,
+            ).get(
+              value.applicationId,
+              value.key,
+              value.scope.country,
+              value.scope.siteOrigin,
+            ) as Task | undefined,
+          );
           if (!previous && value.reusePrompt) {
             const matching = (
               sql(`SELECT t.* FROM needs_you t JOIN application_needs_you n ON n.task_id=t.id
@@ -1849,8 +1875,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                 value.applicationId,
                 value.scope.country,
                 value.scope.siteOrigin,
-              ) as Array<Task & { answer: string }>
-            ).filter(
+              ) as Task[]
+            )
+              .map(asCorrected)
+              .filter(
+                (candidate): candidate is Task & { answer: string } =>
+                  candidate?.answer != null,
+              )
+              .filter(
               (candidate) =>
                 candidate.reuse_prompt === 1 &&
                 (sameFormat(candidate, value) ||
@@ -2566,7 +2598,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
      * shows the field. A consolidated link keeps its own original wording. */
     answeredFields(applicationId: number) {
       const rows =
-        sql(`SELECT n.field_key, t.answer, t.answer_scope, t.resolved_at,
+        sql(`SELECT n.field_key, ${EFFECTIVE_ANSWER} AS answer, t.answer AS given,
+          t.answer_scope, t.resolved_at, e.updated_at AS edited_at,
+          CASE WHEN t.answer_scope = 'employer' THEN ${EFFECTIVE_EMPLOYER_SCOPE} END AS kept,
           COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
           COALESCE(json_extract(n.question_context_json, '$.country'), t.country) AS country,
           COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json,
@@ -2574,19 +2608,25 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             t.ask_reason_json), '$.eligibilityContext.kind') AS eligibility_kind,
           COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt
         FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+        ${EMPLOYER_ANSWER_EDIT_JOIN}
         WHERE n.application_id = ? AND t.kind = 'question' AND t.input <> 'file'
           AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
         ORDER BY t.id`).all(applicationId) as Array<{
           field_key: string;
           prompt: string;
           answer: string;
+          given: string;
           answer_scope: string | null;
+          kept: "employer" | "role" | "withdrawn" | null;
           eligibility_kind: "work_authorization" | "visa_sponsorship" | null;
           site_origin: string;
           country: string;
           options_json: string;
           resolved_at: number;
+          edited_at: number | null;
         }>;
+      // The person's later correction is the answer; a withdrawn one is
+      // history the form must not reuse, kept so the model knows why.
       return rows.map((row) => ({
         fieldKey: row.field_key,
         prompt: row.prompt,
@@ -2597,6 +2637,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         country: row.country,
         options: JSON.parse(row.options_json) as string[],
         savedAt: row.resolved_at,
+        ...(row.edited_at !== null && row.answer !== row.given
+          ? { correctedAt: row.edited_at }
+          : {}),
+        ...(row.kept === "withdrawn" && row.edited_at !== null
+          ? { withdrawnAt: row.edited_at }
+          : {}),
       }));
     },
 
@@ -2606,16 +2652,24 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     earlierEmployerAnswers(applicationId: number, siteOrigin: string) {
       const current = employerIdentityForApplication(applicationId);
       if (!current.strictKey) return [];
+      // The model's employer question, unless the person narrowed or
+      // withdrew it, and any answer the person widened to the employer
+      // (its company is compared below like every other row).
       const rows = sql(
         `SELECT DISTINCT j.company, j.title, j.url, j.apply_url,
-           t.resolved_at, t.answer, n.field_key, t.answer_key,
+           t.resolved_at, ${EFFECTIVE_ANSWER} AS answer, t.answer AS given,
+           e.updated_at AS edited_at, n.field_key, t.answer_key,
            COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
            COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
            COALESCE(json_extract(n.question_context_json, '$.country'), t.country) AS country,
            COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json
          FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
          JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
-         WHERE t.question_employer_key = ? AND n.application_id <> ?
+         ${EMPLOYER_ANSWER_EDIT_JOIN}
+         WHERE (t.question_employer_key = ? OR t.id IN (
+             SELECT task_id FROM employer_answer_edits WHERE scope = 'employer'))
+           AND ${EFFECTIVE_EMPLOYER_SCOPE} = 'employer'
+           AND n.application_id <> ?
            AND t.kind = 'question' AND t.input <> 'file'
            AND t.answer_scope = 'employer' AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
          ORDER BY t.resolved_at, n.application_id`,
@@ -2626,6 +2680,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         apply_url: string | null;
         resolved_at: number;
         answer: string;
+        given: string;
+        edited_at: number | null;
         field_key: string;
         answer_key: string;
         prompt: string;
@@ -2659,6 +2715,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           country: row.country,
           siteOrigin: row.site_origin,
           savedAt: row.resolved_at,
+          ...(row.edited_at !== null && row.answer !== row.given
+            ? { correctedAt: row.edited_at }
+            : {}),
         }];
       });
     },
@@ -2755,6 +2814,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     park: bulk.park,
     archiveClosed: bulk.archiveClosed,
     promoteAnswers: bulk.promoteAnswers,
+    employerAnswers: bulk.employerAnswers,
+    changeEmployerAnswer: bulk.changeEmployerAnswer,
     undoBulk: bulk.undo,
   };
 }

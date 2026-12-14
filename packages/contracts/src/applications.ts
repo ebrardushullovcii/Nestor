@@ -543,6 +543,8 @@ export const NeedsYouCountsSchema = z.object({
   mfa: z.number().int().nonnegative(),
   other: z.number().int().nonnegative().default(0),
   saved: z.number().int().nonnegative(),
+  /** Answers kept to one employer or role (not in `saved`). */
+  employerAnswers: z.number().int().nonnegative().optional(),
   /**
    * Workbench cards, parked items left out: a question one answer covers is
    * one card however many items (and applications) it links.

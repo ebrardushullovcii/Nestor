@@ -4499,3 +4499,123 @@ it("continues both work permits in the list view with the displayed count", asyn
   expect(jobs.sql("SELECT answer FROM needs_you WHERE id=?").get(tasks[1]!.id)?.answer)
     .toBe(ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER);
 });
+
+// ── Answers kept for one employer ─────────────────────────────────────────
+
+function employerAnswer(index: number) {
+  const row = claimed[index]!;
+  const result = applications.needsYou.request({
+    applicationId: row.id,
+    attempt: row.attempt,
+    fieldKey: "prior",
+    key: "prior",
+    scope: { siteOrigin: "https://jobs.example.test" },
+    prompt: "Have you previously worked at this company?",
+    kind: "question",
+    input: "boolean",
+    options: ["Yes", "No"],
+    answerScope: "employer",
+  });
+  if (result.status !== "needs_you") throw new Error("Missing question");
+  applications.needsYou.answerGroup({
+    taskIds: [result.task.id],
+    applicationIds: [row.id],
+    answerScope: "employer",
+    answer: "Yes",
+  });
+  return result.task;
+}
+
+it("Profile › Answers shows an answer kept for one employer, corrects it for later forms with Undo, and withdraws it", async () => {
+  const profile = createProfileStore(jobs);
+  Object.assign(window.nestor.jobs, {
+    run: (name: string) =>
+      Promise.resolve(name === "get_profile" ? profile.overview() : null),
+  });
+  useWorkbench();
+  const task = employerAnswer(0);
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ProfileAnswersTab />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  // The every-site list is empty but no longer says nothing is kept.
+  await screen.findByText(
+    "No answer saved for every site yet. Answers kept for one employer are below.",
+  );
+  const list = await screen.findByRole("list", {
+    name: "Answers kept for one employer",
+  });
+  const item = list.querySelector(`[data-employer-answer="${task.id}"]`)!;
+  expect(within(item as HTMLElement).getByText("Employer 0")).toBeTruthy();
+  expect(
+    within(item as HTMLElement).getByText("Every role at Employer 0"),
+  ).toBeTruthy();
+  expect(
+    within(item as HTMLElement).getByText(/^Answered .* for Engineer 0$/u),
+  ).toBeTruthy();
+
+  fireEvent.click(
+    within(item as HTMLElement).getByRole("button", {
+      name: /Have you previously worked at this company\?/u,
+    }),
+  );
+  fireEvent.click(within(item as HTMLElement).getByRole("button", { name: "No" }));
+  fireEvent.click(within(item as HTMLElement).getByRole("button", { name: "Save" }));
+  await screen.findByText("Saved for later forms.");
+  await within(list).findByText(/given as “Yes”/u);
+  expect(applications.needsYou.employerAnswers({}).rows[0]).toMatchObject({
+    answer: "No",
+    originalAnswer: "Yes",
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(applications.needsYou.employerAnswers({}).rows[0]).toMatchObject({
+      answer: "Yes",
+      editedAt: null,
+    }),
+  );
+
+  const again = await waitFor(
+    () => list.querySelector(`[data-employer-answer="${task.id}"]`)!,
+  );
+  fireEvent.click(
+    within(again as HTMLElement).getByRole("button", {
+      name: /Have you previously worked at this company\?/u,
+    }),
+  );
+  fireEvent.click(
+    within(again as HTMLElement).getByRole("button", { name: "Withdraw" }),
+  );
+  await screen.findByText("Withdrawn from later forms.");
+  await waitFor(() =>
+    expect(
+      list
+        .querySelector(`[data-employer-answer="${task.id}"]`)
+        ?.getAttribute("data-employer-answer-use"),
+    ).toBe("withdrawn"),
+  );
+  expect(applications.needsYou.fieldAnswer(claimed[0]!.id, "prior")?.answer).toBe(
+    "Yes",
+  );
+});
+
+it("Needs you › Saved answers counts and lists answers kept for one employer apart from saved answers", async () => {
+  useWorkbench();
+  employerAnswer(1);
+  show(SAVED_ROUTE);
+  await screen.findByText("No answers saved for every site");
+  const list = await screen.findByRole("list", {
+    name: "Answers kept for one employer",
+  });
+  expect(within(list).getByText("Employer 1")).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: "Saved answers 1" }),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter Needs you" }), {
+    target: { value: "Employer 2" },
+  });
+  await screen.findByText("No answer kept for one employer matches.");
+});

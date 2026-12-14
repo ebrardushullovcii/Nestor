@@ -38,6 +38,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   application_resume_archive: "application_id attempt resume_artifact_json",
   applications:
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
+  employer_answer_edits: "task_id answer scope updated_at",
   form_answer_undo: "id at items_json",
   form_answers:
     "id answer_key country site_origin prompt prompt_key answer kind label role_families_json proof_entry_ids_json needs_confirmation input options_json updated_at",

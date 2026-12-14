@@ -58,6 +58,7 @@ import {
   type AnswerRecipient,
 } from "./answer-progress";
 import { runTriage, useTriage, useUndoableAction } from "./use-triage";
+import { EmployerAnswersSection, useEmployerAnswers } from "./employer-answers";
 import { SavedAnswerPane } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
@@ -1125,6 +1126,9 @@ function NeedsYouList(props: NeedsViewProps) {
     },
   });
   const undoable = useUndoableAction(list.refresh);
+  // Answers kept to one employer or role: listed with saved answers, never
+  // mixed into the every-site or one-site ones.
+  const employerAnswers = useEmployerAnswers(tab === "saved" ? text : null);
   const employerSummaries = list.employerSummaries ?? [];
   // A list read that lands while the counts are still unknown reads them
   // again too, so a recovered list never sits under "–" tabs.
@@ -1529,7 +1533,15 @@ function NeedsYouList(props: NeedsViewProps) {
   const showingSheet =
     sheet.open && (activeId !== null || creating || Boolean(readyRow));
   const footer =
-    tab !== "tasks" ? null : (
+    tab !== "tasks" ? (
+      <div className="border-t border-(--surface-panel-border) px-4 py-5">
+        <EmployerAnswersSection
+          answers={employerAnswers}
+          filtered={!!text}
+          headingLevel={2}
+        />
+      </div>
+    ) : (
       <>
         {appsLoaded && !sitesOpen && siteRows.length > 0
           ? sitesHeader(false)
@@ -1608,7 +1620,11 @@ function NeedsYouList(props: NeedsViewProps) {
             actions={
               tab === "tasks" ? (
                 <SavedAnswersLink
-                  count={countsKnown ? counts.saved : undefined}
+                  count={
+                    countsKnown
+                      ? counts.saved + (counts.employerAnswers ?? 0)
+                      : undefined
+                  }
                 />
               ) : tab === "saved" ? (
                 <Button
@@ -1677,13 +1693,13 @@ function NeedsYouList(props: NeedsViewProps) {
                         <span className="flex items-center gap-1.5">
                           Saved answers
                           <CountFigure
-                            count={counts.saved}
+                            count={counts.saved + (counts.employerAnswers ?? 0)}
                             known={countsKnown}
                             slot="needs-you:saved"
                           />
                         </span>
                       ),
-                      ariaLabel: `Saved answers ${countText(counts.saved, countsKnown)}`,
+                      ariaLabel: `Saved answers ${countText(counts.saved + (counts.employerAnswers ?? 0), countsKnown)}`,
                     },
                   ]
                 : []),
@@ -2073,8 +2089,16 @@ function NeedsYouList(props: NeedsViewProps) {
                       setSelection(NO_SELECTION);
                     },
                   }}
-                  detail="Answers you save fill the same question on later forms. Save one from a question, or add one now."
-                  title="No saved answers yet"
+                  detail={
+                    employerAnswers.rows?.length
+                      ? "Answers kept for one employer are below. Answers you save for every site fill the same question on later forms."
+                      : "Answers you save fill the same question on later forms. Save one from a question, or add one now."
+                  }
+                  title={
+                    employerAnswers.rows?.length
+                      ? "No answers saved for every site"
+                      : "No saved answers yet"
+                  }
                 />
               )
             }

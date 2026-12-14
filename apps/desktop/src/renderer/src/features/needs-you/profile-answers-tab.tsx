@@ -14,6 +14,7 @@ import { Input } from "@renderer/components/ui/input";
 import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { ProfileSectionHeader } from "@renderer/features/job-finder/components/profile/profile-section-header";
+import { EmployerAnswersSection, useEmployerAnswers } from "./employer-answers";
 import { SavedAnswerPane } from "./saved-answer-pane";
 import { describeError } from "./task-pane";
 import { runTriage, useUndoableAction } from "./use-triage";
@@ -160,6 +161,7 @@ export function ProfileAnswersTab() {
   const facts = useProfileFacts();
   const [text, setText] = useState("");
   const saved = useSavedAnswers(text);
+  const employer = useEmployerAnswers(text);
   const undoable = useUndoableAction(saved.refresh);
   const [openId, setOpenId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -384,7 +386,9 @@ export function ProfileAnswersTab() {
           <p className="text-sm text-foreground-soft">
             {text
               ? "No saved answer matches."
-              : "No saved answers yet. They appear as you answer in Needs you."}
+              : employer.rows?.length
+                ? "No answer saved for every site yet. Answers kept for one employer are below."
+                : "No saved answers yet. They appear as you answer in Needs you."}
           </p>
         ) : (
           <ul aria-label="Saved answers" className="grid gap-3">
@@ -462,6 +466,8 @@ export function ProfileAnswersTab() {
           </Button>
         ) : null}
       </section>
+
+      <EmployerAnswersSection answers={employer} filtered={!!text} />
     </div>
   );
 }
