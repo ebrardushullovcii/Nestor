@@ -1,8 +1,9 @@
-import type {
-  ListingCard,
-  ListingSearchReader,
-  SourceInventory,
-  WorkMode,
+import {
+  DiscoveryPageReadError,
+  type ListingCard,
+  type ListingSearchReader,
+  type SourceInventory,
+  type WorkMode,
 } from "@nestor/contracts";
 import { publicationDate } from "./posting-date";
 import { fingerprint } from "./fingerprint";
@@ -14,6 +15,7 @@ import {
 import {
   invokeUndatedPaginationCheck,
   UNDATED_PAGINATION_CHECK_CADENCE,
+  UndatedPaginationCheckpointError,
   type UndatedPaginationDecision,
   type UndatedPaginationPageSample,
 } from "./undated-pagination-decision";
@@ -81,8 +83,16 @@ interface Adapter {
    * reports one, undefined when this page does not restate it.
    */
   total(data: Data, offset: number): number | null | undefined;
-  query?(offset: number): Record<string, unknown>;
+  /**
+   * The JSON body for the page at `offset`, given the previous page. Null
+   * means the provider offers no further page.
+   */
+  query?(offset: number, previous: Data | null): Record<string, unknown> | null;
   listUrl(address: Address): string;
+  /** A public account record that names the employer, when the list does not. */
+  employer?: { url(address: Address): string; name(data: Data): string };
+  /** The provider's older list, read when this one cannot be read at all. */
+  fallback?: Adapter;
   card(
     data: Data,
     row: Data,
@@ -114,13 +124,11 @@ const locationList = (values: unknown): string[] =>
     (Array.isArray(values) ? values : [values]).map((value) => {
       if (typeof value === "string") return value;
       const row = object(value);
-      return [
+      return uniqueNonEmpty([
         string(row.city),
         string(row.region),
         string(row.country) || string(row.countryCode),
-      ]
-        .filter(Boolean)
-        .join(", ");
+      ]).join(", ");
     }),
   );
 const locations = (values: unknown): string => locationList(values).join("; ");
@@ -134,6 +142,45 @@ const httpUrlOrUndefined = (value: string): string | undefined => {
   return parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")
     ? parsed.href
     : undefined;
+};
+
+/** Workable's unpaginated widget list: one row per location, no total. */
+const workableWidget: Omit<
+  Adapter,
+  "provider" | "listsOnlyActiveOpenings" | "match" | "detailUrl" | "detail"
+> = {
+  rows: "jobs",
+  total: () => null,
+  listUrl: (address) => address.endpoint,
+  card: (data, row, address) => ({
+    url: string(row.shortcode)
+      ? address.board + "/j/" + encodeURIComponent(string(row.shortcode))
+      : string(row.url),
+    location:
+      locations(row.locations) ||
+      [row.city, row.country].map(string).filter(Boolean).join(", "),
+    company: string(data.name),
+    id: string(row.shortcode),
+    extra: [
+      string(row.employment_type),
+      row.telecommuting === true ? "Remote" : "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    postedAtText: string(row.published_on),
+  }),
+};
+const WORKABLE_TYPES: Record<string, string> = {
+  full: "Full-time",
+  part: "Part-time",
+  contract: "Contract",
+  temporary: "Temporary",
+  internship: "Internship",
+};
+const WORKABLE_WORKPLACES: Record<string, string> = {
+  remote: "Remote",
+  hybrid: "Hybrid",
+  on_site: "On-site",
 };
 
 /** Provider protocols, never employer-specific policy. */
@@ -240,103 +287,133 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       };
     },
   },
-  {
-    provider: "workable",
-    listsOnlyActiveOpenings: true,
-    match(url) {
-      if (url.hostname !== "apply.workable.com") return null;
-      const parts = url.pathname.split("/").filter(Boolean);
-      const isDetail =
-        (parts.length === 3 && parts[1] === "j") ||
-        (parts.length === 4 &&
-          parts[1] === "j" &&
-          parts[3]?.toLowerCase() === "apply");
-      if (!parts[0] || parts[0] === "api" || (parts.length !== 1 && !isDetail))
-        return null;
-      return {
-        board: new URL("/" + parts[0], url).href,
-        endpoint: new URL(
-          "/api/v1/widget/accounts/" + encodeURIComponent(parts[0]),
-          url,
+  (() => {
+    const shared = {
+      provider: "workable",
+      listsOnlyActiveOpenings: true,
+      match(url) {
+        if (url.hostname !== "apply.workable.com") return null;
+        const parts = url.pathname.split("/").filter(Boolean);
+        const isDetail =
+          (parts.length === 3 && parts[1] === "j") ||
+          (parts.length === 4 &&
+            parts[1] === "j" &&
+            parts[3]?.toLowerCase() === "apply");
+        if (
+          !parts[0] ||
+          parts[0] === "api" ||
+          (parts.length !== 1 && !isDetail)
+        )
+          return null;
+        return {
+          board: new URL("/" + parts[0], url).href,
+          endpoint: new URL(
+            "/api/v1/widget/accounts/" + encodeURIComponent(parts[0]),
+            url,
+          ).href,
+          detail: isDetail ? (parts[2] ?? null) : null,
+        };
+      },
+      detailUrl: (address) =>
+        new URL(
+          `/api/v2/accounts/${encodeURIComponent(new URL(address.board).pathname.slice(1))}/jobs/${encodeURIComponent(address.detail!)}`,
+          address.board,
         ).href,
-        detail: isDetail ? (parts[2] ?? null) : null,
-      };
-    },
-    rows: "jobs",
-    total: () => null,
-    listUrl: (address) => address.endpoint,
-    card: (data, row, address) => ({
-      url: string(row.shortcode)
-        ? address.board + "/j/" + encodeURIComponent(string(row.shortcode))
-        : string(row.url),
-      location:
-        locations(row.locations) ||
-        [row.city, row.country].map(string).filter(Boolean).join(", "),
-      company: string(data.name),
-      id: string(row.shortcode),
-      extra: [
-        string(row.employment_type),
-        row.telecommuting === true ? "Remote" : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      postedAtText: string(row.published_on),
-    }),
-    detailUrl: (address) =>
-      new URL(
-        `/api/v2/accounts/${encodeURIComponent(new URL(address.board).pathname.slice(1))}/jobs/${encodeURIComponent(address.detail!)}`,
-        address.board,
-      ).href,
-    detail(job, card, detailId) {
-      const locationDetails = uniqueNonEmpty([
-        ...locationList(job.locations),
-        ...locationList(job.location),
-      ]);
-      const department = Array.isArray(job.department)
-        ? uniqueNonEmpty(job.department.map(string)).join(", ") || null
-        : string(job.department) || null;
-      const workplace = string(job.workplace);
-      const state = string(job.state);
-      const primaryBody = bodyText(job.description, job.requirements);
-      const description = primaryBody
-        ? bodyText(job.description, job.requirements, job.benefits)
-        : "";
-      return {
-        title: string(job.title),
-        company: string(object(job.company).name) || card?.companyHint || "",
-        location: locationDetails.join("; "),
-        locationDetails,
-        jobLocations: locationDetails,
-        description,
-        remote: job.remote === true || workplace === "remote",
-        hybrid: workplace === "hybrid",
-        onsite: workplace === "on_site" || workplace === "onsite",
-        employmentType:
-          (
-            {
-              full: "Full-time",
-              part: "Part-time",
-              contract: "Contract",
-              temporary: "Temporary",
-              internship: "Internship",
-            } as Record<string, string>
-          )[string(job.type)] ??
-          (string(job.type) || null),
-        department,
-        team: null,
-        salaryText: null,
-        postedAt: string(job.published) || null,
-        closed: Boolean(state && state !== "published"),
-        sourceJobId: string(job.shortcode) || detailId || "",
-        metadata: {
-          ...(state ? { state } : {}),
-          ...(workplace ? { workplace } : {}),
-          ...(typeof job.remote === "boolean" ? { remote: job.remote } : {}),
-          ...(job.locations !== undefined ? { locations: job.locations } : {}),
-        },
-      };
-    },
-  },
+      detail(job, card, detailId) {
+        const locationDetails = uniqueNonEmpty([
+          ...locationList(job.locations),
+          ...locationList(job.location),
+        ]);
+        const department = Array.isArray(job.department)
+          ? uniqueNonEmpty(job.department.map(string)).join(", ") || null
+          : string(job.department) || null;
+        const workplace = string(job.workplace);
+        const state = string(job.state);
+        const primaryBody = bodyText(job.description, job.requirements);
+        const description = primaryBody
+          ? bodyText(job.description, job.requirements, job.benefits)
+          : "";
+        return {
+          title: string(job.title),
+          company: string(object(job.company).name) || card?.companyHint || "",
+          location: locationDetails.join("; "),
+          locationDetails,
+          jobLocations: locationDetails,
+          description,
+          remote: job.remote === true || workplace === "remote",
+          hybrid: workplace === "hybrid",
+          onsite: workplace === "on_site" || workplace === "onsite",
+          employmentType:
+            WORKABLE_TYPES[string(job.type)] ?? (string(job.type) || null),
+          department,
+          team: null,
+          salaryText: null,
+          postedAt: string(job.published) || null,
+          closed: Boolean(state && state !== "published"),
+          sourceJobId: string(job.shortcode) || detailId || "",
+          metadata: {
+            ...(state ? { state } : {}),
+            ...(workplace ? { workplace } : {}),
+            ...(typeof job.remote === "boolean" ? { remote: job.remote } : {}),
+            ...(job.locations !== undefined
+              ? { locations: job.locations }
+              : {}),
+          },
+        };
+      },
+    } satisfies Pick<
+      Adapter,
+      "provider" | "listsOnlyActiveOpenings" | "match" | "detailUrl" | "detail"
+    >;
+    // The paginated list the hosted board itself reads: one row per vacancy
+    // with every location, and the total the board reports.
+    return {
+      ...shared,
+      rows: "results",
+      total: (data) =>
+        typeof data.total === "number" &&
+        Number.isSafeInteger(data.total) &&
+        data.total >= 0
+          ? data.total
+          : null,
+      query: (offset, previous) =>
+        offset === 0
+          ? {}
+          : string(previous?.nextPage)
+            ? { token: string(previous?.nextPage) }
+            : null,
+      listUrl: (address) =>
+        new URL(
+          `/api/v3/accounts/${encodeURIComponent(new URL(address.board).pathname.slice(1))}/jobs`,
+          address.board,
+        ).href,
+      employer: {
+        url: (address) =>
+          new URL(
+            `/api/v1/accounts/${encodeURIComponent(new URL(address.board).pathname.slice(1))}`,
+            address.board,
+          ).href,
+        name: (data) => string(data.name),
+      },
+      card: (_data, row, address) => ({
+        url: address.board + "/j/" + encodeURIComponent(string(row.shortcode)),
+        location: locations(row.locations) || locations(row.location),
+        id: string(row.shortcode),
+        extra: [
+          WORKABLE_TYPES[string(row.type)] ?? string(row.type),
+          WORKABLE_WORKPLACES[string(row.workplace)] ??
+            (row.remote === true ? "Remote" : ""),
+          Array.isArray(row.department)
+            ? uniqueNonEmpty(row.department.map(string)).join(", ")
+            : string(row.department),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        postedAtText: string(row.published),
+      }),
+      fallback: { ...shared, ...workableWidget },
+    } satisfies Adapter;
+  })(),
 ];
 const boardOf = (url: string) => {
   const parsed = URL.parse(url);
@@ -352,29 +429,63 @@ export function hasAtsPostingDetailAdapter(url: string): boolean {
   return Boolean(boardOf(url)?.detail);
 }
 
+type AtsFeedInput = ListingSearchReader & {
+  source: { id: string; label: string; url: string };
+  onPage?: (cards: ListingCard[]) => Promise<void> | void;
+  postedWithinCutoffMs?: number | null;
+  postedWithinDays?: number | null;
+  depth?: "quick" | "thorough";
+  knownUrls?: (
+    urls: readonly string[],
+  ) => readonly string[] | Promise<readonly string[]>;
+  seenUrls?: (
+    cards: readonly ListingCard[],
+  ) => readonly string[] | Promise<readonly string[]>;
+  decideUndatedPagination?: (checkpoint: {
+    progress: PaginationProgressFact;
+    latestPageCards: readonly UndatedPaginationPageSample[];
+    currentUrl: string;
+    nextUrls: readonly string[];
+  }) => Promise<UndatedPaginationDecision | null>;
+};
+
+/** What a failed read answered, in words a person and the model can act on. */
+export function readFailure(error: unknown): string {
+  if (error instanceof DiscoveryPageReadError)
+    return error.rateLimited
+      ? `HTTP ${error.status}: the site asked us to slow down${error.retryAfterMs ? ` and wait ${Math.ceil(error.retryAfterMs / 1000)} s` : ""}`
+      : `HTTP ${error.status}`;
+  return error instanceof Error && error.message
+    ? error.message.replace(/\.+$/u, "")
+    : "unreadable";
+}
+
 export async function collectAtsFeed(
-  input: ListingSearchReader & {
-    source: { id: string; label: string; url: string };
-    onPage?: (cards: ListingCard[]) => Promise<void> | void;
-    postedWithinCutoffMs?: number | null;
-    postedWithinDays?: number | null;
-    depth?: "quick" | "thorough";
-    knownUrls?: (
-      urls: readonly string[],
-    ) => readonly string[] | Promise<readonly string[]>;
-    seenUrls?: (
-      cards: readonly ListingCard[],
-    ) => readonly string[] | Promise<readonly string[]>;
-    decideUndatedPagination?: (checkpoint: {
-      progress: PaginationProgressFact;
-      latestPageCards: readonly UndatedPaginationPageSample[];
-      currentUrl: string;
-      nextUrls: readonly string[];
-    }) => Promise<UndatedPaginationDecision | null>;
-  },
+  input: AtsFeedInput,
 ): Promise<SourceInventory | null> {
   const board = boardOf(input.source.url);
   if (!board || board.detail) return null;
+  const fallback = board.adapter.fallback;
+  if (!fallback) return collectAtsList(input, board, board.adapter, []);
+  try {
+    return await collectAtsList(input, board, board.adapter, []);
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    if (error instanceof UndatedPaginationCheckpointError) throw error;
+    // Nothing was collected from the paginated list; its older list is the
+    // same provider's public inventory, read in full instead.
+    return collectAtsList(input, board, fallback, [
+      `The provider's paginated job list ${board.adapter.listUrl(board)} could not be read (${readFailure(error)}); its unpaginated list ${fallback.listUrl(board)} was read instead.`,
+    ]);
+  }
+}
+
+async function collectAtsList(
+  input: AtsFeedInput,
+  board: Address,
+  adapter: Adapter,
+  leadingNotes: readonly string[],
+): Promise<SourceInventory> {
   const cards = new Map<string, ListingCard>();
   const seenInRun = new Set<string>();
   const tracker = createPaginationWindowTracker({
@@ -385,7 +496,7 @@ export async function collectAtsFeed(
       ? { postedWithinDays: input.postedWithinDays }
       : {}),
     ...(input.depth ? { depth: input.depth } : {}),
-    ...(board.adapter.listsOnlyActiveOpenings
+    ...(adapter.listsOnlyActiveOpenings
       ? { listsOnlyActiveOpenings: true }
       : {}),
   });
@@ -393,22 +504,65 @@ export async function collectAtsFeed(
     total: number | null = null;
   let stoppedAtBoundary = false;
   let stopNote: string | null = null;
+  let cutShort = false;
+  let company: string | undefined;
   const issues = new Set<string>();
+  const employerNotes: string[] = [];
   // Listings an earlier page already returned; visible, never counted twice.
   const repeated = new Set<string>();
+  let previous: Data | null = null;
   for (let offset = 0; ; ) {
     input.signal?.throwIfAborted();
-    const jsonQuery = board.adapter.query?.(offset),
-      page = await input.readPage(board.adapter.listUrl(board), {
+    const jsonQuery = adapter.query?.(offset, previous);
+    if (jsonQuery === null) {
+      if (total !== null && offset < total)
+        issues.add(
+          `The provider offered no further page after ${offset} of ${total} reported listings.`,
+        );
+      break;
+    }
+    let data: Data;
+    try {
+      const page = await input.readPage(adapter.listUrl(board), {
         signal: input.signal,
         ...(jsonQuery ? { jsonQuery } : {}),
       });
+      data = object(JSON.parse(page.html));
+      if (!Array.isArray(data[adapter.rows]))
+        throw new Error(
+          "The public provider feed did not return its listings.",
+        );
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      // A first page that fails leaves nothing to keep: the caller reads the
+      // source another way. A later page keeps every listing already read.
+      if (!pagesRead) throw error;
+      issues.add(
+        `Provider page ${pagesRead + 1} could not be read (${readFailure(error)}); the listings from the ${pagesRead} page${pagesRead === 1 ? "" : "s"} already read are kept.`,
+      );
+      cutShort = true;
+      break;
+    }
     pagesRead++;
-    const data = object(JSON.parse(page.html)),
-      rows = data[board.adapter.rows];
-    if (!Array.isArray(rows))
-      throw new Error("The public provider feed did not return its listings.");
-    const reported = board.adapter.total(data, offset);
+    previous = data;
+    const rows = data[adapter.rows] as unknown[];
+    if (adapter.employer && company === undefined && rows.length) {
+      const employerUrl = adapter.employer.url(board);
+      try {
+        const page = await input.readPage(employerUrl, {
+          signal: input.signal,
+        });
+        pagesRead++;
+        company = adapter.employer.name(object(JSON.parse(page.html))).trim();
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        company = "";
+        employerNotes.push(
+          `The provider's employer record ${employerUrl} could not be read (${readFailure(error)}), so the employer name was not read from it.`,
+        );
+      }
+    }
+    const reported = adapter.total(data, offset);
     if (reported !== undefined) {
       if (reported !== null && total !== null && reported !== total)
         issues.add(
@@ -421,16 +575,16 @@ export async function collectAtsFeed(
     const observedAt = new Date().toISOString();
     const pageCardMap = new Map<string, ListingCard>();
     const freshUrls = new Set<string>();
-    for (const value of rows as unknown[]) {
+    for (const value of rows) {
       const row = object(value),
         title = string(row.title);
       let facts: ReturnType<Adapter["card"]>;
       try {
-        facts = board.adapter.card(data, row, board);
+        facts = adapter.card(data, row, board);
         const url = new URL(facts.url);
         if (
           !title.trim() ||
-          !board.adapter.match(url)?.detail ||
+          !adapter.match(url)?.detail ||
           url.origin !== new URL(board.board).origin
         )
           throw new Error("Invalid listing title or URL.");
@@ -438,12 +592,16 @@ export async function collectAtsFeed(
         issues.add("A malformed listing was skipped.");
         continue;
       }
-      const previous = pageCardMap.get(facts.url) ?? cards.get(facts.url),
+      const previousCard = pageCardMap.get(facts.url) ?? cards.get(facts.url),
         location =
-          previous?.locationHint && previous.locationHint !== facts.location
-            ? [...new Set([previous.locationHint, facts.location])].join("; ")
+          previousCard?.locationHint &&
+          previousCard.locationHint !== facts.location
+            ? [...new Set([previousCard.locationHint, facts.location])].join(
+                "; ",
+              )
             : facts.location;
       const postedAt = publicationDate(facts.postedAtText);
+      const employer = facts.company || company;
       const card: ListingCard = {
         url: facts.url,
         title,
@@ -452,7 +610,7 @@ export async function collectAtsFeed(
         sourceId: input.source.id,
         sourceLabel: input.source.label,
         locationHint: location,
-        ...(facts.company ? { companyHint: facts.company } : {}),
+        ...(employer ? { companyHint: employer } : {}),
         ...(facts.id ? { sourceJobId: facts.id } : {}),
         ...(postedAt
           ? { postedAt }
@@ -462,7 +620,7 @@ export async function collectAtsFeed(
                 postedAtObservedAt: observedAt,
               }
             : {}),
-        ...(board.adapter.listsOnlyActiveOpenings
+        ...(adapter.listsOnlyActiveOpenings
           ? { listsOnlyActiveOpenings: true }
           : {}),
       };
@@ -521,8 +679,8 @@ export async function collectAtsFeed(
             title: card.title,
             ...(card.locationHint ? { location: card.locationHint } : {}),
           })),
-          currentUrl: board.adapter.listUrl(board),
-          nextUrls: [`${board.adapter.listUrl(board)}#offset=${offset}`],
+          currentUrl: adapter.listUrl(board),
+          nextUrls: [`${adapter.listUrl(board)}#offset=${offset}`],
         },
       );
       if (decision && !decision.continue) {
@@ -546,16 +704,18 @@ export async function collectAtsFeed(
   return {
     cards: [...cards.values()],
     lane: "http",
-    provider: board.adapter.provider,
+    provider: adapter.provider,
     pagesRead,
     complete,
     requiresBrowser: !complete,
+    ...(cutShort ? { cutShort: true } : {}),
     ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
     ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
-    ...(board.adapter.listsOnlyActiveOpenings
+    ...(adapter.listsOnlyActiveOpenings
       ? { listsOnlyActiveOpenings: true }
       : {}),
     notes: [
+      ...leadingNotes,
       `${cards.size} distinct listings collected from ${pagesRead} public provider pages${total !== null ? `; ${total} reported by the site` : ""}; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : "coverage incomplete"}.`,
       ...(stopNote ? [stopNote] : []),
       ...(repeated.size
@@ -564,6 +724,7 @@ export async function collectAtsFeed(
           ]
         : []),
       ...issues,
+      ...employerNotes,
     ],
   };
 }

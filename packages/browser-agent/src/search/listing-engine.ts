@@ -69,7 +69,12 @@ import {
   collectPublicFeed,
   listsOnlyActiveOpeningsForUrl,
 } from "./public-board-feed";
-import { readAtsListing } from "./ats-public-feed";
+import { readAtsListing, readFailure } from "./ats-public-feed";
+import {
+  declaredFeedUrls,
+  feedDescribesPage,
+  readDeclaredFeed,
+} from "./declared-feed";
 import { buildListingFitPerson } from "./listing-fit-person";
 import { fitSchema, fitResponseSchema } from "./listing-fit-response";
 import { fitCountryCodes } from "./fit-country-codes";
@@ -496,6 +501,54 @@ export function listingInventoryReady(html: string, url: string): boolean {
   );
 }
 
+/**
+ * A page with no readable cards can declare a feed of itself. A feed that
+ * names this page as the one it syndicates is the page's own published list.
+ */
+async function readOwnFeed(
+  input: ListingSearchReader & { source: { id: string; label: string } },
+  page: { html: string; finalUrl: string },
+  requestedUrl: string,
+): Promise<{
+  feed: { url: string; cards: ListingCard[] } | null;
+  notes: string[];
+}> {
+  const notes: string[] = [];
+  for (const feedUrl of declaredFeedUrls(page.html, page.finalUrl)) {
+    let body: string;
+    try {
+      body = (await input.readPage(feedUrl, { signal: input.signal })).html;
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      notes.push(
+        `The feed ${feedUrl} that ${page.finalUrl} declares could not be read (${readFailure(error)}).`,
+      );
+      continue;
+    }
+    const feed = readDeclaredFeed(body, feedUrl);
+    if (!feed || !feedDescribesPage(feed.pages, [page.finalUrl, requestedUrl]))
+      continue;
+    const cards = feed.entries.map(
+      (entry): ListingCard => ({
+        url: entry.url,
+        title: entry.title,
+        text: [entry.title, entry.summary].filter(Boolean).join("\n"),
+        cardFingerprint: fingerprint(entry.title.trim().toLowerCase()),
+        sourceId: input.source.id,
+        sourceLabel: input.source.label,
+        ...(entry.postedAt ? { postedAt: entry.postedAt } : {}),
+      }),
+    );
+    notes.push(
+      cards.length
+        ? `${cards.length} listing${cards.length === 1 ? " was" : "s were"} read from ${feedUrl}, the feed ${page.finalUrl} publishes of itself; the page showed none without a browser.`
+        : `${feedUrl}, the feed ${page.finalUrl} publishes of itself, lists no openings.`,
+    );
+    return { feed: { url: feedUrl, cards }, notes };
+  }
+  return { feed: null, notes };
+}
+
 /** No browser or model for ordinary HTTP lists. An incomplete source explicitly asks for navigation fallback. */
 async function collectSourceObserved(
   input: ListingSearchReader & {
@@ -541,6 +594,8 @@ async function collectSourceObserved(
     }) => Promise<{ continue: boolean; reason: string } | null>;
   },
 ): Promise<SourceInventory> {
+  // Why the provider's public feed could not be used, kept with the outcome.
+  let feedFailure: { note: string; transient: boolean } | null = null;
   try {
     const feed =
       input.lane === "browser" || input.pageLog?.links(input.source.url)
@@ -554,7 +609,13 @@ async function collectSourceObserved(
   } catch (error) {
     input.signal?.throwIfAborted();
     if (error instanceof UndatedPaginationCheckpointError) throw error;
-    /* The public board page is the fallback when its feed is unavailable. */
+    // The public board page is the fallback when its feed is unavailable.
+    feedFailure = {
+      note: `The provider's public job feed for ${input.source.url} could not be read (${readFailure(error)}); the board page was read instead.`,
+      transient:
+        error instanceof DiscoveryPageReadError &&
+        (error.rateLimited || error.status >= 500),
+    };
   }
   const queue: Array<{ url: string; streamKey: string }> = [
       { url: input.source.url, streamKey: input.source.url },
@@ -779,7 +840,7 @@ async function collectSourceObserved(
               return owners.some((dir) => !unselectedDirectorySet.has(dir));
             })
           : parsed.cards;
-        const pageCards = pageListsOnlyActiveOpenings
+        let pageCards = pageListsOnlyActiveOpenings
           ? rawPageCards.map((card) => ({
               ...card,
               listsOnlyActiveOpenings: true,
@@ -804,6 +865,28 @@ async function collectSourceObserved(
           notes.push("The site explicitly reports no open positions.");
           done(parsed.next, selectedDirectories);
           return;
+        }
+        if (!pageCards.length) {
+          const own = await readOwnFeed(input, page, url);
+          notes.push(...own.notes);
+          if (own.feed && !own.feed.cards.length) {
+            // The page's own published list is empty: no browser can find more.
+            recognized = true;
+            emptyConfirmed = true;
+            done(parsed.next, selectedDirectories);
+            return;
+          }
+          if (own.feed) {
+            recognized = true;
+            // A feed can list only its latest entries; the page is read too.
+            unfinished();
+            pageCards = pageListsOnlyActiveOpenings
+              ? own.feed.cards.map((card) => ({
+                  ...card,
+                  listsOnlyActiveOpenings: true,
+                }))
+              : own.feed.cards;
+          }
         }
         if (
           !pageCards.length &&
@@ -994,7 +1077,7 @@ async function collectSourceObserved(
       ...(!cards.size && fallback.emptyConfirmed
         ? { emptyConfirmed: true }
         : {}),
-      notes: fallback.notes,
+      notes: [...(feedFailure ? [feedFailure.note] : []), ...fallback.notes],
       ...(fallback.needsYou ? { needsYou: true } : {}),
       ...(fallback.blockedBy ? { blockedBy: fallback.blockedBy } : {}),
       ...(resumed || fallback.resumed ? { resumed: true } : {}),
@@ -1015,6 +1098,7 @@ async function collectSourceObserved(
       emptyConfirmed ||
       alreadyRead > 0 ||
       outsideWindowCount > 0);
+  if (feedFailure) notes.unshift(feedFailure.note);
   notes.push(
     `${cards.size} listings collected; ${visited.size} page ${visited.size === 1 ? "address" : "addresses"} attempted${alreadyRead ? `, ${alreadyRead} of them already read earlier in this search` : ""}; ${covered ? (stoppedAtBoundary ? "all in-window pages covered" : "all observed pages covered") : "coverage incomplete"}.`,
   );
@@ -1024,6 +1108,9 @@ async function collectSourceObserved(
     requiresBrowser: !recognized || !complete,
     pagesRead: visited.size,
     complete: covered,
+    // A feed the site asked us to slow down on, or that failed on its side,
+    // is ours to try again; the board page did not cover for it.
+    ...(feedFailure?.transient && !covered ? { cutShort: true } : {}),
     ...(!cards.size && emptyConfirmed ? { emptyConfirmed: true } : {}),
     ...(resumed ? { resumed: true } : {}),
     ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
