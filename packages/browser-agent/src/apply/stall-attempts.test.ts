@@ -494,7 +494,7 @@ describe("createInteractionLoopLedger", () => {
     });
     const controlFact = ledger.fact(screenA);
     expect(controlFact).toContain(
-      "Unresponsive control / interaction history on this screen (data):",
+      "Control history on this screen (unchanged can mean the value was already set):",
     );
     expect(controlFact).toContain('"unresponsiveClicks":2');
     expect(controlFact).toContain('"failedPointerActions":1');
@@ -692,7 +692,7 @@ describe("createInteractionLoopLedger", () => {
 
     const oscillatedFact = ledger.fact(screen);
     expect(oscillatedFact).toContain(
-      "Unresponsive control / interaction history on this screen (data):",
+      "Control history on this screen (unchanged can mean the value was already set):",
     );
     expect(oscillatedFact).toContain(
       "Same-screen no-progress streak on this screen (data):",

@@ -3902,6 +3902,48 @@ test("the model can correct a malformed source key before the batch writes and r
   });
 });
 
+test("a missed source can be recorded without another site write, and only on the current answer", async () => {
+  const input = config(page(), {
+    earlierQuestionAnswers: [{
+      priorRole: { title: "Analyst", company: "Northwind Tools" },
+      prompt: "Contact name",
+      answer: "Robin",
+      options: [],
+      storedFactId: "employerAnswer.2",
+      country: "",
+      siteOrigin: "https://apply.example.test",
+      savedAt: 123,
+    }],
+  });
+  input.hands.fillText = vi.fn(input.hands.fillText);
+  const cite = (ref: string, storedFactId: string) => ({
+    name: "record_answer_source", args: { ref, storedFactId },
+  });
+  const client = model([
+    { name: "type", args: { ref: "c0", text: "Robin" } },
+    { name: "type", args: { ref: "c0", text: "Robin Ashford" } },
+    cite("missing", "employerAnswer.2"),
+    cite("c0", "employerAnswer.2"),
+    cite("c0", "employerAnswer.99"),
+    done,
+  ]);
+  const result = await runApplyAgent(input, client);
+  expect(input.hands.fillText).toHaveBeenCalledTimes(2);
+  expect(result.filled).toHaveLength(2);
+  expect(result.filled[0]?.answer.sourceId).toBe("chosen.c0");
+  const updated = {
+    value: "Robin Ashford",
+    sourceId: "employerAnswer.2",
+    provenanceLabel: "your answer for Analyst at Northwind Tools",
+  };
+  expect(result.filled[1]?.answer).toMatchObject(updated);
+  expect(result.reviewFilled?.[0]?.answer).toMatchObject(updated);
+  const history = JSON.stringify(vi.mocked(client.chatWithTools).mock.calls.at(-1)?.[0]);
+  expect(history).toContain("Source recorded");
+  expect(history).toContain("No current answer");
+  expect(history).toContain("Unknown storedFactId");
+});
+
 test("credits a source ID in groundedIn without guessing from the question or answer", async () => {
   const input = config(page(), {
     earlierQuestionAnswers: [{
@@ -10235,7 +10277,7 @@ test("receiptOnly check refuses waiting outcome, fresh submit_application, and v
   expect(directions).toContain("confirmed, failed, or uncertain");
   expect(directions).toContain("Finish without sending or retrying");
   expect(directions).not.toContain("before a new submit_application decision");
-  expect(directions).not.toContain("Batch visible answerable fields");
+  expect(directions).not.toContain("Only refill");
   expect(directions).not.toContain("Fill, send with submit_application");
   expect(receipts[0]).toContain("Verification-only check cannot arm");
   expect(receipts[1]).toContain("Verification-only check");

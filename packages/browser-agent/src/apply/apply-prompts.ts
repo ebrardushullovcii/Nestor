@@ -125,7 +125,7 @@ Facts
 
 Page
 - Dismiss overlays, check final CTA enabled.
-- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (Hispanic/Latino before Race). Use inspect_pickers and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
+- Batch visible fields, choices and uploads needing changes in one fill_fields call (Hispanic/Latino before Race). Use inspect_pickers and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
 - Replace carried-over resumes with the selected one; verify file/Uploaded files (retry input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
 - Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady:true. Under Send for me, inspect the fresh view then call submit_application.
 
@@ -184,7 +184,7 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
       ? "Follow the receipt check instructions in taskGuidance. The initial page view is included below."
       : config.reportedNonDeliveries?.length
       ? "Start with the delivery check. The initial page view is included below."
-      : "The initial page view is included below. Batch visible answerable fields and available uploads in fill_fields.",
+      : "The initial page view is below. Compare each fresh view with your last actions. Keep correct committed answers and the selected upload. Only refill what is missing, wrong or rejected.",
   ]
     .filter((line): line is string => line !== null)
     .join("\n");

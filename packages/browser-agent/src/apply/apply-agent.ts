@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { answerSourceTool } from "./answer-source-tool";
 import { siteProfileReportTool } from "../site-profile-report";
 import {
   traceEvent,
@@ -3347,6 +3348,8 @@ async function runApplyAgentPrivate(
                   : !entry.answer.value.trim() && requestedValue?.trim()
                     ? `${entry.label} is now empty (requested ${JSON.stringify(requestedValue)}).${outcome.stateNote ?? ""}`
                     : `${entry.label} now holds ${JSON.stringify(entry.answer.value)}${requested}.${unchanged}${outcome.stateNote ?? ""}`;
+        if (entry.answer.sourceKind === "answer_library" || entry.answer.sourceKind === "profile")
+          content += ` Source recorded: ${entry.answer.sourceId}.`;
         break;
       }
       case "attached": {
@@ -4642,6 +4645,15 @@ async function runApplyAgentPrivate(
       ),
     );
   domainTools.push(
+    answerSourceTool(config, (ref) => {
+      if (!isTrackedFormPage(page)) return null;
+      const control = page.controls.find((field) => field.ref === ref);
+      if (!control) return null;
+      const tab = auxiliaryTab(page);
+      const form = tab ? auxiliaryTabForms.get(tab.id) : { reviewFilled, filled };
+      if (!form) return null;
+      return { key: fieldKeyFor(page, control), review: form.reviewFilled, writes: form.filled };
+    }),
     verificationLookup.tool,
     ...createAccountCredentialTools(vaultHands, refreshVaultPage),
   );

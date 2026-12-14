@@ -635,6 +635,9 @@ test("runtime validation still enforces pointer drag/hold and finish consolidate
 
 test("fill_fields description matches upload-halt and ordinary-field-continuation behavior", () => {
   const description = FILL_FIELDS_TOOL_DEFINITION.function.description;
+  expect(description).toContain("Keep correct committed answers and uploads");
+  expect(description).toContain("exact storedFactId");
+  expect(description).toContain("Omit unused properties");
   expect(description).toContain(
     "A failed or site-rejected upload halts remaining batch entries",
   );

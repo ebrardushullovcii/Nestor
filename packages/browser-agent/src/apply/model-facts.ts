@@ -198,7 +198,7 @@ export function applicationResumeFactsMessage(
       (entry) => entry.priorRole && entry.storedFactId && entry.withdrawnAt === undefined,
     )
       ? [
-          "When using an earlier employer answer, copy its exact storedFactId from earlierQuestionAnswers onto the field you write, including a Yes/No choice. This links the new role to the person's answer in Saved answers. In fill_fields put storedFactId inside the individual type, select or set_checkbox entry, alongside ref and the value or option. A groundedIn note alone does not link the role. Cite only the answer you actually use.",
+          "When using an earlier employer answer, copy its exact storedFactId from earlierQuestionAnswers onto the field you write, including a Yes/No choice. This links the new role to the person's answer in Saved answers. In fill_fields put storedFactId inside the individual type, select or set_checkbox entry, alongside ref and the value or option. If you missed the link, use record_answer_source with ref and storedFactId without selecting or typing the answer again. Cite only the answer you actually use.",
         ]
       : []),
     "",

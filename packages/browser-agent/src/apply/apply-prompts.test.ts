@@ -43,7 +43,10 @@ describe("createApplySystemPrompt", () => {
   it("gives a retry the original call to check before filling, distinct from a first application", () => {
     const config = promptConfig();
     config.sources.posting = { ...config.sources.posting, title: "Analyst", company: "Acme" };
-    expect(createApplyUserPrompt(config)).not.toContain("Earlier sends");
+    const first = createApplyUserPrompt(config);
+    expect(first).not.toContain("Earlier sends");
+    expect(first).toContain("Keep correct committed answers");
+    expect(first).toContain("Only refill what is missing, wrong or rejected.");
     const retry = createApplyUserPrompt({
       ...config,
       reportedNonDeliveries: [{
@@ -59,7 +62,7 @@ describe("createApplySystemPrompt", () => {
     expect(retry).toContain("Before filling or sending");
     expect(retry).toContain("record_send_outcome with the original sendCallId");
     expect(retry).toContain("never received, continue");
-    expect(retry).not.toContain("Batch visible answerable fields");
+    expect(retry).not.toContain("Only refill");
   });
 
   it("distinguishes reusable board setup from a job submission, including a saved file when no source was registered", () => {
@@ -197,7 +200,7 @@ describe("createApplySystemPrompt", () => {
 
     it("batches visible fields, preserves edit semantics and verifies parsed dates", () => {
       expect(prompt).toContain(
-        "Batch all visible answerable fields, choices, and uploads per step in one fill_fields call",
+        "Batch visible fields, choices and uploads needing changes in one fill_fields call",
       );
       expect(prompt).toContain("Hispanic/Latino before Race");
       expect(prompt).toContain("inspect_pickers");

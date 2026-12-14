@@ -278,7 +278,7 @@ const CHOSEN_ANSWER_SOURCE = "chosen for this application";
  * Resolve the source the model cited. The value on the page is recorded
  * separately, since a source can be adapted or combined with other facts.
  */
-function citedStoredSource(
+export function citedStoredSource(
   config: ApplyAgentConfig,
   sourceId: string,
 ): Pick<ApplyAnswer, "sourceKind" | "provenanceLabel"> | null {
