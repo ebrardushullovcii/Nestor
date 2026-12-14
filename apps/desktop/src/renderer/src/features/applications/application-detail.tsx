@@ -359,18 +359,32 @@ function ApplicationTitle({
   );
 }
 
-function PendingReceiptCheck({ offline }: { offline: boolean }) {
+function PendingReceiptCheck({
+  offline,
+  checkAt,
+}: {
+  offline: boolean;
+  checkAt?: string | undefined;
+}) {
   const refusals = useAiAccountRefusals();
   const navigate = useNavigate();
   const person = refusals.some((need) => need.owner === "person");
+  const scheduled =
+    checkAt && Number.isFinite(Date.parse(checkAt)) && Date.parse(checkAt) > Date.now()
+      ? formatWhen(checkAt)
+      : null;
   return (
     <div className="grid gap-2">
       <p role="status" className="min-w-0 break-words text-sm text-foreground-soft">
         {offline
-          ? "The connection dropped after Send. When you reconnect, Nestor will check the employer’s site for a receipt."
+          ? scheduled
+            ? `The connection dropped. When you reconnect after ${scheduled}, Nestor will check the employer’s site for a receipt.`
+            : "The connection dropped after Send. When you reconnect, Nestor will check the employer’s site for a receipt."
           : refusals.length > 0
             ? "The receipt check is waiting for AI access. Nestor will resume it automatically when access returns."
-            : "Nestor checks the employer’s site for a receipt first. If needed, it can also check your mailbox if you’re signed in."}{" "}
+            : scheduled
+              ? `Nestor will automatically check the employer’s site for a receipt after ${scheduled}. If needed, it can also check your mailbox if you’re signed in.`
+              : "Nestor checks the employer’s site for a receipt first. If needed, it can also check your mailbox if you’re signed in."}{" "}
         It won’t send this application again.
       </p>
       {!offline && person ? (
@@ -750,7 +764,10 @@ export function ApplicationDetail(props: {
               </div>
             </div>
             {effectiveWork === "uncertain" && (work?.application.receiptCheckPending ?? row.receiptCheckPending) ? (
-              <PendingReceiptCheck offline={offline} />
+              <PendingReceiptCheck
+                offline={offline}
+                checkAt={work?.application.receiptCheckAt ?? row.receiptCheckAt}
+              />
             ) : effectiveWork === "failed" ? (
               <div
                 className="grid gap-0.5"

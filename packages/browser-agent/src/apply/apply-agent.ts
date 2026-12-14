@@ -2869,9 +2869,22 @@ async function runApplyAgentPrivate(
       !employerAuxiliarySendSnapshots.has(sendCallId) &&
       !priorSendCallIds.has(sendCallId),
     );
+    const sanitizedReceiptCheck = report.receiptCheck
+      ? {
+          checkAt: report.receiptCheck.checkAt,
+          ...(report.receiptCheck.reason
+            ? {
+                reason: sanitizeDurableMailboxEvidence(
+                  report.receiptCheck.reason,
+                ),
+              }
+            : {}),
+        }
+      : undefined;
     const result = await config.recordSendOutcome({
       outcome: report.outcome,
       evidence: sanitizeDurableMailboxEvidence(report.evidence),
+      ...(sanitizedReceiptCheck ? { receiptCheck: sanitizedReceiptCheck } : {}),
       sendCallId,
       ...(knownSendCallId === undefined ? { inferSendCallId: true } : {}),
       // Use the recorded press destination, a non-private bound employer page,
@@ -5172,8 +5185,8 @@ async function runApplyAgentPrivate(
         name: "record_send_outcome",
         description:
           receiptOnly
-            ? "Report the outcome for an existing sendCallId. Use confirmed only with evidence the employer received this specific application. Use failed when evidence shows it did not go through. Use uncertain if delivery is unclear, including a pending delivery, missing confirmation or inaccessible source. A scheduled interview or employer reply about this application shows receipt. Give a concise reason without quoting private mail or codes. Finish without resending."
-            : "Record a send you observed. Confirm only with evidence of submission or receipt for this role. If the only result is “Application scheduled” or a future send, delivery is still pending even when the form disappears or an optional step appears. Record uncertain, quote the status and finish without resending. A scheduled interview or review after an explicit receipt still counts as confirmed. Use waiting when the site asks for an emailed code after Send; retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error, a Turnstile/verification-blocked press, or if checking the employer's applied list and mailbox via record_send_investigation confirms this posting was not submitted. A company-wide duplicate refusal or HTTP 422/429 rejecting a new submission does not confirm an earlier uncertain send; require an employer-page or mailbox receipt identifying this posting. Quote page and response when they disagree, without codes or mailbox text. Never sends or retries. For other-tool sends, use that tool call ID.",
+            ? "Report the outcome for an existing sendCallId. Use confirmed only with evidence the employer received this specific application. Use failed when evidence shows it did not go through. Use uncertain if delivery is unclear, including a pending delivery, missing confirmation or inaccessible source. If the site still explicitly shows a future scheduled release time that has not arrived yet, include receiptCheck { checkAt, reason } with outcome uncertain so Nestor checks again automatically after that time; otherwise omit receiptCheck. A scheduled interview or employer reply about this application shows receipt. Give a concise reason without quoting private mail or codes. Finish without resending."
+            : "Record a send you observed. Confirm only with evidence of submission or receipt for this role. If the only result is “Application scheduled” or a future send, delivery is still pending even when the form disappears or an optional step appears. Record uncertain, quote the status, pass receiptCheck { checkAt, reason } using the site's observed release timing so Nestor automatically runs a verification-only receipt check after release, and finish without resending. Omit receiptCheck when no future release time was observed; never invent an arbitrary delay. A scheduled interview or review after an explicit receipt still counts as confirmed. Use waiting when the site asks for an emailed code after Send; retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error, a Turnstile/verification-blocked press, or if checking the employer's applied list and mailbox via record_send_investigation confirms this posting was not submitted. A company-wide duplicate refusal or HTTP 422/429 rejecting a new submission does not confirm an earlier uncertain send; require an employer-page or mailbox receipt identifying this posting. Quote page and response when they disagree, without codes or mailbox text. Never sends or retries. For other-tool sends, use that tool call ID.",
         parameters: {
           type: "object",
           properties: {
@@ -5183,8 +5196,31 @@ async function runApplyAgentPrivate(
               enum: ["confirmed", "failed", "uncertain", "waiting"],
             },
             evidence: { type: "string" },
+            receiptCheck: {
+              type: "object",
+              description:
+                "Optional, only with outcome 'uncertain'. When the site explicitly reports a future release or scheduled-send time (such as an Undo window or delayed send), set checkAt to the ISO-8601 timestamp with timezone offset when Nestor should automatically run a verification-only receipt check (without resending). Omit when no future release time was observed; never invent an arbitrary delay.",
+              properties: {
+                checkAt: {
+                  type: "string",
+                  format: "date-time",
+                  description:
+                    "ISO-8601 timestamp with timezone offset (for example '2026-12-14T12:21:15+01:00' or '2026-12-14T11:21:15Z') after the site's observed release time.",
+                },
+                reason: {
+                  type: "string",
+                  minLength: 1,
+                  maxLength: 300,
+                  description:
+                    "Optional concise observation of the pending delivery or scheduled release window (no private mail or codes).",
+                },
+              },
+              required: ["checkAt"],
+              additionalProperties: false,
+            },
           },
           required: ["sendCallId", "outcome", "evidence"],
+          additionalProperties: false,
         },
       },
     },
@@ -5228,8 +5264,21 @@ async function runApplyAgentPrivate(
           );
         }
       }
+      const sanitizedReceiptCheck = parsed.data.receiptCheck
+        ? {
+            checkAt: parsed.data.receiptCheck.checkAt,
+            ...(parsed.data.receiptCheck.reason
+              ? {
+                  reason: sanitizeDurableMailboxEvidence(
+                    parsed.data.receiptCheck.reason,
+                  ),
+                }
+              : {}),
+          }
+        : undefined;
       const result = await config.recordSendOutcome({
         ...parsed.data,
+        ...(sanitizedReceiptCheck ? { receiptCheck: sanitizedReceiptCheck } : {}),
         sendCallId: reportedId,
         evidence: sanitizeDurableMailboxEvidence(parsed.data.evidence),
         pageUrl: safeSendReportPageUrl(reportedId, page),

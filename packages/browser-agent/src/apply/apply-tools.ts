@@ -426,6 +426,28 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                   enum: ["confirmed", "failed", "uncertain"],
                 },
                 evidence: { type: "string" },
+                receiptCheck: {
+                  type: "object",
+                  description:
+                    "Optional, only with outcome 'uncertain'. When the site explicitly reports a future release or scheduled-send time (such as an Undo window or delayed send), set checkAt to the ISO-8601 timestamp with timezone offset when Nestor should automatically run a verification-only receipt check (without resending). Omit when no future release time was observed; never invent an arbitrary delay.",
+                  properties: {
+                    checkAt: {
+                      type: "string",
+                      format: "date-time",
+                      description:
+                        "ISO-8601 timestamp with timezone offset (for example '2026-12-14T12:21:15+01:00' or '2026-12-14T11:21:15Z') after the site's observed release time.",
+                    },
+                    reason: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: 300,
+                      description:
+                        "Optional concise observation of the pending delivery or scheduled release window (no private mail or codes).",
+                    },
+                  },
+                  required: ["checkAt"],
+                  additionalProperties: false,
+                },
               },
               required: ["outcome", "evidence"],
               additionalProperties: false,

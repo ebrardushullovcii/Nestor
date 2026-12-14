@@ -369,7 +369,18 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
  */
 export function describeNext(
   row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle"> &
-    Partial<Pick<TrackerRow, "workError" | "statusAt" | "archivedAt" | "resumeApprovalRequired" | "receiptCheckPending" | "modelWait">>,
+    Partial<
+      Pick<
+        TrackerRow,
+        | "workError"
+        | "statusAt"
+        | "archivedAt"
+        | "resumeApprovalRequired"
+        | "receiptCheckPending"
+        | "receiptCheckAt"
+        | "modelWait"
+      >
+    >,
   now = Date.now(),
 ): { text: string; act: boolean } | null {
   if (row.nextAt)
@@ -385,8 +396,16 @@ export function describeNext(
       state: row.work,
       error: row.workError,
     });
-    if (work === "uncertain" && row.receiptCheckPending)
-      return { text: "Nestor checks delivery automatically", act: false };
+    if (work === "uncertain" && row.receiptCheckPending) {
+      const checkAtMs = row.receiptCheckAt ? Date.parse(row.receiptCheckAt) : Number.NaN;
+      return {
+        text:
+          Number.isFinite(checkAtMs) && checkAtMs > now
+            ? `Checks delivery after ${describeDueTime(row.receiptCheckAt!, now)}`
+            : "Nestor checks delivery automatically",
+        act: false,
+      };
+    }
     if (work === "running" && row.modelWait)
       return { text: "Apply continues when AI responds", act: false };
     if (work === "queued" && row.resumeApprovalRequired)

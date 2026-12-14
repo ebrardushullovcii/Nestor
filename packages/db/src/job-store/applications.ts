@@ -101,7 +101,7 @@ import {
   NOT_ELIGIBILITY_CONFLICT_CONFIRM,
   recordFactsRecheck,
 } from "./answer-recheck";
-import { RECEIPT_CHECK_PENDING } from "./application-schema";
+import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
 import { applicationModelWaits, modelWaitFor } from "./application-model-waits";
 import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
 import {
@@ -156,6 +156,7 @@ type Row = {
   state: ApplicationRow["state"];
   resume_approval_required: number;
   receipt_check_pending: number;
+  receipt_check_at: number | null;
   receipt_check_interruption: "stopped" | "failed" | null;
   attempt: number;
   queued_at: number;
@@ -167,6 +168,7 @@ type Row = {
 const COLUMNS = `a.id, a.job_id, a.mode, j.title, j.company, j.location, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state,
   a.attempt, a.queued_at, a.updated_at, a.submitted_at, a.error,
   ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
+  ${RECEIPT_CHECK_AT} AS receipt_check_at,
   CASE WHEN a.state = 'uncertain' THEN (SELECT interruption FROM application_receipt_checks
     WHERE application_id=a.id AND attempt=a.attempt) END AS receipt_check_interruption,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
@@ -193,6 +195,9 @@ function toStoredRow(row: Row): ApplicationRow {
     location: row.location,
     state: row.state,
     ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+    ...(row.receipt_check_pending && row.receipt_check_at !== null
+      ? { receiptCheckAt: toIso(row.receipt_check_at) }
+      : {}),
     ...(row.receipt_check_interruption
       ? { receiptCheckInterruption: row.receipt_check_interruption }
       : {}),
@@ -983,20 +988,52 @@ export function createApplicationStore(store: JobStore) {
       ).map(toRow);
     },
 
-    /** Remember an interrupted send, including across a quit before it settles. */
-    scheduleReceiptCheck(id: number, attempt: number): boolean {
+    /** Remember an interrupted or scheduled-release send, including across a quit before it settles. */
+    scheduleReceiptCheck(
+      id: number,
+      attempt: number,
+      options?: { checkAt?: number | null; reschedule?: boolean },
+    ): boolean {
+      const hasCheckAt =
+        options?.checkAt !== undefined && options.checkAt !== null;
+      const checkAt =
+        hasCheckAt && Number.isFinite(options.checkAt)
+          ? Math.trunc(options.checkAt!)
+          : null;
+      const eligible = `SELECT id, attempt FROM applications WHERE id=? AND attempt=?
+        AND state IN ('running','submitting','uncertain') AND submitted_at IS NULL
+        AND posting_closed=0 AND disposition IS NULL
+        AND (state='running' OR submission_outcome_json IS NULL OR
+          (json_extract(submission_outcome_json,'$.outcome') = 'outcome_uncertain'
+            AND json_extract(submission_outcome_json,'$.resultId') = 'application_' || id || '_attempt_' || attempt
+            AND json_extract(submission_outcome_json,'$.browserAction.reason') IS NOT 'awaiting_email_verification'))`;
       return store.transaction(() => {
-        const scheduled = sql(`INSERT OR IGNORE INTO application_receipt_checks (application_id, attempt)
-          SELECT id, attempt FROM applications WHERE id=? AND attempt=?
-            AND state IN ('running','submitting','uncertain') AND submitted_at IS NULL
-            AND posting_closed=0 AND disposition IS NULL
-            AND (state='running' OR submission_outcome_json IS NULL OR
-              (json_extract(submission_outcome_json,'$.outcome') = 'outcome_uncertain'
-                AND json_extract(submission_outcome_json,'$.resultId') = 'application_' || id || '_attempt_' || attempt
-                AND json_extract(submission_outcome_json,'$.browserAction.reason') IS NOT 'awaiting_email_verification'))`)
-          .run(id, attempt);
-        if (scheduled.changes) changed([getApplication(id)!.jobId]);
-        return Boolean(scheduled.changes);
+        const inserted = sql(
+          `INSERT OR IGNORE INTO application_receipt_checks (application_id, attempt, check_at)
+           SELECT id, attempt, ? FROM (${eligible})`,
+        ).run(checkAt, id, attempt);
+        let updated = false;
+        if (!inserted.changes && checkAt !== null) {
+          const exists = sql(eligible).get(id, attempt);
+          if (exists) {
+            const update = options?.reschedule
+              ? sql(
+                  `UPDATE application_receipt_checks
+                   SET check_at=?, interruption=NULL
+                   WHERE application_id=? AND attempt=?
+                     AND (interruption IS NOT NULL OR check_at IS NOT ?)`,
+                ).run(checkAt, id, attempt, checkAt)
+              : sql(
+                  `UPDATE application_receipt_checks
+                   SET check_at=?
+                   WHERE application_id=? AND attempt=? AND interruption IS NULL
+                     AND check_at IS NOT ?`,
+                ).run(checkAt, id, attempt, checkAt);
+            updated = Boolean(update.changes);
+          }
+        }
+        if (inserted.changes || updated) changed([getApplication(id)!.jobId]);
+        return Boolean(inserted.changes || updated);
       });
     },
 
@@ -1007,11 +1044,39 @@ export function createApplicationStore(store: JobStore) {
         WHERE c.interruption IS NULL AND a.state='uncertain' LIMIT 1`).get();
     },
 
-    pendingReceiptChecks(): ApplicationRow[] {
-      return (sql(`SELECT ${COLUMNS} FROM application_receipt_checks c
-        JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
-        JOIN jobs j ON j.id=a.job_id WHERE c.interruption IS NULL AND a.state='uncertain'
-        ORDER BY a.updated_at, a.id`).all() as Row[]).map(toRow);
+    hasDueReceiptCheck(now = Date.now()): boolean {
+      return !!sql(`SELECT 1 FROM application_receipt_checks c
+        CROSS JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        WHERE c.interruption IS NULL AND a.state='uncertain'
+          AND (c.check_at IS NULL OR c.check_at <= ?) LIMIT 1`).get(now);
+    },
+
+    nextPendingReceiptCheckAt(now = Date.now()): number | null {
+      const row = sql(`SELECT MIN(c.check_at) AS next_at FROM application_receipt_checks c
+        CROSS JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        WHERE c.interruption IS NULL AND a.state='uncertain'
+          AND c.check_at IS NOT NULL AND c.check_at > ?`).get(now) as
+        | { next_at: number | null }
+        | undefined;
+      return row?.next_at ?? null;
+    },
+
+    pendingReceiptChecks(options?: { dueAt?: number }): ApplicationRow[] {
+      const rows =
+        options?.dueAt !== undefined
+          ? (sql(`SELECT ${COLUMNS} FROM application_receipt_checks c
+              JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+              JOIN jobs j ON j.id=a.job_id
+              WHERE c.interruption IS NULL AND a.state='uncertain'
+                AND (c.check_at IS NULL OR c.check_at <= ?)
+              ORDER BY COALESCE(c.check_at, 0), a.updated_at, a.id`).all(
+              options.dueAt,
+            ) as Row[])
+          : (sql(`SELECT ${COLUMNS} FROM application_receipt_checks c
+              JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+              JOIN jobs j ON j.id=a.job_id WHERE c.interruption IS NULL AND a.state='uncertain'
+              ORDER BY COALESCE(c.check_at, 0), a.updated_at, a.id`).all() as Row[]);
+      return rows.map(toRow);
     },
 
     finishReceiptCheck(

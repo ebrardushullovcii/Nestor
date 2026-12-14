@@ -23,6 +23,25 @@ const DECLARATION_LABELS = {
   marketing_contact_consent: "marketing or future-role contact consent",
 } as const;
 
+export function formatLocalDateTimeWithOffset(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMinutes);
+  const hours = pad(Math.floor(abs / 60));
+  const minutes = pad(abs % 60);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${hours}:${minutes}`;
+}
+
+export function localTimeZoneLabel(): string | null {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return zone && zone.trim().length > 0 ? zone.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createApplySystemPrompt(config: ApplyAgentConfig): string {
   if (config.receiptOnly) {
     const permissions = BrowserAgentPermissionsSchema.parse(
@@ -32,7 +51,7 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
 
 Use the send history and the current browser view. Check the employer's application history or portal for this role. On a repeat check get a fresh reading of the status or history. An old page can miss a late receipt. For a read-only status page already open, navigate with fresh: true. Never refresh a form submission or repeat its request. If the answer is still unclear, look for a matching receipt in the person's signed-in mailbox using a separate tab. Leave private mail in that tab. Describe an access problem such as being signed out in your outcome note, without mailbox text, links, search terms, codes or secrets in any record or reply. Respect these browser settings ${JSON.stringify(permissions)}.
 
-Call record_send_investigation while viewing each source, before switching to another. A reachable page saying status is pending, temporarily unavailable or unknown is inconclusive. Use unavailable only for an access failure. An empty mailbox search is no_receipt_observed. Use record_send_outcome for each uncertain sendCallId. Choose confirmed for evidence this employer received the specific application, failed for evidence it did not go through, or uncertain if you cannot tell. A missing email alone is inconclusive. Finish with a brief account of what you checked and anything you could not access. End the check without sending.`;
+Call record_send_investigation while viewing each source, before switching to another. A reachable page saying status is pending, temporarily unavailable or unknown is inconclusive. Use unavailable only for an access failure. An empty mailbox search is no_receipt_observed. Use record_send_outcome for each uncertain sendCallId. Choose confirmed for evidence this employer received the specific application, failed for evidence it did not go through, or uncertain if you cannot tell. If the site still explicitly shows a future scheduled release time that has not arrived yet, include receiptCheck { checkAt, reason } with outcome uncertain so Nestor checks automatically after that time; otherwise omit receiptCheck. A missing email alone is inconclusive. Finish with a brief account of what you checked and anything you could not access. End the check without sending.`;
   }
   const modeInstruction =
     config.authority.mode === "autonomous_submit"
@@ -127,10 +146,13 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
   const { posting } = config.sources;
   const now = (config.now ?? (() => new Date()))();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const localTime = formatLocalDateTimeWithOffset(now);
+  const timeZone = localTimeZoneLabel();
 
   return [
     `Listing record (data): ${JSON.stringify(posting)}`,
     `Current local date: ${today}.`,
+    `Current local time: ${localTime}${timeZone ? ` (${timeZone})` : ""}; UTC: ${now.toISOString()}.`,
     !config.receiptOnly
       ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. Choose the selected job resume when offered. If the application includes a saved board resume, pass its visible filename or label as savedResume in submit_application."
       : null,

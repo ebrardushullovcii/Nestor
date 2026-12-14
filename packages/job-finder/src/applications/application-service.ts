@@ -1046,6 +1046,24 @@ export function jobFitFactsInstruction(
   return `Stored job fit and location facts (data from a prior assessment, board and employer; verify against the live posting; a low fitScore is never itself an eligibility conflict). Distinguish workplace, hiring area and remote schedule. ${parts.join("; ")}.`;
 }
 
+function formatLocalClockWithOffset(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMinutes);
+  const hours = pad(Math.floor(abs / 60));
+  const minutes = pad(abs % 60);
+  const local = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${hours}:${minutes}`;
+  let zone: string | null = null;
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (resolved && resolved.trim().length > 0) zone = resolved.trim();
+  } catch {
+    zone = null;
+  }
+  return zone ? `${local} (${zone})` : local;
+}
+
 export function createApplicationService(deps: ApplicationServiceDeps) {
   const { jobs, applications, browser } = deps;
   /**
@@ -1139,6 +1157,25 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       Math.min(2_147_483_647, Math.max(1, nextWakeAt - Date.now())),
     );
     siteCooldownWakeTimer.unref?.();
+  };
+  let receiptCheckWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearReceiptCheckWake = () => {
+    if (receiptCheckWakeTimer) {
+      clearTimeout(receiptCheckWakeTimer);
+      receiptCheckWakeTimer = null;
+    }
+  };
+  const scheduleReceiptCheckWake = (nextCheckAt: number | null) => {
+    clearReceiptCheckWake();
+    if (stopped || nextCheckAt === null) return;
+    receiptCheckWakeTimer = setTimeout(
+      () => {
+        receiptCheckWakeTimer = null;
+        wake();
+      },
+      Math.min(2_147_483_647, Math.max(1, nextCheckAt - Date.now())),
+    );
+    receiptCheckWakeTimer.unref?.();
   };
   const occupiedSiteKeys = (): Set<string> => {
     const keys = new Set<string>();
@@ -1267,7 +1304,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         !activityControl.read().paused &&
         access().status() !== "blocked" &&
         !offline() &&
-        (applications.hasPendingReceiptCheck() ||
+        (applications.hasDueReceiptCheck() ||
           applications.hasClaimableWork(rejectedRequests, factsRecheck()))
       ) {
         return true;
@@ -1449,7 +1486,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const checkWithOneApplication = (): boolean => {
     if (stopped || workerCount() > 0 || lastKnownPaused) return false;
     const waitingRow =
-      applications.hasPendingReceiptCheck() ||
+      applications.hasDueReceiptCheck() ||
       retryRefusedApplications("oldest") ||
       (applications.hasClaimableWork(rejectedRequests, factsRecheck()) &&
         deps.aiClient.getStatus("apply").ready);
@@ -2899,6 +2936,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // open when the run ends is stopped and recorded uncertain, so the row
     // follows the ledger instead of saying Failed with Apply again.
     const openPresses = new Map<string, AbortController>();
+    const scheduledCheckSendIds = new Set<string>();
     const activeTracker = activeRunState.get(row.id);
     if (activeTracker && activeTracker.attempt === row.attempt) {
       activeTracker.hasOpenPress = () => openPresses.size > 0;
@@ -3842,7 +3880,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   : { requestsAfterClick: requests }),
                 outcome: receipt?.outcome ?? null,
                 content: receipt
-                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt}, ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome. ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
+                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt} (local ${formatLocalClockWithOffset(new Date(receipt.attemptedAt))}), ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome (if the site reports a future scheduled release or Undo window, pass receiptCheck { checkAt, reason } on outcome 'uncertain' using the site's observed timing so Nestor checks automatically after release). ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
                   : sent.status === "blocked"
                     ? `${sent.detail} No press was issued for this call and nothing reached the employer; this is not the employer's answer.`
                     : "detail" in sent
@@ -3857,6 +3895,36 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 decision.evidence,
                 durableEvidenceOptions(),
               );
+              const requestedReceiptCheckAt =
+                decision.outcome === "uncertain" && decision.receiptCheck
+                  ? Date.parse(decision.receiptCheck.checkAt)
+                  : Number.NaN;
+              const applyScheduledReceiptCheck = (
+                receipt: SubmissionOutcomeRecord,
+              ): string => {
+                if (
+                  decision.outcome === "uncertain" &&
+                  receipt.outcome === "outcome_uncertain" &&
+                  !isWaitingSendOutcome(receipt) &&
+                  Number.isFinite(requestedReceiptCheckAt)
+                ) {
+                  applications.scheduleReceiptCheck(row.id, row.attempt, {
+                    checkAt: requestedReceiptCheckAt,
+                  });
+                  scheduledCheckSendIds.add(receipt.idempotencyKey);
+                  return ` Scheduled an automatic verification-only receipt check for ${new Date(requestedReceiptCheckAt).toISOString()} (local ${formatLocalClockWithOffset(new Date(requestedReceiptCheckAt))}); this send will never be replayed.`;
+                }
+                if (
+                  (decision.outcome === "confirmed" ||
+                    decision.outcome === "failed") &&
+                  scheduledCheckSendIds.delete(receipt.idempotencyKey) &&
+                  scheduledCheckSendIds.size === 0 &&
+                  !offline()
+                ) {
+                  applications.finishReceiptCheck(row.id, row.attempt);
+                }
+                return "";
+              };
               const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
               const repository = deps.authorityRepository;
               const reportOutcomeId = `resolution_${reportedKey}`;
@@ -3989,13 +4057,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   );
                   traceVerificationOutcome(receipt);
                 }
+                const scheduledNote = applyScheduledReceiptCheck(receipt);
                 return {
                   recorded: true,
                   sendCallId: receipt.idempotencyKey,
                   ...(receipt.resultId !== identity.resultId
                     ? { priorAttempt: true }
                     : {}),
-                  content: `Recorded ${decision.outcome}: ${sanitizedEvidence}. No browser action was issued; the original send had no prior intent.`,
+                  content: `Recorded ${decision.outcome}: ${sanitizedEvidence}. No browser action was issued; the original send had no prior intent.${scheduledNote}`,
                 };
               }
               if (
@@ -4049,13 +4118,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   }
                   persistConfirmedSubmissionDetails(previous);
                 }
+                const scheduledNote = applyScheduledReceiptCheck(previous);
                 return {
                   recorded: true,
                   sendCallId: previous.idempotencyKey,
                   ...(previous.resultId !== identity.resultId
                     ? { priorAttempt: true }
                     : {}),
-                  content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
+                  content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.${scheduledNote}`,
                 };
               }
               const at = new Date().toISOString();
@@ -4188,6 +4258,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 applications.recordUnsettledSend(row.id, row.attempt, receipt);
               if (recorded.status === "recorded")
                 traceVerificationOutcome(receipt, previous);
+              const scheduledNote = applyScheduledReceiptCheck(receipt);
               return {
                 recorded: true,
                 sendCallId: receipt.idempotencyKey,
@@ -4197,7 +4268,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 content:
                   decision.outcome === "confirmed"
                     ? `Recorded confirmed for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The submission is confirmed; this call ID remains consumed and will never be replayed.`
-                    : `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The form remains bound. This call ID remains consumed and will never be replayed.`,
+                    : `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The form remains bound. This call ID remains consumed and will never be replayed.${scheduledNote}`,
               };
             },
             onPrepared: (outcome) => {
@@ -5560,6 +5631,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         },
       });
     if (!applications.reportSendByPerson(id, receipt)) return false;
+    scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt());
     active.get(id)?.abort();
     uncertainCheckControllers.get(id)?.abort();
     for (const controller of personSends.get(id) ?? []) controller.abort();
@@ -5770,13 +5842,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
 
   /** A receipt check uses a browser slot, but never claims another Apply attempt. */
   function nextReceiptCheck(): ApplicationRow | null {
-    if (!applications.hasPendingReceiptCheck()) return null;
+    const now = Date.now();
+    scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt(now));
+    if (!applications.hasDueReceiptCheck(now)) return null;
     const occupied = occupiedSiteKeys();
-    for (const row of applications.pendingReceiptChecks()) {
+    for (const row of applications.pendingReceiptChecks({ dueAt: now })) {
       if (active.has(row.id) || checkingUncertain.has(row.id)) continue;
       const target = expectedApplicationSiteTarget(row, jobs.getJob(row.jobId), applications);
       if (occupied.has(target.siteKey)) continue;
-      if (target.url && (browser.applicationSitePausedUntil?.(target.url) ?? 0) > Date.now()) continue;
+      if (target.url && (browser.applicationSitePausedUntil?.(target.url) ?? 0) > now) continue;
       return row;
     }
     return null;
@@ -5784,6 +5858,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
 
   function wake(): void {
     if (stopped) return;
+    scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt());
     // Even a full queue needs to observe a disconnection during a check.
     if (uncertainCheckControllers.size) noteConnectivity();
     void reviewWaitingForms();
@@ -5803,7 +5878,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             if (
               access().status() === "unknown" &&
               workerCount() === 0 &&
-              !applications.hasPendingReceiptCheck() &&
+              !applications.hasDueReceiptCheck() &&
               !applications.hasClaimableWork(rejectedRequests, factsRecheck())
             ) {
               retryRefusedApplications("oldest");
@@ -5817,7 +5892,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           const pendingCheck = nextReceiptCheck();
           if (pendingCheck) {
             if (access().status() === "blocked") checksAllowed--;
-            void checkUncertainSend(pendingCheck.id).catch((error) => {
+            void startUncertainSendCheck(pendingCheck.id, {
+              automatic: true,
+            }).catch((error) => {
               if (!stopped) onError(error);
             });
             continue;
@@ -6241,6 +6318,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       if (timer) clearInterval(timer);
       timer = null;
       clearSiteCooldownWake();
+      clearReceiptCheckWake();
       for (const [jobId, lease] of activeWriteLeases) {
         resumes.releaseWriteLease(jobId, lease);
       }
@@ -6381,7 +6459,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const row = applications.getApplication(id);
       if (row?.receiptCheckPending) {
         uncertainCheckControllers.get(id)?.abort();
-        return applications.finishReceiptCheck(id, row.attempt, "stopped");
+        const stoppedCheck = applications.finishReceiptCheck(
+          id,
+          row.attempt,
+          "stopped",
+        );
+        scheduleReceiptCheckWake(applications.nextPendingReceiptCheckAt());
+        return stoppedCheck;
       }
       if (
         !row ||
@@ -6603,8 +6687,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     });
   }
 
-  /** Manual checks and the reconnect worker share one investigation per row. */
+  /** Manual checks and the scheduled/reconnect worker share one investigation per row. */
   function checkUncertainSend(id: number): Promise<CheckUncertainSendResult> {
+    return startUncertainSendCheck(id, { automatic: false });
+  }
+
+  function startUncertainSendCheck(
+    id: number,
+    options: { automatic: boolean },
+  ): Promise<CheckUncertainSendResult> {
     const existing = checkingUncertain.get(id);
     if (existing) return existing;
     const row = applications.getApplication(id);
@@ -6617,19 +6708,44 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       );
     }
     let checked = false;
-    const operation = runCheckUncertainSend(id, controller.signal)
+    let rescheduledCheckAt: number | null = null;
+    const operation = runCheckUncertainSend(id, controller.signal, {
+      automatic: options.automatic,
+      onScheduleReceiptCheck: (checkAt) => {
+        rescheduledCheckAt = checkAt;
+      },
+    })
       .then((result) => {
         checked = result.checked;
         return result;
       })
       .catch((error: unknown): CheckUncertainSendResult => {
-        if (!row?.receiptCheckPending || !controller.signal.aborted) throw error;
+        if (!options.automatic || !controller.signal.aborted) throw error;
         // Shutdown, Stop and a second outage all cancel the read on purpose.
-        return { checked: false, state: row.state, outcome: null, summary: null };
+        return {
+          checked: false,
+          state: row?.state ?? null,
+          outcome: null,
+          summary: null,
+        };
       })
       .finally(() => {
         try {
-          if (
+          const latestRow = applications.getApplication(id);
+          const canReschedule =
+            rescheduledCheckAt !== null &&
+            rescheduledCheckAt > Date.now() &&
+            !controller.signal.aborted &&
+            !stopped &&
+            row !== null &&
+            latestRow?.attempt === row.attempt &&
+            latestRow.state === "uncertain";
+          if (canReschedule && row) {
+            applications.scheduleReceiptCheck(id, row.attempt, {
+              checkAt: rescheduledCheckAt!,
+              reschedule: true,
+            });
+          } else if (
             (row?.receiptCheckPending || row?.receiptCheckInterruption) &&
             !controller.signal.aborted &&
             !stopped
@@ -6651,7 +6767,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
       });
     checkingUncertain.set(id, operation);
-    if (row?.receiptCheckPending)
+    if (options.automatic || row?.receiptCheckPending)
       createActivityStore(jobs).trackReceiptCheck(id, operation);
     notifyActivityChange();
     return operation;
@@ -6666,6 +6782,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   async function runCheckUncertainSend(
     id: number,
     signal: AbortSignal,
+    options: {
+      automatic: boolean;
+      onScheduleReceiptCheck: (checkAt: number | null) => void;
+    },
   ): Promise<CheckUncertainSendResult> {
     const row = applications.getApplication(id);
     if (!row || row.state === "submitted" || row.submittedAt !== null) {
@@ -6828,10 +6948,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             (record) =>
               `${record.outcome} at ${record.verifiedAt ?? record.attemptedAt}: ${record.evidence.map((entry) => entry.summary).join(" ") || "no evidence text"}`,
           );
+        const currentObservation = send.evidence
+          .map((entry) => entry.summary)
+          .filter(Boolean)
+          .join(" ");
         const reopened =
           send.browserAction?.reason === REOPENED_FOR_CHECK_REASON
-            ? ` ${send.evidence.map((entry) => entry.summary).join(" ")}`
-            : "";
+            ? ` ${currentObservation}`
+            : currentObservation
+              ? ` Latest recorded note: ${currentObservation}`
+              : "";
         instructions.push(
           `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it.${reopened}${earlierRecords.length ? ` Earlier records of this call: ${earlierRecords.join(" | ")}` : ""} Inspect the employer site and, if needed, the signed-in mailbox for confirmation of this posting. Record each source with record_send_investigation and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
         );
@@ -7049,11 +7175,31 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         observedAt: at,
                         destination: destinationRecord,
                         receiptCheck: {
-                          automatic: !!row.receiptCheckPending,
+                          automatic: options.automatic,
                           investigations,
                         },
                         artifactRefId: null,
                         summary: sanitizedEvidence,
+                      };
+                      const noteReschedule = () => {
+                        if (
+                          decision.outcome === "uncertain" &&
+                          decision.receiptCheck
+                        ) {
+                          const nextAt = Date.parse(
+                            decision.receiptCheck.checkAt,
+                          );
+                          if (Number.isFinite(nextAt) && nextAt > Date.now()) {
+                            options.onScheduleReceiptCheck(nextAt);
+                            return ` Scheduled another automatic verification-only receipt check for ${new Date(nextAt).toISOString()} (local ${formatLocalClockWithOffset(new Date(nextAt))}).`;
+                          }
+                        } else if (
+                          decision.outcome === "confirmed" ||
+                          decision.outcome === "failed"
+                        ) {
+                          options.onScheduleReceiptCheck(null);
+                        }
+                        return "";
                       };
                       if (ledger && previous) {
                         if (
@@ -7151,10 +7297,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             retainCheckedReceipt(sibling);
                           }
                         }
+                        const scheduledNote = noteReschedule();
                         return {
                           recorded: true,
                           sendCallId: receipt.idempotencyKey,
-                          content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
+                          content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.${scheduledNote}`,
                         };
                       }
                       const fallbackKey =
@@ -7226,10 +7373,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           retainCheckedReceipt(settledEntry);
                         }
                       }
+                      const scheduledNote = noteReschedule();
                       return {
                         recorded: true,
                         sendCallId: receipt.idempotencyKey,
-                        content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
+                        content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.${scheduledNote}`,
                       };
                     },
                   }),

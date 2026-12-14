@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
 import {
   ApplyAlreadyAppliedSchema,
+  ApplyFinishSendOutcomeSchema,
   ApplyPersonRequestSchema,
+  ApplySendOutcomeDecisionSchema,
   ApplySiteQuotaReachedSchema,
   doesSiteQuotaCooldownApply,
   formatSiteQuotaCooldownReason,
@@ -231,4 +233,58 @@ test("formatSiteQuotaCooldownReason distinguishes observed resets from rolling l
   });
   expect(formatSiteQuotaCooldownReason(unknown)).toContain("scope unclear");
   expect(formatSiteQuotaCooldownReason(unknown)).toContain("reset time unknown");
+});
+
+test("ApplySendOutcomeDecisionSchema accepts receiptCheck only for uncertain outcomes with offset timestamps", () => {
+  expect(
+    ApplySendOutcomeDecisionSchema.parse({
+      sendCallId: "send-1",
+      outcome: "uncertain",
+      evidence: "Application scheduled for 12:21 PM with Undo window.",
+      receiptCheck: {
+        checkAt: "2026-12-14T12:21:15+01:00",
+        reason: "Application scheduled until 12:21 PM",
+      },
+    }),
+  ).toEqual({
+    sendCallId: "send-1",
+    outcome: "uncertain",
+    evidence: "Application scheduled for 12:21 PM with Undo window.",
+    receiptCheck: {
+      checkAt: "2026-12-14T12:21:15+01:00",
+      reason: "Application scheduled until 12:21 PM",
+    },
+  });
+
+  expect(
+    ApplyFinishSendOutcomeSchema.parse({
+      outcome: "uncertain",
+      evidence: "Scheduled release at 11:21Z",
+      receiptCheck: { checkAt: "2026-12-14T11:21:15Z" },
+    }),
+  ).toEqual({
+    outcome: "uncertain",
+    evidence: "Scheduled release at 11:21Z",
+    receiptCheck: { checkAt: "2026-12-14T11:21:15Z" },
+  });
+
+  for (const outcome of ["confirmed", "failed", "waiting"] as const) {
+    expect(
+      ApplySendOutcomeDecisionSchema.safeParse({
+        sendCallId: "send-1",
+        outcome,
+        evidence: "Some observation",
+        receiptCheck: { checkAt: "2026-12-14T11:21:15Z" },
+      }).success,
+    ).toBe(false);
+  }
+
+  expect(
+    ApplySendOutcomeDecisionSchema.safeParse({
+      sendCallId: "send-1",
+      outcome: "uncertain",
+      evidence: "Missing offset",
+      receiptCheck: { checkAt: "2026-12-14T12:21:15" },
+    }).success,
+  ).toBe(false);
 });

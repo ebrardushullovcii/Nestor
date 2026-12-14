@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 
 import { applicationSendReviews, reviewQueue } from "./application-send-review";
-import { RECEIPT_CHECK_PENDING } from "./application-schema";
+import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
 import { modelWaitFor } from "./application-model-waits";
 import { invalidateEmployerFits } from "./applications";
 import type { JobStore } from "./job-store";
@@ -56,6 +56,7 @@ type RowRecord = {
   work_error: string | null;
   resume_approval_required: number;
   receipt_check_pending: number;
+  receipt_check_at: number | null;
 };
 
 type EventRecord = {
@@ -76,6 +77,7 @@ const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, t
   CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error,
   ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
+  ${RECEIPT_CHECK_AT} AS receipt_check_at,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
 /**
@@ -276,6 +278,9 @@ export function createTrackerStore(store: JobStore) {
         statusAt: toIso(row.status_at),
         ...(attemptedAt ? { attemptedAt } : {}),
         ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+        ...(row.receipt_check_pending && row.receipt_check_at !== null
+          ? { receiptCheckAt: toIso(row.receipt_check_at) }
+          : {}),
         ...(uncertain || settled
           ? {}
           : modelWaitFor(store, {

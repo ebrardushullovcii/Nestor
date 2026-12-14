@@ -61,6 +61,8 @@ export interface ActivityApplication {
   company: string;
   state: ApplicationWorkState;
   receiptCheckPending?: boolean;
+  /** When the pending receipt check is scheduled to run (ISO-8601), if delayed for an observed release window. */
+  receiptCheckAt?: string;
   /** True only while a worker is investigating this pending receipt. */
   receiptCheckRunning?: boolean;
   /** Only while filling in the form: what the AI request is waiting on. */

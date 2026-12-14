@@ -341,5 +341,36 @@ describe("tracker-format AI request wait", () => {
     expect(MODEL_WAIT_WORDS.reconnecting.hint).toBe(
       "An AI request failed. Apply is reconnecting to the AI provider.",
     );
+    const now = Date.parse("2026-12-14T11:15:00.000Z");
+    const scheduled = "2026-12-14T11:20:00.000Z";
+    const scheduledNext = describeNext(
+      {
+        status: "applying",
+        work: "uncertain",
+        nextAt: null,
+        nextTitle: null,
+        receiptCheckPending: true,
+        receiptCheckAt: scheduled,
+      },
+      now,
+    );
+    expect(scheduledNext?.act).toBe(false);
+    expect(scheduledNext?.text).toMatch(/^Checks delivery after /u);
+    expect(
+      describeNext(
+        {
+          status: "applying",
+          work: "uncertain",
+          nextAt: null,
+          nextTitle: null,
+          receiptCheckPending: true,
+          receiptCheckAt: "2026-12-14T11:10:00.000Z",
+        },
+        now,
+      ),
+    ).toEqual({
+      text: "Nestor checks delivery automatically",
+      act: false,
+    });
   });
 });

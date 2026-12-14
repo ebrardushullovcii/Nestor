@@ -8,7 +8,10 @@ import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
 } from "@nestor/contracts";
 import { aiAccessWait } from "@renderer/features/applications/ai-access-wait";
-import { MODEL_WAIT_WORDS } from "@renderer/features/applications/tracker-format";
+import {
+  formatWhen,
+  MODEL_WAIT_WORDS,
+} from "@renderer/features/applications/tracker-format";
 
 import {
   EXCLUSION_KIND_LABEL,
@@ -112,13 +115,23 @@ function queuedWork(
   feed: ActivityFeed,
   offline: boolean,
   receipt: boolean,
+  receiptCheckAt?: string,
 ): ApplicationWords {
+  const scheduled =
+    receipt &&
+    receiptCheckAt &&
+    Number.isFinite(Date.parse(receiptCheckAt)) &&
+    Date.parse(receiptCheckAt) > Date.now()
+      ? formatWhen(receiptCheckAt)
+      : null;
   if (offline)
     return {
       status: "waiting",
       badge: "Offline",
       detail: receipt
-        ? "Will check for a receipt when you reconnect"
+        ? scheduled
+          ? `Will check for a receipt when you reconnect after ${scheduled}`
+          : "Will check for a receipt when you reconnect"
         : "Waiting for a connection",
     };
   if (feed.applyPaused)
@@ -139,11 +152,17 @@ function queuedWork(
         : "Will start automatically when AI access returns",
     };
   return receipt
-    ? {
-        status: "waiting",
-        badge: "Receipt check queued",
-        detail: "Will check delivery automatically without sending again",
-      }
+    ? scheduled
+      ? {
+          status: "waiting",
+          badge: "Receipt check scheduled",
+          detail: `Will check delivery after ${scheduled} without sending again`,
+        }
+      : {
+          status: "waiting",
+          badge: "Receipt check queued",
+          detail: "Will check delivery automatically without sending again",
+        }
     : APPLICATION_WORDS.queued;
 }
 
@@ -329,7 +348,7 @@ export function toActivityItems(
               tone: "active",
               detail: "Checking delivery without sending again",
             }
-          : queuedWork(feed, offline, true);
+          : queuedWork(feed, offline, true, application.receiptCheckAt);
     } else if (markedNotSent) {
       words = {
         ...APPLICATION_WORDS.stopped,
