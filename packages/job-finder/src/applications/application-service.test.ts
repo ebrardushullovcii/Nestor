@@ -55,6 +55,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as ApplicationPreparation from "../internal/agent-application-preparation";
 import { createSeed } from "../test-fixtures";
 import { currentSendOutcomes } from "../internal/current-send-outcomes";
+import { settleAllUnsettledApplicationSends } from "./uncertain-send-settlement";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import { RESUME_WRITER_VERSION } from "../resumes/write-resume";
 import {
@@ -10263,6 +10264,76 @@ it("readPriorSiteSendOutcomes loads send_keys once via listSubmissionIdempotency
     { outcome: "not_submitted", evidence: "summary for out_b_rev" },
   ]);
 });
+
+it.each(["sent", "not sent", "retry"] as const)(
+  "a late receipt-check decision cannot overwrite a separate %s action",
+  async (action) => {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    preparation.notReadyToSend = true;
+    const pageUrl = "https://replica.test/apply";
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const row = f.applications.forJobs(f.ids)[0]!;
+    const decision = {
+      sendCallId: "interrupted_send",
+      outcome: "uncertain" as const,
+      evidence: "The site has no receipt yet.",
+      pageUrl,
+    };
+    const prior = await preparation.recordSendOutcome!(decision);
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+    );
+    const checking = f.service.checkUncertainSend(row.id);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    const record = preparation.recordSendOutcome!;
+    const update = { ...decision, sendCallId: prior.sendCallId! };
+    expect((await record(update)).recorded).toBe(true);
+    expect((await record({ ...update, evidence: "Still processing." })).recorded).toBe(true);
+    const receipt = f.applications.getSubmissionReceipt(row.id)!;
+    // The desktop can settle the key directly while the browser is still
+    // returning from the previous tool call. No service abort is guaranteed.
+    const settled = await settleAllUnsettledApplicationSends({
+      repository: guards,
+      jobId: String(row.jobId),
+      applicationRecordId: receipt.applicationRecordId,
+      resolution: action === "sent" ? "submitted" : "not_submitted",
+      evidenceKind: "operator_confirmation",
+      summary: "The person checked the site.",
+      destination: receipt.evidence[0]!.destination,
+    });
+    expect(settled.settledCount).toBe(1);
+    const history = f.applications.getSendHistory(row.id);
+    if (action === "retry") {
+      f.applications.applyJobs({ selection: { ids: f.ids } });
+      // The same site can be held until the earlier browser flow returns.
+      expect(f.applications.getApplication(row.id)?.state).toBe("queued");
+    }
+    const current = f.applications.getApplication(row.id)!;
+    const currentReceipt = f.applications.getSubmissionReceipt(row.id);
+    const late = await record(update);
+    f.releases.shift()!();
+    const result = await checking;
+    expect(late.recorded).toBe(false);
+    expect(result).toMatchObject({
+      checked: false, state: current.state, summary: null,
+    });
+    if (action === "retry") {
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+      expect(f.applications.getApplication(row.id)?.attempt).toBe(2);
+      expect(f.applications.getSendHistory(row.id)).toEqual(history);
+      return;
+    }
+    expect(f.applications.getApplication(row.id)?.state).toBe(current.state);
+    expect(f.applications.getSubmissionReceipt(row.id)).toEqual(currentReceipt);
+    expect(f.applications.getSendHistory(row.id)).toEqual(history);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  },
+);
 
 it("Apply again carries the person's delivery report and can correct the original send without a new press", async () => {
   const f = await setup(1);

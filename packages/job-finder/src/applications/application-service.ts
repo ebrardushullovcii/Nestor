@@ -6917,10 +6917,32 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       },
     };
     const checkedReceipts = new Map<string, SubmissionOutcomeRecord>();
+    // The desktop may settle the ledger directly while a check is still
+    // running. Continue from the revisions we read or wrote ourselves, never
+    // rebase a late tool call on another actor's delivery report.
+    const expectedOutcomeIds = new Set(before.all.map((entry) => entry.id));
+    if (previousReceipt) expectedOutcomeIds.add(previousReceipt.id);
+    const superseded = (): CheckUncertainSendResult | null => {
+      const current = applications.getApplication(id);
+      const receipt = current && applications.getSubmissionReceipt(id);
+      if (
+        current?.attempt === row.attempt &&
+        current.state !== "queued" &&
+        (receipt?.id === previousReceipt?.id ||
+          (receipt && checkedReceipts.get(receipt.idempotencyKey)?.id === receipt.id))
+      ) return null;
+      return {
+        checked: false,
+        state: current?.state ?? null,
+        outcome: receipt?.outcome ?? null,
+        summary: null,
+      };
+    };
     let investigations: NonNullable<ApplicationAttemptProgress["investigations"]> = [];
     let checkedReceipt: SubmissionOutcomeRecord | null = null;
     let checkedSummary: string | null = null;
     const retainCheckedReceipt = (receipt: SubmissionOutcomeRecord) => {
+      expectedOutcomeIds.add(receipt.id);
       checkedReceipts.set(receipt.idempotencyKey, receipt);
       checkedReceipt = selectPreferredSendOutcome([
         ...checkedReceipts.values(),
@@ -7040,6 +7062,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             ledger.outcomeId,
                           )
                         : null;
+                      signal.throwIfAborted();
+                      if (superseded() || (previous && !expectedOutcomeIds.has(previous.id))) {
+                        return {
+                          recorded: false,
+                          content:
+                            "The application changed during this check. Leave the newer record in place and finish the check.",
+                        };
+                      }
                       const outcome =
                         decision.outcome === "confirmed"
                           ? "submitted"
@@ -7177,6 +7207,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                               excludeSendCallIds: new Set([
                                 receipt.idempotencyKey,
                               ]),
+                              expectedOutcomeIds,
                               browserActionReason: "model_observed_outcome",
                               now: at,
                               onRecorded: traceVerificationOutcome,
@@ -7252,6 +7283,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             evidenceKind: "employer_site_state",
                             summary: sanitizedEvidence,
                             destination: destinationRecord,
+                            expectedOutcomeIds,
                             browserActionReason: "model_observed_outcome",
                             now: at,
                             onRecorded: traceVerificationOutcome,
@@ -7285,6 +7317,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         identity.applicationRecordId,
       );
       signal.throwIfAborted();
+      const newer = superseded();
+      if (newer) return newer;
       const checked = checkedReceipt as SubmissionOutcomeRecord | null;
       const receiptToRecord =
         effectiveAfterCheck.submitted[0] ??

@@ -179,6 +179,8 @@ interface SettleAllUnsettledApplicationSendsInput {
   primarySendCallId?: string | null;
   excludeOutcomeIds?: ReadonlySet<string>;
   excludeSendCallIds?: ReadonlySet<string>;
+  /** A receipt check can only settle sibling revisions it investigated. */
+  expectedOutcomeIds?: ReadonlySet<string>;
   /**
    * Waiting OTP keys (`awaiting_email_verification`) are skipped by default so
    * settling a different uncertain key never overwrites an active OTP step.
@@ -245,6 +247,7 @@ export async function settleAllUnsettledApplicationSends(
     : partitioned.unsettledNonWaiting;
   const unsettled = candidatePool.filter(
     (entry) =>
+      (!input.expectedOutcomeIds || input.expectedOutcomeIds.has(entry.id)) &&
       !input.excludeOutcomeIds?.has(entry.id) &&
       !input.excludeSendCallIds?.has(entry.idempotencyKey),
   );
