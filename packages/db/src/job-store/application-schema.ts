@@ -302,6 +302,27 @@ CREATE INDEX IF NOT EXISTS needs_you_open ON needs_you(id) WHERE resolved_at IS 
 CREATE INDEX IF NOT EXISTS needs_you_by_kind ON needs_you(kind, id) WHERE resolved_at IS NULL;
 CREATE INDEX IF NOT EXISTS needs_you_employer_history ON needs_you(question_employer_key, resolved_at)
   WHERE question_employer_key IS NOT NULL AND resolved_at IS NOT NULL AND answer IS NOT NULL;
+-- Answers kept to one employer or role, for the person's list of them.
+CREATE INDEX IF NOT EXISTS needs_you_employer_answers ON needs_you(resolved_at, id)
+  WHERE answer_scope = 'employer' AND resolved_at IS NOT NULL AND answer IS NOT NULL;
+-- The person's later word on an answer kept to one employer or role. The
+-- question keeps the answer that was used, so sent applications keep their
+-- record; this row only changes what later forms are told. A NULL answer or
+-- scope keeps the original. 'role' narrows it to the roles it was given for,
+-- 'employer' widens it to every role at that employer, and 'withdrawn' stops
+-- later forms reusing it.
+CREATE TABLE IF NOT EXISTS employer_answer_edits (
+  task_id INTEGER PRIMARY KEY REFERENCES needs_you(id) ON DELETE CASCADE,
+  answer TEXT,
+  scope TEXT CHECK (scope IN ('employer', 'role', 'withdrawn')),
+  updated_at INTEGER NOT NULL
+);
+-- A reopened or re-answered question is a new answer: an earlier edit never
+-- carries over to it.
+CREATE TRIGGER IF NOT EXISTS employer_answer_edit_reopened AFTER UPDATE OF resolved_at, answer ON needs_you
+WHEN NEW.resolved_at IS NULL OR OLD.answer IS NOT NEW.answer BEGIN
+  DELETE FROM employer_answer_edits WHERE task_id = OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS needs_you_by_prompt ON needs_you(prompt_key,country,site_origin) WHERE kind='question' AND resolved_at IS NULL AND reuse_prompt=1;
 CREATE TABLE IF NOT EXISTS needs_you_counts (kind TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
 INSERT OR IGNORE INTO needs_you_counts (kind, n) VALUES ('question',0),('sign_in',0),('captcha',0),('mfa',0),('other',0),('saved',0);

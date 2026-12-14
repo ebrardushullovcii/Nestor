@@ -20752,3 +20752,208 @@ test("fill_fields reuses the fresh post-write observation between consecutive en
   // avoiding the 2 redundant back-to-back pre-write observes on entries 1 and 2 (which made 7).
   expect(observe).toHaveBeenCalledTimes(5);
 });
+
+test("preserves record_send_investigation evidence, last safe primary page, and auxiliary mailbox check when primary tab lands on chrome-error://", async () => {
+  const formUrl = "https://employer.example.test/apply/role-42";
+  const portalUrl = "https://employer.example.test/applied";
+  const errorUrl = "chrome-error://chromewebdata/";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox";
+  let activeTab: "primary" | "aux_mail" = "primary";
+  let primaryUrl = formUrl;
+  let primaryBody = "Application form for Role 42.";
+
+  const currentRawPage = (): RawApplyPage => {
+    const tabs =
+      activeTab === "aux_mail"
+        ? [
+            { id: "primary", url: primaryUrl, title: "Error", active: false, primary: true },
+            { id: "aux_mail", url: mailUrl, title: "Inbox", active: true, primary: false },
+          ]
+        : [{ id: "primary", url: primaryUrl, title: "Employer", active: true, primary: true }];
+    return page({
+      url: activeTab === "aux_mail" ? mailUrl : primaryUrl,
+      bodyText:
+        activeTab === "aux_mail"
+          ? "Application received for Role 42 at Employer Example."
+          : primaryBody,
+      tabs,
+    });
+  };
+
+  const savedProgress: ApplicationAttemptProgress[] = [];
+  const recordedOutcomes: Array<{ sendCallId: string; outcome: string; evidence: string; pageUrl: string | null }> = [];
+  const input = config(currentRawPage(), {
+    receiptOnly: true,
+    priorUncertainSendIds: ["send-call-42"],
+    saveAttemptProgress: (progress) => {
+      savedProgress.push(structuredClone(progress));
+    },
+    recordSendOutcome: (decision) => {
+      recordedOutcomes.push({
+        sendCallId: decision.sendCallId,
+        outcome: decision.outcome,
+        evidence: decision.evidence,
+        pageUrl: decision.pageUrl ?? null,
+      });
+      return Promise.resolve({
+        recorded: true,
+        sendCallId: decision.sendCallId,
+        content: "Recorded confirmed.",
+      });
+    },
+  });
+  input.application.startingUrl = formUrl;
+  input.hands = {
+    ...input.hands,
+    observe: () =>
+      Promise.resolve(
+        buildApplyFormObservation(currentRawPage(), "2026-12-14T00:00:00.000Z"),
+      ),
+    navigate: (url: string) => {
+      if (url === portalUrl) {
+        primaryUrl = errorUrl;
+        primaryBody = "This page isn't working. ERR_EMPTY_RESPONSE";
+      }
+      return Promise.resolve({ ok: true as const, url: primaryUrl });
+    },
+    openTab: () => {
+      activeTab = "aux_mail";
+      return Promise.resolve({ ok: true as const, url: mailUrl, tabId: "aux_mail" });
+    },
+    closeTab: () => {
+      activeTab = "primary";
+      return Promise.resolve({ ok: true as const, url: primaryUrl });
+    },
+  };
+
+  const client = model([
+    { name: "navigate", args: { url: portalUrl, fresh: true } },
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "unavailable" },
+    },
+    { name: "open_tab", args: { url: mailUrl } },
+    {
+      name: "record_send_investigation",
+      args: { channel: "mailbox", result: "receipt_observed" },
+    },
+    { name: "close_tab", args: { tabId: "aux_mail" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-call-42",
+        outcome: "confirmed",
+        evidence: "Mailbox confirmed delivery for Role 42 after employer portal was unavailable.",
+      },
+    },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("submitted");
+  const latestProgress = savedProgress.at(-1);
+  expect(latestProgress?.pageUrl).toBe(formUrl);
+  expect(latestProgress?.investigations).toEqual(
+    expect.arrayContaining([
+      { channel: "employer_site", result: "unavailable" },
+      { channel: "mailbox", result: "receipt_observed" },
+    ]),
+  );
+  expect(recordedOutcomes).toEqual([
+    expect.objectContaining({
+      sendCallId: "send-call-42",
+      outcome: "confirmed",
+      pageUrl: formUrl,
+    }),
+  ]);
+  expect(result.finalUrl).toBe(formUrl);
+});
+
+test("preserves receiptOnly investigation evidence via startingUrl fallback when the initial page is already chrome-error://", async () => {
+  const formUrl = "https://employer.example.test/apply/role-99";
+  const errorUrl = "chrome-error://chromewebdata/";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox";
+  let activeTab: "primary" | "aux_mail" = "primary";
+
+  const currentRawPage = (): RawApplyPage => {
+    const tabs =
+      activeTab === "aux_mail"
+        ? [
+            { id: "primary", url: errorUrl, title: "Error", active: false, primary: true },
+            { id: "aux_mail", url: mailUrl, title: "Inbox", active: true, primary: false },
+          ]
+        : [{ id: "primary", url: errorUrl, title: "Error", active: true, primary: true }];
+    return page({
+      url: activeTab === "aux_mail" ? mailUrl : errorUrl,
+      bodyText:
+        activeTab === "aux_mail"
+          ? "No confirmation emails found."
+          : "This site can't be reached. ERR_CONNECTION_RESET",
+      tabs,
+    });
+  };
+
+  const savedProgress: ApplicationAttemptProgress[] = [];
+  const input = config(currentRawPage(), {
+    receiptOnly: true,
+    priorUncertainSendIds: ["send-call-99"],
+    saveAttemptProgress: (progress) => {
+      savedProgress.push(structuredClone(progress));
+    },
+    recordSendOutcome: (decision) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: decision.sendCallId,
+        content: "Recorded uncertain.",
+      }),
+  });
+  input.application.startingUrl = formUrl;
+  input.hands = {
+    ...input.hands,
+    observe: () =>
+      Promise.resolve(
+        buildApplyFormObservation(currentRawPage(), "2026-12-14T00:00:00.000Z"),
+      ),
+    openTab: () => {
+      activeTab = "aux_mail";
+      return Promise.resolve({ ok: true as const, url: mailUrl, tabId: "aux_mail" });
+    },
+    closeTab: () => {
+      activeTab = "primary";
+      return Promise.resolve({ ok: true as const, url: errorUrl });
+    },
+  };
+
+  const client = model([
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "unavailable" },
+    },
+    { name: "open_tab", args: { url: mailUrl } },
+    {
+      name: "record_send_investigation",
+      args: { channel: "mailbox", result: "no_receipt_observed" },
+    },
+    { name: "close_tab", args: { tabId: "aux_mail" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-call-99",
+        outcome: "uncertain",
+        evidence: "Employer site unavailable and no mailbox receipt observed.",
+      },
+    },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("uncertain");
+  const latestProgress = savedProgress.at(-1);
+  expect(latestProgress?.pageUrl).toBe(formUrl);
+  expect(latestProgress?.investigations).toEqual(
+    expect.arrayContaining([
+      { channel: "employer_site", result: "unavailable" },
+      { channel: "mailbox", result: "no_receipt_observed" },
+    ]),
+  );
+});

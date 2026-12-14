@@ -146,6 +146,19 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
         ).toBe(text);
         expect(review.sources.find((item) => item.id === id)?.text).toBe(text);
       }
+      expect(
+        review.sources.find((item) => item.id === "profile:yearsExperience")
+          ?.label,
+      ).toBe("Profile · Career tenure");
+      expect(
+        review.sources.find((item) => item.id === "language:fr")?.label,
+      ).toBe("Profile · Language");
+      expect(
+        review.sources.find((item) => item.id === "education:degree")?.label,
+      ).toBe("Profile · Education");
+      expect(
+        review.sources.find((item) => item.id === "certification:cert")?.label,
+      ).toBe("Profile · Certification");
     },
   );
 

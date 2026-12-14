@@ -26,6 +26,7 @@ import {
   reusableAnswerCountry,
   waitingQuestionKey,
   sameWaitingQuestion,
+  type EmployerAnswerUse,
   type NeedsYouAnswerGroup,
   type NeedsYouAnswerScope,
   type NeedsYouBucket,
@@ -49,7 +50,12 @@ import {
   withdrawFactsRecheck,
 } from "./answer-recheck";
 import { invalidateEmployerFits } from "./confirmed-submission-details";
-import { normalizeEmployerKey } from "./employer-needs-you";
+import {
+  EFFECTIVE_EMPLOYER_SCOPE,
+  EMPLOYER_ANSWER_EDIT_JOIN,
+  KEPT_EMPLOYER_ANSWER,
+} from "./employer-answer-edits";
+import { normalizeEmployerKey, strictEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import {
@@ -99,6 +105,7 @@ function effectiveCountryScope(task: Task, parsed: NeedsYouTask): string {
 type Row = Record<string, SQLInputValue>;
 type UndoTable =
   | "application_facts_revision"
+  | "employer_answer_edits"
   | "needs_you"
   | "applications"
   | "application_needs_you"
@@ -109,6 +116,7 @@ type UndoTable =
   | "profile_settings";
 const KEYS: Record<UndoTable, readonly string[]> = {
   application_facts_revision: ["id"],
+  employer_answer_edits: ["task_id"],
   needs_you: ["id"],
   applications: ["id"],
   application_needs_you: ["application_id", "field_key"],
@@ -124,6 +132,8 @@ const RESTORE_ORDER: Record<UndoTable, number> = {
   profile_settings: 0,
   form_answers: 0,
   applications: 1,
+  // After its question is back as the action found it.
+  employer_answer_edits: 5,
   application_needs_you: 2,
   needs_you_drafts: 3,
   needs_you: 4,
@@ -2061,6 +2071,141 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     });
   }
 
+  function employerAnswerRoles(taskIds: readonly number[]) {
+    return sql(`SELECT DISTINCT n.task_id, a.id AS application_id, a.job_id,
+        a.submitted_at, j.title, j.company
+      FROM application_needs_you n JOIN applications a ON a.id = n.application_id
+      JOIN jobs j ON j.id = a.job_id
+      WHERE n.task_id IN (SELECT value FROM json_each(?))
+      ORDER BY n.task_id, a.id`).all(JSON.stringify(taskIds)) as Array<{
+      task_id: number;
+      application_id: number;
+      job_id: number;
+      submitted_at: number | null;
+      title: string;
+      company: string;
+    }>;
+  }
+
+  function employerAnswers(
+    input: NeedsYouTriageCommandInput<"list_employer_answers">,
+  ): NeedsYouTriageCommandOutput<"list_employer_answers"> {
+    const { text } =
+      NEEDS_YOU_TRIAGE_COMMANDS.list_employer_answers.input.parse(input);
+    const tasks = sql(`SELECT t.*, e.answer AS edit_answer, e.updated_at AS edited_at,
+        ${EFFECTIVE_EMPLOYER_SCOPE} AS kept
+      FROM needs_you t ${EMPLOYER_ANSWER_EDIT_JOIN}
+      WHERE ${KEPT_EMPLOYER_ANSWER}
+      ORDER BY t.resolved_at DESC, t.id DESC`).all() as Array<
+      Task & {
+        answer: string;
+        resolved_at: number;
+        edit_answer: string | null;
+        edited_at: number | null;
+        kept: "employer" | "role" | "withdrawn";
+      }
+    >;
+    const roles = new Map<number, ReturnType<typeof employerAnswerRoles>>();
+    for (const role of employerAnswerRoles(tasks.map((task) => task.id)))
+      roles.set(role.task_id, [...(roles.get(role.task_id) ?? []), role]);
+    const needle = text.toLowerCase();
+    const rows = tasks.flatMap((task) => {
+      const linked = roles.get(task.id) ?? [];
+      const employer = linked[0]?.company ?? "";
+      const parsed = deps.toTask(task);
+      const row = {
+        taskId: task.id,
+        employer,
+        roles: linked.map((role) => ({
+          applicationId: role.application_id,
+          jobId: role.job_id,
+          title: role.title,
+          sentAt: role.submitted_at === null ? null : toIso(role.submitted_at),
+        })),
+        prompt: task.prompt,
+        input: parsed.input,
+        options: parsed.options,
+        siteOrigin: task.site_origin,
+        country: task.country,
+        answer: task.edit_answer ?? task.answer,
+        originalAnswer: task.answer,
+        answeredAt: toIso(task.resolved_at),
+        use: task.kept,
+        originalUse: task.question_employer_key ? "employer" : "role",
+        editedAt: task.edited_at === null ? null : toIso(task.edited_at),
+      } as const;
+      return !needle ||
+        [row.employer, row.prompt, row.answer, row.originalAnswer]
+          .concat(row.roles.map((role) => role.title))
+          .some((value) => value.toLowerCase().includes(needle))
+        ? [row]
+        : [];
+    });
+    return { rows };
+  }
+
+  /**
+   * The person's correction for later forms. The question keeps the answer
+   * that was used, so every sent application keeps its record.
+   */
+  function changeEmployerAnswer(
+    input: NeedsYouTriageCommandInput<"change_employer_answer">,
+  ): NeedsYouTriageCommandOutput<"change_employer_answer"> {
+    const value =
+      NEEDS_YOU_TRIAGE_COMMANDS.change_employer_answer.input.parse(input);
+    return store.transaction(() => {
+      const task = sql(
+        `SELECT t.* FROM needs_you t WHERE t.id = ? AND ${KEPT_EMPLOYER_ANSWER}`,
+      ).get(value.taskId) as (Task & { answer: string }) | undefined;
+      if (!task)
+        throw new Error("This answer is no longer kept for an employer.");
+      const current = sql(
+        "SELECT answer, scope FROM employer_answer_edits WHERE task_id = ?",
+      ).get(task.id) as
+        | { answer: string | null; scope: EmployerAnswerUse | null }
+        | undefined;
+      let answer = current?.answer ?? null;
+      let scope = current?.scope ?? null;
+      if (value.answer !== undefined) {
+        const fitted = deps.validateAnswer(task, value.answer);
+        answer = fitted === task.answer ? null : fitted;
+      }
+      if (value.use !== undefined) {
+        const original = task.question_employer_key ? "employer" : "role";
+        if (value.use === "employer" && original === "role") {
+          // Reuse at an employer needs that employer's name on its roles.
+          const companies = new Set(
+            employerAnswerRoles([task.id]).map((role) =>
+              strictEmployerKey(role.company),
+            ),
+          );
+          if (companies.size !== 1 || companies.has(null))
+            throw new Error(
+              "This answer's roles don't name one employer, so it stays with them.",
+            );
+        }
+        scope = value.use === original ? null : value.use;
+      }
+      if (answer === (current?.answer ?? null) && scope === (current?.scope ?? null))
+        return { changed: false, undoId: null };
+      const entry = journal.begin();
+      entry.capture("employer_answer_edits", { task_id: task.id }, !current);
+      if (answer === null && scope === null)
+        sql("DELETE FROM employer_answer_edits WHERE task_id = ?").run(task.id);
+      else
+        sql(`INSERT INTO employer_answer_edits (task_id, answer, scope, updated_at)
+          VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET
+          answer = excluded.answer, scope = excluded.scope, updated_at = excluded.updated_at`).run(
+          task.id,
+          answer,
+          scope,
+          Date.now(),
+        );
+      deps.changed();
+      return { changed: true, undoId: entry.finish("employer_answer") };
+    });
+  }
+
   function undo(
     input: NeedsYouTriageCommandInput<"undo_needs_you_bulk">,
   ): NeedsYouTriageCommandOutput<"undo_needs_you_bulk"> {
@@ -2097,6 +2242,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     park,
     archiveClosed,
     promoteAnswers,
+    employerAnswers,
+    changeEmployerAnswer,
     undo,
   };
 }

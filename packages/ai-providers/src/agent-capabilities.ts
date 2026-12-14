@@ -52,6 +52,7 @@ import {
 import { completeTailoredResumeDraft } from "./openai-compatible-shared";
 import { buildResumeTemplateLayoutFacts } from "./resume-writer-layout";
 import {
+  buildDraftTimelineFacts,
   buildGroundedResumeRewriteModelPayload,
   describeAggressiveResumeEditPolicy,
   parseEvidenceLinkedText,
@@ -75,7 +76,30 @@ const resumeProseParameters = {
       type: "object",
       additionalProperties: true,
       required: ["text"],
-      properties: { text: { type: "string", minLength: 1, pattern: "\\S" } },
+      properties: {
+        text: { type: "string", minLength: 1, pattern: "\\S" },
+        evidenceRefs: {
+          type: "array",
+          description:
+            "Exact groundingEvidence.items IDs backing this line, including experience:<id>:role and profile:yearsExperience for any duration or timeline basis.",
+          items: { type: "string", minLength: 1, pattern: "\\S" },
+        },
+        jobRef: {
+          type: "string",
+          description:
+            "Specific targetJob priority addressed (responsibilities:0, minimumQualifications:0, preferredQualifications:0, keySkills:0, description, or summary).",
+        },
+        inferred: {
+          type: "boolean",
+          description:
+            "Set true when this line proposes anything beyond explicitly recorded Profile facts (such as an adjacent skill, responsibility, or proposed duration).",
+        },
+        assumption: {
+          type: "string",
+          description:
+            "When inferred is true, state BOTH the exact changed/added claim and the specific recorded Profile fact or dated role timeline supporting it.",
+        },
+      },
     },
   ],
 };
@@ -987,7 +1011,7 @@ export async function runResumeGenerationAgentTask(input: {
         return {
           summary: revision
             ? `The edited draft rendered to ${pageCount} pages against a target of ${targetPageCount}.${over} Use edit_current_resume with the complete set of requested edits against the original currentResume to tighten those fields, or finish_task to keep this render. Preserve the scope of the request.`
-            : `Your proposal was applied. The task state's workingProposalRef points to that compose_resume_proposal call, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Page-break grouping can move a whole bottom block, such as Education or a role, onto an extra page even when that page looks nearly empty. Starting from the applied proposal, make one decisive cut that frees comfortably more space than the reported overflow and leaves room for the whole block on the target pages. Cut repetition and lower-priority material first. Keep the decisive qualifications, strongest results and their context. Preserve natural sentences and update the review notes to match what remains.${repeated} Call compose_resume_proposal again with the complete revision, or call finish_task to keep this one.`,
+            : `Your proposal was applied. The task state's workingProposalRef points to that compose_resume_proposal call, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Page-break grouping can move a whole bottom block, such as Education or a role, onto an extra page even when that page looks nearly empty. Starting from the applied proposal, make one decisive cut that frees comfortably more space than the reported overflow and leaves room for the whole block on the target pages. Shorten wordy phrasing and cut repetition or secondary details before dropping distinct quantified accomplishments. Keep the decisive qualifications, strongest results and their context. Preserve natural sentences and keep evidenceRefs, jobRef, inferred, and assumption accurate on every retained line and proposed skill (never strip citations or assumptions when shortening).${repeated} Call compose_resume_proposal again with the complete revision, or call finish_task to keep this one if further cuts would remove essential accomplishments.`,
           value: {
             selectedTemplateId,
             pageCount,
@@ -1057,6 +1081,7 @@ export async function runResumeGenerationAgentTask(input: {
   const job = input.request.job;
   const {
     groundingEvidence: groundedEvidence,
+    careerTimeline,
     targetJob: groundedTargetJob,
     targetLanguage,
     languageFields,
@@ -1075,6 +1100,7 @@ export async function runResumeGenerationAgentTask(input: {
             : item,
         ),
       },
+      careerTimeline,
       ...(baseResumeText === undefined
         ? {}
         : { baseResumeEvidenceRef: "baseResume:text" }),
@@ -1222,7 +1248,7 @@ export async function runResumeGenerationAgentTask(input: {
               evidenceRefs: {
                 type: "array",
                 description:
-                  "Candidate evidence IDs from groundingEvidence.items for this wording. Cite the supporting facts again when revising a line.",
+                  "Candidate evidence IDs from groundingEvidence.items for this wording, including experience:<id>:role and profile:yearsExperience for any duration or timeline claim. Cite the supporting facts again when revising a line.",
                 items: { type: "string", minLength: 1, pattern: "\\S" },
               },
               jobRef: {
@@ -1242,7 +1268,7 @@ export async function runResumeGenerationAgentTask(input: {
                 minLength: 1,
                 pattern: "\\S",
                 description:
-                  "When inferred is true, a short plain-language note explaining what was proposed beyond recorded Profile facts so the person can review it in one pass.",
+                  "When inferred is true, state BOTH the exact changed/added claim and the specific recorded Profile fact or dated role timeline supporting it so the person can review it in one pass.",
               },
             },
             ["fieldId", "text"],
@@ -1342,7 +1368,7 @@ export async function runResumeGenerationAgentTask(input: {
                     summary: {
                       ...resumeProseParameters,
                       description:
-                        "Write the finished opening in the candidate's voice. Lead with their strongest evidence for this job. A result, scale or qualification can make the case immediately. Let the bullets add detail without repeating the opening.",
+                        "Write the finished opening in the candidate's voice. Lead with their strongest evidence for this job. A result, scale or qualification can make the case immediately. If you open with years of experience, check careerTimeline.roleSpans so a whole-career total (profile:yearsExperience) is never attached directly to a narrower role title, duty, or tool from only part of the timeline. Let the bullets add detail without repeating the opening.",
                     },
                   },
                 },
@@ -2458,33 +2484,38 @@ export async function runResumeEditAgentTask(input: {
     patches: [],
   };
   const aggressive = input.request.tailoringStrength === "aggressive";
-  const readableContext = (state: ReviseResumeDraftInput) => ({
-    request: state.request,
-    recentConversation: state.recentConversation ?? [],
-    linesToConfirm: state.linesToConfirm ?? null,
-    draft: state.draft,
-    job: state.job,
-    // The level by the name the person sees in the app.
-    resumeLevel:
-      state.tailoringStrength === "aggressive"
-        ? "Aggressive"
-        : state.tailoringStrength === "balanced"
-          ? "Tailored"
-          : state.tailoringStrength === "conservative"
-            ? "Light"
-            : null,
-    currentPageCount: state.currentPageCount ?? null,
-    availableTemplates: state.availableTemplates ?? [],
-    currentTemplateId: state.draft.templateId,
-    // The name the studio shows; the model called "classic_ats" "Classic
-    // ATS" while the studio said "Chronology Classic".
-    currentTemplateLabel:
-      (state.availableTemplates ?? []).find(
-        (template) => template.id === state.draft.templateId,
-      )?.label ?? null,
-    validationIssues: state.validationIssues ?? [],
-    researchContext: state.researchContext ?? null,
-  });
+  const readableContext = (state: ReviseResumeDraftInput) => {
+    const asOfDate = new Date().toISOString().slice(0, 10);
+    return {
+      asOfDate,
+      draftTimeline: buildDraftTimelineFacts(state.draft.sections, asOfDate),
+      request: state.request,
+      recentConversation: state.recentConversation ?? [],
+      linesToConfirm: state.linesToConfirm ?? null,
+      draft: state.draft,
+      job: state.job,
+      // The level by the name the person sees in the app.
+      resumeLevel:
+        state.tailoringStrength === "aggressive"
+          ? "Aggressive"
+          : state.tailoringStrength === "balanced"
+            ? "Tailored"
+            : state.tailoringStrength === "conservative"
+              ? "Light"
+              : null,
+      currentPageCount: state.currentPageCount ?? null,
+      availableTemplates: state.availableTemplates ?? [],
+      currentTemplateId: state.draft.templateId,
+      // The name the studio shows; the model called "classic_ats" "Classic
+      // ATS" while the studio said "Chronology Classic".
+      currentTemplateLabel:
+        (state.availableTemplates ?? []).find(
+          (template) => template.id === state.draft.templateId,
+        )?.label ?? null,
+      validationIssues: state.validationIssues ?? [],
+      researchContext: state.researchContext ?? null,
+    };
+  };
   const addPatch = (
     context: { draft: ResumeAssistantReply; state: ReviseResumeDraftInput },
     fields: Partial<ResumeDraftPatch> &
@@ -2521,6 +2552,7 @@ export async function runResumeEditAgentTask(input: {
           ) ?? "")
         : "This is a Light or Tailored resume: never state a fact, metric, employer, tool, or date that the saved evidence does not carry. Job-only wording is not candidate evidence. If part of a request asks for one, do the grounded part and say plainly in the response which part you did not do and why.",
       "The person's own statements in this conversation are evidence. Use them alongside the saved records and selected tailoring level. Resolve unsupported wording in your proposal and explain any part of the request you couldn't support. Never ask the person to certify individual lines.",
+      "Use asOfDate and draftTimeline when checking current-role durations: separate whole-career experience from time in a specific role, task, or tool, keep methods technically coherent, and keep real metrics tied to the recorded action that produced them.",
       "validate_resume_draft returns facts about the proposed edits. Existing linesToConfirm are historical notes. They do not require a separate approval step.",
       "Only suggest changes you can make with these tools. When the person asks what you would change, make the changes as proposals instead of only describing them, unless no safe improvement exists; then say so plainly. Never tell the person to do something you could do yourself. For something you cannot do, say plainly that you cannot do it here and name the studio control that does it: dates are the Start date and End date fields on that role under Edit resume, Experience; the template is Change template; a role's position is its Move up and Move down buttons. Name templates by their label (currentTemplateLabel, availableTemplates), never by id.",
       "currentPageCount is how many pages the draft rendered to when last measured (null when unknown). measure_resume_pages renders the draft your changes would produce and returns the real page count: use it for any request about length or pages, before and after your changes. If the draft already fits, say so and change nothing. To make it shorter, hide the weakest bullets or trim wording; do not hide the person's only role.",

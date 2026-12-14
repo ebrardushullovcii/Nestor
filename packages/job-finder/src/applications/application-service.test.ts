@@ -15956,4 +15956,190 @@ describe("connectivity lost before any send", () => {
     );
     expect(f.applications.getApplication(stoppedId!)?.state).toBe("stopped");
   });
+
+  it("distinguishes lost in-flight receipt-check progress from a committed outcome across restarts", async () => {
+    const f = await setup(1, 1, { onDisk: true });
+    const net = network(true);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.deps.connectivity = net.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    const identity = applicationIdentity(row.id, row.attempt);
+    const at = new Date().toISOString();
+    f.applications.setResumeArtifact(
+      row.id,
+      row.attempt,
+      {
+        id: "r_restart_check_1",
+        jobId: String(row.jobId),
+        source: "tailored_export",
+        fileName: "resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("resume.pdf"),
+        sha256: "77".repeat(32),
+        approvedAt: at,
+      },
+      "digest-restart-check-1",
+    );
+    const prePressProgress = {
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full name", "Cover letter"],
+      filledValues: [
+        { field: "Full name", value: "Robin Ashford" },
+        { field: "Cover letter", value: "Unique token TOK-1" },
+      ],
+      uploadedFiles: [{ field: "Resume", fileName: "resume.pdf" }],
+    };
+    f.applications.saveAttemptProgress(row.id, row.attempt, prePressProgress);
+    const preflightId = `preflight_${identity.resultId}`;
+    const sendCallId = `send_${identity.resultId}`;
+    const initialUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: `outcome_${preflightId}`,
+      preflightId,
+      idempotencyKey: sendCallId,
+      authorityEnvelopeId: "env-1",
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.jobs
+      .sql(
+        "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        `key_${preflightId}`,
+        sendCallId,
+        preflightId,
+        JSON.stringify({
+          id: `key_${preflightId}`,
+          idempotencyKey: sendCallId,
+          preflightId,
+          authorityEnvelopeId: "env-1",
+          authorityRevision: 1,
+          ...identity,
+          jobId: String(row.jobId),
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+          outcomeId: initialUncertain.id,
+          outcome: "outcome_uncertain",
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(
+        initialUncertain.id,
+        String(row.jobId),
+        JSON.stringify(initialUncertain),
+      );
+    f.applications.beginSubmission(row.id, row.attempt);
+    f.applications.scheduleReceiptCheck(row.id, row.attempt);
+    f.applications.recordSubmission(row.id, row.attempt, initialUncertain);
+
+    // Phase 1: Automatic check starts, records in-flight investigations, then
+    // crashes/restarts BEFORE record_send_outcome commits (lost progress only).
+    await f.service.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [
+        { channel: "employer_site", result: "unavailable" },
+        { channel: "mailbox", result: "no_receipt_observed" },
+      ],
+    });
+    f.service.stop();
+    f.jobs.close();
+
+    // Restart #1: pending check survives, pre-press progress is untouched, and
+    // a fresh verification-only check runs automatically without resending.
+    const jobs1 = openJobStore(f.dbPath);
+    const apps1 = createApplicationStore(jobs1);
+    const guards1 = createSendGuards(jobs1);
+    const restarted1 = createApplicationService({
+      ...f.deps,
+      jobs: jobs1,
+      applications: apps1,
+      authorityRepository: guards1,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted1.stop();
+      jobs1.close();
+    });
+    expect(apps1.hasPendingReceiptCheck()).toBe(true);
+    expect(apps1.getAttemptProgress(row.id, row.attempt)).toMatchObject({
+      filledValues: prePressProgress.filledValues,
+    });
+    await restarted1.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+
+    // Phase 2: Second check records investigations AND commits outcome="confirmed"
+    // to the send ledger, then restarts BEFORE executeApplicationFlow returns.
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [
+        { channel: "employer_site", result: "unavailable" },
+        { channel: "mailbox", result: "receipt_observed" },
+      ],
+    });
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId,
+      outcome: "confirmed",
+      evidence: "Mailbox confirmed delivery after employer portal was unavailable.",
+      pageUrl: "https://replica.test/apply/1",
+    });
+    expect(recorded.recorded).toBe(true);
+    restarted1.stop();
+    jobs1.close();
+
+    // Restart #2: committed outcome is durable (NOT lost!), pending check is
+    // cleared, and no third verification or send runs.
+    const jobs2 = openJobStore(f.dbPath);
+    const apps2 = createApplicationStore(jobs2);
+    const guards2 = createSendGuards(jobs2);
+    const restarted2 = createApplicationService({
+      ...f.deps,
+      jobs: jobs2,
+      applications: apps2,
+      authorityRepository: guards2,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted2.stop();
+      jobs2.close();
+    });
+    await restarted2.start();
+    await settle();
+    expect(f.execute).toHaveBeenCalledTimes(2);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    expect(apps2.hasPendingReceiptCheck()).toBe(false);
+    expect(apps2.getApplication(row.id)?.state).toBe("submitted");
+    expect(jobs2.getJob(row.jobId)?.stage).toBe("applied");
+    expect(
+      apps2.getSubmissionReceipt(row.id)?.evidence[0]?.receiptCheck,
+    ).toEqual({
+      automatic: true,
+      investigations: [
+        { channel: "employer_site", result: "unavailable" },
+        { channel: "mailbox", result: "receipt_observed" },
+      ],
+    });
+  });
 });

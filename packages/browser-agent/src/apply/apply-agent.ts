@@ -954,8 +954,15 @@ async function runApplyAgentPrivate(
     const aux = auxiliaryTab(observation);
     return !aux || isTrackedEmployerAuxTab(observation, aux.id);
   };
+  const parseHttpUrl = (value: string | null | undefined): URL | null => {
+    const parsed = URL.parse(value ?? "");
+    return parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")
+      ? parsed
+      : null;
+  };
   const primaryCandidateUrls = (observation: ApplyFormObservation) => [
     primaryObservation?.url,
+    lastSafePrimaryObservation?.url,
     observation.tabs?.find((tab) => tab.primary)?.url,
     config.application.startingUrl,
   ];
@@ -982,6 +989,7 @@ async function runApplyAgentPrivate(
       : undefined;
   };
   let primaryObservation: ApplyFormObservation | null = null;
+  let lastSafePrimaryObservation: ApplyFormObservation | null = null;
   const pressControls = (observation: ApplyFormObservation): PressControl[] => [
     ...observation.actions,
     ...observation.clickables,
@@ -1729,6 +1737,9 @@ async function runApplyAgentPrivate(
     formObservationSeq += 1;
     seedRetainedAttachments(next);
     primaryObservation = next;
+    if (parseHttpUrl(next.url) && !isVerificationMailboxUrl(next.url)) {
+      lastSafePrimaryObservation = next;
+    }
     primaryUploadTracker.observe(next);
     collectObservedEmployerUrls(observedEmployerUrls, { observation: next });
     const sanitizedPrimaryUrl = sanitizeRecordedUrl(next.url);
@@ -2222,9 +2233,9 @@ async function runApplyAgentPrivate(
     )
       investigations.push(entry);
   };
-  const saveProgress = (observation: ApplyFormObservation) => {
+  const saveProgress = (observation: ApplyFormObservation | null) => {
     if (!input.saveAttemptProgress) return;
-    if (auxiliaryTab(observation))
+    if (observation && auxiliaryTab(observation))
       saveInvestigation({ channel: "auxiliary_tab", result: "visited" });
     if (handoffAuxiliaryTabSnapshot) {
       const progress = buildAuxiliaryHandoffProgress({
@@ -2239,9 +2250,17 @@ async function runApplyAgentPrivate(
       lastSavedProgress = snapshot;
       return;
     }
-    if (!primaryObservation) return;
-    const url = URL.parse(primaryObservation.url ?? "");
-    if (!url || !["http:", "https:"].includes(url.protocol)) return;
+    const primaryUrl = parseHttpUrl(primaryObservation?.url);
+    const progressObservation = primaryUrl
+      ? primaryObservation
+      : lastSafePrimaryObservation;
+    const url =
+      primaryUrl ??
+      parseHttpUrl(lastSafePrimaryObservation?.url) ??
+      (investigations.length > 0
+        ? parseHttpUrl(config.application.startingUrl)
+        : null);
+    if (!url) return;
     const values = safeReviewFilled().map(({ label, answer }) => ({
       field: label,
       value: answer.value,
@@ -2249,7 +2268,7 @@ async function runApplyAgentPrivate(
     const currentPageUrl = url.origin + url.pathname;
     const progress = redactVerificationData({
       pageUrl: currentPageUrl,
-      step: primaryObservation.step,
+      step: progressObservation?.step ?? { label: null, index: null, total: null },
       filledFields: [...new Set(values.map(({ field }) => field))],
       filledValues: values,
       ...(investigations.length ? { investigations: [...investigations] } : {}),
@@ -2694,15 +2713,19 @@ async function runApplyAgentPrivate(
       const activeAux = auxiliaryTab(observation);
       if (
         (!activeAux || isPromotableEmployerAuxTab(observation, activeAux.id)) &&
-        observation.url &&
+        parseHttpUrl(observation.url) &&
         !isVerificationMailboxUrl(observation.url)
       ) {
         return observation.url;
       }
     }
     const primaryUrl = primaryObservation?.url ?? null;
-    return primaryUrl && !isVerificationMailboxUrl(primaryUrl)
-      ? primaryUrl
+    if (primaryUrl && parseHttpUrl(primaryUrl) && !isVerificationMailboxUrl(primaryUrl)) {
+      return primaryUrl;
+    }
+    const lastSafeUrl = lastSafePrimaryObservation?.url ?? null;
+    return lastSafeUrl && !isVerificationMailboxUrl(lastSafeUrl)
+      ? lastSafeUrl
       : null;
   };
   const canBindAuxiliarySnapshotToSend = (
@@ -5133,7 +5156,7 @@ async function runApplyAgentPrivate(
         ...parsed.data,
         ...(observedPage?.success ? { observedPage: observedPage.data } : {}),
       });
-      if (page) saveProgress(page);
+      saveProgress(page);
       return Promise.resolve({
         kind: "ok",
         content:
@@ -5677,7 +5700,12 @@ async function runApplyAgentPrivate(
         postSendClearedFieldKeys,
         postSendClearedLabels,
         isSafeValue: isSafeReviewEntry,
-        filterOrigin: primaryObservation?.origin ?? null,
+        filterOrigin:
+          (parseHttpUrl(primaryObservation?.url)
+            ? primaryObservation?.origin
+            : lastSafePrimaryObservation?.origin) ??
+          primaryObservation?.origin ??
+          null,
       });
     };
     const finalReviewAttachments = () => {
@@ -5716,9 +5744,13 @@ async function runApplyAgentPrivate(
       : undefined;
     const latestPrimaryObservation =
       primaryObservation as ApplyFormObservation | null;
+    const safePrimaryObservation = parseHttpUrl(latestPrimaryObservation?.url)
+      ? latestPrimaryObservation
+      : lastSafePrimaryObservation;
     const sanitizedSiteQuotaReached = sanitizeSiteQuotaReached({
       quota: siteQuotaReached,
-      primaryOrigin: latestPrimaryObservation?.origin,
+      primaryOrigin:
+        safePrimaryObservation?.origin ?? latestPrimaryObservation?.origin,
       startingUrl: config.application.startingUrl,
       sanitizeText: sanitizeDurableMailboxEvidence,
     });
@@ -5784,7 +5816,8 @@ async function runApplyAgentPrivate(
           : submittedPrimarySnapshot?.finalUrl !== undefined &&
               submittedPrimarySnapshot.finalUrl !== null
             ? submittedPrimarySnapshot.finalUrl
-            : ((primaryObservation as ApplyFormObservation | null)?.url ??
+            : (safePrimaryObservation?.url ??
+              latestPrimaryObservation?.url ??
               null),
       ...(ownBrowserHandoff && sendOutcome !== "submitted"
         ? {

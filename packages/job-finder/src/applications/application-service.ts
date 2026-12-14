@@ -3167,6 +3167,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         if (isEligibilityConflictConfirmKey(field.fieldKey)) continue;
         const question = previousQuestions.get(field.fieldKey);
         const { prompt, answer, options, siteOrigin, country, savedAt } = field;
+        if (field.withdrawnAt !== undefined) {
+          // The person withdrew it from later forms. Keep it as dated
+          // history so the model knows it was given and withdrawn.
+          earlierQuestionAnswers.push({
+            prompt,
+            answer,
+            options,
+            siteOrigin,
+            country,
+            savedAt,
+            withdrawnAt: field.withdrawnAt,
+          });
+          continue;
+        }
         if (!field.scoped && !question && !field.eligibilityKind) {
           // A later attempt can lose the field. Preserve the dated response
           // as history without inventing a binding, site or jurisdiction.
@@ -3177,6 +3191,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             siteOrigin,
             country,
             savedAt,
+            ...(field.correctedAt !== undefined
+              ? { correctedAt: field.correctedAt }
+              : {}),
           });
           continue;
         }
@@ -3199,7 +3216,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               : {}),
             siteOrigin,
             country,
-            savedAt,
+            savedAt: field.correctedAt ?? savedAt,
             company: job.company,
             givenBy: "person",
           },

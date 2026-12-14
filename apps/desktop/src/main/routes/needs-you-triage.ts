@@ -48,6 +48,14 @@ const handlers: Handlers = {
     store.promoteAnswers(
       NEEDS_YOU_TRIAGE_COMMANDS.promote_form_answers.input.parse(input),
     ),
+  list_employer_answers: (store, input) =>
+    store.employerAnswers(
+      NEEDS_YOU_TRIAGE_COMMANDS.list_employer_answers.input.parse(input ?? {}),
+    ),
+  change_employer_answer: (store, input) =>
+    store.changeEmployerAnswer(
+      NEEDS_YOU_TRIAGE_COMMANDS.change_employer_answer.input.parse(input),
+    ),
   undo_needs_you_bulk: (store, input) =>
     store.undoBulk(
       NEEDS_YOU_TRIAGE_COMMANDS.undo_needs_you_bulk.input.parse(input),

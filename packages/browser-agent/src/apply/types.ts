@@ -852,6 +852,10 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         siteOrigin: string;
         country: string;
         savedAt: number;
+        /** The person corrected the answer for later forms at this time. */
+        correctedAt?: number;
+        /** The person withdrew it from later forms at this time. */
+        withdrawnAt?: number;
       }[]
     | undefined;
   /** Existing local checkpoints retained when this application is continued. */

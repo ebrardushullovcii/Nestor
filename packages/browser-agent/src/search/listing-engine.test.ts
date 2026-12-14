@@ -5042,3 +5042,123 @@ test("readListings returns jobs in deterministic input order across varied concu
   expect(reversed.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
   expect(scrambled.returnedOrder).toEqual(["Role Alpha", "Role Beta", "Role Gamma"]);
 });
+
+test.each([
+  {
+    label: "Ashby board page",
+    url: "https://jobs.ashbyhq.com/sample",
+    employerPage: "https://jobs.ashbyhq.com/sample",
+    feed: {
+      jobs: [
+        {
+          id: "ash-1",
+          title: "Product Engineer",
+          jobUrl: "https://jobs.ashbyhq.com/Sample/ash-1",
+          applyUrl: "https://jobs.ashbyhq.com/Sample/ash-1/application",
+          location: "Remote",
+          descriptionPlain: "Build product analytics features in TypeScript.",
+        },
+        {
+          id: "ash-2",
+          title: "Support Engineer",
+          jobUrl: "https://jobs.ashbyhq.com/Sample/ash-2",
+          location: "Remote",
+          descriptionPlain: "Answer technical questions from customers.",
+        },
+      ],
+    },
+  },
+  {
+    label: "Greenhouse metadata",
+    url: "https://boards.greenhouse.io/sample",
+    employerPage: "https://boards-api.greenhouse.io/v1/boards/sample",
+    feed: {
+      jobs: [
+        {
+          id: 101,
+          title: "Product Engineer",
+          absolute_url: "https://job-boards.greenhouse.io/sample/jobs/101",
+          location: { name: "Remote" },
+          content: "<p>Build product analytics features in TypeScript.</p>",
+        },
+        {
+          id: 102,
+          title: "Support Engineer",
+          absolute_url: "https://job-boards.greenhouse.io/sample/jobs/102",
+          location: { name: "Remote" },
+          content: "<p>Answer technical questions from customers.</p>",
+        },
+      ],
+    },
+  },
+])(
+  "a failed $label keeps the working provider feed and records what the hosted pages answered",
+  async ({ url, employerPage, feed }) => {
+    // Live 2026-12-14: PostHog's hosted Ashby board and postings answered 404
+    // while its public posting API listed every current vacancy.
+    const reads: string[] = [];
+    const onPage = vi.fn();
+    const inventory = await collectSource({
+      source: { id: "board", label: "Sample", url },
+      onPage,
+      readPage: (target) => {
+        reads.push(target);
+        if (target.includes("posting-api") || target.endsWith("/jobs?content=true"))
+          return Promise.resolve({ finalUrl: target, html: JSON.stringify(feed) });
+        return Promise.reject(new DiscoveryPageReadError(404));
+      },
+    });
+    expect(inventory).toMatchObject({ complete: true, lane: "http" });
+    expect(inventory.cards.map((card) => card.title)).toEqual([
+      "Product Engineer",
+      "Support Engineer",
+    ]);
+    const sample = inventory.cards[0].url;
+    // One feed, the failed employer page, one sampled hosted posting.
+    expect(reads.filter((target) => target === employerPage)).toHaveLength(1);
+    expect(reads.at(-1)).toBe(sample);
+    expect(reads).toHaveLength(3);
+    for (const card of inventory.cards) {
+      expect(card.listingText).toBeTruthy();
+      // No employer name was read, so no provider facts claim one.
+      expect(card.providerFacts).toBeUndefined();
+      expect(card.text).toContain(
+        `Provider hosted page check when this listing was collected: ${employerPage} answered HTTP 404; sampled posting page ${sample} answered HTTP 404. This listing was read from the provider's public job feed.`,
+      );
+    }
+    // Cards reach detail work with the evidence already on them.
+    expect(onPage.mock.calls.flat(2)).toEqual(inventory.cards);
+    expect(inventory.notes.join(" ")).toContain(
+      `The provider page ${employerPage} answered HTTP 404, so the employer name was not read from it`,
+    );
+  },
+);
+
+test("a provider feed whose hosted postings still load says so and keeps the employer evidence absent", async () => {
+  const url = "https://jobs.ashbyhq.com/sample";
+  const inventory = await collectSource({
+    source: { id: "board", label: "Sample", url },
+    readPage: (target) =>
+      target === url
+        ? Promise.reject(new DiscoveryPageReadError(503))
+        : Promise.resolve({
+            finalUrl: target,
+            html: target.includes("posting-api")
+              ? JSON.stringify({
+                  jobs: [
+                    {
+                      id: "ash-1",
+                      title: "Product Engineer",
+                      jobUrl: "https://jobs.ashbyhq.com/sample/ash-1",
+                      descriptionPlain: "Build product analytics features.",
+                    },
+                  ],
+                })
+              : "<main><h1>Product Engineer</h1></main>",
+          }),
+  });
+  expect(inventory.complete).toBe(true);
+  expect(inventory.cards[0].text).toContain(
+    `${url} answered HTTP 503; sampled posting page https://jobs.ashbyhq.com/sample/ash-1 loaded.`,
+  );
+});

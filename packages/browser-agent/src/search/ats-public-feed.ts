@@ -76,7 +76,11 @@ interface Adapter {
   listsOnlyActiveOpenings: boolean;
   match(url: URL): Address | null;
   rows: string;
-  total(data: Data): number | null;
+  /**
+   * The listing total this page reports: null when the provider never
+   * reports one, undefined when this page does not restate it.
+   */
+  total(data: Data, offset: number): number | null | undefined;
   query?(offset: number): Record<string, unknown>;
   listUrl(address: Address): string;
   card(
@@ -159,7 +163,10 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       };
     },
     rows: "jobPostings",
-    total(data) {
+    total(data, offset) {
+      // Workday's jobs endpoint reports the total on the first page only and
+      // answers 0 on every later page, including pages that return listings.
+      if (offset > 0 && data.total === 0) return undefined;
       if (
         typeof data.total !== "number" ||
         !Number.isSafeInteger(data.total) ||
@@ -387,6 +394,8 @@ export async function collectAtsFeed(
   let stoppedAtBoundary = false;
   let stopNote: string | null = null;
   const issues = new Set<string>();
+  // Listings an earlier page already returned; visible, never counted twice.
+  const repeated = new Set<string>();
   for (let offset = 0; ; ) {
     input.signal?.throwIfAborted();
     const jsonQuery = board.adapter.query?.(offset),
@@ -399,10 +408,16 @@ export async function collectAtsFeed(
       rows = data[board.adapter.rows];
     if (!Array.isArray(rows))
       throw new Error("The public provider feed did not return its listings.");
-    const reported = board.adapter.total(data);
-    if (reported !== null && total !== null && reported < total)
-      issues.add("The reported total shrank during pagination.");
-    total = reported === null ? null : Math.max(total ?? 0, reported);
+    const reported = board.adapter.total(data, offset);
+    if (reported !== undefined) {
+      if (reported !== null && total !== null && reported !== total)
+        issues.add(
+          reported < total
+            ? `The reported total shrank during pagination (${total}, then ${reported}).`
+            : `The reported total grew during pagination (${total}, then ${reported}).`,
+        );
+      total = reported === null ? null : Math.max(total ?? 0, reported);
+    }
     const observedAt = new Date().toISOString();
     const pageCardMap = new Map<string, ListingCard>();
     const freshUrls = new Set<string>();
@@ -455,7 +470,7 @@ export async function collectAtsFeed(
       if (!seenInRun.has(card.url)) {
         seenInRun.add(card.url);
         freshUrls.add(card.url);
-      }
+      } else if (!freshUrls.has(card.url)) repeated.add(card.url);
     }
     const pageCards = [...pageCardMap.values()];
     const freshRaw = pageCards.filter((card) => freshUrls.has(card.url));
@@ -543,6 +558,11 @@ export async function collectAtsFeed(
     notes: [
       `${cards.size} distinct listings collected from ${pagesRead} public provider pages${total !== null ? `; ${total} reported by the site` : ""}; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : "coverage incomplete"}.`,
       ...(stopNote ? [stopNote] : []),
+      ...(repeated.size
+        ? [
+            `${repeated.size} listing${repeated.size === 1 ? "" : "s"} appeared again on a later provider page and ${repeated.size === 1 ? "was" : "were"} counted once.`,
+          ]
+        : []),
       ...issues,
     ],
   };

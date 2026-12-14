@@ -140,6 +140,50 @@ export function isRoleAnswerDraft(
   );
 }
 
+/**
+ * Who later forms may reuse an answer kept to one employer for:
+ * `employer`, every role at that employer; `role`, only the roles it was
+ * given for; `withdrawn`, nobody (the record stays).
+ */
+export const EmployerAnswerUseSchema = z.enum([
+  "employer",
+  "role",
+  "withdrawn",
+]);
+export type EmployerAnswerUse = z.infer<typeof EmployerAnswerUseSchema>;
+
+/**
+ * An answer the person gave for one employer or role. `originalAnswer` is
+ * what was given and used on the forms then; `answer` is what later forms
+ * are told. Never a global or site answer.
+ */
+export const EmployerAnswerSchema = z.object({
+  taskId: z.number().int().positive(),
+  employer: z.string(),
+  /** The roles it was given for, with when each was sent (null: not sent). */
+  roles: z.array(
+    z.object({
+      applicationId: z.number().int().positive(),
+      jobId: z.number().int().positive(),
+      title: z.string(),
+      sentAt: IsoDateTimeSchema.nullable(),
+    }),
+  ),
+  prompt: z.string(),
+  input: NeedsYouTaskSchema.shape.input,
+  options: z.array(z.string()),
+  siteOrigin: z.string(),
+  country: z.string(),
+  answer: z.string(),
+  originalAnswer: z.string(),
+  answeredAt: IsoDateTimeSchema,
+  use: EmployerAnswerUseSchema,
+  originalUse: z.enum(["employer", "role"]),
+  /** When the person last corrected, narrowed, widened or withdrew it. */
+  editedAt: IsoDateTimeSchema.nullable(),
+});
+export type EmployerAnswer = z.infer<typeof EmployerAnswerSchema>;
+
 const TaskIdsSchema = z.array(z.number().int().positive()).min(1).max(2000);
 const ApplyStartSchema = z.object({
   /** The local change committed, but the application runner could not start. */
@@ -273,6 +317,32 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
       rechecking: z.number().int().nonnegative(),
       queued: z.number().int().nonnegative(),
     }),
+  },
+  list_employer_answers: {
+    effect: "read",
+    description:
+      "Answers kept to one employer or role, newest first, with the roles they were given for and how later forms may reuse them.",
+    input: z.object({ text: z.string().trim().max(200).default("") }).strict(),
+    output: z.object({ rows: z.array(EmployerAnswerSchema) }),
+  },
+  change_employer_answer: {
+    effect: "local_write",
+    description:
+      "Correct an answer kept to one employer or role for later forms, change who reuses it, or withdraw it. The answer already used and every sent application keep their record.",
+    input: z
+      .object({
+        taskId: z.number().int().positive(),
+        answer: z.string().trim().min(1).max(20000).optional(),
+        use: EmployerAnswerUseSchema.optional(),
+      })
+      .strict()
+      .refine(
+        (value) => value.answer !== undefined || value.use !== undefined,
+        {
+          message: "Give a corrected answer or who may reuse it.",
+        },
+      ),
+    output: UndoSchema.extend({ changed: z.boolean() }),
   },
   undo_needs_you_bulk: {
     effect: "local_write",
