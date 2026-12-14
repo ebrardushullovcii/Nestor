@@ -296,6 +296,11 @@ export async function runSearchRelevance(input: {
           failures: screened.related.map((card) => ({ url: card.url, reason })),
         };
       });
+      for (const url of new Set(reader.missing)) {
+        errors.push(
+          `${persona.id}/${board.source.id}/read: No recorded response for ${url}.`,
+        );
+      }
       const cardOrder = new Map(cards.map((card, index) => [card.url, index]));
       const orderedJobs = [...read.jobs].sort((a, b) => {
         const rank = (job: (typeof read.jobs)[number]) => {

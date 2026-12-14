@@ -107,23 +107,41 @@ describe("manual search relevance eval measurements", () => {
     });
     expect(JSON.stringify(boards)).toBe(original);
   });
-  it("ships a replay tape bound to the committed corpus", async () => {
-    const directory = fileURLToPath(
-      new URL("../../fixtures/search-relevance/", import.meta.url),
-    );
-    const corpus = await loadCorpus(directory);
-    const tape = JSON.parse(
-      gunzipSync(
-        await readFile(
-          new URL(
-            "../../fixtures/search-relevance/fit-quality-tape.json.gz",
-            import.meta.url,
-          ),
-        ),
-      ).toString("utf8"),
-    ) as { corpusDigest: string };
+  it("replays the published rankings and every labelled job without a provider", async () => {
+    const directory = new URL("../../fixtures/search-relevance/", import.meta.url);
+    const corpus = await loadCorpus(fileURLToPath(directory));
+    const recording = async (file: string): Promise<unknown> =>
+      JSON.parse(
+        gunzipSync(await readFile(new URL(file, directory))).toString("utf8"),
+      );
+    const tape = (await recording("fit-quality-tape.json.gz")) as ModelTape;
+    const expected = (await recording("fit-quality-report.json.gz")) as
+      Awaited<ReturnType<typeof runSearchRelevance>> & { corpusDigest: string };
     expect(tape.corpusDigest).toBe(corpus.digest);
-  });
+    expect(expected.corpusDigest).toBe(corpus.digest);
+    const replay = await runSearchRelevance({
+      boards: corpus.boards,
+      labels: corpus.manifest.listings,
+      tape,
+    });
+    expect(replay.errors).toEqual([]);
+    expect(replay.freshCalls).toBe(0);
+    expect(replay.replayedCalls).toBeGreaterThan(0);
+    expect(replay.coverage.flatMap((board) => board.missingRecordings)).toEqual([]);
+    expect(replay.coverage).toEqual(expected.coverage);
+    // Ignore wall time and the timestamp written when a fit is materialized.
+    const outcomes = (report: typeof replay) =>
+      report.personas.map(({ persona, boards, top10, endToEnd }) => ({
+        persona,
+        endToEnd,
+        ranking: top10.map(({ url }) => url),
+        jobs: boards.flatMap(({ rows }) =>
+          rows.map(({ url, status, fit }) => ({ url, status, score: fit?.score })),
+        ),
+      }));
+    expect(outcomes(replay)).toEqual(outcomes(expected));
+    expect(replay.passed).toBe(true);
+  }, 30_000);
   it("counts a screened-out relevant listing as a recall miss and ranks across boards", () => {
     const labels: LabelledListing[] = Array.from({ length: 12 }, (_, i) => ({
       board: i < 6 ? "first" : "second",

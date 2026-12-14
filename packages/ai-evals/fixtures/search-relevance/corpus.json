@@ -1,7 +1,7 @@
 {
   "version": 1,
   "capturedAt": "2026-10-26",
-  "selection": "59 frozen public vacancies across 9 hiring boards plus one explicitly empty plain careers page. Deliberate role, seniority, geography and transferable-stack contrasts; not a random sample or whole-board recall estimate. Labels were fixed before the single model baseline.",
+  "selection": "59 frozen public vacancies across 9 hiring boards plus one explicitly empty plain careers page. Deliberate role, seniority, geography and transferable-stack contrasts; not a random sample or whole-board recall estimate. Labels were fixed before the single model baseline. Collection also uses seven public responses captured on 2026-12-14 for newer provider and feed reads. Original labelled cards and descriptions are unchanged.",
   "boards": [
     {
       "id": "grafana",
@@ -41,17 +41,17 @@
     {
       "id": "runware",
       "file": "runware.json.gz",
-      "sha256": "97083ecfde32aaf137d0b7746cf007b8f14637e4a0091489c927d45a273a07e8"
+      "sha256": "575ad8ac7e7d058f5266a09a0049684ca6d2c5ad814ba79fab11a9e3597f3b4a"
     },
     {
       "id": "automattic",
       "file": "automattic.json.gz",
-      "sha256": "6b30dcda3357ef213cf0a0c71d9cf5151491327b7ecc4faba46f06f1fd7d9489"
+      "sha256": "bd321254b6694a0241dadc652279ac9576d01b7a777d15d4c9538dd5b118f3a4"
     },
     {
       "id": "37signals",
       "file": "37signals.json.gz",
-      "sha256": "49a28b5c1ad7fc9df2af33d2206d8fae4b9dfcacc46b473f549ab021bcd1bb14"
+      "sha256": "4b523a5cc9d1c4f22c6cfbf9199b2911457dce5ef3d31ede5ea3f5dae56e485b"
     }
   ],
   "listings": [
