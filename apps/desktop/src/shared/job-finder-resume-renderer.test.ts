@@ -230,12 +230,102 @@ it.each(listLocalResumeTemplates().map((template) => template.id))(
     expect(html).not.toMatch(/v1\.8\.0\.? Skills used/u);
     expect(html).not.toMatch(/Live on the web\.? Skills used/u);
     expect(html).toContain(">Shipped · v1.8.0.</li>");
-    expect(html).toContain(">Skills used: C++, Electron.</li>");
+    expect(html).not.toContain(">Skills used: C++, Electron.</li>");
     expect(html).toContain(
-      ">A schedule tracker.<br />Live on the web<br />Skills used: Expo.</p>",
+      '<p class="entry-tech-stack"><span class="entry-tech-stack-label">Skills used:</span> C++, Electron</p>',
+    );
+    expect(html).toContain(">A schedule tracker.<br />Live on the web</p>");
+    expect(html).toContain(
+      '<p class="entry-tech-stack"><span class="entry-tech-stack-label">Skills used:</span> Expo</p>',
     );
   },
 );
+
+it.each(listLocalResumeTemplates().map((template) => template.id))(
+  "renders unlabelled project tech stacks cleanly without a stray bullet or period in %s",
+  (templateId) => {
+    const withProjectStack = structuredClone(document);
+    withProjectStack.sections.push({
+      id: "section_projects",
+      kind: "projects",
+      label: "Projects",
+      text: null,
+      bullets: [],
+      entries: [
+        {
+          id: "project_eval",
+          title: "Eval Bench",
+          subtitle: "Creator",
+          location: null,
+          dateRange: null,
+          startDate: null,
+          endDate: null,
+          isCurrent: false,
+          heading: null,
+          summary:
+            "Built an evaluation harness for prompt regression testing.\nCut manual triage time by 60%.\nTypeScript, LLM Evaluation, Node.js",
+          bullets: [],
+        },
+      ],
+    });
+    const html = renderResumeTemplateHtml({
+      renderDocument: withProjectStack,
+      settings,
+      templateId,
+    });
+    expect(html).not.toContain("TypeScript, LLM Evaluation, Node.js.</li>");
+    expect(html).toContain(
+      '<p class="entry-tech-stack">TypeScript, LLM Evaluation, Node.js</p>',
+    );
+  },
+);
+
+describe("modern_split layout fixes", () => {
+  it("merges unlabelled core and additional skills into one skill group with no dangling comma", () => {
+    const withSplitSkills = structuredClone(document);
+    withSplitSkills.sections[1]!.bullets = [
+      { id: "skill_1", text: "TypeScript" },
+      { id: "skill_2", text: "Go" },
+    ];
+    withSplitSkills.sections[2]!.bullets = [
+      { id: "skill_3", text: "OpenTelemetry" },
+      { id: "skill_4", text: "Docker" },
+    ];
+    const html = renderResumeTemplateHtml(
+      { renderDocument: withSplitSkills, settings, templateId: "modern_split" },
+      { mode: "preview" },
+    );
+
+    const skillGroups = html.match(/<div class="skill-group"/gu) ?? [];
+    expect(skillGroups).toHaveLength(1);
+    const pillLists = html.match(/<ul class="skill-pill-list">/gu) ?? [];
+    expect(pillLists).toHaveLength(1);
+    expect(html).toContain("Go,</li>");
+    expect(html).toContain("OpenTelemetry,</li>");
+    expect(html).toContain("Docker</li>");
+    expect(html).not.toContain("Docker,</li>");
+    // Preview click targets still resolve to each skill's original section.
+    expect(html).toContain('data-resume-target-id="section:section_skills:bullet:skill_2"');
+    expect(html).toContain(
+      'data-resume-target-id="section:section_additional_skills:bullet:skill_3"',
+    );
+  });
+
+  it("suppresses colliding adjacent section borders above Experience and Education", () => {
+    const html = renderResumeTemplateHtml({
+      renderDocument: document,
+      settings,
+      templateId: "modern_split",
+    });
+
+    expect(html).toContain(
+      ".theme-modern_split .section-intro-band .section-surface-block { border-bottom: 0; padding-bottom: 0.04in; }",
+    );
+    expect(html).toContain(
+      ".theme-modern_split .section-project-spotlight + .section-cluster-supporting > .section-subtle-card:first-child { border-top: 0; padding-top: 0; }",
+    );
+  });
+});
 
 describe("@media print pagination and entry headers", () => {
   it("applies break-after: avoid to .entry-summary under @media print and labels entry summaries", () => {

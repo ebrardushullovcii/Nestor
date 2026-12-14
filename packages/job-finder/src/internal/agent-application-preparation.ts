@@ -271,6 +271,26 @@ export function resumeDocumentLabel(
   return `Your CV (${file}, ${artifact.approvedAt ? "approved" : "not marked approved"})`;
 }
 
+/**
+ * Guidance for applications carrying a job-specific tailored PDF so multi-step
+ * account-profile portals (like YC Work at a Startup) attach or replace the
+ * portal resume with the tailored PDF instead of submitting with an empty or
+ * stale profile CV. Advisory only — never a blocking gate (ADR 0079).
+ */
+export function tailoredResumeUploadInstruction(
+  artifact: ApplyPreparationInput["resumeArtifact"],
+): string | null {
+  if (artifact.source === "original_upload") {
+    return null;
+  }
+  const approvalLabel = artifact.approvedAt ? "approved" : "selected";
+  const levelLabel = artifact.level
+    ? `${RESUME_LEVEL_NAME[artifact.level].toLowerCase()} `
+    : "";
+  const docId = `document_resume_${artifact.id}`;
+  return `Tailored resume PDF ready (${approvalLabel} ${levelLabel}resume: "${artifact.fileName}", documentId: ${docId}). Whenever this application or a multi-step account-profile wizard (such as YC Work at a Startup or similar account-based portals) offers a resume upload or replacement step, upload or replace with ${docId} ("${artifact.fileName}") — including updating an existing signed-in account's profile resume when the final Apply step sends from the account profile without a separate file input, rather than submitting with no upload or a stale profile CV. Confirm the uploaded filename is retained before submitting. If the portal truly offers no resume upload or replacement control anywhere in the flow, continue without inventing a blocker and record accurately in submit_application (savedResume) and finish notes that no upload control was offered and which saved portal resume (if any) was used.`;
+}
+
 /** Standalone setup and Apply use the same original. Loading is deferred
  * until the model chooses an upload, including the normal byte check. */
 export function originalProfileResume(
@@ -721,6 +741,16 @@ export async function runAgentApplicationPreparation(
     executionInput.job.id,
     input.applicationRecordId,
   );
+  const tailoredResumeGuidance = input.receiptOnly
+    ? null
+    : tailoredResumeUploadInstruction(executionInput.resumeArtifact);
+  const applicationInstructions = [
+    ...(executionInput.instructions ?? []),
+    ...(tailoredResumeGuidance &&
+    !(executionInput.instructions ?? []).includes(tailoredResumeGuidance)
+      ? [tailoredResumeGuidance]
+      : []),
+  ];
   const outcome = await runApplyAgentSafely(input, {
     hands,
     ...(input.recordSendOutcome
@@ -840,8 +870,8 @@ export async function runAgentApplicationPreparation(
       ...(input.receiptOnly
         ? { applicationOrigin: new URL(executionInput.job.applicationUrl ?? executionInput.job.canonicalUrl).origin }
         : {}),
-      ...(executionInput.instructions?.length
-        ? { instructions: executionInput.instructions }
+      ...(applicationInstructions.length
+        ? { instructions: applicationInstructions }
         : {}),
       ...(isContinuation
         ? {
@@ -1435,7 +1465,7 @@ export function buildApplyLetterDependencies(input: {
         [
           {
             role: "system",
-            content: `You write employer-ready application documents for one person in natural, plain human prose. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work, as well as exact spoken-language proficiency levels. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer without explicit support. Within a paragraph about one employer, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; name each employer explicitly whenever combining different employers. Keep each employer's industry distinct from the target posting's industry. The job posting supplies employer and role context. Always include a natural greeting naming the employer when known and a clean closing phrase and sign-off with the person's name, even in short letters. Make the target role, employer, and the person's grounded motivation clear early by opening directly with the specific work, problem, or transition that connects their background to this role rather than canned openers ('I am writing to apply...', 'Your posting describes...'). Connect concrete examples to the posting where you introduce them without pasting resume bullets verbatim or repeating 'This work relates to your need for...', present each accomplishment, duty, and tool once instead of repeating it in a later paragraph or summary, and close briefly in one or two fresh sentences without recapping earlier accomplishments or listing skills. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`,
+            content: `You write employer-ready application documents for one person in natural, plain human prose. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work, as well as exact spoken-language proficiency levels. Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance; never transfer accomplishments across employers or assign an unattributed proof point to an employer without explicit support. Within a paragraph about one employer, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; name each employer explicitly whenever combining different employers. Keep each employer's industry distinct from the target posting's industry. The job posting supplies employer and role context. Always include a natural greeting naming the employer when known and a clean closing phrase and sign-off with the person's name, even in short letters. Make the target role, employer, and the person's grounded motivation clear early by opening directly with the specific work, problem, or transition that connects their background to this role rather than canned openers ('I am writing to apply...', 'Your posting describes...'). Connect concrete examples to the posting where you introduce them in concise, natural sentences without verbatim copy-paste of multi-metric resume bullets, dense 40-word metric-packed sentences, or repeating 'This work relates to your need for...', present each accomplishment, duty, and tool once instead of repeating it in a later paragraph or summary, and close briefly in one or two fresh sentences without recapping earlier accomplishments or listing skills. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Even if a task note contrasts profile facts with the attached CV, never echo that meta-framing in employer-facing prose. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`,
           },
           {
             role: "user",

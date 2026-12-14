@@ -472,9 +472,17 @@ describe("job source research in one Assistant turn", () => {
     let revision = 0;
     const request = vi
       .spyOn(globalThis, "fetch")
-      .mockImplementation(() =>
-        Promise.resolve(jsonResponse(leverJobs("studio", ++revision))),
-      );
+      .mockImplementation((target) => {
+        const href =
+          typeof target === "string"
+            ? target
+            : target instanceof URL
+              ? target.href
+              : target.url;
+        return href.includes("api.lever.co")
+          ? Promise.resolve(jsonResponse(leverJobs("studio", ++revision)))
+          : Promise.resolve(htmlResponse("Studio Jobs"));
+      });
     const [first, alias] = await Promise.all([
       probe([url]),
       probe([url + "?team=Design"]),
@@ -519,7 +527,8 @@ describe("job source research in one Assistant turn", () => {
     expect(details(await next.probe([url]))).toMatchObject([
       { description: "studio terms 0 revision 4" },
     ]);
-    expect(request).toHaveBeenCalledTimes(4);
+    // 4 feed reads (initial, refresh, save, next turn) + 1 board metadata read on save.
+    expect(request).toHaveBeenCalledTimes(5);
   });
 
   it("retries a failed refresh, a warning and a challenge while reusing clean HTML and empty feeds", async () => {

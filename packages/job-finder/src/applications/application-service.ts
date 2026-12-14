@@ -1790,6 +1790,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     site: JobSite | null,
     sourceInstructionArtifacts: readonly SourceInstructionArtifact[],
     includeProfile = false,
+    resumeArtifact?: ApplicationResumeArtifact,
   ): string[] {
     if (!site) return [];
     const instructions = uniqueStrings([
@@ -1803,14 +1804,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     ]);
     const siteProfile = site?.siteProfile;
     if (includeProfile && siteProfile?.report) {
+      const tailoredPortalNote =
+        resumeArtifact && resumeArtifact.source !== "original_upload"
+          ? ` For this job's tailored PDF (${resumeArtifact.fileName}, documentId document_resume_${resumeArtifact.id}), if this account-profile portal or wizard has a resume upload/replacement step and no separate per-job upload field at Apply, upload or replace with document_resume_${resumeArtifact.id} rather than leaving an older or empty profile CV.`
+          : "";
       instructions.push(
-        "Earlier job-board profile report, for context only. Check which site, account, role and resume are actually shown. A saved profile does not establish a submission. " +
-        JSON.stringify({
-          site: site.label, url: site.url, reportedAt: siteProfile.reportedAt,
-          previousIntendedEmail: siteProfile.intendedEmail,
-          reviewedAt: siteProfile.reviewedAt, originalFileName: siteProfile.originalFileName,
-          report: siteProfile.report,
-        }),
+        "Earlier job-board profile report, for context only. Check which site, account, role and resume are actually shown. A saved profile does not establish a submission." +
+          tailoredPortalNote +
+          " " +
+          JSON.stringify({
+            site: site.label, url: site.url, reportedAt: siteProfile.reportedAt,
+            previousIntendedEmail: siteProfile.intendedEmail,
+            reviewedAt: siteProfile.reviewedAt, originalFileName: siteProfile.originalFileName,
+            report: siteProfile.report,
+          }),
       );
     }
     return instructions;
@@ -2504,7 +2511,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       : null;
     const identity = applicationIdentity(row.id, row.attempt);
     const sourceSite = sourceFor(job);
-    const instructions = instructionsFor(sourceSite, sourceInstructionArtifacts, true);
+    const instructions = instructionsFor(
+      sourceSite,
+      sourceInstructionArtifacts,
+      true,
+      artifact,
+    );
     const applyLink = applyLinkInstruction(job);
     if (applyLink) instructions.push(applyLink);
     const fitFacts = jobFitFactsInstruction(job);

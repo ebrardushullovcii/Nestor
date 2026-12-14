@@ -10327,3 +10327,81 @@ it("persists companion docx artifacts across archive and restart, protects docx 
     ),
   ).toBeNull();
 });
+
+it("stores single-attempt submitted snapshots in application_details + resume_pdf_assets and archives displaced attempts in application_resume_archive", () => {
+  const { jobs, applications } = open();
+  const resumes = createResumeStore(jobs);
+  const [jobId] = add(jobs, 1);
+  const pdf1 = "/tmp/archive-contract-v1.pdf";
+  const pdf2 = "/tmp/archive-contract-v2.pdf";
+  const sha1 = "a1".repeat(32);
+  const sha2 = "b2".repeat(32);
+
+  // Attempt 1: single-attempt preparation/submission stays in application_details + resume_pdf_assets,
+  // with 0 rows in application_resume_archive (which holds displaced prior attempts).
+  applications.applyJobs({ selection: { ids: [jobId!] } });
+  const a1 = applications.claimNext()!;
+  const artifact1: ApplicationResumeArtifact = {
+    id: `export_${jobId}_v1`,
+    jobId: String(jobId),
+    source: "tailored_export",
+    sourceDocumentId: null,
+    level: "tailored",
+    fileName: "v1.pdf",
+    filePath: pdf1,
+    sha256: sha1,
+    textContent: "Attempt 1 tailored resume",
+    exportArtifactId: `exp_${jobId}_v1`,
+    approvedAt: "2026-12-14T10:00:00.000Z",
+  };
+  expect(
+    applications.setResumeArtifact(a1.id, a1.attempt, artifact1, "d1"),
+  ).toBe(true);
+  expect(
+    jobs
+      .sql(
+        "SELECT COUNT(*) AS count FROM application_resume_archive WHERE application_id = ?",
+      )
+      .get(a1.id),
+  ).toEqual({ count: 0 });
+  expect(applications.getResumeArtifact(a1.id, 1)?.sha256).toBe(sha1);
+  expect(applications.resumePathsByHash(jobId!, sha1)).toEqual([pdf1]);
+  expect(resumes.applicationResumeFile(`exp_${jobId}_v1`)).toEqual({
+    path: pdf1,
+    sha256: sha1,
+  });
+
+  // Attempt 2 displaces Attempt 1 -> Attempt 1 moves into application_resume_archive,
+  // while Attempt 2 occupies application_details and both remain resolvable.
+  applications.recoverPreparation();
+  const a2 = applications.claimNext()!;
+  expect(a2.attempt).toBe(2);
+  const artifact2: ApplicationResumeArtifact = {
+    ...artifact1,
+    id: `export_${jobId}_v2`,
+    fileName: "v2.pdf",
+    filePath: pdf2,
+    sha256: sha2,
+    textContent: "Attempt 2 tailored resume",
+    exportArtifactId: `exp_${jobId}_v2`,
+  };
+  expect(
+    applications.setResumeArtifact(a2.id, a2.attempt, artifact2, "d2"),
+  ).toBe(true);
+  const archivedRows = jobs
+    .sql(
+      "SELECT attempt FROM application_resume_archive WHERE application_id = ? ORDER BY attempt",
+    )
+    .all(a2.id);
+  expect(archivedRows).toEqual([{ attempt: 1 }]);
+  expect(applications.getResumeArtifact(a2.id, 1)?.sha256).toBe(sha1);
+  expect(applications.getResumeArtifact(a2.id, 2)?.sha256).toBe(sha2);
+  expect(resumes.applicationResumeFile(`exp_${jobId}_v1`)).toEqual({
+    path: pdf1,
+    sha256: sha1,
+  });
+  expect(resumes.applicationResumeFile(`exp_${jobId}_v2`)).toEqual({
+    path: pdf2,
+    sha256: sha2,
+  });
+});

@@ -1077,6 +1077,15 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
     const guidance = context.priorityThemes.slice(1).join(" ");
     expect(guidance).toContain("work this employer needs done");
     expect(guidance).toContain("lead bullets add detail");
+    expect(guidance).toContain(
+      "keep visible experience chronology consistent with the summary's years-of-experience claim",
+    );
+    expect(guidance).toContain(
+      "past tense for every ended role and every completed build or project with achieved metrics",
+    );
+    expect(guidance).toContain(
+      "Avoid overreaching a target-role headline on a career pivot unless the candidate's approved profile or selected mode framing supports it",
+    );
     expect(guidance).not.toContain("a different example");
     expect(context.domainVocabulary).toEqual(["Go", "PostgreSQL"]);
   });

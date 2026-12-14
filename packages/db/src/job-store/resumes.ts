@@ -515,13 +515,24 @@ export function createResumeStore(store: JobStore): ResumeStore {
     },
     applicationResumeFile(identity) {
       const row = sql(
-        `SELECT json_extract(resume_artifact_json, '$.filePath') AS path,
-           json_extract(resume_artifact_json, '$.sha256') AS sha256
-         FROM application_details
-         WHERE json_extract(resume_artifact_json, '$.exportArtifactId') = ?
-           AND json_extract(resume_artifact_json, '$.sha256') IS NOT NULL
-         LIMIT 1`,
-      ).get(identity) as { path: string; sha256: string } | undefined;
+        `SELECT path, sha256 FROM (
+           SELECT 0 AS priority,
+             json_extract(resume_artifact_json, '$.filePath') AS path,
+             json_extract(resume_artifact_json, '$.sha256') AS sha256
+           FROM application_details
+           WHERE json_valid(resume_artifact_json)
+             AND json_extract(resume_artifact_json, '$.exportArtifactId') = ?
+             AND json_extract(resume_artifact_json, '$.sha256') IS NOT NULL
+           UNION ALL
+           SELECT 1 AS priority,
+             json_extract(resume_artifact_json, '$.filePath') AS path,
+             json_extract(resume_artifact_json, '$.sha256') AS sha256
+           FROM application_resume_archive
+           WHERE json_valid(resume_artifact_json)
+             AND json_extract(resume_artifact_json, '$.exportArtifactId') = ?
+             AND json_extract(resume_artifact_json, '$.sha256') IS NOT NULL
+         ) ORDER BY priority ASC LIMIT 1`,
+      ).get(identity, identity) as { path: string; sha256: string } | undefined;
       return row
         ? {
             ...row,
