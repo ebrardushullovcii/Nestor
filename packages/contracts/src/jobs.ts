@@ -262,17 +262,67 @@ export const PostingDateEvidenceSchema = z.object({
   detail: PostingDateQuoteSchema.optional(),
 });
 
+export const SourcePostingDateSchema = z.object({
+  sourceKind: z.enum(["employer_ats", "employer_direct", "board"]),
+  sourceId: z.string(),
+  sourceLabel: z.string(),
+  url: z.string(),
+  postedAt: IsoDateTimeSchema,
+});
+export type SourcePostingDate = z.infer<typeof SourcePostingDateSchema>;
+
+export const AtsAvailabilityEvidenceSchema = z.object({
+  provider: z.string(),
+  requestedUrl: z.string(),
+  observedUrl: z.string(),
+  observedAt: IsoDateTimeSchema,
+  reason: z.enum(["http_not_found", "not_listed"]),
+  status: z.number().int().optional(),
+  detail: z.string(),
+});
+export type AtsAvailabilityEvidence = z.infer<
+  typeof AtsAvailabilityEvidenceSchema
+>;
+
+export const ApplyLinkRedirectEvidenceSchema = z.object({
+  requestedUrl: z.string(),
+  landedUrl: z.string(),
+  observedAt: IsoDateTimeSchema,
+  differentHost: z.boolean(),
+  genericOrNonPosting: z.boolean(),
+});
+export type ApplyLinkRedirectEvidence = z.infer<
+  typeof ApplyLinkRedirectEvidenceSchema
+>;
+
+export const ActiveFeedEvidenceSchema = z.object({
+  sourceId: z.string(),
+  sourceLabel: z.string(),
+  lastSeenAt: IsoDateTimeSchema,
+  lastCompleteReadAt: IsoDateTimeSchema,
+  absentFromLatestCompleteRead: z.boolean(),
+});
+export type ActiveFeedEvidence = z.infer<typeof ActiveFeedEvidenceSchema>;
+
 /** Listing facts a screen shows in detail and the resume writer reads. */
 export const JobListingFactsSchema = z.object({
   /** A successful read of this posting body, rather than a results card. */
   fullListingRead: z.boolean().optional(),
   /** The board apply URL whose landing was established, or null after a failed lookup. */
   applyLinkFollowedUrl: z.string().nullable().optional(),
+  /** Factual redirect observation when following an apply link landed on a different host or generic index. */
+  applyLinkRedirectEvidence: ApplyLinkRedirectEvidenceSchema.optional(),
   /** Original board listing location retained when employerPageLocation updates jobs.location. */
   listingLocation: z.string().optional(),
   /** Evidence from the vacancy's results card before a detail page was read. */
   listingCardText: z.string().optional(),
   postingDateEvidence: PostingDateEvidenceSchema.optional(),
+  /** Observed publication dates preserved per source (employer ATS vs direct vs board). */
+  sourcePostingDates: z.array(SourcePostingDateSchema).optional(),
+  /** Typed observation when the employer's structured ATS endpoint reported this posting unavailable. */
+  atsAvailabilityEvidence: AtsAvailabilityEvidenceSchema.optional(),
+  /** Factual sighting evidence from complete active-only ATS feed reads. */
+  activeFeedEvidence: ActiveFeedEvidenceSchema.optional(),
   /** Direct posting read through a listing's apply link. Only role-specific
    * location fields belong in jobLocations. Offices stay under metadata. */
   employerPosting: z

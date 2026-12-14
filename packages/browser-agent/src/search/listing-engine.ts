@@ -59,6 +59,7 @@ import {
   readInventoryHtml,
   readListingHtml,
 } from "./listing-html";
+import { deduplicatePortalUrls } from "./listing-html-cards";
 import {
   htmlToPlainText,
   readListingPublication,
@@ -759,7 +760,10 @@ async function collectSourceObserved(
             return;
           }
         }
-        const page = await input.readPage(url, { signal: input.signal });
+        const page = await input.readPage(url, {
+          signal: input.signal,
+          rendered: input.lane === "browser",
+        });
         if (blockedByCheck(page.html) || listingSignInRequired(page.html)) {
           unfinished();
           needsAccess = true;
@@ -894,9 +898,13 @@ async function collectSourceObserved(
               : own.feed.cards;
           }
         }
+        const portals = deduplicatePortalUrls(parsed.portals, [
+          url,
+          page.finalUrl,
+        ]);
         if (
           !pageCards.length &&
-          (parsed.portals.length > 1 || parsed.next.length > 0)
+          (portals.length > 1 || parsed.next.length > 0)
         ) {
           unfinished();
           notes.push(
@@ -904,8 +912,8 @@ async function collectSourceObserved(
           );
           return;
         }
-        if (!pageCards.length && parsed.portals.length) {
-          done(parsed.portals, selectedDirectories);
+        if (!pageCards.length && portals.length) {
+          done(portals, selectedDirectories);
           return;
         }
         if (!pageCards.length) {
@@ -2375,7 +2383,7 @@ Judge each listing independently using its full description and confirmed candid
 
 Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Distinguish focused requests from broad requests: when the person targets a specific specialty, primary stack, or product domain (rather than a broad generalist search), score listings whose core daily duties and primary stack match that specialty decisively above generic generalist roles or roles centered on a different primary language, ecosystem, or platform — even when the generic role is worldwide remote or transferable. On a focused request, keep generic generalist roles or different-ecosystem roles in Upper Stretch (50–${JOB_FIT_BANDS.good - 1}), not Good, even when their primary language is learnable, unless the posting explicitly confirms the requested specialty and core stack as primary daily work. Hands-on individual-contributor leadership titles such as Staff, Principal or Lead are not people management: judge them by their actual daily duties and scope, while respecting any explicit seniority exclusions. Rotating engineering on-call or customer-issue shifts are not customer-support roles. Treat goals.seniorityLevels as target preferences, not an exclusion of an adjacent hands-on IC level unless explicitly excluded: when an experienced senior IC's stack and shipped ownership match a hands-on Staff or Lead IC role's daily duties, weigh higher scope modestly within Good (even beside a sibling Senior posting) unless multi-org/executive leadership is required. Check spokenLanguages and confirmed resume/profile evidence against required working languages (independent of site UI chrome): when the person's confirmed profile or resume establishes which languages they speak and shows no proficiency in a required working language — whether explicitly mandated or established by a local-market non-English posting with no indication of an overlapping working language — treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker), naming the language conflict in why and w. If the profile and resume record no language proficiency at all, keep language fit unknown rather than assigning a conflict. Weigh incompatible hours, schedule overlap (using person.timeZone or home's time zone when omitted), required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. A card restriction such as "USA Only" still matters when a detail page only says "Remote". Explain material discrepancies using the employer’s current scope.
 
-Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to note freshness only when a date is this posting's publication (never copyright, deadline, start, update, capture or another posting's date; absent publication dates are unknown). Read postingDateEvidence labels relative to their own observedAt. A board refresh or repost can be newer than the employer’s original publication date. Keep those facts distinct and mention the dates when they change your advice. Many active employer ATS requisitions stay open and hire continuously for months without changing their initial publish date. Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good): a strong or good reachable role that is open and actively listed still belongs in Good or Strong even when posted months ago, with multi-month age noted in why/w; only clearly neglected multi-year archive reposts with no sign of activity warrant a larger discount. Reserve 0 for explicitly closed roles.
+Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt, sourcePostingDates and listing dates to note freshness only when a date is this posting's publication (never copyright, deadline, start, update, capture or another posting's date; absent publication dates are unknown). Read postingDateEvidence labels relative to their own observedAt. sourcePostingDates preserves per-source publication dates (employer_ats, employer_direct, board): when employer ATS and board dates differ, prefer the employer ATS date as the original publication date and keep both facts distinct when explaining freshness. When atsAvailabilityEvidence, applyLinkRedirectEvidence, or activeFeedEvidence (absentFromLatestCompleteRead) is present, weigh those dated employer-side availability observations directly rather than assuming the board copy is still open. Many active employer ATS requisitions stay open and hire continuously for months without changing their initial publish date. Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good): a strong or good reachable role that is open and actively listed still belongs in Good or Strong even when posted months ago, with multi-month age noted in why/w; only clearly neglected multi-year archive reposts with no sign of activity warrant a larger discount. Reserve 0 for explicitly closed roles.
 
 When goals.compensation.minimum is set, read each listing's own published pay. Report its original range, ISO currency, interval, base vs OTE, and verbatim quote of the full range and interval. A fixed amount gives both bounds. Ordinary wages are base. Leave unknown fields null and absent quotes empty. For omitted or ambiguous currency, infer local currency if the posting supports it and disclose the assumption in p. Never infer hours. Compare the inclusive floor on the same interval, currency, pay basis and goals.compensation.taxBasis (typically gross for listings). Estimate cross-currency rates and converted amounts or the equivalent tax basis where needed and explain estimates in p. A fully stated range entirely below the floor conflicts. Missing, undisclosed or incomparable pay and estimates that could cross the floor are unknown. Do not set p.status conflict or deduct score points just because pay is unpublished. Non-pay mandatory requirements belong in h. Explicit non-negotiable conflicts outweigh attractive work. Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.
 
@@ -2630,6 +2638,21 @@ export async function fitJobs(
                 seniority: job.seniority,
                 postedAt: job.postedAt,
                 postingDateEvidence: job.facts.postingDateEvidence,
+                ...(job.facts.sourcePostingDates?.length
+                  ? { sourcePostingDates: job.facts.sourcePostingDates }
+                  : {}),
+                ...(job.facts.atsAvailabilityEvidence
+                  ? { atsAvailabilityEvidence: job.facts.atsAvailabilityEvidence }
+                  : {}),
+                ...(job.facts.applyLinkRedirectEvidence
+                  ? {
+                      applyLinkRedirectEvidence:
+                        job.facts.applyLinkRedirectEvidence,
+                    }
+                  : {}),
+                ...(job.facts.activeFeedEvidence
+                  ? { activeFeedEvidence: job.facts.activeFeedEvidence }
+                  : {}),
                 ...listingAgeFacts(
                   job.postedAt,
                   assessmentDate,

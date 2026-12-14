@@ -1,9 +1,14 @@
-import { readStructuredAtsPosting } from "@nestor/browser-agent/public-board-feed";
+import {
+  probeStructuredAtsPosting,
+  type StructuredAtsPostingProbeResult,
+} from "@nestor/browser-agent/public-board-feed";
 import type {
   FoundJob,
   ReadDiscoveryPostingPage,
   ReadListingResult,
+  SourcePostingDate,
 } from "@nestor/contracts";
+import { isSpecificApplyUrl } from "@nestor/db/job-store";
 import { normalizeJobIdentityUrl } from "@nestor/job-list-policy/identity";
 
 function hostOf(url: string): string | null {
@@ -14,15 +19,127 @@ function hostOf(url: string): string | null {
   }
 }
 
+const GENERIC_JOBS_INDEX_SEGMENTS = new Set([
+  "all",
+  "all-jobs",
+  "all-roles",
+  "apply",
+  "application",
+  "applications",
+  "board",
+  "career",
+  "careers",
+  "current-openings",
+  "de",
+  "en",
+  "en-gb",
+  "en-us",
+  "eu",
+  "fr",
+  "hiring",
+  "home",
+  "index",
+  "job",
+  "job-board",
+  "job-search",
+  "jobs",
+  "join",
+  "join-us",
+  "list",
+  "open-positions",
+  "open-roles",
+  "openings",
+  "opportunities",
+  "positions",
+  "postings",
+  "roles",
+  "search",
+  "search-jobs",
+  "uk",
+  "us",
+  "vacancies",
+  "work",
+]);
+
+function isGenericJobsIndexUrl(url: string): boolean {
+  if (!isSpecificApplyUrl(url)) return true;
+  const parsed = URL.parse(url.trim());
+  if (!parsed) return true;
+  const hasSpecificParam =
+    parsed.search.length > 1 &&
+    [...parsed.searchParams.keys()].some(
+      (key) =>
+        key.toLowerCase() !== "campaign" &&
+        !key.toLowerCase().startsWith("utm_"),
+    );
+  if (hasSpecificParam) return false;
+  const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
+  return (
+    segments.length === 0 ||
+    segments.every((segment) => GENERIC_JOBS_INDEX_SEGMENTS.has(segment))
+  );
+}
+
+function mergeLinkedSourceDates(
+  job: FoundJob,
+  posting: Extract<StructuredAtsPostingProbeResult, { status: "found" }>["posting"],
+  observedPageUrl: string,
+): SourcePostingDate[] | undefined {
+  const entries: SourcePostingDate[] = [
+    ...(job.facts?.sourcePostingDates ?? []),
+  ];
+  const hasValidMs = (value: string | null | undefined) =>
+    Boolean(value && Number.isFinite(Date.parse(value)));
+  if (hasValidMs(posting.postedAt)) {
+    const iso = new Date(Date.parse(posting.postedAt!)).toISOString();
+    if (
+      !entries.some(
+        (entry) =>
+          entry.sourceKind === "employer_ats" &&
+          entry.url === observedPageUrl &&
+          entry.postedAt === iso,
+      )
+    ) {
+      entries.push({
+        sourceKind: "employer_ats",
+        sourceId: posting.provider,
+        sourceLabel: posting.provider,
+        url: observedPageUrl,
+        postedAt: iso,
+      });
+    }
+  }
+  if (hasValidMs(job.postedAt)) {
+    const iso = new Date(Date.parse(job.postedAt!)).toISOString();
+    if (
+      !entries.some(
+        (entry) =>
+          entry.sourceKind === "board" &&
+          entry.url === job.url &&
+          entry.postedAt === iso,
+      )
+    ) {
+      entries.push({
+        sourceKind: "board",
+        sourceId: job.sourceId,
+        sourceLabel: job.sourceLabel,
+        url: job.url,
+        postedAt: iso,
+      });
+    }
+  }
+  return entries.length > 0 ? entries : undefined;
+}
+
 /** Keep the destination's own identity and evidence separate from the
  * board's account. The fit reader can see disagreements between them. */
 function withLinkedPosting(
   job: FoundJob,
-  posting: Awaited<ReturnType<typeof readStructuredAtsPosting>>,
+  posting: Extract<StructuredAtsPostingProbeResult, { status: "found" }>["posting"],
 ): FoundJob {
-  if (!posting) return job;
   const observed =
     URL.parse(posting.observedUrl) ?? new URL(posting.requestedUrl);
+  const observedPageUrl = observed.origin + observed.pathname;
   const jobLocations = posting.jobLocations ?? [];
   const locationDetails = posting.locationDetails.filter(
     (label) => !jobLocations.includes(label),
@@ -41,7 +158,7 @@ function withLinkedPosting(
     (canonical.pathname.split("/").includes(id) ||
       [...canonical.searchParams.values()].includes(id));
   const employerPosting = {
-    pageUrl: observed.origin + observed.pathname,
+    pageUrl: observedPageUrl,
     title: posting.title,
     jobLocations,
     ...(posting.company ? { company: posting.company } : {}),
@@ -55,17 +172,35 @@ function withLinkedPosting(
     ...(posting.postedAt ? { postedAt: posting.postedAt } : {}),
     metadata: posting.metadata,
   };
+  const sourcePostingDates = mergeLinkedSourceDates(
+    job,
+    posting,
+    observedPageUrl,
+  );
   return {
     ...job,
     ...(alias
       ? { alternateUrls: [...(job.alternateUrls ?? []), posting.canonicalUrl] }
       : {}),
-    postedAt: job.postedAt ?? posting.postedAt,
+    // Employer ATS publication date beats board scrape/repost date while both
+    // labeled dates stay preserved in `facts.sourcePostingDates`.
+    postedAt: posting.postedAt ?? job.postedAt,
     description:
       posting.description && !job.description.includes(posting.description)
         ? `${job.description}\n\nLinked employer posting (${posting.title}):\n${posting.description}`
         : job.description,
-    facts: { ...job.facts, employerPosting },
+    ...(posting.providerClosed && !job.hiddenReason?.startsWith("Closed:")
+      ? {
+          hiddenReason:
+            "Closed: this vacancy is no longer accepting applications.",
+          hideOwner: "closed_listing" as const,
+        }
+      : {}),
+    facts: {
+      ...job.facts,
+      employerPosting,
+      ...(sourcePostingDates ? { sourcePostingDates } : {}),
+    },
   };
 }
 
@@ -73,10 +208,13 @@ function withLinkedPosting(
  * A board often gives its own address as a listing's apply link, one that
  * redirects to the employer's form (Working Nomads' /job/go/…, arbeitnow's
  * …/apply). Each such link is followed once, through the reader's per-host
- * pacing, and the employer page it lands on is stored as the apply link, so
- * the employer's form ties one posting together across boards. A link that
- * stays on the board is kept as it was. An answered lookup records which
- * link was followed. A failed lookup leaves that link due for a later search.
+ * pacing, and when it lands on a specific employer form that destination is
+ * stored as the apply link so the employer's form ties one posting together
+ * across boards. A redirect to a generic jobs index or non-posting page keeps
+ * the original posting applyUrl intact and records the landed URL as redirect
+ * evidence so closure signals are never hidden. An answered lookup records
+ * which link was followed. A failed lookup leaves that link due for a later
+ * search.
  */
 export async function followBoardApplyLinks(
   result: ReadListingResult,
@@ -99,22 +237,20 @@ export async function followBoardApplyLinks(
     }
     return landing;
   };
-  const postings = new Map<
-    string,
-    ReturnType<typeof readStructuredAtsPosting>
-  >();
+  const probes = new Map<string, Promise<StructuredAtsPostingProbeResult>>();
   const linked = (url: string) => {
-    let posting = postings.get(url);
-    if (!posting) {
-      posting = readStructuredAtsPosting(
+    let probe = probes.get(url);
+    if (!probe) {
+      probe = probeStructuredAtsPosting(
         { readPage, ...(signal ? { signal } : {}) },
         url,
         { singlePostingOnly: true },
       );
-      postings.set(url, posting);
+      probes.set(url, probe);
     }
-    return posting;
+    return probe;
   };
+  const newlyClosed = new Set<string>();
   const jobs = await Promise.all(
     result.jobs.map(async (job): Promise<FoundJob> => {
       const board = hostOf(job.url);
@@ -123,12 +259,34 @@ export async function followBoardApplyLinks(
       if (hostOf(job.applyUrl) === board) {
         const landed = await land(job.applyUrl);
         const host = landed && hostOf(landed);
+        const landedIsSpecificPosting = Boolean(
+          landed && !isGenericJobsIndexUrl(landed),
+        );
+        const promoteApplyUrl = Boolean(
+          landed && host && host !== board && landedIsSpecificPosting,
+        );
+        const redirected = Boolean(
+          landed &&
+            normalizeJobIdentityUrl(landed) !==
+              normalizeJobIdentityUrl(job.applyUrl),
+        );
         followed = {
           ...job,
-          ...(landed && host && host !== board ? { applyUrl: landed } : {}),
+          ...(promoteApplyUrl ? { applyUrl: landed! } : {}),
           facts: {
             ...job.facts,
             applyLinkFollowedUrl: host ? job.applyUrl : null,
+            ...(!promoteApplyUrl && redirected && landed
+              ? {
+                  applyLinkRedirectEvidence: {
+                    requestedUrl: job.applyUrl,
+                    landedUrl: landed,
+                    observedAt: new Date().toISOString(),
+                    differentHost: Boolean(host && host !== board),
+                    genericOrNonPosting: !landedIsSpecificPosting,
+                  },
+                }
+              : {}),
           },
         };
       }
@@ -141,8 +299,26 @@ export async function followBoardApplyLinks(
         followed.hiddenReason?.startsWith("Closed:")
       )
         return followed;
-      return withLinkedPosting(followed, await linked(destination));
+      const probe = await linked(destination);
+      if (probe.status === "found") {
+        if (probe.posting.providerClosed) {
+          newlyClosed.add(followed.url);
+        }
+        return withLinkedPosting(followed, probe.posting);
+      }
+      if (probe.status === "unavailable") {
+        return {
+          ...followed,
+          facts: {
+            ...followed.facts,
+            atsAvailabilityEvidence: probe.evidence,
+          },
+        };
+      }
+      return followed;
     }),
   );
-  return { ...result, jobs };
+  if (!newlyClosed.size) return { ...result, jobs };
+  const closed = [...new Set([...(result.closed ?? []), ...newlyClosed])];
+  return { ...result, jobs, closed };
 }

@@ -501,6 +501,22 @@ export function createBrowserPostingReader(
       );
     }
 
+    if (job.facts.atsAvailabilityEvidence) {
+      extraInstructions.push(
+        `Prior structured ATS availability check: ${job.facts.atsAvailabilityEvidence.detail} Verify live open status directly on the employer page.`,
+      );
+    }
+    if (job.facts.applyLinkRedirectEvidence) {
+      extraInstructions.push(
+        `Prior apply-link redirect observation: following ${job.facts.applyLinkRedirectEvidence.requestedUrl} landed on ${job.facts.applyLinkRedirectEvidence.landedUrl} at ${job.facts.applyLinkRedirectEvidence.observedAt}. Verify whether this vacancy is still open or closed.`,
+      );
+    }
+    if (job.facts.activeFeedEvidence?.absentFromLatestCompleteRead) {
+      extraInstructions.push(
+        `Active employer feed observation: this posting was last seen on ${job.facts.activeFeedEvidence.sourceLabel} at ${job.facts.activeFeedEvidence.lastSeenAt} and was absent from the latest complete active-openings feed read at ${job.facts.activeFeedEvidence.lastCompleteReadAt}. Verify whether it is still accepting applications.`,
+      );
+    }
+
     // Fast path: fetch structured live ATS JSON directly over HTTP and verify
     // eligibility in one prompt-cached model turn (zero browser tabs, zero
     // multi-turn search:* browser reads). Falls back cleanly to the browser
@@ -511,8 +527,10 @@ export function createBrowserPostingReader(
       ? await candidateAtsUrlsFor(job, directExternalApplyUrl)
       : [];
     if (chatWithTools && candidateAtsUrls.length > 0) {
-      const [readHttpPage, { readStructuredAtsPosting, verifyStructuredAtsPosting }] =
-        await Promise.all([getHttpPageReader(), loadBrowserAgent()]);
+      const [
+        readHttpPage,
+        { probeStructuredAtsPosting, verifyStructuredAtsPosting },
+      ] = await Promise.all([getHttpPageReader(), loadBrowserAgent()]);
       const contextWindowTokens =
         deps.aiClient.getStatus("discovery").modelContextWindowTokens ?? undefined;
       const storedFit: Record<string, unknown> | undefined =
@@ -529,12 +547,19 @@ export function createBrowserPostingReader(
           : undefined;
       for (const atsUrl of candidateAtsUrls) {
         signal.throwIfAborted();
-        const livePosting = await readStructuredAtsPosting(
+        const probed = await probeStructuredAtsPosting(
           { readPage: readHttpPage, signal },
           atsUrl,
           { companyHint: job.company },
         );
-        if (!livePosting) continue;
+        if (probed.status === "unavailable") {
+          extraInstructions.push(
+            `Live structured ATS check: ${probed.evidence.detail} Verify on the employer page whether this vacancy is closed.`,
+          );
+          continue;
+        }
+        if (probed.status !== "found") continue;
+        const livePosting = probed.posting;
         try {
           const verified = await verifyStructuredAtsPosting({
             client: { chatWithTools },

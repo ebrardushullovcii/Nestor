@@ -11,11 +11,16 @@ const url = "https://careers.example.test/careers";
 const card = (n: number) =>
   `<a data-testid="careers/position/${n}" href="/careers/engineer-${n}-62307630${n}"><div><p data-testid="careers/position-title/${n}">Engineer ${n}</p><p>Remote</p></div><div>Read more</div></a>`;
 const html = `<html><body><main><h1>Careers</h1><p>Build the web with us. We are hiring across engineering, sales and support teams worldwide.</p><a href="#positions">View open positions</a><section id="positions">${[1, 2, 3].map(card).join("")}</section></main></body></html>`;
+const unreadableHtml = `<html><body><main><h1>Careers</h1><p>Build the web with us. We are hiring across engineering, sales and support teams worldwide.</p><a href="#positions">View open positions</a><section id="positions"><button type="button">Load roles</button></section></main><script src="/app.js"></script></body></html>`;
 
-test("a link to a section of the same page is not another index", () => {
-  expect(readInventoryHtml(html, url, { id: "s", label: "s" }).portals).toEqual(
-    [],
-  );
+test("a link to a section of the same page is not another index and heading-less career cards are extracted", () => {
+  const parsed = readInventoryHtml(html, url, { id: "s", label: "s" });
+  expect(parsed.portals).toEqual([]);
+  expect(parsed.cards.map((entry) => entry.title)).toEqual([
+    "Engineer 1",
+    "Engineer 2",
+    "Engineer 3",
+  ]);
   const spa = `<a href="#/jobs">View all jobs</a>`;
   expect(readInventoryHtml(spa, url, { id: "s", label: "s" }).portals).toEqual([
     `${url}#/jobs`,
@@ -40,7 +45,10 @@ test("a careers page whose listings this reader cannot see is not reported compl
     // A fetch reports the address without its anchor.
     readPage: (target: string) => {
       reads.push(target);
-      return Promise.resolve({ finalUrl: target.split("#")[0], html });
+      return Promise.resolve({
+        finalUrl: target.split("#")[0] ?? target,
+        html: unreadableHtml,
+      });
     },
   });
   expect(reads).toEqual([url]);

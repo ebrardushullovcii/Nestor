@@ -1336,6 +1336,7 @@ export function createJobSearchRunner(
       await pipeline.finishCollection(
         source,
         fresh ? new Set(inventory.cards.map((card) => card.url)) : undefined,
+        { listsOnlyActiveOpenings: inventory.listsOnlyActiveOpenings === true },
       );
       source.collected = true;
       if (inventory.needsYou || inventory.blockedBy)

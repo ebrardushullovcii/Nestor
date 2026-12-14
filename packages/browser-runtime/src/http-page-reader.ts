@@ -189,7 +189,7 @@ export function createHttpPageReader(
         queueSignal,
         async () => {
           const idle = createConnectionIdleTimeout(
-            options.idleTimeoutMs ?? 15_000,
+            readOptions.idleTimeoutMs ?? options.idleTimeoutMs ?? 15_000,
           );
           const signal = AbortSignal.any([idle.signal, queueSignal]);
           try {

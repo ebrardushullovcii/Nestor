@@ -425,3 +425,38 @@ test("runs up to 4 concurrent HTTP reads per host while queuing the 5th", async 
   expect(await Promise.all(pending)).toHaveLength(5);
   expect(peak).toBe(4);
 });
+
+test("honors per-request idleTimeoutMs override for slow public ATS JSON feeds", async () => {
+  vi.useFakeTimers();
+  try {
+    const request = vi.fn<typeof fetch>(
+      (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(
+            () => resolve(new Response("[]", { status: 200 })),
+            200,
+          );
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(
+                init.signal?.reason instanceof Error
+                  ? init.signal.reason
+                  : new Error("Aborted"),
+              );
+            },
+            { once: true },
+          );
+        }),
+    );
+    const read = createHttpPageReader({ fetch: request, idleTimeoutMs: 50 });
+    const pending = read("https://api.lever.co/v0/postings/acme", {
+      idleTimeoutMs: 500,
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(pending).resolves.toMatchObject({ html: "[]" });
+  } finally {
+    vi.useRealTimers();
+  }
+});

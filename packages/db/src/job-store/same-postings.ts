@@ -1,8 +1,9 @@
-import type { JobStage } from "@nestor/contracts";
+import type { JobStage, SourcePostingDate } from "@nestor/contracts";
 import {
   boardOf,
   employerApplyTarget,
   extractAuthoritativeSendUrl,
+  isEmployerOrAtsListingUrl,
   isNonPostingApplyUrl,
   isSpecificApplyUrl,
   normalizeUrl,
@@ -19,6 +20,16 @@ import {
   postingNumber,
   postingNumberGroups,
 } from "./posting-numbers";
+import {
+  compatibleRequisitionEmployer,
+  extractUrlRequisitionId,
+  requisitionKeyPrefix,
+} from "./requisition-ids";
+import {
+  extractSourcePostingDatesFromJob,
+  mergeSourcePostingDates,
+  selectAuthoritativePostedAtMs,
+} from "./source-posting-dates";
 import {
   effectiveSubmittedLedgerOutcomes,
   parseCanonicalJobId,
@@ -410,6 +421,111 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     }
   }
 
+  // Cross-domain exact requisition ID / UUID collapse across employer careers
+  // pages and ATS boards (e.g. `linear.app/careers/<uuid>` vs `jobs.ashbyhq.com/linear/<uuid>`,
+  // `vercel.com/careers/<slug>-<id>` vs `job-boards.greenhouse.io/vercel/jobs/<id>`,
+  // `careers.nebius.com/?gh_jid=<id>` vs `boards.greenhouse.io/nebius/jobs/<id>`).
+  const reqGroups = new Map<string, Set<number>>();
+  const registerReq = (reqId: string, jobId: number) => {
+    const survivor = resolve(jobId);
+    if (!exists.get(survivor)) return;
+    addKey.run(`${requisitionKeyPrefix(reqId)}${survivor}`, survivor);
+    let members = reqGroups.get(reqId);
+    if (!members) {
+      members = new Set();
+      reqGroups.set(reqId, members);
+    }
+    members.add(survivor);
+  };
+  const collectUrlReq = (
+    rawUrl: string | null | undefined,
+    company: string,
+    trustedEmployer: boolean,
+    jobId: number,
+  ) => {
+    if (!rawUrl || isNonPostingApplyUrl(rawUrl)) return;
+    const extracted = extractUrlRequisitionId(rawUrl);
+    if (
+      extracted &&
+      (trustedEmployer ||
+        extracted.explicitAtsParam ||
+        extracted.hasCareersPath ||
+        isEmployerOrAtsListingUrl(rawUrl, company))
+    ) {
+      registerReq(extracted.id, jobId);
+    }
+  };
+  for (const job of allJobs) {
+    if (!exists.get(resolve(job.id))) continue;
+    collectUrlReq(job.url, job.company, false, job.id);
+    if (job.apply_url) {
+      collectUrlReq(
+        job.apply_url,
+        job.company,
+        employerApplyTarget(job.url, job.apply_url) !== null,
+        job.id,
+      );
+    }
+  }
+  for (const sighting of sql(
+    "SELECT job_id, url, apply_url FROM job_sightings ORDER BY job_id, url",
+  ).all() as { job_id: number; url: string; apply_url: string | null }[]) {
+    const job = jobsById.get(sighting.job_id);
+    if (!job || !exists.get(resolve(job.id))) continue;
+    collectUrlReq(sighting.url, job.company, false, job.id);
+    if (sighting.apply_url) {
+      collectUrlReq(
+        sighting.apply_url,
+        job.company,
+        employerApplyTarget(sighting.url, sighting.apply_url) !== null,
+        job.id,
+      );
+    }
+  }
+  for (const row of sql(
+    "SELECT key, job_id FROM job_keys WHERE key >= 'req:' AND key < 'req;'",
+  ).all() as { key: string; job_id: number }[]) {
+    const sep = row.key.indexOf("|", 4);
+    if (sep > 4) registerReq(row.key.slice(4, sep), row.job_id);
+  }
+  for (const [, rawMembers] of reqGroups) {
+    const members = [
+      ...new Set([...rawMembers].map(resolve).filter((id) => Boolean(exists.get(id)))),
+    ].sort((a, b) => a - b);
+    if (members.length < 2) continue;
+    for (let i = 0; i < members.length; i++) {
+      for (let j = i + 1; j < members.length; j++) {
+        const left = resolve(members[i]!);
+        const right = resolve(members[j]!);
+        if (left === right || !exists.get(left) || !exists.get(right)) continue;
+        const leftJob = jobsById.get(left);
+        const rightJob = jobsById.get(right);
+        if (
+          !leftJob ||
+          !rightJob ||
+          !compatibleRequisitionEmployer(leftJob.company, rightJob.company)
+        ) {
+          continue;
+        }
+        if (savedRequisitionsConflict(sql, left, right)) continue;
+        const [first, second] = left < right ? [left, right] : [right, left];
+        const pair = `${first}:${second}`;
+        if (apart.has(pair)) continue;
+        references ??= jobReferences(sql);
+        const result = mergePair(sql, references, first, second, {
+          allowResumeOverlap: true,
+        });
+        if ("tables" in result) {
+          apart.add(pair);
+          report.keptApart.push({ ids: [first, second], tables: result.tables });
+        } else {
+          mergedInto.set(result.merged, result.kept);
+          report.merged.push(result);
+        }
+      }
+    }
+  }
+
   // Pre-existing redirect duplicates: a listing card read whose source URL
   // matched an earlier job's key but was saved as a separate job under its
   // redirected canonical URL.
@@ -609,10 +725,11 @@ function mergePair(
   };
   const [kept, merged] =
     rank(second) > rank(first) ? [second, first] : [first, second];
-  // Shared destinations include the owner in the key. Release the old
-  // suffix before SQLite can reuse the deleted job's ID.
+  // Shared destinations and requisition keys include the owner in the key.
+  // Release the old suffix before SQLite can reuse the deleted job's ID.
   for (const { key } of sql(
-    "SELECT key FROM job_keys WHERE job_id=? AND key >= 'apply:' AND key < 'apply;'",
+    `SELECT key FROM job_keys WHERE job_id=?
+       AND ((key >= 'apply:' AND key < 'apply;') OR (key >= 'req:' AND key < 'req;'))`,
   ).all(merged) as { key: string }[]) {
     sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)").run(
       key.slice(0, key.lastIndexOf("|") + 1) + kept,
@@ -620,6 +737,62 @@ function mergePair(
     );
     sql("DELETE FROM job_keys WHERE key=?").run(key);
   }
+  // Preserve per-source posting dates across both merged rows and ensure
+  // employer ATS publication date beats board date.
+  const dateRowStmt = sql(
+    `SELECT j.url, j.company, j.source_label, j.posted_at, d.facts_json
+     FROM jobs j JOIN job_details d ON d.job_id = j.id
+     WHERE j.id = ?`,
+  );
+  const readSourceDates = (id: number): SourcePostingDate[] => {
+    const row = dateRowStmt.get(id) as
+      | {
+          url: string;
+          company: string;
+          source_label: string;
+          posted_at: number;
+          facts_json: string;
+        }
+      | undefined;
+    if (!row) return [];
+    let facts: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(row.facts_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        facts = parsed as Record<string, unknown>;
+      }
+    } catch {
+      facts = {};
+    }
+    return extractSourcePostingDatesFromJob({
+      url: row.url,
+      company: row.company,
+      sourceId: row.source_label,
+      sourceLabel: row.source_label,
+      postedAt: row.posted_at > 0 ? new Date(row.posted_at).toISOString() : null,
+      facts: {
+        atsProvider:
+          typeof facts.atsProvider === "string" ? facts.atsProvider : null,
+        employerPosting:
+          facts.employerPosting && typeof facts.employerPosting === "object"
+            ? (facts.employerPosting as { pageUrl: string; postedAt?: string })
+            : undefined,
+        sourcePostingDates: Array.isArray(facts.sourcePostingDates)
+          ? (facts.sourcePostingDates as SourcePostingDate[])
+          : undefined,
+      },
+      isEmployerOrAtsUrl: isEmployerOrAtsListingUrl,
+    });
+  };
+  const mergedDates = mergeSourcePostingDates({
+    existing: readSourceDates(kept),
+    incoming: readSourceDates(merged),
+    normalizeUrl,
+    now: Date.now(),
+    repostMinAdvanceMs: 7 * 24 * 60 * 60 * 1000,
+    repostMaxFutureSkewMs: 24 * 60 * 60 * 1000,
+  });
+  const bestPostedAt = selectAuthoritativePostedAtMs(mergedDates);
   for (const { table, column } of references)
     sql(
       `UPDATE OR IGNORE "${table}" SET "${column}" = ? WHERE "${column}" = ?`,
@@ -628,10 +801,16 @@ function mergePair(
     `UPDATE jobs SET
        found_at = min(found_at, (SELECT found_at FROM jobs WHERE id = ?)),
        seen_at = max(seen_at, (SELECT seen_at FROM jobs WHERE id = ?)),
+       posted_at = CASE WHEN ? > 0 THEN ? ELSE posted_at END,
        apply_url = coalesce(apply_url, (SELECT apply_url FROM jobs WHERE id = ?)),
        source_count = (SELECT count(DISTINCT site) FROM job_sightings WHERE job_id = ?)
      WHERE id = ?`,
-  ).run(merged, merged, merged, kept, kept);
+  ).run(merged, merged, bestPostedAt, bestPostedAt, merged, kept, kept);
+  if (mergedDates.length > 0) {
+    sql(
+      "UPDATE job_details SET facts_json = json_set(facts_json, '$.sourcePostingDates', json(?)) WHERE job_id = ?",
+    ).run(JSON.stringify(mergedDates), kept);
+  }
   // What could not move is a repeat of the kept job's own row.
   sql("DELETE FROM jobs WHERE id = ?").run(merged);
   return { kept, merged };
@@ -715,10 +894,27 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
         numbers.some((number) => path.tokens.has(number))
       );
     };
+    const ownReqIds = new Set<string>();
+    const ownUrlReq = extractUrlRequisitionId(job.url);
+    if (ownUrlReq) ownReqIds.add(ownUrlReq.id);
+    for (const row of sightings.filter((s) => listingOf(s.url) === own)) {
+      if (row.apply_url) {
+        const req = extractUrlRequisitionId(row.apply_url);
+        if (req) ownReqIds.add(req.id);
+      }
+    }
+    const carriesOwnReqId = (row: { url: string; apply_url: string | null }) => {
+      if (!ownReqIds.size) return false;
+      const u = extractUrlRequisitionId(row.url);
+      if (u && ownReqIds.has(u.id)) return true;
+      const a = row.apply_url ? extractUrlRequisitionId(row.apply_url) : null;
+      return Boolean(a && ownReqIds.has(a.id));
+    };
     const tied = (row: { url: string; apply_url: string | null }) => {
       if (listingOf(row.url) === own) return true;
       if (aliases.has(normalizeUrl(row.url))) return true;
       if (carriesNumber(row.url)) return true;
+      if (carriesOwnReqId(row)) return true;
       const target = employerApplyTarget(row.url, row.apply_url);
       return (
         target !== null && (targets.has(target) || sentThrough(sent, target))
@@ -750,6 +946,7 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     sql(
       `DELETE FROM job_keys WHERE job_id = ? AND (key >= 'id:' AND key < 'id;'
          OR key >= 'apply:' AND key < 'apply;'
+         OR key >= 'req:' AND key < 'req;'
          OR key >= 'url:' AND key < 'url;' OR key >= 'facts:' AND key < 'facts;'
          OR key >= 'role:' AND key < 'role;')`,
     ).run(job.id);
@@ -757,6 +954,8 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
       "INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)",
     );
     addKey.run(`url:${normalizeUrl(job.url)}`, job.id);
+    for (const reqId of ownReqIds)
+      addKey.run(`${requisitionKeyPrefix(reqId)}${job.id}`, job.id);
     for (const row of kept) {
       addKey.run(`url:${normalizeUrl(row.url)}`, job.id);
       const target = employerApplyTarget(row.url, row.apply_url);

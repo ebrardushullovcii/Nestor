@@ -32,6 +32,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { isSpecificApplyUrl, normalizeUrl, writeFoundJobs } from "./found-jobs";
+import {
+  recordActiveFeedRead,
+  type RecordActiveFeedReadInput,
+  type RecordActiveFeedReadResult,
+} from "./active-feed-evidence";
 import { normalizeSyncedEmployerLocation } from "./listing-text-normalize";
 import { postingNumberLinks } from "./posting-numbers";
 import {
@@ -178,6 +183,13 @@ export interface JobStore {
     searchId: string | null;
     jobs: readonly FoundJob[];
   }): SaveFoundJobsResult;
+  /**
+   * Records last-seen timestamps and absence evidence from a complete
+   * active-only ATS feed read without auto-closing jobs in code (ADR 0079).
+   */
+  recordActiveFeedRead(
+    input: RecordActiveFeedReadInput,
+  ): RecordActiveFeedReadResult;
   /**
    * Joins saved jobs that are one posting seen on several boards, moving
    * their applications, tracker entries, resumes and sightings to one job.
@@ -846,6 +858,9 @@ export function openJobStore(
           });
         return result;
       });
+    },
+    recordActiveFeedRead(input) {
+      return transaction(() => recordActiveFeedRead(sql, input));
     },
     unscoredJobIds: (limit) => unscoredJobIds(sql, limit),
     backgroundFitJobIds: (limit) => backgroundFitJobIds(sql, limit),
