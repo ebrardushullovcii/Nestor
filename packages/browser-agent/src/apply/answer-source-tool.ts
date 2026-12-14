@@ -47,7 +47,8 @@ export function answerSourceTool(
       target && entry
         ? target.writes.findIndex((write) => write.answer === entry.answer)
         : -1;
-    if (!target || !entry || index === -1)
+    const write = target?.writes[index];
+    if (!target || !entry || !write)
       return {
         kind: "ok",
         status: "failed",
@@ -65,7 +66,7 @@ export function answerSourceTool(
           "Unknown storedFactId. Use the exact ID supplied with the fact. No field needs retyping.",
       };
     const answer = { ...entry.answer, ...source, sourceId: storedFactId };
-    target.writes[index] = { ...target.writes[index], answer };
+    target.writes[index] = { ...write, answer };
     target.review.set(target.key, { ...entry, answer });
     return {
       kind: "ok",

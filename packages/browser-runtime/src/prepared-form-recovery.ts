@@ -25,11 +25,19 @@ export function describePreparedFormAttachments(
   for (const file of snapshot.fields.flatMap((field) => field.files)) {
     const matches = available.filter(
       (candidate) =>
-        candidate.name === file.name && candidate.sha256 === file.sha256,
+        candidate.name === file.name &&
+        candidate.sha256.toLowerCase() === file.sha256.toLowerCase(),
     );
     if (matches.length !== 1) return null;
-    if (!descriptors.some((candidate) => candidate.name === file.name))
-      descriptors.push(matches[0]!);
+    const matched = matches[0]!;
+    if (
+      !descriptors.some(
+        (candidate) =>
+          candidate.name === matched.name &&
+          candidate.sha256.toLowerCase() === matched.sha256.toLowerCase(),
+      )
+    )
+      descriptors.push(matched);
   }
   return descriptors;
 }
@@ -58,7 +66,29 @@ export interface RawPreparedFormCapture {
 
 export interface RecoveryFile {
   name: string;
+  sha256?: string | undefined;
   load(): Promise<Uint8Array>;
+}
+
+export function matchRecoveryFile(
+  files: readonly RecoveryFile[],
+  saved: { name: string; sha256: string },
+): RecoveryFile | null {
+  const targetSha = saved.sha256.toLowerCase();
+  const exact = files.filter(
+    (file) =>
+      file.name === saved.name &&
+      file.sha256 !== undefined &&
+      file.sha256.toLowerCase() === targetSha,
+  );
+  if (exact.length === 1) return exact[0]!;
+  if (exact.length > 1) return null;
+  const byName = files.filter((file) => file.name === saved.name);
+  // Legacy snapshots carry no digest. The loaded bytes are still checked
+  // against the captured size and SHA-256 before reaching the browser.
+  return byName.length === 1 && byName[0]!.sha256 === undefined
+    ? byName[0]!
+    : null;
 }
 
 /**
@@ -307,9 +337,8 @@ export async function restorePreparedForm(input: {
         const payloads = [];
         for (const savedFile of field.files) {
           const name = savedFile.name;
-          const matches = input.files.filter((file) => file.name === name);
-          if (matches.length !== 1) throw new Error("Attachment unavailable");
-          const file = matches[0]!;
+          const file = matchRecoveryFile(input.files, savedFile);
+          if (!file) throw new Error("Attachment unavailable");
           const bytes = await file.load();
           if (
             bytes.byteLength !== savedFile.size ||

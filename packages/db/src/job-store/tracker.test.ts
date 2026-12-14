@@ -360,6 +360,25 @@ describe("applications tracker", () => {
     expect(tracker.counts()).toMatchObject({ applying: 1, applied: 1 });
   });
 
+  it("schedules only the exact recorded application and positive attempt identity", () => {
+    const { store } = sent(1);
+    const apps = createApplicationStore(store);
+    const { id, attempt } = apps.claimNext()!;
+    expect(apps.beginSubmission(id, attempt)).toBe(true);
+    apps.submissionUnknown(id, attempt);
+    const app = `application_${id}`;
+    const check = (resultId: string) => {
+      const receipt = { applicationRecordId: app, outcome: "outcome_uncertain", resultId };
+      store.sql("UPDATE applications SET submission_outcome_json=? WHERE id=?").run(JSON.stringify(receipt), id);
+      return apps.scheduleReceiptCheck(id, attempt);
+    };
+    expect(check(`${app}_attempt_0`)).toBe(false);
+    expect(check(`${app}_attempt_01`)).toBe(false);
+    expect(check(`${app}Xattempt_1`)).toBe(false);
+    expect(check(`${app}_attempt_${attempt + 1}`)).toBe(false);
+    expect(check(`${app}_attempt_${attempt}`)).toBe(true);
+  });
+
   it("counts a pending receipt check as work and keeps the send uncertain until the check ends", () => {
     const { store, tracker, send } = sent(2);
     const apps = createApplicationStore(store);

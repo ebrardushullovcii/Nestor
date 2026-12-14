@@ -159,8 +159,9 @@ export type ApplyEligibilityConflictConfirmation = z.infer<
 
 /**
  * When delivery is still pending because the site reported a future release or
- * processing window (for example, an Undo delay or scheduled send), the model
- * can schedule the existing verification-only receipt check for that time.
+ * processing window (for example, an Undo delay, scheduled send, or delayed
+ * acknowledgement without an explicit countdown), the model can schedule the
+ * existing verification-only receipt check for that time.
  */
 export const ApplyReceiptCheckScheduleSchema = z
   .object({

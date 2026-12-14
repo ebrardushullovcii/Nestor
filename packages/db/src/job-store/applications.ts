@@ -1002,12 +1002,19 @@ export function createApplicationStore(store: JobStore) {
         hasCheckAt && Number.isFinite(options.checkAt)
           ? Math.trunc(options.checkAt!)
           : null;
+      // A reopened send can belong to an earlier attempt of this same
+      // application. Reconstruct its canonical identity before matching.
+      const resultId = "json_extract(submission_outcome_json,'$.resultId')";
+      const prefix = "('application_' || id || '_attempt_')";
+      const sendAttempt = `CAST(substr(${resultId}, length(${prefix}) + 1) AS INTEGER)`;
       const eligible = `SELECT id, attempt FROM applications WHERE id=? AND attempt=?
         AND state IN ('running','submitting','uncertain') AND submitted_at IS NULL
         AND posting_closed=0 AND disposition IS NULL
         AND (state='running' OR submission_outcome_json IS NULL OR
           (json_extract(submission_outcome_json,'$.outcome') = 'outcome_uncertain'
-            AND json_extract(submission_outcome_json,'$.resultId') = 'application_' || id || '_attempt_' || attempt
+            AND json_extract(submission_outcome_json,'$.applicationRecordId') = 'application_' || id
+            AND ${sendAttempt} BETWEEN 1 AND attempt
+            AND ${resultId} = ${prefix} || ${sendAttempt}
             AND json_extract(submission_outcome_json,'$.browserAction.reason') IS NOT 'awaiting_email_verification'))`;
       return store.transaction(() => {
         const inserted = sql(

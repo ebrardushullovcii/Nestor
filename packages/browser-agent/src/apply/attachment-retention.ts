@@ -186,6 +186,7 @@ export function buildSameNameReplacementBaseline(input: {
     )
       return undefined;
   } else if (
+    control?.upload?.selectedFileName?.toLowerCase() !== lower &&
     !textShowsFileNamePositively(uiText, entry.fileName, {
       allowTruncated: true,
       allowServerRenamed: true,

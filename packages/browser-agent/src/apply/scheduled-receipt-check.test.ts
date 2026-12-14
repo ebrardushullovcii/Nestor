@@ -10,6 +10,7 @@ import {
   createApplySystemPrompt,
   createApplyUserPrompt,
 } from "./apply-prompts";
+import { buildSameNameReplacementBaseline } from "./attachment-retention";
 import { buildApplyFormObservation } from "./page-hands";
 import type { ApplyAgentConfig, ApplyPageHands } from "./types";
 
@@ -290,5 +291,169 @@ describe("scheduled receipt checks in apply-agent", () => {
         },
       }),
     );
+  });
+
+  it("permits scheduling receiptCheck for delayed acknowledgement without an explicit countdown and captures observedPage across redirected employer origins", async () => {
+    const redirectedPage: ScheduledPage = {
+      url: "https://ats.example.test/applications/job-7/status",
+      title: "Application Status",
+      bodyText: "Application received for Platform Engineer at Replica Co.",
+      controls: [],
+      actions: [],
+      links: [],
+      headings: [{ level: 1, text: "Application Status" }],
+      clickables: [],
+      openedTabs: [],
+      loading: false,
+      validationErrors: [],
+      stepLabel: null,
+    };
+    const progressSnapshots: Array<{
+      investigations?: Array<{
+        channel: string;
+        result: string;
+        observedPage?: { origin: string; safePath: string };
+      }>;
+    }> = [];
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: "send-redir-1",
+        content: "Recorded confirmed.",
+      }),
+    );
+    const { client } = scriptedModel([
+      [
+        {
+          name: "record_send_investigation",
+          args: {
+            channel: "employer_site",
+            result: "receipt_observed",
+          },
+        },
+      ],
+      [
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "send-redir-1",
+            outcome: "confirmed",
+            evidence: "Redirected ATS status page confirms receipt.",
+          },
+        },
+      ],
+      [{ name: "finish", args: { reason: "Receipt confirmed on ATS.", needsPerson: false } }],
+    ]);
+
+    const config = makeConfig(redirectedPage, {
+      receiptOnly: true,
+      priorUncertainSendIds: ["send-redir-1"],
+      application: {
+        jobId: "job_1",
+        applicationId: "app_1",
+        startingUrl: "https://board.example.test/jobs/job-7",
+      },
+      authority: {
+        mode: "confirm_before_submit",
+        submitAuthorized: false,
+        allowedOrigins: [
+          "https://board.example.test",
+          "https://ats.example.test",
+        ],
+        preApprovedAttestationKinds: [],
+        salaryDisclosure: "pause_for_user",
+        representMe: true,
+      },
+      recordSendOutcome,
+      saveAttemptProgress: (progress) => {
+        progressSnapshots.push(progress);
+      },
+    });
+    const receiptOnlyPrompt = createApplySystemPrompt(config);
+    expect(receiptOnlyPrompt).toContain("without a countdown");
+
+    await runApplyAgent(config, client);
+
+    const observed = progressSnapshots
+      .flatMap((p) => p.investigations ?? [])
+      .find((inv) => inv.channel === "employer_site");
+    expect(observed?.observedPage).toEqual({
+      origin: "https://ats.example.test",
+      safePath: "/applications/job-7/status",
+    });
+  });
+
+  it("treats a site-profile prefilled selectedFileName matching the target filename as a same-name replacement baseline", () => {
+    const before = buildApplyFormObservation(
+      {
+        url: "https://ats.example.test/apply/job-b",
+        title: "Apply",
+        bodyText: "Upload your tailored resume",
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "file",
+            role: "",
+            name: "resume",
+            id: "resume",
+            label: "Resume",
+            groupLabel: "",
+            placeholder: "",
+            hint: "",
+            autocomplete: "",
+            required: true,
+            visible: true,
+            disabled: false,
+            readOnly: false,
+            value: "",
+            checked: false,
+            multiple: false,
+            selectedOptionLabel: "",
+            options: [],
+            invalid: false,
+            validationMessage: "",
+            upload: {
+              selectedFileName: "Jordan-Resume.pdf",
+              shown: false,
+              described: "",
+              nearby: "",
+              inputFiles: [],
+            },
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-14T11:20:00.000Z",
+    );
+    const control = before.controls[0];
+    const baseline = buildSameNameReplacementBaseline({
+      before,
+      control,
+      fieldKey: "screen|0|resume",
+      entry: {
+        fieldKey: "screen|0|resume",
+        fileName: "Jordan-Resume.pdf",
+        label: "Your CV",
+        controlLabel: "Resume",
+        documentId: "document_resume_job_b",
+        savedSha256: "b".repeat(64),
+        at: "2026-12-14T11:20:01.000Z",
+      },
+      isAuxiliary: false,
+      attemptedAttachments: new Map(),
+      reviewAttachments: new Map(),
+      retainedAttachmentsSeen: new Map(),
+    });
+    expect(baseline).toBeDefined();
   });
 });

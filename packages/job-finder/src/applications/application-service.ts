@@ -964,7 +964,8 @@ export async function followRecordedSends(
             options?.scheduleInterruptedRunningChecks &&
             state === "running" &&
             sent.outcome === "outcome_uncertain" &&
-            !isWaitingSendOutcome(sent)
+            !isWaitingSendOutcome(sent) &&
+            sent.resultId === applicationIdentity(row.id, row.attempt).resultId
           ) {
             applications.scheduleReceiptCheck?.(row.id, row.attempt);
           }
@@ -2613,6 +2614,32 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         continue;
       }
       if (!transferred && sourceStillLive) {
+        const sourcePageState = await browser
+          .getApplicationPageState?.("target_site", sourceKey)
+          .catch(() => null);
+        if (sourcePageState?.state === "reopenable") {
+          // A saved/hibernated snapshot with no live open tab cannot hold a
+          // person's Send press. Release the failed snapshot and fall through
+          // to fresh preparation or prepared-snapshot replay.
+          await browser
+            .releaseApplicationPageBinding?.("target_site", sourceKey)
+            .catch(() => undefined);
+          if (!current(row) || signal.aborted) return;
+          let remaining: number | null = null;
+          for (let attempt = sourceAttempt - 1; attempt >= 1; attempt -= 1) {
+            const live = await browser.hasApplicationPageBinding?.(
+              "target_site",
+              applicationIdentity(row.id, attempt).resultId,
+            );
+            if (!current(row) || signal.aborted) return;
+            if (live) {
+              remaining = attempt;
+              break;
+            }
+          }
+          sourceAttempt = remaining;
+          continue;
+        }
         const adopted = await browser
           .adoptApplicationPageOwnership?.(
             "target_site",
@@ -3907,7 +3934,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   : { requestsAfterClick: requests }),
                 outcome: receipt?.outcome ?? null,
                 content: receipt
-                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt} (local ${formatLocalClockWithOffset(new Date(receipt.attemptedAt))}), ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome (if the site reports a future scheduled release or Undo window, pass receiptCheck { checkAt, reason } on outcome 'uncertain' using the site's observed timing so Nestor checks automatically after release). ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
+                  ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt} (local ${formatLocalClockWithOffset(new Date(receipt.attemptedAt))}), ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}${actionExplained ? ` (${actionExplained})` : ""}. ${receipt.browserAction?.actionIssued === false ? "No press was issued on the page for this call. " : ""}${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome (if the site reports a future scheduled release, Undo window, or delayed/pending acknowledgement with or without an explicit countdown, pass receiptCheck { checkAt, reason } on outcome 'uncertain' so Nestor checks automatically without resending). ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : receipt.browserAction?.actionIssued === false ? "Nothing reached the employer, so this is not the employer's answer. Inspect the page and decide the next action." : "The site did not confirm a send. Inspect the page and decide the next action."}`
                   : sent.status === "blocked"
                     ? `${sent.detail} No press was issued for this call and nothing reached the employer; this is not the employer's answer.`
                     : "detail" in sent
@@ -4493,7 +4520,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         } else if (
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
-          )
+          ) ||
+          reviewSend.resultId !== identity.resultId
         )
           review =
             previous &&
@@ -4604,6 +4632,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       effectiveSubmittedAttempt !== null &&
       effectiveSubmittedAttempt < row.attempt
         ? effectiveSubmittedAttempt
+        : null;
+    const effectiveUnsettledAttempt = effectiveUnsettledNonWaiting
+      ? parseReceiptAttemptNumber(row.id, effectiveUnsettledNonWaiting.resultId)
+      : null;
+    const hasCurrentAttemptSend = [...preparationSends.values()].some(
+      (send) => send.resultId === identity.resultId,
+    );
+    const priorUncertainAttempt =
+      !effectiveSubmitted &&
+      effectiveUnsettledAttempt !== null &&
+      effectiveUnsettledAttempt < row.attempt &&
+      !hasCurrentAttemptSend
+        ? effectiveUnsettledAttempt
         : null;
     const finalUsageTotals = accumulateApplyUsage(
       previous?.execution,
@@ -4741,14 +4782,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   profileDigest,
                 })
               : true
-            : applications.saveWork(row.id, {
-                attempt: row.attempt,
-                resumeArtifact: artifact,
-                execution: finalWorkExecution,
-                reviewCard: finalWorkReview,
-                authorityEnvelopeId: envelope?.id ?? null,
-                profileDigest,
-              });
+            : priorUncertainAttempt !== null &&
+                previous?.attempt === priorUncertainAttempt
+              ? true
+              : applications.saveWork(row.id, {
+                  attempt: row.attempt,
+                  resumeArtifact: artifact,
+                  execution: finalWorkExecution,
+                  reviewCard: finalWorkReview,
+                  authorityEnvelopeId: envelope?.id ?? null,
+                  profileDigest,
+                });
         if (!saved) return false;
         applications.needsYou.settleFactQuestions(
           row.id,
@@ -6143,13 +6187,31 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       ) {
         if (sent.outcome === "submitted")
           await closePage(row.id, row.attempt).catch(onError);
-        else waiting.delete(row.id);
+        else {
+          waiting.delete(row.id);
+          // An exception interrupted this attempt after Send. Recover as for
+          // a crash, even if the machine stayed online. A completed model
+          // decision, an old ledger row alone or a Stop cannot trigger it.
+          if (
+            !stopped &&
+            !signal.aborted &&
+            activeRunState.get(row.id)?.hasUnconfirmedSend() &&
+            sent.outcome === "outcome_uncertain" &&
+            !isWaitingSendOutcome(sent) &&
+            sent.resultId === applicationIdentity(row.id, row.attempt).resultId
+          ) {
+            applications.scheduleReceiptCheck(row.id, row.attempt);
+          }
+        }
         return;
       }
     }
     if (applications.getApplication(row.id)?.state === "submitting") {
       applications.submissionUnknown(row.id, row.attempt);
       waiting.delete(row.id);
+      if (!stopped && !signal.aborted) {
+        applications.scheduleReceiptCheck(row.id, row.attempt);
+      }
       return;
     } else if (requestRejected) {
       parkRejectedRequest(row);
@@ -6907,6 +6969,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const target = applicationPageUrl(job);
     const origin = new URL(target).origin;
     const allowedOrigins = new Set([origin, new URL(job.url).origin]);
+    const addAllowedOrigin = (rawUrl: string | null | undefined) => {
+      if (!rawUrl) return;
+      const parsed = URL.parse(rawUrl);
+      if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+        allowedOrigins.add(parsed.origin);
+      }
+    };
+    addAllowedOrigin(work?.reviewCard?.pageUrl);
+    for (const send of earlierSend) {
+      for (const entry of send.evidence) {
+        addAllowedOrigin(entry.destination.origin);
+      }
+    }
     let retainedAttempt: number | null = (await browser
       .hasApplicationPageBinding?.("target_site", identity.resultId)
       .catch(() => false))
@@ -6948,6 +7023,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const uncertainSendObservations = earlierSend.flatMap((send) => {
       const snapshot = snapshotFor(send);
       if (!snapshot) return [];
+      addAllowedOrigin(snapshot.observation.pageUrl);
       const { review: snapshotReview, afterPress, ...rest } = snapshot;
       return [
         {
@@ -6980,16 +7056,28 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         return parsed.success ? [parsed.data] : [];
       });
       for (const send of earlierSend) {
-        const earlierRecords = sendRecords
-          .filter(
-            (record) =>
-              record.idempotencyKey === send.idempotencyKey &&
-              record.id !== send.id,
-          )
-          .map(
-            (record) =>
-              `${record.outcome} at ${record.verifiedAt ?? record.attemptedAt}: ${record.evidence.map((entry) => entry.summary).join(" ") || "no evidence text"}`,
-          );
+        const matchingRecords = sendRecords.filter(
+          (record) => record.idempotencyKey === send.idempotencyKey,
+        );
+        const automaticCheckCount = matchingRecords.filter((record) =>
+          record.evidence.some((entry) => entry.receiptCheck?.automatic === true),
+        ).length;
+        const formatRecordNote = (record: SubmissionOutcomeRecord) => {
+          const check = record.evidence.find((entry) => entry.receiptCheck)?.receiptCheck;
+          const prefix = check
+            ? `${check.automatic ? "automatic" : "manual"} check (${check.investigations.map((inv) => `${inv.channel}=${inv.result}`).join(", ") || "no sources"}) `
+            : "";
+          return `${prefix}${record.outcome} at ${record.verifiedAt ?? record.attemptedAt}: ${record.evidence.map((entry) => entry.summary).join(" ") || "no evidence text"}`;
+        };
+        const earlierRecords = matchingRecords
+          .filter((record) => record.id !== send.id)
+          .map(formatRecordNote);
+        const currentCheck = send.evidence.find(
+          (entry) => entry.receiptCheck,
+        )?.receiptCheck;
+        const currentCheckTag = currentCheck
+          ? `${currentCheck.automatic ? "automatic" : "manual"} check (${currentCheck.investigations.map((inv) => `${inv.channel}=${inv.result}`).join(", ") || "no sources"}): `
+          : "";
         const currentObservation = send.evidence
           .map((entry) => entry.summary)
           .filter(Boolean)
@@ -6998,10 +7086,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           send.browserAction?.reason === REOPENED_FOR_CHECK_REASON
             ? ` ${currentObservation}`
             : currentObservation
-              ? ` Latest recorded note: ${currentObservation}`
+              ? ` Latest recorded note (${currentCheckTag.trim() || "send"}): ${currentObservation}`
               : "";
+        const priorAutoSummary =
+          automaticCheckCount > 0
+            ? ` Prior automatic receipt checks already run for this send: ${automaticCheckCount}.`
+            : "";
+        const evidenceRedirectUrl = send.evidence
+          .map((entry) => `${entry.destination.origin}${entry.destination.safePath}`)
+          .find((candidate) => {
+            const parsed = URL.parse(candidate);
+            return parsed && parsed.origin !== origin && allowedOrigins.has(parsed.origin);
+          });
+        const candidateFormUrls = [
+          snapshotFor(send)?.observation.pageUrl,
+          work?.reviewCard?.pageUrl,
+          evidenceRedirectUrl,
+        ];
+        const recordedFormUrl =
+          candidateFormUrls.map((url) => url && sanitizeRecordedUrl(url)).find((candidate) => {
+            const parsed = candidate ? URL.parse(candidate) : null;
+            return parsed && parsed.origin !== origin && allowedOrigins.has(parsed.origin);
+          }) ?? null;
+        const redirectedNote =
+          recordedFormUrl
+            ? ` The application form ran on ${recordedFormUrl}.`
+            : "";
         instructions.push(
-          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it.${reopened}${earlierRecords.length ? ` Earlier records of this call: ${earlierRecords.join(" | ")}` : ""} Inspect the employer site and, if needed, the signed-in mailbox for confirmation of this posting. Record each source with record_send_investigation and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
+          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it.${reopened}${redirectedNote}${priorAutoSummary}${earlierRecords.length ? ` Earlier records of this call: ${earlierRecords.join(" | ")}` : ""} Inspect the employer site and, if needed, the signed-in mailbox for confirmation of this posting. Record each source with record_send_investigation and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
         );
       }
     } else {
