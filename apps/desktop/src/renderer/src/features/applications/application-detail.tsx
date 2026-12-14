@@ -2,6 +2,7 @@ import {
   applicationPageUrl,
   CLOSED_TRACKER_STATUSES,
   TRACKER_STATUS_LABEL,
+  type TrackedApplication,
   type TrackerEvent,
   type TrackerRow,
   type TrackerChange,
@@ -432,7 +433,36 @@ export function ApplicationDetail(props: {
     framed && "border-b border-(--surface-panel-border) px-6 py-5",
   );
   const { application, error: readError, reload } = useApplication(props.jobId);
-  const work = useApplicationWork(props.jobId);
+  const liveWork = useApplicationWork(props.jobId);
+  // Moving to another application keeps the last one drawn (inert, and
+  // marked busy) while the next one is read, usually within a frame, so the
+  // pane never blinks to a placeholder between two applications. A read
+  // still going after the placeholder's own wait (120 ms) shows the new
+  // one's title over the placeholder instead, so a slow read never leaves
+  // the previous application up as if it were the one picked. A read that
+  // fails, or no application picked, never shows the previous one.
+  const shownRef = useRef<TrackedApplication | null>(null);
+  const current =
+    application && application.job.id === props.jobId ? application : null;
+  if (current) shownRef.current = current;
+  if (props.jobId === null || (readError && !current)) shownRef.current = null;
+  const reading = current === null && props.jobId !== null && !readError;
+  const [heldTooLong, setHeldTooLong] = useState<number | null>(null);
+  useEffect(() => {
+    if (!reading) return undefined;
+    const id = window.setTimeout(() => setHeldTooLong(props.jobId), 120);
+    return () => {
+      window.clearTimeout(id);
+      setHeldTooLong(null);
+    };
+  }, [reading, props.jobId]);
+  const holdOver = reading && heldTooLong === props.jobId;
+  const shown = current ?? (holdOver ? null : shownRef.current);
+  const stale = shown !== null && shown !== current;
+  // Its record, read for the same job only: one read for the next job can
+  // land before that job's application does.
+  const work =
+    liveWork && liveWork.application.jobId === shown?.job.id ? liveWork : null;
   const { showToast } = useToast();
   const setStatus = useSetStatus();
   const setArchived = useSetArchived();
@@ -465,14 +495,12 @@ export function ApplicationDetail(props: {
   });
   // Another application settles into the pane rather than snapping in.
   const detailRef = useRef<HTMLElement>(null);
-  useDetailSwitchMotion(
-    detailRef,
-    application?.job.id === props.jobId ? props.jobId : null,
-  );
+  useDetailSwitchMotion(detailRef, shown?.job.id ?? null);
+  const draftId = shown?.job.id ?? props.jobId;
   const { kind, title, body, due, place, tag } =
-    props.jobId === null ? EMPTY_DRAFT : (drafts[props.jobId] ?? EMPTY_DRAFT);
+    draftId === null ? EMPTY_DRAFT : (drafts[draftId] ?? EMPTY_DRAFT);
   const editDraft = (patch: Partial<ApplicationDraft>) => {
-    const id = props.jobId;
+    const id = draftId;
     if (id === null) return;
     setDrafts((current) => ({
       ...current,
@@ -480,7 +508,7 @@ export function ApplicationDetail(props: {
     }));
   };
 
-  if (!application || application.job.id !== props.jobId) {
+  if (!shown) {
     if (props.jobId === null && !props.firstRead)
       return (
         <EmptyPane id={detailId} label="Application details" list={props.list}>
@@ -541,7 +569,9 @@ export function ApplicationDetail(props: {
             </div>
           ) : null}
         </header>
-        <LoadingPlaceholder immediate={!opening || Boolean(props.onBack)}>
+        <LoadingPlaceholder
+          immediate={!opening || Boolean(props.onBack) || holdOver}
+        >
           <div
             aria-label="Loading application"
             className="grid gap-3 overflow-hidden p-6"
@@ -557,7 +587,7 @@ export function ApplicationDetail(props: {
     );
   }
 
-  const { job, row, events } = application;
+  const { job, row, events } = shown;
   const record = work ? describeRecord(work) : null;
   const unfilledDeclined = work
     ? isUnfilledDeclinedApplication(work)
@@ -675,8 +705,10 @@ export function ApplicationDetail(props: {
 
   return (
     <section
+      aria-busy={stale || undefined}
       aria-label={`Application to ${job.company}`}
       data-job-detail-id={job.id}
+      inert={stale || undefined}
       ref={detailRef}
       className={cn(
         "flex min-h-0 min-w-0 flex-col",

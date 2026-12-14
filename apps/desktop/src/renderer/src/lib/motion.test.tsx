@@ -197,6 +197,43 @@ describe("glideSegmentThumb", () => {
     expect(a.hasAttribute("data-thumb-glide")).toBe(true);
   });
 
+  test("holds the segments' own fill still from the glide's start to its end", () => {
+    const { a, b } = segments();
+    const track = a.parentElement!;
+    // A fade the choice's class change already started on the old segment
+    // jumps to its end; its label's colour keeps easing.
+    const fill = { transitionProperty: "background-color", finish: vi.fn() };
+    const words = { transitionProperty: "color", finish: vi.fn() };
+    a.getAnimations = (() => [fill, words]) as unknown as Element["getAnimations"];
+    glideSegmentThumb(a, b);
+    expect(track.hasAttribute("data-thumb-handoff")).toBe(true);
+    expect(fill.finish).toHaveBeenCalledTimes(1);
+    expect(words.finish).not.toHaveBeenCalled();
+    finish?.();
+    expect(track.hasAttribute("data-thumb-handoff")).toBe(false);
+  });
+
+  test("keeps the hand-off through a choice made mid-glide until the last glide ends", () => {
+    const { a, b } = segments();
+    const track = a.parentElement!;
+    const listeners: Record<string, () => void>[] = [];
+    animate.mockImplementation(() => {
+      const own: Record<string, () => void> = {};
+      listeners.push(own);
+      return {
+        addEventListener: (type: string, listener: () => void) => {
+          own[type] = listener;
+        },
+        cancel: vi.fn(() => own.cancel?.()),
+      };
+    });
+    glideSegmentThumb(a, b);
+    glideSegmentThumb(b, a);
+    expect(track.hasAttribute("data-thumb-handoff")).toBe(true);
+    listeners[1]?.finish?.();
+    expect(track.hasAttribute("data-thumb-handoff")).toBe(false);
+  });
+
   test("does nothing under reduced motion or without an old segment", () => {
     const { a, b } = segments();
     glideSegmentThumb(undefined, b);
@@ -204,6 +241,7 @@ describe("glideSegmentThumb", () => {
     glideSegmentThumb(a, b);
     expect(animate).not.toHaveBeenCalled();
     expect(b.hasAttribute("data-thumb-glide")).toBe(false);
+    expect(b.parentElement?.hasAttribute("data-thumb-handoff")).toBe(false);
   });
 });
 

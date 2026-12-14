@@ -1535,9 +1535,16 @@
   animation-name: route-enter-fade;
 }
 
-/* An opened disclosure's content eases in under its summary (the chevron
-   already turns): a fade and a 2 px drop, 160 ms. The rows below make room
-   in the same frame, as before, so nothing ever overlaps. */
+/* An opened disclosure grows open under its summary (the chevron already
+   turns) while its content fades in with a 2 px drop, all over the same
+   160 ms: the summary stays put, and the rows below move down with the
+   opening edge rather than jumping to make room in one frame. While it
+   grows (or folds shut) the content is clipped to the opening, so it never
+   draws over the rows below; once open it is not clipped, so focus rings
+   and shadows at its foot show whole. The height eases in and out (the
+   fade keeps the standard curve): a long description would otherwise grow
+   by a whole pane in its first frame and the rows below would seem to jump
+   rather than move. */
 @keyframes disclosure-reveal {
   from {
     opacity: 0;
@@ -1549,6 +1556,44 @@
   animation: disclosure-reveal var(--duration-base) var(--ease-standard);
 }
 
+[data-slot="disclosure"]::details-content {
+  interpolate-size: allow-keywords;
+  block-size: 0;
+  overflow: visible clip;
+  transition:
+    block-size var(--duration-base) ease-in-out,
+    content-visibility var(--duration-base) allow-discrete;
+}
+
+[data-slot="disclosure"][open]::details-content {
+  block-size: auto;
+  overflow: visible;
+  transition:
+    block-size var(--duration-base) ease-in-out,
+    content-visibility var(--duration-base) allow-discrete,
+    overflow 0s var(--duration-base) allow-discrete;
+}
+
+/* A toast arrives with a short fade and drifts 2 px into its place (down
+   into the header's middle, up over the bottom of the content), 160 ms.
+   The direction is a variable, so a toast moving between the two places
+   while it shows is not drawn in a second time. */
+@keyframes toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--toast-enter-y));
+  }
+}
+
+[data-toast] {
+  --toast-enter-y: 2px;
+  animation: toast-enter var(--duration-base) var(--ease-standard);
+}
+
+[data-toast][data-toast-compact] {
+  --toast-enter-y: -2px;
+}
+
 /* The segmented thumb (or the tabs' underline) glides from the old choice
    to the new one. While it glides the chosen segment draws its thumb on
    ::before (lib/motion.ts moves it by transform), so the real thumb is
@@ -1558,6 +1603,16 @@
    neighbour's words. */
 [data-slot="segmented-control"] {
   isolation: isolate;
+}
+
+/* The hand-off (set on the track for the glide and the frame it ends in):
+   only the labels' colour may ease. The old choice's own thumb or underline
+   goes the frame the glide starts, rather than fading beside the moving
+   one, and the new choice's draws whole the frame the glide ends, rather
+   than fading back in after it. */
+[data-slot="segmented-control"][data-thumb-handoff]
+  > [data-slot="segmented-control-segment"] {
+  transition-property: color;
 }
 
 [data-slot="segmented-control-segment"][data-thumb-glide] {
@@ -1593,9 +1648,21 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* No animation at all, not the 0.01ms one below: Chromium paints the
+     first frame of even a 0.01ms animation at its start value (a dialog
+     at 0 opacity and 0.98 scale, a toast unseen). Nothing waits on these
+     ending. */
   [data-job-finder-route-container] > *,
-  [data-slot="disclosure"][open] > [data-slot="disclosure-content"] {
+  [data-slot="disclosure"][open] > [data-slot="disclosure-content"],
+  [data-dialog-motion],
+  [data-scrim-motion],
+  [data-toast] {
     animation: none !important;
+  }
+
+  /* The universal rule below reaches no ::details-content: open at once. */
+  [data-slot="disclosure"]::details-content {
+    transition: none !important;
   }
 
   /* No press shrink: the pressed colour alone answers the click. */

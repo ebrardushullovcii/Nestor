@@ -348,12 +348,13 @@ function recordConfirmedReceipt(jobId: number) {
 }
 
 describe("Applications", () => {
-  it("keeps Back and the selected job visible while the sheet reads a different application", async () => {
+  it("keeps the previous application drawn, inert and busy, while the next one is read", async () => {
     const list = renderScreen();
     const first = await screen.findByRole("region", {
       name: /^Application to Northfield [12]$/,
     });
-    const next = first.getAttribute("aria-label")?.endsWith("1") ? 2 : 1;
+    const previous = first.getAttribute("aria-label")!.endsWith("1") ? 1 : 2;
+    const next = previous === 1 ? 2 : 1;
     const back = within(first).getByRole("button", {
       name: "Back to the list",
     });
@@ -362,21 +363,75 @@ describe("Applications", () => {
         name: new RegExp(`^Northfield ${next},`),
       }),
     );
-    const opening = document.getElementById("applications-list-detail")!;
-    expect(opening.getAttribute("aria-busy")).toBe("true");
-    expect(opening.contains(back)).toBe(true);
-    expect(within(opening).getByRole("heading").textContent).toBe(
-      `Product Designer ${next}`,
+    // The pane never blinks empty between two applications: the one shown
+    // stays, marked busy and out of reach, until the next one arrives.
+    const held = document.getElementById("applications-list-detail")!;
+    expect(held.getAttribute("aria-busy")).toBe("true");
+    expect(held.hasAttribute("inert")).toBe(true);
+    expect(held.getAttribute("data-job-detail-id")).not.toBeNull();
+    expect(held.contains(back)).toBe(true);
+    expect(within(held).getAllByRole("heading")[0]?.textContent).toBe(
+      `Product Designer ${previous}`,
     );
-    expect(within(opening).queryByText("Opening…")).toBeNull();
-    expect(
-      within(opening).getByRole("status", { name: "Loading application" })
-        .querySelector(".skeleton"),
-    ).toBeTruthy();
     const ready = await screen.findByRole("region", {
       name: `Application to Northfield ${next}`,
     });
     expect(ready.contains(back)).toBe(true);
+    expect(ready.hasAttribute("aria-busy")).toBe(false);
+    expect(ready.hasAttribute("inert")).toBe(false);
+  });
+
+  it("shows the next application's title over the placeholder when its read is slow", async () => {
+    const bridge = window.nestor.tracker;
+    const run = bridge.run.bind(bridge);
+    let hold: Promise<void> | null = null;
+    let release!: () => void;
+    bridge.run = (async (...args: Parameters<typeof run>) => {
+      const result = await run(...args);
+      const held = args[0] === "get_application" ? hold : null;
+      if (held) await held;
+      return result;
+    }) as typeof run;
+    const list = renderScreen();
+    const first = await screen.findByRole("region", {
+      name: /^Application to Northfield [12]$/,
+    });
+    const next = first.getAttribute("aria-label")!.endsWith("1") ? 2 : 1;
+    const back = within(first).getByRole("button", {
+      name: "Back to the list",
+    });
+    hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    fireEvent.click(
+      within(list).getByRole("button", {
+        name: new RegExp(`^Northfield ${next},`),
+      }),
+    );
+    // Past the placeholder's own wait, the previous application gives way to
+    // the one picked: its title, Back, and the loading placeholder at once.
+    await waitFor(() =>
+      expect(
+        within(
+          document.getElementById("applications-list-detail")!,
+        ).getByRole("heading").textContent,
+      ).toBe(`Product Designer ${next}`),
+    );
+    const opening = document.getElementById("applications-list-detail")!;
+    expect(opening.getAttribute("aria-busy")).toBe("true");
+    expect(opening.hasAttribute("inert")).toBe(false);
+    expect(opening.contains(back)).toBe(true);
+    expect(within(opening).queryByText("Opening…")).toBeNull();
+    expect(
+      within(opening)
+        .getByRole("status", { name: "Loading application" })
+        .querySelector(".skeleton"),
+    ).toBeTruthy();
+    hold = null;
+    release();
+    const ready = await screen.findByRole("region", {
+      name: `Application to Northfield ${next}`,
+    });
     expect(ready.hasAttribute("aria-busy")).toBe(false);
   });
 

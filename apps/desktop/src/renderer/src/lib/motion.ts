@@ -81,6 +81,20 @@ export function useDetailSwitchMotion(
 /** How long the segmented thumb takes to glide to a new choice. */
 const THUMB_GLIDE_MS = 160;
 const latestGlide = new WeakMap<Element, Animation>();
+/** The glide that holds a track's hand-off (`data-thumb-handoff`). */
+const latestTrackGlide = new WeakMap<Element, Animation>();
+
+/**
+ * A segment's fill, outline or shadow already fading (its style was read
+ * before the hand-off began) jumps to its end, so no second thumb lingers.
+ */
+function finishFillTransitions(segment: Element): void {
+  if (typeof segment.getAnimations !== "function") return;
+  for (const animation of segment.getAnimations()) {
+    const property = (animation as Partial<CSSTransition>).transitionProperty;
+    if (property !== undefined && property !== "color") animation.finish();
+  }
+}
 
 /** Ends a segment's glide in the same frame: its thumb is not drawn again. */
 function stopGlide(segment: Element): void {
@@ -111,10 +125,21 @@ export function glideSegmentThumb(
     !prefersMotion()
   )
     return;
+  const track = to.parentElement;
+  // The hand-off: while one thumb moves, no segment fades its own fill or
+  // outline (only the words change colour), so the old choice's thumb is
+  // gone in the frame the glide starts, and the new one's is whole in the
+  // frame it ends. Set before anything below reads the layout, so the
+  // choice's own class change never starts a fade.
+  track?.setAttribute("data-thumb-handoff", "");
   let fromLeft = from.offsetLeft;
   let fromWidth = from.offsetWidth;
   const toWidth = to.offsetWidth;
-  if (fromWidth <= 0 || toWidth <= 0) return;
+  if (fromWidth <= 0 || toWidth <= 0) {
+    if (track && !latestTrackGlide.has(track))
+      track.removeAttribute("data-thumb-handoff");
+    return;
+  }
   // A choice made mid-glide picks the thumb up where it is now, so one
   // thumb moves on and no second one is ever drawn.
   const running = latestGlide.get(from);
@@ -126,8 +151,9 @@ export function glideSegmentThumb(
       fromWidth *= matrix.a;
     }
   }
-  for (const segment of to.parentElement?.children ?? []) {
+  for (const segment of track?.children ?? []) {
     if (segment !== to) stopGlide(segment);
+    finishFillTransitions(segment);
   }
   const dx = fromLeft - to.offsetLeft;
   to.setAttribute("data-thumb-glide", "");
@@ -139,11 +165,18 @@ export function glideSegmentThumb(
     { duration: THUMB_GLIDE_MS, easing: EASE_OUT, pseudoElement: "::before" },
   );
   latestGlide.set(to, glide);
+  if (track) latestTrackGlide.set(track, glide);
   const settle = () => {
     // A newer glide on the same segment owns the attribute now.
     if (latestGlide.get(to) !== glide) return;
     latestGlide.delete(to);
     to.removeAttribute("data-thumb-glide");
+    if (!track || latestTrackGlide.get(track) !== glide) return;
+    latestTrackGlide.delete(track);
+    // The segment's own thumb is resolved (and painted whole) while the
+    // hand-off still holds its fill still; only then do transitions return.
+    void getComputedStyle(to).backgroundColor;
+    track.removeAttribute("data-thumb-handoff");
   };
   glide.addEventListener?.("finish", settle);
   glide.addEventListener?.("cancel", settle);

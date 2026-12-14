@@ -2064,8 +2064,11 @@ export function ListPane<Row extends { id: number }>(props: {
     : `Select all ${totalText} matching`;
 
   // No "0 jobs" over rows that are on their way.
+  const summaryLoading = Boolean(
+    props.loading || (props.pending && rows.length === 0),
+  );
   const summary =
-    props.loading || (props.pending && rows.length === 0) ? (
+    summaryLoading ? (
       <span
         aria-label={`Loading ${noun}s`}
         className="inline-block h-3 w-20 align-middle"
@@ -2082,6 +2085,23 @@ export function ListPane<Row extends { id: number }>(props: {
         </span>
       ))
     );
+
+  // A count read again (a filter or fit floor changed) keeps the summary's
+  // height while it loads: a wrapped summary does not fold to the one-line
+  // placeholder and back, so the rows under it never bounce.
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const loadedSummaryHeight = useRef(0);
+  useLayoutEffect(() => {
+    const box = summaryRef.current;
+    if (!box) return;
+    if (summaryLoading) {
+      if (loadedSummaryHeight.current > 0)
+        box.style.minHeight = `${loadedSummaryHeight.current}px`;
+      return;
+    }
+    box.style.minHeight = "";
+    loadedSummaryHeight.current = box.offsetHeight;
+  });
 
   return (
     <ListModeContext.Provider value={mode}>
@@ -2256,6 +2276,7 @@ export function ListPane<Row extends { id: number }>(props: {
               <div
                 className="min-w-0 flex-1 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft"
                 data-list-summary
+                ref={summaryRef}
               >
                 {summary}
               </div>
