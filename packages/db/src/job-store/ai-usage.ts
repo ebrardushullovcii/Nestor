@@ -111,6 +111,8 @@ type SiteYieldRow = {
   aiCalls: number;
   jobsFound: number;
   fit65Found: number;
+  jobsOnlyHere: number;
+  fit65OnlyHere: number;
   applicationsStarted: number;
   applicationsSubmitted: number;
 };
@@ -410,7 +412,15 @@ export function createAiUsageStore(store: JobStore) {
            SELECT
              js.source_id,
              COUNT(DISTINCT j.id) AS jobs_found,
-             COUNT(DISTINCT CASE WHEN j.fit_score >= 65 THEN j.id END) AS fit65_found
+             COUNT(DISTINCT CASE WHEN j.fit_score >= 65 THEN j.id END) AS fit65_found,
+             COUNT(DISTINCT CASE WHEN NOT EXISTS (
+               SELECT 1 FROM job_sightings other
+               WHERE other.job_id = j.id AND other.source_id <> js.source_id
+             ) THEN j.id END) AS jobs_only_here,
+             COUNT(DISTINCT CASE WHEN j.fit_score >= 65 AND NOT EXISTS (
+               SELECT 1 FROM job_sightings other
+               WHERE other.job_id = j.id AND other.source_id <> js.source_id
+             ) THEN j.id END) AS fit65_only_here
            FROM job_sightings js
            JOIN jobs j ON j.id = js.job_id
            WHERE j.found_at >= ?
@@ -433,6 +443,8 @@ export function createAiUsageStore(store: JobStore) {
            COALESCE(u.ai_calls, 0) AS aiCalls,
            COALESCE(jb.jobs_found, 0) AS jobsFound,
            COALESCE(jb.fit65_found, 0) AS fit65Found,
+           COALESCE(jb.jobs_only_here, 0) AS jobsOnlyHere,
+           COALESCE(jb.fit65_only_here, 0) AS fit65OnlyHere,
            COALESCE(ap.apps_started, 0) AS applicationsStarted,
            COALESCE(ap.apps_submitted, 0) AS applicationsSubmitted
          FROM job_sites s
@@ -456,6 +468,8 @@ export function createAiUsageStore(store: JobStore) {
           aiCalls: Number(row.aiCalls),
           jobsFound: Number(row.jobsFound),
           fit65Found,
+          jobsOnlyHere: Number(row.jobsOnlyHere),
+          fit65OnlyHere: Number(row.fit65OnlyHere),
           costPerFit65Usd: fit65Found > 0 ? spendUsd / fit65Found : null,
           applicationsStarted,
           applicationsSubmitted,

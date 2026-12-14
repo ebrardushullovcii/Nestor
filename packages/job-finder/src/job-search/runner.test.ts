@@ -7522,3 +7522,32 @@ test("suspend unsubscribes store and aiAccess listeners so subsequent events nev
 
   expect(engine.fitJobs).not.toHaveBeenCalled();
 });
+
+test("an undated card with a saved detail date counts as already seen on a repeat search", async () => {
+  const { runner, engine, store, context } = setup();
+  context.sources = context.sources.slice(0, 1);
+  const listing = card("one");
+  engine.collectSource.mockResolvedValue({
+    cards: [listing], pagesRead: 1, complete: true, notes: [],
+  });
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((entry) => ({
+        ...found(entry), postedAt: new Date(Date.now() - 60 * 86_400_000).toISOString(),
+      })),
+      failures: [],
+    }),
+  );
+  await runner.start({ postedWithin: "month" });
+  await finished(runner);
+  const first = store.listJobs({ stage: "found" }).rows[0]!;
+  expect(store.getJob(first.id)?.postedAt).toBeTruthy();
+  engine.readListings.mockClear();
+  const repeat = await runner.start({ postedWithin: "month" });
+  await finished(runner);
+  const row = createSearchSourcesStore(store).get(repeat.id, "one");
+  expect(row?.message).toContain("1 already seen");
+  expect(row?.message).not.toContain("older than");
+  expect(runner.status().search?.alreadySaved).toBe(1);
+  expect(engine.readListings.mock.calls.flatMap(([input]) => input.cards)).toEqual([]);
+});

@@ -1648,6 +1648,24 @@ function distinctSameTenantUniqueListings(
   return false;
 }
 
+/**
+ * Different employer forms are different postings, and so are different
+ * posting pages on one board. An employer's careers page and its ATS posting
+ * are pages on two boards that can present one posting: they do not prove a
+ * difference, and the other facts decide.
+ */
+function employerPagesConflict(
+  left: PostingFacts,
+  right: PostingFacts,
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): boolean {
+  if (!targetsConflict(a, b)) return false;
+  if (targetsConflict(left.targets, right.targets)) return true;
+  const boards = new Set([...a].map((page) => boardOf(`https://${page}`)));
+  return [...b].some((page) => boards.has(boardOf(`https://${page}`)));
+}
+
 // Neither matching place nor a unique role can override different postings.
 function compatiblePostings(left: PostingFacts, right: PostingFacts): boolean {
   if (sourceIdsConflict(left.sourceIds, right.sourceIds)) return false;
@@ -1656,7 +1674,7 @@ function compatiblePostings(left: PostingFacts, right: PostingFacts): boolean {
   const a = postingUrls(left, right);
   const b = postingUrls(right, left);
   if (
-    targetsConflict(a, b) ||
+    employerPagesConflict(left, right, a, b) ||
     sentElsewhere(left.sent, b) ||
     sentElsewhere(right.sent, a)
   )

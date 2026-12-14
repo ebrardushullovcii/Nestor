@@ -33,6 +33,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { isSpecificApplyUrl, normalizeUrl, writeFoundJobs } from "./found-jobs";
 import { normalizeSyncedEmployerLocation } from "./listing-text-normalize";
+import { postingNumberLinks } from "./posting-numbers";
 import {
   countJobs,
   getJob,
@@ -225,6 +226,17 @@ export interface JobStore {
   readonly searches: JobSearches;
   /** Indexed identity lookup before discovery reads a saved listing again. */
   findKnownUrls(urls: readonly string[]): string[];
+  /**
+   * Saved jobs this listing's address joins by the board's posting number
+   * before it is read: the rule saving it would apply, so a retitled address
+   * of a known posting is known before discovery reads it again.
+   */
+  samePostingNumberJobs(listing: {
+    url: string;
+    company?: string | null;
+    sourceId: string;
+    sourceJobId?: string | null;
+  }): number[];
   prepareListingCards(cards: readonly ListingCard[]): {
     cards: ListingCard[];
     refreshUrls: string[];
@@ -513,6 +525,13 @@ export function openJobStore(
         Boolean(find.get(`url:${normalizeUrl(url)}`)),
       );
     },
+    samePostingNumberJobs: (listing) =>
+      postingNumberLinks(sql, {
+        url: listing.url,
+        company: listing.company ?? "",
+        sourceId: listing.sourceId,
+        sourceJobId: listing.sourceJobId ?? null,
+      }).map((link) => link.jobId),
     prepareListingCards: (cards) =>
       transaction(() => prepareListingCards(sql, cards)),
     knownListingsByUrl(urls) {
@@ -582,9 +601,12 @@ export function openJobStore(
     closeFoundUrls(urls, cards = []) {
       if (!urls.length) return 0;
       return transaction(() => {
+        // A removed mirror is evidence about that listing alone. Only a
+        // closure at the saved listing or application address retires the job.
         const rows =
           sql(`SELECT DISTINCT j.id FROM jobs j JOIN job_sightings s ON s.job_id = j.id
-          WHERE (j.stage = 'found' OR (j.stage='hidden' AND j.hide_owner='age_retention')) AND s.url IN (SELECT value FROM json_each(?))`).all(
+          WHERE (j.stage = 'found' OR (j.stage='hidden' AND j.hide_owner='age_retention')) AND s.url IN (SELECT value FROM json_each(?))
+            AND (s.url = j.url OR s.url = j.apply_url)`).all(
             JSON.stringify(urls),
           ) as { id: number }[];
         const ids = rows.map((row) => row.id);
