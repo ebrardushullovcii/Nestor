@@ -2020,6 +2020,10 @@ it("lists a job site setup step once in All items and says nothing else waits", 
   expect(screen.getByRole("button", { name: "All items 1" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Workbench 1" })).toBeTruthy();
   expect(screen.getByText(step.instruction)).toBeTruthy();
+  // Named as the site's card names it, not as a generic form field.
+  const item = document.querySelector('[data-site-profile-step="42"]')!;
+  expect(item.textContent).toContain("Board B · Your step needed");
+  expect(item.textContent).not.toContain("Add details");
   expect(screen.getByText("Nothing else needs you")).toBeTruthy();
   expect(screen.queryByText("You're all caught up")).toBeNull();
   expect(

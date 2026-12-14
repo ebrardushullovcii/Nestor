@@ -94,6 +94,7 @@ export function createSiteProfileService(deps: {
     const { id, url } = site;
     const { signal } = task.controller;
     let issue = "Couldn't open the site. Try again or sign in yourself.";
+    let failure: JobSiteProfileState["failure"] = null;
     try {
       const { browser, aiClient, repository } = deps;
       if (!browser.withTaskPage) {
@@ -105,6 +106,7 @@ export function createSiteProfileService(deps: {
       if (!status.ready || !llmClient) {
         issue =
           "Connect your AI account in Settings, then try again. You can also sign in yourself.";
+        failure = "ai_not_connected";
         throw new Error(issue);
       }
       deps.onExplicitUserStart?.();
@@ -180,14 +182,17 @@ export function createSiteProfileService(deps: {
       const prior = sites.get(id)?.siteProfile;
       if (prior?.startedAt !== task.startedAt || prior.status !== "running")
         return;
-      if (getAiProviderAccessFailure(error))
+      if (getAiProviderAccessFailure(error)) {
         issue =
           "Restore access to your AI account in Settings, then try again.";
+        failure = "ai_access";
+      }
       // Browser/provider errors can include private addresses or account data.
       sites.setSiteProfile(id, url, {
         ...prior,
         status: "failed",
         error: issue,
+        failure,
       });
     } finally {
       if (active.get(id) === task) active.delete(id);

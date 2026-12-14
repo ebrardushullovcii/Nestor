@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import type {
   JobSite,
   JobSiteProfileReport,
@@ -6,7 +7,9 @@ import type {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
+import { useAiConnectionState } from "../ai-connection-status";
 import { openUrlInJobFinderBrowser } from "../open-outside-links";
 import { StatusBadge } from "../status-badge";
 import { refreshNeedsYouCounts } from "@renderer/features/needs-you/use-needs-you-count";
@@ -51,7 +54,11 @@ export function describeSiteProfile(
     return { label: "Setting up…", tone: "active" };
   const report = state.report;
   if (state.status === "failed")
-    return { label: "Setup failed", tone: "critical" };
+    return state.failure === "ai_not_connected"
+      ? { label: "AI not connected", tone: "warning" }
+      : state.failure === "ai_access"
+        ? { label: "AI access needed", tone: "warning" }
+        : { label: "Setup failed", tone: "critical" };
   // An interrupted update keeps the last report, which still describes the site.
   if (state.status === "stopped" && !report)
     return { label: "Stopped", tone: "neutral" };
@@ -74,6 +81,16 @@ export function describeSiteProfile(
   if (report.profile === "unavailable")
     return { label: "No site profile", tone: "neutral" };
   return { label: "Not confirmed", tone: "neutral" };
+}
+
+/** A site whose account or profile setup is waiting on something: the same
+ * states the list shows with a warning, so counts agree with the rows. */
+export function siteSetupNeedsAttention(
+  state: JobSiteProfileState | null | undefined,
+  site?: SiteAccountFacts | null,
+): boolean {
+  const { tone } = describeSiteProfile(state, site);
+  return tone === "warning" || tone === "critical";
 }
 
 const ACCOUNT_LABEL: Record<JobSiteProfileReport["account"], string> = {
@@ -134,7 +151,11 @@ export function ProfileSiteAccountCard(props: {
     "setup" | "stop" | "open" | "review" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
-  const [reviewedLocally, setReviewedLocally] = useState<string | null>(null);
+  const [reviewedLocally, setReviewedLocally] = useState<{
+    reportedAt: string;
+    at: string;
+  } | null>(null);
+  const aiConnection = useAiConnectionState();
   const state = latestState(site.siteProfile, local);
   const report = state?.report ?? null;
   const emailAtReport = report && state?.intendedEmail !== undefined
@@ -144,13 +165,22 @@ export function ProfileSiteAccountCard(props: {
   const reviewed =
     !!state?.reportedAt &&
     ((!!state.reviewedAt && state.reviewedAt >= state.reportedAt) ||
-      reviewedLocally === state.reportedAt);
-  const status = describeSiteProfile(
-    state && reviewed && !reviewedReport(state)
-      ? { ...state, reviewedAt: state.reportedAt }
-      : state,
-    site,
-  );
+      reviewedLocally?.reportedAt === state.reportedAt);
+  // A run that could not use AI is fixed in Settings, not by retrying here.
+  const aiFailure =
+    state?.status === "failed" ? (state.failure ?? null) : null;
+  // An AI account connected since that run makes the retry worth offering.
+  const aiConnectedSince =
+    aiFailure === "ai_not_connected" &&
+    aiConnection?.effective.hasApiKey === true;
+  const status = aiConnectedSince
+    ? { label: "Ready to try again", tone: "neutral" as const }
+    : describeSiteProfile(
+        state && reviewed && !reviewedReport(state)
+          ? { ...state, reviewedAt: state.reportedAt }
+          : state,
+        site,
+      );
   const signedOutAt = running ? null : siteSignedOutAt(state, site);
   const headingId = `site-${site.id}-account-heading`;
   // Mirrors what Needs you lists: an unreviewed finished setup report that
@@ -159,6 +189,13 @@ export function ProfileSiteAccountCard(props: {
     !reviewed &&
     state?.status === "finished" &&
     state.reportedDuring !== "application" &&
+    !!report &&
+    (!!report.personStep || report.account === "sign_in_needed");
+  // A code, a sign-in or another step only the person can take happens on
+  // the site first, so opening it is the main action until it is reviewed.
+  const personStepFirst =
+    !reviewed &&
+    state?.status === "finished" &&
     !!report &&
     (!!report.personStep || report.account === "sign_in_needed");
 
@@ -213,7 +250,7 @@ export function ProfileSiteAccountCard(props: {
         reportedAt,
       });
       if (marked) {
-        setReviewedLocally(reportedAt);
+        setReviewedLocally({ reportedAt, at: new Date().toISOString() });
         // Its Needs you reminder clears now, not on the next site change.
         void refreshNeedsYouCounts();
       }
@@ -231,7 +268,7 @@ export function ProfileSiteAccountCard(props: {
       ? "Set up with AI"
       : state.status === "failed" || state.status === "stopped"
         ? "Try again"
-        : report?.account === "sign_in_needed" || remindsInNeedsYou
+        : report?.account === "sign_in_needed" || personStepFirst
           ? "Continue with AI"
           : signedOutAt
             ? "Sign in again with AI"
@@ -240,16 +277,50 @@ export function ProfileSiteAccountCard(props: {
     ? "Watch in browser"
     : !report || report.account === "sign_in_needed" || signedOutAt
       ? "Sign in yourself"
-      : remindsInNeedsYou
+      : personStepFirst
         ? "Open site for your step"
         : report.profileUrl
         ? "Open site profile"
         : "Open job site";
 
   const reportedAt = state?.reportedAt ?? null;
-  const reviewedAt = reviewed
-    ? (state?.reviewedAt ?? reviewedLocally ?? null)
-    : null;
+  const reviewedAt = !reviewed
+    ? null
+    : reviewedLocally && reviewedLocally.reportedAt === reportedAt
+      ? reviewedLocally.at
+      : (state?.reviewedAt ?? null);
+  const needsAiSettings = !!aiFailure && !aiConnectedSince;
+
+  const setupButton =
+    aiFailure === "ai_not_connected" && !aiConnectedSince ? null : (
+      <Button
+        type="button"
+        size="compact"
+        variant={
+          running || personStepFirst || needsAiSettings ? "outline" : "primary"
+        }
+        disabled={running}
+        pending={pending === "setup"}
+        onClick={() => {
+          void setup();
+        }}
+      >
+        {setupLabel}
+      </Button>
+    );
+  const openButton = (
+    <Button
+      type="button"
+      size="compact"
+      variant={personStepFirst ? "primary" : "outline"}
+      pending={pending === "open"}
+      onClick={() => {
+        void open();
+      }}
+    >
+      {openLabel}
+    </Button>
+  );
 
   return (
     <section
@@ -273,26 +344,22 @@ export function ProfileSiteAccountCard(props: {
       {report && (report.personStep || report.remaining.length > 0) ? (
         <SiteProfileGaps report={report} reviewed={reviewed} />
       ) : null}
-      {report && reportedAt ? (
+      {report && reportedAt && !reviewed ? (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="min-w-0 text-xs text-foreground-muted">
-            {reviewed
-              ? `Reviewed${reviewedAt ? ` ${formatDateTime(reviewedAt)}` : ""}`
-              : `Reported${state?.reportedDuring === "application" ? " during Apply" : ""} ${formatDateTime(reportedAt)}`}
+            Not reviewed yet
           </span>
-          {!reviewed ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              pending={pending === "review"}
-              onClick={() => {
-                void markReviewed(reportedAt);
-              }}
-            >
-              Mark reviewed
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            pending={pending === "review"}
+            onClick={() => {
+              void markReviewed(reportedAt);
+            }}
+          >
+            Mark reviewed
+          </Button>
           {remindsInNeedsYou ? (
             <p
               className="basis-full text-xs text-foreground-muted"
@@ -318,18 +385,9 @@ export function ProfileSiteAccountCard(props: {
         </p>
       ) : null}
       <div className="flex min-w-0 flex-wrap gap-2">
-        <Button
-          type="button"
-          size="compact"
-          variant={running ? "outline" : "primary"}
-          disabled={running}
-          pending={pending === "setup"}
-          onClick={() => {
-            void setup();
-          }}
-        >
-          {setupLabel}
-        </Button>
+        {needsAiSettings ? <OpenAiSettingsButton /> : null}
+        {personStepFirst ? openButton : null}
+        {setupButton}
         {running ? (
           <Button
             type="button"
@@ -343,17 +401,7 @@ export function ProfileSiteAccountCard(props: {
             Stop
           </Button>
         ) : null}
-        <Button
-          type="button"
-          size="compact"
-          variant="outline"
-          pending={pending === "open"}
-          onClick={() => {
-            void open();
-          }}
-        >
-          {openLabel}
-        </Button>
+        {personStepFirst ? null : openButton}
       </div>
       <p
         aria-atomic="true"
@@ -363,13 +411,19 @@ export function ProfileSiteAccountCard(props: {
       >
         {running && state
           ? `Working in the browser since ${formatDateTime(state.startedAt)}. Changes save on the site as it goes.`
-          : state?.status === "stopped"
-            ? "Setup stopped. The site keeps any changes it already saved."
-            : signedOutAt
-              ? `A search on ${formatDateTime(signedOutAt)} found this site signed out. Nestor can sign in again with your saved login, or you can sign in yourself.`
-              : null}
+          : aiConnectedSince
+            ? "Your AI account is connected now, so Nestor can try setup again. You can also sign in yourself."
+            : aiFailure === "ai_not_connected"
+              ? "Setting up with AI needs a connected AI account. Connect one in Settings, then come back here to set up this site. You can also sign in yourself."
+              : aiFailure === "ai_access"
+                ? "Your AI account refused the last request. Restore its access in Settings, then try again. You can also sign in yourself."
+                : state?.status === "stopped"
+                  ? "Setup stopped. The site keeps any changes it already saved."
+                  : signedOutAt
+                    ? `A search on ${formatDateTime(signedOutAt)} found this site signed out. Nestor can sign in again with your saved login, or you can sign in yourself.`
+                    : null}
       </p>
-      {state?.status === "failed" && state.error ? (
+      {state?.status === "failed" && state.error && !aiFailure ? (
         <p role="alert" className="text-(length:--text-small) text-destructive">
           {state.error}
         </p>
@@ -390,9 +444,30 @@ export function ProfileSiteAccountCard(props: {
           fileName={state.originalFileName}
           report={report}
           reportedAt={state.reportedAt}
+          reportedDuring={state.reportedDuring ?? "setup"}
+          reviewedAt={reviewedAt}
+          reviewed={reviewed}
+          signedOutAt={signedOutAt}
         />
       ) : null}
     </section>
+  );
+}
+
+/** Settings › AI, where an AI account is connected or its access restored. */
+function OpenAiSettingsButton() {
+  const navigate = useNavigate();
+  return (
+    <Button
+      type="button"
+      size="compact"
+      variant="primary"
+      onClick={() => {
+        void navigate(JOB_FINDER_SETTINGS_AI_HREF);
+      }}
+    >
+      Open Settings
+    </Button>
   );
 }
 
@@ -450,87 +525,163 @@ function SiteProfileGaps({
   );
 }
 
+function SavedFields({ fields }: { fields: readonly string[] }) {
+  return (
+    <ul
+      aria-label="Fields reported as saved"
+      className="mt-1 list-disc pl-5 text-foreground"
+    >
+      {fields.map((field, index) => (
+        <li className="break-words" key={`${index}:${field}`}>
+          {field}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * What the site is like now (only a later search can add to that: signed
+ * out), then the last report as history under its own dated heading.
+ */
 function SiteProfileFacts(props: {
   accountEmail: string | null;
   currentEmail: string | null;
   creationReportedAt: string | null;
   report: JobSiteProfileReport | null;
   reportedAt: string | null;
+  reportedDuring: "setup" | "application";
+  reviewed: boolean;
+  reviewedAt: string | null;
+  signedOutAt: string | null;
   fileName: string | null;
 }) {
   const { report } = props;
-  // A creation reported by an earlier run; this report's own time is shown
-  // with the review line.
+  // A creation reported by an earlier run; this report's own time is in
+  // the heading.
   const earlierCreation =
     props.creationReportedAt && props.creationReportedAt !== props.reportedAt
       ? props.creationReportedAt
       : null;
+  const reportName =
+    props.reportedDuring === "application"
+      ? "Last report during Apply"
+      : "Last setup report";
+  const rowLabel = "text-foreground-muted";
+  const rowValue = "min-w-0 break-words text-foreground";
+  // One label column width for the current and report lists, so their
+  // values line up.
+  const list =
+    "grid min-w-0 grid-cols-[minmax(6.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-1 text-(length:--text-small)";
   return (
     <div
       className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-2.5"
       data-testid="site-account-report"
     >
-      <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-(length:--text-small)">
+      {props.signedOutAt ? (
+        <dl className={list} data-testid="site-account-now">
+          <dt className={rowLabel}>Account</dt>
+          <dd className={rowValue}>
+            Signed out
+            <span className="block text-xs text-foreground-muted">
+              Found by a search {formatDateTime(props.signedOutAt)}
+            </span>
+          </dd>
+        </dl>
+      ) : null}
+      {report ? (
+        <h4
+          className="flex min-w-0 flex-wrap gap-x-1 text-xs font-medium text-foreground-muted"
+          data-testid="site-account-report-heading"
+        >
+          <span>
+            {reportName}
+            {props.reportedAt ? ` · ${formatDateTime(props.reportedAt)}` : ""}
+          </span>{" "}
+          {props.reviewed ? (
+            <span>
+              {props.reviewedAt
+                ? `· Reviewed ${formatDateTime(props.reviewedAt)}`
+                : "· Reviewed"}
+            </span>
+          ) : null}
+        </h4>
+      ) : null}
+      <dl className={list}>
         {props.accountEmail ? (
           <>
-            <dt className="text-foreground-muted">Intended email</dt>
-            <dd className="min-w-0 break-words text-foreground">
-              {props.accountEmail}
-            </dd>
+            <dt className={rowLabel}>Intended email</dt>
+            <dd className={rowValue}>{props.accountEmail}</dd>
           </>
         ) : null}
         {props.currentEmail && props.accountEmail !== props.currentEmail ? (
           <>
-            <dt className="text-foreground-muted">Selected now</dt>
-            <dd className="min-w-0 break-words text-foreground">
-              {props.currentEmail}
-            </dd>
+            <dt className={rowLabel}>Selected now</dt>
+            <dd className={rowValue}>{props.currentEmail}</dd>
           </>
         ) : null}
         {report ? (
           <>
-            <dt className="text-foreground-muted">Account</dt>
-            <dd className="min-w-0 break-words text-foreground">
-              {ACCOUNT_LABEL[report.account]}
-              {earlierCreation &&
-              (report.account === "created" ||
-                report.account === "signed_in") ? (
-                <span className="block text-xs text-foreground-muted">
-                  Account creation reported {formatDateTime(earlierCreation)}
-                </span>
-              ) : null}
-            </dd>
-            <dt className="text-foreground-muted">Profile</dt>
-            <dd className="min-w-0 break-words text-foreground">
-              {PROFILE_LABEL[report.profile]}
-            </dd>
-            <dt className="text-foreground-muted">Resume</dt>
-            <dd className="min-w-0 break-words text-foreground">
+            {/* Signed out above is the account's state now. */}
+            {props.signedOutAt ? null : (
+              <>
+                <dt className={rowLabel}>Account</dt>
+                <dd className={rowValue}>
+                  {ACCOUNT_LABEL[report.account]}
+                  {earlierCreation &&
+                  (report.account === "created" ||
+                    report.account === "signed_in") ? (
+                    <span className="block text-xs text-foreground-muted">
+                      Account creation reported{" "}
+                      {formatDateTime(earlierCreation)}
+                    </span>
+                  ) : null}
+                </dd>
+              </>
+            )}
+            <dt className={rowLabel}>Profile</dt>
+            <dd className={rowValue}>{PROFILE_LABEL[report.profile]}</dd>
+            <dt className={rowLabel}>Resume</dt>
+            <dd className={rowValue}>
               {describeResume(report, props.fileName)}
             </dd>
           </>
         ) : null}
       </dl>
-      {report ? (
+      {/* A reviewed report is history: its summary, written for the review,
+          stays one click away instead of reading as a current request. */}
+      {report && props.reviewed ? (
+        <details
+          className="min-w-0 text-(length:--text-small)"
+          data-testid="site-account-report-summary"
+        >
+          <summary className="cursor-pointer rounded-(--radius-small) text-foreground-soft focus-ring">
+            Report summary
+          </summary>
+          <p className="mt-1 min-w-0 break-words leading-5 text-foreground-soft">
+            {report.summary}
+          </p>
+          {report.updatedFields.length > 0 ? (
+            <>
+              <p className="mt-1.5 text-foreground-soft">
+                Fields reported as saved
+              </p>
+              <SavedFields fields={report.updatedFields} />
+            </>
+          ) : null}
+        </details>
+      ) : null}
+      {report && !props.reviewed ? (
         <p className="min-w-0 break-words text-(length:--text-small) leading-5 text-foreground-soft">
           {report.summary}
         </p>
       ) : null}
-      {report && report.updatedFields.length > 0 ? (
+      {report && !props.reviewed && report.updatedFields.length > 0 ? (
         <details className="min-w-0 text-(length:--text-small)">
           <summary className="cursor-pointer rounded-(--radius-small) text-foreground-soft focus-ring">
             Fields reported as saved
           </summary>
-          <ul
-            aria-label="Fields reported as saved"
-            className="mt-1 list-disc pl-5 text-foreground"
-          >
-            {report.updatedFields.map((field, index) => (
-              <li className="break-words" key={`${index}:${field}`}>
-                {field}
-              </li>
-            ))}
-          </ul>
+          <SavedFields fields={report.updatedFields} />
         </details>
       ) : null}
     </div>

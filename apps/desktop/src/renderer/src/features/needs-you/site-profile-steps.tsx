@@ -12,9 +12,11 @@ export function siteProfileStepHref(siteId: number): string {
   return `/job-finder/profile?section=sources&site=${siteId}`;
 }
 
+// The same words as the site's card in Job sites, so one step reads the
+// same in both places.
 const KIND_LABEL: Record<SiteProfileStep["kind"], string> = {
-  sign_in: "Sign in",
-  details: "Add details",
+  sign_in: "Sign-in needed",
+  details: "Your step needed",
 };
 
 /**

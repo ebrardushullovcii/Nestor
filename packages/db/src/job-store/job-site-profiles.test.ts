@@ -260,3 +260,80 @@ test("a page on a host with a reported account finds that one saved site, never 
     db.close();
   }
 });
+
+test("Needs attention lists the same site setups the rows warn about, beside search problems", () => {
+  const db = openJobStore(":memory:");
+  try {
+    const sites = createJobSitesStore(db);
+    const urls = [
+      "https://step.test/",
+      "https://stepreviewed.test/",
+      "https://signin.test/",
+      "https://failed.test/",
+      "https://partial.test/",
+      "https://ready.test/",
+      "https://running.test/",
+      "https://blocked.test/",
+      "https://plain.test/",
+    ];
+    sites.add({ text: urls.join("\n") });
+    const id = (url: string) =>
+      sites.list().rows.find((row) => row.url === url)!.id;
+    const ready = {
+      ...profile,
+      report: { ...profile.report!, profile: "saved" as const, remaining: [] },
+    };
+    const set = (url: string, state: JobSiteProfileState) =>
+      sites.setSiteProfile(id(url), url, state);
+    set("https://step.test/", {
+      ...ready,
+      report: { ...ready.report, personStep: "Enter the emailed code." },
+    });
+    set("https://stepreviewed.test/", {
+      ...ready,
+      reviewedAt: "2026-12-14T00:05:00.000Z",
+      report: { ...ready.report, personStep: "Enter the emailed code." },
+    });
+    set("https://signin.test/", {
+      ...ready,
+      report: { ...ready.report, account: "sign_in_needed" },
+    });
+    set("https://failed.test/", {
+      ...ready,
+      status: "failed",
+      failure: "ai_not_connected",
+      error: "Connect your AI account in Settings, then try again.",
+    });
+    set("https://partial.test/", profile);
+    set("https://ready.test/", ready);
+    set("https://running.test/", {
+      ...ready,
+      status: "running",
+      report: { ...ready.report, account: "sign_in_needed" },
+    });
+    sites.record(id("https://blocked.test/"), { health: "blocked" });
+    const page = sites.list({ filter: "needs_attention" });
+    const expected = [
+      "https://blocked.test/",
+      "https://failed.test/",
+      "https://partial.test/",
+      "https://signin.test/",
+      "https://step.test/",
+    ];
+    expect(page.rows.map((row) => row.url).sort()).toEqual(expected);
+    expect(page.counts.needs_attention).toBe(expected.length);
+    expect(page.total).toBe(expected.length);
+    expect(sites.counts().needs_attention).toBe(expected.length);
+    // Bulk changes under this filter touch the same sites.
+    expect(
+      sites.setEnabled({
+        text: "",
+        filter: "needs_attention",
+        enabled: false,
+        selection: { all: true, except: [] },
+      }),
+    ).toBe(expected.length);
+  } finally {
+    db.close();
+  }
+});
