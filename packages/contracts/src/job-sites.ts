@@ -22,6 +22,39 @@ const SiteUrlSchema = z
 export const JobSiteAddedBySchema = z.enum(["user", "assistant"]);
 export type JobSiteAddedBy = z.infer<typeof JobSiteAddedBySchema>;
 
+/** A candidate profile on the job site is separate from Nestor's local Profile. */
+export const JobSiteProfileReportSchema = z
+  .object({
+    account: z.enum(["created", "signed_in", "sign_in_needed", "not_required", "unknown"]),
+    profile: z.enum(["saved", "unchanged", "partial", "unavailable", "unknown"]),
+    resume: z.enum(["uploaded", "already_present", "not_uploaded", "unknown"]),
+    summary: z.string().trim().min(1),
+    updatedFields: z.array(z.string().trim().min(1)),
+    remaining: z.array(z.string().trim().min(1)),
+    /** An observed reusable profile path with no private query or fragment. */
+    profileUrl: SiteUrlSchema.nullable(),
+  })
+  .strict();
+export type JobSiteProfileReport = z.infer<typeof JobSiteProfileReportSchema>;
+
+/** A stopped or failed update retains the last reported state for review. */
+export const JobSiteProfileStateSchema = z
+  .object({
+    status: z.enum(["running", "finished", "stopped", "failed"]),
+    startedAt: z.string().datetime(),
+    reportedAt: z.string().datetime().nullable(),
+    /** The most recent report can also come from a job the person selected. */
+    reportedDuring: z.enum(["setup", "application"]).optional(),
+    reviewedAt: z.string().datetime().nullable(),
+    /** When setup first reported creating the site's account. */
+    creationReportedAt: z.string().datetime().nullable().optional(),
+    originalFileName: z.string().nullable(),
+    report: JobSiteProfileReportSchema.nullable(),
+    error: z.string().nullable(),
+  })
+  .strict();
+export type JobSiteProfileState = z.infer<typeof JobSiteProfileStateSchema>;
+
 export const JobSiteSchema = z.object({
   id: z.number().int().positive(),
   label: z.string().trim().min(1).max(300),
@@ -32,6 +65,7 @@ export const JobSiteSchema = z.object({
   health: z.enum(["unknown", "healthy", "needs_sign_in", "blocked", "failed"]),
   lastSearchedAt: z.string().nullable(),
   signInState: z.enum(["unknown", "not_required", "required", "signed_in"]),
+  siteProfile: JobSiteProfileStateSchema.optional(),
   customInstructions: z.string().nullable(),
   instructionStatus: SourceInstructionStatusSchema,
   validatedInstructionId: z.string().nullable(),

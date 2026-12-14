@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { siteProfileReportTool } from "../site-profile-report";
 import {
   traceEvent,
   traceApplyLifecycle,
@@ -37,6 +38,7 @@ import {
 import {
   ApplySendOutcomeDecisionSchema,
   ApplicationSendInvestigationSchema,
+  SubmissionEvidenceDestinationSchema,
   describeBrowserError,
   normalizeFormQuestionPrompt,
   type ApplicationAfterPressObservation,
@@ -441,6 +443,7 @@ async function runApplyAgentPrivate(
   const knownAuxTabIds = new Set<string>();
   const employerBoundAuxiliaryTabs = new Set<string>();
   const observedEmployerUrls = new Set<string>();
+  const visitedProfilePages = new Set<string>();
   collectObservedEmployerUrls(observedEmployerUrls, {
     urls: [input.application.startingUrl],
     texts: [input.sources.posting.description],
@@ -889,6 +892,10 @@ async function runApplyAgentPrivate(
   // Each press of a send control, by call ID: when, and the page it was on.
   const pressedSends = new Map<string, RecordedSendPress>();
   const sendToolCalls = new Map<string, string>();
+  // A model may cite either the tool call or the sendCallId returned for
+  // that press. They identify the same event, including its form snapshot.
+  const ledgerIdFor = (id: string) =>
+    pressedSends.has(id) ? id : (sendToolCalls.get(id) ?? id);
   const sendWatches = new Map<string, SendMutationWatch>();
   const lateSendRequests = new Map<
     string,
@@ -1295,6 +1302,12 @@ async function runApplyAgentPrivate(
         (id) => !sendDecisions.has(id) && !verifyingIds.has(id),
       ),
     ];
+    if (receiptOnly) {
+      const stillOpen = uncertainIds.filter((id) => !sendDecisions.has(id));
+      if (!stillOpen.length) return "";
+      const ids = stillOpen.map((id) => `sendCallId=${id}`).join(", ");
+      return `Send ledger: ${ids} still needs a receipt check. Record each source with record_send_investigation and each outcome with record_send_outcome (confirmed, failed, or uncertain). Finish without sending or retrying the application.`;
+    }
     return [
       ...verifying.map(([id, outcome]) => {
         const press = pressedSends.get(id)!;
@@ -1676,6 +1689,8 @@ async function runApplyAgentPrivate(
         });
       }
       if (!isPrivateAuxTab(next, activeAuxiliary.id)) {
+        const visited = sanitizeRecordedUrl(next.url);
+        if (input.siteProfile && visited && !codeControl) visitedProfilePages.add(visited);
         if (!knownAuxTabIds.has(activeAuxiliary.id)) {
           knownAuxTabIds.add(activeAuxiliary.id);
           employerBoundAuxiliaryTabs.add(activeAuxiliary.id);
@@ -1717,6 +1732,8 @@ async function runApplyAgentPrivate(
     primaryUploadTracker.observe(next);
     collectObservedEmployerUrls(observedEmployerUrls, { observation: next });
     const sanitizedPrimaryUrl = sanitizeRecordedUrl(next.url);
+    if (input.siteProfile && sanitizedPrimaryUrl && !codeControl)
+      visitedProfilePages.add(sanitizedPrimaryUrl);
     if (
       primaryEntryUrl &&
       sanitizedPrimaryUrl &&
@@ -2196,8 +2213,11 @@ async function runApplyAgentPrivate(
   const saveInvestigation = (entry: (typeof investigations)[number]) => {
     if (
       !investigations.some(
-        ({ channel, result }) =>
-          channel === entry.channel && result === entry.result,
+        ({ channel, result, observedPage }) =>
+          channel === entry.channel &&
+          result === entry.result &&
+          observedPage?.origin === entry.observedPage?.origin &&
+          observedPage?.safePath === entry.observedPage?.safePath,
       )
     )
       investigations.push(entry);
@@ -2801,8 +2821,9 @@ async function runApplyAgentPrivate(
     pendingAuxPrePress: EmployerAuxiliaryPrePressResult | null,
     pendingPrimaryPrePress: PrimaryOutOfBandPrePress | null,
   ): Promise<string | null> => {
-    const knownSendCallId =
-      report.sendCallId ?? [...sendDecisions.keys()].at(-1);
+    const knownSendCallId = report.sendCallId
+      ? ledgerIdFor(report.sendCallId)
+      : [...sendDecisions.keys()].at(-1);
     const sendCallId = knownSendCallId ?? callId;
     if (!config.recordSendOutcome)
       return "The send ledger is unavailable in this run.";
@@ -2990,8 +3011,9 @@ async function runApplyAgentPrivate(
         !pendingAuxiliaryHandoff &&
         proposal.sendOutcome?.outcome === "confirmed"
       ) {
-        const targetSendId =
-          proposal.sendOutcome.sendCallId ?? [...sendDecisions.keys()].at(-1);
+        const targetSendId = proposal.sendOutcome.sendCallId
+          ? ledgerIdFor(proposal.sendOutcome.sendCallId)
+          : [...sendDecisions.keys()].at(-1);
         pendingOutOfBandAuxPrePress = resolveOutOfBandAuxSnapshot(
           before,
           targetSendId,
@@ -3927,8 +3949,10 @@ async function runApplyAgentPrivate(
             }
           }
         }
+        const savedResume = proposal.tool === "submit_application" ? proposal.savedResume : undefined;
         const employerAuxPrePress = trackedAuxTabState
           ? buildEmployerAuxiliaryPrePressSnapshot({
+              savedResume,
               tabState: trackedAuxTabState,
               prePress,
               submitReviewAttachments,
@@ -3946,6 +3970,7 @@ async function runApplyAgentPrivate(
           : null;
         const primaryAttachmentReceipt = !activeAuxiliaryTab
           ? primaryUploadTracker.buildReceipt({
+              savedResume,
               observation: prePress,
               attachments: submitReviewAttachments,
               filled: submitReviewFilled,
@@ -4623,6 +4648,8 @@ async function runApplyAgentPrivate(
     ),
   );
   const refreshVaultPage = createVaultPageReader(readPage, describeView);
+  if (input.siteProfile)
+    domainTools.push(siteProfileReportTool(() => visitedProfilePages, input.siteProfile.save));
   domainTools.push(
     verificationLookup.tool,
     ...createAccountCredentialTools(vaultHands, refreshVaultPage),
@@ -5038,14 +5065,14 @@ async function runApplyAgentPrivate(
       function: {
         name: "record_send_investigation",
         description:
-          "Record the result of checking this posting for a receipt across attempts. Use this after checking the employer site or mailbox, including an empty search. Record only the channel and result. A receipt must identify this posting.",
+          "Record each source separately after checking for this posting's receipt. Use unavailable if the source could not be accessed, no_receipt_observed for an empty search, and inconclusive for ambiguous evidence. A receipt must identify this posting. Record only the channel and result.",
         parameters: {
           type: "object",
           properties: {
             channel: { type: "string", enum: ["mailbox", "employer_site"] },
             result: {
               type: "string",
-              enum: ["receipt_observed", "no_receipt_observed", "inconclusive"],
+              enum: ["receipt_observed", "no_receipt_observed", "inconclusive", "unavailable"],
             },
           },
           required: ["channel", "result"],
@@ -5054,7 +5081,9 @@ async function runApplyAgentPrivate(
       },
     },
     execute: (raw) => {
-      const parsed = ApplicationSendInvestigationSchema.extend({
+      const parsed = ApplicationSendInvestigationSchema.omit({
+        observedPage: true,
+      }).extend({
         channel: ApplicationSendInvestigationSchema.shape.channel.exclude([
           "auxiliary_tab",
         ]),
@@ -5068,7 +5097,26 @@ async function runApplyAgentPrivate(
           status: "failed",
           content: parsed.error.message,
         });
-      saveInvestigation(parsed.data);
+      // Only the browser can supply the location. A private auxiliary tab
+      // never supplies an address, even if the model names the wrong channel.
+      const tab = auxiliaryTab(page);
+      const url =
+        receiptOnly &&
+        page &&
+        parsed.data.channel === "employer_site" &&
+        parsed.data.result !== "unavailable" &&
+        (!tab || isTrackedEmployerAuxTab(page, tab.id))
+          ? sanitizeRecordedUrl(page.url)
+          : null;
+      const observed = url ? new URL(url) : null;
+      const observedPage = observed && SubmissionEvidenceDestinationSchema.safeParse({
+        origin: observed.origin,
+        safePath: observed.pathname,
+      });
+      saveInvestigation({
+        ...parsed.data,
+        ...(observedPage?.success ? { observedPage: observedPage.data } : {}),
+      });
       if (page) saveProgress(page);
       return Promise.resolve({
         kind: "ok",
@@ -5084,7 +5132,9 @@ async function runApplyAgentPrivate(
       function: {
         name: "record_send_outcome",
         description:
-          "Record a send you observed. Confirm only with evidence of submission or receipt for this role. If the only result is “Application scheduled” or a future send, delivery is still pending even when the form disappears or an optional step appears. Record uncertain, quote the status and finish without resending. A scheduled interview or review after an explicit receipt still counts as confirmed. Use waiting when the site asks for an emailed code after Send; retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error, a Turnstile/verification-blocked press, or if checking the employer's applied list and mailbox via record_send_investigation confirms this posting was not submitted. A company-wide duplicate refusal or HTTP 422/429 rejecting a new submission does not confirm an earlier uncertain send; require an employer-page or mailbox receipt identifying this posting. Quote page and response when they disagree, without codes or mailbox text. Never sends or retries. For other-tool sends, use that tool call ID.",
+          receiptOnly
+            ? "Report the outcome for an existing sendCallId. Use confirmed only with evidence the employer received this specific application. Use failed when evidence shows it did not go through. Use uncertain if delivery is unclear, including a pending delivery, missing confirmation or inaccessible source. A scheduled interview or employer reply about this application shows receipt. Give a concise reason without quoting private mail or codes. Finish without resending."
+            : "Record a send you observed. Confirm only with evidence of submission or receipt for this role. If the only result is “Application scheduled” or a future send, delivery is still pending even when the form disappears or an optional step appears. Record uncertain, quote the status and finish without resending. A scheduled interview or review after an explicit receipt still counts as confirmed. Use waiting when the site asks for an emailed code after Send; retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error, a Turnstile/verification-blocked press, or if checking the employer's applied list and mailbox via record_send_investigation confirms this posting was not submitted. A company-wide duplicate refusal or HTTP 422/429 rejecting a new submission does not confirm an earlier uncertain send; require an employer-page or mailbox receipt identifying this posting. Quote page and response when they disagree, without codes or mailbox text. Never sends or retries. For other-tool sends, use that tool call ID.",
         parameters: {
           type: "object",
           properties: {
@@ -5124,24 +5174,26 @@ async function runApplyAgentPrivate(
           content:
             "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.",
         };
+      const reportedId = ledgerIdFor(parsed.data.sendCallId);
       let outOfBandAuxPrePress: EmployerAuxiliaryPrePressResult | null = null;
       let outOfBandPrimaryPrePress: PrimaryOutOfBandPrePress | null = null;
       if (parsed.data.outcome === "confirmed") {
         outOfBandAuxPrePress = resolveOutOfBandAuxSnapshot(
           page,
-          parsed.data.sendCallId,
+          reportedId,
         );
         if (!outOfBandAuxPrePress) {
           outOfBandPrimaryPrePress = resolveOutOfBandPrimarySnapshot(
             page,
-            parsed.data.sendCallId,
+            reportedId,
           );
         }
       }
       const result = await config.recordSendOutcome({
         ...parsed.data,
+        sendCallId: reportedId,
         evidence: sanitizeDurableMailboxEvidence(parsed.data.evidence),
-        pageUrl: safeSendReportPageUrl(parsed.data.sendCallId, page),
+        pageUrl: safeSendReportPageUrl(reportedId, page),
         ...(outOfBandAuxPrePress
           ? { prePressSnapshot: outOfBandAuxPrePress.prePressSnapshot }
           : outOfBandPrimaryPrePress
@@ -5149,15 +5201,13 @@ async function runApplyAgentPrivate(
             : {}),
         ...(parsed.data.outcome === "waiting"
           ? {
-              verificationForm: verificationFormForReport(
-                parsed.data.sendCallId,
-              ),
+              verificationForm: verificationFormForReport(reportedId),
             }
           : {}),
       });
       let ledgerSummary = "";
       if (result.recorded) {
-        const sendCallId = result.sendCallId ?? parsed.data.sendCallId;
+        const sendCallId = result.sendCallId ?? reportedId;
         recordedSends.add(sendCallId);
         updateSendOutcome(
           sendCallId,

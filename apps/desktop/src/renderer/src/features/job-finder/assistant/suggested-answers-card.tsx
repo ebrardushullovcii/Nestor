@@ -290,6 +290,7 @@ export function SuggestedAnswersCard({
       {!open && (
         <AnswerProgress
           recipients={recipients}
+          compact={!finished}
           onDismiss={() =>
             setBatches((prior) =>
               prior
@@ -376,7 +377,7 @@ export function SuggestedAnswersCard({
           </div>
         }
       >
-        <AnswerProgress recipients={recipients} onLeave={close} />
+        <AnswerProgress recipients={recipients} compact={!finished} onLeave={close} />
         {reasons ? (
           <div className="grid min-w-0 gap-3">
             {eligible.length > 1 && (

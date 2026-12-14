@@ -103,6 +103,8 @@ import {
   type JobDetail,
   type JobFinderSettings,
   type JobSearchPreferences,
+  type JobSite,
+  type JobSiteProfileReport,
   type NeedsYouKind,
   type NeedsYouTask,
   type OpenApplicationResult,
@@ -121,6 +123,7 @@ import {
 } from "@nestor/db/applications";
 import {
   createActivityControlStore,
+  createActivityStore,
   createJobSitesStore,
   createResumeStore,
   selectEffectiveSendOutcomes,
@@ -966,7 +969,7 @@ export const PERSON_SEND_INSTRUCTION =
  * in a second tab) and settles the existing sendCallId without re-submitting.
  */
 export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
-  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Inspect the retained application page (if open), the employer's site or candidate portal / applied list, and the person's signed-in mailbox (open Gmail in a second tab at https://mail.google.com/mail/u/0/ to look for a confirmation email for this employer and role). Use record_send_investigation to record what you checked (with no mailbox queries, subjects, message text, or verification codes in evidence). Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
+  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Check the retained application page if open and the employer's portal or applied list. If that leaves delivery unclear, check for this posting in the person's signed-in mailbox in a separate tab (Gmail at https://mail.google.com/mail/u/0/). Call record_send_investigation separately for each source. Report unavailable if a source cannot be accessed. Never record mailbox queries, subjects, message text or verification codes. Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
 
 /**
  * An apply link that is not a web page, told to the run as a fact. No tab
@@ -1068,6 +1071,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       artifact: ApplicationResumeArtifact | null;
       siteKey: string | null;
       hasOpenPress: () => boolean;
+      hasUnconfirmedSend: () => boolean;
     }
   >();
   const activeWriteLeases = new Map<number, ResumeWriteLease>();
@@ -1360,7 +1364,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         lostNetwork.add(id);
         // During the press the ledger can already be armed while the row
         // still says Running. A quit now must not lose the need to check it.
-        if (run.hasOpenPress()) applications.scheduleReceiptCheck(id, run.attempt);
+        if (run.hasOpenPress() || run.hasUnconfirmedSend())
+          applications.scheduleReceiptCheck(id, run.attempt);
+      }
+      // A second loss during automatic verification interrupts the read.
+      // Keep the same work queued even if the network returns before the
+      // browser finishes unwinding the failed request.
+      for (const [id, controller] of uncertainCheckControllers) {
+        if (
+          !controller.signal.aborted &&
+          applications.getApplication(id)?.receiptCheckPending
+        )
+          controller.abort();
       }
     }
     return down;
@@ -1643,30 +1658,58 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     return row.mode;
   }
 
-  function instructionsFor(
-    job: JobDetail,
-    sourceInstructionArtifacts: readonly SourceInstructionArtifact[] = [],
-  ): string[] {
+  function sourceFor(job: JobDetail): JobSite | null {
     const target = job.applyUrl ?? job.url;
     const sighting =
       job.sightings.find((row) => (row.applyUrl ?? row.url) === target) ??
       job.sightings.find((row) => row.url === job.url);
-    const siteId = Number(sighting?.sourceId);
-    const site =
-      Number.isSafeInteger(siteId) && siteId > 0
-        ? createJobSitesStore(jobs).get(siteId)
-        : null;
-    return site
-      ? uniqueStrings([
-          site.customInstructions ?? "",
-          ...buildInstructionGuidance(
-            resolveActiveSourceInstructionArtifact(
-              jobSiteTarget(site),
-              sourceInstructionArtifacts,
-            ),
-          ),
-        ])
-      : [];
+    const siteId = parseUsageSiteId(sighting?.sourceId);
+    return siteId ? createJobSitesStore(jobs).get(siteId) : null;
+  }
+
+  function siteProfileFor(site: JobSite | null, artifact: ApplicationResumeArtifact, signal: AbortSignal) {
+    if (!site) return undefined;
+    return {
+      label: site.label,
+      url: site.url,
+      save: (report: JobSiteProfileReport) => {
+        signal.throwIfAborted();
+        return Boolean(createJobSitesStore(jobs).recordSiteProfile(site.id, site.url, {
+          during: "application",
+          originalFileName: artifact.source === "original_upload" ? artifact.fileName : null,
+          report,
+        }));
+      },
+    };
+  }
+
+  function instructionsFor(
+    site: JobSite | null,
+    sourceInstructionArtifacts: readonly SourceInstructionArtifact[],
+    includeProfile = false,
+  ): string[] {
+    if (!site) return [];
+    const instructions = uniqueStrings([
+      site.customInstructions ?? "",
+      ...buildInstructionGuidance(
+        resolveActiveSourceInstructionArtifact(
+          jobSiteTarget(site),
+          sourceInstructionArtifacts,
+        ),
+      ),
+    ]);
+    const siteProfile = site?.siteProfile;
+    if (includeProfile && siteProfile?.report) {
+      instructions.push(
+        "Earlier job-board profile report, for context only. Check which site, account, role and resume are actually shown. A saved profile does not establish a submission. " +
+        JSON.stringify({
+          site: site.label, url: site.url, reportedAt: siteProfile.reportedAt,
+          reviewedAt: siteProfile.reviewedAt, originalFileName: siteProfile.originalFileName,
+          report: siteProfile.report,
+        }),
+      );
+    }
+    return instructions;
   }
 
   async function run(row: ApplicationRow, signal: AbortSignal): Promise<void> {
@@ -2356,7 +2399,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         })
       : null;
     const identity = applicationIdentity(row.id, row.attempt);
-    const instructions = instructionsFor(job, sourceInstructionArtifacts);
+    const sourceSite = sourceFor(job);
+    const instructions = instructionsFor(sourceSite, sourceInstructionArtifacts, true);
     const applyLink = applyLinkInstruction(job);
     if (applyLink) instructions.push(applyLink);
     const fitFacts = jobFitFactsInstruction(job);
@@ -2796,6 +2840,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const activeTracker = activeRunState.get(row.id);
     if (activeTracker && activeTracker.attempt === row.attempt) {
       activeTracker.hasOpenPress = () => openPresses.size > 0;
+      activeTracker.hasUnconfirmedSend = () =>
+        [...preparationSends.values()].some(
+          (send) =>
+            send.outcome === "outcome_uncertain" && !isWaitingSendOutcome(send),
+        );
     }
     const settleOpenPresses = async () => {
       for (const [idempotencyKey, press] of openPresses) {
@@ -3402,6 +3451,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           shouldRetainFailedApplicationPage,
           canReclaimWaitingPage,
           prepareApplicationForm: createApplyFormPreparer({
+            siteProfile: siteProfileFor(sourceSite, artifact, signal),
             history: applications.history(),
             relatedPostings: job.relatedPostings,
             onProgress: () => {
@@ -5631,6 +5681,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
 
   function wake(): void {
     if (stopped) return;
+    // Even a full queue needs to observe a disconnection during a check.
+    if (uncertainCheckControllers.size) noteConnectivity();
     void reviewWaitingForms();
     if (pumping) {
       pumpAgain = true;
@@ -5747,6 +5799,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         applications,
       ).siteKey,
       hasOpenPress: () => false,
+      hasUnconfirmedSend: () => false,
     });
     notifyActivityChange();
     const settleAggressiveInvalidation = async () => {
@@ -5839,9 +5892,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
       .finally(() => {
         if (active.get(row.id) === controller) {
-          if (!stopped && !controller.signal.aborted &&
-              (lostNetwork.has(row.id) || offline()) &&
-              applications.getApplication(row.id)?.state === "uncertain") {
+          // A recovered outage earlier in preparation is unrelated to a
+          // subsequent online send. Only a loss at or after Send qualifies.
+          if (
+            !stopped &&
+            !controller.signal.aborted &&
+            offline() &&
+            applications.getApplication(row.id)?.state === "uncertain"
+          ) {
             applications.scheduleReceiptCheck(row.id, row.attempt);
           }
           active.delete(row.id);
@@ -6220,7 +6278,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const row = applications.getApplication(id);
       if (row?.receiptCheckPending) {
         uncertainCheckControllers.get(id)?.abort();
-        return applications.finishReceiptCheck(id, row.attempt);
+        return applications.finishReceiptCheck(id, row.attempt, "stopped");
       }
       if (
         !row ||
@@ -6455,23 +6513,43 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         expectedApplicationSiteTarget(row, jobs.getJob(row.jobId), applications).siteKey,
       );
     }
-    const operation = runCheckUncertainSend(id, controller.signal).finally(() => {
-      try {
-        // A second outage, lost AI access or shutdown leaves the same check
-        // queued. Once investigated, any remaining doubt belongs in Needs you.
-        if (row?.receiptCheckPending && !controller.signal.aborted &&
-            !offline() && access().status() !== "blocked") {
-          applications.finishReceiptCheck(id, row.attempt);
+    let checked = false;
+    const operation = runCheckUncertainSend(id, controller.signal)
+      .then((result) => {
+        checked = result.checked;
+        return result;
+      })
+      .catch((error: unknown): CheckUncertainSendResult => {
+        if (!row?.receiptCheckPending || !controller.signal.aborted) throw error;
+        // Shutdown, Stop and a second outage all cancel the read on purpose.
+        return { checked: false, state: row.state, outcome: null, summary: null };
+      })
+      .finally(() => {
+        try {
+          if (
+            (row?.receiptCheckPending || row?.receiptCheckInterruption) &&
+            !controller.signal.aborted &&
+            !stopped
+          ) {
+            if (checked) applications.finishReceiptCheck(id, row.attempt);
+            else if (
+              row.receiptCheckPending &&
+              !offline() &&
+              access().status() !== "blocked"
+            )
+              applications.finishReceiptCheck(id, row.attempt, "failed");
+          }
+        } finally {
+          uncertainCheckControllers.delete(id);
+          checkingUncertainSiteKeys.delete(id);
+          checkingUncertain.delete(id);
+          notifyActivityChange();
+          wake();
         }
-      } finally {
-        uncertainCheckControllers.delete(id);
-        checkingUncertainSiteKeys.delete(id);
-        checkingUncertain.delete(id);
-        notifyActivityChange();
-        wake();
-      }
-    });
+      });
     checkingUncertain.set(id, operation);
+    if (row?.receiptCheckPending)
+      createActivityStore(jobs).trackReceiptCheck(id, operation);
     notifyActivityChange();
     return operation;
   }
@@ -6619,8 +6697,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         },
       ];
     });
+    const sourceSite = sourceFor(job);
     const instructions = [
-      ...instructionsFor(job, sourceInstructionArtifacts),
+      ...instructionsFor(sourceSite, sourceInstructionArtifacts),
       UNCERTAIN_SEND_CHECK_INSTRUCTION,
     ];
     if (earlierSend.length > 0) {
@@ -6651,12 +6730,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ? ` ${send.evidence.map((entry) => entry.summary).join(" ")}`
             : "";
         instructions.push(
-          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it.${reopened}${earlierRecords.length ? ` Earlier records of this call: ${earlierRecords.join(" | ")}` : ""} Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
+          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it.${reopened}${earlierRecords.length ? ` Earlier records of this call: ${earlierRecords.join(" | ")}` : ""} Inspect the employer site and, if needed, the signed-in mailbox for confirmation of this posting. Record each source with record_send_investigation and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
         );
       }
     } else {
       instructions.push(
-        `Send ledger: an earlier send attempt for this posting (sendCallId=check_${identity.resultId}) was interrupted before a receipt was recorded. Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome.`,
+        `Send ledger: an earlier send attempt for this posting (sendCallId=check_${identity.resultId}) was interrupted before a receipt was recorded. Inspect the employer site and, if needed, the signed-in mailbox for confirmation of this posting. Record each source with record_send_investigation and call record_send_outcome.`,
       );
     }
     const behavior = AiBehaviorPreferenceSchema.parse(
@@ -6726,10 +6805,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 "target_site",
                 {
                   ...facts,
+                  activityLabel: "Checking for an application receipt",
                   onApplicationSiteKeyChange: (nextSiteKey) => {
                     updateUncertainCheckSiteKey(id, nextSiteKey);
                   },
                   prepareApplicationForm: createApplyFormPreparer({
+                    siteProfile: siteProfileFor(sourceSite, facts.resumeArtifact, signal),
                     history: applications.history(),
                     relatedPostings: job.relatedPostings,
                     executionInput: facts,
@@ -6743,7 +6824,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       .filter((send) => !isWaitingSendOutcome(send))
                       .map((send) => send.idempotencyKey),
                     receiptOnly: true,
-                    // Only the channel and outcome of a check go on its receipt.
+                    // Only structured results and public employer addresses go on a receipt.
                     // Preserve the attempted form's original answers and uploads.
                     saveAttemptProgress: (progress) => {
                       if (progress.investigations) {
@@ -7066,6 +7147,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         await readSendHistory(),
         identity.applicationRecordId,
       );
+      signal.throwIfAborted();
       const checked = checkedReceipt as SubmissionOutcomeRecord | null;
       const receiptToRecord =
         effectiveAfterCheck.submitted[0] ??
@@ -7113,7 +7195,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         await closePage(id, retainedAttempt).catch(onError);
       }
       return {
-        checked: true,
+        // A browser failure before the model recorded an outcome is an
+        // interrupted investigation. It says nothing about delivery.
+        checked: !!checked || settled || result.state !== "failed",
         state: finalRow?.state ?? null,
         outcome:
           receiptToRecord?.outcome ??

@@ -121,6 +121,8 @@ export interface ApplicationAttachmentArtifact {
 }
 
 export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
+  /** A caller can use the browser for a different task on an existing form. */
+  activityLabel?: string;
   /** Main-owned exact-site autofill; returns no credentials. */
   prepareBrowserCredentials?: (url: string) => Promise<boolean>;
   readIntendedAccountEmail?: () => string | null | Promise<string | null>;
@@ -334,6 +336,22 @@ export type NativePreparedFormSyncInput =
   | { status: "sent" };
 
 export interface BrowserSessionRuntime {
+  /** Run in a fresh tab of the persistent browser. Only the host can park it. */
+  withTaskPage?<T>(
+    options: {
+      url: string;
+      label: string;
+      signal: AbortSignal;
+      /** The original task tab, while work is in progress. Never persisted. */
+      onTab?: (tabId: string) => void;
+      /** Main-process adapter hooks, scoped to this automation claim. */
+      host?: BrowserPageHost & { parkPage(page: Page): Promise<string | null> };
+    },
+    run: (
+      mechanics: ApplyRawPageHands,
+      signal: AbortSignal,
+    ) => Promise<{ value: T; keepOpen: boolean }>,
+  ): Promise<{ value: T; tabId: string | null }>;
   readRenderedPage?(
     url: string,
     options?: {
@@ -562,7 +580,7 @@ export interface BrowserApplicationExecutionOptions {
   onAutomationPage?: AutomationPageListener;
 }
 
-export interface AgentDiscoveryOptions {
+export interface BrowserPageHost {
   listSavedCredentials?: (url: string) => Promise<BrowserPasswordsList>;
   fillSavedCredential?: (input: {
     url: string;
@@ -570,13 +588,21 @@ export interface AgentDiscoveryOptions {
     credentialId: string;
   }) => Promise<boolean>;
   listAccountDrafts?: (url: string) => Promise<BrowserPasswordsList>;
-  fillAccountDraft?: AgentDiscoveryOptions["fillSavedCredential"];
+  fillAccountDraft?: BrowserPageHost["fillSavedCredential"];
   generateAccountCredential?: (
     input: BrowserGenerateAccountInput,
   ) => Promise<BrowserGeneratedLoginResult>;
   resolveAccountCredential?: (
     input: BrowserResolveAccountInput,
   ) => Promise<boolean>;
+  /** Main-owned exact-site autofill; returns no credentials. */
+  prepareBrowserCredentials?: (url: string) => Promise<boolean>;
+  /** Capacity waits happen before page navigation and do not fail a source. */
+  onWaitingForBrowserTab?: () => void;
+  onAutomationPage?: AutomationPageListener;
+}
+
+export interface AgentDiscoveryOptions extends BrowserPageHost {
   requestedListing?: {
     url: string;
     title: string;
@@ -585,8 +611,6 @@ export interface AgentDiscoveryOptions {
   };
   savedAnswers?: readonly SavedFitAnswer[];
   countryOptionFallbacks?: readonly SavedOptionFallback[];
-  /** Main-owned exact-site autofill; returns no credentials. */
-  prepareBrowserCredentials?: (url: string) => Promise<boolean>;
   browserPermissions?: BrowserAgentPermissions;
   readIntendedAccountEmail?: () => string | null | Promise<string | null>;
   readBrowserPermissions?: () =>
@@ -595,8 +619,6 @@ export interface AgentDiscoveryOptions {
   /** Browser fallback collects cards; the new engine screens and reads them. */
   inventoryOnly?: boolean;
   lookupKnownUrls?: KnownJobUrlLookup;
-  /** Capacity waits happen before page navigation and do not fail a source. */
-  onWaitingForBrowserTab?: () => void;
   /** No person-specified result cap; retain every suitable posting found. */
   retainAllFound?: boolean;
   /** Public feed postings available for the model to inspect and select. */
@@ -649,7 +671,6 @@ export interface AgentDiscoveryOptions {
   skipSessionValidation?: boolean;
   aiClient?: JobFinderAiClient;
   onProgress?: (progress: AgentDiscoveryProgress) => void;
-  onAutomationPage?: AutomationPageListener;
   signal?: AbortSignal;
 }
 

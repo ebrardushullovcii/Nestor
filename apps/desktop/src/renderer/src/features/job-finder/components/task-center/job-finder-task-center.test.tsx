@@ -115,7 +115,10 @@ describe("JobFinderTaskCenter", () => {
         { ...feed.applications[0]!, state: "failed", error: AI_ACCESS_MESSAGES.permission },
       ],
     });
-    expect(items.running.find((row) => row.kind === "application")).toMatchObject({
+    // It waits for AI access; nothing about it is running.
+    expect(items.running.find((row) => row.kind === "application")).toBeUndefined();
+    expect(items.waiting.find((row) => row.kind === "application")).toMatchObject({
+      status: "waiting",
       badge: "AI access paused",
       detail: "Ledger · Will retry automatically when AI access returns",
     });
@@ -127,21 +130,238 @@ describe("JobFinderTaskCenter", () => {
       ...feed,
       applications: [{ ...feed.applications[0]!, state: "queued" }],
     };
-    const application = (offline: boolean) =>
-      toActivityItems(pending, offline).running.find(
+    const application = (offline: boolean) => {
+      const items = toActivityItems(pending, offline);
+      return [...items.running, ...items.waiting].find(
         (item) => item.kind === "application",
       );
+    };
+    // Offline, Apply claims no queued work: it waits, it does not run.
     expect(application(true)).toMatchObject({
+      status: "waiting",
       badge: "Offline",
       detail: "Ledger · Waiting for a connection",
     });
     expect(application(false)).toMatchObject({
-      badge: "Waiting",
-      detail: "Ledger · Waiting to apply",
+      status: "waiting",
+      badge: "Queued",
+      detail: "Ledger · Waiting for a turn to apply automatically",
     });
     expect(toActivityItems(feed, true).finished).toEqual(
       toActivityItems(feed, false).finished,
     );
+  });
+
+  test("reconnecting alone does not make a pending receipt check active", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const checking: ActivityFeed = {
+      ...feed,
+      applications: [
+        {
+          ...feed.applications[0]!,
+          state: "uncertain",
+          receiptCheckPending: true,
+        },
+      ],
+    };
+    expect(toActivityItems(checking, true).waiting).toMatchObject([
+      {
+        badge: "Offline",
+        detail: "Ledger · Will check for a receipt when you reconnect",
+      },
+    ]);
+    expect(toActivityItems(checking).waiting).toMatchObject([
+      { badge: "Receipt check queued" },
+    ]);
+    checking.applications[0]!.receiptCheckRunning = true;
+    expect(toActivityItems(checking, true).waiting).toMatchObject([
+      { badge: "Offline" },
+    ]);
+    expect(
+      toActivityItems(checking, false).running.find(
+        (item) => item.kind === "application",
+      ),
+    ).toMatchObject({
+      badge: "Receipt check",
+      detail: "Ledger · Checking delivery without sending again",
+    });
+  });
+
+  test("keeps a running job separate from five queued applications", async () => {
+    readFeed.mockResolvedValue({
+      ...feed,
+      searches: [],
+      applications: Array.from({ length: 6 }, (_, id) => ({
+        ...feed.applications[0]!,
+        id,
+        title: `Role ${id}`,
+        state: id ? "queued" : "running",
+      })),
+      running: 1,
+    });
+    await renderTaskCenter();
+    fireEvent.click(summary());
+    const running = await screen.findByRole("region", { name: "Running now" });
+    expect(summary().getAttribute("aria-label")).toBe("Activity: 1 running");
+    expect(running.querySelectorAll("li")).toHaveLength(1);
+    expect(running.textContent).toContain("Role 0");
+    const waiting = screen.getByRole("region", { name: "Waiting" });
+    expect(waiting.querySelectorAll("li")).toHaveLength(5);
+    expect(waiting.textContent).toContain("Waiting · 5");
+    expect(waiting.textContent).toContain("Role 5");
+  });
+
+  test("shows the total waiting beyond the preview and opens the full list", async () => {
+    readFeed.mockResolvedValue({
+      ...feed,
+      searches: [],
+      applications: [{ ...feed.applications[0]!, state: "queued" }],
+      resumes: [{ ...feed.resumes[0]!, state: "queued" }],
+      running: 0,
+      moreQueuedApplications: 15,
+      moreQueuedResumes: 4,
+    });
+    const navigate = await renderTaskCenter();
+    fireEvent.click(summary());
+    const waiting = await screen.findByRole("region", { name: "Waiting" });
+    expect(waiting.textContent).toContain("Waiting · 21");
+    expect(waiting.textContent).toContain("4 more in Shortlisted");
+    expect(summary().getAttribute("aria-label")).toBe("Activity");
+    fireEvent.click(screen.getByRole("button", { name: "See 15 more in Applications" }));
+    expect(navigate).toHaveBeenCalledWith("/job-finder/applications");
+  });
+
+  test("reports a pending delivery check with no row error during provider refusal", async () => {
+    readFeed.mockResolvedValue({
+      ...feed,
+      searches: [],
+      running: 0,
+      aiAccessPaused: true,
+      applications: [{ ...feed.applications[0]!, state: "uncertain", receiptCheckPending: true }],
+    });
+    await renderTaskCenter();
+    fireEvent.click(summary());
+    const waiting = await screen.findByRole("region", { name: "Waiting" });
+    expect(summary().getAttribute("aria-label")).toBe("Activity");
+    expect(waiting.textContent).toContain("AI access paused");
+    expect(waiting.textContent).toContain("Will check delivery when AI access returns, without sending again");
+    expect(screen.queryByText(/Checking delivery/)).toBeNull();
+    expect(screen.getByRole("region", { name: "Running now" }).textContent).toContain("Nothing is running");
+  });
+
+  test("a pause explains the queue without hiding work still underway", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const pending: ActivityFeed = {
+      ...feed,
+      searches: [],
+      applications: [
+        { ...feed.applications[0]!, state: "submitting" },
+        { ...feed.applications[0]!, id: 4, state: "queued" },
+        { ...feed.applications[0]!, id: 5, state: "uncertain", receiptCheckPending: true },
+      ],
+    };
+    const paused = toActivityItems({ ...pending, applyPaused: true });
+    expect(paused.running).toMatchObject([{ badge: "Sending" }]);
+    expect(paused.waiting.map((item) => item.badge)).toEqual(["Apply paused", "Apply paused"]);
+    const blocked = toActivityItems({
+      ...pending,
+      aiAccessPaused: true,
+      searches: [{ ...feed.searches[0]!, aiAccessPaused: true }],
+      resumes: [{ ...feed.resumes[0]!, state: "queued" }],
+    });
+    expect(blocked.running).toMatchObject([{ badge: "Sending" }]);
+    expect(blocked.waiting.map((item) => item.badge)).toEqual(Array(4).fill("AI access paused"));
+  });
+
+  test("work parked until a restart waits instead of running", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const { NESTOR_REQUEST_REJECTED_MESSAGE } = await import(
+      "@nestor/contracts"
+    );
+    const items = toActivityItems({
+      ...feed,
+      requestRejected: true,
+      applications: [
+        {
+          ...feed.applications[0]!,
+          state: "queued",
+          error: NESTOR_REQUEST_REJECTED_MESSAGE,
+        },
+      ],
+    });
+    expect(items.waiting).toMatchObject([
+      { kind: "application", badge: "Paused" },
+    ]);
+  });
+
+  test("names a resume that uses the imported file as the original, not written", async () => {
+    const { toActivityItems } = await import("./activity-items");
+    const items = toActivityItems({
+      ...feed,
+      resumes: [{ ...feed.resumes[0]!, original: true }],
+    });
+    expect(items.finished.find((item) => item.kind === "resume")).toMatchObject({
+      badge: "Original",
+      detail: "Spool · Your imported resume, unchanged",
+      tone: "neutral",
+    });
+  });
+
+  test("offline, the header stops counting what waits for the connection", async () => {
+    vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+    readFeed.mockResolvedValue({ ...feed, running: 3, offlineHeld: 2 });
+    await renderTaskCenter();
+    await waitFor(() =>
+      expect(summary().getAttribute("aria-label")).toBe("Activity: 1 running"),
+    );
+  });
+
+  test("offline with only held work, the header shows no running count", async () => {
+    vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+    readFeed.mockResolvedValue({ ...feed, running: 1, offlineHeld: 1 });
+    await renderTaskCenter();
+    await waitFor(() => expect(readFeed).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(summary().getAttribute("aria-label")).toBe("Activity"),
+    );
+    expect(summary().querySelector("[data-header-tool-count]")).toBeNull();
+  });
+
+  test("online, active receipt checks count as running", async () => {
+    readFeed.mockResolvedValue({ ...feed, running: 3, offlineHeld: 2 });
+    await renderTaskCenter();
+    await waitFor(() =>
+      expect(summary().getAttribute("aria-label")).toBe("Activity: 3 running"),
+    );
+  });
+
+  test("lists work waiting for AI access under Waiting, not Running now", async () => {
+    readFeed.mockResolvedValue({
+      ...feed,
+      searches: [],
+      running: 0,
+      applications: [
+        {
+          ...feed.applications[0]!,
+          state: "failed",
+          error: AI_ACCESS_MESSAGES.funding,
+        },
+      ],
+    });
+    await renderTaskCenter();
+    fireEvent.click(summary());
+    const running = await screen.findByRole(
+      "region",
+      { name: "Running now" },
+      { timeout: 5000 },
+    );
+    expect(running.textContent).toContain("Nothing is running.");
+    const waiting = screen.getByRole("region", { name: "Waiting" });
+    expect(waiting.textContent).toContain("AI access paused");
+    expect(waiting.textContent).toContain(
+      "Ledger · Will retry automatically when AI access returns",
+    );
+    expect(summary().getAttribute("aria-label")).toBe("Activity");
   });
 
   test("a skip uses the recorded reason without implying an earlier application", async () => {
@@ -409,10 +629,14 @@ describe("JobFinderTaskCenter", () => {
           needsApproval: true,
         },
       ],
-    }).finished;
+    });
+    // Refused writing starts again by itself once AI access returns.
+    expect(items.waiting.map((item) => item.detail)).toEqual([
+      "QuotaCo · Retired model.",
+    ]);
 
     const byCompany = Object.fromEntries(
-      items.map((item) => [item.detail.split(" · ")[0]!, item]),
+      [...items.finished, ...items.waiting].map((item) => [item.detail.split(" · ")[0]!, item]),
     );
     expect(byCompany.ClosedCo).toMatchObject({
       status: "stopped",
@@ -430,8 +654,9 @@ describe("JobFinderTaskCenter", () => {
       detail: "ShieldCo · Site security check blocked access.",
     });
     expect(byCompany.QuotaCo).toMatchObject({
-      status: "failed",
+      status: "waiting",
       badge: "AI access paused",
+      tone: "warning",
       detail: "QuotaCo · Retired model.",
     });
     expect(byCompany.LegacyCo).toMatchObject({

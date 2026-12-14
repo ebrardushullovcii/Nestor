@@ -413,10 +413,12 @@ describe("confirm, dismiss and edit on the surviving card", () => {
   test("Confirm updates the saved entry without adding a second one", async () => {
     const { profileWork, repository } = harness();
     const card = await openBootcampCard(profileWork);
+    const source = (await profileWork.read()).profile.baseResume;
 
     await profileWork.applyProfileSetupReviewAction(card.id, "confirm");
 
     const after = await profileWork.read();
+    expect(after.profile.baseResume).toEqual(source);
     const bootcamps = after.profile.education.filter((record) =>
       record.schoolName?.includes("Cloud Data"),
     );

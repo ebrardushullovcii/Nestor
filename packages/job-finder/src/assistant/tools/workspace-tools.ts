@@ -401,7 +401,7 @@ export const openInAppTool = defineTool({
   name: "open_in_app",
   group: "workspace",
   description:
-    "Opens a record when asked to see it or what was sent (applications: jobId). Status and count questions are answered from reads, in place. Always call on explicit destination requests even if the send-time snapshot matches. Omit view, applicationView and needsView unless asked to change filters, layout or selection.",
+    "Opens a record when asked to see it or what was sent (applications: jobId). Status and count questions are answered from reads, in place. For a question about where to find a field in the current section, describe where it is without reopening the section. Always call on explicit destination requests even if the send-time snapshot matches. Omit view, applicationView and needsView unless asked to change filters, layout or selection.",
   parameters: json.object({
     screen: json.enumOf(Object.keys(APP_ROUTES)),
     jobId: json.number(

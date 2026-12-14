@@ -12,6 +12,19 @@ import {
 } from "./apply-tools";
 import type { ApplyFormObservation, ApplyPageHands } from "./types";
 
+test("navigate preserves edits by default and accepts a fresh read on request", () => {
+  const url = "https://board.example.test/status";
+  const navigate = getApplyToolDefinitions().find((tool) => tool.function.name === "navigate");
+  expect(navigate?.function.parameters.properties.fresh).toMatchObject({type:"boolean"});
+  expect(parseApplyProposal("navigate", JSON.stringify({url}))).toEqual({
+    ok:true, proposal:{tool:"navigate",url},
+  });
+  expect(parseApplyProposal("navigate", JSON.stringify({url, fresh:true}))).toEqual({
+    ok:true, proposal:{tool:"navigate",url,fresh:true},
+  });
+  expect(parseApplyProposal("navigate", JSON.stringify({url, fresh:"true"}))).toMatchObject({ok:false});
+});
+
 test("finish publishes the same nonblank prior-submission fields it parses", () => {
   const finish = getApplyToolDefinitions().find(
     ({ function: definition }) => definition.name === "finish",

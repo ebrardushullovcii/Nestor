@@ -648,7 +648,7 @@ export function createApplyPageHands(
     ...(mechanics.fillSavedCredential
       ? { fillSavedCredential: mechanics.fillSavedCredential }
       : {}),
-    navigate: (url) => mechanics.navigate(url),
+    navigate: (...args) => mechanics.navigate(...args),
     clickElement: (ref, options) =>
       options
         ? mechanics.clickElement(ref, options)

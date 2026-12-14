@@ -1,4 +1,5 @@
 import {
+  createJobSitesStore,
   openJobStore,
   resetJobStore,
   type JobStore,
@@ -47,6 +48,7 @@ export function getJobStore(): JobStore {
       throw error;
     }
   }
+  createJobSitesStore(opened).interruptSiteProfiles();
   store = opened;
   samePostingsMerged = false;
   attachAiUsageSink(opened);

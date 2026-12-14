@@ -42,8 +42,10 @@ import {
   hasRecordedChecker,
   isReopenedForCheck,
   receiptBasis,
+  receiptCheckPages,
   receiptCheckSource,
   receiptCheckedBy,
+  unavailableReceiptSources,
 } from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
 
@@ -272,13 +274,19 @@ function ResumeFile(props: {
               className="justify-self-start text-left"
               tone={isVerified ? "positive" : "neutral"}
             >
-              {resumeProvenanceLabel(displayProvenance, isWordFile)}
+              {attachmentReceipt?.mode === "stored_profile" && available && !isVerified
+                ? "Saved résumé used on the site"
+                : resumeProvenanceLabel(displayProvenance, isWordFile)}
             </StatusBadge>
             {props.attachment ? (
               <AttachmentEvidence file={props.attachment} />
             ) : null}
             <AttachmentNote receipt={attachmentReceipt} />
-            {resume &&
+            {attachmentReceipt?.mode === "stored_profile" && available && !isVerified ? (
+              <p className="text-xs text-foreground-soft">
+                Nestor archived your selected file. The site used its own saved copy, so the two files may differ.
+              </p>
+            ) : resume &&
             "matchesPreflightHash" in resume &&
             resume.matchesPreflightHash ? (
               <p className="text-xs text-foreground-soft">
@@ -767,8 +775,10 @@ function SendReceipt({
       source: typedByPerson ? "Your note" : evidenceSource(entry, receipt),
       text,
       check: entry.receiptCheck ? receiptCheckSource(entry.receiptCheck) : null,
+      pages: entry.receiptCheck ? receiptCheckPages(entry.receiptCheck) : [],
+      unavailable: entry.receiptCheck ? unavailableReceiptSources(entry.receiptCheck) : null,
       // Older evidence can point to either the form or the confirmation page.
-      destination: evidenceDestination(entry),
+      destination: entry.kind === "operator_confirmation" ? null : evidenceDestination(entry),
       notedAt: noted && !shownMoments.has(noted) ? noted : null,
     };
   });
@@ -829,15 +839,22 @@ function SendReceipt({
               data-evidence-kind={entry.kind}
             >
               {entry.check && <span className="block font-medium">{entry.check}</span>}
+              {entry.unavailable && <span className="block">{entry.unavailable}</span>}
               <span className="text-foreground-muted">{entry.source}: </span>
               <span data-evidence-note>{entry.text}</span>
-              <span
-                className="block text-foreground-muted"
-                data-evidence-destination
-              >
-                {`Recorded address: ${entry.destination}`}
-                {entry.notedAt ? ` · noted ${entry.notedAt}` : ""}
-              </span>
+              {entry.pages.map((page) => (
+                <span className="block text-foreground-muted" data-receipt-check-page key={page}>
+                  {`Page open during check: ${page}`}
+                </span>
+              ))}
+              {entry.destination && !entry.pages.includes(entry.destination) && (
+                <span className="block text-foreground-muted" data-evidence-destination>
+                  {`Recorded address: ${entry.destination}`}
+                </span>
+              )}
+              {entry.notedAt && (
+                <span className="block text-foreground-muted">{`Noted ${entry.notedAt}`}</span>
+              )}
             </li>
           ))}
         </ul>

@@ -387,7 +387,7 @@ function ApplyActions(props: {
   showStop: boolean;
   applyUrl: string | null;
 }) {
-  const { showToast } = useToast();
+  const { showToast, dismissToast } = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState<
     | "open"
@@ -401,6 +401,22 @@ function ApplyActions(props: {
     | null
   >(null);
   const { application, receipt } = props.details;
+  const [retryFor, setRetryFor] = useState<{ id: number; attempt: number } | null>(null);
+  const { id, attempt, state } = application;
+  useEffect(() => {
+    if (retryFor?.id !== id || retryFor.attempt !== attempt || state !== "queued") return;
+    const toastId = `application-retry-${id}`;
+    showToast({
+      id: toastId,
+      title: "New attempt queued",
+      description: "Follow its progress in Applications.",
+    });
+    return () => dismissToast(toastId);
+  }, [attempt, dismissToast, id, retryFor, showToast, state]);
+  const checkDescription = unclearReceiptCheck(
+    receipt?.evidence.find((entry) => entry.receiptCheck)?.receiptCheck,
+    application.receiptCheckInterruption,
+  );
   const confirmedSent = isConfirmedSent(props.details);
   // A later failure or handoff can still carry an unsettled earlier attempt.
   const unconfirmed =
@@ -543,19 +559,13 @@ function ApplyActions(props: {
       const queued = await window.nestor.jobFinder.retryApplication({
         id: application.id,
       });
-      showToast(
-        queued
-          ? {
-              title: "New attempt queued",
-              description: "Follow its progress in Applications.",
-            }
-          : {
-              title: "It couldn't start again",
-              description:
-                "Check the latest application status and resume in Shortlisted.",
-              tone: "warning",
-            },
-      );
+      if (queued) setRetryFor({ id, attempt });
+      else
+        showToast({
+          title: "It couldn't start again",
+          description: "Check the latest application status and resume in Shortlisted.",
+          tone: "warning",
+        });
     } catch (error) {
       showToast({ title: describeError(error), tone: "warning" });
     } finally {
@@ -614,7 +624,11 @@ function ApplyActions(props: {
     try {
       const result = await check({ id: application.id });
       if (!result.checked) {
-        showToast({ title: "It had already moved on.", tone: "warning" });
+        showToast({
+          title: result.summary ? "Couldn’t finish the receipt check." : "It had already moved on.",
+          ...(result.summary ? { description: result.summary } : {}),
+          tone: "warning",
+        });
       } else if (result.outcome === "submitted") {
         showToast({
           title: "Confirmed sent — moved to Applied.",
@@ -704,11 +718,12 @@ function ApplyActions(props: {
           Checking an earlier send won’t restart Apply.
         </p>
       ) : null}
-      {unconfirmed && !waiting && receipt?.evidence[0]?.receiptCheck ? (
+      {unconfirmed && !waiting && checkDescription ? (
         <p className="max-w-prose text-sm text-foreground">
-          {unclearReceiptCheck(receipt.evidence[0].receiptCheck)}{" "}
-          Check the employer’s site or your email, then mark what you find.
-          Checking again won’t resend the application.
+          {checkDescription}{" "}
+          {application.receiptCheckInterruption
+            ? "Use Check with AI to try again without resending."
+            : "Check the employer’s site or your email, then mark what you find. Checking again won’t resend the application."}
         </p>
       ) : line ? <ActionNeededLine line={line} /> : null}
       {application.resumeApprovalRequired && needsAggressiveResumeReview ? (

@@ -25,7 +25,10 @@ import {
   type FormEvent,
 } from "react";
 
+import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
+import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
@@ -351,6 +354,34 @@ function ApplicationTitle({
             </span>
           ))}
       </p>
+    </div>
+  );
+}
+
+function PendingReceiptCheck({ offline }: { offline: boolean }) {
+  const refusals = useAiAccountRefusals();
+  const navigate = useNavigate();
+  const person = refusals.some((need) => need.owner === "person");
+  return (
+    <div className="grid gap-2">
+      <p role="status" className="min-w-0 break-words text-sm text-foreground-soft">
+        {offline
+          ? "The connection dropped after Send. When you reconnect, Nestor will check the employer’s site for a receipt."
+          : refusals.length > 0
+            ? "The receipt check is waiting for AI access. Nestor will resume it automatically when access returns."
+            : "Nestor checks the employer’s site for a receipt first. If needed, it can also check your mailbox if you’re signed in."}{" "}
+        It won’t send this application again.
+      </p>
+      {!offline && person ? (
+        <div className="flex flex-wrap gap-2">
+          <Button size="toolbar" onClick={() => void navigate("/job-finder/actions")}>
+            Check AI account
+          </Button>
+          <Button size="toolbar" variant="outline" onClick={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}>
+            Open AI settings
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -717,12 +748,7 @@ export function ApplicationDetail(props: {
               </div>
             </div>
             {effectiveWork === "uncertain" && (work?.application.receiptCheckPending ?? row.receiptCheckPending) ? (
-              <p role="status" className="min-w-0 break-words text-sm text-foreground-soft">
-                {offline
-                  ? "The connection dropped after Send. When you reconnect, Nestor will check the employer’s site and your signed-in mailbox for a receipt."
-                  : "Nestor will check the employer’s site and your signed-in mailbox for a receipt."}{" "}
-                It won’t send this application again.
-              </p>
+              <PendingReceiptCheck offline={offline} />
             ) : effectiveWork === "failed" ? (
               <div
                 className="grid gap-0.5"

@@ -130,6 +130,8 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["letters"],
   earlierQuestionAnswers:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["earlierQuestionAnswers"],
+  siteProfile:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["siteProfile"],
   pendingQuestions:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["pendingQuestions"],
   openNeedsYouQuestions:
@@ -205,6 +207,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.givenAnswers.push(input.reusableAnswers ?? []);
       preparation.letters = input.letters;
       preparation.earlierQuestionAnswers = input.earlierQuestionAnswers;
+      preparation.siteProfile = input.siteProfile;
       preparation.pendingQuestions = input.pendingQuestions;
       preparation.openNeedsYouQuestions = input.openNeedsYouQuestions;
       preparation.replays.push(input.replay ?? null);
@@ -3265,6 +3268,41 @@ it("passes the job's current site notes and learned Apply instructions to prepar
   );
 });
 
+it("shows Apply the matching board profile, even before review, while leaving a different board out", async () => {
+  const f = await setup(1);
+  const sites = createJobSitesStore(f.jobs);
+  sites.add({text:"https://replica.test/board\nhttps://other.test/board"});
+  const date="2026-12-14T00:00:00.000Z";
+  for (const site of sites.list().rows) {
+    sites.setSiteProfile(site.id,site.url,{
+      status:"finished",startedAt:date,reportedAt:date,reviewedAt:null,
+      originalFileName:"Original.pdf",error:null,
+      report:{account:"created",profile:"partial",resume:"uploaded",summary:site.label,updatedFields:["Resume"],remaining:["Years of experience"],profileUrl:null},
+    });
+    if (site.url==="https://replica.test/board")
+      f.jobs.sql("UPDATE job_sightings SET source_id=? WHERE job_id=?").run(String(site.id),f.ids[0]!);
+  }
+  await f.service.start();
+  f.applications.applyJobs({selection:{ids:f.ids}});
+  await vi.waitFor(()=>expect(f.execute).toHaveBeenCalledOnce());
+  const facts = f.execute.mock.calls[0]![1].instructions?.join(" ");
+  expect(facts).toContain("https://replica.test/board");
+  expect(facts).toContain("Original.pdf");
+  expect(facts).toContain("Years of experience");
+  expect(facts).not.toContain("other.test");
+  const board = sites.list().rows.find(site=>site.url==="https://replica.test/board")!;
+  const other = sites.list().rows.find(site=>site.id!==board.id)!;
+  const binding=preparation.siteProfile!;
+  expect(binding.url).toBe(board.url);
+  const report={...board.siteProfile!.report!,profile:"saved" as const,remaining:[],summary:"Employment recorded."};
+  expect(binding.save(report)).toBe(true);
+  expect(sites.get(board.id)?.siteProfile).toMatchObject({report,reportedDuring:"application",reviewedAt:null});
+  expect(sites.get(other.id)?.siteProfile).toEqual(other.siteProfile);
+  sites.update({id:board.id,url:"https://changed.test/"});
+  expect(binding.save(report)).toBe(false);
+  expect(sites.get(board.id)?.siteProfile).toBeUndefined();
+});
+
 it("keeps the sighting's historical source after its configured site URL changes", async () => {
   const f = await setup(1),
     sites = createJobSitesStore(f.jobs);
@@ -3743,7 +3781,7 @@ it("restores an evicted Ready form by its exact attempt key with no preparation 
   );
   const reopenApplicationPage = vi.fn<
     NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>
-  >(async () => ({ resultId, state: "open", reason: null }));
+  >(() => Promise.resolve({ resultId, state: "open" as const, reason: null }));
   Object.assign(f.browser, { getApplicationPageState, reopenApplicationPage });
   f.browser.handApplicationPageToPerson.mockClear();
   const results = await Promise.all([
@@ -3782,7 +3820,7 @@ it("never presents a blank URL or hands off a changed, unavailable or superseded
   const resultId = `application_${row.id}_attempt_${row.attempt}`;
   const getApplicationPageState = vi.fn<
     NonNullable<BrowserSessionRuntime["getApplicationPageState"]>
-  >(async () => ({ resultId, state: "reopenable", reason: null }));
+  >(() => Promise.resolve({ resultId, state: "reopenable" as const, reason: null }));
   const reopenApplicationPage =
     vi.fn<NonNullable<BrowserSessionRuntime["reopenApplicationPage"]>>();
   Object.assign(f.browser, { getApplicationPageState, reopenApplicationPage });
@@ -3829,11 +3867,11 @@ it("never presents a blank URL or hands off a changed, unavailable or superseded
     reason: "unsupported_form",
   });
   await expect(f.service.open(row.id)).rejects.toThrow(/prepare.*again/i);
-  reopenApplicationPage.mockImplementationOnce(async () => {
+  reopenApplicationPage.mockImplementationOnce(() => {
     f.jobs
       .sql("UPDATE applications SET state='submitting' WHERE id=?")
       .run(row.id);
-    return { resultId, state: "open", reason: null };
+    return Promise.resolve({ resultId, state: "open" as const, reason: null });
   });
   expect(await f.service.open(row.id)).toEqual({
     opened: false,
@@ -3859,7 +3897,7 @@ it("a failed retained-page focus opens the URL without a saved form or starting 
     new Error("Page gone"),
   );
   Object.assign(f.browser, {
-    getApplicationPageState: async (_source: string, resultId: string) => ({
+    getApplicationPageState: (_source: string, resultId: string) => Promise.resolve({
       resultId,
       state: "needs_preparing",
       reason: "no_snapshot",
@@ -4035,6 +4073,8 @@ it.each([false, true])(
     await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
     const answers = await preparation.readAnswers!([question]);
     expect(answers.some((answer) => answer.answer === "Yes")).toBe(false);
+    const savedAt = preparation.earlierQuestionAnswers?.[0]?.savedAt;
+    expect(savedAt).toBeTypeOf("number");
     expect(preparation.earlierQuestionAnswers).toEqual([
       {
         prompt: question.prompt,
@@ -4042,7 +4082,7 @@ it.each([false, true])(
         options: ["Yes", "No"],
         siteOrigin: "",
         country: "",
-        savedAt: expect.any(Number),
+        savedAt,
       },
     ]);
     f.releases.shift()!();
@@ -7637,7 +7677,7 @@ it.each(["unconfigured", "paused", "blocked", "other work"] as const)(
     preparation.notReadyToSend = true;
     const access = scriptedAiAccess();
     f.deps.aiAccess = access.watch;
-    if (reason === "paused") f.deps.isPaused = async () => true;
+    if (reason === "paused") f.deps.isPaused = () => Promise.resolve(true);
     if (reason === "unconfigured") {
       const status = f.deps.aiClient.getStatus();
       f.deps.aiClient.getStatus = (stage) => ({ ...status, ready: stage !== "apply" });
@@ -15637,12 +15677,12 @@ describe("connectivity lost before any send", () => {
     expect(f.execute).toHaveBeenCalledOnce();
   });
 
-  it("checks an interrupted send once on reconnect, without ever requeueing it", async () => {
+  it.each([true, false])("only checks an outage that affected the send (offline at send %s)", async (lostAtSend) => {
     const f = await setup(1);
     const net = network(true);
     f.deps.connectivity = net.watch;
     let row: { id: number; jobId: number; attempt: number } | null = null;
-    f.execute.mockImplementationOnce(() => {
+    f.execute.mockImplementationOnce(async () => {
       row = f.applications.listApplications().rows[0]!;
       const at = new Date().toISOString();
       const uncertain = SubmissionOutcomeRecordSchema.parse({
@@ -15669,11 +15709,26 @@ describe("connectivity lost before any send", () => {
         f.deps.authorityRepository.listSubmissionOutcomeRecords,
       ).mockResolvedValue([uncertain]);
       net.set(false);
-      return Promise.reject(new Error("net::ERR_INTERNET_DISCONNECTED"));
+      if (!lostAtSend) {
+        // Lose the network during preparation, recover, then send online.
+        f.service.wake();
+        await settle();
+        net.set(true);
+      }
+      throw new Error("The employer has not acknowledged this application");
     });
     await f.service.start();
     f.applications.applyJobs({ selection: { ids: f.ids } });
     await vi.waitFor(() => expect(row).not.toBeNull());
+    if (!lostAtSend) {
+      await vi.waitFor(() =>
+        expect(f.applications.getApplication(row!.id)?.state).toBe("uncertain"),
+      );
+      await settle();
+      expect(f.applications.hasPendingReceiptCheck()).toBe(false);
+      expect(f.execute).toHaveBeenCalledOnce();
+      return;
+    }
     await vi.waitFor(() =>
       expect(f.applications.getApplication(row!.id)).toMatchObject({
         state: "uncertain", receiptCheckPending: true, attempt: 1,
@@ -15703,6 +15758,81 @@ describe("connectivity lost before any send", () => {
     ]);
   });
 
+  async function startReceiptCheck() {
+    const f = await setup(1, 1);
+    const net = network(true);
+    const access = scriptedAiAccess();
+    f.deps.connectivity = net.watch;
+    f.deps.aiAccess = access.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    f.applications.beginSubmission(row.id, row.attempt);
+    f.applications.scheduleReceiptCheck(row.id, row.attempt);
+    f.applications.submissionUnknown(row.id, row.attempt);
+    await f.service.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    expect(f.execute.mock.calls[0]![1].submitAuthorized).toBe(false);
+    return { f, row, net, access };
+  }
+
+  it("restarts the same receipt check after a second outage while the only worker was busy", async () => {
+    const { f, row, net } = await startReceiptCheck();
+    const joined = f.service.checkUncertainSend(row.id);
+    const signal = f.execute.mock.calls[0]![2]?.signal;
+    net.set(false);
+    f.service.wake();
+    expect(signal?.aborted).toBe(true);
+    net.set(true);
+    f.service.wake();
+    expect(await joined).toMatchObject({ checked: false });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(f.applications.getApplication(row.id)).toMatchObject({
+      attempt: 1, state: "uncertain", receiptCheckPending: true,
+    });
+    expect(f.execute.mock.calls[1]![1].submitAuthorized).toBe(false);
+    f.releases.at(-1)!();
+    await vi.waitFor(() => expect(f.applications.hasPendingReceiptCheck()).toBe(false));
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+    expect(f.onError).not.toHaveBeenCalled();
+  });
+
+  it("retains the investigation until AI access returns after reconnect", async () => {
+    const { f, row, access } = await startReceiptCheck();
+    const activity = createActivityStore(f.jobs);
+    expect(activity.feed().applications[0]?.receiptCheckRunning).toBe(true);
+    access.set("blocked");
+    f.releases.shift()!(unreachable());
+    await settle();
+    expect(f.applications.hasPendingReceiptCheck()).toBe(true);
+    expect(activity.feed().applications[0]?.receiptCheckRunning).toBeUndefined();
+    expect(activity.feed().running).toBe(0);
+    expect(f.execute).toHaveBeenCalledOnce();
+    access.set("available");
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(activity.feed().applications[0]?.receiptCheckRunning).toBe(true);
+    expect(activity.feed().running).toBe(1);
+    expect(f.execute.mock.calls[1]![1].submitAuthorized).toBe(false);
+    f.releases.shift()!();
+    await vi.waitFor(() => expect(f.applications.hasPendingReceiptCheck()).toBe(false));
+    expect(f.applications.getApplication(row.id)).toMatchObject({ attempt: 1, state: "uncertain" });
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a failed investigation from inconclusive evidence until a manual recheck", async () => {
+    const { f, row } = await startReceiptCheck();
+    f.releases.shift()!(unreachable());
+    await vi.waitFor(() => expect(f.applications.getApplication(row.id)).toMatchObject({
+      attempt: 1, state: "uncertain", receiptCheckInterruption: "failed",
+    }));
+    expect(f.applications.hasPendingReceiptCheck()).toBe(false);
+    const manual = f.service.checkUncertainSend(row.id);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    f.releases.shift()!();
+    expect(await manual).toMatchObject({ checked: true, state: "uncertain" });
+    expect(f.applications.getApplication(row.id)?.receiptCheckInterruption).toBeUndefined();
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
+
   it("keeps an interrupted receipt check through restart and pause, without sweeping other uncertain sends", async () => {
     const f = await setup(2, 1, { onDisk: true });
     f.applications.applyJobs({selection:{ids:f.ids}});
@@ -15720,7 +15850,7 @@ describe("connectivity lost before any send", () => {
     const net = network(false);
     let paused = false;
     const restarted = createApplicationService({
-      ...f.deps, jobs, applications, connectivity: net.watch, isPaused: async () => paused,
+      ...f.deps, jobs, applications, connectivity: net.watch, isPaused: () => Promise.resolve(paused),
     });
     cleanups.unshift(() => {
       restarted.stop();
@@ -15744,6 +15874,9 @@ describe("connectivity lost before any send", () => {
     await settle();
     expect(f.execute).toHaveBeenCalledOnce();
     expect(applications.hasPendingReceiptCheck()).toBe(false);
+    expect(applications.getApplication(interrupted.id)?.receiptCheckInterruption).toBe("stopped");
+    expect(applications.getApplication(other.id)?.receiptCheckInterruption).toBeUndefined();
+    expect(f.onError).not.toHaveBeenCalled();
     expect(applications.listApplications({state: "uncertain"}).rows).toHaveLength(2);
     expect(f.authorizeSending).not.toHaveBeenCalled();
   });

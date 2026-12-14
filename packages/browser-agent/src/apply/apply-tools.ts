@@ -187,6 +187,10 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           type: "object",
           properties: {
             url: { type: "string" },
+            fresh: {
+              type: "boolean",
+              description: "Open the address with a fresh GET even if already there, for example to check for a late receipt. By default the current page and edits are kept. A fresh read discards unsaved edits.",
+            },
             reason: {
               type: "string",
               description:
@@ -376,7 +380,13 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           "Use this for every final application send—including a webmail/Gmail compose Send button in an auxiliary tab—never send an application with click or press_key (such as Ctrl+Enter or Cmd+Enter). First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable pre-send intent and presses the Send control once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts and record the observed outcome with record_send_outcome.",
         parameters: {
           type: "object",
-          properties: { ref: { type: "string" } },
+          properties: {
+            ref: { type: "string" },
+            savedResume: {
+              type: "string", minLength: 1, pattern: "\\S",
+              description: "When this application shows it will send an existing site profile résumé, give the saved filename or visible label. Include read-only previews without a file input. Omit for ordinary uploads or if reuse is unclear. No URLs or private data.",
+            },
+          },
           required: ["ref"],
         },
       },
@@ -746,8 +756,10 @@ export function parseApplyProposal(
       };
     case "navigate": {
       const url = asString(args.url);
+      if (args.fresh !== undefined && typeof args.fresh !== "boolean")
+        return { ok: false, error: "navigate fresh must be a boolean." };
       return url
-        ? { ok: true, proposal: withReason({ tool: "navigate" as const, url }) }
+        ? { ok: true, proposal: withReason({ tool: "navigate" as const, url, ...(args.fresh === undefined ? {} : { fresh: args.fresh }) }) }
         : { ok: false, error: "navigate needs a url." };
     }
     case "follow_link":
@@ -852,10 +864,13 @@ export function parseApplyProposal(
     }
     case "go_back":
       return { ok: true, proposal: { tool: "go_back" } };
-    case "submit_application":
-      return ref
-        ? { ok: true, proposal: { tool: "submit_application", ref } }
-        : needsRef();
+    case "submit_application": {
+      if (!ref) return needsRef();
+      const savedResume = asString(args.savedResume);
+      if (args.savedResume !== undefined && !savedResume)
+        return { ok: false, error: "savedResume must be a non-empty label when supplied." };
+      return { ok: true, proposal: { tool: "submit_application", ref, ...(savedResume ? {savedResume} : {}) } };
+    }
     case "finish": {
       if (args.outcome !== undefined && args.outcome !== "declined")
         return {

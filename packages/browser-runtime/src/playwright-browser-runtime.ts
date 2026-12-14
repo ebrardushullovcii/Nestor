@@ -75,6 +75,7 @@ import {
 } from "@nestor/browser-agent";
 import type {
   AgentDiscoveryOptions,
+  BrowserPageHost,
   BrowserSessionRuntime,
   NativePreparedFormSyncInput,
   PreparedApplicationFormStore,
@@ -1345,6 +1346,76 @@ export async function reserveEmbeddedApplicationTab(
       signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
+}
+
+/** Resolve control references on the current page. Only the host handles secrets. */
+function createSitePageMechanics(
+  mechanics: ApplyRawPageHands,
+  host: BrowserPageHost,
+): ApplyRawPageHands {
+  const targetFor = (
+    raw: Awaited<ReturnType<ApplyRawPageHands["readPage"]>>,
+    ref: string,
+  ) => {
+    const control = raw.controls.find(
+      (entry) => (entry.ref ?? `c${entry.index}`) === ref,
+    );
+    return control
+      ? {
+          controlIndex: control.index,
+          id: control.id,
+          name: control.name,
+          ...(control.frame ? { frame: control.frame } : {}),
+        }
+      : null;
+  };
+  const fillCredential =
+    (fill: BrowserPageHost["fillSavedCredential"]) =>
+    async (ref: string, credentialId: string) => {
+      const raw = await mechanics.readPage();
+      const target = targetFor(raw, ref);
+      return target && fill
+        ? fill({ url: raw.url ?? "", credentialId, target })
+        : false;
+    };
+  const listCredentials =
+    (list: BrowserPageHost["listSavedCredentials"]) => async () =>
+      list?.((await mechanics.readPage()).url ?? "") ?? {
+        available: false,
+        credentials: [],
+        message: "The vault is unavailable.",
+      };
+  return {
+    ...mechanics,
+    listSavedCredentials: listCredentials(host.listSavedCredentials),
+    fillSavedCredential: fillCredential(host.fillSavedCredential),
+    listAccountDrafts: listCredentials(host.listAccountDrafts),
+    fillAccountDraft: fillCredential(host.fillAccountDraft),
+    generateAccountCredential: async ({ username, passwordRefs }) => {
+      const raw = await mechanics.readPage();
+      const targets = passwordRefs.flatMap((ref) => targetFor(raw, ref) ?? []);
+      if (
+        !host.generateAccountCredential ||
+        targets.length !== passwordRefs.length
+      )
+        return {
+          ok: false,
+          credentialId: null,
+          origin: null,
+          username,
+          message:
+            "The vault or named password fields are unavailable; observe again or report the app error.",
+        };
+      return host.generateAccountCredential({
+        url: raw.url ?? "",
+        username,
+        targets,
+      });
+    },
+    ...(host.resolveAccountCredential
+      ? { resolveAccountCredential: host.resolveAccountCredential }
+      : {}),
+  };
 }
 
 /** Binds Stop to the currently resolved page, including during navigation. */
@@ -2755,9 +2826,9 @@ export function createBrowserAgentRuntime(
         onReadyPage((page) =>
           createPlaywrightApplyPageMechanics(page).followLink(ref),
         ),
-      navigate: (url) =>
+      navigate: (...args) =>
         onReadyPage((page) =>
-          createPlaywrightApplyPageMechanics(page).navigate(url),
+          createPlaywrightApplyPageMechanics(page).navigate(...args),
         ),
       clickElement: (ref, options) =>
         onReadyPage((page) =>
@@ -2830,6 +2901,83 @@ export function createBrowserAgentRuntime(
   }
 
   return {
+    async withTaskPage({ url, signal, host }, run) {
+      signal.throwIfAborted();
+      const context = await getContext(signal);
+      const releaseReservation = usesEmbeddedBrowserHost
+        ? await reserveEmbeddedApplicationTab(
+            context,
+            signal,
+            undefined,
+            host?.onWaitingForBrowserTab,
+            hostTabCount,
+            hostWorkingTabCount,
+            hostHasCapacity,
+          )
+        : undefined;
+      const abort = createDiscoveryPageAbortBinding(signal);
+      // Track only pages created by this task, including site-opened windows.
+      // A context can also contain personal tabs and live application drafts.
+      const owned = new Map<Page, () => void>();
+      const track = (page: Page) => {
+        if (owned.has(page)) return;
+        owned.set(page, usePage(page));
+        page.on("popup", track);
+      };
+      const claim = async (page: Page) => {
+        track(page);
+        signal.throwIfAborted();
+        await host?.onAutomationPage?.(page);
+        signal.throwIfAborted();
+      };
+      let parked = false;
+      try {
+        signal.throwIfAborted();
+        const page = await context.newPage();
+        releaseReservation?.();
+        abort.onPageResolved(page);
+        await claim(page);
+        // The session keeps live popup openers intact across account redirects.
+        const session = createPlaywrightApplyPageSession({
+          page,
+          signal,
+          onPage: claim,
+        });
+        await navigatePageToTarget({ page, targetUrl: url, timeout: 0, signal });
+        signal.throwIfAborted();
+        const hands = createSitePageMechanics(session, host ?? {});
+        if (host?.prepareBrowserCredentials)
+          hands.prepareBrowserCredentials = host.prepareBrowserCredentials;
+        const { value, keepOpen } = await run(hands, signal);
+        signal.throwIfAborted();
+        if (!keepOpen || page.isClosed()) return { value, tabId: null };
+        // Leave the original page and its sign-in flow, never a temporary
+        // tab opened by the model (for example a mailbox).
+        await hands.closeAuxiliaryTabs?.();
+        signal.throwIfAborted();
+        const tabId = (await host?.parkPage(page)) ?? null;
+        signal.throwIfAborted();
+        parked = true;
+        return { value, tabId };
+      } catch (error) {
+        signal.throwIfAborted();
+        throw error;
+      } finally {
+        abort.dispose();
+        releaseReservation?.();
+        for (const [page, release] of owned) {
+          page.off("popup", track);
+          release();
+        }
+        if (!parked) {
+          await Promise.all(
+            [...owned.keys()].map(async (page) => {
+              if (!page.isClosed()) await page.close().catch(() => undefined);
+            }),
+          );
+        }
+      }
+    },
     async readRenderedPage(url, readOptions) {
       return readRenderedPageHtml(
         await getContext(readOptions?.signal),
@@ -4424,99 +4572,17 @@ export function createBrowserAgentRuntime(
           }
         }
 
-        const searchMechanics = createPlaywrightApplyPageMechanics(
-          page,
-          agentOptions.signal,
-        );
-        const fillCredential =
-          (fill: AgentDiscoveryOptions["fillSavedCredential"]) =>
-          async (ref: string, credentialId: string) => {
-            const raw = await searchMechanics.readPage();
-            const control = raw.controls.find(
-              (entry) => (entry.ref ?? `c${entry.index}`) === ref,
-            );
-            return control && fill
-              ? fill({
-                  url: raw.url ?? "",
-                  credentialId,
-                  target: {
-                    controlIndex: control.index,
-                    id: control.id,
-                    name: control.name,
-                    ...(control.frame ? { frame: control.frame } : {}),
-                  },
-                })
-              : false;
-          };
         configureTaskPageOwner(page, agentOptions.onAutomationPage);
         const result = await runJobSearchAgent({
           modelContextWindowTokens:
             aiClient?.getStatus().modelContextWindowTokens ?? undefined,
           resultCache: searchResultCache,
-          hands: createApplyPageHands({
-            ...searchMechanics,
-            listSavedCredentials: async () =>
-              agentOptions.listSavedCredentials?.(
-                (await searchMechanics.readPage()).url ?? "",
-              ) ?? {
-                available: false,
-                credentials: [],
-                message: "The vault is unavailable.",
-              },
-            fillSavedCredential: fillCredential(
-              agentOptions.fillSavedCredential,
+          hands: createApplyPageHands(
+            createSitePageMechanics(
+              createPlaywrightApplyPageMechanics(page, agentOptions.signal),
+              agentOptions,
             ),
-            listAccountDrafts: async () =>
-              agentOptions.listAccountDrafts?.(
-                (await searchMechanics.readPage()).url ?? "",
-              ) ?? {
-                available: false,
-                credentials: [],
-                message: "The vault is unavailable.",
-              },
-            fillAccountDraft: fillCredential(agentOptions.fillAccountDraft),
-            generateAccountCredential: async ({ username, passwordRefs }) => {
-              const raw = await searchMechanics.readPage();
-              const targets = passwordRefs.flatMap((ref) => {
-                const c = raw.controls.find(
-                  (entry) => (entry.ref ?? `c${entry.index}`) === ref,
-                );
-                return c
-                  ? [
-                      {
-                        controlIndex: c.index,
-                        id: c.id,
-                        name: c.name,
-                        ...(c.frame ? { frame: c.frame } : {}),
-                      },
-                    ]
-                  : [];
-              });
-              if (
-                !agentOptions.generateAccountCredential ||
-                targets.length !== passwordRefs.length
-              )
-                return {
-                  ok: false,
-                  credentialId: null,
-                  origin: null,
-                  username,
-                  message:
-                    "The vault or named password fields are unavailable; observe again or report the app error.",
-                };
-              return agentOptions.generateAccountCredential({
-                url: raw.url ?? "",
-                username,
-                targets,
-              });
-            },
-            ...(agentOptions.resolveAccountCredential
-              ? {
-                  resolveAccountCredential:
-                    agentOptions.resolveAccountCredential,
-                }
-              : {}),
-          }),
+          ),
           page,
           config: agentConfig,
           llmClient: createAgentChatWithToolsBridge(chatWithTools),

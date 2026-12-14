@@ -48,25 +48,35 @@ export const ListScrollbar = memo(function ListScrollbar(props: {
     startScrollTop: number;
   } | null>(null);
 
-  const syncPosition = () => {
+  const syncFrameRef = useRef<number | undefined>(undefined);
+
+  const syncPosition = (knownScrollTop?: number) => {
     const scroller = scrollRef.current;
     const thumb = thumbRef.current;
     const { maxScroll, maxThumbY, scrollable } = metricsRef.current;
     if (!scroller || !thumb || !scrollable) return;
+    const scrollTop = knownScrollTop ?? scroller.scrollTop;
     const ratio =
-      maxScroll > 0 ? Math.min(1, Math.max(0, scroller.scrollTop / maxScroll)) : 0;
+      maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) : 0;
     const thumbY = Math.round(ratio * maxThumbY);
     thumb.style.transform = `translate3d(0, ${thumbY}px, 0)`;
   };
 
   const syncMetrics = () => {
+    if (syncFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(syncFrameRef.current);
+      syncFrameRef.current = undefined;
+    }
     const scroller = scrollRef.current;
     const track = trackRef.current;
     const thumb = thumbRef.current;
     if (!scroller || !track || !thumb) return;
 
+    // Batch all layout reads before any DOM writes so `syncPosition` never
+    // triggers a second forced reflow after writing `thumb.style.height`.
     const clientHeight = scroller.clientHeight;
     const scrollHeight = scroller.scrollHeight;
+    const scrollTop = scroller.scrollTop;
 
     const maxScroll = Math.max(0, scrollHeight - clientHeight);
     const scrollable = clientHeight > 0 && maxScroll > OVERFLOW_EPSILON_PX;
@@ -109,13 +119,33 @@ export const ListScrollbar = memo(function ListScrollbar(props: {
       maxThumbY: Math.max(0, trackHeight - thumbHeight),
       scrollable: true,
     };
-    syncPosition();
+    syncPosition(scrollTop);
   };
 
-  // Sync post-commit instead of forcing a synchronous layout flush on mount
-  // or list updates; ResizeObserver also updates immediately after layout.
+  // In a real browser, `ResizeObserver` already calls `syncMetrics()` right
+  // after natural layout before paint whenever the scroller or list changes
+  // size. Schedule the `syncKey` fallback on the next animation frame so row
+  // additions/removals never force a synchronous layout flush inside discrete
+  // keydown commits (while keeping synchronous measurement in jsdom tests
+  // where `ResizeObserver` is absent).
   useEffect(() => {
-    syncMetrics();
+    if (typeof ResizeObserver === "undefined") {
+      syncMetrics();
+      return undefined;
+    }
+    if (syncFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(syncFrameRef.current);
+    }
+    syncFrameRef.current = window.requestAnimationFrame(() => {
+      syncFrameRef.current = undefined;
+      syncMetrics();
+    });
+    return () => {
+      if (syncFrameRef.current !== undefined) {
+        window.cancelAnimationFrame(syncFrameRef.current);
+        syncFrameRef.current = undefined;
+      }
+    };
   }, [syncKey]);
 
   useEffect(() => {

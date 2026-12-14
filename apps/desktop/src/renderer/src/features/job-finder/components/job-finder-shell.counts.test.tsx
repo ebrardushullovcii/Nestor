@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {} from "@nestor/contracts";
+import type { JobStageCounts } from "@nestor/contracts";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,7 +60,10 @@ const COUNTED_STAGES = {
   applied: 2,
 };
 
-function renderShell(stageCounts = COUNTED_STAGES, needsYouCount = 1) {
+function renderShell(
+  stageCounts: JobStageCounts = COUNTED_STAGES,
+  needsYouCount = 1,
+) {
   return render(
     <MemoryRouter initialEntries={["/job-finder/home"]}>
       <JobFinderShell
@@ -179,6 +182,42 @@ describe("shell destination counts", () => {
       "2 to review",
     );
     expect(row("Applications").getAttribute("aria-description")).toBe("1 applied");
+  });
+
+  it("uses shortlistedToReview so Apply-handled shortlisted jobs do not show stale review counts", () => {
+    renderShell({
+      found: 0,
+      hidden: 0,
+      shortlisted: 1,
+      shortlistedToReview: 0,
+      resume: 2,
+      applied: 0,
+    });
+    const sidebar = getSidebar();
+    const shortlisted = within(sidebar).getByRole("button", {
+      name: "Shortlisted",
+    });
+    expect(shortlisted.querySelector("[data-sidebar-count-scoped]")).toBeNull();
+    expect(shortlisted.getAttribute("aria-description")).toBeNull();
+    expect(shortlisted.getAttribute("title")).toBeNull();
+
+    cleanup();
+    renderShell({
+      found: 0,
+      hidden: 0,
+      shortlisted: 2,
+      shortlistedToReview: 1,
+      resume: 0,
+      applied: 0,
+    });
+    const partial = within(getSidebar()).getByRole("button", {
+      name: "Shortlisted",
+    });
+    expect(
+      partial.querySelector("[data-sidebar-count-scoped]")?.textContent,
+    ).toBe("1 to review");
+    expect(partial.getAttribute("aria-description")).toBe("1 to review");
+    expect(partial.getAttribute("title")).toBe("Shortlisted · 1 to review");
   });
 
   it("never cuts a destination's name for a multi-digit count beside it", () => {

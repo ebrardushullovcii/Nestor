@@ -3,11 +3,12 @@ import {
   useVirtualizer,
   type Range,
 } from "@tanstack/react-virtual";
-import { ListChecks } from "lucide-react";
+import { CheckIcon, ListChecks } from "lucide-react";
 import {
   createContext,
   Fragment,
   memo,
+  startTransition,
   useContext,
   useEffect,
   useId,
@@ -648,15 +649,82 @@ const LIST_ROW_STATUS_CLASS = cn(
   jobFinderListRowStatusClassName,
   "flex-1 text-foreground-soft",
 );
-const LIST_ROW_LI_WINDOWED_CLASS = "relative min-w-0";
+const LIST_ROW_LI_WINDOWED_CLASS = "relative min-w-0 [contain:layout_style]";
 const LIST_ROW_LI_FLOW_CLASS =
   "relative min-w-0 [contain-intrinsic-size:auto_92px] [content-visibility:auto]";
+const LIST_REGION_WINDOWED_CLASS = "m-0 block list-none p-0 [contain:layout_style]";
+
+type ListRowTransitionHandler = (
+  targetId: number,
+  options?: { skipScroll?: boolean },
+) => void;
+
+// Mounted `ListPane` instances register their `<ul>` so keyboard navigation
+// (`j`/`k`) and row triage (`s`/`h`) can adjust scroll and move focus onto the
+// already-mounted target row BEFORE React mutates `tabIndex`, deletes the
+// focused `<li>`, or updates the detail pane. That avoids:
+//  - Blink's `:focus-within` drop + re-add style recalc across the whole list
+//    when a focused row is removed from the DOM on `s`/`h`;
+//  - `setValueForKnownAttribute` forced reflow when `tabIndex` changes on the
+//    currently focused row;
+//  - post-commit `scrollTop` / `focus()` forced layouts flushing dirty detail
+//    pane DOM inside the synchronous `keydown` handler.
+const listRowTransitions = new WeakMap<
+  HTMLUListElement,
+  ListRowTransitionHandler
+>();
+
+const LIST_ROW_CHECKBOX_CLASS =
+  "peer group/checkbox relative size-4 shrink-0 rounded-(--radius-small) border border-(--control-border) bg-(--field) outline-none transition-[border-color] duration-(--duration-fast) focus-ring before:absolute before:-inset-1 before:content-[''] hover:border-(--control-border-hover) disabled:cursor-not-allowed disabled:border-(--disabled-border) disabled:bg-(--disabled-surface) disabled:text-(--disabled-foreground) data-[state=checked]:border-primary-fill data-[state=checked]:bg-primary-fill data-[state=checked]:text-primary-fill-foreground";
+
+function moveRowFocus(next: HTMLElement, focused: HTMLElement): void {
+  // Sync roving tabindex before moving focus so React's subsequent commit sees
+  // matching attribute values and skips Blink's UpdateFocusable forced reflow.
+  if (next.getAttribute("tabindex") !== "0") {
+    next.setAttribute("tabindex", "0");
+  }
+  next.focus({ preventScroll: true });
+  if (focused.getAttribute("tabindex") === "0") {
+    focused.setAttribute("tabindex", "-1");
+  }
+}
+
+/**
+ * Prepares a visible list for an upcoming `activeId` change triggered from
+ * keyboard navigation or triage, while style and layout are still clean.
+ * Leaves focus untouched when keyboard focus is outside the list rows.
+ */
+export function prepareListRowTransition(
+  targetId: number | null,
+  options?: { skipScroll?: boolean },
+): void {
+  if (targetId === null || typeof document === "undefined") return;
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement)) return;
+  const activeRow = focused.closest("[data-list-row-id]");
+  if (!activeRow || isInHiddenKeptRoute(activeRow)) return;
+  const list = activeRow.closest("ul");
+  if (!list) return;
+  const handler = listRowTransitions.get(list);
+  if (handler) {
+    handler(targetId, options);
+    return;
+  }
+  const next = list.querySelector<HTMLElement>(
+    `[data-list-row-id="${targetId}"]:not([data-exiting]) [aria-controls]`,
+  );
+  if (next && next !== focused) moveRowFocus(next, focused);
+}
 
 /**
  * A row's tick box, in the leading slot it gets in select mode. Hidden (and
  * out of reach) outside the mode; its whole 44px strip is the click target.
  * It sits above the row (z-20), which rises to z-10 when focused, so the open
  * row's tint never covers its own box.
+ *
+ * Uses a plain checkbox button rather than Radix's form-aware primitive so
+ * mounting newly scrolled or triaged rows never mounts/unmounts a hidden
+ * bubble `<input>` or attaches a per-row `ResizeObserver`.
  */
 export const ListRowCheck = memo(function ListRowCheck(props: {
   id: number;
@@ -681,17 +749,32 @@ export const ListRowCheck = memo(function ListRowCheck(props: {
         if (event.shiftKey) event.preventDefault();
       }}
     >
-      <Checkbox
+      <button
+        aria-checked={props.checked}
         aria-label={`Select ${props.label}`}
-        checked={props.checked}
+        className={LIST_ROW_CHECKBOX_CLASS}
+        data-slot="checkbox"
+        data-state={props.checked ? "checked" : "unchecked"}
         onClick={(event) => {
           event.preventDefault();
           props.onToggle(props.id, event.shiftKey);
         }}
+        role="checkbox"
         // X and Space tick the open row; fifty boxes in the tab order would
         // bury the toolbar.
         tabIndex={-1}
-      />
+        type="button"
+      >
+        {props.checked ? (
+          <span
+            aria-hidden="true"
+            className="grid place-content-center text-current transition-none"
+            data-slot="checkbox-indicator"
+          >
+            <CheckIcon className="size-3" strokeWidth={3} />
+          </span>
+        ) : null}
+      </button>
     </div>
   );
 });
@@ -835,7 +918,6 @@ const ListRowButton = memo(function ListRowButton(props: {
       onMouseDown={press.onMouseDown}
       selected={props.active}
       checked={props.checked}
-      tabIndex={props.active ? 0 : -1}
     >
       {props.body}
     </SelectableRow>
@@ -933,6 +1015,19 @@ export const ListRowFrame = memo(function ListRowFrame(
       props.trailing,
     ],
   );
+  const itemRef = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => {
+    const button = itemRef.current?.querySelector<HTMLElement>("[aria-controls]");
+    if (!button) return;
+    const desired = props.active ? "0" : "-1";
+    // Skip redundant setAttribute("tabindex") when `moveRowFocus` already
+    // synced roving tabindex before commit: unconditionally calling
+    // setAttribute("tabindex", "0") on the currently focused button triggers
+    // Blink's UpdateFocusable forced style/layout flush.
+    if (button.getAttribute("tabindex") !== desired) {
+      button.setAttribute("tabindex", desired);
+    }
+  }, [props.active]);
   return (
     <li
       className={
@@ -941,6 +1036,7 @@ export const ListRowFrame = memo(function ListRowFrame(
           : LIST_ROW_LI_WINDOWED_CLASS
       }
       data-list-row-id={props.id}
+      ref={itemRef}
       {...listRowPlacement(props)}
     >
       <ListRowCheck
@@ -1218,6 +1314,7 @@ function useRowMotion<Row extends { id: number }>(
   loading: boolean,
   windowed: boolean,
   drawnTops: { current: ReadonlyMap<number, number> },
+  visibleRange: { current: { start: number; end: number } },
   rowHeight: number,
   listKey: string,
 ): ReadonlyMap<number, RowMotionState> {
@@ -1278,14 +1375,32 @@ function useRowMotion<Row extends { id: number }>(
       returned <= MAX_EXITING
     ) {
       const tops = drawnTops.current;
+      const { start: visStart, end: visEnd } = visibleRange.current;
+      const hasVisibleRange = visEnd > visStart;
       for (let index = 0; index < rows.length; index += 1) {
         const id = rows[index]!.id;
         const was = before.get(id);
         if (was === undefined) {
-          if (index < prev.rows.length) motion.set(id, { kind: "enter" });
+          if (
+            index < prev.rows.length &&
+            (!hasVisibleRange || (index >= visStart && index < visEnd))
+          ) {
+            motion.set(id, { kind: "enter" });
+          }
           continue;
         }
         if (was === index) continue;
+        // Skip animating off-screen overscan rows: only rows starting or
+        // landing inside the visible viewport need CSS slide animations.
+        if (
+          hasVisibleRange &&
+          !(
+            (index >= visStart && index < visEnd) ||
+            (was >= visStart && was < visEnd)
+          )
+        ) {
+          continue;
+        }
         const drawnTop = tops.get(id);
         if (drawnTop !== undefined || tops.size === 0) {
           motion.set(id, {
@@ -1302,7 +1417,7 @@ function useRowMotion<Row extends { id: number }>(
       generation,
       listKey,
     };
-  }, [rows, loading, windowed, drawnTops, rowHeight, listKey]);
+  }, [rows, loading, windowed, drawnTops, visibleRange, rowHeight, listKey]);
 
   useLayoutEffect(() => {
     prevRef.current = computed;
@@ -1557,33 +1672,104 @@ export function ListPane<Row extends { id: number }>(props: {
     );
   }, [props.onVisibleRows, drawWindow, rows, visibleStart, visibleEnd]);
 
+  const visibleRangeRef = useRef({ start: visibleStart, end: visibleEnd });
+  visibleRangeRef.current = { start: visibleStart, end: visibleEnd };
   // Where each drawn row sat, so a row that leaves fades out in its place.
   const drawnTops = useRef<ReadonlyMap<number, number>>(new Map());
   // A windowed list never draws a leaving row (its rows move instead); a
   // list in the flow folds the leaving row away in place.
   // A list with another name (a tab, a filter) is another list.
   const listKey = props.listKey ?? props.label;
+  // Keep visible rows, ±1 neighbor, the active row, and already-mounted
+  // overscan rows synchronous; when `rows` changes (e.g. `s`/`h` triage),
+  // defer mounting newly entering far-offscreen overscan rows (>1 row outside
+  // the viewport) until after paint so triage never pays a synchronous row
+  // mount + layout for an invisible row. Pure scrolling already runs off
+  // Frame 0 via `useFlushSync: false`, so it mounts in one pass.
+  const mountedRowIdsRef = useRef<Set<number>>(new Set());
+  const mountedListKeyRef = useRef(listKey);
+  const mountedRowsRef = useRef<readonly Row[]>(rows);
+  const [overscanTick, setOverscanTick] = useState(0);
+  const consumedOverscanTickRef = useRef(0);
+  const { drawnWindowItems, hasDeferredOverscan } = useMemo(() => {
+    if (!drawWindow) {
+      return { drawnWindowItems: windowItems, hasDeferredOverscan: false };
+    }
+    const mountedIds = mountedRowIdsRef.current;
+    const sameList = mountedListKeyRef.current === listKey;
+    const rowsChanged = mountedRowsRef.current !== rows;
+    const isRefillRender = overscanTick !== consumedOverscanTickRef.current;
+    const canDeferOuter =
+      typeof ResizeObserver !== "undefined" &&
+      sameList &&
+      rowsChanged &&
+      mountedIds.size > 0 &&
+      !isRefillRender &&
+      visibleEnd > visibleStart;
+    if (!canDeferOuter) {
+      return { drawnWindowItems: windowItems, hasDeferredOverscan: false };
+    }
+    const kept: typeof windowItems = [];
+    let deferred = false;
+    for (const item of windowItems) {
+      const row = rows[item.index];
+      if (!row) continue;
+      const nearViewport =
+        item.index >= visibleStart - 1 && item.index <= visibleEnd;
+      if (nearViewport || item.index === activeIndex || mountedIds.has(row.id)) {
+        kept.push(item);
+      } else {
+        deferred = true;
+      }
+    }
+    return { drawnWindowItems: kept, hasDeferredOverscan: deferred };
+  }, [drawWindow, windowItems, listKey, visibleStart, visibleEnd, rows, activeIndex, overscanTick]);
+
   const exiting = useExitingRows(rows, props.loading, drawWindow, listKey);
   const motion = useRowMotion(
     rows,
     props.loading,
     drawWindow,
     drawnTops,
+    visibleRangeRef,
     rowHeight,
     listKey,
   );
-  const windowItemsRef = useRef(windowItems);
-  windowItemsRef.current = windowItems;
+  const windowItemsRef = useRef(drawnWindowItems);
+  windowItemsRef.current = drawnWindowItems;
   useLayoutEffect(() => {
-    drawnTops.current = new Map(
-      drawWindow
-        ? windowItemsRef.current.flatMap((item) => {
-            const row = rows[item.index];
-            return row ? [[row.id, item.start] as const] : [];
-          })
-        : [],
-    );
-  }, [drawWindow, rows, visibleStart, visibleEnd, rowHeight]);
+    consumedOverscanTickRef.current = overscanTick;
+    mountedListKeyRef.current = listKey;
+    mountedRowsRef.current = rows;
+    const nextMounted = new Set<number>();
+    const nextTops = new Map<number, number>();
+    if (drawWindow) {
+      for (const item of windowItemsRef.current) {
+        const row = rows[item.index];
+        if (!row) continue;
+        nextMounted.add(row.id);
+        nextTops.set(row.id, item.start);
+      }
+    }
+    mountedRowIdsRef.current = nextMounted;
+    drawnTops.current = nextTops;
+  }, [drawWindow, rows, visibleStart, visibleEnd, rowHeight, listKey, drawnWindowItems, overscanTick]);
+
+  useEffect(() => {
+    if (!hasDeferredOverscan || visibility.isHidden()) return undefined;
+    let timer: number | undefined;
+    const refill = () => {
+      if (visibility.isHidden()) return;
+      startTransition(() => setOverscanTick((n) => n + 1));
+    };
+    const frame = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(refill, 0);
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [hasDeferredOverscan, visibility, rows, visibleStart, visibleEnd]);
 
   useEffectWhileKeptRouteShown(() => {
     const node = sentinel.current;
@@ -1611,6 +1797,57 @@ export function ListPane<Row extends { id: number }>(props: {
     scroller.addEventListener("scroll", clearPending, { passive: true });
     return () => scroller.removeEventListener("scroll", clearPending);
   }, [windowed]);
+
+  const drawWindowRef = useRef(drawWindow);
+  drawWindowRef.current = drawWindow;
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return undefined;
+    const handleTransition: ListRowTransitionHandler = (targetId, options) => {
+      if (visibility.isHidden() || isInHiddenKeptRoute(list)) return;
+      if (!options?.skipScroll && drawWindowRef.current) {
+        const currentRows = rowsRef.current;
+        const targetIndex = currentRows.findIndex((row) => row.id === targetId);
+        const scroller = scrollRef.current;
+        const viewHeight = virtualizer.scrollRect?.height ?? 0;
+        if (targetIndex >= 0 && scroller && viewHeight > 0) {
+          const size = rowHeightRef.current;
+          const itemStart = targetIndex * size;
+          const itemEnd = itemStart + size;
+          const viewTop =
+            pendingScrollTopRef.current ??
+            virtualizer.scrollOffset ??
+            scroller.scrollTop;
+          if (itemStart < viewTop || itemEnd > viewTop + viewHeight) {
+            const maxScroll = Math.max(
+              0,
+              virtualizer.getTotalSize() - viewHeight,
+            );
+            const target =
+              itemEnd > viewTop + viewHeight ? itemEnd - viewHeight : itemStart;
+            const clamped = Math.max(0, Math.min(maxScroll, target));
+            if (Math.abs(clamped - viewTop) >= 0.5) {
+              pendingScrollTopRef.current = clamped;
+              scroller.scrollTop = clamped;
+            }
+          }
+        }
+      }
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || !list.contains(focused)) return;
+      const next = list.querySelector<HTMLElement>(
+        `[data-list-row-id="${targetId}"]:not([data-exiting]) [aria-controls]`,
+      );
+      if (next && next !== focused) moveRowFocus(next, focused);
+    };
+    listRowTransitions.set(list, handleTransition);
+    return () => {
+      if (listRowTransitions.get(list) === handleTransition) {
+        listRowTransitions.delete(list);
+      }
+    };
+  }, [virtualizer, visibility]);
 
   // The open row stays in view in its list: when it opens (a click, J/K,
   // the next row after a move or an Undo), when it first arrives in a list
@@ -1680,6 +1917,14 @@ export function ListPane<Row extends { id: number }>(props: {
       return;
     const focused = document.activeElement;
     const inList = focused instanceof HTMLElement && list.contains(focused);
+    if (
+      inList &&
+      focused.hasAttribute("aria-controls") &&
+      focused.closest("[data-list-row-id]")?.getAttribute("data-list-row-id") ===
+        String(props.activeId)
+    ) {
+      return;
+    }
     // A focused row that left the list drops focus to the page.
     const dropped =
       (focused === null || focused === document.body) && rowFocused.current;
@@ -1837,7 +2082,7 @@ export function ListPane<Row extends { id: number }>(props: {
         // height of its own: about five rows, never one. Under a details
         // sheet the list has the whole height instead.
         className={cn(
-          "group/list surface-panel-shell relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) split:h-full",
+          "group/list surface-panel-shell relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) [contain:layout_style] split:h-full",
           props.fillStacked
             ? "h-full"
             : "stacked:h-[min(36rem,75vh)] stacked:shrink-0",
@@ -2067,7 +2312,11 @@ export function ListPane<Row extends { id: number }>(props: {
               <ul
                 aria-busy={showSkeleton || undefined}
                 aria-label={props.label}
-                className={jobFinderListRegionClassName}
+                className={
+                  drawWindow && !showSkeleton
+                    ? LIST_REGION_WINDOWED_CLASS
+                    : jobFinderListRegionClassName
+                }
                 data-list-collapsing={
                   exiting.length > 0 || motion.size > 0 ? "" : undefined
                 }
@@ -2104,7 +2353,7 @@ export function ListPane<Row extends { id: number }>(props: {
                   </LoadingPlaceholder>
                 ) : drawWindow ? (
                   <>
-                    {windowItems.map((item) => {
+                    {drawnWindowItems.map((item) => {
                       const row = rows[item.index];
                       if (!row) return null;
                       return (

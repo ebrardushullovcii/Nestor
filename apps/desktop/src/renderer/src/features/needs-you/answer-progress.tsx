@@ -20,6 +20,7 @@ export type AnswerFollowUp = {
 
 type Props = {
   recipients: readonly AnswerRecipient[];
+  compact?: boolean;
   onDismiss?: () => void;
   onLeave?: () => void;
 };
@@ -36,7 +37,7 @@ export function AnswerProgress(props: Props) {
   return <Updates {...props} />;
 }
 
-function Updates({ recipients, onLeave, onDismiss }: Props) {
+function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
   const navigate = useNavigate();
   const [latest, setLatest] = useState<{
     recipients: Props["recipients"];
@@ -121,10 +122,13 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
     ({ row }) => row?.state === "queued" && !row.resumeApprovalRequired,
   ).length;
   const resumedCount = applications.filter((item) => item.resumed).length;
+  // Leave room for unanswered questions. The full progress list stays
+  // available in place, and opens by default once the inbox is clear.
+  const rowLimit = compact ? 1 : PROGRESS_ROWS_SHOWN;
   const hidden = expanded
     ? 0
-    : Math.max(0, applications.length - PROGRESS_ROWS_SHOWN);
-  const shownRows = hidden ? applications.slice(0, PROGRESS_ROWS_SHOWN) : applications;
+    : Math.max(0, applications.length - rowLimit);
+  const shownRows = hidden ? applications.slice(0, rowLimit) : applications;
   return (
     <section
       data-answer-progress
@@ -223,8 +227,9 @@ function Updates({ recipients, onLeave, onDismiss }: Props) {
           })}
         </ul>
       )}
-      {rows && applications.length > PROGRESS_ROWS_SHOWN ? (
+      {rows && applications.length > rowLimit ? (
         <Button
+          aria-expanded={expanded}
           className="justify-self-start"
           onClick={() => setExpanded(!expanded)}
           size="sm"

@@ -590,8 +590,11 @@ export function JobFinderShell({
       {
         id: "review-queue",
         label: "Shortlisted",
-        // The screen's "To review" tab; approved resumes are its other tab.
-        count: toDestinationBadgeCount(stageCounts?.shortlisted ?? 0),
+        // Unapproved shortlisted jobs still waiting for review (excluding ones
+        // already handed off to Apply unless Aggressive approval is due).
+        count: toDestinationBadgeCount(
+          stageCounts?.shortlistedToReview ?? stageCounts?.shortlisted ?? 0,
+        ),
         countKind: "inventory",
         countNoun: "to review",
         countScoped: true,

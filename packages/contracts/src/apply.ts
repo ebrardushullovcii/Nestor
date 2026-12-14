@@ -1006,7 +1006,7 @@ export type ApplicationAttachmentReceiptMode = z.infer<
 export const ApplicationAttachmentReceiptSchema = z
   .object({
     mode: ApplicationAttachmentReceiptModeSchema,
-    /** Selected stored resume label when submitting via a stored-profile choice control. */
+    /** Stored résumé selected on the site or shown in the job's submission preview. */
     selectedResumeLabel: NonEmptyStringSchema.optional(),
     /** Whether any file input (`<input type="file">`) was observed on the application route. */
     fileInputObserved: z.boolean().optional(),

@@ -20,6 +20,8 @@ export const AI_MODEL_NOT_CONFIGURED_MESSAGE =
  */
 export interface ActivitySearch {
   id: string;
+  /** A suspended search keeps its running record for recovery. */
+  aiAccessPaused?: boolean;
   state: "running" | "done" | "stopped" | "failed";
   startedAt: string;
   finishedAt: string | null;
@@ -45,6 +47,8 @@ export interface ActivityResume {
   failure?: ResumeFailure;
   /** True when an Aggressive draft is ready and requires personal approval before applying. */
   needsApproval?: boolean;
+  /** The job uses the person's imported resume file as it is: nothing is written. */
+  original?: boolean;
 }
 
 export interface ActivityApplication {
@@ -54,6 +58,8 @@ export interface ActivityApplication {
   company: string;
   state: ApplicationWorkState;
   receiptCheckPending?: boolean;
+  /** True only while a worker is investigating this pending receipt. */
+  receiptCheckRunning?: boolean;
   at: string;
   error: string | null;
 }
@@ -74,7 +80,7 @@ export interface ActivityMove {
 }
 
 export interface ActivityFeed {
-  /** Newest first: running ones, then those finished in the last day. */
+  /** Active workers first, then queued work and recent results. */
   searches: ActivitySearch[];
   resumes: ActivityResume[];
   applications: ActivityApplication[];
@@ -82,8 +88,16 @@ export interface ActivityFeed {
   moves: ActivityMove[];
   /** Everything running now, beyond the rows listed: the button's count. */
   running: number;
+  /** Active receipt checks interrupted immediately on disconnect. */
+  offlineHeld?: number;
+  /** Queued rows beyond the Activity preview, still visible in the full lists. */
+  moreQueuedApplications?: number;
+  moreQueuedResumes?: number;
+  aiAccessPaused?: boolean;
+  applyPaused?: boolean;
   /** Some queued work is waiting for Nestor to restart. */
   requestRejected?: boolean;
 }
 
 export const ACTIVITY_FEED_CHANNEL = "activity:feed";
+export const ACTIVITY_CHANGED_CHANNEL = "activity:changed";

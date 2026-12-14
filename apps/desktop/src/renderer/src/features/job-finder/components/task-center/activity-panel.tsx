@@ -7,6 +7,7 @@ import { useToast } from "@renderer/components/ui/toast";
 import { StatusBadge } from "../status-badge";
 import { readActivityFeedNow } from "../../lib/use-activity-feed";
 import { useDeviceOffline } from "../../lib/use-device-offline";
+import { JOB_FINDER_ROUTE_PATHS } from "../../lib/job-finder-route-hrefs";
 import {
   describeMove,
   describeMovedOn,
@@ -191,7 +192,10 @@ export function ActivityPanel(props: {
     ) : (
       <ActivityPanelSkeleton />
     );
-  const { running, finished } = toActivityItems(props.feed, offline);
+  const { running, waiting, finished } = toActivityItems(props.feed, offline);
+  const { moreQueuedApplications = 0, moreQueuedResumes = 0 } = props.feed;
+  const waitingCount =
+    waiting.length + moreQueuedApplications + moreQueuedResumes;
   const visibleFinished = finished.filter((item) => !clearedIds.has(item.id));
   const open = (item: ActivityItem) => props.onOpen(item.href);
 
@@ -219,12 +223,9 @@ export function ActivityPanel(props: {
           {NESTOR_REQUEST_REJECTED_MESSAGE}
         </p>
       ) : null}
-      <section
-        aria-label={props.feed.requestRejected ? "Current work" : "Running now"}
-        className="grid gap-2"
-      >
+      <section aria-label="Running now" className="grid gap-2">
         <h3 className="text-(length:--text-tiny) tracking-(--tracking-label) text-foreground-muted">
-          {props.feed.requestRejected ? "Current work" : "Running now"}
+          Running now
         </h3>
         {running.length === 0 ? (
           <p className="text-(length:--text-small) text-foreground-soft">
@@ -239,6 +240,38 @@ export function ActivityPanel(props: {
           </ul>
         )}
       </section>
+      {waitingCount > 0 ? (
+        <section aria-label="Waiting" className="grid gap-2">
+          <h3 className="text-(length:--text-tiny) tracking-(--tracking-label) text-foreground-muted">
+            Waiting · {waitingCount.toLocaleString()}
+          </h3>
+          <ul className="grid divide-y divide-(--surface-panel-border)">
+            {waiting.map((item) => (
+              <ActivityRow item={item} key={item.id} onOpen={open} />
+            ))}
+          </ul>
+          {moreQueuedApplications > 0 ? (
+            <Button
+              onClick={() => props.onOpen(JOB_FINDER_ROUTE_PATHS.applications)}
+              size="compact"
+              type="button"
+              variant="ghost"
+            >
+              See {moreQueuedApplications.toLocaleString()} more in Applications
+            </Button>
+          ) : null}
+          {moreQueuedResumes > 0 ? (
+            <Button
+              onClick={() => props.onOpen(JOB_FINDER_ROUTE_PATHS.reviewQueue)}
+              size="compact"
+              type="button"
+              variant="ghost"
+            >
+              See {moreQueuedResumes.toLocaleString()} more in Shortlisted
+            </Button>
+          ) : null}
+        </section>
+      ) : null}
       {visibleFinished.length > 0 ? (
         <section aria-label="Finished in the last day" className="grid gap-2">
           <div className="flex items-center justify-between gap-2">

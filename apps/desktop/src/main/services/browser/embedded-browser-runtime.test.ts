@@ -17,6 +17,112 @@ import {
 } from "./embedded-browser-runtime";
 import { describeApplicationPreparationProgress } from "@nestor/job-finder";
 
+describe("embedded task pages", () => {
+  test.each(["task", "unclaimed", null, "takeover"])(
+    "parks only the exact live claim and forwards browser cancellation (%s)",
+    async (identity) => {
+      const url = "https://site.test/account";
+      const label = "Review account";
+      const signal = new AbortController().signal;
+      const host = new AbortController();
+      const page = { isClosed: () => false } as Page;
+      const claim = vi.fn();
+      const parkTab = vi.fn();
+      const showTab = vi.fn(() => true);
+      const command = vi.fn();
+      const listAgentCredentials = vi.fn(() =>
+        Promise.resolve({
+          credentials: [],
+          available: true,
+          message: "",
+        }),
+      );
+      const runAutomation: EmbeddedBrowser["runAutomation"] = (
+        title,
+        parent,
+        work,
+        options,
+      ) => {
+        expect(title).toBe(label);
+        expect(parent).toBe(signal);
+        expect(options).toEqual({ cleanupOnFinish: true });
+        return work(host.signal, vi.fn(), claim, () =>
+          Promise.resolve(["task", "popup"]),
+        );
+      };
+      const runtime = withEmbeddedBrowserActivity(
+        {
+          ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+          async withTaskPage(options, run) {
+            const adapter = options.host!;
+            await adapter.onAutomationPage!(page);
+            await adapter.listSavedCredentials!(url);
+            const result = await run(
+              {} as Parameters<typeof run>[0],
+              options.signal,
+            );
+            return {
+              value: result.value,
+              tabId: result.keepOpen ? await adapter.parkPage(page) : null,
+            };
+          },
+        },
+        {
+          runAutomation,
+          getState: () => ({
+            tabs: [
+              { id: "unclaimed", url },
+              { id: "task", url },
+              { id: "popup", url: "https://site.test/step" },
+            ],
+          }),
+          identifyAutomationPage: (candidate: Page) => {
+            expect(candidate).toBe(page);
+            if (identity === "takeover") {
+              host.abort();
+              return Promise.resolve("task");
+            }
+            return Promise.resolve(identity);
+          },
+          listAgentCredentials,
+          parkTab,
+          showTab,
+          command,
+        } as unknown as EmbeddedBrowser,
+      );
+      const pending = runtime.withTaskPage!(
+        { url, label, signal },
+        (_, received) => {
+          expect(received).toBe(host.signal);
+          return Promise.resolve({ value: 42, keepOpen: true });
+        },
+      );
+      if (identity === "takeover") {
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      } else {
+        const result = await pending;
+        expect(result).toEqual({
+          value: 42,
+          tabId: identity === "task" ? "task" : null,
+        });
+        if (result.tabId) {
+          await runtime.openSession("target_site", { tabId: result.tabId });
+          expect(showTab).toHaveBeenCalledWith("task");
+          expect(command).not.toHaveBeenCalled();
+        }
+      }
+      expect(claim).toHaveBeenCalledWith(page);
+      expect(listAgentCredentials).toHaveBeenCalledWith("task");
+      if (identity === "task")
+        expect(parkTab).toHaveBeenCalledWith(
+          "task",
+          expect.objectContaining({ kind: "user_action", title: label }),
+        );
+      else expect(parkTab).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("withEmbeddedBrowserActivity", () => {
   test.each([
     {

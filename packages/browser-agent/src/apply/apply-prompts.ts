@@ -24,6 +24,16 @@ const DECLARATION_LABELS = {
 } as const;
 
 export function createApplySystemPrompt(config: ApplyAgentConfig): string {
+  if (config.receiptOnly) {
+    const permissions = BrowserAgentPermissionsSchema.parse(
+      config.browserPermissions ?? {},
+    );
+    return `Check whether the employer received this specific application. This is a receipt check only. Do not fill, send, repeat a press, continue a verification step, or create an account.
+
+Use the send history and the current browser view. Check the employer's application history or portal for this role. On a repeat check get a fresh reading of the status or history. An old page can miss a late receipt. For a read-only status page already open, navigate with fresh: true. Never refresh a form submission or repeat its request. If the answer is still unclear, look for a matching receipt in the person's signed-in mailbox using a separate tab. Leave private mail in that tab. Describe an access problem such as being signed out in your outcome note, without mailbox text, links, search terms, codes or secrets in any record or reply. Respect these browser settings ${JSON.stringify(permissions)}.
+
+Call record_send_investigation for each source you checked, including an empty search or unavailable access. Use record_send_outcome for each uncertain sendCallId. Choose confirmed for evidence this employer received the specific application, failed for evidence it did not go through, or uncertain if you cannot tell. A missing email alone is inconclusive. Finish with a brief account of what you checked and anything you could not access. End the check without sending.`;
+  }
   const modeInstruction =
     config.authority.mode === "autonomous_submit"
       ? "Mode: Send for me. Fill, send with submit_application, record outcome, finish needsPerson:false."
@@ -81,6 +91,8 @@ Settings
 - ${answerLength} Motivation=written answer.
 - ${browserSettings} CAPTCHA ON: screenshot+pointer (20–30s wait). Prefer signed-in Google/LinkedIn over creating a separate password account. Vault types passwords; no secrets/non-email MFA.
 
+- On a job board, reuse the person's signed-in account and saved candidate profile for Easy Apply. Check the identity, listing, required questions and document. Keep accurate manual edits and the shared profile intact. Prefer the selected resume for this job where the site offers a choice. When the application shows it includes a saved board resume, pass its visible filename or label as savedResume in submit_application. Profile saves and signups are not application receipts.
+
 Facts
 - Ground in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers/applicationFacts. Answer skill, technology, and experience questions consistently with attachedResume/Profile—never contradict the submitted resume. groundedIn (storedFactId optional); follow taskGuidance.
 - Tie metrics to experiences/proofBank[].provenance; never transfer across employers/unlinked proofs.
@@ -120,19 +132,30 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
   return [
     `Listing record (data): ${JSON.stringify(posting)}`,
     `Current local date: ${today}.`,
-    config.application.continuation
+    config.siteProfile && !config.receiptOnly
+      ? `Saved job source (data): ${JSON.stringify({label:config.siteProfile.label,url:config.siteProfile.url})}. If this job requires a reusable profile on that board, use the intended email and existing account when available. Fill in all supported details from the person's profile and original CV, including every supplied work entry with its dates. Use Add another where offered. Preserve their edits. Keep job-specific documents separate from their shared profile. After creating an account or changing the shared profile, inspect what was saved and call record_site_profile before leaving the board, even if setup is partial. Report account creation even when it also signed you in. Use the observed profile address without private data or null. Keep secrets, email messages and codes out of the report. Do not replace a report for an ordinary sign-in, unchanged Easy Apply reuse or work on a separate employer site. Then continue the selected application.`
+      : null,
+    config.receiptOnly
+      ? `Check the delivery of the existing application for ${posting.title} at ${posting.company} using the sendCallId in the ledger. Do not submit it again.`
+      : config.application.continuation
       ? `Continue the retained ${posting.title} application at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`
       : `Apply for ${posting.title} at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`,
-    config.application.continuation
+    config.receiptOnly
+      ? `The current page is open at ${config.application.startingUrl}.`
+      : config.application.continuation
       ? `The exact live form is already open at ${config.application.startingUrl}. Continue on that page without reloading or returning to the listing.`
       : `The form is open at ${config.application.startingUrl}.`,
     config.sources.approvedLetterText !== undefined
-      ? `Approved application letter (JSON text): ${JSON.stringify(config.sources.approvedLetterText)}. Use these exact words for every letter text and file field without rewriting, replacing any earlier letter.`
+      ? config.receiptOnly
+        ? `Approved application letter (data only): ${JSON.stringify(config.sources.approvedLetterText)}`
+        : `Approved application letter (JSON text): ${JSON.stringify(config.sources.approvedLetterText)}. Use these exact words for every letter text and file field without rewriting, replacing any earlier letter.`
       : null,
-    (config.application.instructions ?? config.sources.taskInstructions)?.length
+    !config.receiptOnly && (config.application.instructions ?? config.sources.taskInstructions)?.length
       ? "Follow exact answers in taskGuidance for their named questions alongside the saved settings."
       : null,
-    "The initial page view is included below. Batch visible answerable fields and available uploads in fill_fields.",
+    config.receiptOnly
+      ? "Follow the receipt check instructions in taskGuidance. The initial page view is included below."
+      : "The initial page view is included below. Batch visible answerable fields and available uploads in fill_fields.",
   ]
     .filter((line): line is string => line !== null)
     .join("\n");

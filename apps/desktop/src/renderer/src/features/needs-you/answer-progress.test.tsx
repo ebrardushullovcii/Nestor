@@ -30,7 +30,7 @@ function Destination() {
     </output>
   );
 }
-function mount(roles: AnswerRecipient[], read: ReturnType<typeof vi.fn>) {
+function mount(roles: AnswerRecipient[], read: ReturnType<typeof vi.fn>, compact = false) {
   let listen: ((change: JobChange) => void) | undefined;
   const stop = vi.fn();
   const run = vi.fn();
@@ -51,7 +51,7 @@ function mount(roles: AnswerRecipient[], read: ReturnType<typeof vi.fn>) {
   const view = render(
     <MemoryRouter>
       <Destination />
-      <AnswerProgress recipients={roles} onLeave={leave} />
+      <AnswerProgress recipients={roles} onLeave={leave} compact={compact} />
     </MemoryRouter>,
   );
   const change = (ids: number[] | null) =>
@@ -181,6 +181,20 @@ it("reads all recipients in batches without one details request per answer", asy
   );
   expect(read).toHaveBeenCalledTimes(2);
   expect(read).toHaveBeenLastCalledWith({ jobIds: [301] });
+});
+
+it("leaves room for outstanding questions and still exposes every update", async () => {
+  const roles = [first, other];
+  const read = vi.fn().mockResolvedValue(roles.map((role) => ({
+    ...role, attempt: 1, state: "submitted", submittedAt: new Date().toISOString(),
+  })));
+  mount(roles, read, true);
+  const list = await screen.findByRole("list");
+  expect(list.querySelectorAll("li")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Show all 2" }));
+  expect(list.querySelectorAll("li")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+  expect(list.querySelectorAll("li")).toHaveLength(1);
 });
 
 it("shows every progress row in the page flow, never cut off in a small scroll box", async () => {

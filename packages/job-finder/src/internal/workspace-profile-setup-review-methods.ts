@@ -245,7 +245,12 @@ export function createWorkspaceProfileSetupReviewMethods(input: {
         },
       );
 
-      nextProfile = mergedImportResult.profile;
+      // Confirm applies a saved suggestion. It did not read the source again
+      // and must not advance its analysis date or change its provenance.
+      nextProfile = {
+        ...mergedImportResult.profile,
+        baseResume: nextProfile.baseResume,
+      };
       nextSearchPreferences = mergedImportResult.searchPreferences;
     }
 

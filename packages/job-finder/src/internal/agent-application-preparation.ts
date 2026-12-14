@@ -162,6 +162,7 @@ export interface AgentApplicationPreparationInput {
   saveAttemptProgress?: Parameters<
     typeof runApplyAgent
   >[0]["saveAttemptProgress"];
+  siteProfile?: Parameters<typeof runApplyAgent>[0]["siteProfile"];
   saveSendObservation?: Parameters<
     typeof runApplyAgent
   >[0]["saveSendObservation"];
@@ -744,6 +745,7 @@ export async function runAgentApplicationPreparation(
     priorWaitingSend: input.priorWaitingSend,
     readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
     saveAttemptProgress: input.saveAttemptProgress,
+    siteProfile: input.siteProfile,
     saveSendObservation: input.saveSendObservation,
     ...(input.replay ? { replay: input.replay } : {}),
     ...(input.initialUnansweredPickerQuestions
@@ -1177,6 +1179,7 @@ export function createApplyFormPreparer(input: {
   priorWaitingSend?: AgentApplicationPreparationInput["priorWaitingSend"];
   readPriorSiteSendOutcomes?: AgentApplicationPreparationInput["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: AgentApplicationPreparationInput["saveAttemptProgress"];
+  siteProfile?: AgentApplicationPreparationInput["siteProfile"];
   saveSendObservation?: AgentApplicationPreparationInput["saveSendObservation"];
   replay?: AgentApplicationPreparationInput["replay"];
   initialUnansweredPickerQuestions?: AgentApplicationPreparationInput["initialUnansweredPickerQuestions"];
@@ -1300,6 +1303,7 @@ export function createApplyFormPreparer(input: {
           priorWaitingSend: input.priorWaitingSend,
           readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
           saveAttemptProgress: input.saveAttemptProgress,
+          siteProfile: input.siteProfile,
           saveSendObservation: input.saveSendObservation,
           ...(input.initialUnansweredPickerQuestions
             ? {

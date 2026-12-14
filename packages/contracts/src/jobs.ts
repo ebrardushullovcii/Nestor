@@ -36,6 +36,13 @@ export const JobStageCountsSchema = z.object({
   found: z.number().int().nonnegative(),
   hidden: z.number().int().nonnegative(),
   shortlisted: z.number().int().nonnegative(),
+  /**
+   * Subset of `shortlisted` not already handed off to Apply (queued, running,
+   * held in Needs you, ready to send, waiting on AI access, awaiting a receipt
+   * check / uncertain send, or closed), keeping unapproved Aggressive resumes
+   * awaiting approval. Omitted when equal to `shortlisted`.
+   */
+  shortlistedToReview: z.number().int().nonnegative().optional(),
   resume: z.number().int().nonnegative(),
   applied: z.number().int().nonnegative(),
 });

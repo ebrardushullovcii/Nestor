@@ -573,13 +573,15 @@ function UncertainSendsCard(props: {
       if (!result.checked) {
         if (!options.silentToast) {
           showToast({
-            title:
-              "This application had already moved on. Check it in Applications.",
+            title: result.summary
+              ? "Couldn’t finish the receipt check."
+              : "This application had already moved on. Check it in Applications.",
+            ...(result.summary ? { description: result.summary } : {}),
             tone: "warning",
           });
         }
         props.onRefresh();
-        return "skipped";
+        return result.summary ? "error" : "skipped";
       }
       if (result.outcome === "submitted") {
         props.onSettled(id);
@@ -710,9 +712,9 @@ function UncertainSendsCard(props: {
           </h2>
           {showReceipts ? (
           <p className="text-xs text-foreground-soft">
-            Check your email and the employer site with AI, or mark what you
-            verified. Each answer covers all unconfirmed sends for that
-            application. Checking won’t send it again.
+            Ask AI to look for a receipt, or mark what you verified. Each
+            answer covers all unconfirmed sends for that application.
+            Checking won’t send it again.
           </p>
           ) : null}
         </div>
@@ -779,6 +781,10 @@ function UncertainSendsCard(props: {
           const rowBusy = settling?.id === row.id;
           const rowChecking = checkingId === row.id;
           const finding = findings[row.id];
+          const checkDescription = unclearReceiptCheck(
+            row.receiptCheck,
+            row.receiptCheckInterruption,
+          );
           return (
             <li
               key={row.id}
@@ -788,9 +794,9 @@ function UncertainSendsCard(props: {
                 props.answered.has(row.id) ? row.id : undefined
               }
             >
-              <div className="grid min-w-0 flex-1 gap-0.5">
+              <div className="grid min-w-0 flex-[1_1_16rem] gap-0.5">
                 <span
-                  className="truncate text-sm text-foreground"
+                  className="break-words text-sm font-medium text-foreground"
                   title={itemLabel}
                 >
                   {itemLabel}
@@ -809,9 +815,14 @@ function UncertainSendsCard(props: {
                     )}
                   </span>
                 ) : null}
-                {row.receiptCheck && !finding ? (
+                {checkDescription && !finding ? (
                   <span className="text-xs text-foreground-soft">
-                    {unclearReceiptCheck(row.receiptCheck)}
+                    {checkDescription}
+                  </span>
+                ) : null}
+                {row.receiptCheckNote && !finding && !row.receiptCheckInterruption ? (
+                  <span className="break-words text-xs text-foreground-soft">
+                    AI’s note: {row.receiptCheckNote}
                   </span>
                 ) : null}
                 {finding ? (
@@ -1652,6 +1663,7 @@ function NeedsYouList(props: NeedsViewProps) {
           {tab === "tasks" && (
             <AnswerProgress
               recipients={queues.progress}
+              compact={list.total > 0 || uncertainCount > 0 || accountNeeds.length > 0}
               onDismiss={() => props.followUp.dismiss(queues.progress)}
             />
           )}

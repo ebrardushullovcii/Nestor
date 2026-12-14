@@ -81,6 +81,11 @@ export interface AddedColumn {
 /** Columns added to tables after their release, in the order they came. */
 export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   {
+    table: "application_receipt_checks",
+    column: "interruption",
+    definition: "TEXT CHECK(interruption IN ('stopped','failed'))",
+  },
+  {
     table: "applications",
     column: "posting_closed",
     definition: "INTEGER NOT NULL DEFAULT 0",
@@ -347,6 +352,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   { table: "job_sites", column: "batch_id", definition: "TEXT" },
   { table: "job_sites", column: "added_reason", definition: "TEXT" },
   { table: "job_sites", column: "added_request_summary", definition: "TEXT" },
+  { table: "job_sites", column: "site_profile_json", definition: "TEXT" },
   // Employer scope and reset semantics for site_quota_cooldowns.
   {
     table: "site_quota_cooldowns",

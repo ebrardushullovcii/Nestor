@@ -1,4 +1,5 @@
 import {
+  AI_ACCESS_MESSAGES,
   JobDetailSchema,
   JobFilterSchema,
   JobListQuerySchema,
@@ -1379,4 +1380,140 @@ it("searchPalette matches FTS5 listJobs exactly across selective, broad ASCII, u
     .searchPalette("Engineer", 50)
     .find((row) => row.id === resumeId);
   expect(resumeMatch?.applicationState).toBe("needs_you");
+});
+
+it("excludes shortlisted jobs already handled by Apply from shortlistedToReview while keeping valid review work", () => {
+  const store = open();
+  const [directId, reviewId, aggressiveId] = store.saveFoundJobs({
+    searchId: "s-review",
+    jobs: [found(1), found(2), found(3)],
+  }).added;
+  expect(directId).toBeDefined();
+  expect(reviewId).toBeDefined();
+  expect(aggressiveId).toBeDefined();
+  store.moveJobs({
+    selection: { ids: [directId!, reviewId!, aggressiveId!] },
+    to: "shortlisted",
+  });
+
+  const now = Date.now();
+  store
+    .sql(
+      `INSERT INTO resumes (job_id, level, state, updated_at)
+       VALUES (?, 'original', 'ready', ?), (?, 'original', 'ready', ?), (?, 'aggressive', 'ready', ?)`,
+    )
+    .run(directId!, now, reviewId!, now, aggressiveId!, now);
+
+  // Before Apply starts, every shortlisted job is still to review.
+  expect(store.stageCounts()).toEqual({
+    found: 0,
+    hidden: 0,
+    shortlisted: 3,
+    resume: 0,
+    applied: 0,
+  });
+
+  // Apply starts on directId (unapproved Original), while reviewId stays unapplied
+  // and aggressiveId awaits mandatory Aggressive resume approval.
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+       VALUES (?, 'autonomous_submit', 'running', ?, ?)`,
+    )
+    .run(directId!, now, now);
+  expect(store.stageCounts()).toEqual({
+    found: 0,
+    hidden: 0,
+    shortlisted: 3,
+    shortlistedToReview: 2,
+    resume: 0,
+    applied: 0,
+  });
+
+  // Held in Needs you, Ready to send, Uncertain (with and without receipt check),
+  // AI access wait, and legacy blocked rows stay out of shortlistedToReview.
+  for (const update of [
+    ["needs_you", null, null, 0],
+    ["ready", null, null, 0],
+    ["uncertain", null, null, 0],
+    ["failed", null, AI_ACCESS_MESSAGES.authentication, 0],
+    ["failed", "blocked", "Security check", 0],
+    ["stopped", null, null, 1],
+  ] as const) {
+    store
+      .sql(
+        `UPDATE applications
+         SET state = ?, disposition = ?, error = ?, posting_closed = ?, updated_at = ?
+         WHERE job_id = ?`,
+      )
+      .run(update[0], update[1], update[2], update[3], now + 1, directId!);
+    expect(store.stageCounts()).toMatchObject({
+      shortlisted: 3,
+      shortlistedToReview: 2,
+    });
+  }
+
+  // Pending automatic receipt check on directId is also excluded.
+  store
+    .sql(
+      `UPDATE applications SET state = 'uncertain', disposition = NULL, error = NULL, posting_closed = 0, attempt = 1
+       WHERE job_id = ?`,
+    )
+    .run(directId!);
+  const appId = (
+    store
+      .sql("SELECT id FROM applications WHERE job_id = ?")
+      .get(directId!) as { id: number }
+  ).id;
+  store
+    .sql(
+      `INSERT INTO application_receipt_checks (application_id, attempt, interruption)
+       VALUES (?, 1, NULL)`,
+    )
+    .run(appId);
+  expect(store.stageCounts()).toMatchObject({
+    shortlisted: 3,
+    shortlistedToReview: 2,
+  });
+
+  // An Aggressive resume held in queued or needs_you specifically for approval
+  // remains valid review work.
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+       VALUES (?, 'autonomous_submit', 'needs_you', ?, ?)`,
+    )
+    .run(aggressiveId!, now, now);
+  expect(store.stageCounts()).toMatchObject({
+    shortlisted: 3,
+    shortlistedToReview: 2,
+  });
+
+  // Stopping or failing (ordinary error) puts directId back in review.
+  for (const state of ["stopped", "failed"] as const) {
+    store
+      .sql(
+        `UPDATE applications SET state = ?, disposition = NULL, error = 'Timed out', posting_closed = 0
+         WHERE job_id = ?`,
+      )
+      .run(state, directId!);
+    const counts = store.stageCounts();
+    expect(counts.shortlisted).toBe(3);
+    expect(counts.shortlistedToReview).toBeUndefined();
+  }
+
+  // When every shortlisted job is handled by Apply, shortlistedToReview drops to 0
+  // while the stage count stays accurate for the Shortlisted tab list.
+  store.moveJobs({ selection: { ids: [reviewId!, aggressiveId!] }, to: "found" });
+  store
+    .sql(`UPDATE applications SET state = 'needs_you', error = NULL WHERE job_id = ?`)
+    .run(directId!);
+  expect(store.stageCounts()).toEqual({
+    found: 2,
+    hidden: 0,
+    shortlisted: 1,
+    shortlistedToReview: 0,
+    resume: 0,
+    applied: 0,
+  });
 });

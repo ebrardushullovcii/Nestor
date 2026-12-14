@@ -4814,6 +4814,30 @@ test("repeated activity keeps each checkpoint and references the exact first det
   expect(later.detail).toBe(detail);
 });
 
+test.each(["finish","record_send_outcome"] as const)(
+  "%s resolves the original submit tool call to its ledger ID even after another press",
+  async (via) => {
+    const input = config(page());
+    input.authority.mode = "autonomous_submit";
+    input.submitApplication = vi.fn(({callId})=>Promise.resolve({
+      sendCallId: `ledger-${callId}`, outcome: "outcome_uncertain" as const,
+      content: "The site still shows the form.",
+    }));
+    input.recordSendOutcome = vi.fn(()=>Promise.resolve({recorded:true,content:"Noted"}));
+    const report = {sendCallId:"press-b",outcome:"confirmed",evidence:"Receipt for this role."};
+    await runApplyAgent(input,model([
+      {name:"submit_application",id:"press-a",args:{ref:"a0"}},
+      {name:"record_send_outcome",args:{sendCallId:"press-a",outcome:"failed",evidence:"Form validation failed."}},
+      {name:"submit_application",id:"press-b",args:{ref:"a0"}},
+      ...(via==="finish" ? [{name:"finish",args:{reason:"Application received.",sendOutcome:report}}] :
+         [{name:"record_send_outcome",args:report},done]),
+    ]));
+    expect(vi.mocked(input.recordSendOutcome).mock.calls.map(([call])=>[call.sendCallId,call.outcome])).toEqual([
+      ["ledger-press-a","failed"],["ledger-press-b","confirmed"]
+    ]);
+  },
+);
+
 test("an append-only transcript repeats unsettled send facts on fresh form observations and stops once settled", async () => {
   const input = config(page());
   input.authority.mode = "autonomous_submit";
@@ -10115,6 +10139,13 @@ test("receiptOnly check refuses waiting outcome, fresh submit_application, and v
   const receipts = latest
     .filter((message) => message.role === "tool")
     .map((message) => String(message.content));
+  const directions = latest.map((message) => message.content).join("\n");
+  expect(directions).toContain("This is a receipt check only");
+  expect(directions).toContain("confirmed, failed, or uncertain");
+  expect(directions).toContain("Finish without sending or retrying");
+  expect(directions).not.toContain("before a new submit_application decision");
+  expect(directions).not.toContain("Batch visible answerable fields");
+  expect(directions).not.toContain("Fill, send with submit_application");
   expect(receipts[0]).toContain("Verification-only check cannot arm");
   expect(receipts[1]).toContain("Verification-only check");
   expect(receipts[2]).toContain("Verification-only check");
@@ -10448,7 +10479,7 @@ test.each(["pending", "accepted"] as const)(
       ...file,
       label: "Candidate resume",
       kind: "resume",
-      loadBytes: () => Promise.resolve(bytes[index]!),
+      loadBytes: () => Promise.resolve(bytes[index]),
     }));
     input.hands.clickElement = () => {
       source.controls = [second];
@@ -10457,7 +10488,7 @@ test.each(["pending", "accepted"] as const)(
       return Promise.resolve({ ok: true, observedValue: "Continue" });
     };
     input.hands.uploadFile = (_ref, file) => {
-      const target = source.controls[0]!;
+      const target = source.controls[0];
       const pending = target === second && network === "pending";
       target.upload = {
         fileName: file.name,
@@ -10479,9 +10510,9 @@ test.each(["pending", "accepted"] as const)(
     const index = network === "accepted" ? 1 : 0;
     expect(second.upload?.network).toBe(network);
     expect(result.reviewAttachments).toMatchObject([{
-      documentId: files[index]!.id,
-      fileName: files[index]!.fileName,
-      savedSha256: createHash("sha256").update(bytes[index]!).digest("hex"),
+      documentId: files[index].id,
+      fileName: files[index].fileName,
+      savedSha256: createHash("sha256").update(bytes[index]).digest("hex"),
     }]);
   },
 );
@@ -19366,6 +19397,54 @@ test("employer auxiliary tab keeps verified PDF receipt when a failed send is re
       origin: "https://job-boards.ats-example.test",
     }),
   ]);
+});
+
+test("Apply records a reusable profile before Send and distinguishes a saved board résumé from a fresh upload", async () => {
+  const save = vi.fn(() => true);
+  const source = page({
+    url: "https://example.test/profile/review?from=jobs",
+    controls: [],
+    bodyText: "Saved profile and CV attached to this application: Candidate.pdf",
+  });
+  const input = config(source, {
+    siteProfile: { label: "Job board", url:"https://example.test/", save },
+    submitApplication: vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>((_decision, snapshot) => {
+      expect(save).toHaveBeenCalledOnce();
+      expect(snapshot?.review.attachmentReceipt).toEqual({
+        mode: "stored_profile", selectedResumeLabel: "Candidate.pdf",
+        uploadsAttempted: 0, fileInputObserved: false,
+      });
+      return Promise.resolve({outcome:"submitted" as const,sendCallId:"sent",content:"Submitted."});
+    }),
+  });
+  input.authority.mode="autonomous_submit";
+  const report = {account:"created", profile:"saved", resume:"uploaded",
+    summary:"Your shared profile is ready.", updatedFields:["Work history","Resume"], remaining:[],
+    profileUrl:"https://example.test/profile/review#cv"};
+  const client=model([
+    {name:"record_site_profile",args:report},
+    {name:"submit_application",id:"sent",args:{ref:"a0",savedResume:"Candidate.pdf"}},
+    done,
+  ]);
+  const result = await runApplyAgent(input,client);
+  expect(save).toHaveBeenCalledExactlyOnceWith({...report,profileUrl:"https://example.test/profile/review"});
+  expect(input.submitApplication).toHaveBeenCalledOnce();
+  expect(result.attachmentReceipt).toMatchObject({mode:"stored_profile",selectedResumeLabel:"Candidate.pdf"});
+  expect(result.reviewAttachments).toEqual([]);
+  const prompt=JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[0]);
+  expect(prompt).toContain("record_site_profile");
+  expect(prompt).toContain("every supplied work entry");
+});
+
+test("a partial Apply report cannot retain an unvisited link or cause a send", async () => {
+  const save=vi.fn(()=>true);
+  const submitApplication=vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>();
+  const input=config(page(),{siteProfile:{label:"Board",url:"https://example.test/",save},submitApplication});
+  const report={account:"signed_in",profile:"partial",resume:"not_uploaded",summary:"Missing phone.",
+    updatedFields:[],remaining:["Phone"],profileUrl:"https://example.test/profile/unseen"};
+  await runApplyAgent(input,model([{name:"record_site_profile",args:report},done]));
+  expect(save).toHaveBeenCalledExactlyOnceWith({...report,profileUrl:null});
+  expect(submitApplication).not.toHaveBeenCalled();
 });
 
 test("records distinct attachmentReceipt modes for stored-profile resume choice vs no-file-input quick apply", async () => {

@@ -154,6 +154,7 @@ type Row = {
   state: ApplicationRow["state"];
   resume_approval_required: number;
   receipt_check_pending: number;
+  receipt_check_interruption: "stopped" | "failed" | null;
   attempt: number;
   queued_at: number;
   updated_at: number;
@@ -164,6 +165,8 @@ type Row = {
 const COLUMNS = `a.id, a.job_id, a.mode, j.title, j.company, j.location, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state,
   a.attempt, a.queued_at, a.updated_at, a.submitted_at, a.error,
   ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
+  CASE WHEN a.state = 'uncertain' THEN (SELECT interruption FROM application_receipt_checks
+    WHERE application_id=a.id AND attempt=a.attempt) END AS receipt_check_interruption,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
 // Match the detail view's empty-review evidence without loading a resume or
@@ -188,6 +191,9 @@ function toRow(row: Row): ApplicationRow {
     location: row.location,
     state: row.state,
     ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+    ...(row.receipt_check_interruption
+      ? { receiptCheckInterruption: row.receipt_check_interruption }
+      : {}),
     ...(row.resume_approval_required ? { resumeApprovalRequired: true } : {}),
     attempt: row.attempt,
     queuedAt: toIso(row.queued_at),
@@ -954,24 +960,34 @@ export function createApplicationStore(store: JobStore) {
     },
 
     hasPendingReceiptCheck(): boolean {
+      // An idle queue should never scan the person's past unconfirmed sends.
       return !!sql(`SELECT 1 FROM application_receipt_checks c
-        JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
-        WHERE a.state='uncertain' LIMIT 1`).get();
+        CROSS JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
+        WHERE c.interruption IS NULL AND a.state='uncertain' LIMIT 1`).get();
     },
 
     pendingReceiptChecks(): ApplicationRow[] {
       return (sql(`SELECT ${COLUMNS} FROM application_receipt_checks c
         JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
-        JOIN jobs j ON j.id=a.job_id WHERE a.state='uncertain'
+        JOIN jobs j ON j.id=a.job_id WHERE c.interruption IS NULL AND a.state='uncertain'
         ORDER BY a.updated_at, a.id`).all() as Row[]).map(toRow);
     },
 
-    finishReceiptCheck(id: number, attempt: number): boolean {
+    finishReceiptCheck(
+      id: number,
+      attempt: number,
+      interruption?: "stopped" | "failed",
+    ): boolean {
       return store.transaction(() => {
-        const removed = sql(`DELETE FROM application_receipt_checks
-          WHERE application_id=? AND attempt=?`).run(id, attempt);
-        if (removed.changes) changed([getApplication(id)!.jobId]);
-        return Boolean(removed.changes);
+        const update = interruption
+          ? sql(`UPDATE application_receipt_checks SET interruption=?
+              WHERE application_id=? AND attempt=? AND interruption IS NULL`).run(
+              interruption, id, attempt,
+            )
+          : sql(`DELETE FROM application_receipt_checks
+              WHERE application_id=? AND attempt=?`).run(id, attempt);
+        if (update.changes) changed([getApplication(id)!.jobId]);
+        return Boolean(update.changes);
       });
     },
 
@@ -2362,10 +2378,13 @@ export function createApplicationStore(store: JobStore) {
         rows: page.map((row) => {
           const review = reviews?.get(row.id);
           if (review?.uncertainCount) {
-            const receiptCheck = review.receipt?.evidence.find((entry) => entry.receiptCheck)?.receiptCheck;
+            const finding = review.receipt?.evidence.find((entry) => entry.receiptCheck);
             return {
               ...toRow(row), uncertainSendCount: review.uncertainCount,
-              ...(receiptCheck ? { receiptCheck } : {}),
+              ...(finding?.receiptCheck ? {
+                receiptCheck: finding.receiptCheck,
+                receiptCheckNote: finding.summary,
+              } : {}),
             };
           }
           return row.ready_review === "empty" ||

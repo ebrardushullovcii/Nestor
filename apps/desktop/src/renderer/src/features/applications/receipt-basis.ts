@@ -4,24 +4,62 @@ import { formatDate } from "@renderer/features/job-finder/lib/format-date";
 type Receipt = NonNullable<ApplicationDetails["receipt"]>;
 type Evidence = Receipt["evidence"][number];
 
-/** Name only channels the model recorded, never a tab it merely visited. */
+/** Visiting a tab or finding it inaccessible says nothing about delivery. */
+function checkedChannels(check: ReceiptCheck) {
+  return new Set(
+    check.investigations
+      .filter(({ result }) => result !== "visited" && result !== "unavailable")
+      .map(({ channel }) => channel),
+  );
+}
+
 export function receiptCheckSource(check: ReceiptCheck): string {
-  const channels = new Set(check.investigations.map((entry) => entry.channel));
+  const channels = checkedChannels(check);
   const mailbox = channels.has("mailbox");
   const employer = channels.has("employer_site");
   const source = employer && mailbox
     ? "the employer’s site and your mailbox"
     : employer
       ? "the employer’s site"
-      : mailbox
-        ? "your mailbox"
-        : null;
+      : null;
   const who = check.automatic ? "Automatic receipt check" : "Receipt check";
-  return source ? `${who} on ${source}` : who;
+  if (source) return `${who} on ${source}`;
+  return mailbox ? `${who} in your mailbox` : who;
 }
 
-export function unclearReceiptCheck(check: ReceiptCheck): string {
-  return `${receiptCheckSource(check)} couldn’t confirm delivery.`;
+export function unavailableReceiptSources(check: ReceiptCheck): string {
+  const checked = checkedChannels(check);
+  const unavailable = new Set(
+    check.investigations
+      .filter(({ channel, result }) => result === "unavailable" && !checked.has(channel))
+      .map(({ channel }) => channel),
+  );
+  return [
+    unavailable.has("employer_site") && "The employer’s site was unavailable.",
+    unavailable.has("mailbox") && "Nestor couldn’t access your mailbox.",
+  ].filter(Boolean).join(" ");
+}
+
+export function unclearReceiptCheck(
+  check?: ReceiptCheck,
+  interruption?: ApplicationDetails["application"]["receiptCheckInterruption"],
+): string | null {
+  if (interruption === "stopped")
+    return "You stopped the automatic receipt check. Delivery is still unknown.";
+  if (interruption === "failed")
+    return "Nestor couldn’t finish the automatic receipt check. Delivery is still unknown.";
+  if (!check) return null;
+  const channels = checkedChannels(check);
+  const unavailable = unavailableReceiptSources(check);
+  const mailboxUnrecorded = !check.investigations.some(
+    ({ channel, result }) => channel === "mailbox" && result !== "visited",
+  );
+  return [
+    `${receiptCheckSource(check)} couldn’t confirm delivery.`,
+    unavailable,
+    channels.has("employer_site") && mailboxUnrecorded && "No mailbox check was recorded.",
+    channels.size === 0 && !unavailable && "No source was recorded.",
+  ].filter(Boolean).join(" ");
 }
 
 /** Reason the ledger gives a confirmation the person reopened for checking. */
@@ -74,8 +112,8 @@ export function isReopenedForCheck(receipt: Receipt): boolean {
 
 /**
  * Who recorded the outcome, for the receipt's timing line ("… Dec 13"). The
- * AI's and the browser's records say who recorded them, not where they
- * looked: the ledger does not store the page the AI read.
+ * AI's and the browser's records identify the author independently of the
+ * employer page that was open during a receipt check.
  */
 export function receiptCheckedBy(receipt: Receipt): string {
   switch (receiptBasis(receipt)) {
@@ -100,18 +138,28 @@ export function receiptCheckedBy(receipt: Receipt): string {
 }
 
 /**
- * The send destination an evidence entry was recorded against, without the
- * scheme: `host/path`. It is where the application was sent, not the page
- * the note was read from: the AI may have found its proof on a status page,
- * in a mailbox or on another site, and the ledger does not store which.
+ * Older evidence can carry either the form or the confirmation address.
+ * Display only the stored host and safe path for each address.
  */
-export function evidenceDestination(entry: Evidence): string {
-  const host = entry.destination.origin.replace(
+function formatAddress(destination: Evidence["destination"]): string {
+  const host = destination.origin.replace(
     /^[a-z][a-z0-9+.-]*:\/\//iu,
     "",
   );
-  const path = entry.destination.safePath;
+  const path = destination.safePath;
   return path && path !== "/" ? `${host}${path}` : host;
+}
+
+export function evidenceDestination(entry: Evidence): string {
+  return formatAddress(entry.destination);
+}
+
+export function receiptCheckPages(check: ReceiptCheck): string[] {
+  return [...new Set(check.investigations.flatMap(({ channel, result, observedPage }) =>
+    channel === "employer_site" && result !== "unavailable" && result !== "visited" && observedPage
+      ? [formatAddress(observedPage)]
+      : [],
+  ))];
 }
 
 /**
@@ -129,8 +177,7 @@ export function hasRecordedChecker(receipt: Receipt): boolean {
  * page note is a description of what was seen, not the employer speaking.
  * A note on the person's answer or reopen is Nestor's wording of what they
  * chose, not their own words; only text they typed is "Your note", and the
- * caller says when that is what it shows. No label names a page: the entry's
- * destination is where the application was sent (`evidenceDestination`).
+ * caller says when that is what it shows. Labels do not infer a page.
  */
 export function evidenceSource(entry: Evidence, receipt: Receipt): string {
   switch (entry.kind) {

@@ -209,7 +209,10 @@ describe("what the model is told on ordinary questions", () => {
       "show the application record as well as answering",
     );
     expect(openInAppTool.description).toContain("or what was sent");
-    // The same-screen rule is unchanged.
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain(
+      "Screen already names its section, point it out there without calling open_in_app",
+    );
+    expect(openInAppTool.description).toContain("without reopening the section");
     expect(ASSISTANT_SYSTEM_PROMPT).toContain(
       "Questions (counts, values, status, yes/no, 'how do I', why, advice, 'what's on/which/list') get text only.",
     );

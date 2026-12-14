@@ -27,7 +27,7 @@ export function createRowUndo(
       table === "tracker"
         ? "job_id, status, status_at, status_change_id, archived_at"
         : table === "job_sites"
-          ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason, added_by, batch_id, added_reason, added_request_summary"
+          ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason, added_by, batch_id, added_reason, added_request_summary, site_profile_json"
           : "*";
     return (
       (store
@@ -52,13 +52,16 @@ export function createRowUndo(
       return { ...row, archived_at: null };
     }
     if (table === "job_sites" && !("added_by" in row)) {
-      return {
+      row = {
         ...row,
         added_by: "user",
         batch_id: null,
         added_reason: null,
         added_request_summary: null,
       };
+    }
+    if (table === "job_sites" && !("site_profile_json" in row)) {
+      return { ...row, site_profile_json: null };
     }
     return row;
   };
@@ -109,7 +112,8 @@ export function createRowUndo(
           const siteColumns =
             item.target.table === "job_sites" && before && after
               ? Object.keys(before).filter(
-                  (column) => before[column] !== after[column],
+                  (column) => before[column] !== after[column] ||
+                    (column === "site_profile_json" && before.url !== after.url),
                 )
               : null;
           // For job_sites inserts, compare only person-owned fields so automated
@@ -134,6 +138,15 @@ export function createRowUndo(
             continue;
           }
           const { table, ...key } = item.target;
+          // Restoring a removed or repointed source restores its report,
+          // but it cannot resume an interrupted external account action.
+          if (table === "job_sites" && before && (!after || before.url !== after.url) &&
+              typeof before.site_profile_json === "string") {
+            const state = JSON.parse(before.site_profile_json) as { status: string };
+            if (state.status === "running") {
+              before.site_profile_json = JSON.stringify({ ...state, status: "stopped" });
+            }
+          }
           if (
             table === "form_answers" &&
             item.before &&

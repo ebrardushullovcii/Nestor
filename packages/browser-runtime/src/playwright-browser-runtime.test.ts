@@ -34,6 +34,8 @@ import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 // machine that alone outran the first test's five seconds.
 beforeAll(async () => {
   await import("./playwright-browser-runtime");
+  // Keep the transform warm, but let the first selected test install its agent mock.
+  vi.resetModules();
 }, 60_000);
 
 test("navigation failures distinguish an unreachable site from a blocked browser", async () => {

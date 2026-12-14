@@ -221,4 +221,94 @@ describe("ListPane full-bleed scroll region and overlay scrollbar", () => {
     fireEvent(track, pointer("pointerup", 266));
     expect(track.hasAttribute("data-dragging")).toBe(false);
   });
+
+  it("defers syncKey layout reads to rAF when ResizeObserver is available and lets ResizeObserver cancel pending rAF work", () => {
+    let scrollReads = 0;
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.hasAttribute("data-list-scroll-region") ? 300 : 0;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.hasAttribute("data-list-scroll-region")) {
+          scrollReads += 1;
+          return 1300;
+        }
+        return 0;
+      },
+    );
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          resizeCallbacks.push(cb);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const cancelledFrames: number[] = [];
+    let nextFrameId = 1;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return nextFrameId++;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      cancelledFrames.push(id);
+    });
+
+    try {
+      const rows = makeRows(20);
+      const { rerender } = renderList({ rows });
+      // Initial mount with ResizeObserver schedules rAF instead of reading
+      // scrollHeight synchronously on commit.
+      expect(scrollReads).toBe(0);
+      expect(rafCallbacks.length).toBeGreaterThan(0);
+
+      // ResizeObserver firing cancels the pending rAF and updates thumb metrics.
+      for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
+      expect(scrollReads).toBe(1);
+      expect(cancelledFrames.length).toBeGreaterThan(0);
+      const thumb = document.querySelector<HTMLElement>(
+        "[data-list-scrollbar-thumb]",
+      )!;
+      expect(thumb.style.height).toBe("69px");
+
+      // Changing rows schedules rAF rather than synchronously reading layout.
+      scrollReads = 0;
+      rerender(
+        <ListPane
+          activeId={rows[1]!.id}
+          empty={<p>Empty</p>}
+          hasMore={false}
+          label="Test list"
+          loading={false}
+          onLoadMore={() => undefined}
+          onSelectionChange={() => undefined}
+          renderRow={(row, state) => (
+            <ListRowFrame
+              {...state}
+              id={row.id}
+              meta={row.meta}
+              onActivate={() => undefined}
+              onToggle={() => undefined}
+              title={row.title}
+            />
+          )}
+          rows={rows.slice(1)}
+          selectedCount={0}
+          selection={NO_SELECTION}
+          total={rows.length - 1}
+          totalCapped={false}
+        />,
+      );
+      expect(scrollReads).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

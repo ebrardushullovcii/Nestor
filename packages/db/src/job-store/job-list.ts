@@ -20,7 +20,10 @@ import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
 import { PREVIOUS_FIT_SCORE } from "./fit-history";
 import { rolePrefix, roleRangeEnd } from "./found-jobs";
 import { prepareReview, reviewConditions } from "./saved-job-review";
-import { shortlistCondition } from "./shortlist-status";
+import {
+  APPLICATION_HANDLING_SHORTLISTED_JOB,
+  shortlistCondition,
+} from "./shortlist-status";
 
 const WORK_MODE_BITS: Record<WorkMode, number> = {
   remote: 1,
@@ -280,6 +283,19 @@ export function readStageCounts(sql: Statements): JobStageCounts {
     n: number;
   }[]) {
     counts[row.stage] = row.n;
+  }
+  if (counts.shortlisted > 0) {
+    const { n: handledByApply } = sql(
+      `SELECT COUNT(*) AS n
+       FROM jobs j
+       JOIN applications a ON a.job_id = j.id
+       WHERE j.stage = 'shortlisted'
+         AND (${APPLICATION_HANDLING_SHORTLISTED_JOB})`,
+    ).get() as { n: number };
+    const toReview = Math.max(0, counts.shortlisted - handledByApply);
+    if (toReview !== counts.shortlisted) {
+      counts.shortlistedToReview = toReview;
+    }
   }
   return counts;
 }

@@ -21,6 +21,8 @@ import {
 } from "@nestor/job-finder/applications";
 import {
   createProfileService,
+  createSiteProfileService,
+  type SiteProfileService,
   type ProfileService,
 } from "@nestor/job-finder/profile-service";
 import type { createJobSearchRunner } from "./search-engine";
@@ -415,6 +417,7 @@ export interface JobFinderRuntime {
   documentManager: ReturnType<typeof createLocalJobFinderDocumentManager>;
   applicationService: ApplicationService;
   profileService: ProfileService;
+  siteProfiles: SiteProfileService;
 }
 
 async function createJobFinderRuntime(
@@ -674,6 +677,12 @@ async function createJobFinderRuntime(
     markRuntimeReady();
     throw error;
   }
+  const siteProfiles = createSiteProfileService({
+    store, repository, aiClient, browser: browserRuntime,
+    onExplicitUserStart: noteExplicitUserStart,
+    ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
+  });
+  activeSiteProfiles = siteProfiles;
   return {
     repository,
     aiClient,
@@ -682,10 +691,12 @@ async function createJobFinderRuntime(
     documentManager,
     applicationService,
     profileService,
+    siteProfiles,
   };
 }
 
 let runtimePromise: Promise<JobFinderRuntime> | undefined;
+let activeSiteProfiles: SiteProfileService | undefined;
 let overrideEnv: Partial<NodeJS.ProcessEnv> | null = null;
 let closing = false;
 let stopWatchingApplyActivity: (() => void) | null = null;
@@ -731,6 +742,8 @@ export function beginJobFinderShutdown(): void {
   // synchronously before any async teardown or browser target disposal runs.
   stopDailyRunScheduler();
   beginJobSearchShutdown();
+  activeSiteProfiles?.shutdown();
+  activeSiteProfiles = undefined;
   stopApplicationService();
   stopResumeService();
 }

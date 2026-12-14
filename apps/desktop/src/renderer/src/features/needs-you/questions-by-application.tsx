@@ -171,6 +171,7 @@ export function QuestionsByApplication({
     <div data-needs-by-application className="grid min-w-0 gap-4 pb-16">
       <AnswerProgress
         recipients={followUp.recipients}
+        compact={roles.length > 0}
         onDismiss={() => followUp.dismiss(followUp.recipients)}
       />
       {error || failure ? (

@@ -86,6 +86,16 @@ export const APPLICATION_AWAITS_AI = `(a.state = 'failed' AND a.disposition IS N
 export const APPLICATION_IN_PROGRESS_OR_CLOSED = `(a.posting_closed=1 OR a.state IN ('queued','running','submitting','uncertain','ready','needs_you')
   OR ${APPLICATION_AWAITS_AI})`;
 
+/**
+ * Shortlisted (`stage = 'shortlisted'`) jobs already handed off to Apply
+ * (queued, running, submitting, held in Needs you, ready to send, waiting on
+ * AI access, awaiting a receipt check / uncertain send, or closed), excluding
+ * unapproved Aggressive resumes that still require the person's review.
+ */
+export const APPLICATION_HANDLING_SHORTLISTED_JOB = `(${APPLICATION_IN_PROGRESS_OR_CLOSED}
+  OR (a.state = 'failed' AND a.disposition = 'blocked'))
+  AND NOT (a.posting_closed = 0 AND (${APPLICATION_AWAITS_APPROVAL}))`;
+
 /** A stop the person or their assistant made is an ordinary cancellation. */
 const PERSON_STOP_REASONS_SQL = Object.values(APPLICATION_STOP_REASONS)
   .map((reason) => `'${reason.replaceAll("'", "''")}'`)

@@ -47,6 +47,7 @@ import {
   SetJobSitesEnabledInputSchema,
   type AddJobSitesResult,
   type JobSite,
+  type JobSiteProfileState,
   type JobSitePage,
 } from "./job-sites";
 
@@ -152,8 +153,29 @@ export const JOB_COMMANDS = {
   get_site: {
     effect: "read",
     description:
-      "One job site with its address, preferences, health and saved guidance metadata.",
+      "One job site with its address, preferences, health, saved guidance and the latest account and candidate profile report.",
     input: z.object({ id: JobSiteSchema.shape.id }).strict(),
+  },
+  setup_site_profile: {
+    effect: "external",
+    description:
+      "Set up or update the person's candidate profile on a saved job site using their browser settings, saved facts and original resume. Can sign in or create a website account when requested. Starts work in the browser. Read get_site for the result. This does not apply to a job.",
+    input: z.object({ id: JobSiteSchema.shape.id }).strict(),
+  },
+  stop_site_profile: {
+    effect: "external",
+    description: "Stop an active job-site profile setup. Changes already saved on the site remain.",
+    input: z.object({ id: JobSiteSchema.shape.id }).strict(),
+  },
+  open_site_profile: {
+    effect: "external",
+    description: "Open the job site's account or profile page for the person to sign in or review it.",
+    input: z.object({ id: JobSiteSchema.shape.id }).strict(),
+  },
+  review_site_profile: {
+    effect: "local_write",
+    description: "Mark the specified site profile report reviewed when the person says they reviewed it.",
+    input: z.object({ id: JobSiteSchema.shape.id, reportedAt: z.string().datetime() }).strict(),
   },
   add_sites: {
     effect: "local_write",
@@ -357,6 +379,10 @@ export interface JobCommandOutputs extends ProfileCommandOutputs {
   };
   list_site_yield: JobSiteYieldPage;
   get_site: JobSite | null;
+  setup_site_profile: JobSiteProfileState;
+  stop_site_profile: boolean;
+  open_site_profile: boolean;
+  review_site_profile: boolean;
   add_sites: AddJobSitesResult & SiteChange;
   match_recommended_sites: {
     url: string;

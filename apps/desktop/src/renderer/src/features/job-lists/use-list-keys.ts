@@ -2,6 +2,8 @@ import { useContext, useEffect, useRef } from "react";
 
 import { KeptRouteVisibilityContext } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
+import { prepareListRowTransition } from "./list-pane";
+
 function isTyping(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -78,7 +80,10 @@ export function useListKeys(keys: ListKeys): void {
           Math.min(current.rows.length - 1, index + delta),
         );
         const row = current.rows[next];
-        if (row) current.setActiveId(row.id);
+        if (row && row.id !== current.activeId) {
+          prepareListRowTransition(row.id);
+          current.setActiveId(row.id);
+        }
         if (delta > 0 && next >= current.rows.length - 5) current.loadMore?.();
       };
       if (mod && key === "a") current.selectAll();

@@ -3,7 +3,7 @@ import { aiAccessWait } from "./ai-access-wait";
 import { classifyFailure } from "@renderer/features/job-finder/lib/describe-failure";
 
 export interface StructuredOutcomeCopy {
-  kind: "employer_refusal" | "software_error" | "person_not_sent" | "ai_access";
+  kind: "employer_refusal" | "software_error" | "person_not_sent" | "checked_not_sent" | "ai_access";
   /** Short badge label when distinct from the default work-state label. */
   badgeLabel?: string;
   cause: string;
@@ -40,6 +40,17 @@ export function describeStructuredFailure(
       cause: "Marked as not sent.",
       recovery:
         "Use Apply again or Apply by hand to start a new attempt, or Archive if you’re done with it.",
+    };
+  }
+  // A later investigation settles the original attempt. Its conclusion is
+  // more current than the transport error still recorded on the first click.
+  const finding = receipt?.evidence.find((entry) => entry.receiptCheck);
+  if (receipt?.outcome === "not_submitted" && finding) {
+    return {
+      kind: "checked_not_sent",
+      badgeLabel: "Not sent",
+      cause: finding.summary,
+      recovery: "Use Apply again or Apply by hand to start a new attempt.",
     };
   }
   if (siteQuotaReached) {

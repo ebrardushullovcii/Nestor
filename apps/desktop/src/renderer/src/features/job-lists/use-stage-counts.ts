@@ -40,7 +40,7 @@ export function useStageCounts(enabled = true): JobStageCounts | null {
     };
     void load();
     const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (affectsStageCounts(change)) void load();
+      if (affectsStageCounts(change) || change.cause === "settings") void load();
     });
     return () => {
       live = false;

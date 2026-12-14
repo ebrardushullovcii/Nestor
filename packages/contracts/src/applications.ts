@@ -135,8 +135,12 @@ export const ApplicationRowSchema = z.object({
   uncertainSendCount: z.number().int().positive().optional(),
   /** The original send awaits an automatic, verification-only receipt check. */
   receiptCheckPending: z.boolean().optional(),
+  /** Why automatic checking ended without a finding for this send. */
+  receiptCheckInterruption: z.enum(["stopped", "failed"]).optional(),
   /** Latest investigation shown on the unresolved delivery card. */
   receiptCheck: ReceiptCheckSchema.optional(),
+  /** The same retained outcome note shown in the application's send history. */
+  receiptCheckNote: z.string().optional(),
   attempt: z.number().int().nonnegative(),
   queuedAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,

@@ -1,4 +1,5 @@
 import { createProfileCommandHandlers } from "./profile-commands";
+import type { SiteProfileService } from "./site-profile-service";
 import { createSourceLeadReader } from "./source-leads";
 import {
   detectProviderKeyForUrl,
@@ -167,6 +168,7 @@ export function createJobCommandRunner(deps: {
   store: JobStore;
   /** Builds or returns the search runner; without it searches cannot start. */
   search?: () => Promise<JobSearchControl>;
+  siteProfiles?: () => Promise<Pick<SiteProfileService, "start" | "stop" | "open">>;
   /** The runner if it already exists, so status reads never start it. */
   currentSearch?: () => JobSearchControl | null;
   /** Resolved AI scorer model/provider metadata for cost preview disclosure. */
@@ -176,6 +178,8 @@ export function createJobCommandRunner(deps: {
 }): RunJobCommand {
   const { store } = deps;
   const sites = createJobSitesStore(store);
+  const siteProfiles = () => deps.siteProfiles?.() ??
+    Promise.reject(new Error("Open Job Finder to manage accounts on job sites."));
   const search = () =>
     deps.search?.() ??
     Promise.reject(new Error("Searching is not available here."));
@@ -374,6 +378,10 @@ export function createJobCommandRunner(deps: {
       };
     },
     get_site: ({ id }) => sites.get(id),
+    setup_site_profile: async ({ id }) => (await siteProfiles()).start(id),
+    stop_site_profile: async ({ id }) => (await siteProfiles()).stop(id),
+    open_site_profile: async ({ id }) => (await siteProfiles()).open(id),
+    review_site_profile: ({ id, reportedAt }) => sites.reviewSiteProfile(id, reportedAt),
     add_sites: (input) => ({ ...sites.add(input), ...sites.takeUndo() }),
     match_recommended_sites: ({ urls, examples }) => {
       const sitesByUrl = sites.matchRecommendations(

@@ -4,6 +4,11 @@ import {
   type ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
 import type { ProfileSection } from "../../lib/profile-screen-progress";
+import {
+  focusProfileRecord,
+  openProfileDisclosures,
+  profileRecordCardId,
+} from "./profile-record-focus";
 import { getJobFinderScrollBehavior } from "../../lib/job-finder-scroll-behavior";
 
 export interface ProfileImportSuggestionDestination {
@@ -50,18 +55,6 @@ const sectionDestination: Record<
     actionLabel: "Review in Preferences",
     section: "preferences",
   },
-};
-
-const recordPrefixBySection: Partial<
-  Record<ResumeImportFieldCandidateSummary["target"]["section"], string>
-> = {
-  experience: "experience-record",
-  education: "education-record",
-  certification: "certification-record",
-  project: "project-record",
-  link: "link-record",
-  language: "language-record",
-  proof_point: "proof-record",
 };
 
 const scalarFieldNameByTarget: Record<string, string> = {
@@ -159,27 +152,19 @@ function getExactTarget(
     );
   }
 
-  const recordPrefix = recordPrefixBySection[candidate.target.section];
-  const formRecordId = getImportSuggestionFormRecordId(candidate);
-  if (recordPrefix && formRecordId) {
-    const record = documentRef.getElementById(
-      `${recordPrefix}-${formRecordId}`,
+  // A review can point to the saved entry even when its original import
+  // candidate still carries a fresh id. Follow the Edit button's link first.
+  const linkedId = documentRef
+    .getElementById(`profile-import-review-${candidate.id}`)
+    ?.querySelector('button[aria-controls*="-record-"]')
+    ?.getAttribute("aria-controls");
+  const cardId =
+    linkedId ??
+    profileRecordCardId(
+      candidate.target.section,
+      getImportSuggestionFormRecordId(candidate),
     );
-
-    if (record instanceof HTMLDetailsElement) {
-      record.open = true;
-    }
-
-    return (
-      record?.querySelector<HTMLElement>("input, textarea, select") ??
-      record?.querySelector<HTMLElement>(
-        "button, summary, [tabindex]:not([tabindex='-1'])",
-      ) ??
-      record
-    );
-  }
-
-  return null;
+  return cardId ? documentRef.getElementById(cardId) : null;
 }
 
 export function focusProfileImportSuggestion(
@@ -197,11 +182,12 @@ export function focusProfileImportSuggestion(
     return false;
   }
 
-  const containingDetails = target.closest("details");
-  if (containingDetails instanceof HTMLDetailsElement) {
-    containingDetails.open = true;
+  if (target instanceof HTMLDetailsElement) {
+    focusProfileRecord(target, null);
+    return true;
   }
 
+  openProfileDisclosures(target);
   if (typeof target.scrollIntoView === "function") {
     target.scrollIntoView({
       behavior: getJobFinderScrollBehavior(documentRef.defaultView),

@@ -26,6 +26,7 @@ import {
 } from "@renderer/components/ui/card";
 import { ScrollArea } from "@renderer/components/ui/scroll-area";
 import { cn } from "@renderer/lib/cn";
+import { getReviewItemRecordCardId } from "./profile-setup-review-scroll-targets";
 import { profileSetupStepDefinitions } from "./profile-setup-steps";
 import { ProfileSetupImportErrorAlert } from "./profile-setup-import-error-alert";
 import { ResumeImportProgress } from "../resume-import-progress";
@@ -43,6 +44,7 @@ import {
   hasProfileSetupStepReadinessBlocker,
   isFinishBlockingReviewItem,
   isProfileSetupMissingFieldReviewItem,
+  isUnsavedRecordSuggestion,
   isProfileSetupPathStepComplete,
   type ProfileSetupPathStepReadiness,
   type ProfileSetupReviewItemDisplay,
@@ -874,6 +876,11 @@ export function ProfileSetupReviewQueueCard(props: {
                       {item.status === "pending" ? (
                         <div className="mt-3 flex flex-wrap gap-2">
                           <Button
+                            aria-controls={
+                              isUnsavedRecordSuggestion(item, props.profile)
+                                ? undefined
+                                : (getReviewItemRecordCardId(item) ?? undefined)
+                            }
                             aria-label={`${editActionLabel} ${itemCopy.label}`}
                             disabled={Boolean(props.actionsDisabledReason)}
                             onClick={() => props.onEditReviewItem(item)}

@@ -281,3 +281,19 @@ test("site research keeps home distinct from every preferred place and role", ()
   expect(prompt).toContain("Dublin");
   expect(prompt).not.toContain("find and add");
 });
+
+test("the selected site's detail offers its site account and profile setup above the fold", async () => {
+  createJobSitesStore(store).add({ text: "https://first.example.test/jobs" });
+  render(<ProfileJobSourcesTab {...props} />);
+  const card = await screen.findByTestId("site-account-card");
+  const detail = screen.getByRole("region", { name: "Site details" });
+  expect(detail.contains(card)).toBe(true);
+  expect(card.getAttribute("data-status")).toBe("none");
+  expect(
+    detail.querySelector("header")?.nextElementSibling?.firstElementChild,
+  ).toBe(card);
+  expect(
+    screen.getByRole("button", { name: "Set up with AI" }).getAttribute("type"),
+  ).toBe("button");
+  expect(screen.getByRole("button", { name: "Sign in yourself" })).toBeTruthy();
+});

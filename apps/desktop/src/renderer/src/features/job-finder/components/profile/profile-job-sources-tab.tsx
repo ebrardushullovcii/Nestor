@@ -71,9 +71,11 @@ import {
 import { SiteIcon } from "../site-icon";
 import { StatusBadge } from "../status-badge";
 import { formatSiteYieldRowLine } from "./profile-site-yield-card";
+import { describeSiteProfile } from "./profile-site-account-card";
 
 export function ProfileJobSourcesTab(
   props: SiteDebugActions & {
+    accountEmail?: string | null;
     requestedFilter?: string | null;
     sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
     assistantStarterContext?: FindJobSitesPromptContext | undefined;
@@ -286,9 +288,16 @@ export function ProfileJobSourcesTab(
                 const yieldLine = formatSiteYieldRowLine(
                   yieldBySiteId[String(row.id)],
                 );
-                const statusLine = yieldLine
-                  ? `${describeHealth(row.health)} · ${yieldLine}`
-                  : describeHealth(row.health);
+                const siteProfile = row.siteProfile
+                  ? describeSiteProfile(row.siteProfile).label
+                  : null;
+                const statusLine = [
+                  describeHealth(row.health),
+                  siteProfile,
+                  yieldLine,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <ListRowFrame
                     {...state}

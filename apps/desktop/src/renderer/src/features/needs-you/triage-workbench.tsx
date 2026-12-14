@@ -450,6 +450,7 @@ export function TriageWorkbench(props: {
       )}
       <AnswerProgress
         recipients={recipients}
+        compact={!empty || Boolean(props.notices)}
         onDismiss={() => props.followUp.dismiss(recipients)}
       />
       {props.notices}

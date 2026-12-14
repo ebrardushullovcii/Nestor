@@ -1,4 +1,5 @@
 import type {
+  AgentDiscoveryOptions,
   BrowserSessionRuntime,
   ExecuteApplicationFlowInput,
   OpenBrowserSessionOptions,
@@ -24,7 +25,11 @@ import {
 } from "@nestor/browser-runtime";
 import { describeApplicationPreparationProgress } from "@nestor/job-finder/application-preparation-progress";
 import { browserDisplayUrl } from "./browser-navigation";
-import type { EmbeddedBrowser } from "./embedded-browser";
+import type {
+  ClaimAutomationPage,
+  ClaimedAutomationTabs,
+  EmbeddedBrowser,
+} from "./embedded-browser";
 import { canReclaimWaitingForm } from "./waiting-form-memory";
 
 // The same read the runtime runs through Playwright, run directly in one tab.
@@ -223,6 +228,48 @@ export function withEmbeddedBrowserActivity(
     );
   };
 
+  const pageHost = (
+    claimPage: ClaimAutomationPage,
+    claimedTabs: ClaimedAutomationTabs,
+    onTab?: (tabId: string) => void,
+  ) =>
+    ({
+      onAutomationPage: async (page) => {
+        claimPage(page);
+        const tabs = await claimedTabs();
+        if (onTab && tabs[0]) {
+          onTab(tabs[0]);
+          onTab = undefined;
+        }
+      },
+      prepareBrowserCredentials: (url) =>
+        prepareOwnedCredentials(claimedTabs, url),
+      generateAccountCredential: (input) =>
+        generateOwnedAccount(claimedTabs, input),
+      resolveAccountCredential: (input) =>
+        resolveOwnedAccount(claimedTabs, input),
+      listAccountDrafts: async (url) => {
+        const tab = await ownedTab(claimedTabs, url);
+        return tab ? browser.listAccountDrafts(tab.id) : missingTab;
+      },
+      fillAccountDraft: async ({ url, target, credentialId }) => {
+        const tab = await ownedTab(claimedTabs, url);
+        return tab
+          ? browser.fillAccountDraft(tab.id, credentialId, target)
+          : false;
+      },
+      listSavedCredentials: async (url) => {
+        const tab = await ownedTab(claimedTabs, url);
+        return tab ? browser.listAgentCredentials(tab.id) : missingTab;
+      },
+      fillSavedCredential: async ({ url, target, credentialId }) => {
+        const tab = await ownedTab(claimedTabs, url);
+        return tab
+          ? browser.fillAgentCredential(tab.id, credentialId, target)
+          : false;
+      },
+    }) satisfies Partial<AgentDiscoveryOptions>;
+
   if (
     runtime.forgetClosedApplicationPage ||
     runtime.clearApplicationPageRecovery
@@ -369,6 +416,46 @@ export function withEmbeddedBrowserActivity(
   };
   return {
     ...runtime,
+    ...(runtime.withTaskPage
+      ? ({
+          withTaskPage: (options, run) =>
+            browser.runAutomation(
+              options.label,
+              options.signal,
+              (signal, updateActivity, claimPage, claimedTabs) =>
+                runtime.withTaskPage!(
+                  {
+                    ...options,
+                    signal,
+                    host: {
+                      ...pageHost(claimPage, claimedTabs, options.onTab),
+                      onWaitingForBrowserTab: () =>
+                        updateActivity(
+                          "Browser tab limit reached · Waiting for a free tab",
+                        ),
+                      parkPage: async (page) => {
+                        // A popup or an auxiliary tab may be the last claim.
+                        // Ask the bridge for this Page's exact native identity.
+                        const tabId = await browser.identifyAutomationPage(page);
+                        if (!tabId || !(await claimedTabs()).includes(tabId))
+                          return null;
+                        signal.throwIfAborted();
+                        if (page.isClosed()) return null;
+                        browser.parkTab(tabId, {
+                          kind: "user_action",
+                          title: options.label,
+                          detail: "Review or continue in this tab.",
+                        });
+                        return tabId;
+                      },
+                    },
+                  },
+                  run,
+                ),
+              { cleanupOnFinish: true },
+            ),
+        } satisfies Partial<BrowserSessionRuntime>)
+      : {}),
     ...(runtime.readRenderedPage
       ? {
           readRenderedPage: (url, options) =>
@@ -654,7 +741,7 @@ export function withEmbeddedBrowserActivity(
     },
     executeApplicationFlow: (source, input, options) =>
       browser.runAutomation(
-        "Preparing application",
+        input.activityLabel ?? "Preparing application",
         options?.signal,
         (signal, updateActivity, claimPage, claimedTabs) => {
           let retainedFailure = false;
@@ -764,7 +851,8 @@ export function withEmbeddedBrowserActivity(
                     },
                     onProgress: (progress) =>
                       updateActivity(
-                        `Preparing application: ${describeApplicationPreparationProgress(progress.note)}`,
+                        input.activityLabel ??
+                          `Preparing application: ${describeApplicationPreparationProgress(progress.note)}`,
                       ),
                   }),
               },
@@ -846,48 +934,9 @@ export function withEmbeddedBrowserActivity(
                 );
                 return runtime.runAgentDiscovery!(source, {
                   ...options,
-                  prepareBrowserCredentials: (url) =>
-                    prepareOwnedCredentials(claimedTabs, url),
-                  generateAccountCredential: (input) =>
-                    generateOwnedAccount(claimedTabs, input),
-                  resolveAccountCredential: (input) =>
-                    resolveOwnedAccount(claimedTabs, input),
-                  listAccountDrafts: async (url) => {
-                    const tab = await ownedTab(claimedTabs, url);
-                    return tab ? browser.listAccountDrafts(tab.id) : missingTab;
-                  },
-                  fillAccountDraft: async ({ url, target, credentialId }) => {
-                    const tab = await ownedTab(claimedTabs, url);
-                    return tab
-                      ? browser.fillAccountDraft(tab.id, credentialId, target)
-                      : false;
-                  },
-                  listSavedCredentials: async (url) => {
-                    const tab = await ownedTab(claimedTabs, url);
-                    return tab
-                      ? browser.listAgentCredentials(tab.id)
-                      : missingTab;
-                  },
-                  fillSavedCredential: async ({
-                    url,
-                    target,
-                    credentialId,
-                  }) => {
-                    const tab = await ownedTab(claimedTabs, url);
-                    return tab
-                      ? browser.fillAgentCredential(
-                          tab.id,
-                          credentialId,
-                          target,
-                        )
-                      : false;
-                  },
+                  ...pageHost(claimPage, claimedTabs),
                   protectedPages,
                   signal,
-                  onAutomationPage: async (page) => {
-                    claimPage(page);
-                    await claimedTabs();
-                  },
                   onWaitingForBrowserTab: () => {
                     _updateActivity(
                       "Browser tab limit reached · Waiting for a free tab",

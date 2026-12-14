@@ -1040,6 +1040,7 @@ describe("legacy state startup reconciliation", () => {
         found: 0,
         hidden: 2,
         shortlisted: 1,
+        shortlistedToReview: 0,
         resume: 0,
         applied: 1,
       });

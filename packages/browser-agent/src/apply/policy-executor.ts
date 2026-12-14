@@ -1078,7 +1078,9 @@ export async function executeApplyProposal(
         : proposal.tool === "follow_link"
           ? await config.hands.followLink(proposal.ref)
           : proposal.tool === "navigate"
-            ? await config.hands.navigate(proposal.url)
+            ? proposal.fresh
+              ? await config.hands.navigate(proposal.url, { fresh: true })
+              : await config.hands.navigate(proposal.url)
             : await config.hands.goBack();
     if (proposal.tool === "click") {
       const written = result as ApplyWriteResult;

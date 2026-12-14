@@ -373,7 +373,10 @@ export function ProfileExperienceTab({
                       {...register(`records.experiences.${index}.location`)}
                     />
                   </Field>
-                  <fieldset className="grid min-w-0 gap-(--gap-field)">
+                  <fieldset
+                    className="grid min-w-0 gap-(--gap-field)"
+                    id={buildExperienceFieldId(entry.id, "work-mode")}
+                  >
                     {/* Same casing as the field labels beside it. */}
                     <legend className="text-(length:--text-field-label) font-medium tracking-(--tracking-label) text-muted-foreground">
                       Work mode at this job

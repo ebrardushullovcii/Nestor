@@ -43,6 +43,7 @@ import type {
   CandidateReusableAnswer,
   CoverLetterPreference,
   JobDetail,
+  JobSiteProfileReport,
   JobSearchPreferences,
   NeedsYouTask,
   RawApplyPage,
@@ -373,7 +374,7 @@ export interface ApplyPageHands {
   fillSavedCredential?: ApplyRawPageHands["fillSavedCredential"];
   clickAuthorizedFormAction?: ApplyRawPageHands["clickAuthorizedFormAction"];
   observe: () => Promise<ApplyFormObservation>;
-  navigate: (url: string) => Promise<ApplyNavigationResult>;
+  navigate: ApplyRawPageHands["navigate"];
   clickElement: (
     ref: string,
     options?: { applicationSend: boolean },
@@ -724,7 +725,7 @@ export type ApplyProposal =
   | { tool: "observe" }
   | { tool: "inspect_pickers"; refs: string[]; query?: string }
   | { tool: "read_text"; ref?: string }
-  | { tool: "navigate"; url: string; reason?: string }
+  | { tool: "navigate"; url: string; reason?: string; fresh?: boolean }
   | { tool: "follow_link"; ref: string; reason?: string }
   | { tool: "click"; ref: string; reason?: string }
   | {
@@ -757,7 +758,7 @@ export type ApplyProposal =
   | { tool: "scroll"; direction: "down" | "up" | "top" | "bottom" }
   | { tool: "wait"; milliseconds: number }
   | { tool: "go_back" }
-  | { tool: "submit_application"; ref: string }
+  | { tool: "submit_application"; ref: string; savedResume?: string }
   | {
       tool: "finish";
       outcome?: "declined";
@@ -911,6 +912,13 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   saveAttemptProgress?:
     | ((progress: ApplicationAttemptProgress) => void)
     | undefined;
+  /** The saved job board associated with this listing, which can differ from
+   * the employer hosting the actual application. */
+  siteProfile?: {
+    label: string;
+    url: string;
+    save: (report: JobSiteProfileReport) => boolean;
+  } | undefined;
   saveSendObservation?:
     | ((
         sendCallId: string,

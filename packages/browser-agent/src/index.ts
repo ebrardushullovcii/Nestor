@@ -69,6 +69,10 @@ export {
 
 export * from "./apply";
 export {
+  runSiteProfileAgent,
+  type SiteProfileAgentInput,
+} from "./site-profile-agent";
+export {
   createPageTools,
   type PageTools,
   type PageToolPolicy,

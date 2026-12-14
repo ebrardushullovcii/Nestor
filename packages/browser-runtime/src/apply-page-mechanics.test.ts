@@ -1174,6 +1174,33 @@ describe("reading the choices of lists the page draws itself", () => {
     await page.close();
   }, 60_000);
 
+  test("a fresh read of the same address sees a late receipt without repeating a POST", async () => {
+    const page = await browser.newPage();
+    const methods: string[] = [];
+    try {
+      await page.route("https://jobs.example.test/**", (route) => {
+        const method = route.request().method();
+        methods.push(method);
+        return route.fulfill({
+          contentType: "text/html",
+          body: method === "POST" ? "Not available yet" : "Application received",
+        });
+      });
+      const url = "https://jobs.example.test/status";
+      await page.setContent(`<form method="post" action="${url}"><button>Send</button></form>`);
+      await Promise.all([page.waitForURL(url), page.locator("button").click()]);
+      const mechanics = createPlaywrightApplyPageMechanics(page);
+      expect(await page.locator("body").innerText()).toBe("Not available yet");
+      await mechanics.navigate(url);
+      expect(methods).toEqual(["POST"]);
+      expect(await mechanics.navigate(url, { fresh: true })).toMatchObject({ok:true});
+      expect(await page.locator("body").innerText()).toBe("Application received");
+      expect(methods).toEqual(["POST", "GET"]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   test("reads a progress bar and notices a marker added after an earlier read", async () => {
     const page = await browser.newPage();
     try {

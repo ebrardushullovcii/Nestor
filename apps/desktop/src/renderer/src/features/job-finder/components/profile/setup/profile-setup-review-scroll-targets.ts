@@ -1,3 +1,4 @@
+import { profileRecordCardId } from "../profile-record-focus";
 import {
   getReviewItemFormRecordId,
   type ProfileSetupReviewItem,
@@ -294,66 +295,36 @@ export function getReviewItemScrollTargetId(
     }
   }
 
-  if (item.target.domain === "experience") {
-    // An unsaved suggestion is drafted under its own row id.
-    const formRecordId = getReviewItemFormRecordId(item);
-    if (formRecordId) {
-      return `experience-record-${formRecordId}-${inferExperienceField(item)}`;
-    }
-
-    // A missing-record item has no role field to focus. Bring the empty
-    // Work history section (and its Add experience action) into view instead.
-    return "profile-setup-experience";
+  const cardId = getReviewItemRecordCardId(item);
+  if (!cardId) {
+    // Missing work history has an Add experience action instead of a role.
+    return item.target.domain === "experience"
+      ? "profile-setup-experience"
+      : null;
   }
-
-  if (item.target.domain === "education") {
-    const formRecordId = getReviewItemFormRecordId(item);
-    if (formRecordId) {
-      return `education-record-${formRecordId}-${inferEducationField(item)}`;
-    }
-  }
-
-  if (item.target.domain === "certification" && item.target.recordId) {
-    return `certification-record-${item.target.recordId}-${inferCertificationField(item)}`;
-  }
-
-  if (item.target.domain === "project" && item.target.recordId) {
-    return `project-record-${item.target.recordId}-${inferProjectField(item)}`;
-  }
-
-  if (item.target.domain === "link" && item.target.recordId) {
-    return `link-record-${item.target.recordId}-${inferLinkField(item)}`;
-  }
-
-  if (item.target.domain === "language" && item.target.recordId) {
-    return `language-record-${item.target.recordId}-${inferLanguageField(item)}`;
-  }
-
-  if (item.target.domain === "proof_point" && item.target.recordId) {
-    return `proof-record-${item.target.recordId}-${inferProofField(item)}`;
-  }
-
-  return null;
-}
-
-/**
- * Where to land when the exact field is not on the page: the record's card,
- * then its section. A suggestion merged into a saved record has no row of
- * its own, and some inferred fields (work mode) have no single input.
- */
-export function getReviewItemScrollFallbackTargetIds(
-  item: ProfileSetupReviewItem,
-): string[] {
-  const formRecordId = getReviewItemFormRecordId(item);
   switch (item.target.domain) {
     case "experience":
-      return [
-        ...(formRecordId ? [`experience-record-${formRecordId}`] : []),
-        "profile-setup-experience",
-      ];
+      return `${cardId}-${inferExperienceField(item)}`;
     case "education":
-      return formRecordId ? [`education-record-${formRecordId}`] : [];
+      return `${cardId}-${inferEducationField(item)}`;
+    case "certification":
+      return `${cardId}-${inferCertificationField(item)}`;
+    case "project":
+      return `${cardId}-${inferProjectField(item)}`;
+    case "link":
+      return `${cardId}-${inferLinkField(item)}`;
+    case "language":
+      return `${cardId}-${inferLanguageField(item)}`;
+    case "proof_point":
+      return `${cardId}-${inferProofField(item)}`;
     default:
-      return [];
+      return null;
   }
+}
+
+export function getReviewItemRecordCardId(item: ProfileSetupReviewItem) {
+  return profileRecordCardId(
+    item.target.domain,
+    getReviewItemFormRecordId(item),
+  );
 }

@@ -1016,6 +1016,24 @@ describe("Applications", () => {
     expect(window.nestor.jobFinder.checkUncertainSend).not.toHaveBeenCalled();
   });
 
+  it.each(["person", "nestor"])("a queued receipt check explains paused AI access for %s", async (owner) => {
+    const jobId = ids[1]!;
+    applyWrites(jobId, "state = 'uncertain', attempt = 1");
+    const apps = createApplicationStore(store);
+    const [row] = apps.forJobs([jobId]);
+    apps.scheduleReceiptCheck(row!.id, 1);
+    Object.assign(window.nestor, {
+      needsYou: { aiAccount: { list: () => Promise.resolve([{ owner, reason: "funding" }]) } },
+    });
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    await screen.findByText(/receipt check is waiting for AI access/);
+    for (const name of ["Open AI settings", "Check AI account"]) {
+      expect(!!screen.queryByRole("button", {name})).toBe(owner === "person");
+    }
+    expect(screen.queryByRole("button", {name:/Check with AI|Apply again/})).toBeNull();
+    expect(screen.getByRole("button", {name:"Stop check"})).toBeTruthy();
+  });
+
   it("hides an uncertain employer form even when saved as the original listing or a sighting", async () => {
     const id = ids[1]!;
     pageUrl = "https://board.example.test/jobs/2";
@@ -3634,6 +3652,9 @@ describe("the ACTION NEEDED line on an application", () => {
     ).toBeTruthy();
 
     expect(screen.queryByText(/no file upload was requested/i)).toBeNull();
+    expect(screen.getByText("Saved résumé used on the site")).toBeTruthy();
+    expect(screen.getByText(/the two files may differ/i)).toBeTruthy();
+    expect(screen.queryByText(/no PDF upload recorded/i)).toBeNull();
   });
 });
 

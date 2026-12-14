@@ -167,7 +167,7 @@ export function reviewQueue(sql: Statements) {
   // Keep the original uncertainty for deduplication and the send history.
   // Only the person's work queue waits for the automatic check to finish.
   const pending = new Set(
-    sql("SELECT application_id FROM application_receipt_checks")
+    sql("SELECT application_id FROM application_receipt_checks WHERE interruption IS NULL")
       .all()
       .map((row) => Number(row.application_id)),
   );

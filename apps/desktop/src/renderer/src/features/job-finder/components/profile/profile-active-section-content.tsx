@@ -131,6 +131,10 @@ export function ProfileActiveSectionContent({
     answers: <ProfileAnswersTab />,
     sources: (
       <ProfileJobSourcesTab
+        accountEmail={
+          profileForm.getValues("applicationIdentity.preferredEmail")?.trim() ||
+          profileForm.getValues("identity.email")?.trim() || null
+        }
         assistantStarterContext={{
           targetRoles: parseListInput(
             preferencesForm.getValues("targetRoles") ?? "",

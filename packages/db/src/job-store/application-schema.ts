@@ -150,7 +150,7 @@ export function migrateSiteQuotaCooldowns(db: DatabaseSync): void {
 
 /** The send remains uncertain in the ledger until its receipt is resolved. */
 export const RECEIPT_CHECK_PENDING = `(a.state = 'uncertain' AND a.id IN (
-  SELECT application_id FROM application_receipt_checks
+  SELECT application_id FROM application_receipt_checks WHERE interruption IS NULL
 ))`;
 
 export const APPLICATION_SCHEMA = `
@@ -205,7 +205,8 @@ CREATE INDEX IF NOT EXISTS applications_queue ON applications(state, queued_at, 
 -- reopening of an old receipt must never inherit its previous check.
 CREATE TABLE IF NOT EXISTS application_receipt_checks (
   application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
-  attempt INTEGER NOT NULL
+  attempt INTEGER NOT NULL,
+  interruption TEXT CHECK(interruption IN ('stopped','failed'))
 );
 CREATE TRIGGER IF NOT EXISTS applications_receipt_check_done
 AFTER UPDATE OF state, attempt, submitted_at, posting_closed, disposition ON applications
@@ -213,6 +214,16 @@ WHEN OLD.state IN ('running','submitting','uncertain') AND (
   NEW.attempt <> OLD.attempt OR NEW.state NOT IN ('running','submitting','uncertain')
   OR NEW.submitted_at IS NOT NULL OR NEW.posting_closed <> 0 OR NEW.disposition IS NOT NULL
 ) BEGIN
+  DELETE FROM application_receipt_checks WHERE application_id = NEW.id;
+END;
+-- An armed press can turn out to be an emailed verification step. The
+-- original application continues that step. It is not a lost receipt.
+CREATE TRIGGER IF NOT EXISTS applications_receipt_check_waiting
+AFTER UPDATE OF submission_outcome_json ON applications
+WHEN NEW.state='uncertain' AND NEW.submission_outcome_json IS NOT NULL
+  AND json_valid(NEW.submission_outcome_json)
+  AND json_extract(NEW.submission_outcome_json,'$.browserAction.reason')='awaiting_email_verification'
+BEGIN
   DELETE FROM application_receipt_checks WHERE application_id = NEW.id;
 END;
 

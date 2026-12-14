@@ -4001,7 +4001,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
     },
-    navigate: async (url): Promise<ApplyNavigationResult> => {
+    navigate: async (url, options): Promise<ApplyNavigationResult> => {
       let target: URL;
       try {
         target = new URL(url, page.url());
@@ -4021,7 +4021,9 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       // A recovery prompt can tell the model to return to the exact retained
       // apply URL even though it is already there. Reloading that same page
       // erases the person's CAPTCHA, declaration, and other in-page work.
-      if (new URL(page.url()).toString() === target.toString()) {
+      // Only an explicit fresh read should reopen this address. Use goto,
+      // never reload, since the current document may be a POST response.
+      if (!options?.fresh && new URL(page.url()).toString() === target.toString()) {
         return { ok: true, url: page.url() };
       }
       try {

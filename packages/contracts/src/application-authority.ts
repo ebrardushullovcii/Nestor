@@ -1138,7 +1138,10 @@ export const ApplicationSendInvestigationSchema = z
       "receipt_observed",
       "no_receipt_observed",
       "inconclusive",
+      "unavailable",
     ]),
+    /** Employer page open at the time the model logged this observation. */
+    observedPage: SubmissionEvidenceDestinationSchema.optional(),
   })
   .strict();
 

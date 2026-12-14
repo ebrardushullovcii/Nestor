@@ -187,6 +187,10 @@ async function getJobCommandRunner(): Promise<RunJobCommand> {
       runner ??= createJobCommandRunner({
         store: getJobStore(),
         search: getSearchService,
+        siteProfiles: async () => {
+          const { startJobFinderRuntime } = await import("./job-finder/runtime");
+          return (await startJobFinderRuntime()).siteProfiles;
+        },
         currentSearch: () => searchService,
         readScorerRoute: async () => {
           // Fit may use a different model and price from the primary client.

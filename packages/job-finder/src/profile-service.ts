@@ -43,6 +43,7 @@ import type {
 } from "@nestor/ai-providers";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { JobFinderRepository } from "@nestor/db";
+export { createSiteProfileService, type SiteProfileService } from "./site-profile-service";
 import type { JobSitesStore } from "@nestor/db/job-store";
 
 import { APP_AI_ACCESS, type AiAccessWatch } from "./internal/ai-access-watch";
