@@ -113,8 +113,9 @@ export function RelatedPostings({
       {expanded && (
         <div className="mt-2 grid justify-items-start gap-2">
           <p className="text-foreground-soft">
-            These saved jobs share a title. The employer may list one opening in
-            several places.
+            {postings.some((posting) => posting.sharedPostingNumber)
+              ? "These saved jobs share a title or a board posting number. The employer may list one opening in several places or retitle it."
+              : "These saved jobs share a title. The employer may list one opening in several places."}
           </p>
           <AskAssistantButton
             label="Compare openings"
@@ -137,6 +138,8 @@ export function RelatedPostings({
                 >
                   <span className="min-w-0 wrap-anywhere">
                     {posting.location || "Location unspecified"} · #{posting.id}
+                    {posting.sharedPostingNumber &&
+                      ` · Same board posting ${posting.sharedPostingNumber}`}
                   </span>
                   <span className="text-foreground-soft">
                     {STAGE_LABEL[posting.stage]}

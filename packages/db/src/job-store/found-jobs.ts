@@ -17,6 +17,7 @@ import {
   normalizeSyncedEmployerLocation,
   sameListingCardText,
 } from "./listing-text-normalize";
+import { postingNumberLinks } from "./posting-numbers";
 import { joinSavedJobs } from "./same-postings";
 import {
   hasSentApplication,
@@ -1967,6 +1968,15 @@ export function writeFoundJobs(
       }
       if (!match) match = found;
       else otherMatches.add(found.job_id);
+    }
+    // A board can keep its posting number when the employer retitles the
+    // posting: an earlier address of it differs only in its title words.
+    for (const link of postingNumberLinks(sql, job)) {
+      if (mirrors.has(link.jobId) || link.jobId === match?.job_id) continue;
+      const found = jobMatch.get(link.jobId) as KeyMatch | undefined;
+      if (!found) continue;
+      if (!match) match = found;
+      else otherMatches.add(link.jobId);
     }
     if (match) {
       for (const other of otherMatches) {

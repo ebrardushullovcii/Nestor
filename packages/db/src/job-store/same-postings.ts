@@ -15,6 +15,11 @@ import {
   sendRevealsPosting,
 } from "./found-jobs";
 import {
+  listingPath,
+  postingNumber,
+  postingNumberGroups,
+} from "./posting-numbers";
+import {
   effectiveSubmittedLedgerOutcomes,
   parseCanonicalJobId,
   sentPages,
@@ -381,6 +386,30 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     }
   }
 
+  // One board posting saved under several addresses: the board kept its
+  // posting number while the employer retitled it, and only one of the
+  // saved listings recorded that number.
+  for (const group of postingNumberGroups(sql)) {
+    for (const otherId of group.others) {
+      const left = resolve(group.owner);
+      const right = resolve(otherId);
+      if (left === right || !exists.get(left) || !exists.get(right)) continue;
+      if (savedRequisitionsConflict(sql, left, right)) continue;
+      const [first, second] = left < right ? [left, right] : [right, left];
+      const pair = `${first}:${second}`;
+      if (apart.has(pair)) continue;
+      references ??= jobReferences(sql);
+      const result = mergePair(sql, references, first, second);
+      if ("tables" in result) {
+        apart.add(pair);
+        report.keptApart.push({ ids: [first, second], tables: result.tables });
+      } else {
+        mergedInto.set(result.merged, result.kept);
+        report.merged.push(result);
+      }
+    }
+  }
+
   // Pre-existing redirect duplicates: a listing card read whose source URL
   // matched an earlier job's key but was saved as a separate job under its
   // redirected canonical URL.
@@ -666,9 +695,30 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
         ).all(job.id) as { key: string }[]
       ).map((row) => row.key.slice("alias:".length)),
     );
+    // A board keeps the posting number it reported as this job's ID when the
+    // employer retitles the posting, so its other addresses carry it too.
+    const ownPath = listingPath(normalizeUrl(job.url));
+    const numbers = ownPath
+      ? (
+          sql(
+            "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'id:' AND key < 'id;'",
+          ).all(job.id) as { key: string }[]
+        )
+          .map(({ key }) => key.slice(key.indexOf(":", 3) + 1))
+          .filter((id) => postingNumber(id) === id && ownPath.tokens.has(id))
+      : [];
+    const carriesNumber = (url: string) => {
+      const path = numbers.length ? listingPath(normalizeUrl(url)) : null;
+      return (
+        path !== null &&
+        path.parent === ownPath?.parent &&
+        numbers.some((number) => path.tokens.has(number))
+      );
+    };
     const tied = (row: { url: string; apply_url: string | null }) => {
       if (listingOf(row.url) === own) return true;
       if (aliases.has(normalizeUrl(row.url))) return true;
+      if (carriesNumber(row.url)) return true;
       const target = employerApplyTarget(row.url, row.apply_url);
       return (
         target !== null && (targets.has(target) || sentThrough(sent, target))

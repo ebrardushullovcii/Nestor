@@ -324,7 +324,11 @@ export const JobDetailSchema = JobRowSchema.extend({
   /** True when the person explicitly requested a fresh Fit judgment even if inputs match. */
   fitForceRescore: z.boolean().optional(),
   sightings: z.array(JobSightingSchema),
-  /** Other saved postings indexed under this employer and title, across all stages. */
+  /**
+   * Other saved postings indexed under this employer and title, or whose
+   * listing on the same board carries this listing's posting number, across
+   * all stages.
+   */
   relatedPostings: z
     .array(
       JobRowSchema.pick({
@@ -334,7 +338,11 @@ export const JobDetailSchema = JobRowSchema.extend({
         location: true,
         stage: true,
         fitScore: true,
-      }).extend({ url: z.string() }),
+      }).extend({
+        url: z.string(),
+        /** The board posting number both listings' addresses carry. */
+        sharedPostingNumber: z.string().optional(),
+      }),
     )
     .optional(),
 });

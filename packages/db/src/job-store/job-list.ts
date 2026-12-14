@@ -19,6 +19,7 @@ import type { Statements } from "./statements";
 import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
 import { PREVIOUS_FIT_SCORE } from "./fit-history";
 import { rolePrefix, roleRangeEnd } from "./found-jobs";
+import { postingNumberLinks } from "./posting-numbers";
 import { prepareReview, reviewConditions } from "./saved-job-review";
 import {
   APPLICATION_HANDLING_SHORTLISTED_JOB,
@@ -530,14 +531,54 @@ export function getJob(
   // Look up the whole role range once for detail readers only. A shared
   // employer and title says nothing about whether requisitions are the same.
   const prefix = forFit ? null : rolePrefix(record.company, record.title);
-  const relatedPostings = prefix
+  const sameRole = prefix
     ? (sql(
         `SELECT id, title, company, location, url, stage,
                 CASE WHEN fit_score >= 0 THEN fit_score END AS fitScore
          FROM jobs WHERE id IN (
            SELECT job_id FROM job_keys WHERE key >= ? AND key < ? AND job_id <> ?
          ) ORDER BY id`,
-      ).all(prefix, roleRangeEnd(prefix), id) as JobDetail["relatedPostings"])
+      ).all(prefix, roleRangeEnd(prefix), id) as NonNullable<
+        JobDetail["relatedPostings"]
+      >)
+    : [];
+  // Listings of this board posting under other addresses, whatever their
+  // titles say now.
+  const postingNumbers = new Map<number, string>();
+  if (!forFit)
+    for (const sighting of sightings)
+      for (const link of postingNumberLinks(
+        sql,
+        {
+          url: sighting.url,
+          company: record.company,
+          sourceId: sighting.source_id,
+        },
+        id,
+      ))
+        if (!postingNumbers.has(link.jobId))
+          postingNumbers.set(link.jobId, link.postingNumber);
+  const listed = new Set(sameRole.map((posting) => posting.id));
+  const samePosting = [...postingNumbers.keys()].filter(
+    (other) => !listed.has(other),
+  );
+  const related = samePosting.length
+    ? [
+        ...sameRole,
+        ...(sql(
+          `SELECT id, title, company, location, url, stage,
+                CASE WHEN fit_score >= 0 THEN fit_score END AS fitScore
+           FROM jobs WHERE id IN (SELECT value FROM json_each(?))`,
+        ).all(JSON.stringify(samePosting)) as NonNullable<
+          JobDetail["relatedPostings"]
+        >),
+      ].sort((left, right) => left.id - right.id)
+    : sameRole;
+  const relatedPostings = prefix || related.length
+    ? related.map((posting) => {
+        const number = postingNumbers.get(posting.id);
+        return number ? { ...posting, sharedPostingNumber: number } : posting;
+      })
     : undefined;
   return {
     ...toRow(record, forFit),
