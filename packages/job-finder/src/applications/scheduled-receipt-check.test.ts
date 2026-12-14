@@ -312,6 +312,7 @@ async function createHarness(options?: {
     jobs,
     applications,
     authorityRepository,
+    browser,
     service,
     ids,
     execute,
@@ -752,5 +753,391 @@ describe("model-scheduled automatic receipt checks", () => {
     expect(h.applications.hasPendingReceiptCheck()).toBe(false);
     expect(h.applications.forJobs(h.ids)[0]?.receiptCheckPending).toBeUndefined();
     expect(h.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-schedules a verification-only receipt check after an online transport drop interrupts a run post-send", async () => {
+    let sendCallId = "";
+    let checkCalls = 0;
+    const h = await createHarness({
+      handler: async (input, prep) => {
+        if (prep.receiptOnly) {
+          checkCalls += 1;
+          prep.saveAttemptProgress?.({
+            step: { label: "Checking receipt", index: null, total: null },
+            pageUrl: "https://replica-1.example.test/status/1",
+            filledFields: [],
+            uploadedFiles: [],
+            investigations: [
+              { channel: "employer_site", result: "receipt_observed" },
+            ],
+          });
+          await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "confirmed",
+            evidence: "Portal confirms receipt after online transport drop.",
+            pageUrl: "https://replica-1.example.test/status/1",
+          });
+          return readyResult("https://replica-1.example.test/status/1", "Confirmed");
+        }
+        const submitted = await prep.submitApplication?.({
+          actionRef: "a0",
+          actionLabel: "Send application",
+        });
+        sendCallId = submitted?.sendCallId ?? "";
+        // Simulate an online per-request socket/browser error right after arming/issuing Send.
+        throw new Error("net::ERR_CONNECTION_RESET during post-send read");
+      },
+    });
+
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } }, "autonomous_submit");
+
+    await vi.waitFor(
+      () => {
+        const row = h.applications.forJobs(h.ids)[0];
+        expect(row?.state).toBe("submitted");
+      },
+      { timeout: 5_000 },
+    );
+    expect(checkCalls).toBe(1);
+    expect(h.executeExactlyOneFinalAction).toHaveBeenCalledTimes(1);
+    expect(
+      h.applications.getSubmissionReceipt(h.applications.forJobs(h.ids)[0]!.id)
+        ?.evidence[0]?.receiptCheck?.automatic,
+    ).toBe(true);
+  });
+
+  it("supports staggered delayed acknowledgement checks without an explicit countdown and surfaces prior check history", async () => {
+    let sendCallId = "";
+    const seenInstructions: string[][] = [];
+    let checkPass = 0;
+    const h = await createHarness({
+      handler: async (input, prep) => {
+        if (prep.receiptOnly) {
+          checkPass += 1;
+          seenInstructions.push([...(input.instructions ?? [])]);
+          if (checkPass === 1) {
+            prep.saveAttemptProgress?.({
+              step: { label: "Checking delayed acknowledgement", index: null, total: null },
+              pageUrl: "https://replica-1.example.test/status/1",
+              filledFields: [],
+              uploadedFiles: [],
+              investigations: [
+                { channel: "employer_site", result: "inconclusive" },
+              ],
+            });
+            await prep.recordSendOutcome?.({
+              sendCallId,
+              outcome: "uncertain",
+              evidence: "Site still shows processing without a countdown.",
+              pageUrl: "https://replica-1.example.test/status/1",
+              receiptCheck: {
+                checkAt: new Date(Date.now() + 120).toISOString(),
+                reason: "Delayed acknowledgement still processing",
+              },
+            });
+            return readyResult("https://replica-1.example.test/status/1", "Still processing");
+          }
+          prep.saveAttemptProgress?.({
+            step: { label: "Checking delayed acknowledgement", index: null, total: null },
+            pageUrl: "https://replica-1.example.test/status/1",
+            filledFields: [],
+            uploadedFiles: [],
+            investigations: [
+              { channel: "employer_site", result: "receipt_observed" },
+            ],
+          });
+          await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "confirmed",
+            evidence: "Staggered receipt confirmed on second automatic check.",
+            pageUrl: "https://replica-1.example.test/status/1",
+          });
+          return readyResult("https://replica-1.example.test/status/1", "Confirmed");
+        }
+        const submitted = await prep.submitApplication?.({
+          actionRef: "a0",
+          actionLabel: "Send application",
+        });
+        sendCallId = submitted?.sendCallId ?? "";
+        await prep.recordSendOutcome?.({
+          sendCallId,
+          outcome: "uncertain",
+          evidence: "Site shows delayed acknowledgement with Undo and no countdown.",
+          pageUrl: "https://replica-1.example.test/jobs/1",
+          receiptCheck: {
+            checkAt: new Date(Date.now() + 120).toISOString(),
+            reason: "Delayed acknowledgement without explicit countdown",
+          },
+        });
+        return readyResult("https://replica-1.example.test/jobs/1", "Delayed");
+      },
+    });
+
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } }, "autonomous_submit");
+
+    await vi.waitFor(
+      () => {
+        expect(h.applications.forJobs(h.ids)[0]?.state).toBe("submitted");
+      },
+      { timeout: 5_000 },
+    );
+    expect(checkPass).toBe(2);
+    expect(h.executeExactlyOneFinalAction).toHaveBeenCalledTimes(1);
+    const secondCheckText = (seenInstructions[1] ?? []).join("\n");
+    expect(secondCheckText).toContain(
+      "Prior automatic receipt checks already run for this send: 1",
+    );
+    expect(secondCheckText).toContain("automatic check (employer_site=inconclusive)");
+  });
+
+  it("preserves Attempt 1 form and allows receipt scheduling when re-Apply after a mistaken denial finds no visible evidence", async () => {
+    let sendCallId = "";
+    let attemptCount = 0;
+    const h = await createHarness({
+      handler: async (input, prep) => {
+        attemptCount += 1;
+        if (attemptCount === 1) {
+          const submitted = await prep.submitApplication?.({
+            actionRef: "a0",
+            actionLabel: "Send application",
+          });
+          sendCallId = submitted?.sendCallId ?? "";
+          prep.onPrepared?.({
+            result: {
+              outcome: "uncertain",
+              reason: "Response lost after submit",
+              steps: 1,
+              finalUrl: "https://replica-1.example.test/jobs/1",
+              filled: [],
+              attachments: [],
+              pauses: [],
+              notes: [],
+              timeline: [],
+              modelTurns: 1,
+              readyToSend: null,
+              stepReceipts: [],
+            },
+            handoff: {
+              status: "not_ready",
+              reason: "Response lost",
+            },
+            reviewCard: {
+              siteLabel: "Replica Co 1",
+              pageUrl: "https://replica-1.example.test/jobs/1",
+              preparedAt: new Date().toISOString(),
+              intermediateSaved: false,
+              answers: [
+                {
+                  question: "Cover letter",
+                  answer: "ATTEMPT-1-TOKEN",
+                  source: "profile",
+                  written: false,
+                  groundedIn: [],
+                },
+              ],
+              attachments: [],
+              letter: null,
+              waitingOnYou: [],
+            },
+          });
+          await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "uncertain",
+            evidence: "Response lost after Send.",
+            pageUrl: "https://replica-1.example.test/jobs/1",
+          });
+          return readyResult("https://replica-1.example.test/jobs/1", "Uncertain");
+        }
+        // Attempt 2 (re-Apply after mistaken denial): employer shows blank form + empty inbox -> no visible evidence.
+        expect(prep.reportedNonDeliveries).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ sendCallId }),
+          ]),
+        );
+        prep.saveAttemptProgress?.({
+          step: { label: "Investigating earlier send", index: null, total: null },
+          pageUrl: "https://replica-1.example.test/jobs/1",
+          filledFields: [],
+          uploadedFiles: [],
+          investigations: [
+            { channel: "employer_site", result: "no_receipt_observed" },
+            { channel: "mailbox", result: "no_receipt_observed" },
+          ],
+        });
+        await prep.recordSendOutcome?.({
+          sendCallId,
+          outcome: "uncertain",
+          evidence:
+            "Checked employer portal and mailbox; blank form and empty inbox cannot prove non-delivery.",
+          pageUrl: "https://replica-1.example.test/jobs/1",
+        });
+        return readyResult("https://replica-1.example.test/jobs/1", "Still unclear");
+      },
+    });
+
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } }, "autonomous_submit");
+    await vi.waitFor(() =>
+      expect(h.applications.forJobs(h.ids)[0]?.state).toBe("uncertain"),
+    );
+    const appId = h.applications.forJobs(h.ids)[0]!.id;
+
+    // Operator mistakenly marks "It didn't go through" -> stopped.
+    expect(await h.service.resolveUncertainByPerson(appId, false)).toBe(true);
+    expect(h.applications.getApplication(appId)?.state).toBe("stopped");
+
+    // Operator clicks "Apply again" -> Attempt 2 investigates and finds no visible evidence.
+    expect(h.applications.retryPreparation(appId, 1)).toBe(true);
+    await vi.waitFor(() => {
+      const row = h.applications.getApplication(appId);
+      expect(row?.attempt).toBe(2);
+      expect(row?.state).toBe("uncertain");
+    });
+
+    // Zero duplicate sends: still exactly 1 send key / press.
+    expect(h.executeExactlyOneFinalAction).toHaveBeenCalledTimes(1);
+    // Attempt 1's review card and attempt lineage stay preserved on application_details.
+    const work = h.applications.getWork(appId);
+    expect(work?.attempt).toBe(1);
+    expect(work?.reviewCard?.answers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ answer: "ATTEMPT-1-TOKEN" }),
+      ]),
+    );
+    // Prior-attempt uncertain send on attempt 2 is eligible for scheduleReceiptCheck.
+    expect(
+      h.applications.scheduleReceiptCheck(appId, 2, {
+        checkAt: Date.now() + 60_000,
+      }),
+    ).toBe(true);
+  });
+
+  it("includes redirected ATS origin and form URL in receipt checks after restart/tab close", async () => {
+    let sendCallId = "";
+    const checkInputs: ExecuteApplicationFlowInput[] = [];
+    const h = await createHarness({
+      handler: async (input, prep) => {
+        if (prep.receiptOnly) {
+          checkInputs.push(input);
+          await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "confirmed",
+            evidence: "Confirmed on redirected ATS.",
+            pageUrl: "https://ats-redirect.example.test/apply/job-1",
+          });
+          return readyResult("https://ats-redirect.example.test/apply/job-1", "Confirmed");
+        }
+        const submitted = await prep.submitApplication?.({
+          actionRef: "a0",
+          actionLabel: "Send application",
+        });
+        sendCallId = submitted?.sendCallId ?? "";
+        prep.onPrepared?.({
+          result: {
+            outcome: "uncertain",
+            reason: "Delayed on redirected ATS",
+            steps: 1,
+            finalUrl: "https://ats-redirect.example.test/apply/job-1",
+            filled: [],
+            attachments: [],
+            pauses: [],
+            notes: [],
+            timeline: [],
+            modelTurns: 1,
+            readyToSend: null,
+            stepReceipts: [],
+          },
+          handoff: {
+            status: "not_ready",
+            reason: "Delayed on redirected ATS",
+          },
+          reviewCard: {
+            siteLabel: "Replica Co 1",
+            pageUrl: "https://ats-redirect.example.test/apply/job-1",
+            preparedAt: new Date().toISOString(),
+            intermediateSaved: false,
+            answers: [],
+            attachments: [],
+            letter: null,
+            waitingOnYou: [],
+          },
+        });
+        await prep.recordSendOutcome?.({
+          sendCallId,
+          outcome: "uncertain",
+          evidence: "Delayed acknowledgement on redirected ATS.",
+          pageUrl: "https://ats-redirect.example.test/apply/job-1",
+          receiptCheck: {
+            checkAt: new Date(Date.now() + 100).toISOString(),
+          },
+        });
+        return readyResult("https://ats-redirect.example.test/apply/job-1", "Delayed");
+      },
+    });
+
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } }, "autonomous_submit");
+    await vi.waitFor(
+      () => expect(h.applications.forJobs(h.ids)[0]?.state).toBe("submitted"),
+      { timeout: 5_000 },
+    );
+    const checkInput = checkInputs.at(-1);
+    expect(checkInput?.applyAllowedOrigins).toContain(
+      "https://ats-redirect.example.test",
+    );
+    expect((checkInput?.instructions ?? []).join("\n")).toContain(
+      "https://ats-redirect.example.test/apply/job-1",
+    );
+  });
+
+  it("falls through to fresh preparation instead of falsely claiming a send press when a reopenable snapshot fails to restore", async () => {
+    let attempts = 0;
+    const h = await createHarness({
+      handler: (input) => {
+        attempts += 1;
+        return Promise.resolve(
+          readyResult(
+            input.job.applicationUrl ?? "https://replica-1.example.test/jobs/1",
+            `Prepared attempt ${attempts}`,
+          ),
+        );
+      },
+    });
+
+    await h.service.start();
+    h.applications.applyJobs(
+      { selection: { ids: h.ids } },
+      "confirm_before_submit",
+    );
+    await vi.waitFor(() =>
+      expect(h.applications.forJobs(h.ids)[0]?.state).toBe("ready"),
+    );
+    const appId = h.applications.forJobs(h.ids)[0]!.id;
+
+    // Simulate a cold-loaded/hibernated snapshot whose restore fails transiently
+    // during transferApplicationPageBinding (no live open tab exists).
+    let released = false;
+    h.browser.hasApplicationPageBinding = vi.fn(() => Promise.resolve(!released));
+    h.browser.transferApplicationPageBinding = vi.fn().mockResolvedValue(false);
+    h.browser.getApplicationPageState = vi.fn().mockResolvedValue({
+      resultId: `application_${appId}_attempt_1`,
+      state: "reopenable",
+      reason: null,
+    });
+    h.browser.releaseApplicationPageBinding = vi.fn(() => {
+      released = true;
+      return Promise.resolve();
+    });
+
+    expect(h.applications.retryPreparation(appId, 1)).toBe(true);
+    await vi.waitFor(() => {
+      const row = h.applications.getApplication(appId);
+      expect(row?.attempt).toBe(2);
+      expect(row?.state).toBe("ready");
+    });
+    expect(released).toBe(true);
+    expect(attempts).toBe(2);
   });
 });

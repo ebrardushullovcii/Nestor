@@ -434,20 +434,20 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                 receiptCheck: {
                   type: "object",
                   description:
-                    "Optional, only with outcome 'uncertain'. When the site explicitly reports a future release or scheduled-send time (such as an Undo window or delayed send), set checkAt to the ISO-8601 timestamp with timezone offset when Nestor should automatically run a verification-only receipt check (without resending). Omit when no future release time was observed; never invent an arbitrary delay.",
+                    "Optional, only with outcome 'uncertain'. When the site shows a pending or delayed delivery (with an explicit future release time/countdown, or a delayed acknowledgement / Undo window / async processing notice without an explicit countdown), set checkAt to the ISO-8601 timestamp with timezone offset when Nestor should automatically run a verification-only receipt check (without resending). Use the site's observed release time when shown, or a brief reasonable time after current local time when delivery is delayed without a countdown. Omit when the site shows no pending delivery or remains genuinely unclear without progress.",
                   properties: {
                     checkAt: {
                       type: "string",
                       format: "date-time",
                       description:
-                        "ISO-8601 timestamp with timezone offset (for example '2026-12-14T12:21:15+01:00' or '2026-12-14T11:21:15Z') after the site's observed release time.",
+                        "ISO-8601 timestamp with timezone offset (for example '2026-12-14T12:21:15+01:00' or '2026-12-14T11:21:15Z') when Nestor should run the verification-only receipt check.",
                     },
                     reason: {
                       type: "string",
                       minLength: 1,
                       maxLength: 300,
                       description:
-                        "Optional concise observation of the pending delivery or scheduled release window (no private mail or codes).",
+                        "Optional concise observation of the pending delivery, delayed acknowledgement, or scheduled release window (no private mail or codes).",
                     },
                   },
                   required: ["checkAt"],

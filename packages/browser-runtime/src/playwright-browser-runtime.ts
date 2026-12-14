@@ -86,6 +86,7 @@ import { ApplicationNavigationError } from "./application-navigation-error";
 import {
   capturePreparedForm,
   describePreparedFormAttachments,
+  matchRecoveryFile,
   restorePreparedForm,
   type PreparedFormSnapshot,
   type RecoveryFile,
@@ -1756,6 +1757,7 @@ export function createBrowserAgentRuntime(
         attachments: saved.attachments,
         files: saved.attachments.map((file) => ({
           name: file.name,
+          sha256: file.sha256.toLowerCase(),
           load: async () => {
             const bytes = await preparedFormStore!.loadAttachment(file);
             if (
@@ -3216,9 +3218,7 @@ export function createBrowserAgentRuntime(
           (preparedFormStore && !attachments) ||
           snapshot.fields.some((field) =>
             field.files.some(
-              (saved) =>
-                recovery.files.filter((file) => file.name === saved.name)
-                  .length !== 1,
+              (saved) => !matchRecoveryFile(recovery.files, saved),
             ),
           )
         ) {
@@ -4169,10 +4169,14 @@ export function createBrowserAgentRuntime(
               files: [
                 {
                   name: resumeArtifact.fileName,
+                  ...(resumeArtifact.sha256
+                    ? { sha256: resumeArtifact.sha256.toLowerCase() }
+                    : {}),
                   load: () => loadVerifiedResumeBytes(resumeArtifact),
                 },
                 ...attachments.map((file) => ({
                   name: file.fileName,
+                  sha256: file.sha256.toLowerCase(),
                   load: file.loadVerifiedBytes,
                 })),
               ],

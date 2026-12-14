@@ -1007,7 +1007,11 @@ export function createApplicationStore(store: JobStore) {
         AND posting_closed=0 AND disposition IS NULL
         AND (state='running' OR submission_outcome_json IS NULL OR
           (json_extract(submission_outcome_json,'$.outcome') = 'outcome_uncertain'
-            AND json_extract(submission_outcome_json,'$.resultId') = 'application_' || id || '_attempt_' || attempt
+            AND json_extract(submission_outcome_json,'$.applicationRecordId') = 'application_' || id
+            AND json_extract(submission_outcome_json,'$.resultId') LIKE ('application_' || id || '_attempt_%')
+            AND length(substr(json_extract(submission_outcome_json,'$.resultId'), length('application_' || id || '_attempt_') + 1)) > 0
+            AND substr(json_extract(submission_outcome_json,'$.resultId'), length('application_' || id || '_attempt_') + 1) NOT GLOB '*[^0-9]*'
+            AND CAST(substr(json_extract(submission_outcome_json,'$.resultId'), length('application_' || id || '_attempt_') + 1) AS INTEGER) <= attempt
             AND json_extract(submission_outcome_json,'$.browserAction.reason') IS NOT 'awaiting_email_verification'))`;
       return store.transaction(() => {
         const inserted = sql(

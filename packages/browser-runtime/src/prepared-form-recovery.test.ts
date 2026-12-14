@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { BrowserContext, Page } from "playwright";
 import { expect, test, vi } from "vitest";
 import {
+  describePreparedFormAttachments,
   restorePreparedForm,
   type PreparedFormSnapshot,
 } from "./prepared-form-recovery";
@@ -124,4 +125,100 @@ test("a stalled reopen closes its recovery tab and releases the caller", async (
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("restores the exact file by sha256 when multiple attachments share a filename", async () => {
+  const originalBytes = new Uint8Array(Buffer.from("%PDF-1.4 Original Resume"));
+  const tailoredBytes = new Uint8Array(Buffer.from("%PDF-1.4 Tailored Resume Job B"));
+  const originalSha = createHash("sha256").update(originalBytes).digest("hex");
+  const tailoredSha = createHash("sha256").update(tailoredBytes).digest("hex");
+  const fileSnapshot: PreparedFormSnapshot = {
+    url: "https://jobs.example/apply/b",
+    structure: createHash("sha256").update("native-file-form").digest("hex"),
+    fields: [
+      {
+        type: "file",
+        value: "",
+        checked: false,
+        selected: [],
+        files: [
+          {
+            name: "Jordan-Resume.pdf",
+            type: "application/pdf",
+            size: tailoredBytes.byteLength,
+            sha256: tailoredSha,
+          },
+        ],
+        disabled: false,
+        readOnly: false,
+      },
+    ],
+  };
+
+  const descriptors = describePreparedFormAttachments(fileSnapshot, [
+    {
+      kind: "resume_source",
+      id: "orig_1",
+      name: "Jordan-Resume.pdf",
+      sha256: originalSha,
+    },
+    {
+      kind: "resume_export",
+      id: "tailored_b",
+      name: "Jordan-Resume.pdf",
+      sha256: tailoredSha,
+    },
+  ]);
+  expect(descriptors).toEqual([
+    {
+      kind: "resume_export",
+      id: "tailored_b",
+      name: "Jordan-Resume.pdf",
+      sha256: tailoredSha,
+    },
+  ]);
+
+  const setInputFiles = vi.fn().mockResolvedValue(undefined);
+  const page = {
+    frames: () => [{}],
+    isClosed: () => false,
+    evaluate: vi
+      .fn()
+      .mockResolvedValueOnce({ ...fileSnapshot, structure: "native-file-form" })
+      .mockResolvedValueOnce({ ...fileSnapshot, structure: "native-file-form" }),
+    goto: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+    locator: () => ({ nth: () => ({ setInputFiles }) }),
+  } as unknown as Page;
+  const context = {
+    newPage: vi.fn().mockResolvedValue(page),
+  } as unknown as BrowserContext;
+  const restored = await restorePreparedForm({
+    context,
+    snapshot: fileSnapshot,
+    files: [
+      {
+        name: "Jordan-Resume.pdf",
+        sha256: originalSha,
+        load: () => Promise.resolve(originalBytes),
+      },
+      {
+        name: "Jordan-Resume.pdf",
+        sha256: tailoredSha,
+        load: () => Promise.resolve(tailoredBytes),
+      },
+    ],
+    guard: vi.fn().mockResolvedValue(undefined),
+  });
+  expect(restored).toBe(page);
+  expect(setInputFiles).toHaveBeenCalledWith(
+    [
+      {
+        name: "Jordan-Resume.pdf",
+        mimeType: "application/pdf",
+        buffer: Buffer.from(tailoredBytes),
+      },
+    ],
+    expect.objectContaining({ timeout: 15_000 }),
+  );
 });
