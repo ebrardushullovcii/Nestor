@@ -37,6 +37,12 @@ const DATA_RETENTION_RULE =
 const PHONE_CODE_RULE =
   "Phone code: match phoneFacts.primary.callingCode + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.";
 
+const UNIFIED_VOICE_RULE =
+  'Voice: write employer-facing cover letters and written form answers in one unified candidate voice where the attached resume is the person\'s own background—never contrast "my profile" with "my attached CV" or "my resume", never mention tailoring, tailoring modes, or skill extensions, and write concise natural prose instead of verbatim copy-paste of multi-metric resume bullets.';
+
+const PORTAL_RESUME_UPLOAD_RULE =
+  "Account-profile portals: when the Apply step has no separate file input and sends the portal profile's resume (e.g., YC Work at a Startup or similar profile-backed portals), upload or replace the portal profile's resume with this job's tailored PDF instead of reserving it and submitting with an empty or stale profile CV.";
+
 /** Prompts and observation formatting for the apply agent (plain language, no step quota). */
 
 const DECLARATION_LABELS = {
@@ -188,11 +194,13 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
     !config.receiptOnly ? PERSONAL_CLAIM_RULES : null,
     !config.receiptOnly ? DATA_RETENTION_RULE : null,
     !config.receiptOnly ? PHONE_CODE_RULE : null,
+    !config.receiptOnly ? UNIFIED_VOICE_RULE : null,
+    !config.receiptOnly ? PORTAL_RESUME_UPLOAD_RULE : null,
     !config.receiptOnly
       ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. Choose the selected job resume when offered. If the application includes a saved board resume, pass its visible filename or label as savedResume in submit_application. Overwrite any stale answers or carried-over resume prefilled from a prior job or site profile; if sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
       : null,
     config.siteProfile && !config.receiptOnly
-      ? `Saved job source (data): ${JSON.stringify({ label: config.siteProfile.label, url: config.siteProfile.url })}. If a reusable profile is required on this board, use the intended email and existing account when available. Fill supported details from the person's profile and original CV, including every supplied work entry with its dates. Use Add another where offered. Upload only the original CV to the shared profile. Reserve the job-specific file for this application. After creating an account or changing the shared profile, inspect what was saved and call record_site_profile there before leaving, even for partial setup. Report creation even if it also signed you in. Include uploadedDocumentId for a profile upload. For a direct review link set profileUrl to "current_page" on the saved profile if it works without its query or fragment, otherwise give a stable profile URL you visited or null. Keep secrets, mail and codes out of the report. Preserve the previous report on ordinary login, unchanged reuse or work on a separate employer site. Continue the selected application.`
+      ? `Saved job source (data): ${JSON.stringify({ label: config.siteProfile.label, url: config.siteProfile.url })}. If a reusable profile is required on this board, use the intended email and existing account when available. Fill supported details from the person's profile and original CV, including every supplied work entry with its dates. Use Add another where offered. When the Apply step has its own file upload, upload only the original CV to the shared profile and reserve the job-specific file for this application; when the Apply step has no separate file input, upload or replace the portal profile's resume with this job's tailored PDF instead of submitting with an empty or stale profile CV. After creating an account or changing the shared profile, inspect what was saved and call record_site_profile there before leaving, even for partial setup. Report creation even if it also signed you in. Include uploadedDocumentId for a profile upload. For a direct review link set profileUrl to "current_page" on the saved profile if it works without its query or fragment, otherwise give a stable profile URL you visited or null. Keep secrets, mail and codes out of the report. Preserve the previous report on ordinary login, unchanged reuse or work on a separate employer site. Continue the selected application.`
       : null,
     config.receiptOnly
       ? `Check the delivery of the existing application for ${posting.title} at ${posting.company} using the sendCallId in the ledger. Do not submit it again.`

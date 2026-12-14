@@ -1,3 +1,5 @@
+import { URL as NodeURL } from "node:url";
+
 const UUID_DASHED_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const UUID_COMPACT_RE = /^[0-9a-f]{32}$/iu;
@@ -183,7 +185,7 @@ export interface ExtractedUrlRequisitionId {
 export function extractUrlRequisitionId(
   rawUrl: string,
 ): ExtractedUrlRequisitionId | null {
-  const parsed = URL.parse(rawUrl.trim());
+  const parsed = NodeURL.parse(rawUrl.trim());
   if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
     return null;
   }
@@ -194,16 +196,18 @@ export function extractUrlRequisitionId(
   );
 
   // 1. Query parameters (e.g. `careers.nebius.com/?gh_jid=5076472101`).
-  for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
-    const key = rawKey.toLowerCase();
-    if (!POSTING_ID_QUERY_PARAMS.has(key)) continue;
-    const id = normalizeRequisitionId(rawValue);
-    if (id) {
-      return {
-        id,
-        explicitAtsParam: EXPLICIT_ATS_QUERY_PARAMS.has(key),
-        hasCareersPath,
-      };
+  if (parsed.search) {
+    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+      const key = rawKey.toLowerCase();
+      if (!POSTING_ID_QUERY_PARAMS.has(key)) continue;
+      const id = normalizeRequisitionId(rawValue);
+      if (id) {
+        return {
+          id,
+          explicitAtsParam: EXPLICIT_ATS_QUERY_PARAMS.has(key),
+          hasCareersPath,
+        };
+      }
     }
   }
 

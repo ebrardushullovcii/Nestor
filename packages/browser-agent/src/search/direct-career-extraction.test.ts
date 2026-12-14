@@ -398,7 +398,7 @@ describe("fit model facts and structured verifier past-deadline closure (Items 7
     const job: JobDetail = {
       id: 42,
       stage: "found",
-      stageAt: "2026-12-14T10:00:00.000Z",
+      stageChangedAt: "2026-12-14T10:00:00.000Z",
       stageNote: null,
       title: "Staff Engineer",
       company: "Acme",

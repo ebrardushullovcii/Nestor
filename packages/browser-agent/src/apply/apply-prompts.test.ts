@@ -99,7 +99,12 @@ describe("createApplySystemPrompt", () => {
         save: () => true,
       },
     });
-    expect(board).toContain("Upload only the original CV to the shared profile");
+    expect(board).toContain(
+      "When the Apply step has its own file upload, upload only the original CV to the shared profile and reserve the job-specific file for this application",
+    );
+    expect(board).toContain(
+      "when the Apply step has no separate file input, upload or replace the portal profile's resume with this job's tailored PDF instead of submitting with an empty or stale profile CV",
+    );
     expect(board).toContain("record_site_profile");
     expect(board).toContain("savedResume in submit_application");
   });
@@ -493,6 +498,28 @@ describe("createApplySystemPrompt", () => {
       );
       // The conflict rule is unchanged beside it.
       expect(task).toContain(LANGUAGE_REQUIREMENT_RULE);
+    });
+
+    it("enforces unified candidate voice and portal profile tailored PDF upload in the task prompt without growing the system prompt", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain("unified candidate voice");
+      expect(task).toContain(
+        'never contrast "my profile" with "my attached CV" or "my resume"',
+      );
+      expect(task).toContain("never mention tailoring, tailoring modes, or skill extensions");
+      expect(task).toContain("verbatim copy-paste of multi-metric resume bullets");
+      expect(task).toContain(
+        "when the Apply step has no separate file input and sends the portal profile's resume",
+      );
+      expect(task).toContain(
+        "upload or replace the portal profile's resume with this job's tailored PDF instead of reserving it and submitting with an empty or stale profile CV",
+      );
+      const receipt = createApplyUserPrompt({
+        ...taskConfig(mode),
+        receiptOnly: true,
+      });
+      expect(receipt).not.toContain("unified candidate voice");
+      expect(receipt).not.toContain("Account-profile portals:");
     });
 
     it("requires evidence before an own-browser handoff and reports only completed work", () => {

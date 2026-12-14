@@ -1,3 +1,5 @@
+import { URL as NodeURL } from "node:url";
+
 import type {
   EmployerPageLocationEvidence,
   FoundJob,
@@ -382,7 +384,11 @@ function isNonPostingApplyParsed(parsed: URL): boolean {
   }
   let hasRedirectParam = false;
   if (parsed.search) {
-    for (const [rawKey, rawVal] of parsed.searchParams.entries()) {
+    const searchParams =
+      typeof parsed.searchParams?.entries === "function"
+        ? parsed.searchParams
+        : new NodeURL(`https://example.invalid/${parsed.search}`).searchParams;
+    for (const [rawKey, rawVal] of searchParams.entries()) {
       const key = rawKey.toLowerCase();
       const val = rawVal.trim().toLowerCase();
       if (
@@ -797,7 +803,7 @@ function isStrongPostingIdSegment(segment: string): boolean {
  * as `/apply/europe` or `/intake/shared-42` return false.
  */
 export function hasUniquePostingTarget(target: string): boolean {
-  const parsed = URL.parse(`https://${target}`);
+  const parsed = NodeURL.parse(`https://${target}`);
   if (!parsed || isNonPostingApplyParsed(parsed)) return false;
   const segments = parsed.pathname.split("/").filter(Boolean);
   const leaf = segments.at(-1);
