@@ -114,14 +114,14 @@ test("only an explicit personal step from current standalone setup belongs in Ne
     expect(needsYou.counts().siteProfileSteps).toBeUndefined();
     expect(sites.get(id)?.siteProfile?.report).toEqual(detail.report);
 
-    // Old setup reports already had an explicit sign-in outcome. Their
-    // free-form list of other outstanding details is never classified.
+    // A sign-in outcome without its own step reads as a sign-in. Its list of
+    // outstanding labels ("Sign-in") is never shown as the instruction.
     sites.setSiteProfile(id, url, {
       ...profile,
-      report: { ...profile.report!, account: "sign_in_needed", remaining: ["Finish sign-in."] },
+      report: { ...profile.report!, account: "sign_in_needed", remaining: ["Sign-in"] },
     });
     expect(needsYou.counts().siteProfileSteps).toEqual([
-      { ...expected[0], kind: "sign_in", instruction: "Finish sign-in." },
+      { ...expected[0], kind: "sign_in", instruction: "Sign in on the job site to continue setup." },
     ]);
     sites.update({ id, url: "https://other.test/" });
     expect(needsYou.counts().siteProfileSteps).toBeUndefined();
@@ -213,6 +213,49 @@ test("reports stay with their original source through edits, late replies, remov
       ...profile,
       status: "stopped",
     });
+  } finally {
+    db.close();
+  }
+});
+
+test("a page on a host with a reported account finds that one saved site, never a guess between several", () => {
+  const db = openJobStore(":memory:");
+  try {
+    const sites = createJobSitesStore(db);
+    sites.add({
+      text: [
+        "https://www.board.test/jobs",
+        "https://shared.test/acme",
+        "https://shared.test/beta",
+        "https://noaccount.test/",
+        "https://quiet.test/",
+      ].join("\n"),
+    });
+    const byUrl = (url: string) =>
+      sites.list().rows.find((row) => row.url === url)!;
+    const record = (url: string, account: "created" | "not_required" = "created") =>
+      sites.setSiteProfile(byUrl(url).id, url, {
+        ...profile,
+        report: { ...profile.report!, account },
+      });
+    record("https://www.board.test/jobs");
+    record("https://shared.test/acme");
+    record("https://shared.test/beta");
+    record("https://noaccount.test/", "not_required");
+    // Scheme, www and the posting's own path do not matter on a single site.
+    expect(
+      sites.findAccountSiteForUrl("http://board.test/jobs/view/42?ref=x")?.url,
+    ).toBe("https://www.board.test/jobs");
+    // Several sites on one host: only the one whose path holds the page.
+    expect(
+      sites.findAccountSiteForUrl("https://shared.test/beta/jobs/7")?.url,
+    ).toBe("https://shared.test/beta");
+    expect(sites.findAccountSiteForUrl("https://shared.test/other/1")).toBeNull();
+    // No account to reuse, no profile report at all, or another host.
+    expect(sites.findAccountSiteForUrl("https://noaccount.test/jobs/1")).toBeNull();
+    expect(sites.findAccountSiteForUrl("https://quiet.test/jobs/1")).toBeNull();
+    expect(sites.findAccountSiteForUrl("https://elsewhere.test/jobs/1")).toBeNull();
+    expect(sites.findAccountSiteForUrl("not a url")).toBeNull();
   } finally {
     db.close();
   }

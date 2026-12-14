@@ -12,6 +12,7 @@ import type { JobSiteProfileState } from "@nestor/contracts";
 import {
   describeSiteProfile,
   ProfileSiteAccountCard,
+  siteSignedOutAt,
 } from "./profile-site-account-card";
 
 const site = {
@@ -67,10 +68,11 @@ test("first use offers AI setup and a manual sign-in, says it never applies, and
   const card = screen.getByRole("region", {
     name: "Account and profile on this site",
   });
-  expect(card.textContent).toContain("Not checked");
+  expect(card.textContent).toContain("Not set up");
   expect(card.textContent).toMatch(
-    /create an account using your\s+browser settings/u,
+    /create an account or sign in with your saved\s+logins/u,
   );
+  expect(card.textContent).toContain("sign in yourself first");
   expect(card.textContent).toContain("original resume");
   expect(card.textContent).toContain("never applies to a job");
   for (const button of within(card).getAllByRole("button"))
@@ -320,7 +322,7 @@ test("a report reviewed before a newer run is shown as unreviewed", () => {
       }}
     />,
   );
-  expect(screen.getByText("Profile ready")).toBeTruthy();
+  expect(screen.getByText("Ready to review")).toBeTruthy();
   expect(screen.getByText("Signed in")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Update with AI" })).toBeTruthy();
@@ -357,7 +359,7 @@ test("a stale review and a refused start explain themselves", async () => {
 });
 
 test("list status words stay honest about each state", () => {
-  expect(describeSiteProfile(undefined).label).toBe("Not checked");
+  expect(describeSiteProfile(undefined).label).toBe("Not set up");
   expect(describeSiteProfile({ ...finished, status: "running" }).label).toBe(
     "Setting up…",
   );
@@ -372,9 +374,18 @@ test("list status words stay honest about each state", () => {
     describeSiteProfile({
       ...finished,
       status: "stopped",
-      report: { ...report, profile: "saved", remaining: [] },
+      report: null,
     }).label,
   ).toBe("Stopped");
+  // An interrupted update (or a restart) keeps describing the last report.
+  expect(
+    describeSiteProfile({
+      ...finished,
+      status: "stopped",
+      reviewedAt: finished.reportedAt,
+      report: { ...report, profile: "saved", remaining: [] },
+    }).label,
+  ).toBe("Profile ready");
   expect(
     describeSiteProfile({
       ...finished,
@@ -390,7 +401,20 @@ test("list status words stay honest about each state", () => {
       ...finished,
       report: { ...report, profile: "unchanged", remaining: [] },
     }),
+  ).toEqual({ label: "Ready to review", tone: "positive" });
+  expect(
+    describeSiteProfile({
+      ...finished,
+      reviewedAt: "2026-12-14T09:06:00.000Z",
+      report: { ...report, profile: "unchanged", remaining: [] },
+    }),
   ).toEqual({ label: "Profile ready", tone: "positive" });
+  expect(
+    describeSiteProfile({
+      ...finished,
+      report: { ...report, personStep: "Enter the emailed code on the open page." },
+    }).label,
+  ).toBe("Your step needed");
 });
 
 test("a setup step left for the person shows first and says Mark reviewed clears its Needs you reminder", async () => {
@@ -474,4 +498,117 @@ test("a sign-in needed counts as a step; reports from Apply, running or failed s
     );
     cleanup();
   }
+});
+
+test("a search that found the site signed out after the report offers sign-in again; an older one does not", async () => {
+  const ready: JobSiteProfileState = {
+    ...finished,
+    reviewedAt: "2026-12-14T09:06:00.000Z",
+    report: { ...report, profile: "saved", remaining: [] },
+  };
+  const signedOut = {
+    ...site,
+    siteProfile: ready,
+    health: "needs_sign_in" as const,
+    lastSearchedAt: "2026-12-14T12:00:00.000Z",
+  };
+  expect(siteSignedOutAt(ready, signedOut)).toBe(signedOut.lastSearchedAt);
+  expect(describeSiteProfile(ready, signedOut)).toEqual({
+    label: "Signed out",
+    tone: "warning",
+  });
+  // Searched before the account was reported: the report is newer.
+  expect(
+    describeSiteProfile(ready, {
+      ...signedOut,
+      lastSearchedAt: "2026-12-14T08:00:00.000Z",
+    }).label,
+  ).toBe("Profile ready");
+  // A healthy search never marks it signed out.
+  expect(
+    describeSiteProfile(ready, { ...signedOut, health: "healthy" }).label,
+  ).toBe("Profile ready");
+
+  run.mockResolvedValueOnce(false);
+  render(<ProfileSiteAccountCard site={signedOut} />);
+  const card = screen.getByRole("region", {
+    name: "Account and profile on this site",
+  });
+  expect(within(card).getByText("Signed out")).toBeTruthy();
+  expect(within(card).getByRole("status").textContent).toContain(
+    "found this site signed out",
+  );
+  expect(
+    within(card).getByRole("button", { name: "Sign in again with AI" }),
+  ).toBeTruthy();
+  fireEvent.click(within(card).getByRole("button", { name: "Sign in yourself" }));
+  await waitFor(() =>
+    expect(browserCommand).toHaveBeenCalledWith({
+      type: "open",
+      url: "https://jobs.example.test/me",
+    }),
+  );
+});
+
+test("a created and saved profile reads Ready to review until the person marks it reviewed", async () => {
+  run.mockResolvedValueOnce(true);
+  render(
+    <ProfileSiteAccountCard
+      site={{
+        ...site,
+        siteProfile: {
+          ...finished,
+          creationReportedAt: finished.reportedAt,
+          report: { ...report, profile: "saved", remaining: [] },
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText("Ready to review")).toBeTruthy();
+  expect(screen.getByText("Account created")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open site profile" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Mark reviewed" }));
+  await screen.findByText("Profile ready");
+  expect(screen.queryByRole("button", { name: "Mark reviewed" })).toBeNull();
+});
+
+test("a verification step after signup reads as unfinished and points to the site and to continuing setup", async () => {
+  run.mockResolvedValueOnce(true);
+  render(
+    <ProfileSiteAccountCard
+      site={{
+        ...site,
+        siteProfile: {
+          ...finished,
+          reportedDuring: "setup",
+          creationReportedAt: finished.reportedAt,
+          report: {
+            ...report,
+            account: "created",
+            profile: "unknown",
+            resume: "not_uploaded",
+            remaining: ["Email verification"],
+            personStep: "Enter the code the board emailed you on the open page.",
+            profileUrl: null,
+          },
+        },
+      }}
+    />,
+  );
+  const card = screen.getByRole("region", {
+    name: "Account and profile on this site",
+  });
+  expect(within(card).getByText("Your step needed")).toBeTruthy();
+  expect(
+    within(card).getByRole("list", { name: "Still missing on the site" }).textContent,
+  ).toBe("Email verification");
+  expect(within(card).getByRole("button", { name: "Continue with AI" })).toBeTruthy();
+  expect(
+    within(card).getByRole("button", { name: "Open site for your step" }),
+  ).toBeTruthy();
+  fireEvent.click(within(card).getByRole("button", { name: "Mark reviewed" }));
+  // Once the person has taken the step, the report reads as an ordinary one.
+  await within(card).findByRole("button", { name: "Update with AI" });
+  expect(within(card).getByRole("button", { name: "Open job site" })).toBeTruthy();
+  expect(within(card).getByRole("list", { name: "To review on the site" })).toBeTruthy();
 });

@@ -25,6 +25,7 @@ import { handleSelfId } from "./self-id.mjs";
 import { handleRenderedPostings } from "./rendered-postings.mjs";
 import { handleImageChallenge } from "./image-challenge.mjs";
 import { handleVerificationReplica } from "./verification-replica.mjs";
+import { handleSiteAccountReplica } from "./site-account-replica.mjs";
 import { handleReplyMailboxReplica } from "./reply-mailbox-replica.mjs";
 import { handleScheduledSendReplica } from "./scheduled-send.mjs";
 import { handleLongboard } from "./longboard.mjs";
@@ -498,6 +499,14 @@ const server = http.createServer(async (req, res) => {
       return send(200, leverChoiceQuestions());
     if (
       await handleVerificationReplica(req, res, url, {
+        send,
+        readPost,
+        logPost,
+      })
+    )
+      return;
+    if (
+      await handleSiteAccountReplica(req, res, url, {
         send,
         readPost,
         logPost,

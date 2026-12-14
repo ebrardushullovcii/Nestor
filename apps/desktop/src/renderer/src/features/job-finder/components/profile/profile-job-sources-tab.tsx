@@ -91,7 +91,10 @@ import {
 import { SiteIcon } from "../site-icon";
 import { StatusBadge } from "../status-badge";
 import { formatSiteYieldRowLine } from "./profile-site-yield-card";
-import { describeSiteProfile } from "./profile-site-account-card";
+import {
+  describeSiteProfile,
+  siteSignedOutAt,
+} from "./profile-site-account-card";
 
 export function ProfileJobSourcesTab(
   props: SiteDebugActions & {
@@ -343,10 +346,13 @@ export function ProfileJobSourcesTab(
                   yieldBySiteId[String(row.id)],
                 );
                 const siteProfile = row.siteProfile
-                  ? describeSiteProfile(row.siteProfile).label
+                  ? describeSiteProfile(row.siteProfile, row).label
                   : null;
                 const statusLine = [
-                  row.health === "unknown" && (siteProfile || yieldLine || row.lastSearchedAt)
+                  (row.health === "unknown" &&
+                    (siteProfile || yieldLine || row.lastSearchedAt)) ||
+                  // "Signed out" already says what the sign-in health would.
+                  siteSignedOutAt(row.siteProfile, row)
                     ? null
                     : describeHealth(row.health),
                   siteProfile,

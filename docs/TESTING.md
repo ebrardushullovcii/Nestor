@@ -105,6 +105,8 @@ From the repo root, run `node apps/desktop/test-fixtures/job-sites/serve.mjs` wi
 
 `http://127.0.0.1:47950/workday/` exercises application choices, account creation/sign-in, four steps, repeatable work experience, simulated resume autofill, review and required terms. Use made-up credentials; accounts and saved steps live in server memory until restart. Saved steps do not restore after reload.
 
+`http://127.0.0.1:47950/site-account/<board>/` is a board with its own candidate accounts: emailed-code sign-up, a reusable profile with resume, Easy Apply from that profile and `expire` to end sessions. `apps/desktop/src/main/services/browser/site-account.replica.test.ts` runs site account setup and Easy Apply reuse against it.
+
 `http://127.0.0.1:47950/gatekeeper/` exercises a cookie overlay, chat bubble, eight-second security interstitial, new-tab application, per-field autosaves and in-page confirmation after fetch submission.
 
 `http://127.0.0.1:47950/longboard/` is a long board for reading a whole inventory: the landing page is a search form with no cards, `/longboard/jobs` has 60 jobs on six pages with a Next link, and signing in (any made-up email and password) adds 20 members-only jobs on two more pages. Members-only postings answer 401 until then.

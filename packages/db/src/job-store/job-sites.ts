@@ -15,6 +15,7 @@ import {
   canonicalJobSiteUrl,
   jobSiteLabel,
   siteComparisonKey,
+  siteHostKey,
   type AddJobSitesInput,
   type AddJobSitesResult,
   type BatchAddedJobSite,
@@ -47,8 +48,9 @@ export function readSiteProfileSteps(store: JobStore) {
   return store.sql(`SELECT id AS siteId, label,
       CASE WHEN json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
         THEN 'sign_in' ELSE 'details' END AS kind,
+      -- A sign-in without its own instruction reads as one; remaining holds
+      -- field labels such as "Sign-in", not instructions.
       COALESCE(json_extract(site_profile_json, '$.report.personStep'),
-        json_extract(site_profile_json, '$.report.remaining[0]'),
         'Sign in on the job site to continue setup.') AS instruction,
       json_extract(site_profile_json, '$.reportedAt') AS reportedAt
     FROM job_sites WHERE ${SITE_PROFILE_STEP}
@@ -216,6 +218,30 @@ export function createJobSitesStore(store: JobStore) {
           ...prior, reviewedAt: new Date().toISOString(),
         });
       });
+    },
+    /** The saved site whose reported account lives on the same host as this
+     * address, for a job that reached the board another way. A host with
+     * several such sites resolves only by the one whose path holds the page. */
+    findAccountSiteForUrl(address: string): JobSite | null {
+      const host = siteHostKey(address);
+      if (!host) return null;
+      const candidates = (
+        sql(
+          `SELECT ${COLUMNS} FROM job_sites s
+            WHERE site_profile_json IS NOT NULL
+              AND json_extract(site_profile_json, '$.report.account') IN ('created', 'signed_in', 'sign_in_needed')
+            ORDER BY id`,
+        ).all() as SiteRow[]
+      )
+        .map(toSite)
+        .filter((site) => siteHostKey(site.url) === host);
+      if (candidates.length <= 1) return candidates[0] ?? null;
+      const path = new URL(canonicalJobSiteUrl(address)!).pathname.toLowerCase();
+      const holding = candidates.filter((site) => {
+        const prefix = new URL(site.url).pathname.toLowerCase().replace(/\/+$/u, "");
+        return prefix !== "" && (path === prefix || path.startsWith(`${prefix}/`));
+      });
+      return holding.length === 1 ? holding[0]! : null;
     },
     /** Only the owning desktop process calls this, once on startup. A read
      * from another process must never stop an account setup in progress. */
