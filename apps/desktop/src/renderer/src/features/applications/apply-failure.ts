@@ -34,12 +34,18 @@ export function describeStructuredFailure(
     receipt?.outcome === "not_submitted" &&
     receipt.evidence.some((entry) => entry.kind === "operator_confirmation")
   ) {
+    const previouslyUnconfirmed = details.sendHistory?.some(
+      (entry) =>
+        entry.idempotencyKey === receipt.idempotencyKey &&
+        entry.outcome === "outcome_uncertain",
+    );
     return {
       kind: "person_not_sent",
       badgeLabel: "Not sent",
-      cause: "Marked as not sent.",
-      recovery:
-        "Use Apply again or Apply by hand to start a new attempt, or Archive if you’re done with it.",
+      cause: "You marked this application as not sent.",
+      recovery: previouslyUnconfirmed
+        ? "The employer may still have received it. Check the site before sending another copy."
+        : "Use Apply again or Apply by hand to start a new attempt, or Archive if you’re done with it.",
     };
   }
   // A later investigation settles the original attempt. Its conclusion is

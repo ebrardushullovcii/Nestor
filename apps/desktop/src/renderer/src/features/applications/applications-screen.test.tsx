@@ -2629,6 +2629,49 @@ describe("a failed application is never a dead end", () => {
     },
   );
 
+  it.each([true, false])(
+    "attributes a person's report and warns only for an uncertain record of that press (same press %s)",
+    async (samePress) => {
+      const jobId = ids[0]!;
+      recordConfirmedReceipt(jobId);
+      applyWrites(jobId, "state = 'stopped', submitted_at = NULL");
+      const reported = SubmissionOutcomeRecordSchema.parse({
+        ...receipt!,
+        id: "reported",
+        outcome: "not_submitted",
+        evidence: [
+          {
+            ...receipt!.evidence[0]!,
+            kind: "operator_confirmation",
+            summary: "You reported that this application was not sent.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "policy_decision" },
+      });
+      const uncertain = SubmissionOutcomeRecordSchema.parse({
+        ...reported,
+        id: "uncertain",
+        idempotencyKey: samePress ? reported.idempotencyKey : "different",
+        outcome: "outcome_uncertain",
+        evidence: [],
+        verifiedAt: null,
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      receipt = reported;
+      const original = window.nestor.jobFinder.getApplicationDetails;
+      window.nestor.jobFinder.getApplicationDetails = async (input) => {
+        const details = await original(input);
+        return details ? { ...details, sendHistory: [uncertain, reported] } : details;
+      };
+      renderScreen(`/job-finder/applications?jobId=${jobId}`);
+      await screen.findByText("You marked this application as not sent.");
+      expect(
+        Boolean(screen.queryByText(/The employer may still have received it/)),
+      ).toBe(samePress);
+      expect(screen.getByRole("button", { name: "Apply again" })).toBeTruthy();
+    },
+  );
+
   it("a failed recorded press offers Apply again as a new run", async () => {
     applyWrites(ids[1]!, "state = 'failed'");
     receipt = {

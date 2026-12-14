@@ -471,7 +471,9 @@ export async function readApplicationRecord(
       (application.state === "submitted" || application.submittedAt !== null));
   let attempt: number | undefined = application.attempt;
   let progress;
-  if (receipt && receipt.outcome !== "not_submitted") {
+  // A delivery correction changes the outcome, not the form captured at the
+  // press. After a crash that snapshot can be the only record of the fields.
+  if (receipt) {
     if (
       applicationIdentity(id, application.attempt).resultId === receipt.resultId
     ) {
@@ -508,9 +510,7 @@ export async function readApplicationRecord(
     receipt?.evidence.some(({ kind }) => kind === "operator_confirmation");
   const reviewCard =
     sendReview ??
-    (reportedWithoutSnapshot ||
-    ((sent || receipt?.outcome === "outcome_uncertain") &&
-      work?.attempt !== attempt)
+    (reportedWithoutSnapshot || ((sent || receipt) && work?.attempt !== attempt)
       ? null
       : (work?.reviewCard ?? null));
   const sentResume = sent
@@ -522,10 +522,9 @@ export async function readApplicationRecord(
     attempt !== undefined
       ? findEarlierPdfUpload(store, id, attempt, receipt, progress)
       : undefined;
+  // The draft on disk can belong to a later attempt or a different upload.
   const resume =
-    sent ||
-    (receipt?.outcome === "outcome_uncertain" &&
-      (sendReview || attempt !== application.attempt))
+    sent || sendReview || attempt !== application.attempt
       ? null
       : store.getResumeArtifact(id);
   const resumeDocx = readArtifactDocx(resume);

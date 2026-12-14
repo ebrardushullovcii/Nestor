@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  ApplicationRowSchema,
   SubmissionIdempotencyRecordSchema,
   SubmissionOutcomeRecordSchema,
   type SubmissionOutcomeRecord,
@@ -277,6 +278,78 @@ describe("application commands in main", () => {
       mocks.resumePdfAssetsThrough.mockReturnValue([]);
       mocks.openPath.mockResolvedValue("");
     });
+
+    it.each([
+      { state: "stopped", attempt: 2, snapshot: true },
+      { state: "failed", attempt: 2, snapshot: true },
+      { state: "stopped", attempt: 1, snapshot: true },
+      { state: "stopped", attempt: 1, snapshot: false },
+    ])(
+      "keeps the exact filled form for a not-sent receipt ($state, attempt $attempt, snapshot $snapshot)",
+      async ({ state, attempt, snapshot }) => {
+        mocks.getApplication.mockReturnValue({
+          ...ApplicationRowSchema.parse(mocks.getApplication()),
+          state,
+          submittedAt: null,
+        });
+        const receipt = SubmissionOutcomeRecordSchema.parse(
+          mocks.getSubmissionReceipt(),
+        );
+        mocks.getSubmissionReceipt.mockReturnValue({
+          ...receipt,
+          resultId: `application_5_attempt_${attempt}`,
+          outcome: "not_submitted",
+          evidence: [
+            {
+              ...receipt.evidence[0]!,
+              kind: state === "stopped" ? "operator_confirmation" : "employer_site_state",
+              summary: "Not sent.",
+            },
+          ],
+          retry: { eligible: false, blockReason: "policy_decision" },
+        });
+        const review = {
+          siteLabel: "Replica",
+          preparedAt: at,
+          attachments: [attachment],
+          answers: [
+            { question: "City", answer: "Berlin", source: "Profile", written: true },
+          ],
+        };
+        const otherReview = {
+          ...review,
+          attachments: [{ ...attachment, fileName: "other.pdf" }],
+          answers: [],
+        };
+        const progress = {
+          sends: [
+            { sendCallId: "other-press", review: otherReview },
+            ...(snapshot ? [{ sendCallId: receipt.idempotencyKey, review }] : []),
+          ],
+        };
+        mocks.getAttemptProgress.mockReturnValue(attempt === 2 ? progress : null);
+        mocks.earlierAttemptProgress.mockReturnValue(
+          attempt === 1 ? [{ attempt, ...progress }] : [],
+        );
+        // A crash can leave only the saved send. A later run can have its own draft.
+        mocks.getWork.mockReturnValue(
+          attempt === 2 ? null : { attempt: 2, execution: {}, reviewCard: otherReview },
+        );
+        mocks.getResumeArtifact.mockReturnValue({
+          fileName: "other.pdf",
+          filePath: "/tmp/replica/other.pdf",
+        });
+        await expect(
+          executeApplicationStoreCommand("get-application-details", target),
+        ).resolves.toMatchObject({
+          reviewCard: snapshot ? review : null,
+          receipt: { outcome: "not_submitted" },
+          resumeFileName: null,
+          resumeFilePath: null,
+          sentResume: null,
+        });
+      },
+    );
 
     it("links a prepared resume by uploaded bytes or its live catalog entry, never the name alone", async () => {
       mocks.getApplication.mockReturnValue({
