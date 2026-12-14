@@ -947,6 +947,7 @@ export function ApplicationsScreen() {
                 ) : null}
                 <ReplyTracking
                   adjacent={hasSentApplications}
+                  possibleMatches={replyCheck.state.possibleMatches}
                   updates={replyCheck.state.undoId === null ? 0 : replyCheck.state.updatedApplications}
                 />
                 </div>

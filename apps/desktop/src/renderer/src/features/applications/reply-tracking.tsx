@@ -1,4 +1,4 @@
-import { TRACKER_STATUS_LABEL, type TrackerReplyChange } from "@nestor/contracts";
+import { TRACKER_STATUS_LABEL, type ReplyCheckState, type TrackerReplyChange } from "@nestor/contracts";
 import { ChevronDown, MailCheck, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -125,9 +125,39 @@ function ReplyChanges() {
   );
 }
 
-export function ReplyTracking(props: { adjacent: boolean; updates: number; review?: boolean }) {
+function PossibleMatches({ groups }: { groups: ReplyCheckState["possibleMatches"] }) {
+  if (!groups?.length) return null;
+  return (
+    <section className="grid gap-2 border-t border-(--surface-panel-border) pt-4">
+      <h3 className="font-medium">Replies to check in your inbox</h3>
+      <p className="text-foreground-soft">
+        Nestor couldn’t tell which role {groups.length === 1 ? "this reply was" : "these replies were"} about.
+        {" "}It left these messages out of your updates.
+      </p>
+      <ol className="grid gap-2">
+        {groups.map((roles, index) => (
+          <li key={index} className="grid gap-0.5 break-words">
+            {groups.length > 1 ? <span className="text-xs text-foreground-muted">Reply {index + 1}</span> : null}
+            {roles.map(({ jobId, title, company }) => (
+              <p key={jobId}>{company} · {title}</p>
+            ))}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+export function ReplyTracking(props: {
+  adjacent: boolean;
+  updates: number;
+  review?: boolean;
+  possibleMatches?: ReplyCheckState["possibleMatches"];
+}) {
   const [open, setOpen] = useState(false);
-  const name = props.review ? "Review changes" : "Reply tracking and changes";
+  const name = props.review
+    ? props.updates ? "Review changes" : "Review possible matches"
+    : "Reply tracking and changes";
   return (
     <>
       <Button
@@ -140,13 +170,14 @@ export function ReplyTracking(props: { adjacent: boolean; updates: number; revie
         className={props.adjacent ? "-ml-px rounded-l-none" : undefined}
       >
         {props.review ? name : props.adjacent ? <ChevronDown aria-hidden /> : <><MailCheck aria-hidden />Reply tracking</>}
-        {!props.review && props.updates > 0 ? (
+        {!props.review && (props.updates > 0 || props.possibleMatches?.length) ? (
           <span aria-hidden className="absolute -top-1 -right-1 size-2.5 rounded-full bg-primary-fill ring-2 ring-background" />
         ) : null}
       </Button>
       <Dialog open={open} onClose={() => setOpen(false)} title="Reply tracking">
         <div className="grid gap-5 text-sm">
           <AutomaticReplyChecks />
+          <PossibleMatches groups={props.possibleMatches} />
           <ReplyChanges />
         </div>
       </Dialog>

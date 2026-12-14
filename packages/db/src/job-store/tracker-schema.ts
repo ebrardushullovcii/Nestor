@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS tracker_reply_checks (
   error TEXT
 );
 
+-- Only local job IDs, never the mailbox subject, sender or explanation.
+CREATE TABLE IF NOT EXISTS tracker_reply_candidates (
+  message_index INTEGER NOT NULL,
+  job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+  PRIMARY KEY (message_index, job_id)
+) WITHOUT ROWID;
+
 -- Opaque SHA-256 message fingerprints processed by reply checking so repeats and restarts never duplicate.
 CREATE TABLE IF NOT EXISTS tracker_reply_dedupe (
   fingerprint TEXT PRIMARY KEY,

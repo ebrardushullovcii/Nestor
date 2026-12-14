@@ -177,7 +177,11 @@ describe("createReplyCheckService", () => {
                     },
                   },
                 ],
-                ambiguous: [],
+                ambiguous: [{
+                  candidateJobIds: [ids[0]!, ids[1]!],
+                  company: "Private mailbox text",
+                  reason: "Private mailbox explanation",
+                }],
               }),
             },
           },
@@ -222,12 +226,19 @@ describe("createReplyCheckService", () => {
     expect(repeat.updatedApplications).toBe(0);
     expect(repeat.addedEvents).toBe(0);
     expect(repeat.undoId).toBeNull();
+    expect(repeat.summary).not.toContain("No new employer replies");
+    expect(service.getStatus().possibleMatches).toEqual([[
+      { jobId: ids[0], company: "Acme Corp", title: "Role 1" },
+      { jobId: ids[1], company: "Beacon Labs", title: "Role 2" },
+    ]]);
+    expect(JSON.stringify(tracker.replyCheckStatus())).not.toContain("Private mailbox");
 
     const [one, all] = await Promise.all([
       service.checkReplies({ jobIds: [ids[0]!] }),
       service.checkReplies({ trigger: "scheduled" }),
     ]);
     expect(one.checkedApplications).toBe(1);
+    expect(one.possibleMatches?.[0]?.map((role) => role.jobId)).toEqual([ids[0]]);
     expect(all.checkedApplications).toBe(2);
     expect(calls).toBe(4);
 

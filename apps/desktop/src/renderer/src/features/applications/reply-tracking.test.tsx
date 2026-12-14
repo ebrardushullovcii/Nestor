@@ -27,10 +27,17 @@ it("keeps schedule settings and job-level Undo available after the latest check 
     tracker: { run, replySchedule },
     jobs: { onChange: () => () => {} },
   });
-  render(<ReplyTracking adjacent={true} updates={0} />);
+  const possibleMatches = [[
+    { jobId: 18, title: "Operations", company: "Cloud Garden" },
+    { jobId: 20, title: "Infrastructure", company: "Cloud Garden" },
+  ]];
+  render(<ReplyTracking adjacent={true} updates={0} possibleMatches={possibleMatches} />);
   expect(run).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /Reply tracking/ }));
   const undo = await screen.findByRole("button", { name: /Undo .*Frontend/ });
+  expect(screen.getByText("Cloud Garden · Operations")).toBeTruthy();
+  expect(screen.getByText("Cloud Garden · Infrastructure")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Undo .*Cloud Garden/ })).toBeNull();
   expect(screen.getAllByText(/Applied → Interview/)).toHaveLength(2);
   fireEvent.click(undo);
   await waitFor(() => expect(screen.queryByText(/Frontend/)).toBeNull());

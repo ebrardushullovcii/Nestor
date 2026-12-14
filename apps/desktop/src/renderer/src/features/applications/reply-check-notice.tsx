@@ -39,7 +39,14 @@ export function ReplyCheckNotice(props: {
         <AlertCircle aria-hidden className="size-4 shrink-0 text-(--warning-text)" />
       )}
       <p className="min-w-0 flex-1 break-words text-foreground">{message}</p>
-      {changed ? <ReplyTracking review adjacent={false} updates={state.updatedApplications} /> : null}
+      {changed || state.possibleMatches?.length ? (
+        <ReplyTracking
+          review
+          adjacent={false}
+          updates={changed ? state.updatedApplications : 0}
+          possibleMatches={state.possibleMatches}
+        />
+      ) : null}
       {needsBrowser ? (
         <Button
           onClick={openBrowser}

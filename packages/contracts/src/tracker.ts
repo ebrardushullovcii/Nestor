@@ -411,6 +411,12 @@ export const ReplyCheckStateSchema = z.object({
   addedEvents: z.number().int().min(0),
   updatedEvents: z.number().int().min(0),
   ambiguousCount: z.number().int().min(0),
+  /** Each group contains saved applications that could match one message. */
+  possibleMatches: z.array(z.array(z.object({
+    jobId: JobIdSchema,
+    company: z.string(),
+    title: z.string(),
+  }))).optional(),
   undoId: z.number().int().positive().nullable(),
   availability: ReplyCheckAvailabilitySchema.nullable(),
   summary: z.string().nullable(),

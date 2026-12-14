@@ -146,6 +146,21 @@ function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
   };
 }
 
+function possibleMatches(store: JobStore) {
+  const rows = store.sql(
+    `SELECT c.message_index, j.id AS jobId, j.title, j.company
+     FROM tracker_reply_candidates c JOIN jobs j ON j.id = c.job_id
+     ORDER BY c.message_index, j.id`,
+  ).all() as Array<{ message_index: number; jobId: number; title: string; company: string }>;
+  const groups = new Map<number, NonNullable<ReplyCheckState["possibleMatches"]>[number]>();
+  for (const { message_index, ...role } of rows) {
+    const roles = groups.get(message_index) ?? [];
+    roles.push(role);
+    groups.set(message_index, roles);
+  }
+  return [...groups.values()];
+}
+
 export function readReplyCheckState(store: JobStore): ReplyCheckState {
   const row = store
     .sql("SELECT * FROM tracker_reply_checks WHERE id = 1")
@@ -160,6 +175,7 @@ export function readReplyCheckState(store: JobStore): ReplyCheckState {
     addedEvents: row.added_events,
     updatedEvents: row.updated_events,
     ambiguousCount: row.ambiguous_count,
+    ...(row.ambiguous_count ? { possibleMatches: possibleMatches(store) } : {}),
     undoId: row.undo_id !== null && store.sql(
       "SELECT 1 FROM tracker_reply_changes WHERE undo_id = ? LIMIT 1",
     ).get(row.undo_id) ? row.undo_id : null,
@@ -209,6 +225,16 @@ export function saveReplyCheckState(
         state.summary,
         state.error,
       );
+    store.sql("DELETE FROM tracker_reply_candidates").run();
+    if (state.ambiguousCount && state.possibleMatches) {
+      const insert = store.sql(
+        `INSERT OR IGNORE INTO tracker_reply_candidates (message_index, job_id)
+         SELECT ?, id FROM jobs WHERE id = ?`,
+      );
+      state.possibleMatches.forEach((roles, index) => {
+        for (const { jobId } of roles) insert.run(index, jobId);
+      });
+    }
     store.notify({
       cause: "tracker",
       stages: ["applied"],

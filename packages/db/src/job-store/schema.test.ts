@@ -135,6 +135,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
     "job_id status status_at status_change_id applied_at next_at next_title",
   tracker_counts: "status n",
   tracker_reply_changes: "undo_id job_id status_before status_after outcome automatic",
+  tracker_reply_candidates: "message_index job_id",
   tracker_events: "id job_id kind at title body due_at done_at place",
   tracker_reply_checks:
     "id status started_at finished_at checked_applications updated_applications added_events updated_events ambiguous_count undo_id availability summary error",

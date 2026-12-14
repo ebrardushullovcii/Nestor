@@ -58,7 +58,7 @@ function summarizeCheckResult(input: {
   const parts: string[] = [];
   if (updates.length > 0) {
     parts.push(`Updated ${plural(updates.length, "application")}.`);
-  } else {
+  } else if (!ambiguous.length) {
     parts.push("No new employer replies found.");
   }
   if (ambiguous.length > 0) {
@@ -312,6 +312,12 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         statusNote: agentResult.statusNote,
       });
 
+      const byId = new Map(eligible.map(({ jobId, company, title }) => [
+        jobId, { jobId, company, title },
+      ]));
+      const possibleMatches = agentResult.ambiguous.map(({ candidateJobIds }) =>
+        candidateJobIds.flatMap((id) => byId.get(id) ?? []),
+      );
       const state = persistState({
         status: "completed",
         startedAt,
@@ -321,6 +327,7 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         addedEvents: applied.addedEvents,
         updatedEvents: applied.updatedEvents,
         ambiguousCount: agentResult.ambiguous.length,
+        possibleMatches,
         undoId: applied.undoId,
         availability: "available",
         summary,
