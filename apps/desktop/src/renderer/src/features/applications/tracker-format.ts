@@ -177,6 +177,10 @@ export function describeSince(
     case "blocked":
       return `Blocked ${day}`;
     case "stopped":
+      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) {
+        if (row.attemptedAt) return `Tried ${formatDate(row.attemptedAt)}`;
+        return `Marked not sent ${day}`;
+      }
       return `Stopped ${day}`;
     case "submitted":
       return `Applied ${day}`;

@@ -340,10 +340,18 @@ export function createSendGuards(store: JobStore): SendGuards {
             : (state.submissionOutcomeRecords.find(
                 ({ id }) => id === otherConfirmation.outcomeId,
               ) ?? outcome);
+        const operatorNotSent =
+          receipt.outcome === "not_submitted" &&
+          receipt.evidence.some(
+            (entry) => entry.kind === "operator_confirmation",
+          );
+        const hasReceiptCheck = receipt.evidence.some(
+          (entry) => entry.receiptCheck !== undefined,
+        );
         const stateAfter =
           receipt.outcome === "submitted"
             ? "submitted"
-            : application.state === "stopped"
+            : application.state === "stopped" || operatorNotSent
               ? "stopped"
               : receipt.outcome === "outcome_uncertain"
                 ? "uncertain"
@@ -369,9 +377,7 @@ export function createSendGuards(store: JobStore): SendGuards {
         const fallbackNotSentError =
           receipt.outcome === "not_submitted" &&
           (stateAfter === "failed" || stateAfter === "stopped")
-            ? receipt.evidence.some(
-                (entry) => entry.kind === "operator_confirmation",
-              )
+            ? operatorNotSent
               ? APPLICATION_NOT_SENT_BY_PERSON
               : (receipt.evidence
                   .map((entry) => entry.summary.trim())
@@ -379,11 +385,14 @@ export function createSendGuards(store: JobStore): SendGuards {
                 receipt.browserAction?.detail?.trim() ??
                 null)
             : null;
+        const replaceError =
+          operatorNotSent ||
+          (receipt.outcome === "not_submitted" && hasReceiptCheck);
         sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
           disposition = CASE WHEN state = 'needs_you' OR ? THEN NULL ELSE disposition END,
           error = CASE
             WHEN state = 'needs_you' OR ? THEN NULL
-            WHEN ? IS NOT NULL AND (error IS NULL OR trim(error) = '') THEN ?
+            WHEN ? IS NOT NULL AND (? = 1 OR error IS NULL OR trim(error) = '') THEN ?
             ELSE error
           END,
           posting_closed = CASE WHEN ? THEN 0 ELSE posting_closed END,
@@ -391,15 +400,21 @@ export function createSendGuards(store: JobStore): SendGuards {
           stateAfter,
           submittedAtMs,
           Date.parse(updatedAt),
-          Number(stateAfter === "submitted"),
+          Number(stateAfter === "submitted" || operatorNotSent),
           Number(stateAfter === "submitted"),
           fallbackNotSentError,
+          Number(replaceError),
           fallbackNotSentError,
           Number(stateAfter === "submitted"),
           receipt.id,
           JSON.stringify(receipt),
           application.id,
         );
+        if (hasReceiptCheck) {
+          sql(
+            "DELETE FROM application_receipt_checks WHERE application_id = ? AND attempt = ?",
+          ).run(application.id, application.attempt);
+        }
         if (stateAfter === "submitted") {
           finalizeConfirmedSubmissionProjection({
             store,

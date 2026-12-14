@@ -930,9 +930,15 @@ export async function recordedSend(
  * open unless this exact attempt has a confirmed receipt.
  */
 export async function followRecordedSends(
-  applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger">,
+  applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger"> &
+    Partial<Pick<ApplicationStore, "scheduleReceiptCheck">>,
   ledger: SendLedger,
+  options?: {
+    scheduleInterruptedRunningChecks?: boolean;
+    transaction?: <T>(write: () => T) => T;
+  },
 ): Promise<number[]> {
+  const runInTx = options?.transaction ?? (<T>(write: () => T) => write());
   const healed: number[] = [];
   for (const state of [
     "failed",
@@ -948,10 +954,23 @@ export async function followRecordedSends(
       if (
         sent &&
         (sent.outcome === "submitted" ||
-          (state !== "stopped" && state !== "needs_you")) &&
-        applications.followSendLedger(row.id, row.attempt, sent)
-      )
-        healed.push(row.id);
+          (state !== "stopped" && state !== "needs_you"))
+      ) {
+        const followed = runInTx(() => {
+          if (!applications.followSendLedger(row.id, row.attempt, sent))
+            return false;
+          if (
+            options?.scheduleInterruptedRunningChecks &&
+            state === "running" &&
+            sent.outcome === "outcome_uncertain" &&
+            !isWaitingSendOutcome(sent)
+          ) {
+            applications.scheduleReceiptCheck?.(row.id, row.attempt);
+          }
+          return true;
+        });
+        if (followed) healed.push(row.id);
+      }
     }
   }
   return healed;
@@ -5420,6 +5439,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             if (outcome.outcome.outcome === "submitted")
               await closePage(row.id, row.attempt);
             else if (outcome.outcome.outcome === "outcome_uncertain") {
+              if (!isWaitingSendOutcome(outcome.outcome) && offline()) {
+                applications.scheduleReceiptCheck(row.id, row.attempt);
+              }
               waiting.delete(row.id);
             } else
               await leaveForPerson(
@@ -6118,10 +6140,22 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               receipt.resultId === identity.resultId,
           )
           .sort(compareSendAttempts);
-        if (saved) applications.recordSubmission(row.id, row.attempt, saved);
-        else applications.submissionUnknown(row.id, row.attempt);
+        jobs.transaction(() => {
+          if (saved) applications.recordSubmission(row.id, row.attempt, saved);
+          else applications.submissionUnknown(row.id, row.attempt);
+          if (
+            !saved ||
+            (saved.outcome === "outcome_uncertain" &&
+              !isWaitingSendOutcome(saved))
+          ) {
+            applications.scheduleReceiptCheck(row.id, row.attempt);
+          }
+        });
       }
-      await followRecordedSends(applications, deps.authorityRepository);
+      await followRecordedSends(applications, deps.authorityRepository, {
+        scheduleInterruptedRunningChecks: true,
+        transaction: (write) => jobs.transaction(write),
+      });
       rejectedRequests.clear();
       browserReady = !deps.waitForBrowserReady;
       stopped = false;

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
+  APPLICATION_NOT_SENT_BY_PERSON,
   SubmissionOutcomeRecordSchema,
   type FoundJob,
   type SubmissionOutcomeRecord,
@@ -935,4 +936,218 @@ it("names the record in effect for each send call, so revisions of one send are 
     "first_not_sent",
     "second_sent",
   ]);
+});
+
+it("projects operator not_submitted to stopped with APPLICATION_NOT_SENT_BY_PERSON, clears pending receipt checks atomically, and preserves model checked_not_sent as failed", async () => {
+  const db = await onDisk();
+  const { added } = db.store.saveFoundJobs({
+    searchId: null,
+    jobs: [job(40), job(41), job(42)],
+  });
+  approveOriginalResumesForTests(db.store, added);
+  const apps = createApplicationStore(db.store);
+  apps.applyJobs({ selection: { ids: added } });
+  const guards = createSendGuards(db.store);
+
+  const seedUncertain = (jobId: number, suffix: string, priorError: string | null) => {
+    const row = apps.claimNext()!;
+    expect(row.jobId).toBe(jobId);
+    const receipt = SubmissionOutcomeRecordSchema.parse({
+      id: `out_uncertain_${suffix}`,
+      preflightId: `pre_${suffix}`,
+      idempotencyKey: `send_${suffix}`,
+      authorityEnvelopeId: "env_test",
+      authorityRevision: 1,
+      runId: `application_run_${row.id}`,
+      jobId: String(jobId),
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      applicationRecordId: `application_${row.id}`,
+      outcome: "outcome_uncertain",
+      attemptedAt: at(1),
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    db.store
+      .sql("INSERT INTO send_outcomes (id,job_id,value) VALUES (?,?,?)")
+      .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+    db.store
+      .sql("INSERT INTO send_keys (id,idempotency_key,preflight_id,value) VALUES (?,?,?,?)")
+      .run(
+        `key_${suffix}`,
+        receipt.idempotencyKey,
+        receipt.preflightId,
+        JSON.stringify({
+          id: `key_${suffix}`,
+          idempotencyKey: receipt.idempotencyKey,
+          preflightId: receipt.preflightId,
+          authorityEnvelopeId: receipt.authorityEnvelopeId,
+          authorityRevision: 1,
+          runId: receipt.runId,
+          jobId: receipt.jobId,
+          resultId: receipt.resultId,
+          applicationRecordId: receipt.applicationRecordId,
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: at(1),
+          updatedAt: at(1),
+          armedAt: at(1),
+          outcomeId: receipt.id,
+          outcome: "outcome_uncertain",
+          revokedAt: null,
+        }),
+      );
+    db.store
+      .sql(
+        `UPDATE applications SET state = 'uncertain', error = ?, submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?`,
+      )
+      .run(priorError, receipt.id, JSON.stringify(receipt), row.id);
+    apps.scheduleReceiptCheck(row.id, row.attempt);
+    return { row, receipt };
+  };
+
+  // 1. Operator "It didn't go through" on an uncertain send (even with a prior crash error)
+  const op = seedUncertain(
+    added[0]!,
+    "op_not_sent",
+    "The app closed while this application was being sent.",
+  );
+  const opOutcome = SubmissionOutcomeRecordSchema.parse({
+    ...op.receipt,
+    id: "out_op_not_sent",
+    outcome: "not_submitted",
+    verifiedAt: at(2),
+    evidence: [
+      {
+        id: "ev_op_not_sent",
+        kind: "operator_confirmation",
+        observedAt: at(2),
+        destination: { origin: "https://jobs.example.test", safePath: "/apply/40" },
+        artifactRefId: null,
+        summary: APPLICATION_NOT_SENT_BY_PERSON,
+      },
+    ],
+    retry: { eligible: false, blockReason: "policy_decision" },
+  });
+  expect(
+    (
+      await guards.resolveSubmissionOutcome({
+        expectedOutcomeId: op.receipt.id,
+        expectedIdempotencyRevision: 1,
+        outcome: opOutcome,
+      })
+    ).status,
+  ).toBe("recorded");
+
+  // 2. Automatic receipt check confirms genuinely undelivered (not_submitted)
+  const undelivered = seedUncertain(
+    added[1]!,
+    "model_not_sent",
+    "The app closed while this application was being sent.",
+  );
+  const undeliveredOutcome = SubmissionOutcomeRecordSchema.parse({
+    ...undelivered.receipt,
+    id: "out_model_not_sent",
+    outcome: "not_submitted",
+    verifiedAt: at(2),
+    evidence: [
+      {
+        id: "ev_model_not_sent",
+        kind: "employer_site_state",
+        observedAt: at(2),
+        destination: { origin: "https://jobs.example.test", safePath: "/apply/41" },
+        receiptCheck: {
+          automatic: true,
+          investigations: [
+            { channel: "employer_site", result: "no_receipt_observed" },
+            { channel: "mailbox", result: "no_receipt_observed" },
+          ],
+        },
+        artifactRefId: null,
+        summary: "Employer portal and mailbox show no application received.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "policy_decision" },
+    browserAction: { reason: "model_observed_outcome" },
+  });
+  expect(
+    (
+      await guards.resolveSubmissionOutcome({
+        expectedOutcomeId: undelivered.receipt.id,
+        expectedIdempotencyRevision: 1,
+        outcome: undeliveredOutcome,
+      })
+    ).status,
+  ).toBe("recorded");
+
+  // 3. Automatic receipt check commits inconclusive outcome_uncertain -> clears pending check atomically
+  const inconclusive = seedUncertain(added[2]!, "auto_inconclusive", null);
+  const inconclusiveOutcome = SubmissionOutcomeRecordSchema.parse({
+    ...inconclusive.receipt,
+    id: "out_auto_inconclusive",
+    outcome: "outcome_uncertain",
+    verifiedAt: null,
+    evidence: [
+      {
+        id: "ev_auto_inconclusive",
+        kind: "employer_site_state",
+        observedAt: at(2),
+        destination: { origin: "https://jobs.example.test", safePath: "/apply/42" },
+        receiptCheck: {
+          automatic: true,
+          investigations: [
+            { channel: "employer_site", result: "inconclusive" },
+            { channel: "mailbox", result: "no_receipt_observed" },
+          ],
+        },
+        artifactRefId: null,
+        summary: "Employer portal is still syncing; delivery could not be confirmed.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+    browserAction: { reason: "model_observed_outcome" },
+  });
+  expect(
+    (
+      await guards.resolveSubmissionOutcome({
+        expectedOutcomeId: inconclusive.receipt.id,
+        expectedIdempotencyRevision: 1,
+        outcome: inconclusiveOutcome,
+      })
+    ).status,
+  ).toBe("recorded");
+
+  const store = db.restart();
+  const restartedApps = createApplicationStore(store);
+  const tracker = createTrackerStore(store);
+
+  expect(restartedApps.getApplication(op.row.id)).toMatchObject({
+    state: "stopped",
+    error: APPLICATION_NOT_SENT_BY_PERSON,
+    submittedAt: null,
+  });
+  expect(restartedApps.getApplication(op.row.id)?.receiptCheckPending).toBeUndefined();
+  expect(tracker.getRow(op.row.jobId)).toMatchObject({
+    status: "not_sent",
+    work: "stopped",
+    workError: APPLICATION_NOT_SENT_BY_PERSON,
+  });
+
+  expect(restartedApps.getApplication(undelivered.row.id)).toMatchObject({
+    state: "failed",
+    error: "Employer portal and mailbox show no application received.",
+    submittedAt: null,
+  });
+  expect(restartedApps.getApplication(undelivered.row.id)?.receiptCheckPending).toBeUndefined();
+  expect(tracker.getRow(undelivered.row.jobId)).toMatchObject({
+    status: "not_sent",
+    work: "failed",
+  });
+
+  expect(restartedApps.getApplication(inconclusive.row.id)).toMatchObject({
+    state: "uncertain",
+    submittedAt: null,
+  });
+  expect(restartedApps.getApplication(inconclusive.row.id)?.receiptCheckPending).toBeUndefined();
+  expect(restartedApps.hasPendingReceiptCheck()).toBe(false);
 });
