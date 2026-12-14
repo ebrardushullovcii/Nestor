@@ -67,22 +67,125 @@ function normalizeKeyPart(value: string): string {
   return value.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
+// Reply and forward markers mail clients prepend (English, German, Nordic,
+// Dutch, Romance, Polish, Turkish and others), optionally numbered ("Re[2]:").
+const SUBJECT_PREFIX_RE =
+  /^(?:\s*(?:re|fw|fwd|aw|wg|sv|vs|vb|antw|rif|r|tr|enc|res|rv|odp|pd|ynt|yn|atb)\s*(?:\[\d+\]|\(\d+\))?\s*:\s*)+/iu;
+
+/** The subject without reply/forward prefixes, case and spacing. */
+export function normalizeReplySubject(subject: string): string {
+  const normalized = normalizeKeyPart(subject);
+  return normalizeKeyPart(normalized.replace(SUBJECT_PREFIX_RE, "")) || normalized;
+}
+
+const pad2 = (value: number) => String(value).padStart(2, "0");
+
+function dayInZone(ms: number, timeZone: string | undefined): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timeZone?.trim() || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(ms);
+    const part = (type: string) => parts.find((entry) => entry.type === type)?.value;
+    const [year, month, day] = [part("year"), part("month"), part("day")];
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    // An unknown zone falls back to UTC below.
+  }
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * The calendar day a message arrived, in the person's time zone. The list
+ * view can show only a date while the open thread shows the full time; both
+ * name the same day, so both map to the same key.
+ */
+export function replyMessageDay(
+  finding: Pick<ReplyCheckFinding, "receivedAt" | "messageRef">,
+  timeZone?: string,
+): string {
+  const received = parseTimestamp(finding.receivedAt);
+  if (received !== null) return dayInZone(received, timeZone);
+  const raw = finding.messageRef.messageDate.normalize("NFKC").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(raw)) return raw;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return normalizeKeyPart(raw);
+  if (/\d:\d{2}/u.test(raw)) return dayInZone(parsed, timeZone);
+  // A date without a time parses as local midnight of that calendar day.
+  const local = new Date(parsed);
+  return `${local.getFullYear()}-${pad2(local.getMonth() + 1)}-${pad2(local.getDate())}`;
+}
+
+export type ReplyFingerprintInput = Pick<
+  ReplyCheckFinding,
+  "jobId" | "outcome" | "receivedAt" | "dueAt" | "messageRef"
+>;
+
 /**
  * One-way SHA-256 fingerprint for deduplicating processed employer replies across
  * repeat checks and app restarts. Raw email subjects, senders and dates are never stored.
+ *
+ * Identity is the role, what the message reported, its subject without
+ * reply/forward prefixes and the day it arrived in the person's time zone, so
+ * an undone update stays undone however the mailbox formats the same message.
+ * A reschedule also keys on the new time, so two moves of one interview on the
+ * same day stay distinct.
  */
-export function computeReplyFingerprint(finding: ReplyCheckFinding): string {
+export function computeReplyFingerprint(
+  finding: ReplyFingerprintInput,
+  timeZone?: string,
+): string {
+  const dueAt = parseTimestamp(finding.dueAt);
+  const payload = JSON.stringify([
+    "reply-v2",
+    finding.jobId,
+    finding.outcome,
+    normalizeReplySubject(finding.messageRef.subjectKey),
+    replyMessageDay(finding, timeZone),
+    finding.outcome === "interview_rescheduled" && dueAt !== null
+      ? Math.floor(dueAt / 60_000)
+      : null,
+  ]);
+  return createHash("sha256").update(payload).digest("hex");
+}
+
+/** The fingerprint earlier versions stored, so their records still count. */
+function computeLegacyReplyFingerprint(finding: ReplyFingerprintInput): string {
   const { subjectKey, messageDate } = finding.messageRef;
   const received = parseTimestamp(finding.receivedAt) ?? parseTimestamp(messageDate);
-  // A second message in the same thread can arrive minutes later. Identity
-  // uses original subject and timestamp, never an inferred sender label
-  // (the same inbox can show the display name or the sender domain).
   const payload = JSON.stringify([
     finding.jobId,
     normalizeKeyPart(subjectKey),
     received === null ? normalizeKeyPart(messageDate) : Math.floor(received / 1000),
   ]);
   return createHash("sha256").update(payload).digest("hex");
+}
+
+function processedReplyRecord(
+  store: JobStore,
+  finding: ReplyFingerprintInput,
+  timeZone: string | undefined,
+): { event_id: number | null } | undefined {
+  return store
+    .sql(
+      `SELECT event_id FROM tracker_reply_dedupe WHERE fingerprint IN (?, ?)
+       ORDER BY recorded_at DESC LIMIT 1`,
+    )
+    .get(
+      computeReplyFingerprint(finding, timeZone),
+      computeLegacyReplyFingerprint(finding),
+    ) as { event_id: number | null } | undefined;
+}
+
+/** Whether a check already recorded (or the person undid) this message. */
+export function isReplyMessageProcessed(
+  store: JobStore,
+  finding: ReplyFingerprintInput,
+  timeZone?: string,
+): boolean {
+  return processedReplyRecord(store, finding, timeZone) !== undefined;
 }
 
 function parseTimestamp(iso: string | null | undefined): number | null {
@@ -245,6 +348,69 @@ export function saveReplyCheckState(
   return readReplyCheckState(store);
 }
 
+/** What the last reply checks learned that helps the next one start. */
+export interface ReplyCheckMemory {
+  /** Webmail root that last opened signed in (never a message or search URL). */
+  mailboxUrl: string | null;
+  /** When the last completed check of every sent application started. */
+  lastCompletedCheckAt: string | null;
+}
+
+/**
+ * Only the webmail root: origin plus an account path such as Gmail's
+ * `/mail/u/1/`. Message, folder, search and query parts are dropped.
+ */
+export function mailboxRootUrl(url: string | null | undefined): string | null {
+  const parsed = url ? URL.parse(url.trim()) : null;
+  if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+    return null;
+  }
+  const gmailAccount = /^\/mail\/u\/\d+\//u.exec(parsed.pathname)?.[0];
+  if (gmailAccount) return `${parsed.origin}${gmailAccount}`;
+  const firstSegment = /^\/(?:mail|webmail)\b\/?/iu.exec(parsed.pathname)?.[0];
+  return `${parsed.origin}${firstSegment ? firstSegment.replace(/\/?$/u, "/") : "/"}`;
+}
+
+export function readReplyCheckMemory(store: JobStore): ReplyCheckMemory {
+  const row = store
+    .sql(
+      "SELECT mailbox_url, full_check_started_at FROM tracker_reply_checks WHERE id = 1",
+    )
+    .get() as
+    | { mailbox_url: string | null; full_check_started_at: number | null }
+    | undefined;
+  return {
+    mailboxUrl: row?.mailbox_url ?? null,
+    lastCompletedCheckAt:
+      row?.full_check_started_at == null ? null : toIso(row.full_check_started_at),
+  };
+}
+
+/** Records a check that read the mailbox successfully. */
+export function saveReplyCheckMemory(
+  store: JobStore,
+  input: { mailboxUrl: string | null; fullCheckStartedAt: string | null },
+): void {
+  const mailboxUrl = mailboxRootUrl(input.mailboxUrl);
+  const fullCheckStartedAt = parseTimestamp(input.fullCheckStartedAt);
+  store.transaction(() => {
+    store
+      .sql(
+        `INSERT INTO tracker_reply_checks (id, status) VALUES (1, 'idle')
+         ON CONFLICT (id) DO NOTHING`,
+      )
+      .run();
+    store
+      .sql(
+        `UPDATE tracker_reply_checks
+         SET mailbox_url = COALESCE(?, mailbox_url),
+             full_check_started_at = COALESCE(?, full_check_started_at)
+         WHERE id = 1`,
+      )
+      .run(mailboxUrl, fullCheckStartedAt);
+  });
+}
+
 /**
  * Sent tracked applications eligible for mailbox reply checking.
  * Strictly excludes `applying` and `not_sent` so Apply work and receipt checks stay untouched.
@@ -334,6 +500,8 @@ export function applyReplyFindings(
     findings: readonly ReplyCheckFinding[];
     automatic?: boolean;
     now?: number;
+    /** The person's time zone, for the day a message arrived. */
+    timeZone?: string;
   },
 ): ApplyReplyFindingsResult {
   const { sql } = store;
@@ -390,6 +558,56 @@ export function applyReplyFindings(
       return id;
     };
 
+    // Interviews recorded (or found already processed) earlier in this batch,
+    // by the finding key the reader gave them. A later message in the same
+    // check can reschedule or cancel them before they were ever persisted.
+    const interviewByFindingKey = new Map<string, { jobId: number; eventId: number }>();
+    const openInterview = (id: number, jobId: number) =>
+      sql(
+        `SELECT * FROM tracker_events
+         WHERE id = ? AND job_id = ? AND kind = 'interview' AND done_at IS NULL`,
+      ).get(id, jobId) as StoredEventRow | undefined;
+    const interviewForKey = (key: string | null | undefined, jobId: number) => {
+      const entry = key ? interviewByFindingKey.get(key.trim()) : undefined;
+      return entry && entry.jobId === jobId ? entry.eventId : null;
+    };
+    const rememberKey = (finding: ReplyCheckFinding, eventId: number | null) => {
+      if (finding.key && eventId !== null) {
+        interviewByFindingKey.set(finding.key.trim(), { jobId: finding.jobId, eventId });
+      }
+    };
+    const insertMailboxEvent = (
+      finding: ReplyCheckFinding,
+      fingerprint: string,
+      params: {
+        kind: "reply" | "interview";
+        at: number;
+        dueAt: number | null;
+        place: string | null;
+      },
+    ): number => {
+      const insertedId = Number(
+        sql(
+          `INSERT INTO tracker_events (
+             job_id, kind, at, title, body, due_at, place, source, message_fingerprint
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'mailbox', ?)`,
+        ).run(
+          finding.jobId,
+          params.kind,
+          params.at,
+          finding.title,
+          finding.summary,
+          params.dueAt,
+          params.place,
+          fingerprint,
+        ).lastInsertRowid,
+      );
+      recordDedupe(fingerprint, finding.jobId, insertedId, finding.outcome);
+      change.capture({ table: "tracker_events", id: insertedId }, null);
+      addedEvents += 1;
+      return insertedId;
+    };
+
     for (const finding of input.findings) {
       const row = sql(
         `SELECT t.job_id, j.title, j.company, t.status, t.status_at,
@@ -402,12 +620,17 @@ export function applyReplyFindings(
         continue;
       }
 
-      const fingerprint = computeReplyFingerprint(finding);
+      const fingerprint = computeReplyFingerprint(finding, input.timeZone);
       if (seenFingerprints.has(fingerprint)) continue;
-      const alreadyProcessed = sql(
-        "SELECT 1 FROM tracker_reply_dedupe WHERE fingerprint = ?",
-      ).get(fingerprint);
-      if (alreadyProcessed) continue;
+      const processed = processedReplyRecord(store, finding, input.timeZone);
+      if (processed) {
+        // Still let later findings in this batch point at the interview this
+        // already-recorded message created.
+        if (processed.event_id !== null && openInterview(processed.event_id, finding.jobId)) {
+          rememberKey(finding, processed.event_id);
+        }
+        continue;
+      }
 
       const receivedAtMs = parseTimestamp(finding.receivedAt);
       const dueAtMs = parseTimestamp(finding.dueAt);
@@ -417,14 +640,11 @@ export function applyReplyFindings(
       const createdTitles: string[] = [];
 
       if (finding.outcome === "interview_rescheduled") {
-        const target = finding.rescheduleEventId
-          ? (sql(
-              `SELECT * FROM tracker_events
-               WHERE id = ? AND job_id = ? AND kind = 'interview' AND done_at IS NULL`,
-            ).get(finding.rescheduleEventId, finding.jobId) as
-              | StoredEventRow
-              | undefined)
-          : undefined;
+        const targetId =
+          finding.rescheduleEventId ??
+          interviewForKey(finding.rescheduleFindingKey, finding.jobId);
+        const target =
+          targetId !== null ? openInterview(targetId, finding.jobId) : undefined;
 
         if (
           target &&
@@ -460,104 +680,52 @@ export function applyReplyFindings(
             place: null,
             fingerprint,
           });
+          rememberKey(finding, target.id);
         } else if (target) {
           // Preserve manual or manually edited interview; log the reschedule notice as a reply.
-          const insertedId = Number(
-            sql(
-              `INSERT INTO tracker_events (
-                 job_id, kind, at, title, body, due_at, place, source, message_fingerprint
-               ) VALUES (?, 'reply', ?, ?, ?, NULL, NULL, 'mailbox', ?)`,
-            ).run(
-              finding.jobId,
-              eventAtMs,
-              finding.title,
-              finding.summary,
-              fingerprint,
-            ).lastInsertRowid,
-          );
-          recordDedupe(fingerprint, finding.jobId, insertedId, finding.outcome);
-          change.capture({ table: "tracker_events", id: insertedId }, null);
-          addedEvents += 1;
+          insertMailboxEvent(finding, fingerprint, {
+            kind: "reply",
+            at: eventAtMs,
+            dueAt: null,
+            place: null,
+          });
           createdTitles.push(finding.title);
+          rememberKey(finding, target.id);
         } else if (dueAtMs !== null) {
-          const insertedId = Number(
-            sql(
-              `INSERT INTO tracker_events (
-                 job_id, kind, at, title, body, due_at, place, source, message_fingerprint
-               ) VALUES (?, 'interview', ?, ?, ?, ?, ?, 'mailbox', ?)`,
-            ).run(
-              finding.jobId,
-              eventAtMs,
-              finding.title,
-              finding.summary,
-              dueAtMs,
-              finding.place,
-              fingerprint,
-            ).lastInsertRowid,
-          );
-          recordDedupe(fingerprint, finding.jobId, insertedId, finding.outcome);
-          change.capture({ table: "tracker_events", id: insertedId }, null);
-          addedEvents += 1;
+          const insertedId = insertMailboxEvent(finding, fingerprint, {
+            kind: "interview",
+            at: eventAtMs,
+            dueAt: dueAtMs,
+            place: finding.place,
+          });
           createdTitles.push(finding.title);
+          rememberKey(finding, insertedId);
         } else {
-          const insertedId = Number(
-            sql(
-              `INSERT INTO tracker_events (
-                 job_id, kind, at, title, body, due_at, place, source, message_fingerprint
-               ) VALUES (?, 'reply', ?, ?, ?, NULL, NULL, 'mailbox', ?)`,
-            ).run(
-              finding.jobId,
-              eventAtMs,
-              finding.title,
-              finding.summary,
-              fingerprint,
-            ).lastInsertRowid,
-          );
-          recordDedupe(fingerprint, finding.jobId, insertedId, finding.outcome);
-          change.capture({ table: "tracker_events", id: insertedId }, null);
-          addedEvents += 1;
+          insertMailboxEvent(finding, fingerprint, {
+            kind: "reply",
+            at: eventAtMs,
+            dueAt: null,
+            place: null,
+          });
           createdTitles.push(finding.title);
         }
       } else if (finding.outcome === "interview") {
-        const eventKind = dueAtMs !== null ? "interview" : "reply";
-        const insertedId = Number(
-          sql(
-            `INSERT INTO tracker_events (
-               job_id, kind, at, title, body, due_at, place, source, message_fingerprint
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'mailbox', ?)`,
-          ).run(
-            finding.jobId,
-            eventKind,
-            eventAtMs,
-            finding.title,
-            finding.summary,
-            dueAtMs,
-            dueAtMs !== null ? finding.place : null,
-            fingerprint,
-          ).lastInsertRowid,
-        );
-        recordDedupe(fingerprint, finding.jobId, insertedId, finding.outcome);
-        change.capture({ table: "tracker_events", id: insertedId }, null);
-        addedEvents += 1;
+        const insertedId = insertMailboxEvent(finding, fingerprint, {
+          kind: dueAtMs !== null ? "interview" : "reply",
+          at: eventAtMs,
+          dueAt: dueAtMs,
+          place: dueAtMs !== null ? finding.place : null,
+        });
         createdTitles.push(finding.title);
+        if (dueAtMs !== null) rememberKey(finding, insertedId);
       } else {
         // replied | assessment | offer | rejected
-        const insertedId = Number(
-          sql(
-            `INSERT INTO tracker_events (
-               job_id, kind, at, title, body, due_at, place, source, message_fingerprint
-             ) VALUES (?, 'reply', ?, ?, ?, NULL, NULL, 'mailbox', ?)`,
-          ).run(
-            finding.jobId,
-            eventAtMs,
-            finding.title,
-            finding.summary,
-            fingerprint,
-          ).lastInsertRowid,
-        );
-        recordDedupe(fingerprint, finding.jobId, insertedId, finding.outcome);
-        change.capture({ table: "tracker_events", id: insertedId }, null);
-        addedEvents += 1;
+        insertMailboxEvent(finding, fingerprint, {
+          kind: "reply",
+          at: eventAtMs,
+          dueAt: null,
+          place: null,
+        });
         createdTitles.push(finding.title);
 
         if (
@@ -580,9 +748,15 @@ export function applyReplyFindings(
 
       }
 
-      // Only the specific events identified by the reader. Other rounds at the
-      // same employer and appointments edited by the person stay intact.
-      for (const id of new Set(finding.cancelEventIds)) {
+      // Only the specific events identified by the reader, whether persisted
+      // before this check or recorded earlier in it. Other rounds at the same
+      // employer and appointments edited by the person stay intact.
+      const cancelIds = new Set(finding.cancelEventIds);
+      for (const key of finding.cancelFindingKeys ?? []) {
+        const id = interviewForKey(key, finding.jobId);
+        if (id !== null) cancelIds.add(id);
+      }
+      for (const id of cancelIds) {
         const open = sql(
           `SELECT id FROM tracker_events
            WHERE id = ? AND job_id = ? AND kind = 'interview' AND done_at IS NULL

@@ -1,4 +1,7 @@
-import { createDeterministicJobFinderAiClient } from "@nestor/ai-providers";
+import {
+  createDeterministicJobFinderAiClient,
+  getModelUsageContext,
+} from "@nestor/ai-providers";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplyRawPageHands, FoundJob } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
@@ -324,5 +327,135 @@ describe("createReplyCheckService", () => {
     expect(signedOut.status).toBe("unavailable");
     expect(signedOut.availability).toBe("signed_out");
     expect(signedOut.summary).toContain("signed out");
+  });
+
+  it("starts from the last full check, reopens the mailbox that worked, and records usage as reply checking", async () => {
+    const { store, repository, ids, now } = createFixture(2);
+    const opened: string[] = [];
+    let openTab: string | null = "https://outlook.live.com/mail/0/inbox/id/AQMkADAwATM0";
+    let clock = now;
+    const withTaskPage: NonNullable<BrowserSessionRuntime["withTaskPage"]> =
+      async (options, run) => {
+        opened.push(options.url ?? "");
+        const outcome = await run(fakeMechanics(options.url ?? ""), options.signal);
+        return { value: outcome.value, tabId: null };
+      };
+    const facts: Array<{ lastCompletedCheckAt: string | null }> = [];
+    const purposes: Array<string | null | undefined> = [];
+    const chatWithTools = vi.fn((messages: Array<{ content?: unknown }>) => {
+      purposes.push(getModelUsageContext().purpose);
+      facts.push(JSON.parse(String(messages[1]?.content)) as { lastCompletedCheckAt: string | null });
+      return Promise.resolve({
+        content: "",
+        toolCalls: [
+          {
+            id: "finish",
+            type: "function" as const,
+            function: {
+              name: "finish_reply_check",
+              arguments: JSON.stringify({ mailboxStatus: "available", findings: [], ambiguous: [] }),
+            },
+          },
+        ],
+      });
+    });
+    const profile = await repository.getProfile();
+    const service = createReplyCheckService({
+      store,
+      repository: {
+        getProfile: () =>
+          Promise.resolve({
+            ...profile,
+            email: "riley@yahoo.com",
+            applicationIdentity: { ...profile.applicationIdentity, preferredEmail: null },
+          }),
+      },
+      browser: { withTaskPage },
+      aiClient: {
+        getStatus: () => ({
+          ...createDeterministicJobFinderAiClient().getStatus(),
+          ready: true,
+          model: "test-model",
+          modelContextWindowTokens: 128_000,
+        }),
+        chatWithTools,
+      },
+      resolveMailboxUrl: () => openTab,
+      now: () => clock,
+    });
+
+    await service.checkReplies({ jobIds: [ids[0]!] });
+    expect(facts[0]?.lastCompletedCheckAt).toBeNull();
+    openTab = null;
+    clock = now + 60_000;
+    // A check of one role is not a check of every application.
+    await service.checkReplies();
+    expect(facts[1]?.lastCompletedCheckAt).toBeNull();
+    clock = now + 120_000;
+    await service.checkReplies({ trigger: "scheduled" });
+    expect(facts[2]?.lastCompletedCheckAt).toBe(new Date(now + 60_000).toISOString());
+
+    // Without an open mailbox tab, the Outlook mailbox that worked reopens.
+    expect(opened).toEqual([
+      "https://outlook.live.com/mail/0/inbox/id/AQMkADAwATM0",
+      "https://outlook.live.com/mail/",
+      "https://outlook.live.com/mail/",
+    ]);
+    expect(new Set(purposes)).toEqual(new Set(["reply_check"]));
+  });
+
+  it("opens the webmail for the intended address when nothing has worked yet, never a local replica", async () => {
+    const { store, repository, now } = createFixture(1);
+    const opened: string[] = [];
+    const withTaskPage: NonNullable<BrowserSessionRuntime["withTaskPage"]> =
+      async (options, run) => {
+        opened.push(options.url ?? "");
+        const outcome = await run(fakeMechanics(options.url ?? ""), options.signal);
+        return { value: outcome.value, tabId: null };
+      };
+    const profile = await repository.getProfile();
+    const service = createReplyCheckService({
+      store,
+      repository: {
+        getProfile: () =>
+          Promise.resolve({
+            ...profile,
+            email: "riley@proton.me",
+            applicationIdentity: { ...profile.applicationIdentity, preferredEmail: null },
+          }),
+      },
+      browser: { withTaskPage },
+      aiClient: {
+        getStatus: () => ({
+          ...createDeterministicJobFinderAiClient().getStatus(),
+          ready: true,
+          model: "test-model",
+          modelContextWindowTokens: 128_000,
+        }),
+        chatWithTools: vi.fn(() =>
+          Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: "finish",
+                type: "function" as const,
+                function: {
+                  name: "finish_reply_check",
+                  arguments: JSON.stringify({ mailboxStatus: "available", findings: [], ambiguous: [] }),
+                },
+              },
+            ],
+          }),
+        ),
+      },
+      now: () => now,
+    });
+    await service.checkReplies({ mailboxUrl: "http://127.0.0.1:47950/reply-mailbox/x/inbox" });
+    await service.checkReplies();
+    expect(opened).toEqual([
+      "http://127.0.0.1:47950/reply-mailbox/x/inbox",
+      "https://mail.proton.me/",
+    ]);
+    expect(createTrackerStore(store).replyCheckMemory().mailboxUrl).toBe("https://mail.proton.me/");
   });
 });

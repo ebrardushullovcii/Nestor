@@ -153,8 +153,21 @@ export function ReplyTracking(props: {
   updates: number;
   review?: boolean;
   possibleMatches?: ReplyCheckState["possibleMatches"];
+  /**
+   * Controlled open state, so the dialog can live on a trigger that stays
+   * mounted while a check runs (a notice's trigger disappears then).
+   */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** False when another, always-mounted ReplyTracking shows the dialog. */
+  withDialog?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = props.open ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    if (props.open === undefined) setOwnOpen(next);
+    props.onOpenChange?.(next);
+  };
   const name = props.review
     ? props.updates ? "Review changes" : "Review possible matches"
     : "Reply tracking and changes";
@@ -174,13 +187,15 @@ export function ReplyTracking(props: {
           <span aria-hidden className="absolute -top-1 -right-1 size-2.5 rounded-full bg-primary-fill ring-2 ring-background" />
         ) : null}
       </Button>
-      <Dialog open={open} onClose={() => setOpen(false)} title="Reply tracking">
-        <div className="grid gap-5 text-sm">
-          <AutomaticReplyChecks />
-          <PossibleMatches groups={props.possibleMatches} />
-          <ReplyChanges />
-        </div>
-      </Dialog>
+      {props.withDialog === false ? null : (
+        <Dialog open={open} onClose={() => setOpen(false)} title="Reply tracking">
+          <div className="grid gap-5 text-sm">
+            <AutomaticReplyChecks />
+            <PossibleMatches groups={props.possibleMatches} />
+            <ReplyChanges />
+          </div>
+        </Dialog>
+      )}
     </>
   );
 }

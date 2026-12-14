@@ -9,6 +9,12 @@ export function ReplyCheckNotice(props: {
   state: ReplyCheckState;
   ambiguous: readonly ReplyCheckAmbiguous[];
   onDismiss: () => void;
+  /**
+   * Opens the page's persistent Reply tracking dialog. The notice hides while
+   * a check runs (turning on automatic checks starts one), so a dialog of its
+   * own would close under the person.
+   */
+  onReview?: () => void;
 }) {
   const { state, ambiguous, onDismiss } = props;
   const changed = state.status === "completed" && state.undoId !== null && state.updatedApplications > 0;
@@ -45,6 +51,14 @@ export function ReplyCheckNotice(props: {
           adjacent={false}
           updates={changed ? state.updatedApplications : 0}
           possibleMatches={state.possibleMatches}
+          {...(props.onReview
+            ? {
+                withDialog: false,
+                onOpenChange: (open: boolean) => {
+                  if (open) props.onReview?.();
+                },
+              }
+            : {})}
         />
       ) : null}
       {needsBrowser ? (

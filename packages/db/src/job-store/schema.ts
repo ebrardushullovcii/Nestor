@@ -446,6 +446,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "message_fingerprint",
     definition: "TEXT",
   },
+  { table: "tracker_reply_checks", column: "mailbox_url", definition: "TEXT" },
+  {
+    table: "tracker_reply_checks",
+    column: "full_check_started_at",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS = `
