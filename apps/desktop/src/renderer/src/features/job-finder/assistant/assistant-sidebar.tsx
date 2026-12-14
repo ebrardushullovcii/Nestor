@@ -514,6 +514,17 @@ function AssistantSidebarPanel() {
   const headerBottom = useHeaderBottom();
   const browserChip = useVisibleBrowserTitle();
   const contentWidth = useContentWidth();
+  // Every screen the Assistant opens, whether its reply asked for it or a
+  // card button was pressed, is shown, not left under a browser sheet from
+  // earlier research. Hide keeps every tab, so the page is one press away.
+  const showScreen = async (route: string) => {
+    assistant?.setNarrowView("page");
+    const browser = window.nestor?.browser;
+    const sheet = await browser?.getState().catch(() => null);
+    if (sheet && sheet.phase !== "closed" && sheet.presentation !== "minimized")
+      await browser?.command({ type: "minimize" }).catch(() => undefined);
+    await navigate(route, { state: ASSISTANT_NAVIGATION_STATE });
+  };
   const {
     state,
     selection,
@@ -530,18 +541,7 @@ function AssistantSidebarPanel() {
     clearError,
   } = useAssistantConversation({
     onOpenRoute: async (route) => {
-      assistant?.setNarrowView("page");
-      // An asked-for screen is shown, not left under a browser sheet from
-      // earlier research. Hide keeps every tab, so the page is one press away.
-      const browser = window.nestor?.browser;
-      const sheet = await browser?.getState().catch(() => null);
-      if (
-        sheet &&
-        sheet.phase !== "closed" &&
-        sheet.presentation !== "minimized"
-      )
-        await browser?.command({ type: "minimize" }).catch(() => undefined);
-      await navigate(route, { state: ASSISTANT_NAVIGATION_STATE });
+      await showScreen(route);
       return waitForDisplayedDestination(
         route,
         () =>
@@ -565,7 +565,14 @@ function AssistantSidebarPanel() {
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findIndex, setFindIndex] = useState(0);
-  const [atBottom, setAtBottom] = useState(true);
+  const [atBottom, setAtBottomState] = useState(true);
+  // Read synchronously by the scroll and resize handlers below, which run
+  // between renders.
+  const following = useRef(true);
+  const setAtBottom = useCallback((value: boolean) => {
+    following.current = value;
+    setAtBottomState(value);
+  }, []);
   // "New messages" only when something arrived while scrolled up.
   const [hasUnseen, setHasUnseen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -741,11 +748,35 @@ function AssistantSidebarPanel() {
   }, [state.stall]);
 
   // Follow new text only while the person is at the bottom.
+  const followedHeight = useRef(0);
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const thread = threadRef.current;
     if (!thread) return;
+    followedHeight.current = thread.scrollHeight;
     thread.scrollTo({ top: thread.scrollHeight, behavior });
   }, []);
+  // The latest also moves without a new message: a card grows (Add shows its
+  // Undo and Search row, Compare its openings), the composer grows, or the
+  // panel is shown after loading while hidden. Keep following those too.
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (!thread || typeof ResizeObserver === "undefined") return undefined;
+    const resized = new ResizeObserver(() => {
+      if (following.current) scrollToBottom();
+    });
+    const watch = () => {
+      resized.disconnect();
+      resized.observe(thread);
+      for (const child of thread.children) resized.observe(child);
+    };
+    watch();
+    const children = new MutationObserver(watch);
+    children.observe(thread, { childList: true });
+    return () => {
+      resized.disconnect();
+      children.disconnect();
+    };
+  }, [scrollToBottom]);
   useLayoutEffect(() => {
     if (atBottom) scrollToBottom();
   }, [
@@ -767,9 +798,18 @@ function AssistantSidebarPanel() {
     const thread = threadRef.current;
     if (!thread) return;
     markThreadScrolled(thread);
-    setAtBottom(
-      thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40,
-    );
+    const gap = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+    // Growth above the bottom shifts the scroll by itself (scroll anchoring)
+    // before the resize is seen; that is not the person scrolling away.
+    if (
+      following.current &&
+      gap >= 40 &&
+      thread.scrollHeight !== followedHeight.current
+    ) {
+      scrollToBottom();
+      return;
+    }
+    setAtBottom(gap < 40);
     if (thread.scrollTop < 40 && state.hasOlder) void loadOlder();
   };
 
@@ -1014,10 +1054,7 @@ function AssistantSidebarPanel() {
         .captureContext({ mentions: [], attachments: [] })
         .then((context) => answerQuestion({ questionId, answer, context }));
     },
-    onOpenRoute: (route) => {
-      assistant?.setNarrowView("page");
-      void navigate(route, { state: ASSISTANT_NAVIGATION_STATE });
-    },
+    onOpenRoute: (route) => void showScreen(route),
   };
 
   // Resizing from the left edge, within 320–480px.
