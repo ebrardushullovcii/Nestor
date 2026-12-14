@@ -725,7 +725,10 @@ test.each(["month", "week", "any"] as const)(
     await pipeline.drain();
 
     const any = postedWithin === "any";
-    expect(alreadySavedCount).toBe(any ? 3 : 2);
+    // savedCard, the newly dated repost and storedOld are already saved in
+    // every window: storedOld is undated on the board, and only a date in this
+    // inventory can put a card outside the window, never the saved one.
+    expect(alreadySavedCount).toBe(3);
     // Known cards skip the detail read. Daily can still request a new fit
     // without changing the first search that found the job.
     expect(store.getJob(savedId!)).toMatchObject({

@@ -57,6 +57,22 @@ export function getModelUsageContext(): ModelUsageContext {
   return usageContexts.getStore() ?? {};
 }
 
+/**
+ * The label a request's console and trace records carry. Work recorded under
+ * its own `ai_usage` purpose (a reply check on the apply model, for example)
+ * leads with that purpose, so the logs name the same work the database does;
+ * the operation label (reasoning task and tool names) follows it.
+ */
+export function scopedModelRequestPurpose(
+  operation: string | undefined,
+): string | undefined {
+  const scoped = getModelUsageContext().purpose?.trim();
+  if (!scoped) return operation;
+  const label = operation?.trim();
+  if (!label) return scoped;
+  return label.split(":", 1)[0] === scoped ? label : `${scoped}:${label}`;
+}
+
 /** Registers a non-blocking global sink for every completed/failed/cancelled model request. */
 export function registerModelUsageSink(sink: ModelUsageSink): () => void {
   usageSinks.add(sink);

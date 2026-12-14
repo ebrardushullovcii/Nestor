@@ -7,7 +7,37 @@ import {
 import type { AgentLoopTurnEvent } from "@nestor/agent-runtime";
 import type { LLMClient } from "../agent/contracts";
 import { screenKey } from "./form-replay";
-import type { ApplyFormObservation, ApplyPageHands } from "./types";
+import type { ApplyExecutionOutcome } from "./policy-executor";
+import type {
+  ApplyFormObservation,
+  ApplyPageHands,
+  ApplyProposal,
+} from "./types";
+
+const isFieldWrite = (proposal: ApplyProposal) =>
+  proposal.tool === "type" ||
+  proposal.tool === "select" ||
+  proposal.tool === "set_checkbox";
+
+/** The step a press left, by the site's step marker or, without one, its fields. */
+function formStepIdentity(observation: ApplyFormObservation): string {
+  return JSON.stringify({
+    url: observation.url,
+    step: observation.step,
+    controls:
+      observation.step.label !== null || observation.step.index !== null
+        ? undefined
+        : observation.controls.map(
+            ({ ref, kind, label, groupLabel, visible }) => ({
+              ref,
+              kind,
+              label,
+              groupLabel,
+              visible,
+            }),
+          ),
+  });
+}
 
 /** A short one-way fingerprint of the page address (no query) and step. */
 export function applyPageStepHash(observation: ApplyFormObservation): string {
@@ -83,6 +113,24 @@ export function createApplyTiming(now: () => Date) {
     object,
     { startedAt: number; loop: boolean; kind: "question" | "answer" | "other" }
   >();
+  /** Adds one to a counter of the request (model turn) now being carried out. */
+  const count = (
+    field:
+      | "fieldsAttempted"
+      | "fieldsFilled"
+      | "storedFactFills"
+      | "answersWaited"
+      | "stepsAdvanced"
+      | "uploadsAttached",
+  ) => {
+    const request = timing.requests.at(-1);
+    if (request) request[field] = (request[field] ?? 0) + 1;
+  };
+  const storedFactFilled = () => {
+    const counts = answerSources.at(-1);
+    if (counts) counts.storedFactFills += 1;
+    count("storedFactFills");
+  };
   const step = (toolName: string, durationMs: number) => {
     timing.longestSteps = [...timing.longestSteps, { toolName, durationMs }]
       .sort((a, b) => b.durationMs - a.durationMs)
@@ -135,34 +183,54 @@ export function createApplyTiming(now: () => Date) {
       if (request && count > 0)
         request.unattemptedCount = (request.unattemptedCount ?? 0) + count;
     },
-    onStepAdvanced: () => {
-      const request = timing.requests.at(-1);
-      if (request) request.stepsAdvanced = (request.stepsAdvanced ?? 0) + 1;
-    },
-    onUploadAttached: () => {
-      const request = timing.requests.at(-1);
-      if (request) request.uploadsAttached = (request.uploadsAttached ?? 0) + 1;
-    },
-    onStoredFactFilled: () => {
-      const counts = answerSources.at(-1);
-      if (counts) counts.storedFactFills += 1;
-      const request = timing.requests.at(-1);
-      if (request) request.storedFactFills = (request.storedFactFills ?? 0) + 1;
-    },
+    onStepAdvanced: () => count("stepsAdvanced"),
+    onUploadAttached: () => count("uploadsAttached"),
+    onStoredFactFilled: () => storedFactFilled(),
     onAnswerWaited: () => {
       const counts = answerSources.at(-1);
       if (counts) counts.answersWaited += 1;
-      const request = timing.requests.at(-1);
-      if (request) request.answersWaited = (request.answersWaited ?? 0) + 1;
+      count("answersWaited");
     },
     answerSourcesPerTurn: () => answerSources.map((counts) => ({ ...counts })),
-    onFieldAttempt: () => {
-      const request = timing.requests.at(-1);
-      if (request) request.fieldsAttempted = (request.fieldsAttempted ?? 0) + 1;
+    onFieldAttempt: () => count("fieldsAttempted"),
+    onFieldFilled: () => count("fieldsFilled"),
+    /**
+     * One browser operation, from a single tool call or a fill_fields entry,
+     * is about to run. Pair with `onProposalOutcome`.
+     */
+    onProposalStart: (proposal: ApplyProposal) => {
+      if (isFieldWrite(proposal)) count("fieldsAttempted");
     },
-    onFieldFilled: () => {
-      const request = timing.requests.at(-1);
-      if (request) request.fieldsFilled = (request.fieldsFilled ?? 0) + 1;
+    /** Counts what one browser operation achieved for the current request. */
+    onProposalOutcome: (
+      proposal: ApplyProposal,
+      before: ApplyFormObservation,
+      outcome: ApplyExecutionOutcome,
+    ) => {
+      // A write that lands on a clickable ref, a verification code or a picker
+      // search reports "moved"; it still went through.
+      if (
+        isFieldWrite(proposal) &&
+        (outcome.kind === "filled" || outcome.kind === "moved")
+      ) {
+        count("fieldsFilled");
+        if (
+          outcome.kind === "filled" &&
+          outcome.filled.answer.sourceKind !== "generated"
+        )
+          storedFactFilled();
+      }
+      if (proposal.tool === "upload" && outcome.kind === "attached")
+        count("uploadsAttached");
+      if (
+        proposal.tool === "click" &&
+        outcome.kind === "moved" &&
+        before.actions.some(
+          (action) => action.ref === proposal.ref && action.kind === "advance",
+        ) &&
+        formStepIdentity(before) !== formStepIdentity(outcome.observation)
+      )
+        count("stepsAdvanced");
     },
     onToolTiming: ({
       toolName,
