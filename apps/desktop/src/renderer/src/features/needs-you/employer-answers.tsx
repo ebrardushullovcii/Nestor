@@ -148,7 +148,7 @@ export function EmployerAnswersSection(props: {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <button
                   aria-expanded={openId === row.taskId}
-                  className="grid min-w-0 flex-1 gap-0.5 text-left outline-none focus-ring"
+                  className="grid min-w-0 flex-1 basis-64 gap-0.5 text-left outline-none focus-ring"
                   onClick={() =>
                     setOpenId((id) => (id === row.taskId ? null : row.taskId))
                   }
