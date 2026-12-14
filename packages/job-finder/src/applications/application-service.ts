@@ -2722,6 +2722,29 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }),
       );
     const previousSends = await readSendHistory();
+    const ownSends = previousSends.flatMap((entry) => {
+      const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+      return parsed.success &&
+        parsed.data.applicationRecordId === identity.applicationRecordId
+        ? [parsed.data]
+        : [];
+    });
+    const reportedNonDeliveries = ownSends.flatMap((send) => {
+      if (send.outcome !== "not_submitted") return [];
+      const report = send.evidence.find(
+        (entry) => entry.kind === "operator_confirmation",
+      );
+      if (!report) return [];
+      return [
+        {
+          sendCallId: send.idempotencyKey,
+          attemptedAt: send.attemptedAt,
+          reportedAt: report.observedAt,
+          actionIssued: send.browserAction?.actionIssued ?? null,
+          destination: report.destination,
+        },
+      ];
+    });
     const earlierAttemptProgress = applications.earlierAttemptProgress(
       row.id,
       row.attempt,
@@ -2739,15 +2762,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       attachmentArtifacts,
       findResumeArtifact: findResumeArtifactForUpload,
     });
-    const earlierSend = previousSends
-      .flatMap((entry) => {
-        const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
-        return parsed.success &&
-          parsed.data.applicationRecordId === identity.applicationRecordId &&
-          parsed.data.outcome === "outcome_uncertain"
-          ? [parsed.data]
-          : [];
-      })
+    const earlierSend = ownSends
+      .filter((send) => send.outcome === "outcome_uncertain")
       .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt));
     const progressForSend = (id: string) =>
       earlierAttemptProgress.findLast(({ sends }) =>
@@ -3656,6 +3672,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               },
             ),
             uncertainSendObservations,
+            reportedNonDeliveries,
             priorUncertainSendIds: earlierSend
               .filter((send) => !isWaitingSendOutcome(send))
               .map((send) => send.idempotencyKey),
@@ -4044,6 +4061,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               const at = new Date().toISOString();
               const isPriorAttemptOutcome =
                 previous.resultId !== identity.resultId;
+              // A fresh Apply can discover a receipt from an earlier attempt.
+              // Link its check to that call, never to the new submission.
+              const checkedSources = isPriorAttemptOutcome
+                ? attemptProgress?.investigations?.filter(
+                    (entry) => entry.channel !== "auxiliary_tab",
+                  )
+                : undefined;
               // Persist a current-attempt auxiliary snapshot BEFORE the send
               // ledger resolves so crash recovery and send-guards' atomic
               // projection always see the snapshot with the confirmed send.
@@ -4103,6 +4127,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       origin: destination.origin,
                       safePath: destination.pathname,
                     },
+                    ...(checkedSources?.length
+                      ? {
+                          receiptCheck: {
+                            automatic: false,
+                            investigations: checkedSources,
+                          },
+                        }
+                      : {}),
                     artifactRefId: null,
                     summary: sanitizedEvidence,
                   },

@@ -95,6 +95,8 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["earlierAttemptProgress"],
   uncertainSendObservations:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["uncertainSendObservations"],
+  reportedNonDeliveries:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["reportedNonDeliveries"],
   priorWaitingSend:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["priorWaitingSend"],
   saveProgress:
@@ -214,6 +216,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.activities.push(input.earlierActivity ?? []);
       preparation.previousProgress = input.earlierAttemptProgress;
       preparation.uncertainSendObservations = input.uncertainSendObservations;
+      preparation.reportedNonDeliveries = input.reportedNonDeliveries;
       preparation.priorWaitingSend = input.priorWaitingSend;
       preparation.saveProgress = input.saveAttemptProgress;
       preparation.saveSendObservation = input.saveSendObservation;
@@ -10233,6 +10236,73 @@ it("readPriorSiteSendOutcomes loads send_keys once via listSubmissionIdempotency
     { outcome: "submitted", evidence: "summary for out_a_newer" },
     { outcome: "not_submitted", evidence: "summary for out_b_rev" },
   ]);
+});
+
+it("Apply again carries the person's delivery report and can correct the original send without a new press", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  const pageUrl = "https://replica.test/apply";
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const row = f.applications.forJobs(f.ids)[0]!;
+  const prior = await preparation.recordSendOutcome!({
+    sendCallId: "interrupted_send",
+    outcome: "uncertain",
+    evidence: "The page disconnected before confirmation.",
+    pageUrl,
+  });
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+  );
+  expect(await f.service.resolveUncertainByPerson(row.id, false)).toBe(true);
+  const denial = f.applications.getSubmissionReceipt(row.id)!;
+  expect(denial.outcome).toBe("not_submitted");
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(preparation.reportedNonDeliveries).toEqual([
+    {
+      sendCallId: prior.sendCallId,
+      attemptedAt: denial.attemptedAt,
+      reportedAt: denial.evidence[0]!.observedAt,
+      actionIssued: false,
+      destination: denial.evidence[0]!.destination,
+    },
+  ]);
+  expect(f.execute.mock.calls.at(-1)![1].instructions?.join(" ")).not.toContain(
+    "it never reached the employer",
+  );
+  preparation.saveProgress!({
+    pageUrl,
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    investigations: [
+      { channel: "auxiliary_tab", result: "visited" },
+      { channel: "employer_site", result: "receipt_observed" },
+    ],
+  });
+  const corrected = await preparation.recordSendOutcome!({
+    sendCallId: prior.sendCallId!,
+    outcome: "confirmed",
+    evidence: "The employer now shows this application in My applications.",
+    pageUrl,
+  });
+  expect(corrected.recorded).toBe(true);
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("submitted"),
+  );
+  expect(f.applications.getSendHistory(row.id).map((send) => send.outcome))
+    .toEqual(["outcome_uncertain", "not_submitted", "submitted"]);
+  expect(f.applications.getSubmissionReceipt(row.id)?.evidence[0]?.receiptCheck)
+    .toEqual({
+      automatic: false,
+      investigations: [{ channel: "employer_site", result: "receipt_observed" }],
+    });
+  expect(f.authorizeSending).not.toHaveBeenCalled();
 });
 
 it("checkUncertainSend and resolveUncertainByPerson settle TWO uncertain keys on one application (including legacy needs_you/stopped rows) to zero unsettled keys without pressing Send", async () => {

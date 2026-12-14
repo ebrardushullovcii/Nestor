@@ -881,6 +881,16 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         filledValues?: ApplicationAttemptProgress["filledValues"];
       }[]
     | undefined;
+  /** Earlier delivery reports by the person, distinct from a site rejection. */
+  reportedNonDeliveries?:
+    | readonly {
+        sendCallId: string;
+        attemptedAt: string;
+        reportedAt: string;
+        actionIssued: boolean | null;
+        destination: SubmissionOutcomeRecord["evidence"][number]["destination"];
+      }[]
+    | undefined;
   /** Unresolved non-waiting send call IDs from earlier attempts for this posting. */
   priorUncertainSendIds?: readonly string[] | undefined;
   /** Verification-only receipt check: never execute fresh sends or send continuations. */

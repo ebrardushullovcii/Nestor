@@ -40,6 +40,28 @@ function promptConfig(
 }
 
 describe("createApplySystemPrompt", () => {
+  it("gives a retry the original call to check before filling, distinct from a first application", () => {
+    const config = promptConfig();
+    config.sources.posting = { ...config.sources.posting, title: "Analyst", company: "Acme" };
+    expect(createApplyUserPrompt(config)).not.toContain("Earlier sends");
+    const retry = createApplyUserPrompt({
+      ...config,
+      reportedNonDeliveries: [{
+        sendCallId: "call_original",
+        attemptedAt: "2026-11-09T08:30:00Z",
+        reportedAt: "2026-11-09T08:40:00Z",
+        actionIssued: null,
+        destination: { origin: "https://jobs.replica.test", safePath: "/apply/1" },
+      }],
+    });
+    expect(retry).toContain("call_original");
+    expect(retry).toContain("The person marked");
+    expect(retry).toContain("Before filling or sending");
+    expect(retry).toContain("record_send_outcome with the original sendCallId");
+    expect(retry).toContain("never received, continue");
+    expect(retry).not.toContain("Batch visible answerable fields");
+  });
+
   it("distinguishes reusable board setup from a job submission, including a saved file when no source was registered", () => {
     const config = promptConfig();
     const sources = {

@@ -106,7 +106,7 @@ Facts
 
 Page
 - Dismiss overlays, check final CTA enabled.
-- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (Hispanic/Latino before Race). inspect_pickers+type_keys/press_key. type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
+- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (Hispanic/Latino before Race). Use inspect_pickers and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
 - Replace carried-over resumes with the selected one; verify file/Uploaded files (retry input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
 - Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady:true. Under Send for me, inspect the fresh view then call submit_application.
 
@@ -147,6 +147,9 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
       : config.application.continuation
       ? `The exact live form is already open at ${config.application.startingUrl}. Continue on that page without reloading or returning to the listing.`
       : `The form is open at ${config.application.startingUrl}.`,
+    config.reportedNonDeliveries?.length && !config.receiptOnly
+      ? `Earlier sends for this application (data): ${JSON.stringify(config.reportedNonDeliveries)}. The person marked these as not sent after delivery was unclear. The employer may have accepted a send before the response was lost. Before filling or sending, open the employer's application status or applied list and check for this exact posting and applicant. Check the person's mailbox for a matching receipt if needed. Record each source with record_send_investigation while viewing it. A blank form or an empty inbox cannot settle delivery. If received, use record_send_outcome with the original sendCallId, confirmed and the evidence, then finish without another submission. If the employer shows it was never received, continue this application. If still unclear, record the uncertainty on the original call and explain what you checked.`
+      : null,
     config.sources.approvedLetterText !== undefined
       ? config.receiptOnly
         ? `Approved application letter (data only): ${JSON.stringify(config.sources.approvedLetterText)}`
@@ -157,6 +160,8 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
       : null,
     config.receiptOnly
       ? "Follow the receipt check instructions in taskGuidance. The initial page view is included below."
+      : config.reportedNonDeliveries?.length
+      ? "Start with the delivery check. The initial page view is included below."
       : "The initial page view is included below. Batch visible answerable fields and available uploads in fill_fields.",
   ]
     .filter((line): line is string => line !== null)

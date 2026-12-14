@@ -154,6 +154,7 @@ export interface AgentApplicationPreparationInput {
   uncertainSendObservations?: Parameters<
     typeof runApplyAgent
   >[0]["uncertainSendObservations"];
+  reportedNonDeliveries?: Parameters<typeof runApplyAgent>[0]["reportedNonDeliveries"];
   priorUncertainSendIds?: Parameters<
     typeof runApplyAgent
   >[0]["priorUncertainSendIds"];
@@ -761,6 +762,7 @@ export async function runAgentApplicationPreparation(
     openNeedsYouQuestions: input.openNeedsYouQuestions,
     earlierAttemptProgress: input.earlierAttemptProgress,
     uncertainSendObservations: input.uncertainSendObservations,
+    reportedNonDeliveries: input.reportedNonDeliveries,
     ...(input.priorUncertainSendIds?.length
       ? { priorUncertainSendIds: input.priorUncertainSendIds }
       : {}),
@@ -1201,6 +1203,7 @@ export function createApplyFormPreparer(input: {
   openNeedsYouQuestions?: AgentApplicationPreparationInput["openNeedsYouQuestions"];
   earlierAttemptProgress?: AgentApplicationPreparationInput["earlierAttemptProgress"];
   uncertainSendObservations?: AgentApplicationPreparationInput["uncertainSendObservations"];
+  reportedNonDeliveries?: AgentApplicationPreparationInput["reportedNonDeliveries"];
   priorUncertainSendIds?: AgentApplicationPreparationInput["priorUncertainSendIds"];
   receiptOnly?: AgentApplicationPreparationInput["receiptOnly"];
   priorWaitingSend?: AgentApplicationPreparationInput["priorWaitingSend"];
@@ -1323,6 +1326,7 @@ export function createApplyFormPreparer(input: {
           openNeedsYouQuestions: input.openNeedsYouQuestions,
           earlierAttemptProgress: input.earlierAttemptProgress,
           uncertainSendObservations: input.uncertainSendObservations,
+          reportedNonDeliveries: input.reportedNonDeliveries,
           ...(input.priorUncertainSendIds?.length
             ? { priorUncertainSendIds: input.priorUncertainSendIds }
             : {}),

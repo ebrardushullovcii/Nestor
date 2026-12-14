@@ -101,6 +101,12 @@ export function unpressedSendNote(record: { outcome: string }): string {
     receipt.browserAction?.actionIssued !== false
   )
     return "";
+  // A report of a send elsewhere issues no press of its own. It says
+  // nothing about delivery of the application that was being reported.
+  if (receipt.evidence.some((item) => item.kind === "operator_confirmation"))
+    return " The person reported non-delivery. This record issued no press of its own.";
+  if (receipt.browserAction.reason === "model_reported_send_without_prior_intent")
+    return " This was a report of an earlier send, with no new press.";
   const why = explainSendReason(receipt.browserAction.reason);
   return ` No press was issued for this call, so it never reached the employer.${why ? ` ${why}` : ""}`;
 }
