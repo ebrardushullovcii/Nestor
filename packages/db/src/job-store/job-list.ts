@@ -46,18 +46,122 @@ export function toIso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-function toTextWords(text: string): string[] {
-  return text
-    .split(/\s+/u)
-    .map((word) => word.replace(/"/gu, "").trim())
-    .filter(Boolean)
-    .slice(0, 8);
+const PURE_FTS_WORD = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}]*$/u;
+// Every ASCII punctuation character is a separator in SQLite FTS5 `unicode61`,
+// so any ASCII alphanumeric run of length >= 2 right after one is guaranteed to
+// start an FTS5 token in every string that contains the literal term.
+const ASCII_SEP_TOKEN =
+  /[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]([A-Za-z0-9]{2,})/g;
+
+const LITERAL_JOB_TEXT_CLAUSE = `NOT EXISTS (
+  SELECT 1 FROM json_each(?) term WHERE NOT (
+    j.title LIKE term.value ESCAPE '\\'
+    OR j.company LIKE term.value ESCAPE '\\'
+    OR j.location LIKE term.value ESCAPE '\\'
+  )
+)`;
+
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]+/g, (part) => part.toLowerCase());
 }
 
-/** Each word must start a word in the title, company or location. */
+function escapeLikePattern(term: string): string {
+  return `%${term.replace(/[\\%_]/gu, "\\$&")}%`;
+}
+
+interface ParsedJobTextQuery {
+  ftsWords: string[];
+  literalTerms: string[];
+  ftsMatch: string | null;
+}
+
+function parseJobTextQuery(text: string): ParsedJobTextQuery {
+  const raw = text.trim().split(/\s+/u);
+  const ftsWords: string[] = [];
+  const literalTerms: string[] = [];
+  const ftsTokens: string[] = [];
+  const seenWords = new Set<string>();
+  const seenFts = new Set<string>();
+  const seenLiteral = new Set<string>();
+
+  const pushFtsToken = (token: string) => {
+    const key = token.toLowerCase();
+    if (seenFts.has(key)) return;
+    seenFts.add(key);
+    ftsTokens.push(token);
+  };
+
+  for (const term of raw) {
+    if (!term) continue;
+    if (PURE_FTS_WORD.test(term)) {
+      const key = term.toLowerCase();
+      if (!seenWords.has(key)) {
+        seenWords.add(key);
+        ftsWords.push(term);
+      }
+      pushFtsToken(term);
+      continue;
+    }
+    const litKey = asciiLower(term);
+    if (!seenLiteral.has(litKey)) {
+      seenLiteral.add(litKey);
+      literalTerms.push(term);
+    }
+    for (const match of term.matchAll(ASCII_SEP_TOKEN)) {
+      if (match[1]) pushFtsToken(match[1]);
+    }
+  }
+
+  return {
+    ftsWords,
+    literalTerms,
+    ftsMatch:
+      ftsTokens.length > 0
+        ? ftsTokens.map((token) => `"${token}"*`).join(" ")
+        : null,
+  };
+}
+
+function literalTermsParam(literalTerms: readonly string[]): string | null {
+  return literalTerms.length > 0
+    ? JSON.stringify(literalTerms.map(escapeLikePattern))
+    : null;
+}
+
+/**
+ * FTS5 prefix query for the safe tokenizable parts of `text`.
+ * Pure punctuation terms (e.g. `-`) never emit empty FTS5 phrases.
+ */
 export function toTextMatch(text: string): string | null {
-  const words = toTextWords(text);
-  return words.length > 0 ? words.map((word) => `"${word}"*`).join(" ") : null;
+  return parseJobTextQuery(text).ftsMatch;
+}
+
+/**
+ * Shared text-filter predicates for `jobs j` (`listJobs`, `countJobs`, bulk
+ * actions, and `tracker`): pure words use FTS5 `unicode61` prefix matching
+ * (preserving diacritic folding), while terms with punctuation or symbols
+ * require literal case-insensitive substring matches on title/company/location
+ * (with sound FTS5 narrowing whenever available).
+ */
+export function jobTextFilterSql(text: string): {
+  clauses: string[];
+  params: SQLInputValue[];
+} {
+  const parsed = parseJobTextQuery(text);
+  const clauses: string[] = [];
+  const params: SQLInputValue[] = [];
+  if (parsed.ftsMatch) {
+    clauses.push(
+      "j.rowid IN (SELECT rowid FROM jobs_text WHERE jobs_text MATCH ?)",
+    );
+    params.push(parsed.ftsMatch);
+  }
+  const literalParam = literalTermsParam(parsed.literalTerms);
+  if (literalParam !== null) {
+    clauses.push(LITERAL_JOB_TEXT_CLAUSE);
+    params.push(literalParam);
+  }
+  return { clauses, params };
 }
 
 export interface FilterSql {
@@ -113,13 +217,9 @@ function sharedFilterSql(filter: JobFilter) {
     params.push(...review.params);
     return { clauses, params };
   }
-  const match = toTextMatch(filter.text);
-  if (match) {
-    clauses.push(
-      "j.rowid IN (SELECT rowid FROM jobs_text WHERE jobs_text MATCH ?)",
-    );
-    params.push(match);
-  }
+  const textFilter = jobTextFilterSql(filter.text);
+  clauses.push(...textFilter.clauses);
+  params.push(...textFilter.params);
   return { clauses, params };
 }
 
@@ -654,18 +754,21 @@ function matchesAsciiPaletteRow(
 function searchPaletteStagesViaFts(
   sql: Statements,
   match: string,
+  literalParam: string | null,
   stages: readonly JobStage[],
   limit: number,
 ): Map<JobStage, PaletteCandidateRow[]> {
   const byStage = new Map<JobStage, PaletteCandidateRow[]>();
   for (const stage of stages) byStage.set(stage, []);
   if (stages.length === 0) return byStage;
+  const literalClause =
+    literalParam !== null ? ` AND ${LITERAL_JOB_TEXT_CLAUSE}` : "";
   const arms = stages.map(
     (stage, ord) =>
       `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, found_at FROM (
          SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, j.found_at
          FROM jobs j
-         WHERE j.stage = '${stage}' AND j.id IN (SELECT id FROM hits)
+         WHERE j.stage = '${stage}' AND j.id IN (SELECT id FROM hits)${literalClause}
          ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
          LIMIT ?
        )`,
@@ -680,7 +783,45 @@ function searchPaletteStagesViaFts(
      SELECT t.id, t.stage, t.title, t.company, t.location
      FROM top_rows t
      ORDER BY t.stage_ord ASC, t.fit_score DESC, t.found_at DESC, t.id DESC`,
-  ).all(match, ...stages.map(() => limit)) as PaletteCandidateRow[];
+  ).all(
+    match,
+    ...stages.flatMap(() =>
+      literalParam !== null ? [literalParam, limit] : [limit],
+    ),
+  ) as PaletteCandidateRow[];
+  for (const row of rows) {
+    byStage.get(row.stage)?.push(row);
+  }
+  return byStage;
+}
+
+function searchPaletteStagesByLiteral(
+  sql: Statements,
+  literalParam: string,
+  stages: readonly JobStage[],
+  limit: number,
+): Map<JobStage, PaletteCandidateRow[]> {
+  const byStage = new Map<JobStage, PaletteCandidateRow[]>();
+  for (const stage of stages) byStage.set(stage, []);
+  if (stages.length === 0) return byStage;
+  const arms = stages.map(
+    (stage, ord) =>
+      `SELECT ${ord} AS stage_ord, id, stage, title, company, location, fit_score, found_at FROM (
+         SELECT j.id, j.stage, j.title, j.company, j.location, j.fit_score, j.found_at
+         FROM jobs j
+         WHERE j.stage = '${stage}' AND ${LITERAL_JOB_TEXT_CLAUSE}
+         ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC
+         LIMIT ?
+       )`,
+  );
+  const rows = sql(
+    `WITH top_rows AS (
+       ${arms.join("\n       UNION ALL\n       ")}
+     )
+     SELECT t.id, t.stage, t.title, t.company, t.location
+     FROM top_rows t
+     ORDER BY t.stage_ord ASC, t.fit_score DESC, t.found_at DESC, t.id DESC`,
+  ).all(...stages.flatMap(() => [literalParam, limit])) as PaletteCandidateRow[];
   for (const row of rows) {
     byStage.get(row.stage)?.push(row);
   }
@@ -721,17 +862,45 @@ export function searchPaletteJobs(
   text: string,
   perStage = 8,
 ): PaletteJobMatch[] {
-  const words = toTextWords(text);
-  if (words.length === 0) return [];
-  const match = words.map((word) => `"${word}"*`).join(" ");
+  const parsed = parseJobTextQuery(text);
+  if (parsed.ftsWords.length === 0 && parsed.literalTerms.length === 0) {
+    return [];
+  }
   const limit = Math.max(1, Math.min(Math.trunc(perStage) || 8, 50));
+  const literalParam = literalTermsParam(parsed.literalTerms);
+
+  if (!parsed.ftsMatch) {
+    const byStage = searchPaletteStagesByLiteral(
+      sql,
+      literalParam!,
+      PALETTE_STAGES,
+      limit,
+    );
+    const appStates = attachPaletteApplicationStates(
+      sql,
+      byStage.get("resume") ?? [],
+    );
+    return PALETTE_STAGES.flatMap((stage) =>
+      (byStage.get(stage) ?? []).map((row) => ({
+        id: row.id,
+        stage: row.stage,
+        title: row.title,
+        company: row.company,
+        location: row.location,
+        applicationState:
+          row.stage === "resume" ? (appStates.get(row.id) ?? null) : null,
+      })),
+    );
+  }
 
   const probe = sql(
     "SELECT rowid AS id FROM jobs_text WHERE jobs_text MATCH ? LIMIT ?",
-  ).all(match, PALETTE_FTS_PROBE_LIMIT + 1) as { id: number }[];
+  ).all(parsed.ftsMatch, PALETTE_FTS_PROBE_LIMIT + 1) as { id: number }[];
   if (probe.length === 0) return [];
 
   if (probe.length <= PALETTE_FTS_PROBE_LIMIT) {
+    const literalClause =
+      literalParam !== null ? ` AND ${LITERAL_JOB_TEXT_CLAUSE}` : "";
     const rows = sql(
       `SELECT j.id, j.stage, j.title, j.company, j.location,
               CASE
@@ -741,9 +910,12 @@ export function searchPaletteJobs(
               END AS app_state
        FROM jobs j
        LEFT JOIN applications a ON j.stage = 'resume' AND a.job_id = j.id
-       WHERE j.id IN (SELECT value FROM json_each(?))
+       WHERE j.id IN (SELECT value FROM json_each(?))${literalClause}
        ORDER BY j.fit_score DESC, j.found_at DESC, j.id DESC`,
-    ).all(JSON.stringify(probe.map((hit) => hit.id))) as (PaletteCandidateRow & {
+    ).all(
+      JSON.stringify(probe.map((hit) => hit.id)),
+      ...(literalParam !== null ? [literalParam] : []),
+    ) as (PaletteCandidateRow & {
       app_state: PaletteJobMatch["applicationState"];
     })[];
     const byStage = new Map<JobStage, PaletteJobMatch[]>();
@@ -765,10 +937,12 @@ export function searchPaletteJobs(
 
   const byStage = new Map<JobStage, PaletteCandidateRow[]>();
   const fallbackStages: JobStage[] = [];
-  const asciiQuery = words.every((word) => ASCII_ALNUM_WORD.test(word));
+  const asciiQuery =
+    literalParam === null &&
+    parsed.ftsWords.every((word) => ASCII_ALNUM_WORD.test(word));
 
   if (asciiQuery) {
-    const lowerWords = words.map((word) => word.toLowerCase());
+    const lowerWords = parsed.ftsWords.map((word) => word.toLowerCase());
     const batchSize = Math.max(limit * 8, 64);
     const stageStmt = sql(
       `SELECT j.id, j.stage, j.title, j.company, j.location
@@ -807,7 +981,13 @@ export function searchPaletteJobs(
   }
 
   if (fallbackStages.length > 0) {
-    const fallback = searchPaletteStagesViaFts(sql, match, fallbackStages, limit);
+    const fallback = searchPaletteStagesViaFts(
+      sql,
+      parsed.ftsMatch,
+      literalParam,
+      fallbackStages,
+      limit,
+    );
     for (const [stage, rows] of fallback) {
       byStage.set(stage, rows);
     }

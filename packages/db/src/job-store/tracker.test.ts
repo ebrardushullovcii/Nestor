@@ -1034,4 +1034,54 @@ describe("applications tracker", () => {
       activeReminder.id,
     ]);
   });
+
+  it("matches exact punctuated titles and literal symbols consistently across list, total, each, and selectedIds", () => {
+    const { store, tracker, ids, send } = sent(5);
+    const [exactId, plainId, parensId, cppId, cloudId] = ids as [
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Web Engineer - JS/TS/Flutter", exactId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Web Engineer JS TS Flutter", plainId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Web Engineer (JS/TS/Flutter)", parensId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("C++ / .NET Systems Engineer", cppId);
+    store
+      .sql("UPDATE jobs SET title = ? WHERE id = ?")
+      .run("Cloud Network Engineer", cloudId);
+    send(ids);
+
+    for (const [text, expected] of [
+      ["Web Engineer - JS/TS/Flutter", [exactId]],
+      ["-", [exactId]],
+      ["JS/TS/Flutter", [parensId, exactId]],
+      ["C++", [cppId]],
+      [".NET", [cppId]],
+    ] as const) {
+      const page = tracker.list({ text });
+      expect(page.rows.map((row) => row.id), `list(${text})`).toEqual(expected);
+      expect(page.total, `total(${text})`).toBe(expected.length);
+      expect(
+        [...tracker.each({ text })].map((row) => row.id),
+        `each(${text})`,
+      ).toEqual(expected);
+      expect(
+        tracker.selectedIds({
+          filter: { text },
+          except: [],
+        }),
+        `selectedIds(${text})`,
+      ).toEqual([...expected].sort((a, b) => a - b));
+    }
+  });
 });
