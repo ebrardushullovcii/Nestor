@@ -33,6 +33,17 @@ import {
   stillNeedsLines,
 } from "./triage-format";
 
+/** The waiting roles at the employer of the first (asking) role. */
+function askingEmployerRoles(
+  roles: NeedsYouAnswerGroup["applications"],
+): number[] | undefined {
+  const company = roles[0]?.company.trim();
+  if (!company) return undefined;
+  return roles
+    .filter((role) => role.company === roles[0]!.company)
+    .map((role) => role.id);
+}
+
 /** What else the chosen waiting roles need after this answer. */
 function StillNeeds(props: { lines: readonly string[] }) {
   if (!props.lines.length) return null;
@@ -523,6 +534,9 @@ export function WriteCard(props: {
     onPage ? "role" : task.answerScope === "employer" ? "employer" : "selection",
     props.item.draft?.workbench?.applicationIds,
     (ids) => draft.change(value, false, ids, null),
+    // As on an Answer once card: start on the waiting roles at the employer
+    // whose form asked. Other employers are chosen by the person.
+    onPage ? undefined : askingEmployerRoles(props.item.applications),
   );
   const disabled = props.busy || !!working || draft.saving || !roles.ids.length;
   const applicationId = roles.ids[0];
