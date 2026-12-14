@@ -892,16 +892,22 @@ export function withEmbeddedBrowserActivity(
                 browser.markFinishedTabs(tabs);
               // Every page left waiting on the person counts toward the
               // live limit: Ready forms and pages stopped at Needs you.
+              // Register source + reclaim eligibility before marking prepared
+              // so an immediate reclaim pass never observes missing metadata.
               if (
                 input.applicationPageBindingKey &&
-                (!WAITING_PAGE_ENDS.has(result.state) || keptFailure) &&
-                browser.markPreparedForm(input.applicationPageBindingKey)
+                (!WAITING_PAGE_ENDS.has(result.state) || keptFailure)
               ) {
-                applicationSources.set(input.applicationPageBindingKey, source);
+                const key = input.applicationPageBindingKey;
+                applicationSources.set(key, source);
                 applicationReclaimChecks.set(
-                  input.applicationPageBindingKey,
+                  key,
                   waitingPageReclaimCheck(input, result),
                 );
+                if (!browser.markPreparedForm(key)) {
+                  applicationSources.delete(key);
+                  applicationReclaimChecks.delete(key);
+                }
               }
               return flagResult(result, tabs.at(-1) ?? null, input.job.company);
             });

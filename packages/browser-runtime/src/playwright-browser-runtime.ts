@@ -3131,6 +3131,9 @@ export function createBrowserAgentRuntime(
       preparedPagesWithPerson.clear();
       preparedApplicationPages.clear();
     },
+    wakeApplicationScheduler() {
+      applicationPreparationScheduler.wake();
+    },
     forgetClosedApplicationPage(_source, key) {
       preparedApplicationPages.delete(key);
       if (formRecovery.get(key)?.snapshot) return false;
@@ -3246,6 +3249,13 @@ export function createBrowserAgentRuntime(
             return await closeForRefill("form_changed");
           return false;
         }
+        // Verification already succeeded inside restorePreparedForm; release
+        // the temporary duplicate renderer immediately so it never overlaps
+        // with the final readback, store write, or original page close.
+        await duplicate
+          .close({ runBeforeUnload: false })
+          .catch(() => undefined);
+        duplicate = null;
         if (!pageIsFree()) return false;
         if (
           JSON.stringify(await capturePreparedForm(page).catch(() => null)) !==

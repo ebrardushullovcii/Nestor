@@ -3225,3 +3225,146 @@ test("pipelined focused commands await the in-flight focus transition in arrival
     { enabled: true },
   ]);
 });
+
+test("setLiveWaitingPageLimit(0) reclaims every eligible waiting form while keeping person-held tabs", async () => {
+  const { browser, state } = makeBrowser();
+  const owners = addWaitingForms(state, 3);
+  const reclaimed: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    if (!canDiscard()) return Promise.resolve(false);
+    reclaimed.push(owner);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  for (const owner of owners) browser.markPreparedForm(owner);
+  // Protect the middle form as person-held.
+  const heldTabId = [...(state.ownedTabs.get("app-2") ?? [])][0]!;
+  state.personTabs.add(heldTabId);
+
+  browser.setLiveWaitingPageLimit(0);
+  await vi.waitFor(() => expect(reclaimed).toEqual(["app-1", "app-3"]));
+  expect([...state.ownedTabs.keys()]).toEqual(["app-2"]);
+});
+
+test("long active waves cap excess waiting forms at liveWaitingLimit + burst headroom instead of piling up unboundedly", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const owners = addWaitingForms(state, 8);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(3);
+
+    const activeGate = deferred();
+    const running = browser.runAutomation(
+      "Preparing long batch",
+      undefined,
+      async () => {
+        for (const owner of owners) browser.markPreparedForm(owner);
+        await activeGate.promise;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    // Active headroom is 2 above liveWaitingLimit (3 + 2 = 5), so 8 waiting
+    // forms immediately reclaim the 3 oldest without waiting for batch end.
+    expect(reclaimed).toEqual(["app-1", "app-2", "app-3"]);
+    expect([...state.ownedTabs.keys()]).toEqual([
+      "app-4",
+      "app-5",
+      "app-6",
+      "app-7",
+      "app-8",
+    ]);
+
+    activeGate.resolve();
+    await running;
+    // Once active automation goes quiet, remaining 2 excess forms trim to 3.
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reclaimed).toEqual(["app-1", "app-2", "app-3", "app-4", "app-5"]);
+    expect([...state.ownedTabs.keys()]).toEqual(["app-6", "app-7", "app-8"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("real memory pressure reclaims newly settled forms without waiting ten seconds after an earlier pass", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const firstBatch = addWaitingForms(state, 4);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(3);
+    const originalMemory = browser.getWaitingFormMemory();
+    let overBudget = true;
+    vi.spyOn(browser, "getWaitingFormMemory").mockImplementation(() => ({
+      ...originalMemory,
+      totalBytes: overBudget ? originalMemory.budgetBytes + 1 : 0,
+      overBudget,
+    }));
+
+    for (const owner of firstBatch) browser.markPreparedForm(owner);
+    await browser.reduceWaitingFormMemory();
+    expect(reclaimed).toEqual(["app-1", "app-2", "app-3", "app-4"]);
+
+    // Two seconds later (well inside MEMORY_CLEANUP_INTERVAL_MS), a fresh form
+    // under real memory pressure still reclaims immediately.
+    await vi.advanceTimersByTimeAsync(2_000);
+    const tabId = "late-tab";
+    state.pageMap.set(tabId, {
+      id: tabId,
+      contents: {
+        isDestroyed: () => false,
+        close: vi.fn(),
+        getOSProcessId: () => 999,
+        getBackgroundThrottling: () => true,
+        mainFrame: { framesInSubtree: [] },
+      },
+    } as never);
+    state.ownedTabs.set("app-late", new Set([tabId]));
+    browser.markPreparedForm("app-late");
+    overBudget = true;
+    await browser.reduceWaitingFormMemory();
+    expect(reclaimed).toContain("app-late");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("freshly prepared form whose durable write commits moments later retries quickly at waitingPages=0 without stranding", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [owner] = addWaitingForms(state, 1);
+    let durableCommitted = false;
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((key, canDiscard) => {
+      if (!canDiscard() || !durableCommitted) return Promise.resolve(false);
+      reclaimed.push(key);
+      browser.releaseOwnedTabs(key);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(0);
+    browser.markPreparedForm(owner!);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reclaimed).toEqual([]);
+
+    // Durable write finishes 10ms later; short retry reclaims cleanly to 0 tabs.
+    durableCommitted = true;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(reclaimed).toEqual([owner]);
+    expect(state.ownedTabs.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

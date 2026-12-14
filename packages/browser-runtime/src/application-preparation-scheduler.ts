@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 
-// The Speed setting's Maximum level; Standard is 4.
-export const MAX_APPLICATION_PREPARATIONS = 8;
+// Matches ADR 0036 and the embedded browser's 16 active working tabs; Standard is 4.
+export const MAX_APPLICATION_PREPARATIONS = 16;
 
 export function applicationPreparationConcurrency(
   value: string | undefined,
@@ -80,6 +80,8 @@ export interface ApplicationPreparationScheduler {
   ) => number | null;
   /** Earliest timestamp (ms) when a rate-limited site can start again, or null. */
   pausedUntil: (url: string) => number | null;
+  /** Re-evaluate waiting requests after concurrency increases. */
+  wake: () => void;
 }
 
 export function createApplicationPreparationScheduler(
@@ -239,6 +241,9 @@ export function createApplicationPreparationScheduler(
       if (!key) return null;
       const until = pausedUntil(key);
       return until > Date.now() ? until : null;
+    },
+    wake() {
+      drain();
     },
     async acquire(url, signal, priority = "normal", onSiteKeyChange) {
       const request: Request = {

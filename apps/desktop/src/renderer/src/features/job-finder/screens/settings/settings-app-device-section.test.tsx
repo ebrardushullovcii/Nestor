@@ -192,4 +192,77 @@ describe("App & device: Speed", () => {
     );
     expect(screen.getByText(/That change was not saved/u)).toBeTruthy();
   });
+
+  it("keeps custom counts collapsed on presets and saves valid exact counts with memory implications", async () => {
+    const onUpdateWorkspaceBehavior = vi.fn().mockResolvedValue(true);
+    render(
+      <SettingsAppDeviceSection
+        onUpdateAppearanceTheme={vi.fn()}
+        onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
+        settings={settings()}
+      />,
+    );
+    expect(screen.queryByTestId("settings-speed-custom-panel")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Customize counts/u }));
+    expect(screen.getByTestId("settings-speed-custom-panel")).toBeTruthy();
+
+    const searchInput = screen.getByLabelText("Search pages at once");
+    const applyInput = screen.getByLabelText("Applications at once");
+    const waitingInput = screen.getByLabelText("Waiting tabs kept open");
+
+    // Invalid input shows alert and disables Apply counts.
+    fireEvent.change(applyInput, { target: { value: "99" } });
+    expect(screen.getByRole("alert").textContent).toMatch(/1 to 16/u);
+    expect(
+      screen
+        .getByRole("button", { name: "Apply counts" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    // Valid custom counts update live preview and save together.
+    fireEvent.change(searchInput, { target: { value: "7" } });
+    fireEvent.change(applyInput, { target: { value: "12" } });
+    fireEvent.change(waitingInput, { target: { value: "0" } });
+    expect(
+      screen.getByText(/closing finished forms after saving them/u),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/share the browser's 16 active tab limit/u),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply counts" }));
+    expect(onUpdateWorkspaceBehavior).toHaveBeenCalledWith({
+      speedLimits: { searchPages: 7, applyAtOnce: 12, waitingPages: 0 },
+    });
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Standard" })
+          .getAttribute("aria-pressed"),
+      ).toBe("false"),
+    );
+  });
+
+  it("opens custom counts automatically when saved and resets cleanly via preset or Reset button", () => {
+    const onUpdateWorkspaceBehavior = vi.fn().mockResolvedValue(true);
+    render(
+      <SettingsAppDeviceSection
+        onUpdateAppearanceTheme={vi.fn()}
+        onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
+        settings={settings({
+          speedLevel: "standard",
+          speedLimits: { searchPages: 1, applyAtOnce: 2, waitingPages: 1 },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("settings-speed-custom-panel")).toBeTruthy();
+    expect(screen.getByText(/less memory than Standard/u)).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Standard" }));
+    expect(onUpdateWorkspaceBehavior).toHaveBeenCalledWith({
+      speedLimits: { searchPages: null, applyAtOnce: null, waitingPages: null },
+    });
+  });
 });

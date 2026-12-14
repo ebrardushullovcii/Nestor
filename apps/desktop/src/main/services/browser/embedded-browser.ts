@@ -98,8 +98,14 @@ export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
 const MAX_TOTAL_TABS = EMBEDDED_BROWSER_MAX_TOTAL_TABS;
 const MEMORY_CLEANUP_INTERVAL_MS = 10_000;
+const MEMORY_SAMPLE_INTERVAL_MS = 1_000;
 const MEMORY_CLEANUP_SLICE_MS = 5_000;
 const MEMORY_CLEANUP_QUIET_MS = 250;
+/** Short retry for a freshly prepared form whose SQLite commit may still be in flight. */
+const FRESH_PREPARED_WINDOW_MS = 2_000;
+const DEFERRED_FRESH_RECLAIM_MS = 300;
+/** Short-burst waiting headroom while active automation runs before reclaiming oldest forms. */
+const ACTIVE_WAITING_EXCESS_HEADROOM = 2;
 interface BrowserPage extends BrowserCdpPage {
   view: WebContentsView;
   createdAt: number;
@@ -641,18 +647,23 @@ export class EmbeddedBrowser {
   private readonly ownedTabs = new Map<string, Set<string>>();
   private readonly releasedOwnedTabs = new Set<string>();
   private readonly preparedForms = new Map<string, number>();
+  private readonly preparedFormMarkedAt = new Map<string, number>();
   private preparedFormOrder = 0;
   private liveWaitingLimit = MAX_LIVE_WAITING_FORMS;
   // A durable save or exact refill can still be in progress. Suppress
-  // repeated work only until the next regular memory cleanup. Released
+  // repeated work until the stored retry-after timestamp. Released
   // bindings take their deferral with them.
   private readonly deferredReclaims = new WeakMap<Set<string>, number>();
   // Tabs already reclaimed by the runtime while waiting for native destroy.
   private readonly reclaimedTabs = new WeakSet<Set<string>>();
 
-  /** How many waiting pages stay live: the Speed setting's level. */
+  private activeWaitingHeadroom(): number {
+    return Math.min(ACTIVE_WAITING_EXCESS_HEADROOM, this.liveWaitingLimit);
+  }
+
+  /** How many waiting pages stay live: the Speed setting's level or custom count. */
   setLiveWaitingPageLimit(limit: number): void {
-    this.liveWaitingLimit = Math.max(1, Math.floor(limit));
+    this.liveWaitingLimit = Math.max(0, Math.floor(limit));
     void this.reduceWaitingFormMemory().catch(() => undefined);
   }
   private applicationTabsClosed: ((owner: string | null) => void) | null = null;
@@ -862,17 +873,15 @@ export class EmbeddedBrowser {
 
   private isReclaimDeferred(owner: string): boolean {
     const tabs = this.ownedTabs.get(owner);
-    const deferred = tabs && this.deferredReclaims.get(tabs);
-    return (
-      deferred !== undefined &&
-      Date.now() - deferred <= MEMORY_CLEANUP_INTERVAL_MS
-    );
+    const retryAfter = tabs && this.deferredReclaims.get(tabs);
+    return retryAfter !== undefined && Date.now() <= retryAfter;
   }
 
   markPreparedForm(owner: string): boolean {
     const tabs = this.ownedTabs.get(owner);
     if (!tabs?.size) return false;
     this.preparedForms.set(owner, this.nextPreparedFormOrder());
+    this.preparedFormMarkedAt.set(owner, Date.now());
     for (const id of tabs) {
       this.finishedTabs.delete(id);
       const page = this.pageMap.get(id);
@@ -900,13 +909,15 @@ export class EmbeddedBrowser {
     }
     this.deferredReclaims.delete(tabs);
     this.reclaimedTabs.delete(tabs);
-    // One more live page than the limit closes the oldest that has settled,
-    // deferred while active automation runs so exact refill checks never
-    // contend with active waves unless real memory/tab pressure requires it.
-    if (
-      this.operations.size === 0 &&
-      this.liveWaitingForms().length > this.liveWaitingLimit
-    )
+    // One more live page than the limit closes the oldest that has settled.
+    // While active automation runs, keep a small burst buffer so short waves
+    // do not contend on exact refill checks, while capping longer batches so
+    // excess waiting tabs never pile up into memory spikes.
+    const activeCap =
+      this.operations.size === 0
+        ? this.liveWaitingLimit
+        : this.liveWaitingLimit + this.activeWaitingHeadroom();
+    if (this.liveWaitingForms().length > activeCap)
       void this.runReduceWaitingFormMemory(false, {
         deferExcessWhileActive: true,
       }).catch(() => undefined);
@@ -1865,8 +1876,10 @@ export class EmbeddedBrowser {
   private memoryCleanupContinuationTimer: ReturnType<typeof setTimeout> | null =
     null;
   private memoryCleanupIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private memoryCleanupRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private memoryCleanupWaitingForCapacity = false;
   private lastMemoryCleanupAt = 0;
+  private lastMemorySampleAt = 0;
 
   private clearMemoryCleanupContinuation(): void {
     if (this.memoryCleanupContinuationTimer !== null) {
@@ -1877,6 +1890,26 @@ export class EmbeddedBrowser {
       clearTimeout(this.memoryCleanupIdleTimer);
       this.memoryCleanupIdleTimer = null;
     }
+    if (this.memoryCleanupRetryTimer !== null) {
+      clearTimeout(this.memoryCleanupRetryTimer);
+      this.memoryCleanupRetryTimer = null;
+    }
+  }
+
+  private scheduleDeferredReclaimRetry(
+    delayMs: number,
+    deferExcessWhileActive: boolean,
+  ): void {
+    if (this.closing) return;
+    if (this.memoryCleanupRetryTimer !== null) return;
+    this.memoryCleanupRetryTimer = setTimeout(() => {
+      this.memoryCleanupRetryTimer = null;
+      if (this.closing) return;
+      void this.runReduceWaitingFormMemory(true, {
+        deferExcessWhileActive,
+      }).catch(() => undefined);
+    }, Math.max(1, delayMs));
+    this.memoryCleanupRetryTimer.unref();
   }
 
   private scheduleMemoryCleanupContinuation(deferExcessWhileActive: boolean): void {
@@ -1941,7 +1974,8 @@ export class EmbeddedBrowser {
         backgroundThrottled: page.contents.getBackgroundThrottling(),
       })),
       processes: tabs.length ? (app.getAppMetrics?.() ?? []) : [],
-      budgetBytes: this.liveWaitingLimit * WAITING_FORM_BUDGET_PER_PAGE,
+      budgetBytes:
+        Math.max(1, this.liveWaitingLimit) * WAITING_FORM_BUDGET_PER_PAGE,
     });
   }
 
@@ -1952,7 +1986,7 @@ export class EmbeddedBrowser {
   }
 
   private async runReduceWaitingFormMemory(
-    continuation: boolean,
+    _continuation: boolean,
     options?: { deferExcessWhileActive?: boolean },
   ): Promise<WaitingFormMemory> {
     const deferExcessWhileActive = options?.deferExcessWhileActive ?? false;
@@ -1968,9 +2002,13 @@ export class EmbeddedBrowser {
       this.memoryCleanupDeferExcess && this.operations.size > 0;
     this.memoryCleanupDeferExcess = deferExcessWhileActive;
     // Live pages past the most recent `liveWaitingLimit`: the ones to close.
+    // During active automation, allow a small burst buffer before reclaiming
+    // overflow so short waves stay contention-free without unbounded tab growth.
     // A page that could not close never makes a more recent one close.
     const beyondLimit = () => {
-      if (deferExcess()) return new Set<string>();
+      const effectiveLimit = deferExcess()
+        ? this.liveWaitingLimit + this.activeWaitingHeadroom()
+        : this.liveWaitingLimit;
       return new Set(
         this.liveWaitingForms()
           .sort(
@@ -1978,7 +2016,7 @@ export class EmbeddedBrowser {
               (this.preparedForms.get(b) ?? 0) -
               (this.preparedForms.get(a) ?? 0),
           )
-          .slice(this.liveWaitingLimit)
+          .slice(effectiveLimit)
           .filter(
             (owner) =>
               // A held page alone is no reason to collect every hidden
@@ -1990,6 +2028,7 @@ export class EmbeddedBrowser {
     };
     const tooManyForms = () => beyondLimit().size > 0;
     let memory = this.getWaitingFormMemory();
+    this.lastMemorySampleAt = Date.now();
     const memoryPressure = () =>
       (memory.measurementComplete && !waitingFormsHaveCapacity(memory)) ||
       this.openTabCount() >= MAX_TOTAL_TABS - 2;
@@ -2012,31 +2051,29 @@ export class EmbeddedBrowser {
         );
       return candidates[0] ?? null;
     };
-    const shouldStartPass = (isContinuation: boolean): boolean => {
+    const shouldStartPass = (): boolean => {
       if (this.closing) return false;
       if (!needsReclaim()) return false;
-      if (tooManyForms()) return true;
-      if (isContinuation && nextReclaimCandidate() !== null) return true;
+      if (tooManyForms() || nextReclaimCandidate() !== null) return true;
       return Date.now() - this.lastMemoryCleanupAt > MEMORY_CLEANUP_INTERVAL_MS;
     };
-    if (!shouldStartPass(continuation)) return memory;
+    if (!shouldStartPass()) return memory;
     this.memoryCleanupPending = true;
     this.memoryCleanup = (async () => {
-      let isContinuation = continuation;
       let firstPass = true;
       while (this.memoryCleanupPending && !this.closing) {
         this.memoryCleanupPending = false;
         if (!firstPass) {
           memory = this.getWaitingFormMemory();
-          if (!shouldStartPass(isContinuation)) break;
+          this.lastMemorySampleAt = Date.now();
+          if (!shouldStartPass()) break;
         }
         firstPass = false;
-        if (!isContinuation) this.lastMemoryCleanupAt = Date.now();
-        isContinuation = false;
         this.memoryCleanupWaitingForCapacity = false;
         const started = Date.now();
         let attemptedInSlice = 0;
         let sliced = false;
+        let freshDeferralRetryMs: number | null = null;
         while (!this.closing) {
           const owner = nextReclaimCandidate();
           if (!owner) break;
@@ -2071,7 +2108,18 @@ export class EmbeddedBrowser {
             if (label && (!currentTabs || currentTabs === tabs))
               this.discardedFormLabels.set(owner, label);
           } else if (this.ownedTabs.get(owner) === tabs) {
-            this.deferredReclaims.set(tabs, Date.now());
+            const markedAt = this.preparedFormMarkedAt.get(owner) ?? 0;
+            const isFresh = Date.now() - markedAt < FRESH_PREPARED_WINDOW_MS;
+            const deferralMs = isFresh
+              ? DEFERRED_FRESH_RECLAIM_MS
+              : MEMORY_CLEANUP_INTERVAL_MS;
+            this.deferredReclaims.set(tabs, Date.now() + deferralMs);
+            if (isFresh) {
+              freshDeferralRetryMs =
+                freshDeferralRetryMs === null
+                  ? deferralMs + 25
+                  : Math.min(freshDeferralRetryMs, deferralMs + 25);
+            }
           }
           // Re-sample only after yielding to work that may change the pages.
           memory = this.getWaitingFormMemory();
@@ -2086,8 +2134,18 @@ export class EmbeddedBrowser {
             );
           break;
         }
+        if (freshDeferralRetryMs !== null && !this.memoryCleanupPending) {
+          this.scheduleDeferredReclaimRetry(
+            freshDeferralRetryMs,
+            this.memoryCleanupDeferExcess,
+          );
+        }
         if (this.memoryCleanupPending) continue;
         if (this.closing || !needsReclaim()) continue;
+        if (
+          Date.now() - this.lastMemoryCleanupAt <= MEMORY_CLEANUP_INTERVAL_MS
+        )
+          continue;
         // Unsupported forms keep their exact page; reclaim unreachable objects
         // without retrying an AI preparation or changing their answers.
         this.lastMemoryCleanupAt = Date.now();
@@ -2132,20 +2190,28 @@ export class EmbeddedBrowser {
   hasAutomationTabCapacity(reservedTabs = 0): boolean {
     const nearTabLimit =
       this.openTabCount() + reservedTabs >= MAX_TOTAL_TABS - 2;
+    const activeWaitingOverflow =
+      this.liveWaitingForms().length >
+      this.liveWaitingLimit + this.activeWaitingHeadroom();
     if (
       nearTabLimit ||
+      activeWaitingOverflow ||
       (this.hasWaitingFormTabs() &&
-        (this.lastMemoryCleanupAt === 0 ||
-          Date.now() - this.lastMemoryCleanupAt > MEMORY_CLEANUP_INTERVAL_MS))
+        (this.lastMemorySampleAt === 0 ||
+          Date.now() - this.lastMemorySampleAt > MEMORY_SAMPLE_INTERVAL_MS))
     ) {
-      const memory = this.getWaitingFormMemory();
-      if (
-        (memory.measurementComplete && !waitingFormsHaveCapacity(memory)) ||
-        nearTabLimit
-      )
+      if (nearTabLimit || activeWaitingOverflow) {
         void this.runReduceWaitingFormMemory(false, {
           deferExcessWhileActive: true,
         }).catch(() => undefined);
+      } else {
+        const memory = this.getWaitingFormMemory();
+        this.lastMemorySampleAt = Date.now();
+        if (memory.measurementComplete && !waitingFormsHaveCapacity(memory))
+          void this.runReduceWaitingFormMemory(false, {
+            deferExcessWhileActive: true,
+          }).catch(() => undefined);
+      }
     }
     // Finished search tabs give way before a search waits for a free tab;
     // they close asynchronously, so the room shows at the next check.
@@ -2502,6 +2568,7 @@ export class EmbeddedBrowser {
           this.clearPreparedFormSyncTimer(owner);
           this.ownedTabs.delete(owner);
           this.preparedForms.delete(owner);
+          this.preparedFormMarkedAt.delete(owner);
           this.applicationTabsClosed?.(owner);
         }
       }
@@ -3325,10 +3392,12 @@ export class EmbeddedBrowser {
       if (this.operations.size > 0) {
         if (
           this.openTabCount() >= MAX_TOTAL_TABS - 2 ||
+          this.liveWaitingForms().length >
+            this.liveWaitingLimit + this.activeWaitingHeadroom() ||
           (this.hasWaitingFormTabs() &&
-            (this.lastMemoryCleanupAt === 0 ||
-              Date.now() - this.lastMemoryCleanupAt >
-                MEMORY_CLEANUP_INTERVAL_MS))
+            (this.lastMemorySampleAt === 0 ||
+              Date.now() - this.lastMemorySampleAt >
+                MEMORY_SAMPLE_INTERVAL_MS))
         )
           void this.runReduceWaitingFormMemory(false, {
             deferExcessWhileActive: true,

@@ -155,6 +155,10 @@ export function createHostQueue(options: {
       host.until = Math.max(host.until, until);
       pump();
     },
+    /** Re-check queued hosts immediately after the dynamic limit increases. */
+    wake() {
+      pump();
+    },
     idle(): Promise<void> {
       return active === 0 &&
         [...hosts.values()].every((host) => !host.entries.length)

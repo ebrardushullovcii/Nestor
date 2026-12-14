@@ -35,8 +35,8 @@ test("a prepared continuation goes before new work on its site, without preempti
 test.each([
   [undefined, 4],
   ["8", 8],
-  ["16", 8],
-  ["99", 8],
+  ["16", 16],
+  ["99", 16],
   ["1", 1],
   ["0", 1],
   ["bad", 4],
@@ -514,4 +514,43 @@ test("reports held site key changes across redirects, busy moves, suspend, and r
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("wake grants waiting distinct-site applications immediately when dynamic capacity increases, while keeping same-site serialized", async () => {
+  let limit = 2;
+  const scheduler = createApplicationPreparationScheduler(() => limit);
+  const first = await scheduler.acquire("https://site-a.example/apply/1");
+  const second = await scheduler.acquire("https://site-b.example/apply/1");
+  let thirdGranted = false;
+  let sameSiteGranted = false;
+  const third = scheduler
+    .acquire("https://site-c.example/apply/1")
+    .then((lease) => {
+      thirdGranted = true;
+      return lease;
+    });
+  const sameSite = scheduler
+    .acquire("https://site-a.example/apply/2")
+    .then((lease) => {
+      sameSiteGranted = true;
+      return lease;
+    });
+  await tick();
+  expect(thirdGranted).toBe(false);
+  expect(sameSiteGranted).toBe(false);
+
+  limit = 12;
+  scheduler.wake();
+  const thirdLease = await third;
+  expect(thirdGranted).toBe(true);
+  await tick();
+  expect(sameSiteGranted).toBe(false);
+
+  first.release();
+  const sameSiteLease = await sameSite;
+  expect(sameSiteGranted).toBe(true);
+
+  second.release();
+  thirdLease.release();
+  sameSiteLease.release();
 });

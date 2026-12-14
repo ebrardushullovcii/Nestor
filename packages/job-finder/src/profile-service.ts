@@ -3,6 +3,7 @@ import {
   AppearanceThemeSchema,
   CandidateProfileSchema,
   CoverLetterPreferenceSchema,
+  EMPTY_SPEED_CUSTOM_LIMITS,
   JobFinderActivityControlSchema,
   JobFinderSettingsSchema,
   JobSearchPreferencesSchema,
@@ -12,6 +13,7 @@ import {
   ResumeImportRunSchema,
   ResumeSourceDocumentSchema,
   SetJobFinderActivityControlInputSchema,
+  SpeedCustomLimitsSchema,
   UpdateAiBehaviorInputSchema,
   UpdateApplicationDefaultsInputSchema,
   UpdateWorkspaceBehaviorInputSchema,
@@ -748,16 +750,36 @@ export function createProfileService(options: ProfileServiceOptions) {
       input: UpdateWorkspaceBehaviorInput,
     ): Promise<void> {
       const parsed = UpdateWorkspaceBehaviorInputSchema.parse(input);
-      const fields = Object.fromEntries(
-        Object.entries({
-          collapseSideMenuWithAssistant: parsed.collapseSideMenuWithAssistant,
-          writeResumesOnShortlist: parsed.writeResumesOnShortlist,
-          speedLevel: parsed.speedLevel,
-        }).filter(([, value]) => value !== undefined),
-      );
-      await repository.commitSettingsUpdate((current) =>
-        JobFinderSettingsSchema.parse({ ...current, ...fields }),
-      );
+      await repository.commitSettingsUpdate((current) => {
+        const next: Record<string, unknown> = { ...current };
+        if (parsed.collapseSideMenuWithAssistant !== undefined) {
+          next.collapseSideMenuWithAssistant =
+            parsed.collapseSideMenuWithAssistant;
+        }
+        if (parsed.writeResumesOnShortlist !== undefined) {
+          next.writeResumesOnShortlist = parsed.writeResumesOnShortlist;
+        }
+        if (parsed.speedLevel !== undefined) {
+          next.speedLevel = parsed.speedLevel;
+          // Choosing a preset clears any prior custom overrides unless custom
+          // limits were explicitly supplied in the same update.
+          if (parsed.speedLimits === undefined) {
+            next.speedLimits = { ...EMPTY_SPEED_CUSTOM_LIMITS };
+          }
+        }
+        if (parsed.speedLimits === null) {
+          next.speedLimits = { ...EMPTY_SPEED_CUSTOM_LIMITS };
+        } else if (parsed.speedLimits !== undefined) {
+          const existing = SpeedCustomLimitsSchema.parse(
+            current.speedLimits ?? {},
+          );
+          next.speedLimits = SpeedCustomLimitsSchema.parse({
+            ...existing,
+            ...parsed.speedLimits,
+          });
+        }
+        return JobFinderSettingsSchema.parse(next);
+      });
     },
     async updateAppearanceTheme(theme: AppearanceTheme): Promise<void> {
       const parsed = AppearanceThemeSchema.parse(theme);

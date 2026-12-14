@@ -15,6 +15,7 @@ import {
   CoverLetterPreferenceSchema,
   ApplicationCrmSettingsSchema,
   ApplicationCrmStageDefinitionSchema,
+  SpeedCustomLimitsSchema,
   defaultPreApprovedDeclarations,
   type ApplicationAttestationKind,
   type ApplicationSalaryDisclosureRule,
@@ -83,6 +84,9 @@ const SETTINGS_TABLE: ScalarTable = {
     "applicationCrm.noResponseAutomation.enabled",
   ],
   numbers: [
+    "speedLimits.searchPages",
+    "speedLimits.applyAtOnce",
+    "speedLimits.waitingPages",
     "aiBehavior.applying.maxApplicationsPerEmployerPerWeek",
     "applicationCrm.noResponseAutomation.afterDays",
   ],
@@ -127,6 +131,7 @@ const defaultSettings = () =>
     resumeApplicationMode: "tailored_per_job",
     collapseSideMenuWithAssistant: true,
     writeResumesOnShortlist: true,
+    speedLimits: SpeedCustomLimitsSchema.parse({}),
     aiBehavior: AiBehaviorPreferenceSchema.parse({}),
     coverLetter: CoverLetterPreferenceSchema.parse({}),
     applicationCrm: ApplicationCrmSettingsSchema.parse({}),
@@ -358,6 +363,7 @@ export function createPreferencesStore(store: JobStore) {
             ),
           ),
           aiBehavior: AiBehaviorPreferenceSchema.parse(input.aiBehavior ?? {}),
+          speedLimits: SpeedCustomLimitsSchema.parse(input.speedLimits ?? {}),
           coverLetter: CoverLetterPreferenceSchema.parse(
             input.coverLetter ?? {},
           ),

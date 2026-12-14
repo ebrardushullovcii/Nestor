@@ -419,6 +419,8 @@ export interface BrowserSessionRuntime {
   ): Promise<boolean>;
   /** Browser Close ends ephemeral recovery as well as live pages. */
   clearApplicationPageRecovery?(): void;
+  /** Wake waiting application preparations when concurrency increases. */
+  wakeApplicationScheduler?(): void;
   /** Native destruction differs from a CDP detach during person handoff. */
   forgetClosedApplicationPage?(
     source: JobSource,

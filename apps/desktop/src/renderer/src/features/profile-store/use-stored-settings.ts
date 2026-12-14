@@ -7,7 +7,11 @@ import type {
   UpdateApplicationDefaultsInput,
   UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
-import { SettingsFieldsSchema, SettingsListsSchema } from "@nestor/contracts";
+import {
+  EMPTY_SPEED_CUSTOM_LIMITS,
+  SettingsFieldsSchema,
+  SettingsListsSchema,
+} from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
@@ -195,8 +199,15 @@ export function useStoredSettings() {
       [patch],
     ),
     updateWorkspaceBehavior: useCallback(
-      (input: UpdateWorkspaceBehaviorInput) =>
-        patch(settingPatch(input, current.current)),
+      (input: UpdateWorkspaceBehaviorInput) => {
+        const normalized =
+          input.speedLimits === null
+            ? { ...input, speedLimits: { ...EMPTY_SPEED_CUSTOM_LIMITS } }
+            : input.speedLevel !== undefined && input.speedLimits === undefined
+              ? { ...input, speedLimits: { ...EMPTY_SPEED_CUSTOM_LIMITS } }
+              : input;
+        return patch(settingPatch(normalized, current.current));
+      },
       [patch],
     ),
     updateAiBehavior,

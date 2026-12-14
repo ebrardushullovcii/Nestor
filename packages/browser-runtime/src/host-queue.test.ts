@@ -172,3 +172,39 @@ test("concurrency waits trace queued work without a cap intervention", async () 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("wake immediately dispatches queued distinct hosts when dynamic limit increases", async () => {
+  let limit = 1;
+  const queue = createHostQueue({ limit: () => limit, perHost: 1 });
+  const signal = new AbortController().signal;
+  const first = gate();
+  const second = gate();
+  const started: string[] = [];
+
+  const a = queue.run("alpha.example", signal, async () => {
+    started.push("alpha");
+    await first.promise;
+  });
+  const b = queue.run("beta.example", signal, async () => {
+    started.push("beta");
+    await second.promise;
+  });
+  const a2 = queue.run("alpha.example", signal, () => {
+    started.push("alpha-2");
+    return Promise.resolve();
+  });
+
+  await Promise.resolve();
+  expect(started).toEqual(["alpha"]);
+
+  limit = 4;
+  queue.wake();
+  await Promise.resolve();
+  // Beta starts immediately; second alpha still waits on perHost: 1.
+  expect(started).toEqual(["alpha", "beta"]);
+
+  first.release();
+  second.release();
+  await Promise.all([a, b, a2]);
+  expect(started).toEqual(["alpha", "beta", "alpha-2"]);
+});

@@ -67,6 +67,7 @@ interface ActiveSearch {
   ready: Promise<FitQueue | null>;
   setReady(fits: FitQueue | null): void;
   queueProgress?: () => Partial<JobSearchProgress>;
+  wakeBrowserPool?: () => void;
   flush?: () => void;
   enqueue?: (
     target: JobDiscoveryTarget,
@@ -115,6 +116,7 @@ export function createJobSearchRunner(
   let fitRequestRejected = false;
   const providerWaits = new Set<object>();
   let visibleIds: readonly number[] = [];
+  let lastRemoteCountsAsAnyLocation = deps.readRemoteCountsAsAnyLocation?.();
   const clearRateLimitContinuationTimer = () => {
     if (rateLimitContinuation) clearTimeout(rateLimitContinuation);
     rateLimitContinuation = null;
@@ -428,8 +430,21 @@ export function createJobSearchRunner(
         applyCoordinator.noteApplyBusy();
       return;
     }
-    if (change.cause === "profile" || change.cause === "settings") {
+    if (change.cause === "profile") {
       scheduleProfileFit();
+      return;
+    }
+    if (change.cause === "settings") {
+      active?.wakeBrowserPool?.();
+      deps.engine.wakeBrowserQueue?.();
+      const nextRemote = deps.readRemoteCountsAsAnyLocation?.();
+      const remoteChanged =
+        deps.readRemoteCountsAsAnyLocation === undefined ||
+        nextRemote !== lastRemoteCountsAsAnyLocation;
+      lastRemoteCountsAsAnyLocation = nextRemote;
+      if (remoteChanged) {
+        scheduleProfileFit();
+      }
       return;
     }
     if (change.cause === "application_fit" && visibleIds.length) {
@@ -704,10 +719,8 @@ export function createJobSearchRunner(
       limit: concurrency(deps.concurrency?.sources, 12),
       perHost: concurrency(deps.concurrency?.perHost, 2),
     });
-    const browserLimit = concurrency(
-      deps.concurrency?.browser ?? deps.browserPages?.(),
-      2,
-    );
+    const readBrowserLimit = () =>
+      concurrency(deps.concurrency?.browser ?? deps.browserPages?.(), 2);
     // Keep collect and read lanes separate for ordering (so streamed detail
     // reads never queue behind a long collection backlog), while strictly
     // enforcing the person's shared searchPages cap across both lanes together.
@@ -736,6 +749,7 @@ export function createJobSearchRunner(
         hosts: Map<string, HostBucket>;
         turn: number;
       }) => {
+        const browserLimit = readBrowserLimit();
         const keys = [...lane.hosts.keys()];
         for (
           let checked = 0;
@@ -776,6 +790,9 @@ export function createJobSearchRunner(
         get queued() {
           return countQueued();
         },
+        wake() {
+          pump();
+        },
         idle() {
           return totalActive === 0 && countQueued() === 0
             ? Promise.resolve()
@@ -797,6 +814,7 @@ export function createJobSearchRunner(
             lane.hosts.set(host, bucket);
           }
           const group = bucket;
+          const browserLimit = readBrowserLimit();
           if (totalActive >= browserLimit || group.active >= 1) {
             traceEvent("host_queue_wait", {
               kind: "queued",
@@ -891,6 +909,7 @@ export function createJobSearchRunner(
     );
     if (visibleIds.length) fits.prioritize(visibleIds);
     run.fits = fits;
+    run.wakeBrowserPool = () => browserPool.wake();
     run.queueProgress = () => ({
       httpActive: http.active,
       httpQueued: http.queued,

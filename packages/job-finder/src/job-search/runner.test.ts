@@ -7551,3 +7551,75 @@ test("an undated card with a saved detail date counts as already seen on a repea
   expect(runner.status().search?.alreadySaved).toBe(1);
   expect(engine.readListings.mock.calls.flatMap(([input]) => input.cards)).toEqual([]);
 });
+
+test("raising browserPages mid-search starts queued browser sites immediately without pausing fit on non-fit settings changes", async () => {
+  const { store, engine, context } = setup(() => true);
+  const sources = [
+    context.sources[0]!,
+    context.sources[1]!,
+    {
+      ...context.sources[0]!,
+      id: "site-three",
+      label: "Site Three",
+      startingUrl: "https://site-three.example/jobs",
+    },
+  ];
+  const gates = new Map(sources.map((source) => [source.id, deferred<void>()]));
+  const startedBrowser: string[] = [];
+  engine.collectSource.mockImplementation(async ({ target, lane }) => {
+    if (lane === "http") {
+      return {
+        cards: [],
+        pagesRead: 1,
+        complete: false,
+        requiresBrowser: true,
+        notes: ["Needs browser"],
+      };
+    }
+    startedBrowser.push(target.id);
+    await gates.get(target.id)!.promise;
+    return { cards: [], pagesRead: 1, complete: true, notes: [] };
+  });
+  const wakeBrowserQueue = vi.fn();
+  const engineWithWake = { ...engine, wakeBrowserQueue };
+
+  let browserPages = 1;
+  let readContextCalls = 0;
+  const runner = createJobSearchRunner({
+    store,
+    engine: engineWithWake,
+    readRemoteCountsAsAnyLocation: () => true,
+    browserPages: () => browserPages,
+    readContext: () => {
+      readContextCalls += 1;
+      return Promise.resolve({
+        ...context,
+        sources,
+        remoteCountsAsAnyLocation: true,
+      });
+    },
+  });
+  runners.push(runner);
+
+  await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(() => expect(startedBrowser).toHaveLength(1));
+  const readsBeforeSettings = readContextCalls;
+
+  // Raising searchPages mid-search and emitting a settings notification
+  // immediately wakes the remaining queued browser sites without scheduling a
+  // profile/fit rescan when remoteCountsAsAnyLocation is unchanged.
+  browserPages = 3;
+  store.notify({
+    cause: "settings",
+    stages: [],
+    ids: [],
+    searchId: null,
+  });
+
+  await vi.waitFor(() => expect(startedBrowser).toHaveLength(3));
+  expect(wakeBrowserQueue).toHaveBeenCalledTimes(1);
+  expect(readContextCalls).toBe(readsBeforeSettings);
+
+  for (const gate of gates.values()) gate.resolve();
+  await finished(runner);
+});
