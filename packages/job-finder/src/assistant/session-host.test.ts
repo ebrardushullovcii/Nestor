@@ -1912,7 +1912,7 @@ describe("assistant session host", () => {
     const notice = reply(messages).parts[0];
     expect(notice).toMatchObject({
       type: "notice",
-      text: expect.stringContaining("Settings > AI"),
+      text: expect.stringContaining("Settings > AI") as unknown,
     });
     expect(JSON.stringify(notice)).not.toContain("404");
   });

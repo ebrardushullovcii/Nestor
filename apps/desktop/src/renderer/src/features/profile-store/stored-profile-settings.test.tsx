@@ -649,7 +649,7 @@ test("failed resume upload in full Profile shows an untruncated alert in the res
 test("clicking Replace resume in full Profile flushes valid pending edits before starting the import", async () => {
   profileScreen("basics");
   const events: string[] = [];
-  const origRun = window.nestor.jobs.run;
+  const origRun = window.nestor.jobs.run.bind(window.nestor.jobs);
   window.nestor.jobs.run = (name, input) => {
     if (name === "commit_profile_edits") events.push("commit");
     return origRun(name, input);

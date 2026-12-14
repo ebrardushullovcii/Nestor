@@ -16,7 +16,7 @@ The first shared model put a 40 px checkbox column on every row of every list. R
 - In select mode each row's tick box takes the row's leading slot: the row's left padding grows from 16 px to 44 px over 160 ms, once, when the mode starts or ends; ticking never moves anything and rows keep their height. The tick box's whole 44 px strip is its target.
 - The status row in select mode, at the same height: a tri-state box, "N selected", "Select all N matching" when every loaded row is ticked and more match, the list's actions (the main one filled, the others outlined), **Clear** (unticks, stays in the mode) and **Done**. Cmd/Ctrl+A works in the same two steps: the rows shown, then every match.
 - "All matching" is the list's filter plus excluded ids; ids are never loaded to select them. A list counted past 1,000 reads its exact count once per query, so the list count, "Select all N matching" and "N selected" say the same number, with thousands separators. Bulk buttons carry the exact scope in their accessible name ("Hide 1,245 jobs") and show a pending state.
-- Changing the filter, sort or tab unticks everything and keeps select mode on. Nothing about the selection is saved.
+- Changing the filter or sort clears the selection and keeps select mode on. In Shortlisted, To review and Approved each keep their own selection, select mode, open job and scroll position while the screen stays mounted. Changes to the list remove jobs that no longer belong. Other tab changes clear the selection. Selections do not survive a restart.
 - Find jobs, Shortlisted and Applications share one column split (`LIST_DETAIL_COLUMNS_CLASS`).
 
 ## Consequences

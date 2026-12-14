@@ -497,10 +497,11 @@ function groundSourceRecord(
       if (employerStart > 0) employerText = employerText.slice(employerStart);
       const parts = employerText.split(",").map((part) => part.trim());
       const location = parts.slice(1).join(", ");
+      const candidateLocation = value.location;
       const valueLocationStatedOnOwnLines =
-        typeof value.location === "string" &&
+        typeof candidateLocation === "string" &&
         employerSearchLines.some((line) =>
-          containsValue(line.text, String(value.location)),
+          containsValue(line.text, candidateLocation),
         );
       if (parts.length >= 3 && isImportedLocationLine(location)) {
         result.companyName = parts[0] ?? null;
@@ -513,15 +514,12 @@ function groundSourceRecord(
         );
         if (roleLocation) result.location = roleLocation.text;
         else if (
-          typeof value.location === "string" &&
+          typeof candidateLocation === "string" &&
           !valueLocationStatedOnOwnLines &&
           lines.some(
             (line) =>
               line.section === "header" &&
-              containsValue(
-                line.text,
-                typeof value.location === "string" ? value.location : "",
-              ),
+              containsValue(line.text, candidateLocation),
           )
         )
           result.location = null;

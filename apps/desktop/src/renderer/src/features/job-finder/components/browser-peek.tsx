@@ -45,7 +45,6 @@ import {
 import {
   CONFIRM_STEP_DONE_ACTION,
   JOB_FINDER_BROWSER_LABEL,
-  JOB_FINDER_BROWSER_NAME,
   OPEN_JOB_FINDER_BROWSER_ACTION,
   REOPEN_JOB_FINDER_BROWSER_ACTION,
 } from "../lib/job-finder-browser-handoff-copy";

@@ -4,10 +4,10 @@ import {
 } from "@nestor/core";
 import {
   FitRecommendationSchema,
-  formatProofBankForModel,
   JobPostingSchema,
   MatchLocationReachSchema,
   PreferenceAlignmentStateSchema,
+  resolveProofBankProvenance,
   RoleSuitabilityStateSchema,
   type CandidateProfile,
   type JobPosting,
@@ -242,8 +242,57 @@ function fitProofProvenance(provenance: ModelProofBankProvenance) {
       ? { employerName: provenance.employerName }
       : {}),
     ...(provenance.roleTitle ? { roleTitle: provenance.roleTitle } : {}),
-    ...(provenance.projects?.length ? { projects: provenance.projects } : {}),
+    ...(provenance.projects?.length
+      ? { projects: provenance.projects.map((project) => ({ ...project })) }
+      : {}),
   };
+}
+
+// Batches and full reads can share a profile. Its contents can change in
+// place, so only reuse resolutions while all source evidence is unchanged.
+const fitProofCache = new WeakMap<
+  CandidateProfile,
+  { snapshot: string; byEvidence: Map<string, ModelProofBankProvenance> }
+>();
+
+function fitProofBank(profile: CandidateProfile, entries = profile.proofBank) {
+  if (!entries.length) return [];
+  const snapshot = JSON.stringify([
+    profile.experiences,
+    profile.projects,
+    profile.proofBank,
+  ]);
+  const previous = fitProofCache.get(profile);
+  const byEvidence =
+    previous?.snapshot === snapshot
+      ? previous.byEvidence
+      : new Map<string, ModelProofBankProvenance>();
+  fitProofCache.set(profile, { snapshot, byEvidence });
+
+  // The proof's own ID identifies the row, not its source. Resolve identical
+  // evidence once, retaining the original IDs, order and project links.
+  const missing = new Map<string, (typeof entries)[number]>();
+  const keys = entries.map((entry) => {
+    const key = JSON.stringify({ ...entry, id: undefined });
+    if (!byEvidence.has(key)) missing.set(key, entry);
+    return key;
+  });
+  // A single resolution shares parsing of each source across distinct claims.
+  if (missing.size) {
+    const resolved = resolveProofBankProvenance({
+      projects: profile.projects,
+      experiences: profile.experiences,
+      proofBank: [...missing.values()],
+    });
+    let index = 0;
+    for (const key of missing.keys()) {
+      byEvidence.set(key, resolved[index++]!.provenance);
+    }
+  }
+  return entries.map((entry, index) => ({
+    ...entry,
+    provenance: fitProofProvenance(byEvidence.get(keys[index]!)!),
+  }));
 }
 
 function compactPerson(profile: CandidateProfile) {
@@ -272,10 +321,9 @@ function compactPerson(profile: CandidateProfile) {
       outcome: project.outcome ? boundedText(project.outcome, 400) : null,
       skills: boundedList(project.skills, 12),
     })),
-    proofBank: formatProofBankForModel(profile)
-      .slice(0, 8)
-      .map((proof) => ({
-        provenance: fitProofProvenance(proof.provenance),
+    proofBank: fitProofBank(profile, profile.proofBank.slice(0, 8)).map(
+      (proof) => ({
+        provenance: proof.provenance,
         title: boundedText(proof.title, 160),
         claim: boundedText(proof.claim, 600),
         heroMetric: proof.heroMetric
@@ -284,7 +332,8 @@ function compactPerson(profile: CandidateProfile) {
         supportingContext: proof.supportingContext
           ? boundedText(proof.supportingContext, 400)
           : null,
-      })),
+      }),
+    ),
     spokenLanguages: profile.spokenLanguages,
     skills: [
       ...new Set([
@@ -440,17 +489,17 @@ export function buildFullFitPerson(profile: CandidateProfile) {
       outcome: project.outcome,
       skills: project.skills,
     })),
-    // Shared formatter ensures full assessment and verdict invalidation keys
+    // Shared resolution ensures full assessment and verdict invalidation keys
     // carry resolved provenance and project links (while omitting empty lists
     // and verbose repeated notes to stay within the listing-read token budget).
-    proofBank: formatProofBankForModel(profile).map((proof) => ({
+    proofBank: fitProofBank(profile).map((proof) => ({
       id: proof.id,
       title: proof.title,
       claim: proof.claim,
       heroMetric: proof.heroMetric,
       supportingContext: proof.supportingContext,
       ...(proof.projectIds.length > 0 ? { projectIds: proof.projectIds } : {}),
-      provenance: fitProofProvenance(proof.provenance),
+      provenance: proof.provenance,
     })),
     spokenLanguages: profile.spokenLanguages,
     resumeText: profile.baseResume.textContent,

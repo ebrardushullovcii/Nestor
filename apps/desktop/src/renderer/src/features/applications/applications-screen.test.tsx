@@ -2,12 +2,14 @@
 
 import {
   AI_ACCESS_MESSAGES,
+  ReplyCheckFindingSchema,
   SubmissionOutcomeRecordSchema,
   type ApplicationDetails,
   type FoundJob,
 } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
 import {
+  createReplyScheduleStore,
   createTrackerStore,
   approveOriginalResumesForTests,
   createSendGuards,
@@ -348,6 +350,57 @@ function recordConfirmedReceipt(jobId: number) {
 }
 
 describe("Applications", () => {
+  it("returns from a role to the same source and leaves its last Undo empty", async () => {
+    const tracker = createTrackerStore(store);
+    const jobId = ids[0]!;
+    for (const source of ["board", "mailbox"] as const) {
+      const outcome = source === "board" ? "rejected" : "interview";
+      tracker.applyReplyFindings({
+        source,
+        automatic: true,
+        findings: [
+          ReplyCheckFindingSchema.parse({
+            jobId,
+            title: outcome,
+            outcome,
+            keepCurrentStatus: false,
+            messageRef: {
+              subjectKey: outcome,
+              messageDate: source === "board" ? "unknown" : "2026-12-13",
+            },
+          }),
+        ],
+      });
+    }
+    const boards = createReplyScheduleStore(store, "board");
+    Object.assign(window.nestor.tracker, {
+      replySchedule: () => Promise.resolve({ enabled: false }),
+      boardSchedule: () => Promise.resolve(boards.read()),
+    });
+    renderScreen();
+    fireEvent.click(await screen.findByRole("button", { name: "Review board changes" }));
+    await screen.findByText("Tracker now shows Interview (email)");
+    fireEvent.click(screen.getByRole("button", { name: /^Open application for Northfield/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const reopen = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reply tracking and changes" }));
+      return within(await screen.findByRole("dialog"));
+    };
+    const dialog = await reopen();
+    const undo = await dialog.findByRole("button", { name: /^Undo Applied → Rejected/ });
+    expect(dialog.getAllByRole("button", { name: /^Undo / })).toHaveLength(1);
+    fireEvent.click(undo);
+    await dialog.findByText("No job board changes to undo.");
+    expect(dialog.getByRole("button", { name: "Job boards", pressed: true })).toBeTruthy();
+    expect(dialog.queryByRole("button", { name: /^Undo / })).toBeNull();
+    expect(tracker.getRow(jobId)?.status).toBe("interview");
+    fireEvent.click(dialog.getByRole("button", { name: "Email" }));
+    await dialog.findByRole("button", { name: /^Undo Applied → Interview/ });
+    fireEvent.click(dialog.getByRole("button", { name: "All" }));
+    fireEvent.click(dialog.getByRole("button", { name: /^Open application for Northfield/ }));
+    expect((await reopen()).getByRole("button", { name: "All", pressed: true })).toBeTruthy();
+  });
+
   it("keeps the previous application drawn, inert and busy, while the next one is read", async () => {
     const list = renderScreen();
     const first = await screen.findByRole("region", {

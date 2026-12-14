@@ -20,20 +20,17 @@ import {
   runJobCommand,
 } from "./job-commands";
 import { getApplicationStore } from "./job-finder/application-store";
+import type * as JobFinderRuntime from "./job-finder/runtime";
 import { getJobStore } from "./job-store";
 import { registerServiceStopper } from "./service-stoppers";
 
 let scheduler: DailyRunScheduler | null = null;
 let closing = false;
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
-let runtimeModulePromise: Promise<
-  typeof import("./job-finder/runtime")
-> | null = null;
+let runtimeModulePromise: Promise<typeof JobFinderRuntime> | null = null;
 const stateListeners = new Set<(state: DailyRunState) => void>();
 
-function loadJobFinderRuntimeModule(): Promise<
-  typeof import("./job-finder/runtime")
-> {
+function loadJobFinderRuntimeModule(): Promise<typeof JobFinderRuntime> {
   if (!runtimeModulePromise) {
     const pending = import("./job-finder/runtime");
     runtimeModulePromise = pending;

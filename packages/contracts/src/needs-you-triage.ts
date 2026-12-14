@@ -57,6 +57,13 @@ export const NeedsYouAlsoWaitingSchema = z.object({
 });
 export type NeedsYouAlsoWaiting = z.infer<typeof NeedsYouAlsoWaitingSchema>;
 
+/** The recorded wording and choices of the fields sharing one card. */
+const QuestionVersionSchema = z.object({
+  prompt: z.string(),
+  options: z.array(z.string()),
+  applicationIds: z.array(z.number().int().positive()).min(1),
+});
+
 export const NeedsYouTriageItemSchema = z.object({
   task: NeedsYouTaskSchema,
   draft: WorkbenchDraftSchema.optional(),
@@ -66,6 +73,7 @@ export const NeedsYouTriageItemSchema = z.object({
   /** Employers waiting, most applications first. */
   companies: z.array(z.string()),
   applications: z.array(WaitingApplicationSchema),
+  versions: z.array(QuestionVersionSchema).optional(),
   /** Waiting applications that also wait on other open items. */
   alsoWaiting: z.array(NeedsYouAlsoWaitingSchema).optional(),
   /** Every waiting posting is closed, or nothing live waits on it. */
@@ -102,6 +110,7 @@ export const NeedsYouAnswerGroupSchema = z.object({
   waiting: z.number().int().nonnegative(),
   companies: z.array(z.string()),
   applications: z.array(WaitingApplicationSchema),
+  versions: z.array(QuestionVersionSchema).optional(),
   /** The waiting applications this answer alone does not continue, with what else each waits on. */
   alsoWaiting: z.array(NeedsYouAlsoWaitingSchema).optional(),
   /** What the scope pill starts on. */
@@ -199,6 +208,19 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
     input: z.object({}).strict(),
     output: NeedsYouTriageSchema,
   },
+  preview_answer_reuse: {
+    effect: "read",
+    description:
+      "Other waiting roles with open questions this answer currently fits.",
+    input: z
+      .object({
+        taskIds: TaskIdsSchema,
+        answer: z.string().trim().min(1).max(20000),
+        answerScope: z.enum(["remember", "global"]),
+      })
+      .strict(),
+    output: z.array(WaitingApplicationSchema),
+  },
   answer_needs_you_group: {
     effect: "local_write",
     description:
@@ -207,10 +229,13 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
       .object({
         taskIds: TaskIdsSchema,
         answer: z.string().trim().min(1).max(20000),
-        answerScope: NeedsYouAnswerScopeSchema,
+        /** All items can answer just the displayed task or remember it in its original scope. */
+        answerScope: NeedsYouAnswerScopeSchema.or(
+          z.enum(["listed", "remember"]),
+        ),
         /** The displayed question's last draft, including edits made just before Save. */
         draftRevision: z.number().int().nonnegative().optional(),
-        /** Exact waiting roles at one company for an employer-only answer. */
+        /** Displayed roles for listed answers, or selected roles at one company for employer answers. */
         applicationIds: z.array(z.number().int().positive()).min(1).optional(),
         /**
          * The Profile field a global answer fills. null: saved answers only.
@@ -236,7 +261,7 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
   answer_reviewed_questions: {
     effect: "local_write",
     description:
-      "Use the answers selected by the person for exactly the roles they reviewed. One Undo, with no writes to Profile or saved answers.",
+      "Use answers for exactly the reviewed roles. Save an answer for reuse only when the person chooses that in the single-application editor. One Undo covers both.",
     input: z
       .object({
         answers: z
@@ -249,6 +274,8 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
                 draftRevision: z.number().int().positive().optional(),
                 /** Additional roles explicitly selected for this answer at Save. */
                 alsoFor: z.array(WaitingQuestionSchema).optional(),
+                /** Explicit opt-in when saving a private role draft, never a suggestion. */
+                saveForFuture: z.literal(true).optional(),
               })
               .strict(),
           )

@@ -446,6 +446,39 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "message_fingerprint",
     definition: "TEXT",
   },
+  // Mailbox events whose delivery time the mailbox did not show: 'day' when
+  // only the calendar day is known, 'unknown' when not even that. NULL: exact.
+  {
+    table: "tracker_events",
+    column: "at_precision",
+    definition: "TEXT CHECK (at_precision IN ('day', 'unknown'))",
+  },
+  // Which automatic check made a reply-tracking change. The original source
+  // CHECKs allow only 'mailbox' for automatic changes and SQLite cannot widen
+  // a CHECK without rebuilding the table, so automatic rows keep
+  // source/status_source 'mailbox' and these name the check: 'board' when a
+  // signed-in job board showed it. NULL (older rows) and 'mailbox': mail.
+  {
+    table: "tracker",
+    column: "status_reply_source",
+    definition: "TEXT CHECK (status_reply_source IN ('mailbox', 'board'))",
+  },
+  {
+    table: "tracker_events",
+    column: "reply_source",
+    definition: "TEXT CHECK (reply_source IN ('mailbox', 'board'))",
+  },
+  {
+    table: "tracker_reply_changes",
+    column: "source",
+    definition:
+      "TEXT NOT NULL DEFAULT 'mailbox' CHECK (source IN ('mailbox', 'board'))",
+  },
+  {
+    table: "board_check_schedule",
+    column: "reviewed_through",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
   { table: "tracker_reply_checks", column: "mailbox_url", definition: "TEXT" },
   {
     table: "tracker_reply_checks",

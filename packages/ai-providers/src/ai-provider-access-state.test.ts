@@ -98,7 +98,7 @@ describe("an AI account that refuses calls", () => {
     accept(answered());
     await accepted;
     expect(aiAccessStatus()).toBe("unknown");
-    await call(async () => answered(), "replacement");
+    await call(() => Promise.resolve(answered()), "replacement");
     decline(reply(402, { error: { message: OUT_OF_CREDIT } }));
     await expect(declined).rejects.toMatchObject({ status: 402 });
     expect(aiAccessStatus()).toBe("available");
@@ -106,14 +106,14 @@ describe("an AI account that refuses calls", () => {
     // Reusing the original route in the future still records new refusals.
     aiRoutingChanged(next, old);
     await expect(
-      call(async () => reply(402, { error: { message: OUT_OF_CREDIT } })),
+      call(() => Promise.resolve(reply(402, { error: { message: OUT_OF_CREDIT } }))),
     ).rejects.toThrow();
     expect(aiAccessStatus()).toBe("blocked");
   });
 
   test("preserves an account in use by another stage and only asks waiting work on a changed route", async () => {
-    const provider = vi.fn<typeof fetch>(async () =>
-      reply(402, { error: { message: OUT_OF_CREDIT } }),
+    const provider = vi.fn<typeof fetch>(() =>
+      Promise.resolve(reply(402, { error: { message: OUT_OF_CREDIT } })),
     );
     await expect(call(provider)).rejects.toThrow();
     const writing = vi.fn(() => true);
@@ -125,7 +125,7 @@ describe("an AI account that refuses calls", () => {
     aiRoutingChanged(original, split);
     expect(writing).not.toHaveBeenCalled();
     expect(apply).toHaveBeenCalledOnce();
-    await call(async () => answered(), "new-key");
+    await call(() => Promise.resolve(answered()), "new-key");
     expect(aiAccessStatus()).toBe("blocked");
     await expect(call(provider)).rejects.toThrow();
     expect(provider).toHaveBeenCalledOnce();

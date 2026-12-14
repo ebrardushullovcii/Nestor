@@ -85,6 +85,17 @@ export {
   type ReplyCheckTrackedApplication,
 } from "./replies/reply-check-agent";
 export {
+  runBoardCheckAgent,
+  BoardCheckAgentResultSchema,
+  boardCheckOutcomeValues,
+  boardCheckStatusValues,
+  type BoardCheckAgentInput,
+  type BoardCheckAgentResult,
+  type BoardCheckFinding,
+  type BoardCheckOutcome,
+  type BoardCheckStatus,
+} from "./replies/board-check-agent";
+export {
   KNOWN_WEBMAIL,
   webmailUrlForEmail,
 } from "./replies/webmail";

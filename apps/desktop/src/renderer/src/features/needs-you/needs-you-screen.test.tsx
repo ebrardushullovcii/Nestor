@@ -102,22 +102,21 @@ it("opens a site through its Needs you item and checks it again without dismissi
 let jobs: JobStore;
 let applications: ApplicationStore;
 let claimed: NonNullable<ReturnType<ApplicationStore["claimNext"]>>[];
-beforeEach(() => {
-  jobs = openJobStore(":memory:");
+function claimJobs(count: number, company?: string) {
   const { added } = jobs.saveFoundJobs({
     searchId: null,
     jobs: Array.from(
-      { length: 3 },
+      { length: count },
       (_, i): FoundJob => ({
         title: `Engineer ${i}`,
-        company: `Employer ${i}`,
+        company: company ?? `Employer ${i}`,
         location: "Remote",
         workModes: ["remote"],
-        url: `https://jobs.example.test/${i}`,
+        url: `https://jobs.example.test/${company ? company + "/" : ""}${i}`,
         applyUrl: null,
         sourceId: "board",
         sourceLabel: "Board",
-        sourceJobId: String(i),
+        sourceJobId: `${company ?? ""}${i}`,
         postedAt: null,
         salaryText: null,
         salaryMin: null,
@@ -131,13 +130,13 @@ beforeEach(() => {
     ),
   });
   approveOriginalResumesForTests(jobs, added);
-  applications = createApplicationStore(jobs);
   applications.applyJobs({ selection: { ids: added } });
-  claimed = [
-    applications.claimNext()!,
-    applications.claimNext()!,
-    applications.claimNext()!,
-  ];
+  return added.map(() => applications.claimNext()!);
+}
+beforeEach(() => {
+  jobs = openJobStore(":memory:");
+  applications = createApplicationStore(jobs);
+  claimed = claimJobs(3);
   const run = createNeedsYouCommandRunner(() => applications, {
     retry: () => Promise.resolve(),
     open: () => Promise.resolve(true),
@@ -152,6 +151,7 @@ beforeEach(() => {
       needsYou: { run },
     },
   });
+  useWorkbench();
   Element.prototype.scrollIntoView = () => undefined;
   vi.stubGlobal(
     "IntersectionObserver",
@@ -493,7 +493,7 @@ it("opens a failed-upload form from its file task without resolving or answering
   );
   // A refused upload belongs to this one application: nothing offers to
   // save it for other forms.
-  expect(screen.queryByText("Save this answer for next time")).toBeNull();
+  expect(screen.queryByText("Remember for matching questions")).toBeNull();
   expect(
     screen.getByText(
       "This is for this application only. Nothing is saved for other forms.",
@@ -553,7 +553,7 @@ it("hands Fill's Next to the person: open the form, press it, and continue", asy
     expect(openApplication).toHaveBeenCalledWith({ id: claimed[0]!.id }),
   );
   // Nothing to type and nothing to save for other forms.
-  expect(screen.queryByText("Save this answer for next time")).toBeNull();
+  expect(screen.queryByText("Remember for matching questions")).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: "I pressed it, continue" }),
   );
@@ -746,7 +746,7 @@ it("answers a shared question only for the role opened from another screen", asy
   const target = claimed[1]!;
   show(itemDetailsRoute(common.id, target.id));
   const field = await screen.findByRole("textbox", { name: common.prompt });
-  expect(screen.queryByText("Save this answer for next time")).toBeNull();
+  expect(screen.queryByText("Remember for matching questions")).toBeNull();
   const heading = document.querySelector("[data-needs-question-header]");
   expect(heading?.textContent).toContain("Engineer 1 at Employer 1");
   expect(heading?.textContent).not.toContain("Engineer 0");
@@ -924,6 +924,204 @@ it("lets the person say a failed upload is attached on the site, which continues
   ).toBe("Attached on the site");
 });
 
+it.each([false, true])(
+  "All items answers the listed 12 roles and undoes the exact scope (remember: %s)",
+  async (remember) => {
+    claimed = claimJobs(13, "Acme");
+    const memory = applications.needsYou;
+    const scope = { siteOrigin: "https://jobs.example.test" };
+    const options = [...Array.from({ length: 10 }, (_, i) => String(i)), "10+"];
+    const tasks = claimed.map((_, index) =>
+      request(index, {
+        key: index < 12 ? "with-zero" : "without-zero",
+        prompt: "How many companies have you worked for?",
+        input: "choice",
+        reusePrompt: true,
+        options: index < 12 ? options : options.slice(1),
+        scope,
+      }),
+    );
+    const first = tasks[0]!;
+    const extra = tasks[12]!;
+    expect(memory.details(first.id)?.applications).toHaveLength(12);
+    expect(memory.details(extra.id)?.applications).toHaveLength(1);
+    show();
+    fireEvent.click(await screen.findByRole("radio", { name: "3" }));
+    const save = screen.getByRole("checkbox", {
+      name: "Remember for matching questions",
+    });
+    expect(save.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/Only for 12 listed roles/)).toBeTruthy();
+    if (remember) {
+      fireEvent.click(save);
+      expect(
+        screen.getByText(/For 12 listed roles and matching questions/),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          /Saves for jobs.example.test.*even if their options differ/,
+        ),
+      ).toBeTruthy();
+      await screen.findByText(
+        "Also answers an open question for Engineer 12 at Acme.",
+      );
+      fireEvent.click(screen.getByRole("radio", { name: "0" }));
+      await waitFor(() =>
+        expect(screen.queryByText(/Also answers an open question/)).toBeNull(),
+      );
+      fireEvent.click(screen.getByRole("radio", { name: "3" }));
+      await screen.findByText(
+        "Also answers an open question for Engineer 12 at Acme.",
+      );
+      expect(memory.counts().saved).toBe(0);
+      expect(memory.list().total).toBe(2);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    expect(
+      screen.getByText(
+        remember
+          ? /Answered 2 items. 13 applications queued/
+          : /Answered 1 item. 12 applications queued/,
+      ),
+    ).toBeTruthy();
+    expect(memory.details(first.id)).toBeNull();
+    expect(memory.details(extra.id) === null).toBe(remember);
+    expect(memory.findAnswer(first.key, scope)).toBe(remember ? "3" : null);
+    expect(memory.findAnswer(first.key)).toBeNull();
+    expect(memory.answerProgress()).toHaveLength(remember ? 13 : 12);
+    expect(applications.getApplication(claimed[12]!.id)?.state).toBe(
+      remember ? "queued" : "needs_you",
+    );
+    fireEvent.click(undo);
+    await screen.findByText("Undone.");
+    expect(memory.details(first.id)?.applications).toHaveLength(12);
+    expect(memory.details(extra.id)?.applications).toHaveLength(1);
+    expect(memory.details(first.id)?.draft).toMatchObject({
+      answer: "3",
+      remember,
+    });
+    // Both cards have the same prompt. Undo should show the restored draft,
+    // not a blank copy of the question for the remaining role.
+    await screen.findByRole("radio", { name: "3", checked: true });
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Remember for matching questions",
+        checked: remember,
+      }),
+    ).toBeTruthy();
+    expect(memory.answerProgress()).toEqual([]);
+    expect(memory.counts().saved).toBe(0);
+    for (const row of claimed) {
+      expect(applications.getApplication(row.id)?.state).toBe("needs_you");
+      expect(memory.answeredFields(row.id)).toEqual([]);
+    }
+  },
+);
+
+it("leaves a different draft open when an earlier answer is undone", async () => {
+  const first = ask(0);
+  const other = ask(0, "city", "Current city");
+  show();
+  fireEvent.change(await screen.findByRole("textbox", { name: first.prompt }), {
+    target: { value: "Four weeks" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: other.prompt }), {
+    target: { value: "Dublin" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(screen.getByDisplayValue("Dublin")).toBeTruthy();
+  expect(applications.needsYou.waitingQuestions()).toHaveLength(2);
+});
+
+it("doesn’t extend a listed-only save to a role that joined after the editor read it", async () => {
+  const task = ask(0);
+  const memory = applications.needsYou;
+  const displayed = memory.details(task.id)!.applications;
+  expect(ask(1).id).toBe(task.id);
+  await expect(
+    window.nestor.needsYou.triage("answer_needs_you_group", {
+      taskIds: [task.id],
+      answerScope: "listed",
+      applicationIds: displayed.map((row) => row.id),
+      answer: "One month",
+    }),
+  ).rejects.toThrow("The waiting roles changed");
+  expect(memory.details(task.id)?.applications).toHaveLength(2);
+  expect(memory.answerProgress()).toEqual([]);
+  expect(memory.counts().saved).toBe(0);
+});
+
+it("removes partial answer progress on Undo and keeps other blockers out of the receipt", async () => {
+  const first = ask(0);
+  const second = ask(0, "city", "Current city");
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+        Promise.resolve(applications.forJobs(jobIds)),
+    },
+  });
+  show();
+  fireEvent.change(await screen.findByRole("textbox", { name: first.prompt }), {
+    target: { value: "Four weeks" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await screen.findByRole("textbox", { name: second.prompt });
+  const progress = await screen.findByRole("region", {
+    name: "Applications continued from Needs you",
+  });
+  expect(screen.getByText("Answered 1 item.")).toBeTruthy();
+  expect(screen.queryByText(/Other steps are still waiting/)).toBeNull();
+  expect(applications.needsYou.answerProgress()).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(progress.isConnected).toBe(false));
+  expect(applications.needsYou.waitingQuestions()).toHaveLength(2);
+});
+
+it("undoes every item of a shared Workbench draft saved from All items even if Apply cannot start", async () => {
+  const start = useWorkbench();
+  start.mockRejectedValueOnce(new Error("Runner unavailable"));
+  const memory = applications.needsYou;
+  const first = request(0, { key: "one", factKey: "notice" });
+  const second = request(1, {
+    key: "two",
+    factKey: "notice",
+    prompt: "Notice period?",
+  });
+  const workbench = {
+    taskIds: [first.id, second.id],
+    profileTarget: null,
+    applicationIds: [],
+  };
+  memory.saveDraft({
+    id: first.id,
+    revision: 0,
+    answer: "One week",
+    remember: true,
+    workbench,
+  });
+  show();
+  await screen.findByText(/For all sites.*Workbench/);
+  await screen.findByText(
+    "Also answers an open question for Engineer 1 at Employer 1.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await screen.findByText(/Apply couldn’t start. Runner unavailable/);
+  expect(memory.counts().saved).toBe(2);
+  expect(memory.answerProgress()).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(memory.details(first.id)?.draft).toMatchObject({
+    workbench,
+    answer: "One week",
+  });
+  expect(memory.waitingQuestions()).toHaveLength(2);
+  expect(memory.counts().saved).toBe(0);
+  expect(memory.answerProgress()).toEqual([]);
+});
+
 it("keeps the editor on its task when new work arrives, and one remembered answer releases both applications", async () => {
   const first = ask(0);
   expect(ask(1).id).toBe(first.id);
@@ -936,6 +1134,7 @@ it("keeps the editor on its task when new work arrives, and one remembered answe
   });
   expect(screen.getByRole("textbox", { name: first.prompt })).toBe(answer);
   expect(answer).toHaveProperty("value", "Four weeks");
+  fireEvent.click(screen.getByText("Remember for matching questions"));
   fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
   await waitFor(() =>
     expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued"),
@@ -1012,6 +1211,7 @@ it("a text question gains its native Yes/No choices without adding a card or los
   });
   const no = await screen.findByRole("button", { name: "No", pressed: true });
   expect(no).toBeTruthy();
+  fireEvent.click(screen.getByText("Remember for matching questions"));
   expect(applications.needsYou.list().total).toBe(1);
   fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
   await waitFor(() => expect(applications.needsYou.list().total).toBe(0));
@@ -3015,6 +3215,35 @@ it("never lets the second press of a double press answer the employer left on a 
   await waitFor(() => expect(open()).toEqual([]));
 });
 
+it("remembers a matching answer from the role without sharing its essay or requiring a trip to Workbench", async () => {
+  const start = useWorkbench();
+  const notice = request(0, { answerScope: "global" });
+  const essay = request(0, {
+    key: "why", prompt: "Why do you want this role?", answerScope: "employer",
+  });
+  const app = claimed[0]!;
+  show(`/job-finder/actions?view=application&applicationId=${app.id}`);
+  const checkbox = await screen.findByRole("checkbox", {name: /Remember for matching questions/});
+  expect(checkbox.getAttribute("aria-checked")).toBe("false");
+  const text = screen.getByRole("textbox", {name: notice.prompt});
+  fireEvent.change(text, { target: { value: "Three weeks" } });
+  fireEvent.click(checkbox);
+  expect(checkbox.getAttribute("aria-checked")).toBe("true");
+  fireEvent.change(text, { target: { value: "" } });
+  expect(checkbox.getAttribute("aria-checked")).toBe("false");
+  fireEvent.change(text, { target: { value: "One month" } });
+  fireEvent.click(checkbox);
+  fireEvent.change(screen.getByRole("textbox", {name: essay.prompt}), {target: {value: "Personal response"}});
+  fireEvent.click(screen.getByRole("button", {name: "Save 2 answers and continue"}));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  const memory = applications.needsYou;
+  expect(memory.counts().saved).toBe(1);
+  expect(memory.answeredFields(app.id)).toHaveLength(2);
+  fireEvent.click(await screen.findByRole("button", {name: "Undo"}));
+  await waitFor(() => expect(memory.counts().saved).toBe(0));
+  expect(memory.waitingQuestions()).toHaveLength(2);
+});
+
 it("answers a shared field for selected applications without copying private answers or opting in another role", async () => {
   const start = useWorkbench();
   const common = ask(0);
@@ -3326,6 +3555,25 @@ it("keeps a company-only Workbench draft on its exact role when completed from A
   expect(applications.needsYou.details(first.id)?.draft).toBeNull();
   expect(applications.needsYou.findAnswer(first.key)).toBeNull();
   expect(start).toHaveBeenCalledWith(true);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(applications.needsYou.details(first.id)?.applications).toHaveLength(
+      2,
+    ),
+  );
+  expect(applications.needsYou.details(first.id)?.draft).toMatchObject({
+    answer: "Four weeks",
+    remember: false,
+    workbench: { applicationIds: [chosen], profileTarget: null },
+  });
+  expect(applications.needsYou.answerProgress()).toEqual([]);
+  expect(applications.getApplication(chosen)?.state).toBe("needs_you");
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: first.prompt })).toHaveProperty(
+      "value",
+      "Four weeks",
+    ),
+  );
 });
 
 const countryPermission = {
@@ -3348,6 +3596,7 @@ const countryPermission = {
 it("offers country-wide reuse explicitly on a single work permission", async () => {
   request(0, countryPermission);
   show();
+  fireEvent.click(await screen.findByText("Remember for matching questions"));
   const scope = await screen.findByRole("combobox", {
     name: "Where to reuse this answer",
   });
@@ -3363,6 +3612,10 @@ it("offers country-wide reuse explicitly on a single work permission", async () 
     ).toBe("Yes"),
   );
   expect(applications.needsYou.findAnswer(countryPermission.key)).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(applications.needsYou.counts().saved).toBe(0);
+  expect(applications.needsYou.waitingQuestions()).toHaveLength(1);
 });
 
 it("shows the country before a one-click workbench answer and saves it across sites only when chosen", async () => {
@@ -3806,7 +4059,7 @@ it("explains why an answer is useful when the role still has more steps", async 
   expect(region.textContent).not.toContain("Unlocks 0");
 });
 
-it("says on each card what else a waiting role needs, and in the toast how many still wait", async () => {
+it("keeps current blockers on live cards and the completed action in the notification", async () => {
   useWorkbench();
   const notice = request(0, { key: "notice", factKey: "notice" });
   request(1, { key: "notice-1", factKey: "notice" });
@@ -3820,9 +4073,8 @@ it("says on each card what else a waiting role needs, and in the toast how many 
     target: { value: "Two weeks" },
   });
   fireEvent.click(within(card).getByRole("button", { name: "Save answer" }));
-  await screen.findByText(
-    /1 application queued\. 1 application still needs another answer or step\./u,
-  );
+  await screen.findByText(/1 application queued\./u);
+  expect(screen.queryByText(/still needs another answer or step/u)).toBeNull();
   expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
   expect(applications.getApplication(claimed[1]!.id)?.state).toBe("needs_you");
 });
@@ -4877,4 +5129,51 @@ it("shows every role an employer answer reached, in order, with what each was se
     `Answered “Yes” ${day("2026-11-30T10:00:00.000Z")} for Backend Engineer`,
     `Backend Engineer sent ${day("2026-12-01T10:00:00.000Z")}`,
   ]);
+});
+
+it("shows which role omits zero before saving a shared answer", async () => {
+  useWorkbench();
+  const options = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10+"];
+  const prompt = "How many employers have you had since graduation?";
+  for (const index of [0, 1]) {
+    request(index, {
+      key: `graduate_${index}`,
+      factKey: "employers_after_graduation",
+      input: "choice",
+      answerScope: "global",
+      prompt,
+      options: options.slice(index),
+    });
+  }
+  show("/job-finder/actions");
+  const card = within(await screen.findByRole("article", { name: prompt }));
+  expect(card.getByText("1 application doesn’t offer “0”.")).toBeTruthy();
+  const summary = card.getByText("Compare 2 versions");
+  fireEvent.click(summary);
+  expect(summary.closest("details")?.open).toBe(true);
+  const details = within(summary.closest("details")!);
+  expect(details.getByText(options.join(" · ")).parentElement?.textContent).toContain("Employer 0");
+  expect(details.getByText(options.slice(1).join(" · ")).parentElement?.textContent).toContain("Employer 1");
+  fireEvent.change(card.getByRole("combobox", { name: prompt }), { target: { value: "0" } });
+  expect(card.getByText("1 application doesn’t offer “0”.")).toBeTruthy();
+  fireEvent.change(card.getByRole("combobox", { name: prompt }), { target: { value: "3" } });
+  expect(card.getByText("Both applications offer “3”.")).toBeTruthy();
+  expect(card.queryByText(/doesn’t offer/)).toBeNull();
+  expect(applications.needsYou.counts().saved).toBe(0);
+});
+
+it("keeps each employer's wording visible on a shared text question", async () => {
+  useWorkbench();
+  const lead = request(0, { key: "proposal", prompt: "Which project are you proud of?" });
+  request(1, {
+    key: "example",
+    prompt: "What did you personally build for that project?",
+    existingQuestionId: lead.id,
+  });
+  show("/job-finder/actions");
+  const card = within(await screen.findByRole("article", { name: lead.prompt }));
+  const summary = card.getByText("Compare 2 versions");
+  fireEvent.click(summary);
+  const second = card.getByText("What did you personally build for that project?");
+  expect(second.closest("li")?.textContent).toContain("Employer 1");
 });

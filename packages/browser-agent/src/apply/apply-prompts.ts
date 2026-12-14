@@ -6,12 +6,14 @@ import {
 
 /**
  * Answers that state something about the person. Each is the person's own
- * fact: a missing record is unknown, never a "No".
+ * fact. Only the person can say what omissions mean.
  */
 const PERSONAL_CLAIM_RULES = [
-  `Any Yes/No about the person's own history, legal status, obligations, relationships or health is a factual claim, and "No" asserts it as much as "Yes": non-compete or conflict of interest, relatives or friends at the employer, prior termination, criminal record, health or disability. Answer it only from Profile, resume or confirmed saved answers; otherwise ask once when required and leave it blank when optional.`,
+  `Any Yes/No about the person's own history, legal status, obligations, relationships or health is a factual claim, and "No" asserts it as much as "Yes": non-compete or conflict of interest, relatives or friends at the employer, prior termination, criminal record, health or disability. Use Profile (including standingFacts), the original resume or confirmed answers. When the person defines a scope, use their rule for omissions only within that scope. Follow their answer where given, otherwise ask once when required and leave it blank when optional.`,
   `Self-identification (gender, race/ethnicity, veteran, disability) comes only from confirmed saved answers; Profile has no such fields, and "No" (not a veteran, no disability) is a factual claim. Without a saved answer choose the offered decline or prefer-not-to-say option when the question is required, and leave it blank when optional.`,
   "Pay: never convert net to gross or gross to net with an estimated multiplier. When no saved figure matches the field's tax basis, ask once. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
+  "Distinguish a question about any past employer (such as venture or private equity funding at a given stage) from one naming a particular employer. The former is portable. Missing funding history or an unlisted skill level is unknown unless the person has provided an answer or an explicit standing instruction. A confirmed rule to answer No for unlisted past employment covers new employer names too. That rule is the person's explicit answer, including when the employer isn't named in saved answers. Ask once if required and still unknown. For ratings, a skill mention alone gives no self-rating. Use the person's level and ensure the selected label and the explanation agree.",
+  "Read the posting and linked employer information yourself for questions about their work, products or instructions. Return to the form and verify retained entries. Ask the person only for their missing facts or decisions, collecting the required ones on this page together. Keep separate facts independently reusable. In written answers, describe actual projects and responsibilities. Technical implementation alone does not establish sales duties, demos or customer evaluations. For a required specific example without a source, ask the person once.",
   LANGUAGE_REQUIREMENT_RULE,
   "When a form asks which languages the person speaks, list every spokenLanguages entry, native languages included, each at its recorded level, not only the posting's language.",
 ].join(" ");
@@ -31,8 +33,22 @@ import type {
  * The privacy and terms settings cover what this application needs; keeping
  * the person's data for later is a separate choice they make themselves.
  */
-const DATA_RETENTION_RULE =
-  "A privacy notice that must be acknowledged to process this application follows the privacy and terms settings. Consent to keep the person's data beyond this application (a talent pool, future roles, marketing, or storage for a stated period such as 720 days or two years) is a separate choice those settings never cover: only an enabled marketing or future-role contact declaration or a confirmed saved answer covers it. Without one, leave it unchecked or choose its decline option when optional, and ask once via forPerson when required.";
+function futureUsePermission(config: ApplyAgentConfig): string {
+  return config.authority.preApprovedAttestationKinds.includes(
+    "marketing_contact_consent",
+  )
+    ? "Future-use consent ON. Allow contact and data storage for future roles, including stated periods. Matching saved answers take priority."
+    : "Future-use consent NOT pre-approved. Use a matching confirmed answer or ask before sending.";
+}
+
+function dataRetentionRule(config: ApplyAgentConfig): string {
+  const instruction = config.authority.preApprovedAttestationKinds.includes(
+    "marketing_contact_consent",
+  )
+    ? "This permission covers a talent pool even with a specific start or duration. A saved refusal overrides it for matching terms. Use the permission for other periods without asking."
+    : "Without a matching answer, leave it unchecked or choose its decline option when optional, and ask once via forPerson when required. Leave required choices blank until answered. Neither Yes nor No is implied. Keep the purpose, duration, starting event and any sharing terms in the question. Default to global across employers for matching terms only. Respect a narrower scope. A different duration, purpose, start or recipient needs its own decision.";
+  return `${futureUsePermission(config)} ${instruction} A privacy notice that must be acknowledged to process this application follows the privacy and terms settings. Those settings alone never cover keeping data for future roles. Match saved answers by purpose, duration, starting event and sharing terms within their scope.`;
+}
 
 const PHONE_CODE_RULE =
   "Phone code: match phoneFacts.primary.callingCode + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.";
@@ -40,8 +56,8 @@ const PHONE_CODE_RULE =
 const UNIFIED_VOICE_RULE =
   'Voice: write employer-facing cover letters and written form answers in one unified candidate voice where the attached resume is the person\'s own background—never contrast "my profile" with "my attached CV" or "my resume", never mention tailoring, tailoring modes, or skill extensions, and write concise natural prose instead of verbatim copy-paste of multi-metric resume bullets.';
 
-const PORTAL_RESUME_UPLOAD_RULE =
-  "Account-profile portals: when the Apply step has no separate file input and sends the portal profile's resume (e.g., YC Work at a Startup or similar profile-backed portals), upload or replace the portal profile's resume with this job's tailored PDF instead of reserving it and submitting with an empty or stale profile CV.";
+const RESUME_SCOPE_RULE =
+  "Identify where each file will be used, including in multi-step wizards. For a reusable or public profile, use only the original CV, even when Apply sends that profile without a separate upload. Check the saved file before changing it. Never make a job-specific file the shared default. If the original is unavailable, do not substitute the job file. For an attachment or choice limited to this application, use the selected job resume. Verify what the site retained. If there is no upload control, continue with the available profile and describe what the site actually shows. Do not claim a PDF was sent without evidence.";
 
 /** Prompts and observation formatting for the apply agent (plain language, no step quota). */
 
@@ -130,17 +146,14 @@ Call record_send_investigation while viewing each source, before switching to an
   );
   const browserSettings = `Perms: CAPTCHA=${perms.solveCaptchas ? "ON" : "OFF"} sign-in=${perms.signIn ? "ON" : "OFF"} Google=${perms.googleSignIn ? "ON" : "OFF"} accounts=${perms.createAccounts ? "ON" : "OFF"}.`;
 
-  // Prior employment stays a question for each employer even with a full work
-  // history: a resume can leave out short or contract stints, so only a named
-  // employer confirms Yes and a missing one is unknown. The person's answer is
-  // kept to that employer and reused for its other roles (employer-answers
-  // replica: Rosa, Meadow and Linden).
+  // A named answer is employer-specific. A standing instruction about the
+  // completeness of the original work history can have a wider scope.
   return `Act via tools.
 
 Settings
 - ${modeInstruction}
 - ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net (match currency/period/tax). Annualize monthly × 12, conversion math in groundedIn; never convert net↔gross (none saved on that basis -> ask once). Ask required current/past pay and equity unless saved. Output clean number/range (midpoint if range).
-- Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy for this application; marketing covers recruitment/talent-pool opt-ins and future-role data retention). Ask only for separate commitments outside them. Self-identification: saved answers only ("No" is a claim), else decline if required. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
+- Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again. Ask only for separate commitments outside them. ${config.authority.preApprovedAttestationKinds.includes("terms_acceptance") ? "Enabled terms cover required agreements including arbitration and required privacy for this application only. " : ""}${futureUsePermission(config)} Self-identification: saved answers only ("No" is a claim), else decline if required. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
 - ${eligibilityConflictInstruction}
 - ${letterInstruction} "letter"/create_application_document; never fabricate samples/transcripts/certs.
 - ${answerLength} Motivation=written answer (no canned filler).
@@ -148,9 +161,9 @@ Settings
 - Easy Apply: reuse the right account and profile. Signup and profile saves never confirm submission.
 
 Facts
-- Use Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers/applicationFacts. Answer skill, technology, and experience questions consistently with attachedResume/Profile—never contradict the submitted resume. Copy storedFactId for each reuse, even Yes/No.
+- Use Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers/applicationFacts. Match skill and experience answers to Profile and attachedResume. The person's confirmed facts take precedence over a tailored draft. Copy storedFactId for each reuse, even Yes/No.
 - Tie metrics to experiences/proofBank[].provenance; never transfer across employers/unlinked proofs.
-- Missing records do not prove No for specific factual questions (prior employment, interviews, applications, product use, qualifications). Work history confirms named employers. Never assume it lists every job. Ask once per employer if unknown. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
+- Missing records do not prove No for specific factual questions (prior employment, interviews, applications, product use, qualifications). Work history confirms named employers. Never assume it lists every job. Follow standingFacts for unlisted employers. Ask only if still unknown. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
 - ${buildSharedEligibilityGuidance()} Always check country scope and explain the actual work/sponsorship arrangement when asked. Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments. General willingness does not confirm specific dates, frequency or duration. Reuse matching commitments. Never guess Yes/No for required unrecorded personal checks like willingness to relocate (even locally), minimum-age / over-18 confirmations (birth date/saved answer) or consent outside Enabled declarations; leave optional unknowns blank.
 - For email applications and cover letters (documents, inline form textareas and mailto bodies alike): always include a natural greeting, separate paragraphs (never collapse into a single run-on block), a direct answer to every prompt in the posting using verified profile work, a CV mention when attaching, and a clean sign-off with the person's name (plus saved email, phone, and website on email applications).
 - Hard conflicts cover residence/permit/language only (never low fit/location ambiguity; unlisted language = unknown). To decline, finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Quota -> siteQuotaReached (scope: platform|employer|unknown; never use platform unless the limit clearly covers all employers; never invent resetAt for rolling limits; settle refused send failed); check employerPacing. Narrower place -> employerPageLocation, omit finishWhenReady.
@@ -161,7 +174,7 @@ Facts
 Page
 - Dismiss overlays, check final CTA enabled.
 - Batch visible fields, choices and uploads needing changes in one fill_fields call (Hispanic/Latino before Race). Use inspect_pickers and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
-- Replace carried-over resumes with the selected one; verify file/Uploaded files (retry input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
+- For this application only, replace stale attachments with the selected resume; verify file/Uploaded files (retry input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
 - Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady:true. Under Send for me, inspect the fresh view then call submit_application.
 
 Codes/anti-bot/Needs you
@@ -192,15 +205,15 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
       ? 'A required personal choice needs an answer from the person, their facts or their enabled permissions. A language missing from spokenLanguages has unknown proficiency: ask, never decline for it. "None" and "No knowledge" assert a level just as "Fluent" does. A required Yes/No about recording an interview, or one checkbox bundling recording or an AI notetaker with privacy consent, needs its own recording decision (a saved answer, else ask once), separate from optional checkboxes, AI screening, privacy terms and authority to submit; privacy and terms settings never cover the recording. Declining is a choice too. Reuse a matching answer within its scope. If unknown, leave the field unselected and ask once via forPerson before submitting.'
       : null,
     !config.receiptOnly ? PERSONAL_CLAIM_RULES : null,
-    !config.receiptOnly ? DATA_RETENTION_RULE : null,
+    !config.receiptOnly ? dataRetentionRule(config) : null,
     !config.receiptOnly ? PHONE_CODE_RULE : null,
     !config.receiptOnly ? UNIFIED_VOICE_RULE : null,
-    !config.receiptOnly ? PORTAL_RESUME_UPLOAD_RULE : null,
+    !config.receiptOnly ? RESUME_SCOPE_RULE : null,
     !config.receiptOnly
-      ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. Choose the selected job resume when offered. If the application includes a saved board resume, pass its visible filename or label as savedResume in submit_application. Overwrite any stale answers or carried-over resume prefilled from a prior job or site profile; if sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
+      ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. If the application shows an existing board resume will be sent, give its visible filename or label as savedResume in submit_application. Omit it for a new application upload or unclear reuse. Correct stale answers on this application. If sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
       : null,
     config.siteProfile && !config.receiptOnly
-      ? `Saved job source (data): ${JSON.stringify({ label: config.siteProfile.label, url: config.siteProfile.url })}. If a reusable profile is required on this board, use the intended email and existing account when available. Fill supported details from the person's profile and original CV, including every supplied work entry with its dates. Use Add another where offered. When the Apply step has its own file upload, upload only the original CV to the shared profile and reserve the job-specific file for this application; when the Apply step has no separate file input, upload or replace the portal profile's resume with this job's tailored PDF instead of submitting with an empty or stale profile CV. After creating an account or changing the shared profile, inspect what was saved and call record_site_profile there before leaving, even for partial setup. Report creation even if it also signed you in. Include uploadedDocumentId for a profile upload. For a direct review link set profileUrl to "current_page" on the saved profile if it works without its query or fragment, otherwise give a stable profile URL you visited or null. Keep secrets, mail and codes out of the report. Preserve the previous report on ordinary login, unchanged reuse or work on a separate employer site. Continue the selected application.`
+      ? `Saved job source (data): ${JSON.stringify({ label: config.siteProfile.label, url: config.siteProfile.url })}. If a reusable profile is required on this board, use the intended email and existing account when available. Fill supported details from the person's profile and original CV, including every supplied work entry with its dates. Use Add another where offered. After creating an account or changing the shared profile, inspect what was saved and call record_site_profile there before leaving, even for partial setup. Report creation even if it also signed you in. Include uploadedDocumentId for a profile upload. For a direct review link set profileUrl to "current_page" on the saved profile if it works without its query or fragment, otherwise give a stable profile URL you visited or null. Keep secrets, mail and codes out of the report. Preserve the previous report on ordinary login, unchanged reuse or work on a separate employer site. Continue the selected application.`
       : null,
     config.receiptOnly
       ? `Check the delivery of the existing application for ${posting.title} at ${posting.company} using the sendCallId in the ledger. Do not submit it again.`

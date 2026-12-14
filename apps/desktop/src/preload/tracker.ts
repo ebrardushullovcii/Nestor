@@ -1,6 +1,8 @@
 import {
+  TRACKER_BOARD_SCHEDULE_CHANNEL,
   TRACKER_EXPORT_CHANNEL,
   TRACKER_REPLY_SCHEDULE_CHANNEL,
+  type BoardScheduleAction,
   type ReplyCheckSchedule,
   TRACKER_RUN_CHANNEL,
   type TrackerCommandInput,
@@ -18,6 +20,7 @@ export interface DesktopTrackerBridge {
   ): Promise<TrackerCommandOutput<K>>;
   /** Passing an explicit choice changes this workspace's mailbox permission. */
   replySchedule(choice?: { enabled: boolean }): Promise<ReplyCheckSchedule>;
+  boardSchedule(choice?: BoardScheduleAction): Promise<ReplyCheckSchedule>;
   /** Opens the save dialog and writes the filtered applications as CSV. */
   exportCsv(input: TrackerExportInput): Promise<TrackerExportResult>;
 }
@@ -35,6 +38,8 @@ export function createTrackerBridge(ipc: {
         TRACKER_REPLY_SCHEDULE_CHANNEL,
         choice,
       ) as Promise<ReplyCheckSchedule>,
+    boardSchedule: (choice) =>
+      ipc.invoke(TRACKER_BOARD_SCHEDULE_CHANNEL, choice) as Promise<ReplyCheckSchedule>,
     exportCsv: (input) =>
       ipc.invoke(TRACKER_EXPORT_CHANNEL, input) as Promise<TrackerExportResult>,
   };

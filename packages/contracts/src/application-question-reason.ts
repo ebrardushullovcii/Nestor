@@ -17,6 +17,8 @@ export const ApplicationQuestionAskReasonSchema = z.object({
       applicantFact: z.string().trim().min(1).optional(),
     })
     .optional(),
+  /** Apply marked this decision as specific to the posting. */
+  roleSpecific: z.boolean().optional(),
   /** Context actually confirmed now; never a reconstructed historical fact. */
   eligibilityContext: z
     .object({

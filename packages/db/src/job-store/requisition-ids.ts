@@ -6,8 +6,10 @@ const UUID_COMPACT_RE = /^[0-9a-f]{32}$/iu;
 const NUMERIC_REQ_ID_RE = /^\d{5,}$/u;
 const SLUG_NUMERIC_SUFFIX_RE = /-(\d{5,})$/u;
 const SLUG_NUMERIC_PREFIX_RE = /^(\d{5,})-/u;
+// A code after an underscore keeps its own separator: Workday writes
+// `Title_R-060671` and its source reports `R-060671`.
 const EXPLICIT_REQ_CODE_EXTRACT_RE =
-  /(?:^|[_-])((?:jr|req|job)[_-]?\d{2,}(?:-\d+)?)$|^(r[_-]?\d{3,}(?:-\d+)?)$|_([a-z]{1,4}\d{4,}(?:-\d+)?)$/iu;
+  /(?:^|[_-])((?:jr|req|job)[_-]?\d{2,}(?:-\d+)?)$|^(r[_-]?\d{3,}(?:-\d+)?)$|_([a-z]{1,4}-?\d{4,}(?:-\d+)?)$/iu;
 
 const CANONICAL_TAIL_SEGMENTS = new Set([
   "application",
@@ -137,6 +139,49 @@ function normalizeText(value: string): string {
     .toLowerCase()
     .replace(/[^\p{L}\p{N}+#]+/gu, " ")
     .trim();
+}
+
+function isCalendarDate(year: number, month: number, day: number): boolean {
+  return (
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= new Date(Date.UTC(year, month, 0)).getUTCDate()
+  );
+}
+
+/**
+ * True when digits at the end or start of a title slug read as a date of
+ * this era (`deadline-301126`, `-20261130`): a deadline or publication day
+ * that several openings of one employer share. Two-digit years count from
+ * 2015 to 2035, so most six-digit posting numbers still read as numbers.
+ */
+function readsAsDate(digits: string): boolean {
+  const part = (from: number, to: number) => Number(digits.slice(from, to));
+  const recent = (year: number) => year >= 2015 && year <= 2035;
+  const dated = (year: number, month: number, day: number) =>
+    recent(year) && isCalendarDate(year, month, day);
+  if (digits.length === 6)
+    return (
+      dated(2000 + part(4, 6), part(2, 4), part(0, 2)) ||
+      dated(2000 + part(4, 6), part(0, 2), part(2, 4)) ||
+      dated(2000 + part(0, 2), part(2, 4), part(4, 6))
+    );
+  if (digits.length === 8)
+    return (
+      dated(part(0, 4), part(4, 6), part(6, 8)) ||
+      dated(part(4, 8), part(2, 4), part(0, 2)) ||
+      dated(part(4, 8), part(0, 2), part(2, 4))
+    );
+  return false;
+}
+
+/** The posting number at the end or start of a title slug, unless it is a date. */
+function slugNumber(leaf: string): string | null {
+  const id =
+    SLUG_NUMERIC_SUFFIX_RE.exec(leaf)?.[1] ??
+    SLUG_NUMERIC_PREFIX_RE.exec(leaf)?.[1];
+  return id && !readsAsDate(id) ? id : null;
 }
 
 function formatCanonicalUuid(compactHex: string): string {
@@ -269,9 +314,7 @@ export function extractUrlRequisitionId(
     (parent && POSTING_CONTAINER_SEGMENTS.has(parent)) ||
     (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
   ) {
-    const slugId =
-      SLUG_NUMERIC_SUFFIX_RE.exec(leaf)?.[1] ??
-      SLUG_NUMERIC_PREFIX_RE.exec(leaf)?.[1];
+    const slugId = slugNumber(leaf);
     if (slugId) {
       return {
         id: slugId,
@@ -282,6 +325,30 @@ export function extractUrlRequisitionId(
   }
 
   return null;
+}
+
+/**
+ * Digits at the end or start of the address's last title slug that the
+ * reading above does not return as its number: a date, or the digits of a
+ * code such as `_R-060671`. An earlier reading saved them as requisition
+ * numbers.
+ */
+export function unreadSlugNumbers(rawUrl: string): string[] {
+  const parsed = NodeURL.parse(rawUrl.trim());
+  if (!parsed) return [];
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (
+    segments.length >= 3 &&
+    CANONICAL_TAIL_SEGMENTS.has(segments.at(-1)!.toLowerCase())
+  )
+    segments.pop();
+  const leaf = segments.at(-1);
+  if (!leaf || segments.length < 2) return [];
+  const read = extractUrlRequisitionId(rawUrl)?.id;
+  return [
+    SLUG_NUMERIC_SUFFIX_RE.exec(leaf)?.[1],
+    SLUG_NUMERIC_PREFIX_RE.exec(leaf)?.[1],
+  ].filter((id): id is string => Boolean(id) && id !== read);
 }
 
 /**
@@ -301,14 +368,45 @@ export function requisitionEmployerCore(company: string): string {
 }
 
 /**
+ * A UUID names one posting anywhere. Numbers and codes such as `12345`,
+ * `R12345` or `JR-1001` are counted per employer or ATS tenant, so different
+ * employers reuse them.
+ */
+export function isGlobalRequisitionId(id: string): boolean {
+  return UUID_DASHED_RE.test(id);
+}
+
+/**
+ * A board can call its own directory /careers/ and use its own numbers
+ * there. Outside an employer or ATS listing, the path alone only identifies
+ * a posting if it carries a UUID.
+ */
+export function namesEmployerRequisition(
+  extracted: ExtractedUrlRequisitionId,
+  employerListing: boolean,
+): boolean {
+  return (
+    employerListing ||
+    extracted.explicitAtsParam ||
+    (extracted.hasCareersPath && isGlobalRequisitionId(extracted.id))
+  );
+}
+
+/**
  * True when two employer names can own the same requisition ID across domains
  * (e.g. `"Nebius"` vs `"Nebius Group"`, `"RD Station"` vs `"RD Station - Sourcing"`,
  * `"Vercel"` vs `"Vercel Inc."`), while keeping unrelated employers distinct.
+ *
+ * Only a UUID says which posting it is on its own. A number or code is shared
+ * only by the same employer name: a missing employer or a longer name that
+ * merely starts with the other leaves its owner unknown.
  */
 export function compatibleRequisitionEmployer(
   left: string,
   right: string,
+  reqId: string,
 ): boolean {
+  const global = isGlobalRequisitionId(reqId);
   const rawA = normalizeText(left);
   const rawB = normalizeText(right);
   if (
@@ -317,7 +415,7 @@ export function compatibleRequisitionEmployer(
     UNSTATED_EMPLOYERS.has(rawA) ||
     UNSTATED_EMPLOYERS.has(rawB)
   ) {
-    return true;
+    return global;
   }
   if (rawA === rawB) return true;
   const coreA = requisitionEmployerCore(left);
@@ -327,6 +425,7 @@ export function compatibleRequisitionEmployer(
   const compactA = coreA.replace(/\s+/gu, "");
   const compactB = coreB.replace(/\s+/gu, "");
   if (compactA === compactB) return true;
+  if (!global) return false;
   // Whole-word prefix match for corporate/recruiting suffixes that weren't
   // in the suffix table (e.g. "Nebius" vs "Nebius Cloud" or "RD Station" vs "RD Station Brasil").
   const wordsA = coreA.split(" ");
@@ -343,19 +442,53 @@ export function compatibleRequisitionEmployer(
   return false;
 }
 
-/**
- * True when both postings carry non-empty employer requisition IDs that share
- * no common ID (e.g. EU vs US regional Ashby UUIDs with identical titles).
- */
-export function requisitionIdsConflict(
+export interface RequisitionIdentity {
+  /** Every requisition ID seen on the posting's listings and forms. */
+  requisitionIds: ReadonlySet<string>;
+  /** IDs read from the posting's own listing pages. */
+  listingRequisitionIds: ReadonlySet<string>;
+  /** IDs read from the pages its listings link to for applying. */
+  formRequisitionIds: ReadonlySet<string>;
+}
+
+/** The IDs of the posting's own pages: its listings, source and employer facts, not only a form it links to. */
+function ownRequisitionIds(posting: RequisitionIdentity): Set<string> {
+  const own = new Set(posting.listingRequisitionIds);
+  for (const id of posting.requisitionIds)
+    if (!posting.formRequisitionIds.has(id)) own.add(id);
+  return own;
+}
+
+function intersects(
   left: ReadonlySet<string>,
   right: ReadonlySet<string>,
 ): boolean {
-  if (!left.size || !right.size) return false;
-  for (const id of left) {
-    if (right.has(id)) return false;
-  }
-  return true;
+  for (const id of left) if (right.has(id)) return true;
+  return false;
+}
+
+/**
+ * True when two postings carry requisition IDs that cannot be one posting
+ * (e.g. EU vs US regional Ashby UUIDs with identical titles).
+ *
+ * A form's ID names the form. Several postings can link to one numbered
+ * intake form, so a shared form ID does not join postings whose own pages
+ * carry different IDs. A page's own ID still matches the form another
+ * listing links to, so a careers page joins the ATS posting it applies on.
+ */
+export function requisitionIdsConflict(
+  left: RequisitionIdentity,
+  right: RequisitionIdentity,
+): boolean {
+  if (!left.requisitionIds.size || !right.requisitionIds.size) return false;
+  const ownLeft = ownRequisitionIds(left);
+  const ownRight = ownRequisitionIds(right);
+  if (ownLeft.size && ownRight.size)
+    return !(
+      intersects(ownLeft, right.requisitionIds) ||
+      intersects(ownRight, left.requisitionIds)
+    );
+  return !intersects(left.requisitionIds, right.requisitionIds);
 }
 
 /** Key prefix for indexed requisition ID lookups in `job_keys`. */

@@ -534,8 +534,7 @@ function contentTokens(value: string | null | undefined): Set<string> {
   return tokens;
 }
 
-function nonMetricContentTokens(value: string | null | undefined): Set<string> {
-  const tokens = contentTokens(value);
+function nonMetricContentTokens(tokens: ReadonlySet<string>): Set<string> {
   const filtered = new Set<string>();
   for (const token of tokens) {
     if (/\d/u.test(token)) continue;
@@ -550,7 +549,7 @@ function nonPolaritySubjectTokens(
   if (!value?.trim()) return new Set();
   const cleaned = value.replace(NON_DIRECTIONAL_IDIOM_PATTERN, " ");
   const filtered = new Set<string>();
-  for (const token of nonMetricContentTokens(cleaned)) {
+  for (const token of nonMetricContentTokens(contentTokens(cleaned))) {
     if (
       UP_POLARITY_STEMS.has(token) ||
       DOWN_POLARITY_STEMS.has(token) ||
@@ -933,7 +932,11 @@ function setContainsAll(
   return true;
 }
 
-function hasNegationConflict(proofText: string, savedText: string): boolean {
+function hasNegationConflict(
+  proofText: string,
+  savedText: string,
+  analysis: ProofAnalysis,
+): boolean {
   if (!proofText.trim() || !savedText.trim()) return false;
 
   const proofHasCjk = CJK_RUN_PATTERN.test(proofText);
@@ -948,9 +951,9 @@ function hasNegationConflict(proofText: string, savedText: string): boolean {
     return true;
   }
 
-  const proofNegs = extractNegationTargets(proofText);
-  const savedNegs = extractNegationTargets(savedText);
-  const proofStems = contentTokens(proofText);
+  const proofNegs = analysis.negations(proofText);
+  const savedNegs = analysis.negations(savedText);
+  const proofStems = analysis.tokens(proofText);
 
   // Proof introduces a negation whose full target group is not negated in the saved text.
   for (const proofTargets of proofNegs) {
@@ -976,9 +979,10 @@ function hasScopedNegationConflict(
   proofFieldText: string,
   spanUnits: readonly UnitEvidence[],
   allUnits: readonly UnitEvidence[],
+  analysis: ProofAnalysis,
 ): boolean {
   if (!proofFieldText.trim()) return false;
-  const fieldTokens = contentTokens(proofFieldText);
+  const fieldTokens = analysis.tokens(proofFieldText);
   const allSavedText = allUnits.map((unit) => unit.text).join(" ");
 
   const fieldHasCjk = CJK_RUN_PATTERN.test(proofFieldText);
@@ -992,9 +996,9 @@ function hasScopedNegationConflict(
 
   // Direction 1: any negation introduced by the proof field must be backed by
   // a matching negation in some saved unit of the candidate.
-  const fieldNegs = extractNegationTargets(proofFieldText);
+  const fieldNegs = analysis.negations(proofFieldText);
   if (fieldNegs.length > 0) {
-    const allSavedNegs = extractNegationTargets(allSavedText);
+    const allSavedNegs = analysis.negations(allSavedText);
     for (const proofTargets of fieldNegs) {
       const matchedInSaved = allSavedNegs.some((savedTargets) =>
         setContainsAll(savedTargets, proofTargets),
@@ -1010,7 +1014,7 @@ function hasScopedNegationConflict(
     if (!spanSet.has(unit) && countSharedTokens(fieldTokens, unit.tokens) < 2) {
       continue;
     }
-    const unitNegs = extractNegationTargets(unit.text);
+    const unitNegs = analysis.negations(unit.text);
     for (const savedTargets of unitNegs) {
       if (!setsIntersect(savedTargets, fieldTokens)) continue;
       const matchedInField = fieldNegs.some((proofTargets) =>
@@ -1031,7 +1035,13 @@ interface ParsedClause {
   groundableMetrics: Set<string>;
 }
 
-function parseClauses(text: string): ParsedClause[] {
+interface EvidenceTerms {
+  tokens(text: string): Set<string>;
+  requiredMetrics(text: string): Set<string>;
+  groundableMetrics(text: string): Set<string>;
+}
+
+function parseClauses(text: string, terms: EvidenceTerms): ParsedClause[] {
   const result: ParsedClause[] = [];
   for (const rawClause of text.split(CLAUSE_SPLIT_PATTERN)) {
     const clause = rawClause.trim();
@@ -1040,7 +1050,7 @@ function parseClauses(text: string): ParsedClause[] {
       NON_DIRECTIONAL_IDIOM_PATTERN,
       " ",
     );
-    const allTokens = contentTokens(cleanedForPolarity);
+    const allTokens = terms.tokens(cleanedForPolarity);
     let hasUp = false;
     let hasDown = false;
     const nonPolarityTokens = new Set<string>();
@@ -1068,8 +1078,8 @@ function parseClauses(text: string): ParsedClause[] {
       polarity,
       nonPolarityTokens,
       nonMetricTokens,
-      metrics: extractMatchMetrics(clause, "required"),
-      groundableMetrics: extractMatchMetrics(clause, "groundable"),
+      metrics: terms.requiredMetrics(clause),
+      groundableMetrics: terms.groundableMetrics(clause),
     });
   }
   return result;
@@ -1105,10 +1115,11 @@ function extractMetricTransitions(text: string): [string, string][] {
 function hasMetricTransitionConflict(
   proofText: string,
   savedText: string,
+  analysis: ProofAnalysis,
 ): boolean {
-  const proofTransitions = extractMetricTransitions(proofText);
+  const proofTransitions = analysis.transitions(proofText);
   if (proofTransitions.length === 0) return false;
-  const savedTransitions = extractMetricTransitions(savedText);
+  const savedTransitions = analysis.transitions(savedText);
   if (savedTransitions.length === 0) return false;
 
   for (const [fromMetric, toMetric] of proofTransitions) {
@@ -1164,10 +1175,14 @@ function extractProseBounds(
   return bounds;
 }
 
-function hasProseBoundConflict(proofText: string, savedText: string): boolean {
-  const proofBounds = extractProseBounds(proofText);
+function hasProseBoundConflict(
+  proofText: string,
+  savedText: string,
+  analysis: ProofAnalysis,
+): boolean {
+  const proofBounds = analysis.bounds(proofText);
   if (proofBounds.length === 0) return false;
-  const savedBounds = extractProseBounds(savedText);
+  const savedBounds = analysis.bounds(savedText);
   if (savedBounds.length === 0) return false;
 
   for (const { bound, metric } of proofBounds) {
@@ -1205,18 +1220,20 @@ function splitOperatorMetric(
 function hasPolarityOrClauseMetricConflict(
   proofText: string,
   savedUnits: readonly string[],
+  analysis: ProofAnalysis,
 ): boolean {
   if (!proofText.trim() || savedUnits.length === 0) return false;
   const savedCombined = savedUnits.join(" ");
-  if (hasMetricTransitionConflict(proofText, savedCombined)) return true;
-  if (hasProseBoundConflict(proofText, savedCombined)) return true;
+  if (hasMetricTransitionConflict(proofText, savedCombined, analysis))
+    return true;
+  if (hasProseBoundConflict(proofText, savedCombined, analysis)) return true;
 
-  const proofClauses = parseClauses(proofText);
+  const proofClauses = analysis.clauses(proofText);
   if (proofClauses.length === 0) return false;
 
   const savedClauses: ParsedClause[] = [];
   for (const unit of savedUnits) {
-    savedClauses.push(...parseClauses(unit));
+    savedClauses.push(...analysis.clauses(unit));
   }
   if (savedClauses.length === 0) return false;
 
@@ -1375,11 +1392,12 @@ function hasForeignEmployerMention(
   candidateSpanText: string,
   candidateOwnerKey: string,
   knownEmployers: readonly KnownEmployerRef[],
+  analysis: ProofAnalysis,
 ): boolean {
   if (!proofText.trim() || knownEmployers.length === 0) return false;
-  const normalizedProof = normalizeProofEntityName(proofText);
+  const normalizedProof = analysis.entity(proofText);
   if (!normalizedProof) return false;
-  const normalizedCandidate = normalizeProofEntityName(candidateSpanText);
+  const normalizedCandidate = analysis.entity(candidateSpanText);
 
   for (const employer of knownEmployers) {
     if (employer.ownerKey === candidateOwnerKey) continue;
@@ -1569,11 +1587,7 @@ function formatUnattributedProvenance(
  * (e.g. "Orchid LLC" vs "Orchid Ltd") stay distinct owners so cross-entity
  * ambiguity is never silently collapsed.
  */
-function exactEmployerOwnerKey(
-  companyName: string | null | undefined,
-  fallbackId: string,
-): string {
-  const exact = normalizeProofEntityName(companyName);
+function exactEmployerOwnerKey(exact: string, fallbackId: string): string {
   return exact ? `employer:${exact}` : `exp:${fallbackId}`;
 }
 
@@ -1603,47 +1617,86 @@ interface UnitEvidence {
 
 const MAX_ACHIEVEMENT_STORY_WINDOW = 4;
 
-function buildUnitEvidence(text: string): UnitEvidence {
+function buildUnitEvidence(text: string, terms: EvidenceTerms): UnitEvidence {
+  const tokens = terms.tokens(text);
   return {
     text,
     normalized: normalizeMatchText(text),
-    tokens: contentTokens(text),
-    nonMetricTokens: nonMetricContentTokens(text),
-    groundableMetrics: extractMatchMetrics(text, "groundable"),
+    tokens,
+    nonMetricTokens: nonMetricContentTokens(tokens),
+    groundableMetrics: terms.groundableMetrics(text),
   };
 }
+
+function reuseByText<T>(compute: (text: string) => T) {
+  const results = new Map<string, T>();
+  return (text: string): T => {
+    const existing = results.get(text);
+    if (existing !== undefined) return existing;
+    const result = compute(text);
+    results.set(text, result);
+    return result;
+  };
+}
+
+// One resolution only. Reuse text analysis, never a match or its owner.
+function createProofAnalysis(projects: readonly CandidateProject[]) {
+  const terms: EvidenceTerms = {
+    tokens: reuseByText(contentTokens),
+    requiredMetrics: reuseByText((text) =>
+      extractMatchMetrics(text, "required"),
+    ),
+    groundableMetrics: reuseByText((text) =>
+      extractMatchMetrics(text, "groundable"),
+    ),
+  };
+  const unit = reuseByText((text) => buildUnitEvidence(text, terms));
+  return {
+    projectById: new Map(projects.map((project) => [project.id, project])),
+    // Span membership is by occurrence, even for identical achievements.
+    unit: (text: string) => ({ ...unit(text) }),
+    ...terms,
+    subjects: reuseByText(nonPolaritySubjectTokens),
+    negations: reuseByText(extractNegationTargets),
+    clauses: reuseByText((text) => parseClauses(text, terms)),
+    transitions: reuseByText(extractMetricTransitions),
+    bounds: reuseByText(extractProseBounds),
+    entity: reuseByText(normalizeProofEntityName),
+  };
+}
+
+type ProofAnalysis = ReturnType<typeof createProofAnalysis>;
 
 function scoreCandidatesAgainstProof(
   entry: CandidateProofBankEntry,
   experiences: readonly CandidateExperience[],
   projects: readonly CandidateProject[],
+  analysis: ProofAnalysis,
 ): CandidateMatchScore[] {
   const primaryProofCombined = [entry.title, entry.claim, entry.heroMetric]
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ");
   const primaryProofMetrics = [
-    ...extractMatchMetrics(primaryProofCombined, "required"),
+    ...analysis.requiredMetrics(primaryProofCombined),
   ];
-  const primaryProofTokens = contentTokens(primaryProofCombined);
+  const primaryProofTokens = analysis.tokens(primaryProofCombined);
   const primaryProofNonMetricTokens =
-    nonMetricContentTokens(primaryProofCombined);
+    nonMetricContentTokens(primaryProofTokens);
   const normalizedClaim = normalizeMatchText(entry.claim);
-  const claimTokens = contentTokens(entry.claim);
+  const claimTokens = analysis.tokens(entry.claim);
   const supportingContextText = entry.supportingContext?.trim() ?? "";
   const supportingContextMetrics = [
-    ...extractMatchMetrics(supportingContextText, "required"),
+    ...analysis.requiredMetrics(supportingContextText),
   ];
-  const supportingContextSubjectTokens = nonPolaritySubjectTokens(
+  const supportingContextSubjectTokens = analysis.subjects(
     supportingContextText,
   );
   const titleText = entry.title?.trim() ?? "";
-  const titleMetrics = [...extractMatchMetrics(titleText, "required")];
-  const titleSubjectTokens = nonPolaritySubjectTokens(titleText);
+  const titleMetrics = [...analysis.requiredMetrics(titleText)];
+  const titleSubjectTokens = analysis.subjects(titleText);
   const heroMetricText = entry.heroMetric?.trim() ?? "";
-  const heroMetricMetrics = [
-    ...extractMatchMetrics(heroMetricText, "required"),
-  ];
-  const heroMetricSubjectTokens = nonPolaritySubjectTokens(heroMetricText);
+  const heroMetricMetrics = [...analysis.requiredMetrics(heroMetricText)];
+  const heroMetricSubjectTokens = analysis.subjects(heroMetricText);
   const allProofText = [
     titleText,
     entry.claim,
@@ -1658,8 +1711,11 @@ function scoreCandidatesAgainstProof(
   for (const exp of experiences) {
     if (exp.isDraft) continue;
     const raw = exp.companyName?.trim() ?? "";
-    const normalized = normalizeProofEntityName(raw);
-    const ownerKey = exactEmployerOwnerKey(exp.companyName, exp.id);
+    const normalized = analysis.entity(raw);
+    const ownerKey = exactEmployerOwnerKey(
+      analysis.entity(exp.companyName ?? ""),
+      exp.id,
+    );
     if (!normalized || seenEmployerKeys.has(`${ownerKey}:${normalized}`)) {
       continue;
     }
@@ -1680,7 +1736,7 @@ function scoreCandidatesAgainstProof(
       input;
     const allUnits = singleUnits;
     const allUnitTexts = allUnits.map((unit) => unit.text);
-    const headerSubjectTokens = nonPolaritySubjectTokens(candidateHeaderText);
+    const headerSubjectTokens = analysis.subjects(candidateHeaderText);
 
     let exactMatch = false;
     let exactClaimMatch = false;
@@ -1718,12 +1774,21 @@ function scoreCandidatesAgainstProof(
     ): boolean => {
       if (!supportingContextText) return true;
       if (
-        hasScopedNegationConflict(supportingContextText, spanUnits, allUnits)
+        hasScopedNegationConflict(
+          supportingContextText,
+          spanUnits,
+          allUnits,
+          analysis,
+        )
       ) {
         return false;
       }
       if (
-        hasPolarityOrClauseMetricConflict(supportingContextText, allUnitTexts)
+        hasPolarityOrClauseMetricConflict(
+          supportingContextText,
+          allUnitTexts,
+          analysis,
+        )
       ) {
         return false;
       }
@@ -1778,6 +1843,7 @@ function scoreCandidatesAgainstProof(
           spanAndHeaderText,
           ownerKey,
           knownEmployers,
+          analysis,
         )
       ) {
         return false;
@@ -1785,15 +1851,20 @@ function scoreCandidatesAgainstProof(
       if (!supportingContextValidForSpan(spanUnits)) {
         return false;
       }
-      if (hasNegationConflict(entry.claim, spanCombinedText)) return false;
-      if (hasPolarityOrClauseMetricConflict(entry.claim, spanTexts)) {
+      if (hasNegationConflict(entry.claim, spanCombinedText, analysis))
+        return false;
+      if (hasPolarityOrClauseMetricConflict(entry.claim, spanTexts, analysis)) {
         return false;
       }
       if (titleText) {
-        if (hasScopedNegationConflict(titleText, spanUnits, allUnits)) {
+        if (
+          hasScopedNegationConflict(titleText, spanUnits, allUnits, analysis)
+        ) {
           return false;
         }
-        if (hasPolarityOrClauseMetricConflict(titleText, allUnitTexts)) {
+        if (
+          hasPolarityOrClauseMetricConflict(titleText, allUnitTexts, analysis)
+        ) {
           return false;
         }
         if (
@@ -1808,8 +1879,11 @@ function scoreCandidatesAgainstProof(
         }
       }
       if (heroMetricText) {
-        if (hasNegationConflict(heroMetricText, spanCombinedText)) return false;
-        if (hasPolarityOrClauseMetricConflict(heroMetricText, spanTexts)) {
+        if (hasNegationConflict(heroMetricText, spanCombinedText, analysis))
+          return false;
+        if (
+          hasPolarityOrClauseMetricConflict(heroMetricText, spanTexts, analysis)
+        ) {
           return false;
         }
         if (
@@ -1895,8 +1969,8 @@ function scoreCandidatesAgainstProof(
       }
 
       const hasClaimContradiction =
-        hasNegationConflict(entry.claim, spanCombinedText) ||
-        hasPolarityOrClauseMetricConflict(entry.claim, spanTexts);
+        hasNegationConflict(entry.claim, spanCombinedText, analysis) ||
+        hasPolarityOrClauseMetricConflict(entry.claim, spanTexts, analysis);
       if (hasClaimContradiction) return;
 
       // Competing overlap detection (fail closed whenever another employer,
@@ -1972,15 +2046,15 @@ function scoreCandidatesAgainstProof(
     const achievementTexts = experience.achievements
       .map((part) => part.trim())
       .filter(Boolean);
-    const achievementUnits = achievementTexts.map(buildUnitEvidence);
+    const achievementUnits = achievementTexts.map(analysis.unit);
     const singleUnits = [
-      ...(summaryText ? [buildUnitEvidence(summaryText)] : []),
+      ...(summaryText ? [analysis.unit(summaryText)] : []),
       ...achievementUnits,
     ];
     if (singleUnits.length === 0) continue;
 
     const ownerKey = exactEmployerOwnerKey(
-      experience.companyName,
+      analysis.entity(experience.companyName ?? ""),
       experience.id,
     );
     const candidateHeaderText = [experience.companyName, experience.title]
@@ -2006,7 +2080,7 @@ function scoreCandidatesAgainstProof(
       (part): part is string => Boolean(part?.trim()),
     );
     if (unitTexts.length === 0) continue;
-    const singleUnits = unitTexts.map(buildUnitEvidence);
+    const singleUnits = unitTexts.map(analysis.unit);
     const ownerKey = `project:${project.id}`;
     const candidateHeaderText = [project.name, project.role]
       .filter((part): part is string => Boolean(part?.trim()))
@@ -2039,12 +2113,13 @@ function scoreCandidatesAgainstProof(
 function findMatchingExperiencesByEmployerName(
   employerName: string,
   experiences: readonly CandidateExperience[],
+  analysis: ProofAnalysis,
 ): CandidateExperience[] {
   const nonDraft = experiences.filter((exp) => !exp.isDraft);
-  const exactNeedle = normalizeProofEntityName(employerName);
+  const exactNeedle = analysis.entity(employerName);
   if (!exactNeedle) return [];
   return nonDraft.filter(
-    (exp) => normalizeProofEntityName(exp.companyName) === exactNeedle,
+    (exp) => analysis.entity(exp.companyName ?? "") === exactNeedle,
   );
 }
 
@@ -2054,11 +2129,12 @@ function narrowExplicitEmployerToExperience(
   explicitEmployerName: string,
   explicitRoleTitle: string | null,
   projects: ResolvedProofBankProjectRef[],
+  analysis: ProofAnalysis,
 ): ResolvedProofBankProvenance {
   if (explicitRoleTitle) {
-    const normalizedRole = normalizeProofEntityName(explicitRoleTitle);
+    const normalizedRole = analysis.entity(explicitRoleTitle);
     const roleMatches = matchingExperiences.filter(
-      (exp) => normalizeProofEntityName(exp.title) === normalizedRole,
+      (exp) => analysis.entity(exp.title ?? "") === normalizedRole,
     );
     // Never overwrite a conflicting saved roleTitle with a different role's title.
     if (roleMatches.length === 0) {
@@ -2072,7 +2148,12 @@ function narrowExplicitEmployerToExperience(
     if (roleMatches.length === 1) {
       return formatExperienceProvenance(roleMatches[0]!, entry, projects, true);
     }
-    const scored = scoreCandidatesAgainstProof(entry, roleMatches, []);
+    const scored = scoreCandidatesAgainstProof(
+      entry,
+      roleMatches,
+      [],
+      analysis,
+    );
     const strongMatches = scored.filter(
       (candidate) => candidate.strong && candidate.experience,
     );
@@ -2111,7 +2192,12 @@ function narrowExplicitEmployerToExperience(
   // Without an explicit roleTitle, narrowing an employer-scoped proof to a
   // specific role via grounded achievement evidence is inferred
   // (source: "inferred"), never promoted to a saved experience link.
-  const scored = scoreCandidatesAgainstProof(entry, matchingExperiences, []);
+  const scored = scoreCandidatesAgainstProof(
+    entry,
+    matchingExperiences,
+    [],
+    analysis,
+  );
   const strongMatches = scored.filter(
     (candidate) => candidate.strong && candidate.experience,
   );
@@ -2153,12 +2239,17 @@ export function resolveProofEntryProvenance(
   entry: CandidateProofBankEntry,
   profile: Pick<CandidateProfile, "experiences" | "projects">,
 ): ResolvedProofBankProvenance {
-  const projectById = new Map(
-    profile.projects.map((project) => [project.id, project]),
-  );
+  return resolveEntry(entry, profile, createProofAnalysis(profile.projects));
+}
+
+function resolveEntry(
+  entry: CandidateProofBankEntry,
+  profile: Pick<CandidateProfile, "experiences" | "projects">,
+  analysis: ProofAnalysis,
+): ResolvedProofBankProvenance {
   const rawProjectIds = entry.projectIds.map((id) => id.trim()).filter(Boolean);
   const explicitProjects: ResolvedProofBankProjectRef[] = rawProjectIds
-    .map((id) => projectById.get(id))
+    .map((id) => analysis.projectById.get(id))
     .filter((project): project is CandidateProject => Boolean(project))
     .map((project) => ({
       id: project.id,
@@ -2211,6 +2302,7 @@ export function resolveProofEntryProvenance(
     const matchingExperiences = findMatchingExperiencesByEmployerName(
       explicitEmployerName,
       profile.experiences,
+      analysis,
     );
     if (matchingExperiences.length > 0) {
       return narrowExplicitEmployerToExperience(
@@ -2219,6 +2311,7 @@ export function resolveProofEntryProvenance(
         explicitEmployerName,
         explicitRoleTitle,
         explicitProjects,
+        analysis,
       );
     }
     return formatEmployerProvenance({
@@ -2257,6 +2350,7 @@ export function resolveProofEntryProvenance(
     entry,
     profile.experiences,
     profile.projects,
+    analysis,
   );
   const strongMatches = scored.filter((candidate) => candidate.strong);
   const top1 = strongMatches[0];
@@ -2315,9 +2409,11 @@ export function resolveProofEntryProvenance(
 export function resolveProofBankProvenance(
   profile: ProofBankProvenanceProfile,
 ): ProofBankEntryWithProvenance[] {
+  if (profile.proofBank.length === 0) return [];
+  const analysis = createProofAnalysis(profile.projects);
   return profile.proofBank.map((entry) => ({
     entry,
-    provenance: resolveProofEntryProvenance(entry, profile),
+    provenance: resolveEntry(entry, profile, analysis),
   }));
 }
 

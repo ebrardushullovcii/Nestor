@@ -482,7 +482,6 @@ async function settle(page: Page, record: UploadRecord, response: Response) {
   }
   const { judgment, body } = await inspectPageMutationResponse(page, response);
   if (judgment === "refused") {
-    record.status = "rejected";
     if (!record.carriesFile) {
       if (body !== null && body !== undefined) {
         record.refusalBody = body;
@@ -501,6 +500,9 @@ async function settle(page: Page, record: UploadRecord, response: Response) {
         }
       }
     }
+    // A later wizard step can reject a different field. Publish the
+    // outcome together with the response body, never a partial rejection.
+    record.status = "rejected";
     return;
   }
   if (record.carriesFile && judgment !== "accepted") {

@@ -15,7 +15,7 @@ import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { ProfileSectionHeader } from "@renderer/features/job-finder/components/profile/profile-section-header";
 import { EmployerAnswersSection, useEmployerAnswers } from "./employer-answers";
-import { SavedAnswerPane } from "./saved-answer-pane";
+import { SavedAnswerPane, savedAnswerOptions } from "./saved-answer-pane";
 import { describeError } from "./task-pane";
 import { runTriage, useUndoableAction } from "./use-triage";
 
@@ -413,6 +413,14 @@ export function ProfileAnswersTab() {
                     <span className="truncate text-sm text-foreground-soft">
                       {row.preview}
                     </span>
+                    {row.options.length ? (
+                      <span
+                        className="truncate text-(length:--text-small) text-foreground-muted"
+                        title={row.options.join(", ")}
+                      >
+                        {savedAnswerOptions(row.options)}
+                      </span>
+                    ) : null}
                   </button>
                   <div className="flex items-center gap-2">
                     <span className="rounded-full border border-(--surface-panel-border) px-2.5 py-0.5 text-(length:--text-small) text-foreground-soft">

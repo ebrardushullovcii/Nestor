@@ -411,6 +411,13 @@ test("finish accepts { ref, question } in forPerson and publishes matching JSON 
     items?: { oneOf?: Array<Record<string, unknown>> };
   };
   expect(forPerson.description).toContain("{ref, question}");
+  const details = JSON.stringify(forPerson.items);
+  expect(details).toContain("A rule for unlisted employers answers prior employment here too");
+  const tools = JSON.stringify(getApplyToolDefinitions());
+  expect(tools).toContain("A standing instruction for omissions is evidence within its scope");
+  expect(tools).not.toContain("Missing history cannot support a negative answer");
+  expect(details).toContain("only if this employer-specific answer is still unknown");
+  expect(details).not.toContain("Ask separately for each employer even when the words are identical");
   expect(forPerson.items?.oneOf).toContainEqual(
     expect.objectContaining({
       required: ["ref"],

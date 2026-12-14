@@ -12,7 +12,9 @@ import {
   type ReplyCheckFinding,
   type ReplyCheckState,
   type TrackerEvent,
+  type TrackerEventAtPrecision,
   type TrackerReplyChange,
+  type TrackerReplySource,
   type TrackerFilter,
   type TrackerFilterInput,
   type TrackerListQueryInput,
@@ -21,7 +23,6 @@ import {
   type TrackerSort,
   type TrackerStatus,
   type TrackerStatusCounts,
-  type TrackerStatusSource,
   type TrackerSelectionInput,
   type TrackerView,
   type UpdateTrackerEventInput,
@@ -48,6 +49,11 @@ import {
   readReplyCheckState,
   saveReplyCheckMemory,
   saveReplyCheckState,
+  TRACKER_EVENT_COLUMNS,
+  TRACKER_STATUS_PRECISION,
+  toStoredTrackerEvent as toEvent,
+  type StoredEventRow as EventRecord,
+  trackerStatusSource,
   type ReplyFingerprintInput,
 } from "./tracker-replies";
 
@@ -63,7 +69,9 @@ type RowRecord = {
   location: string;
   status: TrackerStatus;
   status_at: number;
-  status_source: TrackerStatusSource;
+  status_at_precision: TrackerEventAtPrecision | null;
+  status_source: "apply" | "manual" | "mailbox";
+  status_reply_source: TrackerReplySource | null;
   applied_at: number | null;
   next_at: number | null;
   next_title: string | null;
@@ -75,22 +83,9 @@ type RowRecord = {
   receipt_check_at: number | null;
 };
 
-type EventRecord = {
-  id: number;
-  kind: TrackerEvent["kind"];
-  at: number;
-  title: string;
-  body: string | null;
-  due_at: number | null;
-  done_at: number | null;
-  place: string | null;
-  source: "manual" | "mailbox";
-  edited_at: number | null;
-};
-
 const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, a.submission_outcome_id, t.job_id, j.title, j.company, j.location,
   CASE WHEN t.status = 'not_sent' AND ${APPLICATION_AWAITS_AI} THEN 'applying' ELSE t.status END AS status,
-  t.status_at, t.status_source,
+  t.status_at, t.status_source, t.status_reply_source, ${TRACKER_STATUS_PRECISION},
   t.applied_at, t.next_at, t.next_title, t.archived_at,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error,
@@ -116,21 +111,6 @@ export function trackerPageSql(sort: TrackerSort, where: string): string {
     FROM tracker t JOIN jobs j ON j.id = t.job_id
     LEFT JOIN applications a ON a.job_id = t.job_id
     WHERE ${where} ORDER BY ${order.key} ${order.dir}, t.job_id ${order.dir} LIMIT ?`;
-}
-
-function toEvent(row: EventRecord): TrackerEvent {
-  return {
-    id: row.id,
-    kind: row.kind,
-    at: toIso(row.at),
-    title: row.title,
-    body: row.body,
-    dueAt: row.due_at === null ? null : toIso(row.due_at),
-    doneAt: row.done_at === null ? null : toIso(row.done_at),
-    place: row.place,
-    source: row.source,
-    ...(row.edited_at !== null ? { editedAt: toIso(row.edited_at) } : {}),
-  };
 }
 
 const parseTime = (value: string | null | undefined) =>
@@ -299,8 +279,9 @@ export function createTrackerStore(store: JobStore) {
         location: row.location,
         status: uncertain ? "applying" : settled ? "not_sent" : row.status,
         statusAt: toIso(row.status_at),
+        ...(row.status_at_precision ? { statusAtPrecision: row.status_at_precision } : {}),
         ...(row.status_source === "mailbox"
-          ? { statusSource: "mailbox" as const }
+          ? { statusSource: trackerStatusSource(row.status_source, row.status_reply_source) }
           : {}),
         ...(attemptedAt ? { attemptedAt } : {}),
         ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
@@ -339,9 +320,9 @@ export function createTrackerStore(store: JobStore) {
   };
 
   const getEvent = (id: number) => {
-    const row = sql("SELECT * FROM tracker_events WHERE id = ?").get(id) as
-      | (EventRecord & { job_id: number })
-      | undefined;
+    const row = sql(
+      `SELECT ${TRACKER_EVENT_COLUMNS} FROM tracker_events e WHERE e.id = ?`,
+    ).get(id) as EventRecord | undefined;
     return row ?? null;
   };
 
@@ -349,7 +330,7 @@ export function createTrackerStore(store: JobStore) {
     sql(
       `UPDATE tracker
        SET status = ?, status_at = ?, status_change_id = ?,
-           status_source = 'manual', manual_status_at = ?
+           status_source = 'manual', status_reply_source = NULL, manual_status_at = ?
        WHERE job_id = ?`,
     ).run(status, at, randomUUID(), at, jobId);
     return Number(
@@ -366,15 +347,24 @@ export function createTrackerStore(store: JobStore) {
       return sql(
         `SELECT c.undo_id AS undoId, c.job_id AS jobId, u.at, j.title, j.company,
                 c.status_before AS statusBefore, c.status_after AS statusAfter,
-                c.outcome, c.automatic = 1 AS automatic
+                c.outcome, c.automatic = 1 AS automatic, c.source,
+                t.status, t.status_source, t.status_reply_source
          FROM tracker_reply_changes c
          JOIN tracker_undo u ON c.undo_id = u.id
          JOIN jobs j ON c.job_id = j.id
+         LEFT JOIN tracker t ON t.job_id = c.job_id
          ORDER BY c.undo_id DESC, c.job_id DESC`,
-      ).all().map((row) => ({
+      ).all().map(({ status, status_source, status_reply_source, ...row }) => ({
         ...row,
         at: toIso(row.at as number),
         automatic: row.automatic === 1,
+        ...(status === null ? {} : {
+          currentStatus: status,
+          currentStatusSource: trackerStatusSource(
+            status_source as RowRecord["status_source"],
+            status_reply_source as RowRecord["status_reply_source"],
+          ),
+        }),
       })) as TrackerReplyChange[];
     },
     undoChange(id: number, onlyJobId?: number) {
@@ -475,7 +465,7 @@ export function createTrackerStore(store: JobStore) {
 
     agenda(days: number, limit: number, now = Date.now()) {
       return (
-        sql(`SELECT e.*, j.title AS job_title, j.company FROM tracker_events e
+        sql(`SELECT ${TRACKER_EVENT_COLUMNS}, j.title AS job_title, j.company FROM tracker_events e
         JOIN jobs j ON j.id = e.job_id
         JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL
         WHERE e.due_at IS NOT NULL AND e.done_at IS NULL AND e.kind IN ('interview', 'reminder')
@@ -483,7 +473,6 @@ export function createTrackerStore(store: JobStore) {
           now + days * DAY_MS,
           limit,
         ) as (EventRecord & {
-          job_id: number;
           job_title: string;
           company: string;
         })[]
@@ -497,7 +486,8 @@ export function createTrackerStore(store: JobStore) {
     events(jobId: number): TrackerEvent[] {
       return (
         sql(
-          "SELECT * FROM tracker_events WHERE job_id = ? ORDER BY at DESC, id DESC LIMIT 500",
+          `SELECT ${TRACKER_EVENT_COLUMNS} FROM tracker_events e
+           WHERE e.job_id = ? ORDER BY e.at DESC, e.id DESC LIMIT 500`,
         ).all(jobId) as EventRecord[]
       ).map(toEvent);
     },
@@ -801,8 +791,12 @@ export function createTrackerStore(store: JobStore) {
       saveReplyCheckMemory(store, input);
     },
 
-    isReplyMessageProcessed(finding: ReplyFingerprintInput, timeZone?: string) {
-      return isReplyMessageProcessed(store, finding, timeZone);
+    isReplyMessageProcessed(
+      finding: ReplyFingerprintInput,
+      timeZone?: string,
+      source: TrackerReplySource = "mailbox",
+    ) {
+      return isReplyMessageProcessed(store, finding, timeZone, source);
     },
 
     applyReplyFindings(input: {
@@ -810,6 +804,8 @@ export function createTrackerStore(store: JobStore) {
       automatic?: boolean;
       now?: number;
       timeZone?: string;
+      /** "board" for a signed-in job board's application statuses; default "mailbox". */
+      source?: TrackerReplySource;
     }) {
       return applyReplyFindings(
         store,

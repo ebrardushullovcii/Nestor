@@ -153,12 +153,12 @@ export function isQuietAppliedRow(
  * "Since Nov 2".
  */
 export function describeSince(
-  row: Pick<TrackerRow, "status" | "work" | "statusAt"> &
+  row: Pick<TrackerRow, "status" | "work" | "statusAt" | "statusAtPrecision"> &
     Partial<Pick<TrackerRow, "attemptedAt" | "workError" | "resumeApprovalRequired">>,
 ): string {
   const day = formatDate(row.statusAt);
   if (row.status !== "applying" && row.status !== "not_sent")
-    return `Since ${day}`;
+    return row.statusAtPrecision === "unknown" ? `Recorded ${day}` : `Since ${day}`;
   const work = effectiveApplicationWorkState({
     state: row.work,
     error: row.workError,

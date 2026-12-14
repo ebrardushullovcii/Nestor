@@ -5,7 +5,6 @@ import {
   type ApplyJobSkip,
   type ApplicationWorkState,
   type JobSelectionInput,
-  type JobSort,
   type ShortlistedPage,
   type ShortlistedRow,
   type ShortlistStatus,
@@ -38,7 +37,6 @@ import {
   ListPane,
   ListRowFrame,
   NO_SELECTION,
-  clearSelected,
   CountFigure,
   countText,
   plural,
@@ -47,9 +45,7 @@ import {
   useDetailSheet,
   useListKeys,
   useSelectAllCount,
-  useStoreList,
   type ListRowState,
-  type ListSelection,
   besideList,
 } from "@renderer/features/job-lists";
 
@@ -64,6 +60,11 @@ import {
 import { ResumePane } from "./resume-pane";
 import { ShortlistStatusFilter } from "./shortlist-status-filter";
 import { describeError, useResume } from "./use-resume";
+import {
+  useShortlistTab,
+  type ShortlistedSort,
+  type Tab,
+} from "./use-shortlist-tab";
 import { ListEmpty } from "../job-lists/list-empty";
 import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
@@ -71,7 +72,6 @@ import { useEffectWhileKeptRouteShown } from "../job-finder/lib/kept-route-visib
 import { applyFailureLine } from "../applications/apply-failure";
 import { aiAccessWait } from "../applications/ai-access-wait";
 
-type Tab = "shortlisted" | "resume";
 type RetryGroup = "failures" | "postings";
 
 function retryGroup(row: ShortlistedRow): RetryGroup | null {
@@ -86,8 +86,6 @@ function retryGroup(row: ShortlistedRow): RetryGroup | null {
     ? "postings"
     : "failures";
 }
-
-type ShortlistedSort = Extract<JobSort, "best_fit" | "recent">;
 
 const FILTER_ID = "shortlisted-filter";
 
@@ -173,26 +171,66 @@ export function ShortlistedScreen() {
   const requestedStatus = parseShortlistStatusParam(searchParams.get("status"));
   // `?tab=approved` opens the Approved list (Home's "Apply to approved jobs");
   // `?status=<ShortlistStatus>` targets a specific status filter from Home.
-  const [tab, setTab] = useState<Tab>(() =>
+  const [tab, chooseTab] = useState<Tab>(() =>
     requestedTab === "approved" ? "resume" : "shortlisted",
   );
   const [text, setText] = useState("");
   const [shortlistStatus, setShortlistStatus] = useState<
     ShortlistStatus | undefined
   >(() => requestedStatus);
-  const filter = { stage: tab, text, ...(shortlistStatus ? { shortlistStatus } : {}) };
   const filtered = Boolean(text || shortlistStatus);
   const [sort, setSort] = useState<ShortlistedSort>("best_fit");
-  const [activeId, setActiveId] = useState<number | null>(null);
-  const [linkedRow, setLinkedRow] = useState<{ id: number; stage: Tab } | null>(null);
-  const firstJobId = linkedRow?.stage === tab && !filtered ? linkedRow.id : null;
-  const activeIdRef = useRef(activeId);
-  activeIdRef.current = activeId;
+  const [linkedRow, setLinkedRow] = useState<{ id: number; stage: Tab } | null>(
+    null,
+  );
   // The paper needs its width: beside a narrowed list where the split can
   // give it complete lines at a readable scale, and as a sheet over the list
   // where it cannot (1024 wide, or beside the docked assistant).
   const reading = useReadingLayout();
   const sheet = useDetailSheet({ always: reading.sheet });
+  const options = {
+    tab,
+    text,
+    sort,
+    shortlistStatus,
+    linkedRow,
+    close: sheet.close,
+  };
+  const tabs = {
+    shortlisted: useShortlistTab("shortlisted", options),
+    resume: useShortlistTab("resume", options),
+  };
+  const {
+    list,
+    filter,
+    activeId,
+    setActiveId,
+    selection,
+    setSelection,
+    scroll,
+    waiting,
+  } = tabs[tab];
+  const { getScroller } = reading;
+  const setTab = useCallback(
+    (next: Tab) => {
+      if (tab === next) return;
+      const node = getScroller();
+      if (node && !waiting) scroll.current = node.scrollTop;
+      chooseTab(next);
+    },
+    [getScroller, scroll, tab, waiting],
+  );
+  // ListPane reveals newly active rows. Restore the person's own viewport
+  // afterwards, even if they scrolled well away from the open resume.
+  useEffect(() => {
+    const node = getScroller();
+    if (node && !waiting) node.scrollTop = scroll.current;
+  }, [getScroller, scroll, waiting]);
+  useEffect(() => {
+    if (filtered) setLinkedRow(null);
+  }, [filtered]);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
   // The window narrows (or the assistant docks) while a resume is read
   // beside the list: the resume stays in front, now as the sheet.
   const readingWas = useRef<boolean | null>(null);
@@ -204,7 +242,6 @@ export function ShortlistedScreen() {
     if (was === false && reading.sheet && activeIdRef.current !== null)
       setSheetOpen(true);
   }, [reading.measured, reading.sheet, setSheetOpen]);
-  const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
   const [busy, setBusy] = useState<
     | "approve"
     | "approve_apply"
@@ -228,41 +265,14 @@ export function ShortlistedScreen() {
     if (!hasTargetedRoute) return;
     if (handledRouteKey.current === navigationKey) return;
     handledRouteKey.current = navigationKey;
-    setTab(requestedTab === "approved" ? "resume" : "shortlisted");
+    const destination = requestedTab === "approved" ? "resume" : "shortlisted";
+    setTab(destination);
     setShortlistStatus(requestedStatus);
     setText("");
-    setSelection(NO_SELECTION);
+    tabs[destination].setSelection(NO_SELECTION);
     setSheetOpen(false);
   }, [hasTargetedRoute, requestedTab, requestedStatus, navigationKey, setSheetOpen]);
   const view = useResume(activeId);
-  const list = useStoreList<
-    ShortlistedRow,
-    ShortlistedPage["counts"],
-    Pick<
-      ShortlistedPage,
-      | "readyResumeCount"
-      | "readyAggressiveResumeCount"
-      | "statusCounts"
-      | "resumeRetryCounts"
-      | "bulkApplyReadyCount"
-      | "bulkApplyReadyWithoutEmployerBlockersCount"
-      | "employerNeedsYouBlockers"
-    >
-  >({
-    key: JSON.stringify([filter, sort, firstJobId]),
-    load: ({ cursor, limit }) =>
-      window.nestor.resumes.run("list_shortlisted", {
-        ...filter,
-        sort,
-        ...(firstJobId ? { firstJobId } : {}),
-        cursor,
-        limit,
-      }),
-    refreshOn: (change) =>
-      change.cause === "settings" ||
-      change.stages.includes("shortlisted") ||
-      change.stages.includes("resume"),
-  });
   const {
     selectedCount,
     counting,
@@ -387,7 +397,7 @@ export function ShortlistedScreen() {
       }
       setLinkedRow({ id: job.id, stage: job.stage });
       setShortlistStatus(undefined);
-      setActiveId(job.id);
+      tabs[job.stage].setActiveId(job.id);
       setTab(job.stage);
       setText("");
       setSheetOpen(true);
@@ -405,33 +415,6 @@ export function ShortlistedScreen() {
     };
   }, [linkedJob, navigationKey, navigate, setSheetOpen, showToast]);
 
-  // A new list starts with nothing ticked (still in select mode, if it was)
-  // and its first (or linked) job open.
-  useEffect(() => {
-    setSelection(clearSelected);
-    setActiveId(firstJobId);
-    if (firstJobId === null) setLinkedRow(null);
-  }, [tab, text, shortlistStatus, firstJobId]);
-  // When the open job leaves this tab (sent, moved or approved elsewhere),
-  // the one after it opens, or nothing when the tab is empty.
-  const shownRows = useRef<readonly ShortlistedRow[]>([]);
-  useEffect(() => {
-    const before = shownRows.current;
-    shownRows.current = list.rows;
-    if (list.loading) return;
-    if (activeId === null) {
-      setActiveId(list.rows[0]?.id ?? null);
-      return;
-    }
-    const at = before.findIndex((row) => row.id === activeId);
-    if (at < 0 || list.rows.some((row) => row.id === activeId)) return;
-    const still = new Set(list.rows.map((row) => row.id));
-    const next =
-      before.slice(at + 1).find((row) => still.has(row.id)) ??
-      list.rows[Math.min(at, list.rows.length - 1)];
-    setActiveId(next?.id ?? null);
-    if (!next) setSheetOpen(false);
-  }, [activeId, list.loading, list.rows, setSheetOpen]);
   useAssistantListView(searchParams.get("jobs"), {
     requestId: navigationKey,
     setSelection,
@@ -449,6 +432,7 @@ export function ShortlistedScreen() {
   });
 
   const latest = useRef({
+    tabs,
     list,
     activeId,
     view,
@@ -459,7 +443,7 @@ export function ShortlistedScreen() {
     sort,
     busy,
   });
-  latest.current = { list, activeId, view, selection, tab, text, filter, sort, busy };
+  latest.current = { tabs, list, activeId, view, selection, tab, text, filter, sort, busy };
   useAssistantContextSource("shortlisted", () => {
     const { list, activeId, view, selection, tab, text } = latest.current;
     return {
@@ -520,35 +504,6 @@ export function ShortlistedScreen() {
     if (selection.all)
       return { filter, except: [...selection.ids] };
     return selection.ids.size > 0 ? { ids: [...selection.ids] } : null;
-  }, []);
-
-  const clearFinished = useCallback(
-    (selected: boolean, id: number | null, removed: boolean) => {
-      setSelection((selection) => {
-        if (selected) return NO_SELECTION;
-        if (id === null) return selection;
-        const ids = new Set(selection.ids);
-        if (selection.all && !removed) ids.add(id);
-        else ids.delete(id);
-        return {
-          ...selection,
-          ids,
-          anchor: selection.anchor === id ? null : selection.anchor,
-        };
-      });
-    },
-    [],
-  );
-
-  /** The job to open after `gone` leave the list: the next one still here. */
-  const nextAfter = useCallback((gone: (id: number) => boolean) => {
-    const { list, activeId } = latest.current;
-    const index = list.rows.findIndex((row) => row.id === activeId);
-    return (
-      list.rows.slice(index + 1).find((row) => !gone(row.id)) ??
-      [...list.rows].reverse().find((row) => !gone(row.id)) ??
-      null
-    );
   }, []);
 
   /** Approves the open resume, or the ticked ones, and opens the next. */
@@ -675,19 +630,12 @@ export function ShortlistedScreen() {
       } finally {
         const gone = new Set(approved);
         if (approved.length > 0) {
-          const next = nextAfter((id) => gone.has(id));
-          latest.current.list.removeRows((id) => gone.has(id));
+          const source = latest.current.tabs[tab];
+          source.list.removeRows((id) => gone.has(id));
           // Removing rows invalidates any read started by the approval's
           // change event. Refresh once per batch for counts and the next row.
-          void latest.current.list.refresh();
-          if (
-            latest.current.activeId !== null &&
-            gone.has(latest.current.activeId)
-          ) {
-            setActiveId(next?.id ?? null);
-            if (!next) setSheetOpen(false);
-          }
-          if (!failures.size) clearFinished(ticked, activeId, true);
+          void source.list.refresh();
+          if (!failures.size && ticked) source.setSelection(NO_SELECTION);
         }
         setBusy(null);
         approvalPending.current = false;
@@ -695,7 +643,7 @@ export function ShortlistedScreen() {
           const [first, message] = failures.entries().next().value!;
           // Keep only these jobs selected, without replacing a new selection
           // made while the earlier batch was running.
-          setSelection((current) =>
+          latest.current.tabs[tab].setSelection((current) =>
             current === selection
               ? { all: false, ids: new Set(failures.keys()), anchor: null }
               : current,
@@ -763,7 +711,7 @@ export function ShortlistedScreen() {
         }
       }
     },
-    [clearFinished, nextAfter, setSheetOpen, showToast],
+    [showToast],
   );
 
   const approveAndApply = useCallback(
@@ -915,7 +863,7 @@ export function ShortlistedScreen() {
         namedJobId?: number;
       } = {},
     ) => {
-      const { activeId, view } = latest.current;
+      const { activeId, view, tab } = latest.current;
       if (latest.current.busy !== null) return;
       const input: JobSelectionInput | null =
         scope === "all"
@@ -948,7 +896,11 @@ export function ShortlistedScreen() {
             ? { skipEmployersWithOpenNeedsYou: true }
             : {}),
         });
-        if (result.queued > 0) clearFinished(scope !== "open", activeId, false);
+        const source = latest.current.tabs[tab];
+        if (result.queued > 0) {
+          if (scope !== "open") source.setSelection(NO_SELECTION);
+          else if (activeId !== null) source.exclude(activeId);
+        }
         setApplySkips(result.skipped);
         setApplyEmployerNotices(result.employerNeedsYouNotices ?? []);
         for (const id of result.queuedJobIds) applyWatch.current.add(id);
@@ -984,14 +936,14 @@ export function ShortlistedScreen() {
               : "neutral",
         });
         // Keep Apply pending until the application replaces it in the pane.
-        if (result.queued > 0) await latest.current.list.refresh();
+        if (result.queued > 0) await source.list.refresh();
       } catch (error) {
         showToast({ title: describeError(error), tone: "warning" });
       } finally {
         setBusy(null);
       }
     },
-    [clearFinished, showToast, target],
+    [showToast, target],
   );
 
   /** Sends the ticked jobs, or the open one, back to Find jobs, with Undo. */
@@ -999,7 +951,8 @@ export function ShortlistedScreen() {
     async (selected = false) => {
       const input = target(selected);
       if (!input || latest.current.busy !== null) return;
-      const { activeId, view } = latest.current;
+      const { view, tab } = latest.current;
+      const source = latest.current.tabs[tab];
       const gone = (id: number) =>
         "ids" in input
           ? input.ids.includes(id)
@@ -1007,18 +960,17 @@ export function ShortlistedScreen() {
       setBusy("move");
       try {
         await view.flush(input);
-        const next = nextAfter(gone);
-        latest.current.list.removeRows(gone);
-        if (latest.current.activeId !== null && gone(latest.current.activeId))
-          setActiveId(next?.id ?? null);
-        clearFinished(selected, activeId, true);
+        if (latest.current.tabs[tab].key === source.key) {
+          source.list.removeRows(gone);
+          if (selected) source.setSelection(NO_SELECTION);
+        }
         const result = await window.nestor.jobs.run("move_jobs", {
           selection: input,
           to: "found",
         });
         const { moveId } = result;
         // The rows left at once; if the store moved none, show what it holds.
-        if (result.moved === 0) void latest.current.list.refresh();
+        if (result.moved === 0) void source.list.refresh();
         showToast({
           id: "shortlisted-move",
           title: `Moved ${plural(result.moved, "job")} back to Find jobs`,
@@ -1035,12 +987,12 @@ export function ShortlistedScreen() {
         });
       } catch (error) {
         showToast({ title: describeError(error), tone: "warning" });
-        void latest.current.list.refresh();
+        void source.list.refresh();
       } finally {
         setBusy(null);
       }
     },
-    [clearFinished, nextAfter, showToast, target],
+    [showToast, target],
   );
 
   async function retryResumes(group: RetryGroup) {
@@ -1105,7 +1057,7 @@ export function ShortlistedScreen() {
       showToast({ title: describeError(error), tone: "warning" });
     } finally {
       setBusy(null);
-      void latest.current.list.refresh();
+      void list.refresh();
     }
   }
 
@@ -1158,7 +1110,7 @@ export function ShortlistedScreen() {
       setSelection((current) =>
         toggleSelection(current, id, shiftKey, latest.current.list.rows),
       ),
-    [],
+    [setSelection],
   );
   const toReview = list.counts.shortlisted;
   const approved = list.counts.resume;
@@ -1748,7 +1700,6 @@ export function ShortlistedScreen() {
                     setSort(
                       event.target.value === "recent" ? "recent" : "best_fit",
                     );
-                    setSelection(clearSelected);
                   }}
                   value={sort}
                 >
@@ -1787,8 +1738,14 @@ const READING_GAP = 16;
  */
 function useReadingLayout() {
   const [width, setWidth] = useState<number | null>(null);
+  const root = useRef<HTMLDivElement | null>(null);
+  const getScroller = useCallback(
+    () => root.current?.querySelector<HTMLElement>("[data-list-scroll-region]"),
+    [],
+  );
   const observer = useRef<ResizeObserver | null>(null);
   const ref = useCallback((node: HTMLDivElement | null) => {
+    root.current = node;
     observer.current?.disconnect();
     observer.current = null;
     if (!node) return;
@@ -1814,6 +1771,7 @@ function useReadingLayout() {
           ),
         );
   return {
+    getScroller,
     ref,
     sheet,
     measured: width !== null,

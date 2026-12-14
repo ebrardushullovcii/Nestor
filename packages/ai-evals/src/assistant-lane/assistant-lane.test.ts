@@ -337,6 +337,107 @@ describe("assistant eval lane", () => {
     throw new Error("Assistant turn did not finish.");
   }
 
+  const call = (id: string, name: string, args: object) => ({
+    toolCalls: [
+      {
+        id,
+        type: "function" as const,
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ],
+  });
+
+  it.each([
+    {
+      id: "inventory.home.check_replies",
+      tools: ["check_replies", "get_reply_check_status"],
+      steps: [
+        call("check", "check_replies", {}),
+        call("status", "get_reply_check_status", {}),
+      ],
+      reply: "Northwind Labs invited you to interview. The check is complete.",
+    },
+    {
+      id: "inventory.needs_you.employer_answers",
+      tools: ["list_employer_answers", "change_employer_answer"],
+      steps: [
+        call("list", "list_employer_answers", {}),
+        call("correct", "change_employer_answer", {
+          taskId: 2,
+          answer: "No",
+          use: "role",
+        }),
+      ],
+      reply:
+        "Changed Northwind's answer to No for just the Senior Product Designer role.",
+    },
+  ])(
+    "grades the recorded result of $id",
+    async ({ id, tools, steps, reply }) => {
+      const example = ASSISTANT_LANE_CASES.find((entry) => entry.id === id)!;
+      const turn = example.turns[0]!;
+      const world = await createAssistantLaneWorld(
+        "scripted",
+        example.scenario,
+        {
+          resolution: scriptedResolution([
+            call("load", "load_tools", { names: tools, groups: [] }),
+            ...steps,
+            { content: reply },
+          ]),
+        },
+      );
+      try {
+        const before = await world.snapshot();
+        const context = world.withScreenRows(turn.context!);
+        world.show(context);
+        const sent = await world.host.sendMessage({
+          conversationId: null,
+          clientMessageId: `test_${tools[0]}`,
+          text: turn.text,
+          context,
+        });
+        const view = await waitIdle(world, sent.conversationId);
+        const result = observeView(world, await world.snapshot(), view);
+        expect(example.check(result)).toEqual([]);
+        expect(example.check({ ...result, snapshot: before })).not.toHaveLength(
+          0,
+        );
+        for (const name of tools) {
+          const toolRuns = result.toolRuns.filter(
+            (run) => run.toolName !== name,
+          );
+          expect(example.check({ ...result, toolRuns })).not.toHaveLength(0);
+        }
+        if (id === "inventory.home.check_replies") {
+          expect(
+            example.check({ ...result, replyText: "No replies." }),
+          ).not.toHaveLength(0);
+        } else {
+          expect(example.check({ ...result, changes: [] })).not.toHaveLength(0);
+          const employerAnswers = result.snapshot.employerAnswers.map((row) =>
+            row.employer === "Bluebird Health" ? { ...row, answer: "No" } : row,
+          );
+          expect(
+            example.check({
+              ...result,
+              snapshot: { ...result.snapshot, employerAnswers },
+            }),
+          ).not.toHaveLength(0);
+          const change = view.messages
+            .flatMap((message) => message.parts)
+            .find((part) => part.type === "change")!;
+          await world.host.undoChange(sent.conversationId, change.receiptId);
+          expect((await world.snapshot()).employerAnswers).toEqual(
+            before.employerAnswers,
+          );
+        }
+      } finally {
+        await world.shutdown();
+      }
+    },
+  );
+
   it.each([
     {
       id: "inventory.needs_you.act",
@@ -1475,15 +1576,6 @@ describe("assistant eval lane", () => {
       ASSISTANT_LANE_CASES.find(
         (entry) => entry.id === "needs_you.check_selected_browser_step",
       )!;
-    const call = (id: string, name: string, args: object) => ({
-      toolCalls: [
-        {
-          id,
-          type: "function" as const,
-          function: { name, arguments: JSON.stringify(args) },
-        },
-      ],
-    });
     const toolContext = (watchRun = vi.fn(() => Promise.resolve())) =>
       ({
         session: {

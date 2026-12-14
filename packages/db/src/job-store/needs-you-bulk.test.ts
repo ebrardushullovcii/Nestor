@@ -89,6 +89,44 @@ function ask(
   return result.task;
 }
 
+it("remembers one field from a private role draft with a single Undo across restarts", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-remember-"));
+  folders.push(folder);
+  const file = path.join(folder, "jobs.sqlite");
+  const store = open(file);
+  const [a, b] = running(store, ["Field", "Wood"]);
+  const memory = store.applications.needsYou;
+  const portable = {
+    answerScope: "global" as const,
+    scope: { country: "FR" },
+    key: "notice",
+    prompt: "When can you start?",
+  };
+  const task = ask(store.applications, a!, portable);
+  expect(ask(store.applications, b!, portable).id).toBe(task.id);
+  const question = memory.waitingQuestions().find(q => q.applicationId === a!.id)!;
+  const edit = {question, answer: "Four weeks", saveForFuture: true as const};
+  expect(memory.answerReviewedQuestions({answers: [edit]}).saved).toEqual([]);
+  const draft = memory.saveDraft({
+    id: task.id, revision: 0, answer: edit.answer, remember: false,
+    workbench: {applicationIds: [a!.id], taskIds: [task.id], profileTarget: null},
+  });
+  expect(memory.answerReviewedQuestions({answers: [{...edit, draftRevision: draft.revision + 1}]}).saved).toEqual([]);
+  expect(memory.counts().saved).toBe(0);
+  const result = memory.answerReviewedQuestions({answers: [{...edit, draftRevision: draft.revision}]});
+  expect(result).toMatchObject({queued: 1, changed: [], saved: [task.id + "/" + a!.id]});
+  expect(store.applications.getApplication(b!.id)?.state).toBe("needs_you");
+  store.jobs.close();
+  const after = open(file);
+  expect(after.jobs.sql("select answer_key, country, site_origin, prompt, answer from form_answers").all()).toEqual([
+    {answer_key: "notice", country: "FR", site_origin: "", prompt: portable.prompt, answer: edit.answer}
+  ]);
+  expect(after.applications.needsYou.undoBulk({undoId: result.undoId!}).skipped).toBe(0);
+  expect(after.applications.needsYou.counts().saved).toBe(0);
+  expect(after.applications.needsYou.waitingQuestions()).toHaveLength(2);
+  expect(after.applications.needsYou.details(task.id)?.draft?.remember).toBe(false);
+});
+
 it("saves only reviewed roles together, without remembering answers, and undoes the whole edit after restart", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "nestor-answer-review-"));
   folders.push(folder);

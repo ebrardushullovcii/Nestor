@@ -1,6 +1,7 @@
 import type { ReplyCheckSchedule } from "@nestor/contracts";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Switch } from "@renderer/components/ui/switch";
 
 const time = new Intl.DateTimeFormat(undefined, {
@@ -10,24 +11,30 @@ const time = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
-function status(schedule: ReplyCheckSchedule) {
+function status(schedule: ReplyCheckSchedule, board: boolean) {
   if (!schedule.enabled) return null;
-  if (schedule.checking) return "Checking for replies…";
+  if (schedule.checking)
+    return board ? "Checking job boards…" : "Checking for replies…";
   if (schedule.paused)
-    return "Checks will continue when you resume work on Home.";
+    return board
+      ? "Board checks are paused. Resume work on Home to continue."
+      : "Checks will continue when you resume work on Home.";
   if (schedule.browserClosed)
     return "Checks are paused because you closed the browser.";
   const { lastCheckedAt, lastFailedAt, nextCheckAt } = schedule;
   if (nextCheckAt === null || nextCheckAt <= Date.now())
     return "Check due now.";
   const next = `Next check ${time.format(nextCheckAt)}.`;
-  if (lastFailedAt !== null) return `Couldn’t finish the last check. ${next}`;
+  if (lastFailedAt !== null)
+    return board
+      ? `Some boards couldn’t be checked. ${next}`
+      : `Couldn’t finish the last check. ${next}`;
   if (lastCheckedAt === null) return next;
   return `Last checked ${time.format(lastCheckedAt)}. ${next}`;
 }
 
-export function AutomaticReplyChecks() {
-  const id = useId();
+export function useAutomaticReplyChecks(board: boolean, active: boolean) {
+  const method = board ? "boardSchedule" : "replySchedule";
   const [schedule, setSchedule] = useState<ReplyCheckSchedule | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -35,16 +42,25 @@ export function AutomaticReplyChecks() {
   const read = useCallback(async () => {
     const current = ++revision.current;
     try {
-      const state = await window.nestor.tracker.replySchedule();
+      const state = await window.nestor.tracker[method]();
       if (revision.current !== current) return;
       setSchedule(state);
       setError("");
     } catch {
       if (revision.current === current)
-        setError("Couldn’t read the reply check setting.");
+        setError(
+          board
+            ? "Couldn’t read the job board setting."
+            : "Couldn’t read the reply check setting.",
+        );
     }
-  }, []);
+  }, [board, method]);
   useEffect(() => {
+    if (!active) {
+      setSchedule(null);
+      setError("");
+      return;
+    }
     const stop = window.nestor.jobs.onChange((change) => {
       if (change.cause === "tracker") void read();
     });
@@ -53,41 +69,81 @@ export function AutomaticReplyChecks() {
       revision.current++;
       stop();
     };
-  }, [read]);
+  }, [active, read]);
 
   async function change(enabled: boolean) {
     setSaving(true);
     setError("");
     const current = ++revision.current;
     try {
-      const saved = await window.nestor.tracker.replySchedule({ enabled });
+      const saved = await window.nestor.tracker[method]({ enabled });
       if (current === revision.current) setSchedule(saved);
     } catch {
-      setError("Couldn’t save your choice. Check the setting and try again.");
+      if (current === revision.current)
+        setError("Couldn’t save your choice. Check the setting and try again.");
     } finally {
       setSaving(false);
     }
   }
 
+  return { board, schedule, error, read, saving, change };
+}
+
+export function AutomaticReplyChecks({
+  state,
+  sharedPause = false,
+}: {
+  state: ReturnType<typeof useAutomaticReplyChecks>;
+  sharedPause?: boolean;
+}) {
+  const id = useId();
+  const { board, schedule, error, read, saving, change } = state;
   return (
     <div className="grid gap-1.5">
-      <div className="flex items-center justify-between gap-3">
+      <div
+        className="flex items-center justify-between gap-3"
+        aria-busy={!schedule && !error}
+      >
         <label className="cursor-pointer font-medium" htmlFor={id}>
-          Check replies automatically
+          {board
+            ? "Check job boards automatically"
+            : "Check replies automatically"}
         </label>
-        <Switch
-          id={id}
-          checked={schedule?.enabled ?? false}
-          disabled={!schedule || saving}
-          aria-describedby={`${id}-help`}
-          onCheckedChange={(enabled) => void change(enabled)}
-        />
+        {schedule ? (
+          <Switch
+            id={id}
+            checked={schedule.enabled}
+            aria-busy={saving}
+            aria-disabled={saving}
+            aria-describedby={`${id}-help`}
+            onCheckedChange={(enabled) => {
+              if (!saving) void change(enabled);
+            }}
+          />
+        ) : (
+          <span aria-hidden className="h-6 w-11 shrink-0" />
+        )}
       </div>
       <p className="text-foreground-muted" id={`${id}-help`}>
-        While Nestor is open, your AI checks your signed-in mailbox every 6
-        hours for replies to applications. It updates your tracker and never
-        sends email. You can undo each change. Opening a message may mark it as read.
+        {board
+          ? "While Nestor is open, your AI reads your signed-in boards’ application history every 6 hours. You can undo each tracker change."
+          : "While Nestor is open, your AI checks your signed-in mailbox every 6 hours. It updates your tracker and never sends email. You can undo each change. Opening a message may mark it as read."}
       </p>
+      {board ? (
+        <Disclosure summary="Board results">
+          {schedule?.boardSummary ? (
+            <p className="mt-1 text-xs text-foreground-muted">
+              Results at check time, before any changes were undone.
+            </p>
+          ) : null}
+          <p className="mt-1 whitespace-pre-line break-words text-xs">
+            {schedule?.boardSummary ??
+              (schedule?.enabled
+                ? "The first results will appear here when a board has been checked."
+                : "Nestor checks active job sites where you have a saved account or applied on the board. Sign in using the built-in browser.")}
+          </p>
+        </Disclosure>
+      ) : null}
       {error ? (
         <p role="alert" className="text-destructive">
           {error}{" "}
@@ -100,9 +156,11 @@ export function AutomaticReplyChecks() {
           </button>
         </p>
       ) : (
-        <p role="status" className="text-foreground-soft empty:hidden">
-          {schedule && status(schedule)}
-        </p>
+        sharedPause ? null : (
+          <p role="status" className="min-h-[21px] text-foreground-soft">
+            {schedule ? status(schedule, board) : "Loading setting…"}
+          </p>
+        )
       )}
     </div>
   );

@@ -12,8 +12,16 @@ import {
   MODEL_WAIT_WORDS,
   WORK_HINT,
 } from "./tracker-format";
-import { formatTime } from "@renderer/features/job-finder/lib/format-date";
+import { formatDate, formatTime } from "@renderer/features/job-finder/lib/format-date";
 import { toLocalInput } from "./application-detail";
+
+it("labels only an unknown status date as recorded", () => {
+  const row = { status: "rejected", work: null, statusAt: "2026-12-13T12:00:00.000Z" } as const;
+  const day = formatDate(row.statusAt);
+  expect(describeSince({ ...row, statusAtPrecision: "unknown" })).toBe(`Recorded ${day}`);
+  expect(describeSince({ ...row, statusAtPrecision: "day" })).toBe(`Since ${day}`);
+  expect(describeSince(row)).toBe(`Since ${day}`);
+});
 
 it("refreshes delivery changes immediately while coalescing routine Apply progress", () => {
   const change = { ids: [9], stages: [], searchId: null };

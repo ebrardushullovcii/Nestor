@@ -258,20 +258,20 @@ describe("Aggressive exact-draft approval in resume-service and application-serv
       applications,
       browser: {
         executeApplicationFlow,
-        releaseApplicationPageBinding: async () => undefined,
-        readApplicationPageBinding: async () => null,
+        releaseApplicationPageBinding: () => Promise.resolve(),
+        readApplicationPageBinding: () => Promise.resolve(null),
       } as unknown as BrowserSessionRuntime,
       aiClient: createDeterministicJobFinderAiClient(),
       documentManager: createDocumentManager(),
       authorityRepository: createSendGuards(jobs),
-      readInputs: async () => ({
+      readInputs: () => Promise.resolve({
         profile: seed.profile,
         settings: seed.settings,
         searchPreferences: seed.searchPreferences,
       }),
-      isPaused: async () => false,
-      isHoldingCurrent: async () => false,
-      authorizeSending: async () => null,
+      isPaused: () => Promise.resolve(false),
+      isHoldingCurrent: () => Promise.resolve(false),
+      authorizeSending: () => Promise.resolve(null),
       onError,
     });
     const ids = jobs.saveFoundJobs({
@@ -302,7 +302,8 @@ describe("Aggressive exact-draft approval in resume-service and application-serv
     try {
       await service.start();
       expect(applications.getApplication(rows[0]!.id)).toMatchObject({
-        state: "stopped", error: expect.stringContaining("Could not read the resume"),
+        state: "stopped",
+        error: expect.stringContaining("Could not read the resume") as unknown,
       });
       expect(applications.getApplication(rows[1]!.id)).toMatchObject({
         state: "stopped", error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
@@ -346,14 +347,14 @@ describe("Aggressive exact-draft approval in resume-service and application-serv
         aiClient: createDeterministicJobFinderAiClient(),
         documentManager: createDocumentManager(),
         authorityRepository: createSendGuards(jobs),
-        readInputs: async () => ({
+        readInputs: () => Promise.resolve({
           profile: seed.profile,
           settings: seed.settings,
           searchPreferences: seed.searchPreferences,
         }),
-        isPaused: async () => false,
-        isHoldingCurrent: async () => false,
-        authorizeSending: async () => null,
+        isPaused: () => Promise.resolve(false),
+        isHoldingCurrent: () => Promise.resolve(false),
+        authorizeSending: () => Promise.resolve(null),
         onError,
       });
       return { jobs, applications, resumes, service };
@@ -498,7 +499,12 @@ describe("Aggressive exact-draft approval in resume-service and application-serv
             (resolve, reject) => {
               signal.addEventListener(
                 "abort",
-                () => reject(signal.reason ?? new Error("aborted")),
+                () =>
+                  reject(
+                    signal.reason instanceof Error
+                      ? signal.reason
+                      : new Error("aborted"),
+                  ),
                 { once: true },
               );
               resolveFirstRun = () =>

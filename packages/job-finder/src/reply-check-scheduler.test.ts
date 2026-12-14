@@ -230,3 +230,55 @@ it("distinguishes an unavailable mailbox from an empty inbox and never spins", a
   });
   expect(check).toHaveBeenCalledTimes(4);
 });
+
+it("keeps board consent and cadence independent of the mailbox, including after a restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "board-check-test-"));
+  const read = vi.fn().mockResolvedValue(true);
+  const startBoards = () => createReplyCheckScheduler({
+    store, source: "board", isBrowserClosedByPerson: closed, check: read, onChange: notify,
+  });
+  session.shutdown();
+  store.close();
+  store = openJobStore(join(dir,"test.sqlite"));
+  start();
+  let boards = startBoards();
+  try {
+    expect(boards.state().enabled).toBe(false);
+    session.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(interval / 2);
+    expect(read).not.toHaveBeenCalled();
+    boards.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    const boardState = boards.state();
+    expect(boardState.nextCheckAt).not.toBe(session.state().nextCheckAt);
+    session.setEnabled(false);
+    boards.shutdown();
+    session.shutdown();
+    store.close();
+    store = openJobStore(join(dir,"test.sqlite"));
+    start();
+    boards = startBoards();
+    boards.wake();
+    expect(boards.state()).toEqual(boardState);
+    expect(session.state().enabled).toBe(false);
+    pause(true);
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(read).toHaveBeenCalledTimes(1);
+    pause(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    boards.setEnabled(false);
+    session.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(check).toHaveBeenCalledTimes(3);
+  } finally {
+    boards.shutdown();
+    session.shutdown();
+    store.close();
+    store = openJobStore(":memory:");
+    start();
+    rmSync(dir,{force:true,recursive:true});
+  }
+});

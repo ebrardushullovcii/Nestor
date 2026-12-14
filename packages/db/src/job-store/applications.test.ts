@@ -3507,6 +3507,7 @@ it.each([
       applyUrl: jobs.getJob(row.jobId)?.applyUrl,
     });
     expect(history?.submissionOutcome).toEqual({
+      idempotencyKey: receipt.idempotencyKey,
       outcome,
       attemptedAt: at,
       verifiedAt: receipt.verifiedAt,

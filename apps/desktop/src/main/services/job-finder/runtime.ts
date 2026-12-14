@@ -25,7 +25,7 @@ import {
   type SiteProfileService,
   type ProfileService,
 } from "@nestor/job-finder/profile-service";
-import type { ReplyCheckService } from "@nestor/job-finder/replies";
+import { checkApplicationBoards, type ReplyCheckService } from "@nestor/job-finder/replies";
 import type { createJobSearchRunner } from "./search-engine";
 import {
   type BrowserVisualAnalysisInput,
@@ -431,6 +431,7 @@ export interface JobFinderRuntime {
   siteProfiles: SiteProfileService;
   replyChecks: ReplyCheckService;
   replySchedule: ReturnType<typeof startReplyCheckSchedule>;
+  boardSchedule: ReturnType<typeof startReplyCheckSchedule>;
 }
 
 async function createJobFinderRuntime(
@@ -713,6 +714,19 @@ async function createJobFinderRuntime(
     },
     usesEmbeddedBrowser ? getEmbeddedBrowser() : undefined,
   );
+  const boardSchedule = startReplyCheckSchedule(
+    store,
+    (signal) => checkApplicationBoards({
+      store,
+      repository,
+      browser: browserRuntime,
+      aiClient,
+      ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
+    }, signal),
+    usesEmbeddedBrowser ? getEmbeddedBrowser() : undefined,
+    "board",
+  );
+  activeBoardSchedule = boardSchedule;
   activeReplySchedule = replySchedule;
   return {
     repository,
@@ -725,11 +739,13 @@ async function createJobFinderRuntime(
     siteProfiles,
     replyChecks,
     replySchedule,
+    boardSchedule,
   };
 }
 
 let runtimePromise: Promise<JobFinderRuntime> | undefined;
 let activeSiteProfiles: SiteProfileService | undefined;
+let activeBoardSchedule: JobFinderRuntime["boardSchedule"] | undefined;
 let activeReplySchedule: JobFinderRuntime["replySchedule"] | undefined;
 let overrideEnv: Partial<NodeJS.ProcessEnv> | null = null;
 let closing = false;
@@ -778,6 +794,8 @@ export function beginJobFinderShutdown(): void {
   beginJobSearchShutdown();
   activeSiteProfiles?.shutdown();
   activeSiteProfiles = undefined;
+  activeBoardSchedule?.shutdown();
+  activeBoardSchedule = undefined;
   activeReplySchedule?.shutdown();
   activeReplySchedule = undefined;
   stopReplyCheckService();

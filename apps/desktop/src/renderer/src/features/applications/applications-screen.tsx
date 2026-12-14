@@ -4,6 +4,7 @@ import {
   matchesAssistantListView,
   trackerFilterStatusValues,
   type TrackerFilter,
+  type TrackerReplySource,
   type TrackerRow,
   type TrackerSort,
   type TrackerStatus,
@@ -99,7 +100,8 @@ import {
   STAGE_GROUPS,
 } from "./tracker-format";
 import { describeError } from "./use-application";
-import { ReplyTracking } from "./reply-tracking";
+import { ReplyTracking, type ChangeScope } from "./reply-tracking";
+import { BoardCheckNotice } from "./board-check-notice";
 import { ReplyCheckNotice } from "./reply-check-notice";
 import { useReplyCheck } from "./use-reply-check";
 import { savedFileToast } from "@renderer/features/job-finder/lib/saved-file-toast";
@@ -502,7 +504,13 @@ export function ApplicationsScreen() {
     (counts.not_sent ?? 0);
   const hasSentApplications = sentTrackedCount > 0 || archivedCount > 0;
   const replyCheck = useReplyCheck(hasSentApplications);
-  const [replyTrackingOpen, setReplyTrackingOpen] = useState(false);
+  const [replyTracking, setReplyTracking] = useState<"settings" | TrackerReplySource | null>(null);
+  // Returning from a role should keep the same history, even after its last Undo.
+  const [replyScope, setReplyScope] = useState<ChangeScope>("all");
+  const reviewChanges = (source: TrackerReplySource) => {
+    setReplyScope(source);
+    setReplyTracking(source);
+  };
   const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
@@ -909,7 +917,7 @@ export function ApplicationsScreen() {
       lockContentHeight
       lockStacked={prefs.layout !== "board"}
       topContent={
-        <div className="grid gap-3">
+        <div className="flex min-w-0 flex-col gap-3">
           {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
           <PageHeader
             actions={
@@ -950,8 +958,21 @@ export function ApplicationsScreen() {
                   adjacent={hasSentApplications}
                   possibleMatches={replyCheck.state.possibleMatches}
                   updates={replyCheck.state.undoId === null ? 0 : replyCheck.state.updatedApplications}
-                  open={replyTrackingOpen}
-                  onOpenChange={setReplyTrackingOpen}
+                  open={replyTracking !== null}
+                  scope={replyScope}
+                  onScopeChange={setReplyScope}
+                  reviewSource={replyTracking === "board" || replyTracking === "mailbox" ? replyTracking : undefined}
+                  onOpenChange={(open) => setReplyTracking(open ? "settings" : null)}
+                  onView={(jobId) => {
+                    setReplyTracking(null);
+                    setSelection(NO_SELECTION);
+                    if (prefs.layout === "board") {
+                      setActiveId(jobId);
+                      setSheetOpen(true);
+                    } else {
+                      handleActivate(jobId);
+                    }
+                  }}
                 />
                 </div>
                 <Button
@@ -997,11 +1018,14 @@ export function ApplicationsScreen() {
             description="Every application, where it stands and what is next."
             title="Applications"
           />
+          {hasSentApplications ? (
+            <BoardCheckNotice onReview={() => reviewChanges("board")} />
+          ) : null}
           {replyCheck.showNotice ? (
             <ReplyCheckNotice
               ambiguous={replyCheck.ambiguous}
               onDismiss={replyCheck.dismissNotice}
-              onReview={() => setReplyTrackingOpen(true)}
+              onReview={() => reviewChanges("mailbox")}
               state={replyCheck.state}
             />
           ) : null}

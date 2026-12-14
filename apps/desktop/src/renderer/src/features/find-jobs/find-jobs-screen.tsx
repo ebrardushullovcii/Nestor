@@ -10,7 +10,7 @@ import {
   type SavedJobReview,
   type TriageStage,
 } from "@nestor/contracts";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
 
@@ -1156,8 +1156,10 @@ export function FindJobsScreen() {
       ? scopeSeen.current
       : nowScope;
   useEffect(() => {
-    scopeSeen.current = scope;
+    // Held counts still belong to the previous filter.
+    if (!list.loading) scopeSeen.current = scope;
   }, [
+    list.loading,
     scope.filters,
     scope.matching,
     scope.found,
@@ -1364,11 +1366,14 @@ export function FindJobsScreen() {
     text,
     totalCapped,
   ]);
-  // While the next filter's rows are read, the list keeps the summary that
-  // describes the rows it still shows, not new wording over old numbers.
-  const shownSummary = useRef(summary);
-  if (!list.stale) shownSummary.current = summary;
-  const listSummary = list.stale ? shownSummary.current : summary;
+  // Keep the pressed floor with the rows it describes. Only a committed
+  // result can become the snapshot for the next switch, even mid-read.
+  const shown = useRef({ floor, summary, empty });
+  useLayoutEffect(() => {
+    if (!list.stale) shown.current = { floor, summary, empty };
+  }, [list.stale, floor, summary, empty]);
+  const displayed = list.stale ? shown.current : { floor, summary, empty };
+  const shownFloor = displayed.floor;
   // A held list let go after its wait paints its placeholders at once.
   const placeholderNow = firstRead || list.holdExpired;
   const countText =
@@ -1663,7 +1668,9 @@ export function FindJobsScreen() {
                 }
               : undefined
           }
-          fitFloor={stage === "found" && !review ? { floor } : null}
+          fitFloor={
+            stage === "found" && !review ? { floor: shownFloor, requested: floor } : null
+          }
           onSort={(next) => {
             setSelection(clearSelected);
             setLinkedRow(null);
@@ -1684,6 +1691,7 @@ export function FindJobsScreen() {
       chooseFloor,
       counts[stage],
       floor,
+      shownFloor,
       leaveSources,
       list.countsKnown,
       postingDate.choice,
@@ -1743,7 +1751,7 @@ export function FindJobsScreen() {
             activeId={activeId}
             counting={counting}
             bulkActions={bulkActions}
-            empty={empty}
+            empty={displayed.empty}
             fillStacked
             hasMore={list.nextCursor !== null}
             label={`${STAGE_LABEL[stage]} jobs`}
@@ -1759,7 +1767,8 @@ export function FindJobsScreen() {
             rows={list.rows}
             selectedCount={selectedCount}
             selection={selection}
-            summary={listSummary}
+            summary={displayed.summary}
+            reserveSummaryLine={stage === "found" && !review}
             toolbar={listToolbar}
             total={matching}
             totalCapped={totalCapped}

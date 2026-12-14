@@ -239,6 +239,23 @@ export const NeedsYouFactLinksSchema = z.object({
 });
 export type NeedsYouFactLinks = z.infer<typeof NeedsYouFactLinksSchema>;
 
+/** Scope supplied by Apply, retained with the field across attempts. */
+export const ApplyQuestionScopeSchema = z.object({
+  eligibilityCountry: z
+    .string()
+    .regex(/^[A-Z]{2}$/u)
+    .optional(),
+  roleSpecific: z.boolean().optional(),
+});
+
+const ApplyQuestionFields = {
+  ...NeedsYouFactLinksSchema.shape,
+  ...ApplyQuestionScopeSchema.shape,
+  eligibilityKind: z
+    .enum(["work_authorization", "visa_sponsorship"])
+    .optional(),
+};
+
 /** A field question, one question for several fields, or a browser handoff. */
 export const ApplyPersonRequestSchema = z.union([
   z.string(),
@@ -248,7 +265,7 @@ export const ApplyPersonRequestSchema = z.union([
       question: z.string().trim().min(1).optional(),
       existingQuestionId: z.number().int().positive().optional(),
       consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
-      ...NeedsYouFactLinksSchema.shape,
+      ...ApplyQuestionFields,
     })
     .strict()
     .refine(
@@ -266,7 +283,7 @@ export const ApplyPersonRequestSchema = z.union([
       question: z.string().trim().min(1),
       existingQuestionId: z.number().int().positive().optional(),
       consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
-      ...NeedsYouFactLinksSchema.shape,
+      ...ApplyQuestionFields,
     })
     .strict()
     .refine(

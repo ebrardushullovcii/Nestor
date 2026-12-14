@@ -3753,14 +3753,14 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
     const coldScheduler = createDailyRunScheduler({
       store,
       search: {
-        start: async () => {
+        start: () => {
           coldStartCalls += 1;
-          return readPersistedJobSearchStatus(store);
+          return Promise.resolve(readPersistedJobSearchStatus(store));
         },
         stop: () => {},
         getStatus: () => readPersistedJobSearchStatus(store),
         onStatus: () => () => {},
-        refreshDailyFits: async () => store.fitRevision(),
+        refreshDailyFits: () => Promise.resolve(store.fitRevision()),
       },
     });
     coldScheduler.start();
@@ -3785,8 +3785,9 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
         if (onCards) await onCards(cards);
         return { lane: "http", cards, pagesRead: 1, complete: true, notes: [] };
       },
-      async screenCards({ cards, knownUrls, onRelated, onSeen }) {
-        const known = new Set(knownUrls(cards.map((c) => c.url)));
+      async screenCards(input) {
+        const { cards, onRelated, onSeen } = input;
+        const known = new Set(input.knownUrls(cards.map((c) => c.url)));
         const related = cards.filter((c) => !known.has(c.url));
         const seen = related.map((c) => ({
           url: c.url,
@@ -3827,7 +3828,7 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
       liveRunner = createJobSearchRunner({
         store,
         engine,
-        readContext: async () => ({
+        readContext: () => Promise.resolve({
           profile: createSeed().profile,
           searchPreferences: createSeed().searchPreferences,
           sources: createJobSitesStore(store)
@@ -3950,8 +3951,9 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
         if (onCards) await onCards(cards);
         return { lane: "http", cards, pagesRead: 1, complete: true, notes: [] };
       },
-      async screenCards({ cards, knownUrls, onRelated, onSeen }) {
-        const known = new Set(knownUrls(cards.map((c) => c.url)));
+      async screenCards(input) {
+        const { cards, onRelated, onSeen } = input;
+        const known = new Set(input.knownUrls(cards.map((c) => c.url)));
         const related = cards.filter((c) => !known.has(c.url));
         const seen = related.map((c) => ({
           url: c.url,
@@ -3990,7 +3992,7 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
     const runner = createJobSearchRunner({
       store,
       engine,
-      readContext: async () => ({
+      readContext: () => Promise.resolve({
         profile: createSeed().profile,
         searchPreferences: createSeed().searchPreferences,
         sources: createJobSitesStore(store)
@@ -4095,7 +4097,7 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
     const scheduler = createDailyRunScheduler({
       store,
       search: {
-        start: async (settings) => {
+        start: (settings) => {
           startCalls += 1;
           if (!booted) {
             // First start() boots the runner, which resumes crashedManual first.
@@ -4121,7 +4123,7 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
                 sourceRevision: 2,
               });
             });
-            return liveStatus;
+            return Promise.resolve(liveStatus);
           }
           // Second start() runs Daily's own search.
           const record = store.searches.start(settings, 1);
@@ -4135,7 +4137,7 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
             sourceRevision: 3,
           };
           emit(doneStatus);
-          return doneStatus;
+          return Promise.resolve(doneStatus);
         },
         stop: () => {},
         getStatus: () =>
@@ -4152,7 +4154,7 @@ describe("Daily scheduler interruption recovery (sleep power loss & persisted ru
           statusListeners.add(listener);
           return () => statusListeners.delete(listener);
         },
-        refreshDailyFits: async () => store.fitRevision(),
+        refreshDailyFits: () => Promise.resolve(store.fitRevision()),
       },
     });
     schedulers.push(scheduler);

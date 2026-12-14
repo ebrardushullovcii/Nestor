@@ -29,7 +29,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ToastProvider } from "@renderer/components/ui/toast";
@@ -138,6 +138,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   store.close();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -590,6 +591,192 @@ it("names the filtered Approved jobs Apply will take and offers no empty batch",
   // A no-match list offers the way back.
   expect(screen.getByRole("button", { name: "Clear filter" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /^Apply to all / })).toBeNull();
+});
+
+function showTabs() {
+  const request = JSON.stringify({ stage: "resume", selectedIds: [ids[0]] });
+  render(
+    <MemoryRouter>
+      <Link to={`/?jobs=${encodeURIComponent(request)}`}>
+        Assistant selection
+      </Link>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+}
+
+const switchTab = (name: RegExp) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+const selectShown = () =>
+  fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+const scroller = () =>
+  document.querySelector<HTMLElement>("[data-list-scroll-region]")!;
+
+it("returns to 200 chosen Approved jobs, their open row and an independent scroll position without rereading pages", async () => {
+  const more = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 205 }, (_, n) => job(n + 4)),
+  });
+  store.setStage(more.added, "shortlisted");
+  approveOriginalResumesForTests(store, more.added);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.hasAttribute("data-list-scroll-region") ? 400 : 0;
+    },
+  );
+  let loadMore!: () => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        loadMore = () => callback([{ isIntersecting: true }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const run = vi.spyOn(window.nestor.resumes, "run");
+  showTabs();
+  await screen.findByRole("heading", { name: "Instructional Designer 3" });
+  switchTab(/^Approved 205/);
+  await screen.findByRole("heading", { name: "Instructional Designer 208" });
+  for (let i = 0; i < 3; i++) {
+    await act(async () => {
+      loadMore();
+      await Promise.resolve();
+    });
+  }
+  fireEvent.scroll(scroller(), { target: { scrollTop: 180 * 92 } });
+  const open = more.added[24]!;
+  fireEvent.click(
+    scroller().querySelector(`[data-list-row-id="${open}"] [aria-controls]`)!,
+  );
+  await screen.findByRole("heading", { name: "Instructional Designer 28" });
+  selectShown();
+  expect(screen.getByText("200 selected")).toBeTruthy();
+  fireEvent.scroll(scroller(), { target: { scrollTop: 190 * 92 } });
+  run.mockClear();
+  switchTab(/^To review 3/);
+  await screen.findByRole("heading", { name: "Instructional Designer 3" });
+  expect(scroller().scrollTop).toBe(0);
+  expect(screen.getByRole("button", { name: "Select" })).toBeTruthy();
+  fireEvent.keyDown(window, { key: "x" });
+  fireEvent.scroll(scroller(), { target: { scrollTop: 53 } });
+  switchTab(/^Approved 205/);
+  await screen.findByRole("heading", { name: "Instructional Designer 28" });
+  expect(scroller().scrollTop).toBe(190 * 92);
+  expect(screen.getByText("200 selected")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Apply to 200 selected" }),
+  ).toBeTruthy();
+  switchTab(/^To review 3/);
+  expect(scroller().scrollTop).toBe(53);
+  expect(screen.getByText("1 selected")).toBeTruthy();
+  expect(
+    run.mock.calls.filter(([name]) => name === "list_shortlisted"),
+  ).toHaveLength(0);
+});
+
+it("keeps Clear and Done local, honors Assistant picks and drops changed search scopes", async () => {
+  approveOriginalResumesForTests(store, ids.slice(0, 2));
+  showTabs();
+  await screen.findByRole("heading", { name: "Instructional Designer 3" });
+  selectShown();
+  switchTab(/^Approved 2/);
+  await screen.findByRole("heading", { name: "Instructional Designer 2" });
+  selectShown();
+  switchTab(/^To review 1/);
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByText("Assistant selection"));
+  await screen.findByRole("region", { name: "Approved resumes" });
+  expect(screen.getByText("1 selected")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Select Instructional Designer 1" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  switchTab(/^To review 1/);
+  expect(screen.getByText("Tick jobs")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  switchTab(/^Approved 2/);
+  expect(screen.getByText("1 selected")).toBeTruthy();
+  switchTab(/^To review 1/);
+  expect(screen.getByRole("button", { name: "Select" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Find a shortlisted job"), {
+    target: { value: "Acorn 2" },
+  });
+  switchTab(/^Approved 2/);
+  await screen.findByRole("heading", { name: "Instructional Designer 2" });
+  expect(screen.getByText("Tick jobs")).toBeTruthy();
+  expect(screen.queryByText("1 selected")).toBeNull();
+});
+
+it("uses only the restored Approved filter and exclusions, even if Apply finishes in To review", async () => {
+  approveOriginalResumesForTests(store, ids.slice(0, 2));
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const applyJobs = vi.fn(async () => {
+    await pending;
+    return { queued: 1, queuedJobIds: [ids[0]], skipped: [] };
+  });
+  Object.assign(window.nestor, {
+    jobFinder: { applyJobs, onApplicationsChange: () => () => undefined },
+  });
+  showTabs();
+  await screen.findByRole("heading", { name: "Instructional Designer 3" });
+  fireEvent.keyDown(window, { key: "x" });
+  switchTab(/^Approved 2/);
+  await screen.findByRole("heading", { name: "Instructional Designer 2" });
+  selectShown();
+  fireEvent.keyDown(window, { key: "x" });
+  switchTab(/^To review 1/);
+  switchTab(/^Approved 2/);
+  fireEvent.click(screen.getByRole("button", { name: "Apply to 1 selected" }));
+  await waitFor(() =>
+    expect(applyJobs).toHaveBeenCalledWith({
+      selection: { filter: { stage: "resume", text: "" }, except: [ids[1]] },
+      bulk: true,
+    }),
+  );
+  switchTab(/^To review 1/);
+  await act(async () => {
+    finish();
+    await pending;
+  });
+  expect(screen.getByText("1 selected")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Select Instructional Designer 3" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  switchTab(/^Approved 2/);
+  expect(screen.getByRole("button", { name: "Select" })).toBeTruthy();
+});
+
+it("forgets a moved row while away without selecting the next row in its place", async () => {
+  approveOriginalResumesForTests(store, ids.slice(0, 2));
+  showTabs();
+  await screen.findByRole("heading", { name: "Instructional Designer 3" });
+  switchTab(/^Approved 2/);
+  await screen.findByRole("heading", { name: "Instructional Designer 2" });
+  fireEvent.keyDown(window, { key: "x" });
+  switchTab(/^To review 1/);
+  await screen.findByRole("heading", { name: "Instructional Designer 3" });
+  store.setStage([ids[1]!], "found");
+  switchTab(/^Approved /);
+  // While the change read is in flight, a stale action must not be available.
+  expect(
+    screen.queryByRole("button", { name: "Move back 1 selected" }),
+  ).toBeNull();
+  await screen.findByRole("heading", { name: "Instructional Designer 1" });
+  expect(screen.queryByText("1 selected")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Move back 1 selected" }),
+  ).toBeNull();
 });
 
 it("opens the next job when the open one leaves the tab, and nothing when the tab empties", async () => {

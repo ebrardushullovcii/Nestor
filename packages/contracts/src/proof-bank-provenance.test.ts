@@ -7,6 +7,7 @@ import {
   MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
   MISSING_PROJECT_PROVENANCE_NOTE,
   resolveProofBankProvenance,
+  resolveProofEntryProvenance,
   UNATTRIBUTED_PROOF_PROVENANCE_NOTE,
 } from "./index";
 
@@ -76,6 +77,60 @@ function createMultiEmployerProfile() {
 }
 
 describe("proof-bank provenance resolution", () => {
+  it("keeps repeated evidence scoped to each proof and picks up edits between calls", () => {
+    const claim = "Reduced checkout latency by 35% using edge caching.";
+    const proof = { title: "Checkout latency", claim };
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        { id: "a", companyName: "Orchid", achievements: [claim, claim] },
+        { id: "b", companyName: "Orchid Labs", achievements: [claim] },
+      ],
+      projects: [{ id: "p", name: "Cart", outcome: claim }],
+      proofBank: [
+        { ...proof, id: "a-only", employerName: "Orchid" },
+        { ...proof, id: "open" },
+        { ...proof, id: "project", projectIds: ["p"] },
+        { ...proof, id: "b-only", employerName: "Orchid Labs" },
+      ],
+    });
+
+    const resolveIndividually = () =>
+      profile.proofBank.map((entry) => ({
+        entry,
+        provenance: resolveProofEntryProvenance(entry, profile),
+      }));
+    const resolved = resolveProofBankProvenance(profile);
+    expect(resolved).toStrictEqual(resolveIndividually());
+    expect(resolved.map(({ provenance }) => provenance.attribution)).toEqual([
+      "experience",
+      "unattributed",
+      "project",
+      "experience",
+    ]);
+    expect(resolved.map(({ provenance }) => provenance.experienceId)).toEqual([
+      "a",
+      null,
+      null,
+      "b",
+    ]);
+
+    profile.experiences[0]!.isDraft = true;
+    profile.projects[0]!.outcome = null;
+    profile.projects[0]!.name = "Renamed cart";
+    profile.proofBank.reverse();
+
+    expect(resolveProofBankProvenance(profile)).toStrictEqual(
+      resolveIndividually(),
+    );
+    expect(formatProofBankForModel(profile)).toMatchObject([
+      { id: "b-only", provenance: { experienceId: "b" } },
+      { id: "project", provenance: { projects: [{ name: "Renamed cart" }] } },
+      { id: "open", provenance: { experienceId: "b", source: "inferred" } },
+      { id: "a-only", provenance: { attribution: "employer" } },
+    ]);
+  });
+
   it("reconciles legacy unlinked proof points to the exact owning employer and role", () => {
     const base = createMultiEmployerProfile();
     const profile = CandidateProfileSchema.parse({

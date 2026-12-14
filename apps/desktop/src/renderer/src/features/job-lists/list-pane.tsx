@@ -1477,6 +1477,8 @@ export function ListPane<Row extends { id: number }>(props: {
    * slides or fades as if it moved within the old one.
    */
   stale?: boolean;
+  /** Leave room for a second line when a fit count and actions wrap. */
+  reserveSummaryLine?: boolean;
   /**
    * Rows are on their way although none are here yet (a first search is
    * running): skeleton rows instead of the empty message.
@@ -1622,14 +1624,26 @@ export function ListPane<Row extends { id: number }>(props: {
     () => (index: number) => rowsRef.current[index]?.id ?? index,
     [],
   );
+  const stale = props.stale ?? false;
+  const heldRows = useRef(stale);
+  const revealFirst = heldRows.current && !stale && activeIndex === 0;
   const rangeExtractor = useMemo(
     () => (range: Range) => {
+      // The scroll event follows the paint that replaces the held rows.
+      // Draw a full first viewport now, even if the last query was scrolled
+      // so far down that its old window contains none of these rows.
+      if (revealFirst && range.startIndex > 0)
+        return defaultRangeExtractor({
+          ...range,
+          startIndex: 0,
+          endIndex: range.endIndex - range.startIndex,
+        });
       const indexes = defaultRangeExtractor(range);
       const currentActive = activeIndexRef.current;
       if (currentActive < 0 || indexes.includes(currentActive)) return indexes;
       return [...indexes, currentActive].sort((a, b) => a - b);
     },
-    [],
+    [revealFirst],
   );
   const virtualizer = useVirtualizer({
     enabled: windowed,
@@ -1680,8 +1694,10 @@ export function ListPane<Row extends { id: number }>(props: {
     measured.current = tallest;
     if (tallest !== rowHeight) setRowHeight(tallest);
   }, [windowed, hasDrawnRows, remeasureTick, rowHeight]);
-  const visibleStart = virtualizer.range?.startIndex ?? 0;
-  const visibleEnd = (virtualizer.range?.endIndex ?? -1) + 1;
+  const rangeStart = virtualizer.range?.startIndex ?? 0;
+  const visibleStart = revealFirst ? 0 : rangeStart;
+  const visibleEnd =
+    (virtualizer.range?.endIndex ?? -1) + 1 - (revealFirst ? rangeStart : 0);
   useEffect(() => {
     props.onVisibleRows?.(
       drawWindow ? rows.slice(visibleStart, visibleEnd) : rows,
@@ -1696,7 +1712,6 @@ export function ListPane<Row extends { id: number }>(props: {
   // list in the flow folds the leaving row away in place.
   // A list with another name (a tab, a filter) is another list.
   // Held rows replaced by a new filter's rows start another list.
-  const stale = props.stale ?? false;
   const [held, setHeld] = useState({ stale, lists: 0 });
   if (held.stale !== stale)
     setHeld({ stale, lists: held.lists + (stale ? 0 : 1) });
@@ -1809,6 +1824,19 @@ export function ListPane<Row extends { id: number }>(props: {
   // rapid consecutive J/K jumps compute visibility from the latest scrollTop
   // without forcing a synchronous layout read on every key.
   const pendingScrollTopRef = useRef<number | null>(null);
+  // A replacement page can open the same first job. The ordinary effect
+  // only runs when the open ID changes, leaving a deeply scrolled list
+  // beside details for an invisible job. Reset only on that replacement,
+  // never while the previous rows are still drawn or on a live refresh.
+  useLayoutEffect(() => {
+    // Other layout updates can render before the native scroll event. Keep
+    // drawing the top window until the virtualizer catches up.
+    heldRows.current = stale || (revealFirst && rangeStart > 0);
+    const scroller = scrollRef.current;
+    if (!revealFirst || !scroller?.scrollTop) return;
+    pendingScrollTopRef.current = 0;
+    scroller.scrollTop = 0;
+  }, [rangeStart, revealFirst, stale]);
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || !windowed) return undefined;
@@ -2027,10 +2055,11 @@ export function ListPane<Row extends { id: number }>(props: {
 
   // A windowed list never draws its leaving rows, so they hold nothing up.
   const leaving = drawWindow ? 0 : exiting.length;
-  const showSkeleton =
-    rows.length === 0 && leaving === 0 && (props.loading || props.pending);
-  const showEmpty =
-    rows.length === 0 && leaving === 0 && !props.loading && !props.pending;
+  // The previous page can itself be a useful zero-result message.
+  const awaitingRows =
+    props.pending || (props.loading && !(props.stale && props.empty));
+  const showSkeleton = rows.length === 0 && leaving === 0 && awaitingRows;
+  const showEmpty = rows.length === 0 && leaving === 0 && !awaitingRows;
   const showEndNote = Boolean(
     props.endNote &&
       !props.footer &&
@@ -2149,7 +2178,8 @@ export function ListPane<Row extends { id: number }>(props: {
         <header
           className={cn(
             // Selection actions can take additional rows on a narrow list.
-            "@container/listbar flex min-h-11 shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3",
+            "@container/listbar flex shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3",
+            props.reserveSummaryLine ? "min-h-13" : "min-h-11",
             // A list that could not be read has no count to show and no
             // rows to select: no empty bar over its error.
             props.error && rows.length === 0 && !selecting && "hidden",
@@ -2288,7 +2318,12 @@ export function ListPane<Row extends { id: number }>(props: {
                   live fit status wrap cleanly instead of clipping mid-word. */}
               <div
                 aria-busy={stale || undefined}
-                className="min-w-0 flex-1 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft"
+                className={cn(
+                  "min-w-0 flex-1 text-(length:--text-small) leading-5 text-foreground-soft",
+                  // Anchor the first line even when a live fit status wraps
+                  // beyond the two 20px lines reserved by the 52px bar.
+                  props.reserveSummaryLine ? "self-start pt-1.5 pb-1" : "py-1.5",
+                )}
                 data-list-summary
                 ref={summaryRef}
               >

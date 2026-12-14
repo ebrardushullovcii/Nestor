@@ -370,7 +370,8 @@ describe("unchanged-source resume reimport keeps manual corrections", () => {
       aiClient,
     });
     const upload = async (id: string, model: string, cached = false) => {
-      aiClient.getStatus = scriptedModel(outputs, model).getStatus;
+      const modelClient = scriptedModel(outputs, model);
+      aiClient.getStatus = () => modelClient.getStatus();
       const result = await profileWork.runResumeImport({
         baseResume: resumeFile(seed, {
           id,

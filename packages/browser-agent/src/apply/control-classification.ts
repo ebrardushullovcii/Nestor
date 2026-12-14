@@ -48,6 +48,8 @@ function containsAny(haystack: string, needles: readonly string[]): boolean {
   return needles.some((needle) => haystack.includes(needle));
 }
 
+// Apply supplies employment eligibility when asking for a fact. Incidental
+// wording on the page cannot establish a hiring jurisdiction.
 const QUESTION_KIND_SIGNALS: ReadonlyArray<
   readonly [ApplicationQuestionKind, readonly string[]]
 > = [
@@ -60,30 +62,6 @@ const QUESTION_KIND_SIGNALS: ReadonlyArray<
       "motivation letter",
       "motivational letter",
       "letter of motivation",
-    ],
-  ],
-  [
-    "work_authorization",
-    [
-      "work authorization",
-      "work authorisation",
-      "authorized to work",
-      "authorised to work",
-      "legally authorized",
-      "legally authorised",
-      "right to work",
-      "work permit",
-      "eligible to work",
-    ],
-  ],
-  [
-    "visa_sponsorship",
-    [
-      "sponsorship",
-      "sponsor",
-      "visa",
-      "require sponsorship",
-      "immigration status",
     ],
   ],
   [

@@ -253,6 +253,32 @@ test("eligibility memory shares a resolved country across unrelated workEligibil
   ).not.toBe(
     describeFormQuestion(question, { id: 2, location: "Germany" }, limited).key,
   );
+  expect(
+    describeFormQuestion(
+      { ...question, roleSpecific: false },
+      { id: 2, location: "Germany" },
+      limited,
+    ).key,
+  ).toBe(one.key);
+});
+
+test("Apply can distinguish a country-wide sponsorship fact from a role-conditional one", () => {
+  const question: FormQuestion = {
+    prompt: "Would you need sponsorship?",
+    kind: "visa_sponsorship",
+    eligibilityCountry: "DE",
+    answerControlType: "boolean",
+    answerOptions: [],
+  };
+  const first = { id: 1, location: "Remote, Europe" };
+  const second = { id: 2, location: "United Kingdom" };
+  const countryWide = describeFormQuestion(question, first);
+  expect(countryWide.country).toBe("DE");
+  expect(describeFormQuestion(question, second).key).toBe(countryWide.key);
+  const conditional = { ...question, roleSpecific: true };
+  expect(describeFormQuestion(conditional, first).key).not.toBe(
+    describeFormQuestion(conditional, second).key,
+  );
 });
 
 test.each([

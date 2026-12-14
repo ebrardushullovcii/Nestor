@@ -302,9 +302,10 @@ describe("Apply representation and eligibility-conflict preferences", () => {
       });
     }
 
+    const releaseApplicationPageBinding = vi.fn(() => Promise.resolve());
     const browser = {
       executeApplicationFlow,
-      releaseApplicationPageBinding: vi.fn(() => Promise.resolve()),
+      releaseApplicationPageBinding,
       transferApplicationPageBinding: vi.fn(() => Promise.resolve(true)),
       handApplicationPageToPerson: vi.fn(() => Promise.resolve({ ok: true })),
     } as unknown as BrowserSessionRuntime;
@@ -534,7 +535,7 @@ describe("Apply representation and eligibility-conflict preferences", () => {
     expect(applications.isEligibilityConflictConfirmed(app2.id)).toBe(false);
     expect(skipResult.undoId).not.toBeNull();
     await vi.waitFor(
-      () => expect(browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+      () => expect(releaseApplicationPageBinding).toHaveBeenCalledWith(
         "target_site",
         `application_${app2.id}_attempt_${app2.attempt}`,
       ),

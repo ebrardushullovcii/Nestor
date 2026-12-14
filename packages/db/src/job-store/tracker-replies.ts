@@ -5,6 +5,9 @@ import {
   type ReplyCheckState,
   type ReplyCheckUpdateSummary,
   type TrackerEvent,
+  type TrackerEventAtPrecision,
+  type TrackerEventSource,
+  type TrackerReplySource,
   type TrackerStatus,
   type TrackerStatusSource,
 } from "@nestor/contracts";
@@ -25,6 +28,7 @@ export interface ReplyCheckEligibleApplication {
   statusSource: TrackerStatusSource;
   appliedAt: string | null;
   statusAt: string;
+  statusAtPrecision?: TrackerEventAtPrecision;
   manualStatusAt: string | null;
   archivedAt: string | null;
   events: TrackerEvent[];
@@ -97,6 +101,83 @@ function dayInZone(ms: number, timeZone: string | undefined): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+/** Milliseconds the zone's wall clock is ahead of UTC at an instant. */
+function zoneOffsetMs(ms: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(ms);
+  const part = (type: string) =>
+    Number(parts.find((entry) => entry.type === type)?.value);
+  const wall = Date.UTC(
+    part("year"), part("month") - 1, part("day"),
+    part("hour"), part("minute"), part("second"),
+  );
+  return wall - Math.floor(ms / 1000) * 1000;
+}
+
+/** 12:00 on a calendar day in the person's time zone (UTC if it is unknown). */
+function middayInZone(day: string, timeZone: string | undefined): number {
+  const [year, month, date] = day.split("-").map(Number) as [number, number, number];
+  const wallNoon = Date.UTC(year, month - 1, date, 12);
+  try {
+    const zone = timeZone?.trim() || "UTC";
+    const first = wallNoon - zoneOffsetMs(wallNoon, zone);
+    return wallNoon - zoneOffsetMs(first, zone);
+  } catch {
+    return wallNoon;
+  }
+}
+
+const ISO_DAY_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?!\d)/u;
+const OFFSET_DATE_TIME_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/iu;
+
+/**
+ * When a reported message arrived, as precisely as the mailbox showed it.
+ * Never more precise than the reader's facts: an exact moment when it gave
+ * one (receivedAt, or a messageDate with a time and offset); otherwise the
+ * calendar day of a YYYY-MM-DD messageDate, stored as midday that day in the
+ * person's time zone and never later than `now`; otherwise unknown, stored as
+ * `now` and marked so.
+ */
+export function replyEventTime(
+  finding: Pick<ReplyCheckFinding, "receivedAt" | "messageRef">,
+  timeZone: string | undefined,
+  now: number,
+): { at: number; precision: TrackerEventAtPrecision | null; day: string | null } {
+  const received = parseTimestamp(finding.receivedAt);
+  if (received !== null) {
+    return { at: received, precision: null, day: dayInZone(received, timeZone) };
+  }
+  const raw = finding.messageRef.messageDate.normalize("NFKC").trim();
+  if (OFFSET_DATE_TIME_RE.test(raw)) {
+    const exact = parseTimestamp(raw);
+    if (exact !== null) {
+      return { at: exact, precision: null, day: dayInZone(exact, timeZone) };
+    }
+  }
+  const match = ISO_DAY_PREFIX_RE.exec(raw);
+  if (match) {
+    const [day, year, month, date] = match as unknown as [string, string, string, string];
+    const check = new Date(Date.UTC(Number(year), Number(month) - 1, Number(date)));
+    if (
+      check.getUTCFullYear() === Number(year) &&
+      check.getUTCMonth() === Number(month) - 1 &&
+      check.getUTCDate() === Number(date)
+    ) {
+      return { at: Math.min(middayInZone(day, timeZone), now), precision: "day", day };
+    }
+  }
+  return { at: now, precision: "unknown", day: null };
+}
+
 /**
  * The calendar day a message arrived, in the person's time zone. The list
  * view can show only a date while the open thread shows the full time; both
@@ -151,6 +232,40 @@ export function computeReplyFingerprint(
   return createHash("sha256").update(payload).digest("hex");
 }
 
+export type BoardFingerprintInput = Pick<ReplyCheckFinding, "jobId" | "outcome" | "dueAt">;
+
+/**
+ * One-way fingerprint for an application status a signed-in job board showed.
+ * A board shows where an application stands, not a dated message, so its
+ * identity is the role and that outcome only: the board's wording, a missing
+ * or changed date and repeated checks all map to the same key, and an undone
+ * board change stays undone. A reschedule also keys on the new time, as mail
+ * does. Kept apart from mail fingerprints, so neither hides the other.
+ */
+export function computeBoardFingerprint(finding: BoardFingerprintInput): string {
+  const dueAt = parseTimestamp(finding.dueAt);
+  const payload = JSON.stringify([
+    "board-v1",
+    finding.jobId,
+    finding.outcome,
+    finding.outcome === "interview_rescheduled" && dueAt !== null
+      ? Math.floor(dueAt / 60_000)
+      : null,
+  ]);
+  return createHash("sha256").update(payload).digest("hex");
+}
+
+/** The dedupe key a finding from `source` is recorded under. */
+export function replyFindingFingerprint(
+  finding: ReplyFingerprintInput,
+  timeZone: string | undefined,
+  source: TrackerReplySource,
+): string {
+  return source === "board"
+    ? computeBoardFingerprint(finding)
+    : computeReplyFingerprint(finding, timeZone);
+}
+
 /** The fingerprint earlier versions stored, so their records still count. */
 function computeLegacyReplyFingerprint(finding: ReplyFingerprintInput): string {
   const { subjectKey, messageDate } = finding.messageRef;
@@ -167,7 +282,13 @@ function processedReplyRecord(
   store: JobStore,
   finding: ReplyFingerprintInput,
   timeZone: string | undefined,
+  source: TrackerReplySource,
 ): { event_id: number | null } | undefined {
+  if (source === "board") {
+    return store
+      .sql("SELECT event_id FROM tracker_reply_dedupe WHERE fingerprint = ?")
+      .get(computeBoardFingerprint(finding)) as { event_id: number | null } | undefined;
+  }
   return store
     .sql(
       `SELECT event_id FROM tracker_reply_dedupe WHERE fingerprint IN (?, ?)
@@ -179,13 +300,32 @@ function processedReplyRecord(
     ) as { event_id: number | null } | undefined;
 }
 
-/** Whether a check already recorded (or the person undid) this message. */
+/**
+ * Whether a check already recorded (or the person undid) this message, or,
+ * for `source` "board", this role's board status.
+ */
 export function isReplyMessageProcessed(
   store: JobStore,
   finding: ReplyFingerprintInput,
   timeZone?: string,
+  source: TrackerReplySource = "mailbox",
 ): boolean {
-  return processedReplyRecord(store, finding, timeZone) !== undefined;
+  return processedReplyRecord(store, finding, timeZone, source) !== undefined;
+}
+
+/** Automatic rows keep 'mailbox' in the original column; this names the check. */
+export function trackerEventSource(
+  source: "manual" | "mailbox",
+  replySource: TrackerReplySource | null | undefined,
+): TrackerEventSource {
+  return source === "mailbox" && replySource === "board" ? "board" : source;
+}
+
+export function trackerStatusSource(
+  source: "apply" | "manual" | "mailbox",
+  replySource: TrackerReplySource | null | undefined,
+): TrackerStatusSource {
+  return source === "mailbox" && replySource === "board" ? "board" : source;
 }
 
 function parseTimestamp(iso: string | null | undefined): number | null {
@@ -215,12 +355,38 @@ type StoredTrackerRow = {
   company: string;
   status: TrackerStatus;
   status_at: number;
-  status_source: TrackerStatusSource;
+  status_source: "apply" | "manual" | "mailbox";
   manual_status_at: number | null;
   archived_at: number | null;
 };
 
-type StoredEventRow = {
+// Before precision was stored, a missing arrival defaulted to the check
+// time. Match the original receipt by fingerprint, since the reply and its
+// status event share it but only one of them is named by dedupe.event_id.
+// Derive this only on reads so the stored rows still match old Undo snapshots.
+const EVENT_PRECISION = `CASE
+  WHEN e.at_precision IS NULL AND e.reply_source IS NULL AND e.source = 'mailbox'
+    AND EXISTS (
+      SELECT 1 FROM tracker_reply_dedupe d
+      WHERE d.fingerprint = e.message_fingerprint AND d.job_id = e.job_id
+        AND d.recorded_at = e.at
+    ) THEN 'unknown'
+  ELSE e.at_precision END`;
+
+export const TRACKER_EVENT_COLUMNS = `e.id, e.job_id, e.kind, e.at, e.title, e.body,
+  e.due_at, e.done_at, e.place, e.source, e.edited_at, e.reply_source,
+  ${EVENT_PRECISION} AS at_precision`;
+
+// A single check may have changed a job's stage more than once at the same
+// instant. The last matching status event is the one that set this row.
+export const TRACKER_STATUS_PRECISION = `CASE WHEN t.status_source = 'mailbox' THEN (
+  SELECT ${EVENT_PRECISION} FROM tracker_events e
+  WHERE e.job_id = t.job_id AND e.at = t.status_at AND e.kind = 'status'
+    AND e.source = t.status_source AND e.reply_source IS t.status_reply_source
+  ORDER BY e.id DESC LIMIT 1
+) END AS status_at_precision`;
+
+export type StoredEventRow = {
   id: number;
   job_id: number;
   kind: TrackerEvent["kind"];
@@ -232,9 +398,11 @@ type StoredEventRow = {
   place: string | null;
   source: "manual" | "mailbox";
   edited_at: number | null;
+  at_precision: TrackerEventAtPrecision | null;
+  reply_source: TrackerReplySource | null;
 };
 
-function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
+export function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
   return {
     id: row.id,
     kind: row.kind,
@@ -244,8 +412,9 @@ function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
     dueAt: row.due_at === null ? null : toIso(row.due_at),
     doneAt: row.done_at === null ? null : toIso(row.done_at),
     place: row.place,
-    source: row.source,
+    source: trackerEventSource(row.source, row.reply_source),
     ...(row.edited_at !== null ? { editedAt: toIso(row.edited_at) } : {}),
+    ...(row.at_precision ? { atPrecision: row.at_precision } : {}),
   };
 }
 
@@ -420,48 +589,29 @@ export function eligibleApplicationsForReplyCheck(
   jobIds?: readonly number[],
 ): ReplyCheckEligibleApplication[] {
   const { sql } = store;
-  const rows = (
-    jobIds?.length
-      ? sql(
-          `SELECT t.job_id, j.company, j.title, j.location, j.url, j.apply_url,
-                  t.status, t.status_source, t.applied_at, t.status_at,
-                  t.manual_status_at, t.archived_at
-           FROM tracker t
-           JOIN jobs j ON j.id = t.job_id
-           WHERE t.status NOT IN ('applying', 'not_sent')
-             AND t.job_id IN (SELECT value FROM json_each(?))
-           ORDER BY (t.archived_at IS NOT NULL) ASC, COALESCE(t.applied_at, t.status_at) DESC, t.job_id DESC`,
-        ).all(JSON.stringify([...new Set(jobIds)]))
-      : sql(
-          `SELECT t.job_id, j.company, j.title, j.location, j.url, j.apply_url,
-                  t.status, t.status_source, t.applied_at, t.status_at,
-                  t.manual_status_at, t.archived_at
-           FROM tracker t
-           JOIN jobs j ON j.id = t.job_id
-           WHERE t.status NOT IN ('applying', 'not_sent')
-           ORDER BY (t.archived_at IS NOT NULL) ASC, COALESCE(t.applied_at, t.status_at) DESC, t.job_id DESC`,
-        ).all()
-  ) as {
-    job_id: number;
-    company: string;
-    title: string;
+  const rows = sql(
+    `SELECT t.job_id, j.company, j.title, j.location, j.url, j.apply_url,
+            t.status, t.status_source, t.status_reply_source, t.applied_at, t.status_at,
+            ${TRACKER_STATUS_PRECISION}, t.manual_status_at, t.archived_at
+     FROM tracker t
+     JOIN jobs j ON j.id = t.job_id
+     WHERE t.status NOT IN ('applying', 'not_sent')
+       ${jobIds?.length ? "AND t.job_id IN (SELECT value FROM json_each(?))" : ""}
+     ORDER BY (t.archived_at IS NOT NULL) ASC, COALESCE(t.applied_at, t.status_at) DESC, t.job_id DESC`,
+  ).all(...(jobIds?.length ? [JSON.stringify([...new Set(jobIds)])] : [])) as (StoredTrackerRow & {
     location: string;
     url: string;
     apply_url: string | null;
-    status: TrackerStatus;
-    status_source: TrackerStatusSource;
+    status_reply_source: TrackerReplySource | null;
     applied_at: number | null;
-    status_at: number;
-    manual_status_at: number | null;
-    archived_at: number | null;
-  }[];
+    status_at_precision: TrackerEventAtPrecision | null;
+  })[];
 
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.job_id);
   const eventsByJob = new Map<number, TrackerEvent[]>();
   const eventRows = sql(
-    `SELECT id, job_id, kind, at, title, body, due_at, done_at, place, source, edited_at
-     FROM tracker_events
+    `SELECT ${TRACKER_EVENT_COLUMNS} FROM tracker_events e
      WHERE job_id IN (SELECT value FROM json_each(?)) AND kind <> 'status'
      ORDER BY at DESC, id DESC`,
   ).all(JSON.stringify(ids)) as StoredEventRow[];
@@ -479,9 +629,10 @@ export function eligibleApplicationsForReplyCheck(
     url: row.url,
     applyUrl: row.apply_url,
     status: row.status,
-    statusSource: row.status_source,
+    statusSource: trackerStatusSource(row.status_source, row.status_reply_source),
     appliedAt: row.applied_at === null ? null : toIso(row.applied_at),
     statusAt: toIso(row.status_at),
+    ...(row.status_at_precision ? { statusAtPrecision: row.status_at_precision } : {}),
     manualStatusAt:
       row.manual_status_at === null ? null : toIso(row.manual_status_at),
     archivedAt: row.archived_at === null ? null : toIso(row.archived_at),
@@ -502,13 +653,19 @@ export function applyReplyFindings(
     now?: number;
     /** The person's time zone, for the day a message arrived. */
     timeZone?: string;
+    /**
+     * Which check reported the findings: the signed-in mailbox (default), or
+     * the application statuses a signed-in job board showed. Board findings
+     * are recorded as such and deduplicated on the role and outcome.
+     */
+    source?: TrackerReplySource;
   },
 ): ApplyReplyFindingsResult {
   const { sql } = store;
   const now = input.now ?? Date.now();
+  const source: TrackerReplySource = input.source ?? "mailbox";
   return store.transaction(() => {
     const change = undo.begin();
-    const seenFingerprints = new Set<string>();
     const updatesByJob = new Map<number, ReplyCheckUpdateSummary>();
     let addedEvents = 0;
     let updatedEvents = 0;
@@ -531,6 +688,7 @@ export function applyReplyFindings(
       jobId: number;
       kind: "reply" | "interview" | "reminder";
       at: number;
+      atPrecision: TrackerEventAtPrecision | null;
       title: string;
       body: string | null;
       dueAt: number | null;
@@ -540,16 +698,19 @@ export function applyReplyFindings(
       const id = Number(
         sql(
           `INSERT INTO tracker_events (
-             job_id, kind, at, title, body, due_at, place, source, message_fingerprint
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'mailbox', ?)`,
+             job_id, kind, at, at_precision, title, body, due_at, place, source,
+             reply_source, message_fingerprint
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'mailbox', ?, ?)`,
         ).run(
           params.jobId,
           params.kind,
           params.at,
+          params.atPrecision,
           params.title,
           params.body,
           params.dueAt,
           params.place,
+          source,
           params.fingerprint,
         ).lastInsertRowid,
       );
@@ -582,6 +743,7 @@ export function applyReplyFindings(
       params: {
         kind: "reply" | "interview";
         at: number;
+        atPrecision: TrackerEventAtPrecision | null;
         dueAt: number | null;
         place: string | null;
       },
@@ -589,16 +751,19 @@ export function applyReplyFindings(
       const insertedId = Number(
         sql(
           `INSERT INTO tracker_events (
-             job_id, kind, at, title, body, due_at, place, source, message_fingerprint
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'mailbox', ?)`,
+             job_id, kind, at, at_precision, title, body, due_at, place, source,
+             reply_source, message_fingerprint
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'mailbox', ?, ?)`,
         ).run(
           finding.jobId,
           params.kind,
           params.at,
+          params.atPrecision,
           finding.title,
           finding.summary,
           params.dueAt,
           params.place,
+          source,
           fingerprint,
         ).lastInsertRowid,
       );
@@ -611,32 +776,36 @@ export function applyReplyFindings(
     for (const finding of input.findings) {
       const row = sql(
         `SELECT t.job_id, j.title, j.company, t.status, t.status_at,
-                t.status_source, t.manual_status_at, t.archived_at
+                t.status_source, t.status_reply_source, t.manual_status_at, t.archived_at
          FROM tracker t
          JOIN jobs j ON j.id = t.job_id
          WHERE t.job_id = ?`,
-      ).get(finding.jobId) as StoredTrackerRow | undefined;
+      ).get(finding.jobId) as
+        | (StoredTrackerRow & { status_reply_source: TrackerReplySource | null })
+        | undefined;
       if (!row || row.status === "applying" || row.status === "not_sent") {
         continue;
       }
 
-      const fingerprint = computeReplyFingerprint(finding, input.timeZone);
-      if (seenFingerprints.has(fingerprint)) continue;
-      const processed = processedReplyRecord(store, finding, input.timeZone);
+      const fingerprint = replyFindingFingerprint(finding, input.timeZone, source);
+      const processed = processedReplyRecord(store, finding, input.timeZone, source);
       if (processed) {
-        // Still let later findings in this batch point at the interview this
-        // already-recorded message created.
+        // This transaction can already see earlier inserts in this batch.
+        // Keep each reference to the same invite available to later moves
+        // and cancellations, even when it came from a repeated message.
         if (processed.event_id !== null && openInterview(processed.event_id, finding.jobId)) {
           rememberKey(finding, processed.event_id);
         }
         continue;
       }
 
-      const receivedAtMs = parseTimestamp(finding.receivedAt);
       const dueAtMs = parseTimestamp(finding.dueAt);
-      const eventAtMs = receivedAtMs ?? now;
+      // A message whose time the mailbox did not show keeps only what is
+      // known about it, never the moment this check ran as its arrival.
+      const arrival = replyEventTime(finding, input.timeZone, now);
+      const eventAtMs = arrival.at;
+      const atPrecision = arrival.precision;
 
-      seenFingerprints.add(fingerprint);
       const createdTitles: string[] = [];
 
       if (finding.outcome === "interview_rescheduled") {
@@ -656,13 +825,14 @@ export function applyReplyFindings(
           change.capture({ table: "tracker_events", id: target.id });
           sql(
             `UPDATE tracker_events
-             SET title = ?, body = ?, due_at = ?, place = ?
+             SET title = ?, body = ?, due_at = ?, place = ?, reply_source = ?
              WHERE id = ?`,
           ).run(
             finding.title,
             finding.summary ?? target.body,
             dueAtMs,
             finding.place ?? target.place,
+            source,
             target.id,
           );
           updatedEvents += 1;
@@ -674,6 +844,7 @@ export function applyReplyFindings(
             jobId: finding.jobId,
             kind: "reply",
             at: eventAtMs,
+            atPrecision,
             title: finding.title,
             body: finding.summary,
             dueAt: null,
@@ -686,6 +857,7 @@ export function applyReplyFindings(
           insertMailboxEvent(finding, fingerprint, {
             kind: "reply",
             at: eventAtMs,
+            atPrecision,
             dueAt: null,
             place: null,
           });
@@ -695,6 +867,7 @@ export function applyReplyFindings(
           const insertedId = insertMailboxEvent(finding, fingerprint, {
             kind: "interview",
             at: eventAtMs,
+            atPrecision,
             dueAt: dueAtMs,
             place: finding.place,
           });
@@ -704,6 +877,7 @@ export function applyReplyFindings(
           insertMailboxEvent(finding, fingerprint, {
             kind: "reply",
             at: eventAtMs,
+            atPrecision,
             dueAt: null,
             place: null,
           });
@@ -713,6 +887,7 @@ export function applyReplyFindings(
         const insertedId = insertMailboxEvent(finding, fingerprint, {
           kind: dueAtMs !== null ? "interview" : "reply",
           at: eventAtMs,
+          atPrecision,
           dueAt: dueAtMs,
           place: dueAtMs !== null ? finding.place : null,
         });
@@ -723,6 +898,7 @@ export function applyReplyFindings(
         insertMailboxEvent(finding, fingerprint, {
           kind: "reply",
           at: eventAtMs,
+          atPrecision,
           dueAt: null,
           place: null,
         });
@@ -738,6 +914,7 @@ export function applyReplyFindings(
             jobId: finding.jobId,
             kind: "reminder",
             at: eventAtMs,
+            atPrecision,
             title: finding.title,
             body: null,
             dueAt: dueAtMs,
@@ -773,37 +950,55 @@ export function applyReplyFindings(
       let statusAfter: TrackerStatus = statusBefore;
       // The model determines progression. Preserve personal withdrawals and
       // newer manual changes, including edits made while a check was running.
+      // A message known only by its day is newer than a manual change only
+      // from a later day; with an unknown time the manual change stays.
+      const newerThanManualChange =
+        row.manual_status_at === null ||
+        (atPrecision === null
+          ? eventAtMs > row.manual_status_at
+          : arrival.day !== null &&
+            arrival.day > dayInZone(row.manual_status_at, input.timeZone));
+      // Concurrent readers can independently establish the same status. Give
+      // each source its own version so either one can be undone first.
+      const independentSource =
+        row.status_source === "mailbox" &&
+        trackerStatusSource(row.status_source, row.status_reply_source) !== source;
       if (
         !finding.keepCurrentStatus &&
-        row.status !== targetStatus &&
+        (row.status !== targetStatus || independentSource) &&
         row.status !== "withdrawn" &&
-        (row.manual_status_at === null ||
-          (receivedAtMs !== null && receivedAtMs > row.manual_status_at))
+        newerThanManualChange
       ) {
         change.capture({ table: "tracker", job_id: finding.jobId });
-        const nextStatusAt = Math.max(row.status_at, eventAtMs);
+        // An earlier check's recording time is not the time of this outcome.
+        // Store the date and precision together, just as on the reply itself.
         const shouldUnarchive =
           row.archived_at !== null && targetStatus !== "rejected";
         sql(
           `UPDATE tracker
            SET status = ?, status_at = ?, status_change_id = ?,
-               status_source = 'mailbox', archived_at = ?
+               status_source = 'mailbox', status_reply_source = ?, archived_at = ?
            WHERE job_id = ?`,
         ).run(
           targetStatus,
-          nextStatusAt,
+          eventAtMs,
           randomUUID(),
+          source,
           shouldUnarchive ? null : row.archived_at,
           finding.jobId,
         );
         const statusEventId = Number(
           sql(
-            `INSERT INTO tracker_events (job_id, kind, at, title, source, message_fingerprint)
-             VALUES (?, 'status', ?, ?, 'mailbox', ?)`,
+            `INSERT INTO tracker_events (
+               job_id, kind, at, at_precision, title, source, reply_source,
+               message_fingerprint
+             ) VALUES (?, 'status', ?, ?, ?, 'mailbox', ?, ?)`,
           ).run(
             finding.jobId,
-            nextStatusAt,
+            eventAtMs,
+            atPrecision,
             TRACKER_STATUS_LABEL[targetStatus],
+            source,
             fingerprint,
           ).lastInsertRowid,
         );
@@ -836,13 +1031,13 @@ export function applyReplyFindings(
     if (receipt.undoId !== null) {
       const record = sql(
         `INSERT INTO tracker_reply_changes
-         (undo_id, job_id, status_before, status_after, outcome, automatic)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+         (undo_id, job_id, status_before, status_after, outcome, automatic, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const update of updatesByJob.values()) {
         record.run(
           receipt.undoId, update.jobId, update.statusBefore,
-          update.statusAfter, update.outcome, input.automatic ? 1 : 0,
+          update.statusAfter, update.outcome, input.automatic ? 1 : 0, source,
         );
       }
     }

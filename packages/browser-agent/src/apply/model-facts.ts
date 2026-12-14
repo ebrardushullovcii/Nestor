@@ -15,6 +15,10 @@ import {
   compactResponseText,
   MAX_REPLAY_RESPONSE_TEXT_CHARS,
 } from "./response-text";
+import {
+  buildCanonicalProfileIdentity,
+  isCanonicalProfileIdentityValue,
+} from "./send-outcome-state";
 import type { ApplyAgentConfig, ApplyAnswerSources } from "./types";
 
 const MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS = 300;
@@ -46,6 +50,42 @@ function compactSendObservation<
   };
 }
 
+export function priorSiteSendMessages(priorSiteSends?: {
+  origin: string;
+  outcomes: Awaited<
+    ReturnType<NonNullable<ApplyAgentConfig["readPriorSiteSendOutcomes"]>>
+  >;
+}) {
+  const compactPriorSiteSends =
+    priorSiteSends && priorSiteSends.outcomes.length > 0
+      ? {
+          origin: priorSiteSends.origin,
+          outcomes: priorSiteSends.outcomes.map((entry) => ({
+            ...entry,
+            ...(entry.postingUrl
+              ? {
+                  postingUrl:
+                    sanitizeRecordedUrl(entry.postingUrl) ?? undefined,
+                }
+              : {}),
+            evidence: [
+              ...new Set(
+                entry.evidence
+                  .map(compactPriorSiteSendEvidence)
+                  .filter(Boolean),
+              ),
+            ],
+          })),
+        }
+      : undefined;
+  return compactPriorSiteSends
+    ? [
+        "Previously recorded send outcomes on this origin and employer, including confirmed submissions and earlier refusals (data). Check confirmed submissions against any employer-wide application quota or duplicate-role rule before filling or sending, and use unsuccessful outcomes to recognize recurring submission verification refusals. If this run’s press was refused and earlier verification refusals on this origin are already recorded, the refusal has already repeated.",
+        serializeApplicationData(compactPriorSiteSends),
+      ]
+    : [];
+}
+
 export function applicationResumeFactsMessage(
   input: Pick<
     ApplyAgentConfig,
@@ -58,7 +98,10 @@ export function applicationResumeFactsMessage(
     | "uncertainSendObservations"
     | "pendingQuestions"
     | "earlierQuestionAnswers"
-  > & { sources?: Pick<ApplyAnswerSources, "documents"> & Partial<Pick<ApplyAnswerSources, "posting">> },
+  > & {
+    sources?: Pick<ApplyAnswerSources, "documents"> &
+      Partial<Pick<ApplyAnswerSources, "posting">>;
+  },
   opening: string,
   priorSiteSends?: {
     origin: string;
@@ -125,28 +168,6 @@ export function applicationResumeFactsMessage(
       ? input.pendingQuestions
       : undefined,
   });
-  const compactPriorSiteSends =
-    priorSiteSends && priorSiteSends.outcomes.length > 0
-      ? {
-          origin: priorSiteSends.origin,
-          outcomes: priorSiteSends.outcomes.map((entry) => ({
-            ...entry,
-            ...(entry.postingUrl
-              ? {
-                  postingUrl:
-                    sanitizeRecordedUrl(entry.postingUrl) ?? undefined,
-                }
-              : {}),
-            evidence: [
-              ...new Set(
-                entry.evidence
-                  .map(compactPriorSiteSendEvidence)
-                  .filter(Boolean),
-              ),
-            ],
-          })),
-        }
-      : undefined;
   return [
     "Earlier application state and actions (history only; choose any restoration yourself). Compare the earlier send and upload results with the current form to see what changed or whether the same refusal repeated. An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
     history,
@@ -161,12 +182,7 @@ export function applicationResumeFactsMessage(
           serializeApplicationData(compactedUncertainSends),
         ]
       : []),
-    ...(compactPriorSiteSends
-      ? [
-          "Previously recorded send outcomes on this origin and employer, including confirmed submissions and earlier refusals (data). Check confirmed submissions against any employer-wide application quota or duplicate-role rule before filling or sending, and use unsuccessful outcomes to recognize recurring submission verification refusals. If this run’s press was refused and earlier verification refusals on this origin are already recorded, the refusal has already repeated.",
-          serializeApplicationData(compactPriorSiteSends),
-        ]
-      : []),
+    ...priorSiteSendMessages(priorSiteSends),
     ...(input.earlierQuestionAnswers?.length
       ? [
           "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. Reuse facts that still apply to that employer (like prior employment there) without asking again, passing the entry's storedFactId. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. correctedAt marks the person's correction: answer is the corrected one. withdrawnAt means the person withdrew that answer from later forms; it is history, not an answer to reuse. Missing sites and countries are unknown.",
@@ -191,7 +207,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.sources?.posting?.company
       ? [
-          `Employer for this form (data): ${JSON.stringify(input.sources.posting.company)}. Application history records attempts to apply. It cannot tell you whether the person ever worked there. Work history can be partial. A role there, or at a subsidiary or former name the question lists, confirms Yes. For "Have you ever worked here?", use a fact about this employer or the person's answer for this employer. If neither supplies the answer, leave the field blank and ask via forPerson if required. Never infer No from a missing record.`,
+          `Employer for this form (data): ${JSON.stringify(input.sources.posting.company)}. For "Have you ever worked here?", check profile.applicationFacts.standingFacts and the original resume. A role there, or at a subsidiary or former name the question lists, confirms Yes. Use the person's answer about this employer or their standing instruction for unlisted employment. For example, if they say to answer No for employment history absent from their CV, answer No for an unlisted employer without asking. The rule itself is evidence. Keep its scope separate from past applications and interviews. Without such an answer, work history can be partial. Never infer No from a missing record alone. If still unknown, leave blank and ask via forPerson if required.`,
         ]
       : []),
     ...(input.earlierQuestionAnswers?.some(
@@ -431,6 +447,30 @@ function sanitizeApplicationRecordUrls<
     ...rest,
     ...(url !== undefined ? { url } : {}),
     applyUrl,
+    ...(record.reviewPageUrl
+      ? {
+          reviewPageUrl: sanitizeRecordedUrl(record.reviewPageUrl) ?? undefined,
+        }
+      : {}),
+    ...(record.sightings
+      ? {
+          sightings: record.sightings.flatMap((sighting) => {
+            const url = sanitizeRecordedUrl(sighting.url);
+            const applyUrl = sanitizeRecordedUrl(sighting.applyUrl);
+            return url || applyUrl
+              ? [{ ...(url ? { url } : {}), ...(applyUrl ? { applyUrl } : {}) }]
+              : [];
+          }),
+        }
+      : {}),
+    ...(record.sendForms
+      ? {
+          sendForms: record.sendForms.map(({ pageUrl, ...form }) => {
+            const safe = sanitizeRecordedUrl(pageUrl);
+            return safe ? { ...form, pageUrl: safe } : form;
+          }),
+        }
+      : {}),
     ...(record.recordedUrls !== undefined
       ? recordedUrls?.length
         ? { recordedUrls }
@@ -450,15 +490,36 @@ function firstPathSegment(url: string | null | undefined): string | null {
   return segment ? segment.toLowerCase() : null;
 }
 
-function recordUrls(application: SanitizedHistoryApplication): string[] {
-  return [
-    application.applyUrl,
-    application.url,
-    ...(application.recordedUrls ?? []),
-    ...(application.submissionOutcome?.evidence.map(
-      (item) => `${item.destination.origin}${item.destination.safePath}`,
-    ) ?? []),
-  ].filter((value): value is string => Boolean(value));
+// Keep the provenance of each address. Two board listings can lead to
+// the same intake, and a receipt can name a different destination again.
+function recordAddresses(application: SanitizedHistoryApplication) {
+  const addresses = new Map<string, Set<string>>();
+  const add = (kind: string, url?: string | null) => {
+    if (!url) return;
+    const kinds = addresses.get(url) ?? new Set<string>();
+    kinds.add(kind);
+    addresses.set(url, kinds);
+  };
+  add("form", application.applyUrl);
+  add("listing", application.url);
+  for (const sighting of application.sightings ?? []) {
+    add("listing", sighting.url);
+    add("form", sighting.applyUrl);
+  }
+  add("review", application.reviewPageUrl);
+  for (const form of application.sendForms ?? []) add("prePress", form.pageUrl);
+  for (const url of application.recordedUrls ?? []) add("recorded", url);
+  for (const outcome of [
+    application.submissionOutcome,
+    ...(application.otherSendOutcomes ?? []),
+  ]) {
+    for (const { destination } of outcome?.evidence ?? [])
+      add(
+        "receipt",
+        sanitizeRecordedUrl(destination.origin + destination.safePath),
+      );
+  }
+  return addresses;
 }
 
 function compactUnrelatedApplication(
@@ -519,6 +580,8 @@ function modelHistory(
   relatedPostings: ApplyAnswerSources["relatedPostings"],
   applicationRecordId: string | undefined,
   startingUrl: string | undefined,
+  observedUrl: string | undefined,
+  profile: ApplyAnswerSources["profile"],
 ) {
   // Keep the full history for these saved jobs even when the employer
   // was recorded under different wording in an earlier application.
@@ -555,17 +618,34 @@ function modelHistory(
     else nonCurrent.push(record);
   }
 
-  // Detect origins/tenants shared by multiple distinct employers (order-
-  // independently, including the target company) so shared ATS hosts never
-  // leak records across employers.
+  // An address can match across employer labels. A shared host or tenant
+  // alone doesn't establish that connection.
   const targetCompany = currentApplication?.company ?? posting.company;
-  const targetUrls = [
+  const targetAddresses = currentApplication
+    ? recordAddresses(currentApplication)
+    : new Map<string, Set<string>>();
+  for (const url of [
     sanitizeRecordedUrl(startingUrl),
-    currentApplication?.applyUrl,
-    currentApplication?.url,
-  ].filter((value): value is string => Boolean(value));
-  const companiesByOrigin = new Map<string, string[]>();
-  const companiesByTenant = new Map<string, string[]>();
+    sanitizeRecordedUrl(observedUrl),
+  ]) {
+    if (url && !targetAddresses.has(url))
+      targetAddresses.set(url, new Set(["openPage"]));
+  }
+  const targetUrls = [...targetAddresses.keys()];
+  const targetKeys = new Map<string, Set<string>>();
+  for (const [url, kinds] of targetAddresses) {
+    const key = normalizedUrlKey(url);
+    if (key)
+      targetKeys.set(key, new Set([...(targetKeys.get(key) ?? []), ...kinds]));
+  }
+  const addresses = new Map(
+    nonCurrent.map((app) => [app.id, recordAddresses(app)]),
+  );
+  const recordUrls = (app: SanitizedHistoryApplication) => [
+    ...addresses.get(app.id)!.keys(),
+  ];
+  const companiesByOrigin = new Map<string, Set<string>>();
+  const companiesByTenant = new Map<string, Set<string>>();
   const registerOriginCompany = (
     company: string | null | undefined,
     urls: readonly string[],
@@ -577,51 +657,60 @@ function modelHistory(
       if (!origin) continue;
       let originCompanies = companiesByOrigin.get(origin);
       if (!originCompanies) {
-        originCompanies = [];
+        originCompanies = new Set();
         companiesByOrigin.set(origin, originCompanies);
       }
-      originCompanies.push(trimmed);
+      originCompanies.add(trimmed);
       const segment = firstPathSegment(url);
       if (segment) {
         const tenantKey = `${origin}/${segment}`;
         let tenantCompanies = companiesByTenant.get(tenantKey);
         if (!tenantCompanies) {
-          tenantCompanies = [];
+          tenantCompanies = new Set();
           companiesByTenant.set(tenantKey, tenantCompanies);
         }
-        tenantCompanies.push(trimmed);
+        tenantCompanies.add(trimmed);
       }
     }
   };
   registerOriginCompany(targetCompany, targetUrls);
-  for (const app of [
-    ...(currentApplication ? [currentApplication] : []),
-    ...nonCurrent,
-  ]) {
+  for (const app of nonCurrent)
     registerOriginCompany(app.company, recordUrls(app));
-  }
 
-  const targetNormalizedUrls = new Set(
-    targetUrls.map(normalizedUrlKey).filter((v): v is string => Boolean(v)),
-  );
   const targetSingleEmployerOrigins = new Set<string>();
   const targetTenantKeys = new Set<string>();
   for (const url of targetUrls) {
     const origin = urlOrigin(url);
     if (!origin) continue;
-    if (!hasMultipleEmployers(companiesByOrigin.get(origin) ?? [])) {
+    if (!hasMultipleEmployers([...(companiesByOrigin.get(origin) ?? [])])) {
       targetSingleEmployerOrigins.add(origin);
     } else {
       const segment = firstPathSegment(url);
       if (segment) {
         const tenantKey = `${origin}/${segment}`;
-        if (!hasMultipleEmployers(companiesByTenant.get(tenantKey) ?? [])) {
+        if (
+          !hasMultipleEmployers([...(companiesByTenant.get(tenantKey) ?? [])])
+        ) {
           targetTenantKeys.add(tenantKey);
         }
       }
     }
   }
 
+  const matches = new Map(
+    nonCurrent.map((app) => [
+      app.id,
+      [...addresses.get(app.id)!].flatMap(([url, previous]) => {
+        const key = normalizedUrlKey(url);
+        const current = key && targetKeys.get(key);
+        return current
+          ? [{ url, current: [...current], previous: [...previous] }]
+          : [];
+      }),
+    ]),
+  );
+  const sharesAddress = (record: SanitizedHistoryApplication) =>
+    Boolean(matches.get(record.id)?.length);
   const isRelevantApplication = (
     record: (typeof nonCurrent)[number],
   ): boolean => {
@@ -633,12 +722,11 @@ function modelHistory(
       return true;
     }
     if (isSameEmployer(record.company, targetCompany)) return true;
+    if (sharesAddress(record)) return true;
     if (employersKnownAndIncompatible(record.company, targetCompany)) {
       return false;
     }
     for (const url of recordUrls(record)) {
-      const normalized = normalizedUrlKey(url);
-      if (normalized && targetNormalizedUrls.has(normalized)) return true;
       const origin = urlOrigin(url);
       if (origin && targetSingleEmployerOrigins.has(origin)) return true;
       const segment = firstPathSegment(url);
@@ -659,9 +747,17 @@ function modelHistory(
   // Keep complete/partial history blocks employer-independent so the prompt
   // prefix cache stays stable across employers, while bounding Turn-1 size to
   // the most recent blocks and compacting non-employer fields.
+  const totalCompleteBlocks = Math.floor(
+    compactRecentRecords.length / HISTORY_ROWS_PER_BLOCK,
+  );
+  const firstKeptBlock = Math.max(
+    0,
+    totalCompleteBlocks - MAX_COMPLETE_UNRELATED_BLOCKS,
+  );
+  const omittedCount = firstKeptBlock * HISTORY_ROWS_PER_BLOCK;
   const allRecentBlocks: string[] = [];
   for (
-    let i = 0;
+    let i = omittedCount;
     i < compactRecentRecords.length;
     i += HISTORY_ROWS_PER_BLOCK
   ) {
@@ -672,14 +768,6 @@ function modelHistory(
         ),
     );
   }
-  const totalCompleteBlocks = Math.floor(
-    compactRecentRecords.length / HISTORY_ROWS_PER_BLOCK,
-  );
-  const firstKeptBlock = Math.max(
-    0,
-    totalCompleteBlocks - MAX_COMPLETE_UNRELATED_BLOCKS,
-  );
-  const omittedCount = firstKeptBlock * HISTORY_ROWS_PER_BLOCK;
   const omittedApplications = compactRecentRecords.slice(0, omittedCount);
 
   const remainingTracker = [...tracker.values()];
@@ -722,28 +810,26 @@ function modelHistory(
   const targetTitleKey = normalizeJobTitle(
     currentApplication?.title ?? posting.title,
   );
-  const sharesAddress = (record: SanitizedHistoryApplication) =>
-    recordUrls(record).some((url) => {
-      const normalized = normalizedUrlKey(url);
-      return Boolean(normalized && targetNormalizedUrls.has(normalized));
-    });
   // An earlier form may have been reached via a different board or redirect.
   // A shared address is evidence to inspect, not a requisition identifier.
-  const unresolvedPriorSends = nonCurrent.flatMap((record) => {
-    const outcome = record.submissionOutcome?.outcome;
+  const unresolvedPriorSends = sameEmployerApplications.flatMap((record) => {
+    const uncertain = [
+      record.submissionOutcome,
+      ...(record.otherSendOutcomes ?? []),
+    ].find((receipt) => receipt?.outcome === "outcome_uncertain");
     if (
-      outcome ? outcome !== "outcome_uncertain" : record.state !== "uncertain"
+      !uncertain &&
+      (record.submissionOutcome || record.state !== "uncertain")
     )
       return [];
     const samePostingUrl = sharesAddress(record);
-    if (!samePostingUrl && !isRelevantApplication(record)) return [];
     const sharedPostingNumber = sharedPostingNumbers.get(record.jobId);
     return [
       {
         applicationId: record.id,
         company: record.company,
         title: record.title,
-        attemptedAt: record.submissionOutcome?.attemptedAt ?? null,
+        attemptedAt: uncertain?.attemptedAt ?? null,
         samePostingUrl,
         ...(sharedPostingNumber ? { sharedPostingNumber } : {}),
         urls: [...new Set(recordUrls(record))],
@@ -751,26 +837,30 @@ function modelHistory(
     ];
   });
   const alreadySentToEmployer = sameEmployerApplications
-    .filter(
-      (record) =>
-        (record.state === "submitted" ||
-          record.submissionOutcome?.outcome === "submitted") &&
-        !employersKnownAndIncompatible(record.company, targetCompany),
-    )
-    .map((record) => {
-      const employerCompatible =
-        isSameEmployer(record.company, targetCompany) ||
-        (employerTokens(record.company).length === 0 &&
-          employerTokens(targetCompany).length === 0);
-      const samePostingUrl = employerCompatible && sharesAddress(record);
+    .flatMap((record) => {
+      const confirmed = [
+        record.submissionOutcome,
+        ...(record.otherSendOutcomes ?? []),
+      ].find((receipt) => receipt?.outcome === "submitted");
+      if (
+        !confirmed &&
+        (record.submissionOutcome || record.state !== "submitted")
+      )
+        return [];
+      if (
+        employersKnownAndIncompatible(record.company, targetCompany) &&
+        !sharesAddress(record)
+      )
+        return [];
+      const samePostingUrl = sharesAddress(record);
       const sharedPostingNumber = sharedPostingNumbers.get(record.jobId);
       return {
         applicationId: record.id,
         title: record.title,
         submittedAt:
           record.submittedAt ??
-          record.submissionOutcome?.verifiedAt ??
-          record.submissionOutcome?.attemptedAt ??
+          confirmed?.verifiedAt ??
+          confirmed?.attemptedAt ??
           null,
         sameTitle:
           targetTitleKey.length > 0 &&
@@ -790,8 +880,22 @@ function modelHistory(
       return left.applicationId - right.applicationId;
     });
 
+  const identity = buildCanonicalProfileIdentity(profile);
+  const formChoices = (choices: SanitizedHistoryApplication["reviewChoices"]) =>
+    choices?.filter(
+      ({ answer }) => !isCanonicalProfileIdentityValue(answer, identity),
+    );
+  const withChoices = (record: SanitizedHistoryApplication) => ({
+    ...record,
+    ...(matches.has(record.id) ? { matchingUrls: matches.get(record.id) } : {}),
+    reviewChoices: formChoices(record.reviewChoices),
+    sendForms: record.sendForms?.map((form) => ({
+      ...form,
+      choices: formChoices(form.choices),
+    })),
+  });
   const sameEmployerHistory = [
-    ...sameEmployerApplications,
+    ...sameEmployerApplications.map(withChoices),
     ...sameEmployerTracker,
   ];
   const unrelatedHistorySummary =
@@ -802,8 +906,9 @@ function modelHistory(
                 omittedApplications: omittedCount,
                 omittedSubmittedApplications: omittedApplications.filter(
                   (entry) =>
-                    entry.state === "submitted" ||
-                    entry.submissionOutcome?.outcome === "submitted",
+                    entry.submissionOutcome
+                      ? entry.submissionOutcome.outcome === "submitted"
+                      : entry.state === "submitted",
                 ).length,
                 earliestOmittedUpdatedAt: omittedApplications[0]?.updatedAt,
                 latestOmittedUpdatedAt: omittedApplications.at(-1)?.updatedAt,
@@ -817,11 +922,16 @@ function modelHistory(
       : undefined;
 
   return {
-    completeBlocks: allRecentBlocks.slice(firstKeptBlock, totalCompleteBlocks),
-    partialBlock: allRecentBlocks[totalCompleteBlocks],
+    completeBlocks: allRecentBlocks.slice(
+      0,
+      totalCompleteBlocks - firstKeptBlock,
+    ),
+    partialBlock: allRecentBlocks[totalCompleteBlocks - firstKeptBlock],
     alreadySentToEmployer,
     unresolvedPriorSends,
-    currentApplication,
+    currentApplication: currentApplication
+      ? withChoices(currentApplication)
+      : currentApplication,
     sameEmployerHistory,
     otherTrackerHistory: keptUnrelatedTracker,
     unrelatedHistorySummary,
@@ -834,6 +944,7 @@ export function applicationModelFactsMessages(
   applicationRecordId?: string,
   openNeedsYouQuestions?: ApplyAgentConfig["openNeedsYouQuestions"],
   startingUrl?: string,
+  observedUrl?: string,
 ) {
   const reusableAnswers: ApplyAnswerSources["reusableAnswers"][number][] = [];
   const applicationAnswers: typeof reusableAnswers = [];
@@ -853,6 +964,8 @@ export function applicationModelFactsMessages(
     sources.relatedPostings,
     applicationRecordId,
     startingUrl,
+    observedUrl,
+    sources.profile,
   );
   const jobFacts = {
     ...applicationJobFacts(sources, { payDisclosed }),
@@ -870,7 +983,7 @@ export function applicationModelFactsMessages(
   };
   return {
     owner:
-      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer). Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. label says what each fact is; scope, when present, says where it holds, so use the fact only within that scope. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection. Within a passage focused on one employer, name it once naturally rather than repeating it on every sentence; whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
+      'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer). Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence, including an explicit rule in standingFacts that covers this case. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. label says what each fact is; scope, when present, says where it holds, so use the fact only within that scope. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection. Within a passage focused on one employer, name it once naturally rather than repeating it on every sentence; whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
       serializeApplicationData(ownerFacts),
     completeHistory: history.completeBlocks,
     partialHistory: history.partialBlock,

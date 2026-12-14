@@ -12,6 +12,7 @@ import {
   type ReplyCheckFinding,
   type ReplyCheckOutcome,
   type TrackerEvent,
+  type TrackerEventAtPrecision,
   type TrackerStatus,
   type TrackerStatusSource,
 } from "@nestor/contracts";
@@ -49,6 +50,7 @@ export interface ReplyCheckTrackedApplication {
   statusSource: TrackerStatusSource;
   appliedAt: string | null;
   statusAt: string;
+  statusAtPrecision?: TrackerEventAtPrecision;
   manualStatusAt: string | null;
   archivedAt: string | null;
   events: readonly TrackerEvent[];
@@ -105,7 +107,7 @@ Safety and read-only rules:
 How to inspect and match mail:
 - Use the signed-in account for the candidate email. Verify the active identity from the mailbox and signedInMailboxAccounts. If an account switch is needed, use its already signed-in address. If you can only access someone else's inbox, report unavailable without reading messages.
 - The mailbox may be any webmail (Gmail, Outlook, Yahoo, Proton, Fastmail, iCloud, Zoho, a work or school webmail, or another). Use that mailbox's own search box and search syntax. knownWebmail lists entry points you may navigate to when the opened mailbox is not the candidate's.
-- Read only what is new. lastCompletedCheckAt is when the last check of every sent application started (null if none has finished), each application's lastMailboxEventDate is the newest mailbox event already recorded for it, and appliedDate is when it was sent. Scope searches to the window that can hold unseen mail, for example Gmail's after:YYYY/MM/DD or newer_than:7d, or the equivalent date filter in other webmail, starting a day or two before lastCompletedCheckAt to cover time zones and late delivery. Search further back only for roles with no recorded mailbox event, or when the person's mail suggests something earlier was missed.
+- Read only what is new. lastCompletedCheckAt is when the last check of every sent application started (null if none has finished), each application's lastMailboxEventDate is its most recent known mail date (null if none is known), and appliedDate is when it was sent. Scope searches to the window that can hold unseen mail, for example Gmail's after:YYYY/MM/DD or newer_than:7d, or the equivalent date filter in other webmail, starting a day or two before lastCompletedCheckAt to cover time zones and late delivery. Search further back only for roles with no known mail date, or when the person's mail suggests something earlier was missed.
 - Use the inbox list and search results first: sender, subject, date and preview snippets usually tell you which messages matter. Open a thread only when its row looks relevant and you need its details (role title, requisition ID, date/time, meeting platform/location, whether an interview was rescheduled or cancelled). Use was_message_processed to skip messages an earlier check already handled.
 - Employers often write through an applicant tracking system, a recruiting agency, or a legal entity whose name differs from the brand (for example "via Greenhouse", Workday, Lever, Ashby, SmartRecruiters, iCIMS, Teamtailor, a no-reply or do-not-reply address, or "Acme Holdings Ltd" for "Acme"). Automated and no-reply messages count fully when they communicate a real status change: a rejection, an interview or scheduling request, an assessment or take-home, an offer, or a request for more information. Ignore only messages that merely acknowledge submission ("Thank you for applying", "We received your application") with no status change, plus newsletters, job alerts, marketing, verification codes, security alerts, and personal or unrelated emails.
 - Match an email to a specific jobId ONLY when you have clear evidence it is about that tracked role.
@@ -678,11 +680,11 @@ function createReadOnlyMailboxTools(
   };
 }
 
-/** Newest mailbox-recorded event for a role, so repeat checks can start there. */
+/** A check time alone says nothing about when the last message arrived. */
 function latestMailboxEventAt(app: ReplyCheckTrackedApplication): string | null {
   let latest: { ms: number; iso: string } | null = null;
   for (const event of app.events) {
-    if (event.source !== "mailbox") continue;
+    if (event.source !== "mailbox" || event.atPrecision === "unknown") continue;
     const ms = Date.parse(event.at);
     if (Number.isFinite(ms) && (!latest || ms > latest.ms)) {
       latest = { ms, iso: event.at };
@@ -701,7 +703,7 @@ function createReplyApplicationTool(
       type: "function",
       function: {
         name: "read_reply_applications",
-        description: "Get application and event history for any job IDs in trackedApplications, including all roles that could match a reply.",
+        description: "Get application and event history for any job IDs in trackedApplications, including all roles that could match a reply. For statusAtPrecision and event atPrecision, 'day' means only the calendar day in timeZone is known. With 'unknown', statusAt or at is only when Nestor recorded the update. The employer's timing is unknown.",
         parameters: {
           type: "object",
           properties: { jobIds: { type: "array", items: { type: "integer" } } },
@@ -724,6 +726,7 @@ function createReplyApplicationTool(
         statusSource: app.statusSource,
         appliedAt: app.appliedAt,
         statusAt: app.statusAt,
+        statusAtPrecision: app.statusAtPrecision,
         manualStatusAt: app.manualStatusAt,
         archived: app.archivedAt !== null,
         existingEvents: app.events.map((event) => ({
@@ -736,6 +739,7 @@ function createReplyApplicationTool(
           place: event.place,
           source: event.source ?? "manual",
           editedByPerson: Boolean(event.editedAt),
+          ...(event.atPrecision ? { atPrecision: event.atPrecision } : {}),
         })),
       }));
       return Promise.resolve<AgentLoopToolOutcome>({
@@ -902,7 +906,11 @@ function createFinishReplyCheckTool(
                   messageRef: {
                     type: "object",
                     properties: {
-                      messageDate: nonBlank,
+                      messageDate: {
+                        ...nonBlank,
+                        description:
+                          "When the message arrived: ISO-8601 with offset when the mailbox shows a time, else the calendar date as YYYY-MM-DD. Only a time or date the mailbox shows; the tracker records a date-only message on that day without a time.",
+                      },
                       subjectKey: nonBlank,
                     },
                     required: ["messageDate", "subjectKey"],

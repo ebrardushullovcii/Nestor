@@ -160,6 +160,9 @@ export interface AgentApplicationPreparationInput {
   >[0]["priorUncertainSendIds"];
   receiptOnly?: Parameters<typeof runApplyAgent>[0]["receiptOnly"];
   priorWaitingSend?: Parameters<typeof runApplyAgent>[0]["priorWaitingSend"];
+  readApplicationHistory?: Parameters<
+    typeof runApplyAgent
+  >[0]["readApplicationHistory"];
   readPriorSiteSendOutcomes?: Parameters<
     typeof runApplyAgent
   >[0]["readPriorSiteSendOutcomes"];
@@ -269,26 +272,6 @@ export function resumeDocumentLabel(
         ? `${RESUME_LEVEL_NAME[artifact.level]} resume for this job`
         : "resume for this job";
   return `Your CV (${file}, ${artifact.approvedAt ? "approved" : "not marked approved"})`;
-}
-
-/**
- * Guidance for applications carrying a job-specific tailored PDF so multi-step
- * account-profile portals (like YC Work at a Startup) attach or replace the
- * portal resume with the tailored PDF instead of submitting with an empty or
- * stale profile CV. Advisory only — never a blocking gate (ADR 0079).
- */
-export function tailoredResumeUploadInstruction(
-  artifact: ApplyPreparationInput["resumeArtifact"],
-): string | null {
-  if (artifact.source === "original_upload") {
-    return null;
-  }
-  const approvalLabel = artifact.approvedAt ? "approved" : "selected";
-  const levelLabel = artifact.level
-    ? `${RESUME_LEVEL_NAME[artifact.level].toLowerCase()} `
-    : "";
-  const docId = `document_resume_${artifact.id}`;
-  return `Tailored resume PDF ready (${approvalLabel} ${levelLabel}resume: "${artifact.fileName}", documentId: ${docId}). Whenever this application or a multi-step account-profile wizard (such as YC Work at a Startup or similar account-based portals) offers a resume upload or replacement step, upload or replace with ${docId} ("${artifact.fileName}") — including updating an existing signed-in account's profile resume when the final Apply step sends from the account profile without a separate file input, rather than submitting with no upload or a stale profile CV. Confirm the uploaded filename is retained before submitting. If the portal truly offers no resume upload or replacement control anywhere in the flow, continue without inventing a blocker and record accurately in submit_application (savedResume) and finish notes that no upload control was offered and which saved portal resume (if any) was used.`;
 }
 
 /** Standalone setup and Apply use the same original. Loading is deferred
@@ -741,16 +724,7 @@ export async function runAgentApplicationPreparation(
     executionInput.job.id,
     input.applicationRecordId,
   );
-  const tailoredResumeGuidance = input.receiptOnly
-    ? null
-    : tailoredResumeUploadInstruction(executionInput.resumeArtifact);
-  const applicationInstructions = [
-    ...(executionInput.instructions ?? []),
-    ...(tailoredResumeGuidance &&
-    !(executionInput.instructions ?? []).includes(tailoredResumeGuidance)
-      ? [tailoredResumeGuidance]
-      : []),
-  ];
+  const applicationInstructions = executionInput.instructions ?? [];
   const outcome = await runApplyAgentSafely(input, {
     hands,
     ...(input.recordSendOutcome
@@ -798,6 +772,7 @@ export async function runAgentApplicationPreparation(
       : {}),
     ...(input.receiptOnly ? { receiptOnly: true } : {}),
     priorWaitingSend: input.priorWaitingSend,
+    readApplicationHistory: input.readApplicationHistory,
     readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
     saveAttemptProgress: input.saveAttemptProgress,
     siteProfile: input.siteProfile,
@@ -855,7 +830,13 @@ export async function runAgentApplicationPreparation(
         ? { siteQuotaCooldown: input.siteQuotaCooldown }
         : {}),
       reusableAnswers: input.reusableAnswers ?? [],
-      documents: toApplyDocuments(executionInput, input.siteProfile?.original),
+      // A direct listing can lead to a shared profile even when the board
+      // has not yet been saved as a source. Keep the original available.
+      documents: toApplyDocuments(
+        executionInput,
+        input.siteProfile?.original ??
+          originalProfileResume(executionInput.profile.baseResume),
+      ),
     },
     application: {
       jobId: executionInput.job.id,
@@ -1237,6 +1218,7 @@ export function createApplyFormPreparer(input: {
   priorUncertainSendIds?: AgentApplicationPreparationInput["priorUncertainSendIds"];
   receiptOnly?: AgentApplicationPreparationInput["receiptOnly"];
   priorWaitingSend?: AgentApplicationPreparationInput["priorWaitingSend"];
+  readApplicationHistory?: AgentApplicationPreparationInput["readApplicationHistory"];
   readPriorSiteSendOutcomes?: AgentApplicationPreparationInput["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: AgentApplicationPreparationInput["saveAttemptProgress"];
   siteProfile?: AgentApplicationPreparationInput["siteProfile"];
@@ -1362,6 +1344,7 @@ export function createApplyFormPreparer(input: {
             : {}),
           ...(input.receiptOnly ? { receiptOnly: true } : {}),
           priorWaitingSend: input.priorWaitingSend,
+          readApplicationHistory: input.readApplicationHistory,
           readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
           saveAttemptProgress: input.saveAttemptProgress,
           siteProfile: input.siteProfile,

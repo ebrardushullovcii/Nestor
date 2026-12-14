@@ -99,12 +99,11 @@ describe("createApplySystemPrompt", () => {
         save: () => true,
       },
     });
-    expect(board).toContain(
-      "When the Apply step has its own file upload, upload only the original CV to the shared profile and reserve the job-specific file for this application",
-    );
-    expect(board).toContain(
-      "when the Apply step has no separate file input, upload or replace the portal profile's resume with this job's tailored PDF instead of submitting with an empty or stale profile CV",
-    );
+    for (const prompt of [ordinary, board]) {
+      expect(prompt).toContain("use only the original CV, even when Apply sends that profile without a separate upload");
+      expect(prompt).toContain("For an attachment or choice limited to this application, use the selected job resume");
+      expect(prompt).toContain("Omit it for a new application upload or unclear reuse");
+    }
     expect(board).toContain("record_site_profile");
     expect(board).toContain("savedResume in submit_application");
   });
@@ -453,9 +452,20 @@ describe("createApplySystemPrompt", () => {
       expect(enabled).toContain(
         "Accept enabled declarations without asking again",
       );
-      expect(enabled).toContain(
-        "marketing covers recruitment/talent-pool opt-ins",
-      );
+      const task = taskConfig(mode);
+      task.authority.preApprovedAttestationKinds =
+        config.authority.preApprovedAttestationKinds;
+      for (const message of [enabled, createApplyUserPrompt(task)]) {
+        expect(message).toContain("Future-use consent ON");
+        expect(message).toContain(
+          "Allow contact and data storage for future roles, including stated periods. Matching saved answers take priority",
+        );
+        expect(message).not.toContain("Future-use consent NOT pre-approved");
+      }
+      const instructions = createApplyUserPrompt(task);
+      expect(instructions).toContain("A saved refusal overrides it for matching terms");
+      expect(instructions).toContain("Use the permission for other periods without asking");
+      expect(instructions).not.toContain("needs its own decision");
       expect(enabled).toContain(
         "Ask only for separate commitments outside them",
       );
@@ -466,22 +476,41 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain(
         "terms cover required agreements including arbitration and required privacy for this application",
       );
-      expect(prompt).toContain(
-        "marketing covers recruitment/talent-pool opt-ins and future-role data retention",
-      );
+      expect(prompt).toContain("Future-use consent NOT pre-approved");
+      expect(prompt).not.toContain("Allow contact and data storage");
       const task = createApplyUserPrompt(taskConfig(mode));
       expect(task).toContain(
         "A privacy notice that must be acknowledged to process this application follows the privacy and terms settings.",
       );
       expect(task).toContain(
-        "Consent to keep the person's data beyond this application (a talent pool, future roles, marketing, or storage for a stated period such as 720 days or two years) is a separate choice those settings never cover",
+        "Those settings alone never cover keeping data for future roles",
       );
-      expect(task).toContain(
-        "only an enabled marketing or future-role contact declaration or a confirmed saved answer covers it",
-      );
+      expect(task).toContain("Future-use consent NOT pre-approved");
+      expect(task).toContain("Use a matching confirmed answer");
+      expect(task).toContain("Leave required choices blank until answered");
+      expect(task).not.toContain("Allow contact and data storage");
       expect(task).toContain(
         "leave it unchecked or choose its decline option when optional, and ask once via forPerson when required",
       );
+      expect(task).toContain(
+        "Default to global across employers for matching terms only",
+      );
+      expect(task).toContain(
+        "A different duration, purpose, start or recipient needs its own decision",
+      );
+      expect(task).toContain(
+        "Missing funding history or an unlisted skill level is unknown",
+      );
+      expect(task).toContain(
+        "use their rule for omissions only within that scope",
+      );
+      expect(task).toContain("answer No for unlisted past employment covers new employer names too");
+      expect(task).toContain(
+        "ensure the selected label and the explanation agree",
+      );
+      expect(task).toContain("a skill mention alone gives no self-rating");
+      expect(task).toContain("Read the posting and linked employer information yourself");
+      expect(task).toContain("collecting the required ones on this page together");
       // A receipt check fills nothing, so it carries no form rules.
       const receipt = createApplyUserPrompt({
         ...taskConfig(mode),
@@ -500,7 +529,7 @@ describe("createApplySystemPrompt", () => {
       expect(task).toContain(LANGUAGE_REQUIREMENT_RULE);
     });
 
-    it("enforces unified candidate voice and portal profile tailored PDF upload in the task prompt without growing the system prompt", () => {
+    it("distinguishes shared and application-only documents and uses a unified candidate voice in the task prompt without growing the system prompt", () => {
       const task = createApplyUserPrompt(taskConfig(mode));
       expect(task).toContain("unified candidate voice");
       expect(task).toContain(
@@ -508,18 +537,15 @@ describe("createApplySystemPrompt", () => {
       );
       expect(task).toContain("never mention tailoring, tailoring modes, or skill extensions");
       expect(task).toContain("verbatim copy-paste of multi-metric resume bullets");
-      expect(task).toContain(
-        "when the Apply step has no separate file input and sends the portal profile's resume",
-      );
-      expect(task).toContain(
-        "upload or replace the portal profile's resume with this job's tailored PDF instead of reserving it and submitting with an empty or stale profile CV",
-      );
+      expect(task).toContain("Never make a job-specific file the shared default");
+      expect(task).toContain("Do not claim a PDF was sent without evidence");
+      expect(task).not.toContain("YC Work at a Startup");
       const receipt = createApplyUserPrompt({
         ...taskConfig(mode),
         receiptOnly: true,
       });
       expect(receipt).not.toContain("unified candidate voice");
-      expect(receipt).not.toContain("Account-profile portals:");
+      expect(receipt).not.toContain("Never make a job-specific file the shared default");
     });
 
     it("requires evidence before an own-browser handoff and reports only completed work", () => {

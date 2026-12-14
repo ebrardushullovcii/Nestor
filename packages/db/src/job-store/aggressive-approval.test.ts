@@ -268,7 +268,7 @@ describe("Aggressive exact-draft approval eligibility in job store", () => {
   });
 
   it("keeps needs_approval status and bulk recovery intact after Aggressive approval stop and filtered counts", () => {
-    const { store, resumes, applications, addShortlisted, makeDraft } =
+    const { resumes, applications, addShortlisted, makeDraft } =
       setupStore();
     const aggId = addShortlisted("Aggressive Stopped Role", 20);
     const tailoredId = addShortlisted("Tailored Ready Role", 21);

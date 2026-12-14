@@ -812,9 +812,9 @@ test.each([
     );
     expect(prompt).toContain("Job Board/Online Job Board/Other");
     expect(prompt).toContain(
-      "Answer skill, technology, and experience questions consistently with attachedResume",
+      "Match skill and experience answers to Profile and attachedResume",
     );
-    expect(prompt).toContain("never contradict the submitted resume");
+    expect(prompt).toContain("confirmed facts take precedence over a tailored draft");
     expect(prompt).toContain(
       "clear unsupported earlier automated values via action history",
     );
@@ -971,7 +971,7 @@ test.each([
       "Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers",
     );
     expect(prompt).toContain(
-      "Answer skill, technology, and experience questions consistently with attachedResume",
+      "Match skill and experience answers to Profile and attachedResume",
     );
     expect(prompt).toContain(
       "Compute tech/remote tenure only from dated roles",
@@ -981,6 +981,51 @@ test.each([
     );
   },
 );
+
+test("finish preserves the model's eligibility and role scope for single and grouped fields", async () => {
+  const controls = ["Hiring support", "Permit", "Details"].map(
+    (label, index) => ({
+      ...nameControl(),
+      index,
+      label,
+      value: "",
+    }),
+  );
+  const result = await runApplyAgent(
+    config(page({ controls })),
+    model([
+      {
+        name: "finish",
+        args: {
+          reason: "Missing employment eligibility facts",
+          forPerson: [
+            {
+              ref: "c0",
+              eligibilityKind: "visa_sponsorship",
+              eligibilityCountry: "DE",
+            },
+            {
+              refs: ["c1", "c2"],
+              question: "Does your permit allow these hours?",
+              eligibilityKind: "work_authorization",
+              eligibilityCountry: "GB",
+              roleSpecific: true,
+            },
+          ],
+        },
+      },
+      done,
+    ]),
+  );
+  expect(result.pauses[0]?.questions).toMatchObject([
+    { kind: "visa_sponsorship", eligibilityCountry: "DE" },
+    {
+      kind: "work_authorization",
+      eligibilityCountry: "GB",
+      roleSpecific: true,
+    },
+  ]);
+});
 
 test("an open shared Needs you question is shown with its bindings and can be linked by a live ref", async () => {
   const prompt = "Can you do the coding exercise without assistance?";
@@ -3242,7 +3287,7 @@ test.each([
       "stop retrying/refilling wiped fields immediately",
       "Job Board/Online Job Board/Other over unrelated boards",
       "ask only for missing commitments",
-      "Replace carried-over resumes with the selected one",
+      "For this application only, replace stale attachments with the selected resume",
       "skip finishWhenReady/Send if the selected CV is missing after repeated failures",
       "selected resume path, and copyable Answer sheet",
       "finish with alreadyApplied",

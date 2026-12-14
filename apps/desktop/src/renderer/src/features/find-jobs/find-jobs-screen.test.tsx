@@ -358,7 +358,40 @@ it("requests an open job outside the filtered list and clears fit priority when 
   expect(fitViews.at(-1)?.[0]).toBe(id);
 });
 
-it("keeps the rows, summary and open job drawn while another fit floor loads", async () => {
+it("keeps Clear filter visible through every render when the next fit floor is also empty", async () => {
+  pastSearch();
+  const frames: boolean[] = [];
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <Profiler
+          id="zero-results"
+          onRender={() => frames.push(Boolean(screen.queryByText("Clear filter")))}
+        >
+          <FindJobsScreen />
+        </Profiler>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.change(await screen.findByLabelText("Filter jobs"), {
+    target: { value: "no-such-role-429" },
+  });
+  const clear = await screen.findByRole("button", { name: "Clear filter" });
+  const strong = screen.getByRole("button", { name: "Strong" });
+  frames.length = 0;
+  fireEvent.click(strong);
+  await waitFor(() => {
+    expect(strong.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[data-list-summary][aria-busy="true"]')).toBeNull();
+  });
+  expect(frames.length).toBeGreaterThan(0);
+  expect(frames.every(Boolean)).toBe(true);
+  expect(clear.isConnected).toBe(true);
+  fireEvent.click(clear);
+  expect(screen.getByLabelText<HTMLInputElement>("Filter jobs").value).toBe("");
+});
+
+it("keeps the pressed fit, summary and rows together on every render through rapid switches", async () => {
   pastSearch();
   const strong = ids[0]!;
   // One job under the Good+ floor, so the summary names the floor.
@@ -371,17 +404,21 @@ it("keeps the rows, summary and open job drawn while another fit floor loads", a
     run: (name: string, input: unknown) => Promise<unknown>;
   };
   const run = jobs.run.bind(jobs);
-  let release: (() => void) | null = null;
+  const releases: (() => void)[] = [];
   let holdReads = false;
   Object.assign(jobs, {
     run: (name: string, input: unknown) =>
       name === "list_jobs" && holdReads
         ? new Promise((resolve) => {
-            release = () => resolve(run(name, input));
+            releases.push(() => resolve(run(name, input)));
           })
         : run(name, input),
   });
   const frame = () => ({
+    pressed: Array.from(
+      document.querySelectorAll('[data-find-jobs-fit-floor] [aria-pressed="true"]'),
+      (button) => button.textContent,
+    ),
     rows: document.querySelectorAll("[data-list-row-id]").length,
     summary:
       document.querySelector("[data-list-summary] [data-list-scope]")
@@ -403,13 +440,17 @@ it("keeps the rows, summary and open job drawn while another fit floor loads", a
     expect(frame().summary).toBe("3 of 4 jobs · 1 below good fit · Show all");
     expect(openTitle()).toBe(store.getJob(strong)!.title);
   });
+  const good = screen.getByRole("button", { name: "Good+" });
+  const strongButton = screen.getByRole("button", { name: "Strong" });
   const before = frame();
+  expect(before.pressed).toEqual(["Good+"]);
 
   holdReads = true;
   commits.length = 0;
-  fireEvent.click(screen.getByRole("button", { name: "Strong" }));
+  fireEvent.click(strongButton);
   await act(async () => {});
-  expect(release).not.toBeNull();
+  expect(releases).toHaveLength(1);
+  expect(strongButton.closest('[role="group"]')?.getAttribute("aria-busy")).toBe("true");
   // The read is still out: the previous rows, summary and job stay drawn,
   // the list marked busy, nothing blank in between.
   expect(frame()).toEqual(before);
@@ -419,13 +460,29 @@ it("keeps the rows, summary and open job drawn while another fit floor loads", a
   expect(document.querySelector("[data-list-row-skeleton]")).toBeNull();
   expect(document.querySelector("[data-job-detail-skeleton]")).toBeNull();
 
+  // Pressing the still-selected floor cancels the pending choice. The
+  // superseded answer must not take over, even when it arrives last.
+  fireEvent.click(good);
+  expect(releases).toHaveLength(2);
+  await act(() => {
+    releases[1]!();
+    releases[0]!();
+    return Promise.resolve();
+  });
+  expect(frame()).toEqual(before);
+  expect(document.querySelector('[data-list-summary][aria-busy="true"]')).toBeNull();
+
+  fireEvent.click(strongButton);
+  expect(releases).toHaveLength(3);
   holdReads = false;
   await act(() => {
-    release!();
+    releases[2]!();
     return Promise.resolve();
   });
   await waitFor(() => expect(frame().rows).toBe(1));
   const after = frame();
+  expect(after.pressed).toEqual(["Strong"]);
+  expect(strongButton.closest('[role="group"]')?.hasAttribute("aria-busy")).toBe(false);
   expect(after.summary).toBe("1 of 4 jobs · 3 below strong fit · Show all");
   expect(openTitle()).toBe(store.getJob(strong)!.title);
   expect(
@@ -435,10 +492,89 @@ it("keeps the rows, summary and open job drawn while another fit floor loads", a
   // Every commit shows either the previous answer or the new one, whole:
   // never a blank list, summary or pane, nor new wording over old numbers.
   for (const commit of commits) {
-    expect(commit.rows).toBeGreaterThan(0);
-    expect([before.summary, after.summary]).toContain(commit.summary);
-    expect(commit.detail).not.toBeNull();
+    expect([before, after]).toContainEqual(commit);
   }
+});
+
+it("replaces Any fit counts when Good+ filters out the open unscored job", async () => {
+  store.saveFoundJobs({ searchId: null, jobs: [job(4)] });
+  renderScreen();
+  const scope = () => document.querySelector("[data-list-scope]")?.textContent;
+  await waitFor(() => expect(scope()).toBe("4 jobs"));
+  fireEvent.click(screen.getByRole("button", { name: /Supply Chain Analyst 4,/ }));
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 4"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Good+" }));
+  await waitFor(() => {
+    expect(scope()).toContain("3 of 4 jobs · 1 not scored yet");
+    expect(document.querySelectorAll("[data-list-row-id]")).toHaveLength(3);
+    expect(openTitle()).toMatch(/Supply Chain Analyst [123]$/);
+  });
+});
+
+it("keeps the previous fit and open job together until the new first detail is ready", async () => {
+  pastSearch();
+  const { added } = store.saveFoundJobs({ searchId: null, jobs: [job(4)] });
+  store.setFit([
+    { id: added[0]!, score: 50, summary: "Stretch", reasons: [], gaps: [] },
+  ]);
+  const jobs = window.nestor.jobs as unknown as {
+    run: (name: string, input: unknown) => Promise<unknown>;
+  };
+  const run = jobs.run.bind(jobs);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const getDetail = vi.fn();
+  Object.assign(jobs, {
+    run: (name: string, input: { id?: number }) => {
+      if (name === "get_job" && input.id === added[0]) {
+        getDetail();
+        return gate.then(() => store.getJob(added[0]!));
+      }
+      return run(name, input);
+    },
+  });
+  const frames: string[] = [];
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <Profiler id="fit-detail" onRender={() => {
+          const pressed = document.querySelector(
+            '[data-find-jobs-fit-floor] [aria-pressed="true"]',
+          );
+          const detail = document.querySelector("[data-job-detail-id]");
+          frames.push(pressed?.textContent + "/" + detail?.getAttribute("data-job-detail-id"));
+        }}>
+          <FindJobsScreen />
+        </Profiler>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const sort = await screen.findByLabelText<HTMLSelectElement>("Sort");
+  const previousSort = sort.value;
+  fireEvent.change(sort, { target: { value: "newest" } });
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 3"));
+  const before = frames.at(-1);
+  expect(before).toBe(`Good+/${ids[2]}`);
+  frames.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Any fit" }));
+  await act(async () => {});
+  expect(getDetail).toHaveBeenCalledOnce();
+  expect(frames.at(-1)).toBe(before);
+  await act(() => {
+    release();
+    return gate;
+  });
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 4"));
+  const after = `Any fit/${added[0]}`;
+  expect(frames.at(-1)).toBe(after);
+  expect(new Set(frames)).toEqual(new Set([before, after]));
+  expect(getDetail).toHaveBeenCalledOnce();
+  // The screen remembers sort across mounts.
+  fireEvent.change(sort, { target: { value: previousSort } });
+  await act(async () => {});
 });
 
 it("opens the next found job when the chat moves the open one, and says all caught up when Found empties", async () => {
@@ -1104,6 +1240,10 @@ it("keeps Show all and Re-checking fit legible without single-line truncation in
     "[data-list-summary]",
   );
   expect(summaryContainer).toBeTruthy();
+  expect(summaryContainer!.closest("[data-list-status]")?.classList).toContain(
+    "min-h-13",
+  );
+  expect(summaryContainer!.classList).toContain("self-start");
   expect(summaryContainer!.className).not.toContain("truncate");
 
   const showAll = within(summaryContainer!).getByRole("button", {

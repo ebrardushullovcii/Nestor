@@ -12,6 +12,7 @@ import type {
   NeedsYouAnswerScope,
   NeedsYouTriage,
   NeedsYouTriageItem,
+  NeedsYouTriageCommandOutput,
   ProfileAnswerTarget,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -43,7 +44,34 @@ import {
   companiesLine,
   eligibilityAlwaysToast,
   plural,
+  shortItem,
 } from "./triage-format";
+
+// An Undo can resurface after several later saves. Only report what this
+// edit did. The cards and AnswerProgress show what still needs attention.
+function answerReceipt(
+  result: NeedsYouTriageCommandOutput<"answer_needs_you_group">,
+  task: NeedsYouTriageItem["task"],
+  roles: NeedsYouTriageItem["applications"],
+) {
+  const destination = roles.length === 1
+    ? [roles[0]!.company, roles[0]!.title].filter(Boolean).join(" · ")
+    : roles[0]?.company;
+  return {
+    title: [
+      result.savedToProfile ? "Saved to Profile." : "Saved.",
+      result.queued
+        ? `${plural(result.queued, "application queued", "applications queued")}.`
+        : "",
+      result.rechecking
+        ? `Nestor scheduled ${plural(result.rechecking, "application", "applications")} for another check.`
+        : result.leftOpen.length
+          ? `This answer didn’t cover ${plural(result.leftOpen.length, "item", "items")}.`
+          : "",
+    ].filter(Boolean).join(" "),
+    description: [shortItem(task), destination].filter(Boolean).join(" · "),
+  };
+}
 
 function stale(openedAt: string, now: number): boolean {
   return now - Date.parse(openedAt) > STALE_DAYS * DAY_MS;
@@ -288,15 +316,10 @@ export function TriageWorkbench(props: {
   ) =>
     act(async () => {
       const next = nextAfter(group.key);
-      const recipients = new Set(
-        scope === "global"
-          ? group.applications.map((role) => role.id)
-          : applicationIds,
+      const chosenRoles = new Set(applicationIds);
+      const roles = group.applications.filter(
+        (role) => scope === "global" || chosenRoles.has(role.id),
       );
-      // Roles this answer reaches that still wait on another item.
-      const stillWaiting = (group.alsoWaiting ?? []).filter((entry) =>
-        recipients.has(entry.applicationId),
-      ).length;
       const done = await undoable(
         () =>
           runTriage("answer_needs_you_group", {
@@ -310,31 +333,9 @@ export function TriageWorkbench(props: {
               : { applicationIds }),
           }),
         (result) =>
-          [
-            result.savedToProfile ? "Saved to Profile." : "Saved.",
-            result.queued
-              ? `${plural(result.queued, "application queued", "applications queued")}.`
-              : "",
-            result.rechecking
-              ? `Nestor will check ${plural(result.rechecking, "waiting application", "waiting applications")} with your answers.`
-              : result.leftOpen.length
-                ? `${plural(result.leftOpen.length, "item remains", "items remain")} open.`
-                : "",
-            stillWaiting
-              ? `${plural(stillWaiting, "application still needs", "applications still need")} another answer or step.`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" "),
+          answerReceipt(result, group.lead, scope === "global" ? [] : roles),
       );
-      if (done) {
-        const chosenRoles = new Set(applicationIds);
-        setRecipients(
-          group.applications.filter(
-            (role) => scope === "global" || chosenRoles.has(role.id),
-          ),
-        );
-      }
+      if (done) setRecipients(roles);
       if (done && scope === "global" && !done.leftOpen.length) {
         drop(group.taskIds);
         setFocusNext({ from: group.key, to: next });
@@ -356,11 +357,11 @@ export function TriageWorkbench(props: {
         ? item.task.eligibilityContinuation
         : undefined;
       const recipients = always?.applicationIds ?? applicationIds;
-      const stillWaiting = always
-        ? 0
-        : (item.alsoWaiting ?? []).filter((entry) =>
-            recipients.includes(entry.applicationId),
-          ).length;
+      const selectedRoles = new Set(recipients);
+      const affected = always
+        ? triage.writeUpload.flatMap((row) => row.applications)
+        : item.applications;
+      const roles = affected.filter((role) => selectedRoles.delete(role.id));
       const next = nextAfter(writeKey(item));
       const done = await undoable(
         () =>
@@ -378,23 +379,10 @@ export function TriageWorkbench(props: {
               : answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
                 ? eligibilityAlwaysToast(result.resolved)
                 : "Confirmed for this job."
-            : [
-                result.queued
-                  ? `Saved. ${plural(result.queued, "application queued", "applications queued")}.`
-                  : "Saved.",
-                stillWaiting
-                  ? `${plural(stillWaiting, "application still needs", "applications still need")} another answer or step.`
-                  : "",
-              ]
-                .filter(Boolean)
-                .join(" "),
+            : answerReceipt(result, item.task, roles),
       );
       if (done) {
-        const selectedRoles = new Set(recipients);
-        const affected = always
-          ? triage.writeUpload.flatMap((row) => row.applications)
-          : item.applications;
-        setRecipients(affected.filter((role) => selectedRoles.delete(role.id)));
+        setRecipients(roles);
         toggle([item.task.id], false);
         await refresh();
         setFocusNext({ from: writeKey(item), to: next });

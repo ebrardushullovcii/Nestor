@@ -88,10 +88,12 @@ describe("AiCredentialsVault and ai-provider-control", () => {
       });
       const request = vi
         .spyOn(globalThis, "fetch")
-        .mockImplementation(async () =>
-          Response.json(
-            { error: { message: "Insufficient balance." } },
-            { status: 402 },
+        .mockImplementation(() =>
+          Promise.resolve(
+            Response.json(
+              { error: { message: "Insufficient balance." } },
+              { status: 402 },
+            ),
           ),
         );
       const call = () => {

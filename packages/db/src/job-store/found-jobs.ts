@@ -20,14 +20,16 @@ import {
   normalizeSyncedEmployerLocation,
   sameListingCardText,
 } from "./listing-text-normalize";
-import { postingNumberLinks } from "./posting-numbers";
+import { listingPath, postingNumberLinks } from "./posting-numbers";
 import {
   compatibleRequisitionEmployer,
   extractUrlRequisitionId,
+  namesEmployerRequisition,
   normalizeRequisitionId,
   requisitionIdsConflict,
   requisitionKeyPrefix,
   requisitionKeyRangeEnd,
+  unreadSlugNumbers,
 } from "./requisition-ids";
 import {
   classifyPostingDateSource,
@@ -936,6 +938,29 @@ export function employerApplyTarget(
 }
 
 /**
+ * A board's own redirect: an apply link on the site of one of the posting's
+ * board listings, other than that listing itself (`/l/<n>`, `/job/go/<n>/`).
+ * Another board or the saved job can carry it as the application link, but
+ * the number in it is the board's, not the employer's (ADR 0030: a redirect
+ * is a hand-off).
+ */
+export function isBoardRedirect(
+  applyUrl: string,
+  boardListings: Iterable<string>,
+): boolean {
+  const form = normalizeUrl(applyUrl);
+  for (const listing of boardListings)
+    if (sameHostSite(listing, applyUrl) && normalizeUrl(listing) !== form)
+      return true;
+  return false;
+}
+
+/** The posting's listings that are not the employer's or its ATS tenant's own pages. */
+function boardListingsOf(company: string, urls: Iterable<string>): string[] {
+  return [...urls].filter((url) => !isEmployerOrAtsListingUrl(url, company));
+}
+
+/**
  * Off-board employer apply portal URL (even a single-segment path such as
  * `career.company.io/apply`). Never safe as a standalone cross-title key, but
  * meaningful when comparing two listings that already share one employer+title.
@@ -1339,6 +1364,8 @@ interface PostingFacts {
   portalPostingKeys: Set<string>;
   sourceIds: Map<string, Set<string>>;
   requisitionIds: Set<string>;
+  listingRequisitionIds: Set<string>;
+  formRequisitionIds: Set<string>;
   sent: Set<string>;
 }
 
@@ -1497,6 +1524,7 @@ function addPostingRow(
   facts: PostingFacts,
   tokens: CompanyUrlTokens | null,
   row: { url: string; apply_url: string | null },
+  boardListings: readonly string[] = [],
 ): void {
   let parsed: URL | null = null;
   try {
@@ -1524,11 +1552,9 @@ function addPostingRow(
     }
     if (!nonPosting) {
       const urlReq = extractUrlRequisitionId(row.url);
-      if (
-        urlReq &&
-        (isEmployerListing || urlReq.explicitAtsParam || urlReq.hasCareersPath)
-      ) {
+      if (urlReq && namesEmployerRequisition(urlReq, isEmployerListing)) {
         facts.requisitionIds.add(urlReq.id);
+        facts.listingRequisitionIds.add(urlReq.id);
       }
     }
   } else {
@@ -1537,10 +1563,18 @@ function addPostingRow(
   }
   if (row.apply_url) {
     const target = employerApplyTarget(row.url, row.apply_url);
+    const applyReq = isNonPostingApplyUrl(row.apply_url)
+      ? null
+      : extractUrlRequisitionId(row.apply_url);
+    if (applyReq) facts.formRequisitionIds.add(applyReq.id);
     if (target) {
       facts.targets.add(target);
-      const applyReq = extractUrlRequisitionId(row.apply_url);
-      if (applyReq) facts.requisitionIds.add(applyReq.id);
+      if (
+        applyReq &&
+        (applyReq.explicitAtsParam ||
+          !isBoardRedirect(row.apply_url, boardListings))
+      )
+        facts.requisitionIds.add(applyReq.id);
     }
     const portal = offBoardApplyPortal(row.url, row.apply_url);
     if (portal) facts.portals.add(portal);
@@ -1552,12 +1586,15 @@ function addPostingRow(
 // Keep the listing separate from the off-board form. A board's own apply
 // route is not an employer form, but a direct employer listing can itself
 // be the posting another board points to.
-function postingFacts(job: {
-  company: string;
-  location: string;
-  url: string;
-  apply_url: string | null;
-}): CachedPostingFacts {
+function postingFacts(
+  job: {
+    company: string;
+    location: string;
+    url: string;
+    apply_url: string | null;
+  },
+  boardListings: readonly string[] = [],
+): CachedPostingFacts {
   const { company, location } = job;
   const facts: PostingFacts = {
     location,
@@ -1569,10 +1606,12 @@ function postingFacts(job: {
     portalPostingKeys: new Set<string>(),
     sourceIds: new Map(),
     requisitionIds: new Set<string>(),
+    listingRequisitionIds: new Set<string>(),
+    formRequisitionIds: new Set<string>(),
     sent: new Set(),
   };
   const companyTokens = companyUrlTokens(company);
-  addPostingRow(facts, companyTokens, job);
+  addPostingRow(facts, companyTokens, job, boardListings);
   return { facts, companyTokens, jobUrl: job.url, sites: new Set() };
 }
 
@@ -1595,10 +1634,15 @@ function loadCachedPostingFacts(
   const sightings = sql(
     "SELECT url, site, apply_url FROM job_sightings WHERE job_id = ?",
   ).all(id) as { url: string; site: string; apply_url: string | null }[];
-  const entry = postingFacts(job);
+  // The saved job's listing and application link can come from two boards.
+  const boards = boardListingsOf(job.company, [
+    job.url,
+    ...sightings.map((sighting) => sighting.url),
+  ]);
+  const entry = postingFacts(job, boards);
   for (const sighting of sightings) {
     entry.sites.add(sighting.site);
-    addPostingRow(entry.facts, entry.companyTokens, sighting);
+    addPostingRow(entry.facts, entry.companyTokens, sighting, boards);
   }
   const keys = sql(
     `SELECT key FROM job_keys
@@ -1723,8 +1767,7 @@ function employerPagesConflict(
 // Neither matching place nor a unique role can override different postings.
 function compatiblePostings(left: PostingFacts, right: PostingFacts): boolean {
   if (sourceIdsConflict(left.sourceIds, right.sourceIds)) return false;
-  if (requisitionIdsConflict(left.requisitionIds, right.requisitionIds))
-    return false;
+  if (requisitionIdsConflict(left, right)) return false;
   if (distinctSameTenantUniqueListings(left.listings, right.listings))
     return false;
   const a = postingUrls(left, right);
@@ -1758,8 +1801,7 @@ export function savedRequisitionsConflict(
   const a = loadCachedPostingFacts(sql, left).facts;
   const b = loadCachedPostingFacts(sql, right).facts;
   return (
-    sourceIdsConflict(a.sourceIds, b.sourceIds) ||
-    requisitionIdsConflict(a.requisitionIds, b.requisitionIds)
+    sourceIdsConflict(a.sourceIds, b.sourceIds) || requisitionIdsConflict(a, b)
   );
 }
 
@@ -1815,6 +1857,139 @@ export function samePostingCandidates(
   return [...candidates.keys()];
 }
 
+/**
+ * True when a saved board listing on the application link's site carries
+ * the number the link names: the link is that board's redirect to the
+ * posting, so the number is the board's (`board.example/l/1137410` for
+ * `board.example/remote-jobs/frontend-engineer-acme-1137410`).
+ */
+function savedBoardCarriesNumber(
+  sql: Statements,
+  applyUrl: string,
+  number: string,
+  company: string,
+): boolean {
+  const form = normalizeUrl(applyUrl);
+  const host = form.split("/", 1)[0];
+  if (!host || !form.includes("/")) return false;
+  const rows = sql(
+    `SELECT key FROM job_keys
+     WHERE key >= ? AND key < ? AND instr(lower(key), ?) > 0`,
+  ).all(`url:${host}/`, `url:${host}0`, number) as { key: string }[];
+  return rows.some(({ key }) => {
+    const listing = key.slice("url:".length);
+    return (
+      listing !== form &&
+      listingPath(listing)?.tokens.has(number) === true &&
+      !isEmployerOrAtsListingUrl(`https://${listing}`, company)
+    );
+  });
+}
+
+/**
+ * Removes the job's requisition keys that an earlier reading of its
+ * addresses made and the current reading does not: a date or the digits of
+ * a code at the end of a title slug (`deadline-301126`, `_R-060671`), or a
+ * board's own number in its listing or redirect (`/l/1137410`). A key stays
+ * when any of the job's addresses, forms, or the source's and employer's own
+ * facts still give it, and when no address of the job shows the number at
+ * all, since a source reported it. Returns the IDs dropped.
+ */
+export function dropMisreadRequisitionKeys(
+  sql: Statements,
+  jobId: number,
+): string[] {
+  const reqKeys = sql(
+    "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'req:' AND key < 'req;'",
+  ).all(jobId) as { key: string }[];
+  if (!reqKeys.length) return [];
+  const job = sql("SELECT company, url, apply_url FROM jobs WHERE id = ?").get(
+    jobId,
+  ) as { company: string; url: string; apply_url: string | null } | undefined;
+  if (!job) return [];
+  const sightings = sql(
+    "SELECT url, apply_url, source_id FROM job_sightings WHERE job_id = ?",
+  ).all(jobId) as {
+    url: string;
+    apply_url: string | null;
+    source_id: string;
+  }[];
+  const stored = sql(
+    `SELECT json_extract(facts_json, '$.atsProvider') AS ats,
+            json_extract(facts_json, '$.employerPosting.pageUrl') AS page_url,
+            json_extract(facts_json, '$.employerPosting.sourceJobId') AS page_id
+     FROM job_details WHERE job_id = ? AND json_valid(facts_json)`,
+  ).get(jobId) as
+    | { ats: unknown; page_url: unknown; page_id: unknown }
+    | undefined;
+  const text = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value : null;
+  const hasAtsFact = text(stored?.ats) !== null;
+  // As on save: a listing an ATS feed reported is the employer's own page.
+  const employerPage = (url: string) =>
+    hasAtsFact || isEmployerOrAtsListingUrl(url, job.company);
+  const savedUrls = (
+    sql(
+      `SELECT key FROM job_keys WHERE job_id = ?
+       AND ((key >= 'url:' AND key < 'url;') OR (key >= 'alias:' AND key < 'alias;'))`,
+    ).all(jobId) as { key: string }[]
+  ).map(({ key }) => `https://${key.slice(key.indexOf(":") + 1)}`);
+  const rows = [job, ...sightings];
+  const boards = boardListingsOf(
+    job.company,
+    rows.map((row) => row.url),
+  );
+  const given = new Set<string>();
+  const misread = new Set<string>();
+  const read = (url: string, trusted: boolean) => {
+    if (isNonPostingApplyUrl(url)) return;
+    const extracted = extractUrlRequisitionId(url);
+    if (extracted)
+      (namesEmployerRequisition(extracted, trusted) ? given : misread).add(
+        extracted.id,
+      );
+    for (const number of unreadSlugNumbers(url)) misread.add(number);
+  };
+  for (const url of [...rows.map((row) => row.url), ...savedUrls])
+    read(url, employerPage(url));
+  for (const row of rows) {
+    if (!row.apply_url || isNonPostingApplyUrl(row.apply_url)) continue;
+    const target = employerApplyTarget(row.url, row.apply_url);
+    const redirect = target !== null && isBoardRedirect(row.apply_url, boards);
+    read(
+      row.apply_url,
+      (target !== null && !redirect) ||
+        isEmployerOrAtsListingUrl(row.apply_url, job.company),
+    );
+  }
+  const pageUrl = text(stored?.page_url);
+  if (pageUrl) read(pageUrl, true);
+  const pageId = normalizeRequisitionId(text(stored?.page_id));
+  if (pageId) given.add(pageId);
+  // A source's own ID names the employer's requisition on its own pages.
+  const employerSources = new Set(
+    sightings.filter((s) => employerPage(s.url)).map((s) => s.source_id),
+  );
+  for (const { key } of sql(
+    "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'id:' AND key < 'id;'",
+  ).all(jobId) as { key: string }[]) {
+    const sep = key.indexOf(":", 3);
+    if (sep <= 3 || !employerSources.has(key.slice(3, sep))) continue;
+    const id = normalizeRequisitionId(key.slice(sep + 1));
+    if (id) given.add(id);
+  }
+  const dropped: string[] = [];
+  const remove = sql("DELETE FROM job_keys WHERE key = ?");
+  for (const { key } of reqKeys) {
+    const sep = key.indexOf("|", 4);
+    const id = sep > 4 ? key.slice(4, sep) : "";
+    if (!id || !misread.has(id) || given.has(id)) continue;
+    remove.run(key);
+    dropped.push(id);
+  }
+  return dropped;
+}
+
 interface JobKeys {
   /** Each one alone proves the same job, strongest first. */
   strong: string[];
@@ -1822,6 +1997,8 @@ interface JobKeys {
   listingUrls: Set<string>;
   /** Canonical employer/ATS requisition IDs extracted from URLs, targets, and employer facts. */
   requisitionIds: Set<string>;
+  /** Those read only from the application link, which can be a board's redirect. */
+  formOnlyRequisitionIds: Set<string>;
   /** Same title, employer and place: the same job only across sites. */
   facts: string | null;
   /** Same employer and title on another board, decided with its apply target. */
@@ -1862,21 +2039,24 @@ function keysOf(job: FoundJob): JobKeys {
   const target = employerApplyTarget(job.url, job.applyUrl);
   const requisitionIds = new Set<string>();
   const hasAtsFact = Boolean(job.facts?.atsProvider?.trim());
-  const addUrlReq = (raw: string, trustedEmployer: boolean) => {
+  const formRequisitionIds = new Set<string>();
+  const addUrlReq = (
+    raw: string,
+    trustedEmployer: boolean,
+    into: Set<string> = requisitionIds,
+  ) => {
     if (isNonPostingApplyUrl(raw)) return;
     const extracted = extractUrlRequisitionId(raw);
-    if (
-      extracted &&
-      (trustedEmployer || extracted.explicitAtsParam || extracted.hasCareersPath)
-    ) {
-      requisitionIds.add(extracted.id);
+    if (extracted && namesEmployerRequisition(extracted, trustedEmployer)) {
+      // An ATS parameter names the employer's posting wherever it appears.
+      (extracted.explicitAtsParam ? requisitionIds : into).add(extracted.id);
     }
   };
   const ownEmployerUrl =
     hasAtsFact || isEmployerOrAtsListingUrl(job.url, job.company);
   addUrlReq(job.url, ownEmployerUrl);
-  if (target && job.applyUrl) addUrlReq(job.applyUrl, true);
-  else if (job.applyUrl) addUrlReq(job.applyUrl, false);
+  if (job.applyUrl)
+    addUrlReq(job.applyUrl, target !== null, formRequisitionIds);
   for (const alt of job.alternateUrls ?? []) {
     addUrlReq(alt, hasAtsFact || isEmployerOrAtsListingUrl(alt, job.company));
   }
@@ -1889,10 +2069,16 @@ function keysOf(job: FoundJob): JobKeys {
     const empId = normalizeRequisitionId(job.facts.employerPosting.sourceJobId);
     if (empId) requisitionIds.add(empId);
   }
+  const formOnlyRequisitionIds = new Set<string>();
+  for (const id of formRequisitionIds) {
+    if (!requisitionIds.has(id)) formOnlyRequisitionIds.add(id);
+    requisitionIds.add(id);
+  }
   return {
     strong,
     listingUrls,
     requisitionIds,
+    formOnlyRequisitionIds,
     facts: factsKey(job),
     role: rolePrefix(job.company, job.title),
     target,
@@ -2031,6 +2217,14 @@ export function writeFoundJobs(
     const applyUrl = sanitizeApplyUrl(job.applyUrl);
     const fullRead = job.facts?.fullListingRead === true ? 1 : 0;
     const keys = keysOf({ ...job, applyUrl });
+    // A board's redirect carried by another board names the board's
+    // number: it neither finds nor keys the employer's requisition.
+    for (const reqId of keys.formOnlyRequisitionIds)
+      if (
+        applyUrl &&
+        savedBoardCarriesNumber(sql, applyUrl, reqId, job.company)
+      )
+        keys.requisitionIds.delete(reqId);
     let match: KeyMatch | undefined;
     const targetOwner = keys.target
       ? (findKey.get(`url:${keys.target}`) as KeyMatch | undefined)
@@ -2108,10 +2302,13 @@ export function writeFoundJobs(
         ) as (KeyMatch & { company: string })[]) {
           if (mirrors.has(found.job_id) || found.job_id === match?.job_id)
             continue;
-          if (!compatibleRequisitionEmployer(found.company, job.company))
+          if (!compatibleRequisitionEmployer(found.company, job.company, reqId))
             continue;
           const savedFacts = loadCachedPostingFacts(sql, found.job_id).facts;
-          if (sourceIdsConflict(incoming.sourceIds, savedFacts.sourceIds))
+          if (
+            sourceIdsConflict(incoming.sourceIds, savedFacts.sourceIds) ||
+            requisitionIdsConflict(incoming, savedFacts)
+          )
             continue;
           if (!match) match = found;
           else otherMatches.add(found.job_id);
@@ -2162,13 +2359,7 @@ export function writeFoundJobs(
         // share an intake form, even when their titles are identical.
         if (!match && incomingFacts().requisitionIds.size) {
           const savedFacts = loadCachedPostingFacts(sql, other).facts;
-          if (
-            requisitionIdsConflict(
-              incomingFacts().requisitionIds,
-              savedFacts.requisitionIds,
-            )
-          )
-            continue;
+          if (requisitionIdsConflict(incomingFacts(), savedFacts)) continue;
         }
         if (
           !match &&
@@ -2361,6 +2552,9 @@ export function writeFoundJobs(
       const inserted = addKey.run(reqKey, id);
       if (inserted.changes > 0) addedReqKeys.push(reqId);
     }
+    // This listing can show that a link the job already had is its board's
+    // redirect. Any key that drops forces the facts cache to reload.
+    if (match) dropMisreadRequisitionKeys(sql, id);
     const insertedRows =
       Number(!match) +
       Number(!existingSighting) +
@@ -2877,6 +3071,16 @@ export function writeFoundJobs(
       entry.facts.sourceIds.clear();
       cache.entries.set(id, entry);
     } else if (!existingSighting) {
+      // A board listing turns the links on its site into its redirects.
+      if (
+        !isEmployerOrAtsListingUrl(job.url, job.company) &&
+        [...entry.facts.targets].some((target) =>
+          sameHostSite(job.url, `https://${target}`),
+        )
+      ) {
+        cache.entries.delete(id);
+        continue;
+      }
       addPostingRow(entry.facts, entry.companyTokens, {
         url: job.url,
         apply_url: applyUrl,

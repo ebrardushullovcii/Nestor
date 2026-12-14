@@ -400,6 +400,7 @@ interface Link {
   task_id: number;
   attempt: number;
   field_prompt: string | null;
+  field_options: string | null;
   field_origin: string;
   field_country: string;
   field_reason: string | null;
@@ -614,6 +615,11 @@ export interface NeedsYouBulkDeps {
     answer: string | null,
     origin?: "reply" | "reuse",
   ) => number;
+  resolveExactMatches: (
+    task: Task,
+    answer: string,
+    resolveMatch: NeedsYouBulkDeps["resolve"],
+  ) => number;
   writeAnswer: (input: RememberFormAnswerInput) => number;
   /** Removes the copies kept to one site (recorded for the answer-change undo too). */
   forgetSiteAnswers: (key: string, country: string) => void;
@@ -655,6 +661,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           withQuestions
             ? `
         json_extract(n.question_context_json,'$.prompt') AS field_prompt,
+        json_extract(n.question_context_json,'$.options') AS field_options,
         COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin) AS field_origin,
         COALESCE(json_extract(n.question_context_json,'$.country'), t.country) AS field_country,
         CASE WHEN json_type(n.question_context_json,'$.askReasonJson') IS NULL THEN t.ask_reason_json
@@ -828,7 +835,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         .all()
         .map((row) => [Number(row.task_id), readNeedsYouDraft(row)] as const),
     );
-    const links = openLinks();
+    const links = openLinks(undefined, true);
     // Forms that will read the person's facts again before asking them.
     const due = applicationsDueForRecheck(store);
     const linksByTask = new Map<number, Link[]>();
@@ -849,6 +856,36 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     const liveLinks = (ids: Iterable<number>) =>
       [...ids].flatMap((id) => (linksByTask.get(id) ?? []).filter(isLive));
     const taskById = new Map(tasks.map((task) => [task.id, task]));
+    // A shared answer can have different wording and options on each form.
+    // Keep the actual question with its roles, without judging equivalence.
+    const questionVersions = (lead: Task, fields: Link[]) => {
+      if (lead.kind !== "question" || lead.input === "file") return {};
+      const versions = new Map<string, {
+        prompt: string;
+        options: string[];
+        ids: Set<number>;
+      }>();
+      for (const field of fields) {
+        const task = taskById.get(field.task_id)!;
+        const prompt = field.field_prompt ?? task.prompt;
+        const choices = field.field_options ?? task.options_json;
+        if (fields.length === 1 && prompt === lead.prompt && choices === lead.options_json) return {};
+        const key = JSON.stringify([prompt, choices]);
+        let version = versions.get(key);
+        if (!version) {
+          version = { prompt, options: JSON.parse(choices) as string[], ids: new Set() };
+          versions.set(key, version);
+        }
+        version.ids.add(field.application_id);
+      }
+      if (!versions.size || (versions.size === 1 && versions.has(JSON.stringify([lead.prompt, lead.options_json]))))
+        return {};
+      return {
+        versions: Array.from(versions.values(), ({ prompt, options, ids }) => ({
+          prompt, options, applicationIds: [...ids],
+        })),
+      };
+    };
     /** What else each waiting application still needs once `ids` are answered. */
     const alsoWaitingOn = (
       waiting: Iterable<number>,
@@ -915,6 +952,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         [...waitingIds].every((id) => due.has(id));
       return {
         task: withEligibilityChoice(deps.toTask(task), choices),
+        ...questionVersions(task, live),
         ...(drafts.has(task.id) ? { draft: drafts.get(task.id) } : {}),
         ...(accessCheck ? { accessCheck } : {}),
         ...(rechecking ? { rechecking: true as const } : {}),
@@ -1000,6 +1038,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         key: `group:${head.id}`,
         taskIds: active.map((m) => m.id),
         lead: deps.toTask(head),
+        ...questionVersions(head, live),
         ...(drafts.has(head.id) ? { draft: drafts.get(head.id) } : {}),
         unlocks,
         waiting: waiting.size,
@@ -1375,6 +1414,124 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     return recheck(entry, new Set(rows.map((row) => row.application_id)));
   }
 
+  function writeReusableAnswer(
+    entry: Journal | null,
+    key: string,
+    country: string,
+    question: Pick<NeedsYouTask, "prompt" | "input" | "options" | "askReason">,
+    answer: string,
+    // Only an explicit every-site save replaces the existing site copies.
+    siteOrigin?: string,
+  ) {
+    if (entry) captureAnswers(entry, key, country);
+    const eligibility = question.askReason?.eligibilityContext;
+    if (siteOrigin === undefined) deps.forgetSiteAnswers(key, country);
+    deps.writeAnswer({
+      key,
+      scope: { country, siteOrigin: siteOrigin ?? "" },
+      prompt: question.prompt,
+      input: question.input,
+      options: question.options,
+      answer,
+      ...(eligibility
+        ? {
+            kind: eligibility.kind,
+            proofEntryIds: [
+              `eligibility:${eligibility.fingerprint}`,
+              ...(eligibility.legacyAnswerId
+                ? [`legacy_form_answer:${eligibility.legacyAnswerId}`]
+                : []),
+            ],
+          }
+        : {}),
+    });
+  }
+
+  /** A single item keeps its own site and exact reuse rules. Record each
+   * match as it resolves so one Undo also restores its queue and draft. */
+  function answerQuestion(
+    task: Task,
+    answer: string,
+    remember: boolean,
+    entry: Journal | null = null,
+  ) {
+    const question = deps.toTask(task);
+    const country = reusableAnswerCountry(question);
+    const reuse =
+      remember && task.answer_scope !== "employer" && country !== null;
+    const eligibility = question.askReason?.eligibilityContext;
+    let resolved = 0;
+    const resolve: NeedsYouBulkDeps["resolve"] = (row, text, origin) => {
+      if (entry) captureTasks(entry, [row.id]);
+      resolved++;
+      return deps.resolve(row, text, origin);
+    };
+    if (reuse) {
+      entry?.capture("application_facts_revision", { id: 1 });
+      writeReusableAnswer(
+        entry,
+        task.answer_key,
+        country,
+        question,
+        answer,
+        task.site_origin,
+      );
+    }
+    let queued = resolve(task, answer);
+    if (reuse) queued += deps.resolveExactMatches(task, answer, resolve);
+    const rechecking = reuse
+      ? recheckLinked(
+          entry,
+          [{ ...task, country }],
+          [task.id],
+          task.site_origin,
+          {
+            crossSiteExactKey: !eligibility,
+          },
+        )
+      : 0;
+    return { resolved, queued, rechecking };
+  }
+
+  function fitAnswers(tasks: Task[], answer: string, leftOpen: number[] = []) {
+    const fitted = new Map<number, string>();
+    for (const task of tasks)
+      try {
+        fitted.set(task.id, deps.validateAnswer(task, answer));
+      } catch {
+        leftOpen.push(task.id);
+      }
+    return fitted;
+  }
+
+  /** Read the current recipients using the same matches as Save. The editor
+   * never passes the preview back as instructions to change another role. */
+  function previewAnswerReuse({
+    taskIds,
+    answer,
+    answerScope,
+  }: NeedsYouTriageCommandInput<"preview_answer_reuse">) {
+    const lead = deps.get(taskIds[0]!);
+    if (!lead || lead.resolved_at !== null) return [];
+    const others: number[] = [];
+    if (answerScope === "global") {
+      const siblings = taskIds
+        .slice(1)
+        .map(deps.get)
+        .filter((row): row is Task => !!row);
+      const tasks = [...siblings, ...linkedQuestions(taskIds, "answer")];
+      others.push(...fitAnswers(tasks, answer).keys());
+    } else {
+      deps.resolveExactMatches(lead, answer, (row) => {
+        if (row.id !== lead.id) others.push(row.id);
+        return 0;
+      });
+    }
+    return others.length
+      ? waitingApplications(openLinks(others).filter(isLive))
+      : [];
+  }
+
   function answerReviewedQuestions(
     input: NeedsYouTriageCommandInput<"answer_reviewed_questions">,
   ): NeedsYouTriageCommandOutput<"answer_reviewed_questions"> {
@@ -1390,7 +1547,9 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       const saved: string[] = [];
       const changed: string[] = [];
       let queued = 0;
-      for (const { question, answer, draftRevision, alsoFor = [] } of answers) {
+      for (const {
+        question, answer, draftRevision, alsoFor = [], saveForFuture,
+      } of answers) {
         const key = waitingQuestionKey(question);
         const row = waiting.get(key);
         // Suggestions cannot consume drafts. Only the editor of the original
@@ -1429,6 +1588,15 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           changed.push(key);
           continue;
         }
+        // Remember exactly the reviewed wording, options and country. The
+        // broad answerGroup path also resolves linked tasks, which may include
+        // roles the person hasn't selected in this editor.
+        const remember = saveForFuture && deps.get(row.taskId);
+        const country = reusableAnswerCountry(row);
+        if (saveForFuture && (!ownsDraft || !remember || country === null)) {
+          changed.push(key);
+          continue;
+        }
         for (const [recipientKey, recipient] of recipients) {
           waiting.delete(recipientKey);
           const result = answerGroup(
@@ -1445,6 +1613,9 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           );
           queued += result.queued;
           saved.push(recipientKey);
+        }
+        if (remember && country !== null) {
+          writeReusableAnswer(journalEntry, remember.answer_key, country, row, answer);
         }
       }
       return {
@@ -1648,6 +1819,31 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         };
       }
 
+      if (value.answerScope === "listed" || value.answerScope === "remember") {
+        // A role can join the same question between opening it and Save.
+        // Never enlarge the displayed set for a listed-only answer.
+        if (value.answerScope === "listed") {
+          const listed = new Set(value.applicationIds);
+          if (
+            openLinks([lead.id]).some(
+              (link) =>
+                (link.state === "needs_you" || link.state === "failed") &&
+                !listed.has(link.application_id),
+            )
+          )
+            throw new Error(
+              "The waiting roles changed. Review the list before saving.",
+            );
+        }
+        const answered = answerQuestion(
+          lead,
+          answer,
+          value.answerScope === "remember",
+          entry,
+        );
+        return { ...result(), ...answered, undoId: entry.finish("answer") };
+      }
+
       if (value.answerScope === "employer") {
         const live = openLinks(chosen.map((task) => task.id)).filter(isLive);
         const roles = waitingApplications(live);
@@ -1768,13 +1964,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         entry,
         all.map((task) => task.id),
       );
-      const fitted = new Map<number, string>();
-      for (const task of all)
-        try {
-          fitted.set(task.id, deps.validateAnswer(task, answer));
-        } catch {
-          leftOpen.push(task.id);
-        }
+      const fitted = fitAnswers(all, answer, leftOpen);
       // Save once per key and hiring country across sites. A job condition
       // or an unresolved jurisdiction cannot be represented by country alone.
       // Those answers stay dated on the application links below.
@@ -1788,30 +1978,14 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             country,
           });
         }
-      for (const task of keys.values()) {
-        captureAnswers(entry, task.answer_key, task.country);
-        const eligibility = deps.toTask(task).askReason?.eligibilityContext;
-        deps.forgetSiteAnswers(task.answer_key, task.country);
-        deps.writeAnswer({
-          key: task.answer_key,
-          scope: { country: task.country },
-          prompt: task.prompt,
-          input: deps.inputOf(task) as NeedsYouTask["input"],
-          options: JSON.parse(task.options_json) as string[],
-          answer: fitted.get(task.id)!,
-          ...(eligibility
-            ? {
-                kind: eligibility.kind,
-                proofEntryIds: [
-                  `eligibility:${eligibility.fingerprint}`,
-                  ...(eligibility.legacyAnswerId
-                    ? [`legacy_form_answer:${eligibility.legacyAnswerId}`]
-                    : []),
-                ],
-              }
-            : {}),
-        });
-      }
+      for (const task of keys.values())
+        writeReusableAnswer(
+          entry,
+          task.answer_key,
+          task.country,
+          deps.toTask(task),
+          fitted.get(task.id)!,
+        );
       // The person's answer is a new fact for every waiting form, including
       // ones that ask it in other words or with other choices. Each form's
       // model reads it again and decides; Undo withdraws it the same way.
@@ -2416,6 +2590,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     dismissAnswerProgress,
     waitingQuestions,
     answerReviewedQuestions,
+    answerQuestion,
+    previewAnswerReuse,
     recheckLinked,
     answerGroup,
     skip,

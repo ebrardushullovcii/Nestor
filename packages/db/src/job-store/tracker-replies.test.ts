@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApplicationStore } from "./applications";
 import { createHomeStore } from "./home";
@@ -14,9 +15,11 @@ import {
 } from "./job-store";
 import { createTrackerStore } from "./tracker";
 import {
+  computeBoardFingerprint,
   computeReplyFingerprint,
   mailboxRootUrl,
   normalizeReplySubject,
+  replyEventTime,
   replyMessageDay,
 } from "./tracker-replies";
 
@@ -28,6 +31,7 @@ const stores: JobStore[] = [];
 const dirs: string[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const store of stores.splice(0)) store.close();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -687,6 +691,39 @@ describe("tracker reply updates", () => {
     ).toBeNull();
   });
 
+  it("uses every key for a repeated invitation when a later message moves it", () => {
+    const { ids, tracker, now } = seedTrackedApps([makeJob(1)]);
+    const jobId = ids[0]!;
+    const invite = finding({
+      jobId,
+      key: "invite",
+      outcome: "interview",
+      title: "Phone screen",
+      receivedAt: iso(now - DAY),
+      dueAt: iso(now + DAY),
+      messageRef: { messageDate: "2026-12-13", subjectKey: "Phone screen" },
+    });
+    const moved = finding({
+      jobId,
+      key: "move",
+      outcome: "interview_rescheduled",
+      rescheduleFindingKey: "invite-in-thread",
+      title: "Phone screen moved",
+      receivedAt: iso(now - HOUR),
+      dueAt: iso(now + 3 * DAY),
+      messageRef: { messageDate: "2026-12-14", subjectKey: "RE: Phone screen" },
+    });
+    const findings = [invite, { ...invite, key: "invite-in-thread" }, moved];
+    const result = tracker.applyReplyFindings({ now, findings });
+    const interviews = tracker.events(jobId).filter((e) => e.kind === "interview");
+    expect(interviews).toHaveLength(1);
+    expect(interviews[0]?.dueAt).toBe(moved.dueAt);
+    expect(result.updatedEvents).toBe(1);
+    tracker.undoChange(result.undoId!);
+    expect(tracker.applyReplyFindings({ now, findings }).updatedApplications).toBe(0);
+    expect(tracker.events(jobId).some((e) => e.kind === "interview")).toBe(false);
+  });
+
   it("resolves a finding key to the interview an earlier check already recorded", () => {
     const { ids, tracker, now } = seedTrackedApps([makeJob(1)]);
     const jobId = ids[0]!;
@@ -871,5 +908,545 @@ describe("tracker reply updates", () => {
     );
     expect(mailboxRootUrl("https://mail.proton.me/u/0/inbox/xyz")).toBe("https://mail.proton.me/");
     expect(mailboxRootUrl("javascript:alert(1)")).toBeNull();
+  });
+});
+
+/** The calendar day an instant falls on in a time zone. */
+const dayIn = (ms: number, timeZone: string) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(ms);
+
+describe("mailbox event times", () => {
+  const dateOnly = (day: string) => ({ messageDate: day, subjectKey: "Re: Your application" });
+
+  it("records exact, date-only and unknown delivery times honestly in any time zone", () => {
+    const now = Date.parse("2026-12-14T19:20:36.578Z");
+    const at = (messageDate: string, timeZone: string, receivedAt: string | null = null) =>
+      replyEventTime({ receivedAt, messageRef: dateOnly(messageDate) }, timeZone, now);
+
+    expect(at("2026-12-03", "Europe/Berlin", "2026-12-03T15:04:05+01:00")).toEqual({
+      at: Date.parse("2026-12-03T14:04:05Z"), precision: null, day: "2026-12-03",
+    });
+    // A time with its offset in messageDate is exact even without receivedAt.
+    expect(at("2026-12-03T23:30:00-05:00", "America/New_York")).toEqual({
+      at: Date.parse("2026-12-04T04:30:00Z"), precision: null, day: "2026-12-03",
+    });
+    // Date only: midday that day where the person lives, on both sides of UTC
+    // and across a daylight-saving change.
+    expect(at("2026-12-03", "Europe/Berlin")).toEqual({
+      at: Date.parse("2026-12-03T11:00:00Z"), precision: "day", day: "2026-12-03",
+    });
+    expect(at("2026-03-08", "America/New_York").at).toBe(Date.parse("2026-03-08T16:00:00Z"));
+    for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kolkata", "UTC"]) {
+      const result = at("2026-12-03", zone);
+      expect(result.precision, zone).toBe("day");
+      expect(dayIn(result.at, zone), zone).toBe("2026-12-03");
+    }
+    // An offsetless time keeps only its day; its zone is not known.
+    expect(at("2026-12-03T09:15", "Europe/Berlin")).toMatchObject({ precision: "day", day: "2026-12-03" });
+    // Today before midday is never placed after the check.
+    const morning = Date.parse("2026-12-14T07:00:00Z");
+    expect(
+      replyEventTime({ receivedAt: null, messageRef: dateOnly("2026-12-14") }, "Europe/Berlin", morning),
+    ).toEqual({ at: morning, precision: "day", day: "2026-12-14" });
+    // No day the tracker can rely on: recorded when seen, and marked unknown.
+    for (const raw of ["Dec 3", "yesterday", "2026-02-30"]) {
+      expect(at(raw, "Europe/Berlin"), raw).toEqual({ at: now, precision: "unknown", day: null });
+    }
+    // An unknown zone falls back to UTC.
+    expect(at("2026-12-03", "Not/AZone").at).toBe(Date.parse("2026-12-03T12:00:00Z"));
+  });
+
+  it("keeps 36 date-only replies on their own days through restart, dedupe and Undo", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-reply-dates-"));
+    dirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const now = Date.parse("2026-12-14T19:20:36.578Z");
+    const timeZone = "Europe/Berlin";
+    const seeded = seedTrackedApps(
+      Array.from({ length: 35 }, (_, index) => makeJob(index + 1)),
+      { filePath: dbPath, now: Date.parse("2026-11-20T12:00:00Z") },
+    );
+    const dayOf = (index: number) => `2026-12-${String(1 + (index % 13)).padStart(2, "0")}`;
+    const findings = seeded.ids.map((jobId, index) =>
+      finding({
+        jobId,
+        outcome: index % 3 === 0 ? "rejected" : "replied",
+        title: `Update ${index + 1}`,
+        messageRef: { messageDate: dayOf(index), subjectKey: `Your application ${index + 1}` },
+      }),
+    );
+    // The 36th event: a second, later message for the first role.
+    findings.push(
+      finding({
+        jobId: seeded.ids[0]!,
+        outcome: "interview",
+        title: "Screening call",
+        messageRef: { messageDate: "2026-12-13", subjectKey: "Next steps" },
+      }),
+    );
+    const batch = seeded.tracker.applyReplyFindings({ now, timeZone, findings });
+    expect(batch.addedEvents).toBe(36);
+    seeded.store.close();
+
+    const store = openJobStore(dbPath);
+    stores.push(store);
+    const tracker = createTrackerStore(store);
+    const mailboxEvents = seeded.ids.flatMap((jobId) =>
+      tracker.events(jobId).filter((event) => event.kind !== "status" && event.source === "mailbox"),
+    );
+    expect(mailboxEvents).toHaveLength(36);
+    expect(mailboxEvents.filter((event) => Date.parse(event.at) === now)).toEqual([]);
+    expect(new Set(mailboxEvents.map((event) => event.at)).size).toBe(13);
+    for (const event of mailboxEvents) {
+      expect(event.atPrecision).toBe("day");
+      expect(dayIn(Date.parse(event.at), timeZone)).toBe(
+        event.title === "Screening call" ? "2026-12-13" : dayOf(Number(event.title.split(" ")[1]) - 1),
+      );
+    }
+    // The stage moved on the message's day, not when the check ran.
+    const firstRow = tracker.getRow(seeded.ids[0]!)!;
+    expect(firstRow.status).toBe("interview");
+    expect(firstRow.statusAt).toBe("2026-12-13T11:00:00.000Z");
+    const statusEvent = tracker.events(seeded.ids[0]!).find((event) => event.kind === "status")!;
+    expect(statusEvent).toMatchObject({ at: "2026-12-13T11:00:00.000Z", atPrecision: "day" });
+    // The model reads which times are only days.
+    expect(
+      tracker.eligibleApplicationsForReplyCheck([seeded.ids[1]!])[0]!.events[0],
+    ).toMatchObject({ atPrecision: "day", at: "2026-12-02T11:00:00.000Z" });
+
+    // The same messages, now read with their full time, stay one record.
+    const repeat = tracker.applyReplyFindings({
+      now: now + HOUR,
+      timeZone,
+      findings: findings.map((item) => ({
+        ...item,
+        receivedAt: `${item.messageRef.messageDate}T09:41:00+01:00`,
+        messageRef: { ...item.messageRef, messageDate: `${item.messageRef.messageDate}T09:41:00+01:00` },
+      })),
+    });
+    expect(repeat).toMatchObject({ addedEvents: 0, updatedApplications: 0, undoId: null });
+
+    // Undo removes every event the batch added and restores each stage.
+    const undone = tracker.undoChange(batch.undoId!);
+    expect(undone.skipped).toBe(0);
+    for (const jobId of seeded.ids) {
+      expect(tracker.getRow(jobId)?.status).toBe("applied");
+      expect(tracker.events(jobId).filter((event) => event.source === "mailbox")).toEqual([]);
+    }
+    // An undone message stays undone.
+    expect(tracker.applyReplyFindings({ now, timeZone, findings }).addedEvents).toBe(0);
+  });
+
+  it("orders manual stage changes against date-only and unknown message times", () => {
+    const { ids, tracker } = seedTrackedApps(
+      Array.from({ length: 5 }, (_, index) => makeJob(index + 1)),
+      { now: Date.parse("2026-12-01T12:00:00Z") },
+    );
+    const timeZone = "Europe/Berlin";
+    vi.useFakeTimers();
+    // 00:30 on Dec 11 in Berlin, still Dec 10 in UTC.
+    vi.setSystemTime(Date.parse("2026-12-10T23:30:00Z"));
+    tracker.setStatus(ids, "interview");
+    vi.useRealTimers();
+    const now = Date.parse("2026-12-14T19:20:36.578Z");
+    const result = tracker.applyReplyFindings({
+      now,
+      timeZone,
+      findings: [
+        // The same day in Berlin as the manual change: order unknown, keep it.
+        finding({ jobId: ids[0]!, outcome: "rejected", title: "Same day", messageRef: dateOnly("2026-12-11") }),
+        // A later day is newer than the manual change.
+        finding({ jobId: ids[1]!, outcome: "rejected", title: "Later day", messageRef: dateOnly("2026-12-12") }),
+        // An earlier day is older.
+        finding({ jobId: ids[2]!, outcome: "rejected", title: "Earlier day", messageRef: dateOnly("2026-12-09") }),
+        // Unknown time: the person's change stays.
+        finding({ jobId: ids[3]!, outcome: "rejected", title: "Unknown", messageRef: dateOnly("last week") }),
+        // An exact later time is newer.
+        finding({
+          jobId: ids[4]!, outcome: "rejected", title: "Exact later",
+          receivedAt: "2026-12-11T08:00:00+01:00", messageRef: dateOnly("2026-12-11"),
+        }),
+      ],
+    });
+    expect(ids.map((jobId) => tracker.getRow(jobId)?.status)).toEqual([
+      "interview", "rejected", "interview", "interview", "rejected",
+    ]);
+    expect(result.addedEvents).toBe(5);
+    const unknown = tracker.events(ids[3]!).find((event) => event.kind === "reply")!;
+    expect(unknown).toMatchObject({ at: iso(now), atPrecision: "unknown" });
+    const exact = tracker.events(ids[4]!).find((event) => event.kind === "reply")!;
+    expect(exact.at).toBe("2026-12-11T07:00:00.000Z");
+    expect(exact).not.toHaveProperty("atPrecision");
+  });
+
+  it("undoes a check journalled before event times carried a precision", () => {
+    const { ids, store, tracker, now } = seedTrackedApps([makeJob(1)]);
+    const batch = tracker.applyReplyFindings({
+      now,
+      findings: [finding({ jobId: ids[0]!, outcome: "rejected", title: "Declined", receivedAt: iso(now - HOUR) })],
+    });
+    // An Undo entry written by the previous version has no at_precision.
+    const saved = store.sql("SELECT items_json FROM tracker_undo WHERE id = ?").get(batch.undoId) as {
+      items_json: string;
+    };
+    const legacy = (JSON.parse(saved.items_json) as { after: Record<string, unknown> | null }[]).map(
+      (item) => {
+        if (item.after) delete item.after.at_precision;
+        return item;
+      },
+    );
+    store.sql("UPDATE tracker_undo SET items_json = ? WHERE id = ?").run(JSON.stringify(legacy), batch.undoId);
+    const undone = tracker.undoChange(batch.undoId!);
+    expect(undone.skipped).toBe(0);
+    expect(tracker.getRow(ids[0]!)?.status).toBe("applied");
+    expect(tracker.events(ids[0]!).filter((event) => event.source === "mailbox")).toEqual([]);
+  });
+});
+
+/** A status a signed-in job board showed: no message, often no date. */
+function boardFinding(
+  overrides: Partial<ReplyCheckFinding> & {
+    jobId: number;
+    outcome: ReplyCheckFinding["outcome"];
+    title: string;
+  },
+): ReplyCheckFinding {
+  return finding({
+    messageRef: {
+      messageDate: "",
+      senderHint: "board.example.test",
+      subjectKey: "Application status",
+    },
+    ...overrides,
+  });
+}
+
+function automaticEvents(tracker: ReturnType<typeof createTrackerStore>, jobId: number) {
+  return tracker.events(jobId).filter((event) => event.source !== "manual");
+}
+
+describe("job-board status updates", () => {
+  it("records board statuses as board, never as mail, in rows, events, the check input and reply changes", () => {
+    const { ids, now, store, tracker } = seedTrackedApps([makeJob(1), makeJob(2)]);
+    const board = tracker.applyReplyFindings({
+      now,
+      automatic: true,
+      source: "board",
+      findings: [boardFinding({ jobId: ids[0]!, outcome: "rejected", title: "Not Accepted" })],
+    });
+    expect(board).toMatchObject({ updatedApplications: 1, addedEvents: 1 });
+    expect(board.undoId).not.toBeNull();
+    const mail = tracker.applyReplyFindings({
+      now,
+      automatic: true,
+      findings: [finding({ jobId: ids[1]!, outcome: "replied", title: "Thanks", receivedAt: iso(now - HOUR) })],
+    });
+
+    expect(tracker.getRow(ids[0]!)).toMatchObject({ status: "rejected", statusSource: "board" });
+    expect(tracker.getRow(ids[1]!)).toMatchObject({ status: "replied", statusSource: "mailbox" });
+    const boardEvents = automaticEvents(tracker, ids[0]!);
+    expect(boardEvents.map((event) => [event.kind, event.source])).toEqual([
+      ["status", "board"],
+      ["reply", "board"],
+    ]);
+    // A board status without a date is never given the check's time as an exact one.
+    expect(boardEvents.find((event) => event.kind === "reply")).toMatchObject({
+      title: "Not Accepted",
+      at: iso(now),
+      atPrecision: "unknown",
+    });
+    expect(automaticEvents(tracker, ids[1]!).every((event) => event.source === "mailbox")).toBe(true);
+
+    expect(tracker.replyChanges().map(({ undoId, jobId, source, automatic, outcome }) => ({
+      undoId, jobId, source, automatic, outcome,
+    }))).toEqual([
+      { undoId: mail.undoId, jobId: ids[1], source: "mailbox", automatic: true, outcome: "replied" },
+      { undoId: board.undoId, jobId: ids[0], source: "board", automatic: true, outcome: "rejected" },
+    ]);
+
+    const eligible = tracker.eligibleApplicationsForReplyCheck([ids[0]!]);
+    expect(eligible[0]).toMatchObject({ statusSource: "board" });
+    expect(eligible[0]!.events.map((event) => event.source)).toEqual(["board"]);
+
+    // The board key is opaque and is not the mail fingerprint of the same finding.
+    const dedupe = store
+      .sql("SELECT fingerprint, kind FROM tracker_reply_dedupe WHERE job_id = ?")
+      .all(ids[0]!) as { fingerprint: string; kind: string }[];
+    const item = boardFinding({ jobId: ids[0]!, outcome: "rejected", title: "Not Accepted" });
+    expect(dedupe).toEqual([{ fingerprint: computeBoardFingerprint(item), kind: "rejected" }]);
+    expect(dedupe[0]!.fingerprint).toMatch(/^[a-f0-9]{64}$/u);
+    expect(dedupe[0]!.fingerprint).not.toBe(computeReplyFingerprint(item));
+
+    // A manual change afterwards is the person's, not the board's.
+    tracker.setStatus([ids[0]!], "interview");
+    expect(tracker.getRow(ids[0]!)).not.toHaveProperty("statusSource");
+  });
+
+  it("keeps one board status per role and outcome through new wording, dates, Undo and restart", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-board-restart-"));
+    dirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const first = seedTrackedApps([makeJob(1), makeJob(2)], { filePath: dbPath });
+    const { now } = first;
+    const [jobId, otherId] = first.ids as [number, number];
+    const original = boardFinding({ jobId, outcome: "rejected", title: "Not Accepted" });
+    const reworded = boardFinding({
+      jobId,
+      outcome: "rejected",
+      title: "Not accepted: the team moved forward with others",
+      summary: "Status changed on the board.",
+      receivedAt: "2026-12-12T09:00:00Z",
+      messageRef: { messageDate: "2026-12-12", senderHint: "wellfound", subjectKey: "Applications" },
+    });
+
+    // Two reports of one status in a single check record it once.
+    const run1 = first.tracker.applyReplyFindings({
+      now, automatic: true, source: "board", findings: [original, reworded],
+    });
+    expect(run1).toMatchObject({ updatedApplications: 1, addedEvents: 1 });
+    expect(first.tracker.isReplyMessageProcessed(reworded, undefined, "board")).toBe(true);
+    expect(first.tracker.isReplyMessageProcessed(reworded)).toBe(false);
+
+    const repeat = first.tracker.applyReplyFindings({
+      now: now + HOUR, automatic: true, source: "board", findings: [reworded],
+    });
+    expect(repeat).toMatchObject({ updatedApplications: 0, addedEvents: 0, undoId: null });
+
+    expect(first.tracker.undoChange(run1.undoId!)).toMatchObject({ skipped: 0 });
+    expect(first.tracker.getRow(jobId)).toMatchObject({ status: "applied" });
+    expect(automaticEvents(first.tracker, jobId)).toEqual([]);
+    expect(first.tracker.replyChanges()).toEqual([]);
+    // The board still shows it on the next check; Undo stays undone.
+    const afterUndo = first.tracker.applyReplyFindings({
+      now: now + 2 * HOUR, automatic: true, source: "board", findings: [original],
+    });
+    expect(afterUndo).toMatchObject({ updatedApplications: 0, undoId: null });
+    first.store.close();
+    stores.splice(stores.indexOf(first.store), 1);
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    const tracker = createTrackerStore(reopened);
+    expect(tracker.isReplyMessageProcessed(original, "Europe/Berlin", "board")).toBe(true);
+    const afterRestart = tracker.applyReplyFindings({
+      now: now + DAY, automatic: true, source: "board", findings: [reworded, original],
+    });
+    expect(afterRestart).toMatchObject({ updatedApplications: 0, addedEvents: 0, undoId: null });
+    expect(tracker.getRow(jobId)).toMatchObject({ status: "applied" });
+
+    // Mail and other outcomes have their own identity.
+    const mail = tracker.applyReplyFindings({
+      now: now + DAY,
+      automatic: true,
+      findings: [finding({ jobId, outcome: "rejected", title: "Your application", receivedAt: iso(now) })],
+    });
+    expect(mail.updatedApplications).toBe(1);
+    expect(tracker.getRow(jobId)).toMatchObject({ status: "rejected", statusSource: "mailbox" });
+    const interview = tracker.applyReplyFindings({
+      now: now + DAY,
+      automatic: true,
+      source: "board",
+      findings: [boardFinding({ jobId: otherId, outcome: "interview", title: "Interviewing" })],
+    });
+    expect(interview.updatedApplications).toBe(1);
+    expect(tracker.getRow(otherId)).toMatchObject({ status: "interview", statusSource: "board" });
+    // Mail first does not hide a board status of the same outcome, either.
+    tracker.undoChange(interview.undoId!);
+    expect(tracker.getRow(otherId)).toMatchObject({ status: "applied" });
+    const otherMail = finding({ jobId: otherId, outcome: "replied", title: "Mail", receivedAt: iso(now) });
+    tracker.applyReplyFindings({ now: now + DAY, findings: [otherMail] });
+    expect(
+      tracker.applyReplyFindings({
+        now: now + DAY,
+        source: "board",
+        findings: [boardFinding({ jobId: otherId, outcome: "replied", title: "Viewed" })],
+      }).addedEvents,
+    ).toBe(1);
+  });
+
+  it("keeps withdrawals, newer manual changes and edited interviews when a board reports a status", () => {
+    const { ids, tracker } = seedTrackedApps(
+      Array.from({ length: 4 }, (_, index) => makeJob(index + 1)),
+      { now: Date.parse("2026-12-01T12:00:00Z") },
+    );
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-12-13T10:00:00Z"));
+    tracker.setStatus([ids[0]!], "withdrawn");
+    tracker.setStatus([ids[1]!], "interview");
+    vi.useRealTimers();
+    const now = Date.parse("2026-12-14T12:00:00Z");
+
+    const invite = tracker.applyReplyFindings({
+      now,
+      findings: [finding({
+        jobId: ids[3]!, outcome: "interview", title: "Interview", receivedAt: iso(now - DAY),
+        dueAt: "2026-12-20T10:00:00Z",
+      })],
+    });
+    expect(invite.updatedApplications).toBe(1);
+    const interview = tracker.events(ids[3]!).find((event) => event.kind === "interview")!;
+    tracker.updateEvent({ id: interview.id, title: "Interview (my notes)" });
+
+    const result = tracker.applyReplyFindings({
+      now,
+      automatic: true,
+      source: "board",
+      findings: [
+        boardFinding({ jobId: ids[0]!, outcome: "rejected", title: "Not Accepted" }),
+        // Unknown time: the person's change from yesterday stays.
+        boardFinding({ jobId: ids[1]!, outcome: "rejected", title: "Not Accepted" }),
+        // Shown with a later day than the manual change: newer.
+        boardFinding({
+          jobId: ids[2]!, outcome: "rejected", title: "Not Accepted",
+          messageRef: { messageDate: "2026-12-14", senderHint: "board", subjectKey: "Status" },
+        }),
+        boardFinding({
+          jobId: ids[3]!, outcome: "interview_rescheduled", title: "Interview moved",
+          rescheduleEventId: interview.id, dueAt: "2026-12-21T10:00:00Z",
+        }),
+      ],
+    });
+    expect(ids.map((jobId) => tracker.getRow(jobId)?.status)).toEqual([
+      "withdrawn", "interview", "rejected", "interview",
+    ]);
+    expect(tracker.getRow(ids[1]!)).not.toHaveProperty("statusSource");
+    expect(tracker.getRow(ids[2]!)).toMatchObject({ statusSource: "board" });
+    const kept = tracker.events(ids[3]!).find((event) => event.id === interview.id)!;
+    expect(kept).toMatchObject({
+      title: "Interview (my notes)", dueAt: "2026-12-20T10:00:00.000Z", source: "mailbox",
+    });
+    expect(
+      tracker.events(ids[3]!).find((event) => event.title === "Interview moved"),
+    ).toMatchObject({ kind: "reply", source: "board" });
+    expect(result.updates.filter((update) => update.statusChanged).map((update) => update.jobId))
+      .toEqual([ids[2]]);
+  });
+
+  it("opens a store with mail history from before board checks, keeping its Undo, indexes, triggers and keys", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-board-migrate-"));
+    dirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const seeded = seedTrackedApps([makeJob(1), makeJob(2)], { filePath: dbPath });
+    const { now } = seeded;
+    const [rejectedId, interviewId] = seeded.ids as [number, number];
+    const old = seeded.tracker.applyReplyFindings({
+      now,
+      automatic: true,
+      findings: [
+        finding({ jobId: rejectedId, outcome: "rejected", title: "Declined", receivedAt: iso(now - HOUR) }),
+        finding({
+          jobId: interviewId, outcome: "interview", title: "Screen", receivedAt: iso(now - HOUR),
+          dueAt: iso(now + 3 * DAY),
+        }),
+      ],
+    });
+    seeded.store.close();
+    stores.splice(stores.indexOf(seeded.store), 1);
+
+    // Shape the file the way the previous build left it.
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      ALTER TABLE tracker DROP COLUMN status_reply_source;
+      ALTER TABLE tracker_events DROP COLUMN reply_source;
+      ALTER TABLE tracker_reply_changes DROP COLUMN source;
+    `);
+    for (const row of legacy.prepare("SELECT id, items_json FROM tracker_undo").all() as {
+      id: number; items_json: string;
+    }[]) {
+      const items = (JSON.parse(row.items_json) as {
+        before: Record<string, unknown> | null; after: Record<string, unknown> | null;
+      }[]).map((item) => {
+        for (const snapshot of [item.before, item.after]) {
+          delete snapshot?.status_reply_source;
+          delete snapshot?.reply_source;
+        }
+        return item;
+      });
+      legacy.prepare("UPDATE tracker_undo SET items_json = ? WHERE id = ?")
+        .run(JSON.stringify(items), row.id);
+    }
+    const schemaObjects = (db: DatabaseSync) =>
+      (db.prepare(
+        `SELECT type || ':' || name AS name FROM sqlite_master
+         WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY 1`,
+      ).all() as { name: string }[]).map(({ name }) => name);
+    const before = schemaObjects(legacy);
+    const counts = (db: DatabaseSync) =>
+      ["tracker", "tracker_events", "tracker_undo", "tracker_reply_changes", "tracker_reply_dedupe"]
+        .map((table) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
+    const rowsBefore = counts(legacy);
+    legacy.close();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    const tracker = createTrackerStore(reopened);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      const columns = (table: string) =>
+        (raw.prepare("SELECT name FROM pragma_table_info(?)").all(table) as { name: string }[])
+          .map(({ name }) => name);
+      expect(columns("tracker")).toContain("status_reply_source");
+      expect(columns("tracker_events")).toContain("reply_source");
+      expect(columns("tracker_reply_changes")).toContain("source");
+      expect(schemaObjects(raw)).toEqual(before);
+      expect(counts(raw)).toEqual(rowsBefore);
+      expect(raw.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(raw.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    } finally {
+      raw.close();
+    }
+
+    // Existing mail history reads as mail.
+    expect(tracker.replyChanges().map(({ jobId, source }) => [jobId, source])).toEqual([
+      [interviewId, "mailbox"],
+      [rejectedId, "mailbox"],
+    ]);
+    expect(tracker.getRow(rejectedId)).toMatchObject({ status: "rejected", statusSource: "mailbox" });
+    expect(automaticEvents(tracker, interviewId).every((event) => event.source === "mailbox")).toBe(true);
+    expect(tracker.getRow(interviewId)?.nextAt).toBe(iso(now + 3 * DAY));
+
+    // A board change on the upgraded file, then both Undos.
+    const board = tracker.applyReplyFindings({
+      now: now + HOUR,
+      automatic: true,
+      source: "board",
+      findings: [boardFinding({ jobId: interviewId, outcome: "rejected", title: "Not Accepted" })],
+    });
+    expect(tracker.getRow(interviewId)).toMatchObject({ status: "rejected", statusSource: "board" });
+    expect(tracker.replyChanges()[0]).toMatchObject({ undoId: board.undoId, source: "board" });
+
+    expect(tracker.undoChange(old.undoId!, rejectedId)).toMatchObject({ skipped: 0 });
+    expect(tracker.getRow(rejectedId)).toMatchObject({ status: "applied" });
+    expect(automaticEvents(tracker, rejectedId)).toEqual([]);
+    expect(tracker.undoChange(board.undoId!)).toMatchObject({ skipped: 0 });
+    expect(tracker.getRow(interviewId)).toMatchObject({ status: "interview", statusSource: "mailbox" });
+    expect(automaticEvents(tracker, interviewId).map((event) => event.source)).toEqual([
+      "mailbox", "mailbox",
+    ]);
+    expect(tracker.replyChanges().map(({ jobId, source }) => [jobId, source])).toEqual([
+      [interviewId, "mailbox"],
+    ]);
+    const statusCounts = reopened.sql(
+      `SELECT c.status, c.n, (SELECT COUNT(*) FROM tracker t
+         WHERE t.status = c.status AND t.archived_at IS NULL) AS actual
+       FROM tracker_counts c`,
+    ).all() as { n: number; actual: number }[];
+    expect(statusCounts.every((row) => row.n === row.actual)).toBe(true);
+    reopened.close();
+    stores.splice(stores.indexOf(reopened), 1);
+
+    // After another restart the undone board status still stays undone.
+    const again = openJobStore(dbPath);
+    stores.push(again);
+    expect(
+      createTrackerStore(again).applyReplyFindings({
+        now: now + DAY,
+        automatic: true,
+        source: "board",
+        findings: [boardFinding({ jobId: interviewId, outcome: "rejected", title: "Rejected" })],
+      }),
+    ).toMatchObject({ updatedApplications: 0, undoId: null });
   });
 });

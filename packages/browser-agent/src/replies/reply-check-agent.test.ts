@@ -387,11 +387,16 @@ describe("runReplyCheckAgent", () => {
       statusSource: "mailbox",
       appliedAt: "2026-12-01T10:00:00Z",
       statusAt: "2026-12-05T10:00:00Z",
+      statusAtPrecision: "day",
       manualStatusAt: null,
       archivedAt: null,
       events: [
         {
-          id: 7, kind: "interview", at: "2026-12-05T10:00:00.000Z", title: "Screen",
+          id: 8, kind: "reply", at: "2026-12-12T08:00:00.000Z", title: "Update",
+          body: null, dueAt: null, doneAt: null, place: null, source: "mailbox", atPrecision: "unknown",
+        },
+        {
+          id: 7, kind: "interview", at: "2026-12-05T10:00:00.000Z", title: "Screen", atPrecision: "day",
           body: null, dueAt: "2026-12-20T10:00:00.000Z", doneAt: null, place: null, source: "mailbox",
         },
         {
@@ -403,6 +408,11 @@ describe("runReplyCheckAgent", () => {
     const { llmClient, seenToolNames } = scriptedLlm([
       {
         toolCalls: [
+          {
+            id: "history",
+            name: "read_reply_applications",
+            arguments: JSON.stringify({ jobIds: [101] }),
+          },
           {
             id: "p1",
             name: "was_message_processed",
@@ -480,6 +490,12 @@ describe("runReplyCheckAgent", () => {
     expect(facts.lastCompletedCheckAt).toBe("2026-12-12T08:00:00.000Z");
     expect(facts.applicationColumns.at(-1)).toBe("lastMailboxEventDate");
     expect(facts.trackedApplications[0]?.at(-1)).toBe("2026-12-05");
+    const history = vi.mocked(llmClient.chatWithTools).mock.calls[1]?.[0]
+      .find((message) => message.role === "tool" && message.toolCallId === "history");
+    expect(JSON.parse(String(history?.content))).toMatchObject([{
+      statusAtPrecision: "day",
+      existingEvents: [{ atPrecision: "unknown" }, { atPrecision: "day" }, { source: "manual" }],
+    }]);
     expect(facts.knownWebmail.map((entry) => entry.name)).toContain("Outlook.com");
     expect(system).toMatch(/after:YYYY\/MM\/DD or newer_than/);
     expect(system).toMatch(/via Greenhouse", Workday, Lever, Ashby/);

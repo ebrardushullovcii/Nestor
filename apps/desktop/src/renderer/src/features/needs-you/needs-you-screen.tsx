@@ -51,7 +51,7 @@ import {
   besideList,
 } from "@renderer/features/job-lists";
 import { handoffText } from "./handoff-text";
-import { TaskPane, describeError } from "./task-pane";
+import { TaskPane, describeError, type AnswerReceipt } from "./task-pane";
 import {
   AnswerProgress,
   type AnswerFollowUp,
@@ -63,7 +63,7 @@ import {
   splitEmployerAnswers,
   useEmployerAnswers,
 } from "./employer-answers";
-import { SavedAnswerPane } from "./saved-answer-pane";
+import { SavedAnswerPane, savedAnswerOptions } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
@@ -316,7 +316,9 @@ function useOpenReady() {
 
 type NeedsViewProps = {
   onView: (view: NeedsYouView) => void;
-  followUp: AnswerFollowUp;
+  followUp: Omit<AnswerFollowUp, "setRecipients"> & {
+    setRecipients: React.Dispatch<React.SetStateAction<AnswerRecipient[]>>;
+  };
 };
 
 // Keep a live progress row until the corresponding action is actually visible.
@@ -1081,6 +1083,9 @@ function NeedsYouList(props: NeedsViewProps) {
   const [creating, setCreating] = useState(false);
   const navigateTo = useNavigate();
   const pinned = useRef<number | null>(null);
+  // Undo can return to the answered question after automatic advancement.
+  // Leave the person where they are once they choose or edit something else.
+  const returnToAnswer = useRef<number | null>(null);
   const snapshot = useNeedsYouCounts();
   const counts = snapshot ?? EMPTY_COUNTS;
   const accountNeeds = useAiAccountNeeds();
@@ -1216,7 +1221,11 @@ function NeedsYouList(props: NeedsViewProps) {
     setCreating(false);
     setSitesExpanded(null);
     pinned.current = null;
+    returnToAnswer.current = null;
   }, [tab, text, kind, employer]);
+  useEffect(() => {
+    if (editing || creating) returnToAnswer.current = null;
+  }, [editing, creating]);
   useEffect(() => {
     if (
       pinned.current !== null &&
@@ -1238,6 +1247,7 @@ function NeedsYouList(props: NeedsViewProps) {
   // list instead of below it on a scrolling page.
   const sheet = useDetailSheet();
   const activate = useCallback((id: number) => {
+    returnToAnswer.current = null;
     setEditing(false);
     setReadyId(null);
     setActiveId(id);
@@ -1345,11 +1355,7 @@ function NeedsYouList(props: NeedsViewProps) {
     total,
   };
   const resolved = useCallback(
-    (
-      id: number,
-      message: string,
-      answer?: { roles: AnswerRecipient[]; failedStart: boolean },
-    ) => {
+    (id: number, message: string, answer?: AnswerReceipt) => {
       if (answer) setRecipients(answer.roles);
       const { list, rows, selection } = latest.current;
       const next =
@@ -1358,8 +1364,9 @@ function NeedsYouList(props: NeedsViewProps) {
         rows.find((row) => row.id !== id);
       list.removeRows((value) => value === id);
       // A walk on this question moves on to its own next item.
-      if (currentWorkItem(walkThroughState.current)?.id === id)
-        workThrough.finished(id);
+      const walking = currentWorkItem(walkThroughState.current)?.id === id;
+      returnToAnswer.current = answer && !walking ? id : null;
+      if (walking) workThrough.finished(id);
       else setActiveId(next?.id ?? null);
       setEditing(false);
       setSelection((value) =>
@@ -1370,13 +1377,30 @@ function NeedsYouList(props: NeedsViewProps) {
               ids: new Set([...value.ids].filter((value) => value !== id)),
             },
       );
-      showToast({
-        title: message,
-        tone: answer?.failedStart ? "warning" : "success",
-      });
-      void list.refresh();
+      if (answer) {
+        void undoable(
+          answer.result,
+          () => ({ title: message, description: answer.description }),
+          // Partial answers have no queue record. Clear only this edit's
+          // temporary progress, even if a later answer went to the same role.
+          () => {
+            if (returnToAnswer.current === id) {
+              returnToAnswer.current = null;
+              pinned.current = id;
+              setActiveId(id);
+            }
+            const undone = new Set<AnswerRecipient>(answer.roles);
+            setRecipients((current) =>
+              current.filter((row) => !undone.has(row)),
+            );
+          },
+        );
+      } else {
+        showToast({ title: message, tone: "success" });
+        void list.refresh();
+      }
     },
-    [showToast, setRecipients],
+    [showToast, setRecipients, undoable],
   );
   async function forget(ids: number[], everything = false) {
     const { forgotten } = await window.nestor.needsYou.run(
@@ -1464,6 +1488,7 @@ function NeedsYouList(props: NeedsViewProps) {
       ? visibleReadyRows.find((row) => row.id === readyId)
       : undefined;
   const selectReady = (id: number) => {
+    returnToAnswer.current = null;
     setEditing(false);
     setCreating(false);
     setReadyId(id);
@@ -2180,7 +2205,11 @@ function NeedsYouList(props: NeedsViewProps) {
                         ? row.source.label
                         : "waitingFor" in row && row.waitingFor
                           ? waitingLabel(row.waitingFor)
-                          : [row.scope.country, row.scope.siteOrigin]
+                          : [
+                              row.scope.country,
+                              row.scope.siteOrigin,
+                              "preview" in row && savedAnswerOptions(row.options),
+                            ]
                               .filter(Boolean)
                               .join(" · ") ||
                             ("preview" in row

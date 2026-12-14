@@ -130,7 +130,8 @@ const declarationChoices: ReadonlyArray<{
   {
     kind: "marketing_contact_consent",
     label: "Marketing contact",
-    description: '"Keep me informed about other opportunities."',
+    description:
+      "Allow employers to contact you about future roles and keep your data for that purpose, including for a stated period. A saved answer for matching terms takes priority.",
   },
 ];
 

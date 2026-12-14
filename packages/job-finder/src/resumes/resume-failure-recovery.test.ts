@@ -182,7 +182,10 @@ function setupEnv(options: {
   const createResumeDraft = vi.fn(
     (input: Parameters<JobFinderAiClient["createResumeDraft"]>[0]) =>
       options.onCreateResumeDraft
-        ? options.onCreateResumeDraft(input, baseAi.createResumeDraft)
+        ? options.onCreateResumeDraft(
+            input,
+            baseAi.createResumeDraft.bind(baseAi),
+          )
         : baseAi.createResumeDraft(input),
   );
   const aiClient: JobFinderAiClient = {
@@ -193,19 +196,21 @@ function setupEnv(options: {
   const discoveryCalls: string[] = [];
   const browserRuntime: Pick<BrowserSessionRuntime, "runAgentDiscovery"> = {
     runAgentDiscovery: vi.fn(
-      async (_source, agentOptions: AgentDiscoveryOptions) => {
+      (_source, agentOptions: AgentDiscoveryOptions) => {
         const url =
           agentOptions.requestedListing?.url ?? agentOptions.startingUrls[0]!;
         const title = agentOptions.requestedListing?.title ?? "Role";
         discoveryCalls.push(url);
-        return options.onDiscovery(url, title, seed.savedJobs[0]!);
+        return Promise.resolve().then(() =>
+          options.onDiscovery(url, title, seed.savedJobs[0]!),
+        );
       },
     ),
   };
 
   const documentManager = {
     ...createDocumentManager(),
-    renderResumeArtifact: vi.fn(async () => ({
+    renderResumeArtifact: vi.fn(() => Promise.resolve({
       id: "art-1",
       format: "pdf" as const,
       fileName: "resume.pdf",
@@ -216,8 +221,8 @@ function setupEnv(options: {
       lastPageLineCount: 38,
       warnings: [],
     })),
-    discardResumeArtifact: vi.fn(async () => undefined),
-    renderResumePreview: vi.fn(async () => ({
+    discardResumeArtifact: vi.fn(() => Promise.resolve()),
+    renderResumePreview: vi.fn(() => Promise.resolve({
       html: "<div>Preview</div>",
       pageCount: 1,
     })),
@@ -230,7 +235,7 @@ function setupEnv(options: {
       documentManager,
       browserRuntime,
       ...(options.aiAccess ? { aiAccess: options.aiAccess } : {}),
-      readInputs: async () => ({
+      readInputs: () => Promise.resolve({
         profile: profileStore.read(),
         searchPreferences: preferences.goals.read(),
         settings: preferences.settings.read(),

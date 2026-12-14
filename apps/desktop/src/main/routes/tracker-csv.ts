@@ -27,7 +27,12 @@ const CSV_COLUMNS: readonly [string, (row: TrackerRow) => string | null][] = [
   ["Job", (row) => row.title],
   ["Location", (row) => row.location],
   ["Status", (row) => TRACKER_STATUS_LABEL[row.status]],
-  ["Status since", (row) => localDay(row.statusAt)],
+  [
+    "Status since",
+    (row) => row.statusAtPrecision === "unknown"
+      ? `Recorded ${localDay(row.statusAt)}`
+      : localDay(row.statusAt),
+  ],
   ["Applied", (row) => (row.appliedAt ? localDay(row.appliedAt) : null)],
   ["Next", (row) => row.nextTitle],
   ["Next on", (row) => (row.nextAt ? localDateTime(row.nextAt) : null)],

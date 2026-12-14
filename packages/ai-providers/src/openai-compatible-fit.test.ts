@@ -1,6 +1,6 @@
 import { buildSharedEligibilityGuidance } from "@nestor/core";
-import { describe, expect, test } from "vitest";
-import { SourceIntelligenceArtifactSchema } from "@nestor/contracts";
+import { describe, expect, test, vi } from "vitest";
+import * as contracts from "@nestor/contracts";
 import {
   createJobFinderAiClientFromEnvironment,
   createOpenAiCompatibleJobFinderAiClient,
@@ -807,6 +807,58 @@ test("bounds twenty-job batch evidence while keeping eligibility facts", () => {
   expect(buildJobFitJudgingPrompt()).toContain("bounded excerpts");
 });
 
+test("fit resolves only visible distinct proof evidence and refreshes edited sources", () => {
+  const profile = contracts.CandidateProfileSchema.parse({
+    ...createProfile(),
+    projects: [{ id: "p", name: "Atlas" }],
+    experiences: [{ id: "e", companyName: "Northwind" }],
+    proofBank: Array.from({ length: 9 }, (_, i) => ({
+      id: `proof_${i}`,
+      title: "Launch",
+      claim: "Shipped the first release.",
+      projectIds: i < 7 ? ["p"] : [],
+      experienceId: i === 7 ? "e" : null,
+    })),
+  });
+  const input = {
+    assessmentDate: "2026-10-04",
+    profile,
+    searchPreferences: createPreferences(),
+    jobs: [{ jobId: "job_1", posting: createJobPosting() }],
+  };
+  const batch = () => buildJobFitJudgingPayload(input).person.proofBank;
+  const full = () =>
+    buildFitVerdictContext(profile, input.searchPreferences).person.proofBank;
+  const resolve = vi.spyOn(contracts, "resolveProofBankProvenance");
+  try {
+    const first = batch();
+    expect(first).toHaveLength(8);
+    expect(first[0]?.provenance.projects?.[0]?.name).toBe("Atlas");
+    expect(first[7]?.provenance.employerName).toBe("Northwind");
+    expect(batch()).toEqual(first);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve.mock.calls[0]![0].proofBank).toHaveLength(2);
+
+    const all = full();
+    expect(all.map((proof) => proof.id)).toEqual(
+      profile.proofBank.map((proof) => proof.id),
+    );
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(resolve.mock.calls[1]![0].proofBank).toHaveLength(1);
+    all[0]!.provenance.projects![0]!.name = "Changed output";
+    expect(batch()).toEqual(first);
+
+    profile.projects[0]!.name = "Atlas II";
+    expect(batch()[0]?.provenance.projects?.[0]?.name).toBe("Atlas II");
+    profile.experiences[0]!.companyName = "Contoso";
+    expect(full()[7]?.provenance.employerName).toBe("Contoso");
+    profile.proofBank[0]!.projectIds = [];
+    expect(batch()[0]?.provenance.attribution).toBe("unattributed");
+  } finally {
+    resolve.mockRestore();
+  }
+});
+
 test("the fit prompt has the model estimate pay across tax bases itself", () => {
   expect(buildJobFitJudgingPrompt()).toContain(
     "When they differ, estimate it on the listing's basis yourself and say so.",
@@ -1195,7 +1247,7 @@ test("a full fit request keeps current evidence and goals while excluding saved 
       { length: 25 },
       (_, index) => `Current qualification ${index}`,
     ),
-    sourceIntelligence: SourceIntelligenceArtifactSchema.parse({
+    sourceIntelligence: contracts.SourceIntelligenceArtifactSchema.parse({
       reliability: {
         failureFingerprints: ["SOURCE_DIAGNOSTICS_ONLY".repeat(100)],
       },

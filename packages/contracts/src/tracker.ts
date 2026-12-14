@@ -136,17 +136,29 @@ export const TrackerListQuerySchema = TrackerFilterSchema.extend({
 }).strict();
 export type TrackerListQueryInput = z.input<typeof TrackerListQuerySchema>;
 
+/**
+ * Which automatic check reported a reply-tracking change: the signed-in
+ * mailbox, or the application status a signed-in job board shows.
+ */
+export const trackerReplySourceValues = ["mailbox", "board"] as const;
+export const TrackerReplySourceSchema = z.enum(trackerReplySourceValues);
+export type TrackerReplySource = z.infer<typeof TrackerReplySourceSchema>;
+
 export const trackerStatusSourceValues = [
   "apply",
   "manual",
   "mailbox",
+  "board",
 ] as const;
 export const TrackerStatusSourceSchema = z.enum(trackerStatusSourceValues);
 export type TrackerStatusSource = z.infer<typeof TrackerStatusSourceSchema>;
 
-export const trackerEventSourceValues = ["manual", "mailbox"] as const;
+export const trackerEventSourceValues = ["manual", "mailbox", "board"] as const;
 export const TrackerEventSourceSchema = z.enum(trackerEventSourceValues);
 export type TrackerEventSource = z.infer<typeof TrackerEventSourceSchema>;
+export const trackerEventAtPrecisionValues = ["day", "unknown"] as const;
+export const TrackerEventAtPrecisionSchema = z.enum(trackerEventAtPrecisionValues);
+export type TrackerEventAtPrecision = z.infer<typeof TrackerEventAtPrecisionSchema>;
 
 export const TrackerRowSchema = z.object({
   id: JobIdSchema,
@@ -155,7 +167,12 @@ export const TrackerRowSchema = z.object({
   location: z.string(),
   status: TrackerStatusSchema,
   statusAt: z.string(),
-  /** Where the current tracker status came from (manual, apply, or mailbox reply check). */
+  /** For automatic statuses, "day" gives the known day and "unknown" only the recording time. */
+  statusAtPrecision: TrackerEventAtPrecisionSchema.optional(),
+  /**
+   * Where the current tracker status came from when a check set it: the
+   * mailbox reply check, or a signed-in job board's application status.
+   */
   statusSource: TrackerStatusSourceSchema.optional(),
   /** The original send time can predate a later correction or status change. */
   attemptedAt: z.string().optional(),
@@ -214,10 +231,17 @@ export const TrackerEventSchema = z.object({
   doneAt: z.string().nullable(),
   /** Interviews: where, or the meeting link. */
   place: z.string().nullable(),
-  /** Honest attribution: entered manually or detected from the signed-in mailbox. */
+  /** Honest attribution: entered manually, detected from the signed-in mailbox, or shown by a signed-in job board. */
   source: TrackerEventSourceSchema.optional(),
   /** Set when the person manually edited this entry after creation. */
   editedAt: z.string().nullable().optional(),
+  /**
+   * Set only when `at` is not an exact moment. "day": the source showed only
+   * the calendar day, and `at` is midday of that day in the person's time
+   * zone (never later than when it was recorded). "unknown": even the day was
+   * unknown, and `at` is when Nestor recorded the entry.
+   */
+  atPrecision: TrackerEventAtPrecisionSchema.optional(),
 });
 export type TrackerEvent = z.infer<typeof TrackerEventSchema>;
 
@@ -283,8 +307,13 @@ export interface TrackerReplyChange {
   title: string;
   statusBefore: TrackerStatus;
   statusAfter: TrackerStatus;
+  /** Live tracker state alongside the historical change, when the tracker row still exists. */
+  currentStatus?: TrackerStatus;
+  currentStatusSource?: TrackerStatusSource;
   outcome: string;
   automatic: boolean;
+  /** Which check made the change. Changes recorded before boards were checked are "mailbox". */
+  source?: TrackerReplySource;
 }
 
 /** Local opt-in for checking replies to tracked applications. Times are epoch milliseconds. */
@@ -296,9 +325,19 @@ export const ReplyCheckScheduleSchema = z.object({
   nextCheckAt: z.number().int().nullable(),
   lastCheckedAt: z.number().int().nullable(),
   lastFailedAt: z.number().int().nullable(),
+  boardSummary: z.string().nullable().optional(),
+  boardChanges: z.object({
+    count: z.number().int().nonnegative(),
+    through: z.number().int().nonnegative(),
+  }).optional(),
 });
 export type ReplyCheckSchedule = z.infer<typeof ReplyCheckScheduleSchema>;
 export const SetReplyCheckScheduleSchema = z.object({ enabled: z.boolean() }).strict();
+export const BoardScheduleActionSchema = z.union([
+  SetReplyCheckScheduleSchema,
+  z.object({ reviewedThrough: z.number().int().positive() }).strict(),
+]);
+export type BoardScheduleAction = z.infer<typeof BoardScheduleActionSchema>;
 
 export const TrackerExportInputSchema = TrackerFilterSchema.extend({
   sort: TrackerSortSchema.default("recent"),
@@ -625,6 +664,7 @@ export type TrackerCommandOutput<K extends TrackerCommandName> =
 
 export {
   TRACKER_EXPORT_CHANNEL,
+  TRACKER_BOARD_SCHEDULE_CHANNEL,
   TRACKER_REPLY_SCHEDULE_CHANNEL,
   TRACKER_RUN_CHANNEL,
 } from "./ipc-channels";

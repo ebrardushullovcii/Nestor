@@ -1,6 +1,7 @@
 import type { JobListPage, JobListQueryInput, JobRow } from "@nestor/contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { fetchJobDetail } from "./use-job-detail";
 import { affectsStageCounts } from "./use-stage-counts";
 import { useStoreList } from "./use-store-list";
 
@@ -45,7 +46,18 @@ export function useJobList(
         queryFilter.sourceIds ?? null,
         queryFilter.firstJobId ?? null,
       ]);
-  return useStoreList<
+  // The initial floor can change while search settings load. Only a
+  // previously displayed page can be held for a fit switch.
+  const shown = useRef<{
+    holdKey: string | undefined;
+    minFit: JobListFilter["minFit"];
+  } | null>(null);
+  const switchingFit =
+    queryFilter.stage === "found" &&
+    holdKey !== undefined &&
+    holdKey === shown.current?.holdKey &&
+    queryFilter.minFit !== shown.current.minFit;
+  const list = useStoreList<
     JobRow,
     JobListPage["counts"],
     Pick<JobListPage, "belowFloor" | "belowFloorCapped">
@@ -61,7 +73,25 @@ export function useJobList(
       return affectsStageCounts(change) ? "counts" : false;
     },
     loadCounts: () => window.nestor.jobs.run("stage_counts", {}),
-    load: ({ cursor, limit }) =>
-      window.nestor.jobs.run("list_jobs", { ...queryFilter, cursor, limit }),
+    load: ({ cursor, limit }) => {
+      const read = window.nestor.jobs.run("list_jobs", {
+        ...queryFilter,
+        cursor,
+        limit,
+      });
+      if (!switchingFit || cursor !== null) return read;
+      // Warm the first match inside the list hold so a new fit never
+      // opens beside the previous detail. The pane retries a failed read.
+      return read.then(async (page) => {
+        const first = page.rows[0];
+        if (first) await fetchJobDetail(first.id).catch(() => undefined);
+        return page;
+      });
+    },
   });
+  useLayoutEffect(() => {
+    if (!list.loading)
+      shown.current = list.error ? null : { holdKey, minFit: queryFilter.minFit };
+  }, [holdKey, list.error, list.loading, queryFilter.minFit]);
+  return list;
 }

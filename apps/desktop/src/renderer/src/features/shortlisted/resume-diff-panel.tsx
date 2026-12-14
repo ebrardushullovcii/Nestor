@@ -102,7 +102,7 @@ function InlineTextEditor(props: InlineTextEditorProps) {
         >
           Cancel
         </Button>
-        <span className="ml-auto text-[11px] text-foreground-muted">
+        <span className="ml-auto text-xs text-foreground-muted">
           Ctrl+Enter to save · Esc to cancel
         </span>
       </div>
@@ -209,7 +209,7 @@ function ReviewSourceGroups({
   return (
     <div className="grid gap-2">
       <div className="grid gap-1.5" data-writer-profile-sources>
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-foreground-muted">
+        <span className="text-xs font-semibold text-foreground-muted">
           Recorded Profile evidence
         </span>
         {orderedEvidenceRefs.length > 0 ? (
@@ -223,7 +223,7 @@ function ReviewSourceGroups({
           className="grid gap-1.5 border-t border-(--surface-panel-border)/60 pt-1.5"
           data-writer-job-sources
         >
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-foreground-muted">
+          <span className="text-xs font-semibold text-foreground-muted">
             Target listing
           </span>
           {jobRefs.map((id) => renderSourceItem(id, "job"))}
@@ -870,7 +870,7 @@ export function ResumeDiffPanel(props: {
             )}
             {groupedSummaryProposals.length > 0 ? (
               <details open className="border-t border-(--warning-border)/50 pt-1.5">
-                <summary className="cursor-pointer text-[11px] font-medium text-(--warning-text)/90">
+                <summary className="cursor-pointer text-xs font-medium text-(--warning-text)/90">
                   Review each proposed item ({groupedSummaryProposals.length})
                 </summary>
                 <ul className="mt-1.5 grid gap-1.5">
@@ -924,7 +924,7 @@ export function ResumeDiffPanel(props: {
                               {canInlineEdit && !disabled ? (
                                 <button
                                   aria-label={`Edit ${item.label}`}
-                                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] text-foreground-muted hover:bg-muted hover:text-foreground"
+                                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs text-foreground-muted hover:bg-muted hover:text-foreground"
                                   data-edit-proposal={item.fieldId}
                                   onClick={() => jumpToProposal(item, true)}
                                   title="Jump to and edit this item"

@@ -12,6 +12,7 @@ import {
   isStepHandoverPrompt,
   isUploadRepairPrompt,
   isRoleAnswerDraft,
+  reusableAnswerCountry,
   waitingQuestionKey,
   type NeedsYouTriage,
   type NeedsYouTriageItem,
@@ -19,7 +20,9 @@ import {
   type WorkbenchDraft,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Input } from "@renderer/components/ui/input";
+import { Checkbox } from "@renderer/components/ui/checkbox";
 import {
   AnswerProgress,
   type AnswerFollowUp,
@@ -44,6 +47,7 @@ type Field = {
   linked: WaitingQuestion[];
   draft?: WorkbenchDraft;
   held: boolean;
+  rememberCountry: string | null;
 };
 type Role = AnswerRecipient & {
   location: string;
@@ -66,8 +70,13 @@ function waitingRoles(triage: NeedsYouTriage, questions: WaitingQuestion[]) {
   // identify which particular application asked each question.
   const drafts = new Map<number, WorkbenchDraft>();
   const linked = new Map<number, WaitingQuestion[]>();
-  for (const { lead, draft } of triage.answerOnce)
+  const portable = new Set<number>();
+  for (const { lead, draft, taskIds, suggestedScope } of triage.answerOnce) {
     if (draft) drafts.set(lead.id, draft);
+    if (suggestedScope === "global") {
+      for (const id of taskIds) portable.add(id);
+    }
+  }
   for (const { task, draft } of triage.writeUpload)
     if (draft) drafts.set(task.id, draft);
   for (const question of questions) {
@@ -86,6 +95,9 @@ function waitingRoles(triage: NeedsYouTriage, questions: WaitingQuestion[]) {
       question,
       linked: siblings,
       held: question.hasDraft && !mine,
+      rememberCountry: portable.has(question.taskId)
+        ? reusableAnswerCountry(question)
+        : null,
       ...(draft && (mine || !draft.answer.trim()) ? { draft } : {}),
     });
   }
@@ -317,6 +329,8 @@ function AnswerField({
   onChange,
   chosen,
   onRecipients,
+  remember,
+  onRemember,
   saveRef,
 }: {
   field: Field;
@@ -324,6 +338,8 @@ function AnswerField({
   onChange: (answer: string) => void;
   chosen: WaitingQuestion[];
   onRecipients: (rows: WaitingQuestion[]) => void;
+  remember: boolean;
+  onRemember: (checked: boolean) => void;
   saveRef: Ref<Flush>;
 }) {
   const { question: q } = field;
@@ -341,7 +357,10 @@ function AnswerField({
   useImperativeHandle(saveRef, () => draft.flushRevision);
   const change = (value: string) => {
     draft.change(value, false, [q.applicationId], null);
-    if (!value.trim()) onRecipients([]);
+    if (!value.trim()) {
+      onRecipients([]);
+      onRemember(false);
+    }
     onChange(value);
   };
   return (
@@ -375,10 +394,15 @@ function AnswerField({
             {text}
           </p>
         ))}
-      {q.scope.country || q.askReason?.detail ? (
-        <p className="break-words text-sm text-foreground-soft">
-          {[q.scope.country, q.askReason?.detail].filter(Boolean).join(" · ")}
-        </p>
+      {q.scope.country ? (
+        <p className="text-sm text-foreground-soft">{q.scope.country}</p>
+      ) : null}
+      {q.askReason?.detail &&
+      q.askReason.detail !== q.prompt &&
+      !q.fieldPrompts.includes(q.askReason.detail) ? (
+        <Disclosure summary="Why Nestor asked" summaryClassName="-ml-2">
+          <p className="break-words text-sm text-foreground-soft">{q.askReason.detail}</p>
+        </Disclosure>
       ) : null}
       {!draft.value.trim() && others.length ? (
         <p
@@ -395,6 +419,17 @@ function AnswerField({
         onChange={change}
         disabled={disabled}
       />
+      {field.rememberCountry !== null ? (
+        <label className="flex items-center gap-2 text-sm text-foreground-soft">
+          <Checkbox
+            aria-label={`Remember for matching questions: ${q.prompt}`}
+            checked={remember}
+            onCheckedChange={(checked) => onRemember(checked === true)}
+            disabled={disabled}
+          />
+          Remember for matching questions{field.rememberCountry ? ` in ${field.rememberCountry}` : ""}
+        </label>
+      ) : null}
       {draft.saved ? null : draft.status}
       {draft.value.trim() && field.linked.length > 1 ? (
         <OtherRecipients
@@ -429,6 +464,7 @@ function RoleAnswers({
   const flushes = useRef(new Map<number, Flush>());
   // Explicit additional destinations belong to this review only. Reloading a
   // private draft must never turn it into a shared answer.
+  const [remembered, setRemembered] = useState(new Set<number>());
   const [destinations, setDestinations] = useState(
     new Map<number, WaitingQuestion[]>(),
   );
@@ -472,13 +508,16 @@ function RoleAnswers({
     setError(undefined);
     try {
       const revisions = await flushEdits();
-      const answers = submit.map(({ question }) => {
+      const answers = submit.map(({ question, rememberCountry }) => {
         const alsoFor = destinations.get(question.taskId);
         return {
           question,
           answer: values.get(question.taskId)!,
           draftRevision: revisions.get(question.taskId)!,
           ...(alsoFor?.length ? { alsoFor } : {}),
+          ...(rememberCountry !== null && remembered.has(question.taskId)
+            ? { saveForFuture: true as const }
+            : {}),
         };
       });
       const result = await undoable(
@@ -489,7 +528,10 @@ function RoleAnswers({
                 title: `${saved.length} saved. ${plural(changed.length, "question changed", "questions changed")}. Review the remaining steps.`,
                 tone: "warning",
               }
-            : `Saved ${plural(answers.length, "answer", "answers")}. ${queued ? (queued === 1 ? "Application queued." : queued + " applications queued.") : "More steps remain."}`,
+            : [
+                `Saved ${plural(answers.length, "answer", "answers")}.`,
+                queued ? plural(queued, "application queued", "applications queued") + "." : "",
+              ].filter(Boolean).join(" "),
       );
       if (!result) {
         setError("Couldn't save your answers. Check the fields and try again.");
@@ -550,12 +592,10 @@ function RoleAnswers({
       </header>
       {shown.fields.length ? (
         <p className="text-sm">
-          Answers stay with this application unless you select other roles. For
-          future forms, use{" "}
-          <Link className="underline" to="/job-finder/actions">
-            Answer once in Workbench
-          </Link>
-          .
+          Answers go to the roles you select.
+          {shown.fields.some((f) => !f.held && f.rememberCountry !== null)
+            ? " Remembered answers can also help with other waiting and future applications."
+            : ""}
         </p>
       ) : null}
       {shown.fields.map((field) =>
@@ -577,6 +617,15 @@ function RoleAnswers({
             key={field.question.taskId}
             field={field}
             disabled={busy}
+            remember={remembered.has(field.question.taskId)}
+            onRemember={(checked) =>
+              setRemembered((current) => {
+                const next = new Set(current);
+                if (checked) next.add(field.question.taskId);
+                else next.delete(field.question.taskId);
+                return next;
+              })
+            }
             chosen={destinations.get(field.question.taskId) ?? []}
             onRecipients={(rows) =>
               setDestinations((prev) =>

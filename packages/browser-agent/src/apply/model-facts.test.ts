@@ -421,6 +421,7 @@ describe("model-facts URL sanitization", () => {
     expect(message).toContain('Employer for this form (data): "Acme Corp"');
     expect(message).toContain("Never infer No from a missing record");
     expect(message).toContain("ask via forPerson if required");
+    expect(message).toContain("their standing instruction for unlisted employment");
   });
 
   it("shows how to credit the actual earlier employer answer on a batched choice", () => {
@@ -1157,6 +1158,8 @@ it("lets work history at a listed subsidiary confirm prior employment while a mi
   expect(message).toContain(
     "A role there, or at a subsidiary or former name the question lists, confirms Yes.",
   );
-  expect(message).toContain("Work history can be partial.");
+  expect(message).toContain("work history can be partial.");
+  expect(message).toContain("answer No for an unlisted employer without asking");
+  expect(message).toContain("separate from past applications and interviews");
   expect(message).toContain("Never infer No from a missing record");
 });

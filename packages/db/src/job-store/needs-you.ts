@@ -912,6 +912,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       strictKey: string;
       urls: readonly (string | null | undefined)[];
     } | null,
+    resolveMatch = resolve,
   ): number {
     // Application-model handoffs carry an ask reason and opt out of legacy
     // prompt reuse. The next application run decides what a saved fact answers.
@@ -954,7 +955,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       } catch {
         return queued;
       }
-      return queued + resolve(task, fitted, "reuse");
+      return queued + resolveMatch(task, fitted, "reuse");
     }, 0);
   }
   interface ApplicationEmployerIdentity {
@@ -1052,6 +1053,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     task: Task,
     sourceEmployer: { strictKey: string; urls: readonly string[] },
     answer: string,
+    resolveMatch: typeof resolve,
   ): number {
     const targetPrompt = normalizeFormQuestionPrompt(task.prompt);
     if (!targetPrompt) return 0;
@@ -1086,7 +1088,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       } catch {
         return queued;
       }
-      return queued + resolve(candidate, fitted, "reuse");
+      return queued + resolveMatch(candidate, fitted, "reuse");
     }, 0);
   }
 
@@ -1097,6 +1099,25 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     inputOf,
     validateAnswer,
     resolve,
+    resolveExactMatches(task, answer, resolveMatch) {
+      if (task.reuse_prompt !== 1 || toTask(task).askReason?.eligibilityContext)
+        return 0;
+      const employer = soleEmployerIdentityForTask(task.id);
+      const queued = resolveMatching(
+        task.answer_key,
+        task.prompt,
+        task.country,
+        task.site_origin,
+        answer,
+        true,
+        employer,
+        resolveMatch,
+      );
+      return employer
+        ? queued +
+            resolveSameEmployerExactPrompt(task, employer, answer, resolveMatch)
+        : queued;
+    },
     writeAnswer,
     forgetSiteAnswers,
     savedAnswersChanged,
@@ -1166,7 +1187,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           sameAsTaskId,
           askReason,
         } = toTask(row);
-        const country = askReason?.eligibilityContext?.country || scope.country;
+        const eligibility = askReason?.eligibilityContext;
+        const country = eligibility?.country || scope.country;
         return {
           id,
           prompt,
@@ -1174,6 +1196,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           options,
           siteOrigin: scope.siteOrigin,
           ...(country ? { country } : {}),
+          ...(eligibility ? { eligibilityKind: eligibility.kind } : {}),
+          ...(askReason?.roleSpecific ? { roleSpecific: true } : {}),
           ...(answerScope ? { answerScope } : {}),
           ...(profileTarget ? { profileTarget } : {}),
           ...(factKey ? { factKey } : {}),
@@ -1183,12 +1207,13 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             jobId: number;
             title: string;
             company: string;
+            location: string;
           }>,
         };
       });
       const byId = new Map(tasks.map((task) => [task.id, task]));
       const links =
-        sql(`SELECT DISTINCT t.id AS taskId, a.id, a.job_id AS jobId, j.title, j.company
+        sql(`SELECT DISTINCT t.id AS taskId, a.id, a.job_id AS jobId, j.title, j.company, j.location
         FROM needs_you t JOIN application_needs_you n ON n.task_id=t.id
         JOIN applications a ON a.id=n.application_id JOIN jobs j ON j.id=a.job_id
         WHERE t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
@@ -1198,6 +1223,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           jobId: number;
           title: string;
           company: string;
+          location: string;
         }>;
       for (const { taskId, ...application } of links)
         byId.get(taskId)?.applications.push(application);
@@ -1414,7 +1440,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           : `${filter.where} AND site_origin ${query.siteScoped ? "<>" : "="} ''`;
       const { params } = filter;
       const records =
-        sql(`SELECT id,answer_key,kind,label,needs_confirmation,prompt,CASE input WHEN 'multi_choice' THEN answer ELSE substr(answer,1,140) END AS preview,country,site_origin,input,updated_at
+        sql(`SELECT id,answer_key,kind,label,needs_confirmation,prompt,CASE input WHEN 'multi_choice' THEN answer ELSE substr(answer,1,140) END AS preview,country,site_origin,input,options_json,updated_at
         FROM form_answers WHERE ${where} AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`).all(
           ...params,
           query.after,
@@ -1431,6 +1457,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           country: string;
           site_origin: string;
           input: Task["input"];
+          options_json: string;
           updated_at: number;
         }>;
       const total =
@@ -1451,6 +1478,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         preview: answerPreview(row.input, row.preview),
         scope: { country: row.country, siteOrigin: row.site_origin },
         input: row.input,
+        options: JSON.parse(row.options_json) as string[],
         updatedAt: toIso(row.updated_at),
       }));
       return {
@@ -2434,61 +2462,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         if (task.kind !== "question")
           throw new Error("Finish this step in the browser.");
         const answer = validateAnswer(task, value.answer);
-        const parsed = toTask(task);
-        const eligibility = parsed.askReason?.eligibilityContext;
-        const country = reusableAnswerCountry(parsed);
-        const remember =
-          value.remember &&
-          task.answer_scope !== "employer" &&
-          country !== null;
-        const taskEmployer = soleEmployerIdentityForTask(task.id);
-        if (remember)
-          writeAnswer({
-            key: task.answer_key,
-            scope: { country, siteOrigin: task.site_origin },
-            prompt: task.prompt,
-            input: inputOf(task) as NeedsYouTask["input"],
-            options: JSON.parse(task.options_json) as string[],
-            answer,
-            ...(eligibility
-              ? {
-                  kind: eligibility.kind,
-                  proofEntryIds: [
-                    `eligibility:${eligibility.fingerprint}`,
-                    ...(eligibility.legacyAnswerId
-                      ? [`legacy_form_answer:${eligibility.legacyAnswerId}`]
-                      : []),
-                  ],
-                }
-              : {}),
-          });
-        let queued = resolve(task, answer);
-        if (remember && !eligibility && task.reuse_prompt === 1) {
-          queued += resolveMatching(
-            task.answer_key,
-            task.prompt,
-            task.country,
-            task.site_origin,
-            answer,
-            true,
-            taskEmployer,
-          );
-          if (taskEmployer) {
-            queued += resolveSameEmployerExactPrompt(
-              task,
-              taskEmployer,
-              answer,
-            );
-          }
-        }
-        if (remember)
-          bulk.recheckLinked(
-            null,
-            [{ ...task, country }],
-            [task.id],
-            task.site_origin,
-            { crossSiteExactKey: !eligibility },
-          );
+        const { queued } = bulk.answerQuestion(task, answer, value.remember);
         return { resolved: true, queued };
       });
     },
@@ -2818,6 +2792,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     dismissAnswerProgress: bulk.dismissAnswerProgress,
     waitingQuestions: bulk.waitingQuestions,
     answerReviewedQuestions: bulk.answerReviewedQuestions,
+    previewAnswerReuse: bulk.previewAnswerReuse,
     answerGroup: bulk.answerGroup,
     skip: bulk.skip,
     park: bulk.park,

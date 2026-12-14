@@ -5,11 +5,13 @@ import type {
   ApplicationDetails,
   CandidateAssetKind,
   NeedsYouDetails,
+  NeedsYouTriageCommandOutput,
   WorkbenchDraft,
   NeedsYouTask,
 } from "@nestor/contracts";
 import {
   ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+  ELIGIBILITY_CONFLICT_SKIP_ANSWER,
   PROFILE_ANSWER_TARGETS,
   STEP_PRESSED_ANSWER,
   UPLOAD_ATTACHED_ANSWER,
@@ -40,12 +42,13 @@ import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
 import {
   applicationStepsRoute,
-  ELIGIBILITY_SETTING_PATH,
   EMPLOYER_ANSWER_SCOPE,
   eligibilityAlwaysToast,
   eligibilityOption,
   eligibilityScopeLine,
   itemDetailsRoute,
+  plural,
+  shortItem,
 } from "./triage-format";
 import { SourceNeedPane } from "./source-need-pane";
 import { siteCheck, useWorkThrough } from "./work-through";
@@ -191,16 +194,86 @@ function draftDestination(draft: WorkbenchDraft, details: NeedsYouDetails) {
     : "Only for the roles selected in Workbench.";
 }
 
+function MatchingRoles({
+  details,
+  draft,
+  allSites,
+}: {
+  details: NeedsYouDetails;
+  draft: WorkbenchDraft;
+  allSites: boolean;
+}) {
+  const [matches, setMatches] = useState<
+    NeedsYouTriageCommandOutput<"preview_answer_reuse"> | "error" | null
+  >(null);
+  const answer = draft.answer.trim();
+  const group = draft.workbench?.taskIds;
+  useEffect(() => {
+    let live = true;
+    setMatches(null);
+    const read = () =>
+      void window.nestor.needsYou
+        .triage("preview_answer_reuse", {
+          taskIds: group ?? [details.task.id],
+          answer,
+          answerScope: allSites ? "global" : "remember",
+        })
+        .then((rows) => {
+          if (live) setMatches(rows);
+        })
+        .catch(() => {
+          if (live) setMatches("error");
+        });
+    const timer =
+      details.task.input === "text" ? setTimeout(read, 250) : undefined;
+    if (!timer) read();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [details, group, answer, allSites]);
+  if (matches === "error")
+    return (
+      <p className="text-xs text-foreground-muted">
+        Couldn’t check which other open questions match. Remembering can still
+        answer them.
+      </p>
+    );
+  if (!matches?.length) return null;
+  return (
+    <div className="text-sm break-words">
+      {matches.length === 1 ? (
+        <p>
+          Also answers an open question for {matches[0]!.title} at{" "}
+          {matches[0]!.company}.
+        </p>
+      ) : (
+        <Disclosure
+          summary={`Also answers open questions for ${plural(matches.length, "role", "roles")}`}
+        >
+          <ul className="grid gap-1 px-2 pb-2">
+            {matches.map((row) => (
+              <li key={row.id}>{formatApplications([row])}</li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
+export type AnswerReceipt = {
+  roles: NeedsYouDetails["applications"];
+  result: NeedsYouTriageCommandOutput<"answer_needs_you_group">;
+  description: string;
+};
+
 /** Each mounted editor belongs to one task. Async reads and saves cannot retarget it. */
 export function TaskPane(props: {
   id: number;
   forApplicationId?: number | null;
   onEditing: (editing: boolean) => void;
-  onResolved: (
-    id: number,
-    message: string,
-    answer?: { roles: NeedsYouDetails["applications"]; failedStart: boolean },
-  ) => void;
+  onResolved: (id: number, message: string, answer?: AnswerReceipt) => void;
   onMissing?: (id: number) => void;
   onPark?: (id: number, parked: boolean) => Promise<boolean>;
 }) {
@@ -215,7 +288,7 @@ export function TaskPane(props: {
   const [allSitesCountry, setAllSitesCountry] = useState<string | null>(null);
   const [draft, setDraft] = useState<WorkbenchDraft>({
     answer: "",
-    remember: true,
+    remember: false,
     revision: 0,
   });
   const [error, setError] = useState<string | null>(null);
@@ -241,7 +314,7 @@ export function TaskPane(props: {
         setFileKind(value?.task.askReason?.selectedDocument?.kind ?? "other");
         const restored = value?.draft ?? {
           answer: "",
-          remember: true,
+          remember: false,
           revision: 0,
         };
         latest.current = restored;
@@ -402,86 +475,95 @@ export function TaskPane(props: {
       }
     : {};
   const pageRoles = role ? [role] : [];
+  const allSites = !!country && allSitesCountry === country;
+  const reuseScope = [
+    !allSites && details?.task.scope.siteOrigin
+      ? siteHost(details.task.scope.siteOrigin)
+      : "all sites",
+    country,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   async function answer() {
-    if (needsRole) return;
+    if (needsRole || !details) return;
     await saveDraft();
     const { workbench, remember, revision, answer: text } = latest.current;
-    const always = text === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
-      ? details?.task.eligibilityContinuation
-      : undefined;
-    if (workbench || always) {
-      // An editor opened from All items can share its question with several
-      // roles. Keep the destination already chosen in Workbench.
-      const result = await window.nestor.needsYou.triage(
-        "answer_needs_you_group",
-        {
-          taskIds: workbench?.taskIds ?? [id],
-          answer: text,
-          draftRevision: revision,
-          ...(remember && workbench && !always
-            ? { answerScope: "global", profileTarget: workbench.profileTarget }
-            : {
-                answerScope: "employer",
-                applicationIds: always?.applicationIds ?? workbench?.applicationIds,
-              }),
-        },
-      );
-      onEditing(false);
-      onResolved(
-        id,
-        result.applyStartError
-          ? `Answer saved. Apply couldn’t start. ${result.applyStartError}`
-          : always
-            ? `${eligibilityAlwaysToast(result.resolved).title} Change it in ${ELIGIBILITY_SETTING_PATH}.`
-          : result.queued === 1
-            ? "Answer saved. One application queued."
-            : result.queued
-              ? `Answer saved. ${result.queued} applications queued.`
-              : result.rechecking
-                ? "Answer saved. Checking waiting applications with it."
-                : "Answer saved. Other steps are still waiting.",
-        {
-          roles: (details?.applications ?? []).filter(
-            (role) => remember || (always ?? workbench)?.applicationIds.includes(role.id),
-          ),
-          failedStart: !!result.applyStartError,
-        },
-      );
-      return;
-    }
-    const result = await window.nestor.needsYou.run("answer_need", {
-      id,
-      answer: latest.current.answer,
-      remember: latest.current.remember && !perApplication,
-      ...(role
-        ? { answerScope: "employer" as const, applicationIds: [role.id] }
-        : {}),
-      ...(latest.current.remember &&
-      !perApplication &&
-      country &&
-      allSitesCountry === country
-        ? { answerScope: "global" as const }
-        : {}),
-    });
-    onEditing(false);
-    onResolved(
-      id,
-      result.applyStartError
-        ? `Answer saved. Apply couldn’t start. ${result.applyStartError}`
-        : !result.resolved
-          ? "This question was already answered or is no longer needed."
-          : result.queued === 0
-            ? "Answer saved. Other steps are still waiting."
-            : result.queued === 1
-              ? "Answer saved. One application queued."
-              : `Answer saved. ${result.queued} applications queued.`,
-      result.resolved
-        ? {
-            roles: role ? [role] : (details?.applications ?? []),
-            failedStart: !!result.applyStartError,
-          }
-        : undefined,
+    const { task, applications } = details;
+    const always =
+      text === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+        ? task.eligibilityContinuation
+        : undefined;
+    // A Workbench draft already has a destination. Ordinary items start
+    // with just the displayed roles, even when they span several employers.
+    const selected =
+      always?.applicationIds ??
+      (workbench && !remember
+        ? workbench.applicationIds
+        : role
+          ? [role.id]
+          : undefined);
+    const scope = selected
+      ? "employer"
+      : !remember
+        ? "listed"
+        : workbench || allSites
+          ? "global"
+          : "remember";
+    const result = await window.nestor.needsYou.triage(
+      "answer_needs_you_group",
+      {
+        taskIds: workbench?.taskIds ?? [id],
+        answer: text,
+        draftRevision: revision,
+        answerScope: scope,
+        ...(scope === "global"
+          ? { profileTarget: workbench?.profileTarget ?? null }
+          : scope === "listed"
+            ? { applicationIds: applications.map((row) => row.id) }
+            : selected
+              ? { applicationIds: selected }
+              : {}),
+      },
     );
+    onEditing(false);
+    const roles = applications.filter(
+      (row) => !selected || selected.includes(row.id),
+    );
+    const receipt = always ? eligibilityAlwaysToast(result.resolved) : null;
+    const confirmation = isEligibilityConflictConfirmKey(task.key);
+    const skipped = confirmation && text === ELIGIBILITY_CONFLICT_SKIP_ANSWER;
+    const title =
+      receipt?.title ??
+      (confirmation
+        ? skipped
+          ? "Skipped this job."
+          : "Confirmed for this job."
+        : [
+            `Answered ${plural(result.resolved, "item", "items")}.`,
+            result.queued
+              ? `${plural(result.queued, "application queued", "applications queued")}.`
+              : "",
+            result.rechecking
+              ? `Scheduled ${plural(result.rechecking, "application", "applications")} for another check.`
+              : "",
+            result.leftOpen.length
+              ? `This answer didn’t cover ${plural(result.leftOpen.length, "item", "items")}.`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" "));
+    const destination = workbench
+      ? draftDestination(latest.current, details)
+      : scope === "listed" || selected
+        ? `For ${plural(roles.length, "role", "roles")} only.`
+        : `Saved for ${reuseScope}.`;
+    onResolved(id, title, {
+      roles: skipped ? [] : roles,
+      result,
+      description:
+        receipt?.description ??
+        [shortItem(task), destination].filter(Boolean).join(" · "),
+    });
   }
   const task = details?.task;
   const savedRoles = details?.draft?.workbench?.applicationIds;
@@ -950,19 +1032,15 @@ export function TaskPane(props: {
                     />
                     <span className="grid gap-0.5">
                       <span className="font-medium text-foreground">
-                        Save this answer for next time
+                        Remember for matching questions
                       </span>
                       <span
                         aria-hidden="true"
                         className="text-xs text-foreground-muted"
                         id={rememberHint}
                       >
-                        {country
-                          ? `Only for work in ${country}. `
-                          : task.scope.siteOrigin
-                            ? "Only on this site. "
-                            : ""}
-                        Edit saved answers in Profile.
+                        Saves for {reuseScope}. Matching open questions can be
+                        answered now, even if their options differ.
                       </span>
                     </span>
                   </label>
@@ -985,11 +1063,19 @@ export function TaskPane(props: {
                     </label>
                   ) : null}
                   <p className="text-xs text-foreground-muted">
-                    One answer covers every application waiting on this
-                    question.
+                    {draft.remember
+                      ? `For ${plural(details.applications.length, "listed role", "listed roles")} and matching questions.`
+                      : `Only for ${plural(details.applications.length, "listed role", "listed roles")}. Nothing is saved for reuse.`}
                   </p>
                 </>
               )}
+              {draft.remember && draft.answer.trim() && !perApplication ? (
+                <MatchingRoles
+                  details={details}
+                  draft={draft}
+                  allSites={!!draft.workbench || allSites}
+                />
+              ) : null}
               {/* The pane's one way forward, so it is the filled action. */}
               {task.input !== "file" || draft.answer ? (
                 <Button
@@ -999,7 +1085,9 @@ export function TaskPane(props: {
                 >
                   {busy
                     ? "Saving…"
-                    : task.eligibilityContinuation && draft.answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+                    : task.eligibilityContinuation &&
+                        draft.answer ===
+                          ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
                       ? eligibilityOption(task, draft.answer)
                       : "Save and continue"}
                 </Button>
@@ -1215,7 +1303,7 @@ export function TaskPane(props: {
                   });
                   const restored = value?.draft ?? {
                     answer: "",
-                    remember: true,
+                    remember: false,
                     revision: 0,
                   };
                   latest.current = restored;

@@ -188,11 +188,13 @@ export const FindJobsToolbar = memo(function FindJobsToolbar(props: {
   sorts: readonly JobSort[];
   onSort: (sort: JobSort) => void;
   /** Null hides the fit floor control (tabs other than Found). */
-  fitFloor: { floor: number | null } | null;
+  fitFloor: { floor: number | null; requested: number | null } | null;
   onFloor: (floor: number | null) => void;
 }) {
   const floor = props.fitFloor?.floor ?? null;
   const floorValue = floor === null ? "any" : String(floor);
+  const requestedValue = String(props.fitFloor?.requested ?? "any");
+  const switching = requestedValue !== floorValue;
   // A floor the assistant set that is not one of the three still shows.
   const floorOptions: readonly SegmentedControlOption<string>[] =
     floor === null ||
@@ -315,11 +317,41 @@ export const FindJobsToolbar = memo(function FindJobsToolbar(props: {
           <SegmentedControl
             className="shrink-0"
             data-find-jobs-fit-floor
+            // Sliding across Good+ on the way to Strong would paint a
+            // different fit over the new counts. Only ease the label color.
+            segmentClassName="data-[thumb-glide]:before:transform-none!"
+            aria-busy={switching || undefined}
+            // The switcher ignores the selected button. During a read it
+            // also lets the person go back to the floor still on screen.
+            onClick={(event) => {
+              if (
+                switching &&
+                event.target instanceof Element &&
+                event.target.closest('button[aria-pressed="true"]')
+              ) {
+                props.onFloor(floor);
+              }
+            }}
             label="Show fit"
             onValueChange={(value) =>
               props.onFloor(value === "any" ? null : Number(value))
             }
-            options={floorOptions}
+            options={
+              switching
+                ? floorOptions.map((option) =>
+                    option.value === requestedValue
+                      ? {
+                          ...option,
+                          label: (
+                            <span className="text-foreground underline underline-offset-4">
+                              {option.label}
+                            </span>
+                          ),
+                        }
+                      : option,
+                  )
+                : floorOptions
+            }
             value={floorValue}
           />
         ) : null}

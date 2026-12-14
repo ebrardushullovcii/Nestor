@@ -32,6 +32,7 @@ import {
   isProfileSetupPathStepComplete,
   PROFILE_SETUP_VALIDATION_ALERT_ID,
   type ProfileSetupPathStepReadiness,
+  type ProfileSetupReviewItem,
   buildDraftAwareSetupReviewItems,
 } from "./profile-setup-screen-helpers";
 import { getReviewItemScrollTargetId } from "./profile-setup-review-scroll-targets";
@@ -1411,16 +1412,14 @@ it("resolves review scroll targets to the live Basics and Pay field IDs", () => 
   const makeItem = (
     domain: "identity" | "search_preferences",
     key: string,
-  ) => ({
+  ): ProfileSetupReviewItem => ({
     id: `review_${domain}_${key}`,
-    step: (domain === "identity" ? "essentials" : "targeting") as
-      | "essentials"
-      | "targeting",
+    step: domain === "identity" ? "essentials" : "targeting",
     target: { domain, key, recordId: null },
     label: key,
     reason: "Confirm this field",
-    severity: "recommended" as const,
-    status: "pending" as const,
+    severity: "recommended",
+    status: "pending",
     proposedValue: null,
     sourceSnippet: null,
     sourceCandidateId: null,

@@ -133,6 +133,17 @@ export type ApplicationAttemptProgress = z.infer<
   typeof ApplicationAttemptProgressSchema
 >;
 
+type HistoryOutcome = Pick<
+  SubmissionOutcomeRecord,
+  "outcome" | "attemptedAt" | "verifiedAt"
+> & {
+  idempotencyKey?: string;
+  evidence: Pick<
+    SubmissionOutcomeEvidenceEntry,
+    "kind" | "observedAt" | "destination" | "summary" | "receiptCheck"
+  >[];
+};
+
 /** Recorded history, with its source; missing records do not establish absence. */
 export interface CandidateApplicationHistory {
   applications: (ApplicationRow & {
@@ -141,6 +152,20 @@ export interface CandidateApplicationHistory {
     applyUrl: string | null;
     /** Recorded form or confirmation URLs from application_details when present. */
     recordedUrls?: string[];
+    /** Board identities remain separate from the form a listing led to. */
+    listingIds?: { sourceId: string; sourceJobId: string }[];
+    sightings?: { url?: string; applyUrl?: string }[];
+    /** Form choices on a saved review are distinct from choices at a press. */
+    reviewPageUrl?: string;
+    reviewChoices?: { question: string; answer: string }[];
+    sendForms?: {
+      sendCallId: string;
+      attempt: number;
+      pageUrl?: string;
+      issued?: boolean;
+      reason?: string;
+      choices?: { question: string; answer: string }[];
+    }[];
     /** Unfinished steps on this attempt. These are neither answers nor proof of a send. */
     openSteps?: {
       taskId: number;
@@ -151,17 +176,9 @@ export interface CandidateApplicationHistory {
       parked: boolean;
     }[];
     /** Send facts for comparing postings. The full receipt is stored separately. */
-    submissionOutcome:
-      | (Pick<
-          SubmissionOutcomeRecord,
-          "outcome" | "attemptedAt" | "verifiedAt"
-        > & {
-          evidence: Pick<
-            SubmissionOutcomeEvidenceEntry,
-            "kind" | "observedAt" | "destination" | "summary"
-          >[];
-        })
-      | null;
+    submissionOutcome: HistoryOutcome | null;
+    /** Other presses, one effective receipt per call, without superseded revisions. */
+    otherSendOutcomes?: HistoryOutcome[];
   })[];
   tracker: {
     source: "tracker";

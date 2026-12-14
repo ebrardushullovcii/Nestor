@@ -1578,7 +1578,7 @@ test("post-persistence late searchRejection hides a newly saved job and post-per
           lateCards[1] = { ...lateCards[1]!, locationHint: "Graz" };
           await onCards?.(lateCards);
           lateCards[1] = {
-            ...lateCards[1]!,
+            ...lateCards[1],
             postedAtText: "Posted One Month Ago",
             postedAtObservedAt: "2026-12-12T07:00:00.000Z",
           };

@@ -321,6 +321,15 @@ describe("SettingsApplyingWritingSection", () => {
     });
   });
 
+  it("explains that marketing contact covers future role storage and respects saved answers", () => {
+    renderSection(vi.fn().mockResolvedValue(true));
+    fireEvent.click(screen.getByText(/Declarations it may tick for you/));
+    expect(screen.getByText("Marketing contact")).toBeTruthy();
+    expect(
+      screen.getByText(/keep your data for that purpose, including for a stated period.*saved answer for matching terms takes priority/),
+    ).toBeTruthy();
+  });
+
   it("defaults Let Nestor represent me to off without discarding saved declarations, supports affirmative opt-in, and saves selected-job eligibility conflict choice", async () => {
     const onUpdateAiBehavior = vi
       .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()

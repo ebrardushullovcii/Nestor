@@ -13,10 +13,13 @@ function List(props: {
   rows: typeof ROWS;
   loading?: boolean;
   immediatePlaceholder?: boolean;
+  activeId?: number;
+  stale?: boolean;
 }) {
   return (
     <ListPane
-      activeId={null}
+      activeId={props.activeId ?? null}
+      stale={props.stale ?? false}
       immediatePlaceholder={props.immediatePlaceholder ?? false}
       empty={<p>No approved resumes yet</p>}
       hasMore={false}
@@ -56,6 +59,17 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it("preserves a zero-result page while the next filter is loading", () => {
+  const { rerender } = render(<List label="Jobs" rows={[]} />);
+  const empty = screen.getByText("No approved resumes yet");
+  rerender(<List label="Jobs" rows={[]} loading stale />);
+  expect(empty.isConnected).toBe(true);
+  expect(document.querySelector("[data-list-row-skeleton]")).toBeNull();
+  rerender(<List label="Jobs" rows={[]} loading immediatePlaceholder />);
+  expect(empty.isConnected).toBe(false);
+  expect(document.querySelector("[data-list-row-skeleton]")).not.toBeNull();
 });
 
 it("keeps the list busy immediately and only paints placeholders for slower reads", () => {
@@ -169,6 +183,21 @@ it("asks for nothing beside an empty or unread list", () => {
   expect(
     screen.getByText("Nothing to show until the list is read."),
   ).toBeTruthy();
+});
+
+it("reveals the first job on filter replacement even if its ID stays the same", () => {
+  const page = (rows: typeof ROWS, stale = false) => (
+    <List label="Found" activeId={1} rows={rows} stale={stale} loading={stale} />
+  );
+  const { rerender } = render(page(ROWS));
+  const scroller = document.querySelector<HTMLElement>("[data-list-scroll-region]")!;
+  scroller.scrollTop = 980;
+  rerender(page([...ROWS]));
+  expect(scroller.scrollTop).toBe(980);
+  rerender(page(ROWS, true));
+  expect(scroller.scrollTop).toBe(980);
+  rerender(page(ROWS.slice(0, 1)));
+  expect(scroller.scrollTop).toBe(0);
 });
 
 it("uses estimatedRowHeight for initial windowed sizing and re-measures when it changes", () => {

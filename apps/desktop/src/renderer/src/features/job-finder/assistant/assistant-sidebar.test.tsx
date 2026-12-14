@@ -669,6 +669,11 @@ describe("following the latest", () => {
         scrolls.push(options.top ?? -1);
     };
     await renderSidebar(fakeBridge(() => Promise.reject(new Error("unused"))));
+    // Opening the sidebar mounts the composer before the first conversation
+    // is loaded. Switching to it scrolls to the bottom by design.
+    await waitFor(() =>
+      expect(document.querySelector("[data-assistant-empty]")).not.toBeNull(),
+    );
     const thread = document.querySelector<HTMLElement>(
       "[data-assistant-thread]",
     )!;

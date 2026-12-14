@@ -59,7 +59,10 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
-import { applicationHistoryUrls } from "./application-history";
+import {
+  applicationHistoryUrls,
+  applyHistorySnapshot,
+} from "./application-history";
 import {
   finalizeConfirmedSubmissionProjection,
   getResumeArtifactFromStore,
@@ -216,15 +219,19 @@ function historyOutcome(
   if (!receipt) return null;
   const { outcome, attemptedAt, verifiedAt, evidence } = receipt;
   return {
+    idempotencyKey: receipt.idempotencyKey,
     outcome,
     attemptedAt,
     verifiedAt,
-    evidence: evidence.map(({ kind, observedAt, destination, summary }) => ({
-      kind,
-      observedAt,
-      destination,
-      summary,
-    })),
+    evidence: evidence.map(
+      ({ kind, observedAt, destination, summary, receiptCheck }) => ({
+        ...(receiptCheck ? { receiptCheck } : {}),
+        kind,
+        observedAt,
+        destination,
+        summary,
+      }),
+    ),
   };
 }
 
@@ -396,6 +403,10 @@ export function createApplicationStore(store: JobStore) {
   };
 
   return {
+    applyHistory() {
+      return applyHistorySnapshot(store, () => this.history(), historyOutcome);
+    },
+
     /** All stored application and hiring history, without list-view limits. */
     history(): CandidateApplicationHistory {
       const steps = new Map<

@@ -76,12 +76,12 @@ same eligibility date rather than silently changing the fit request each day.
 
 ## December 14, 2026
 
-The default tape now covers the search engine in `230179ad9`. The recording
-ran in a separate source directory with shared Git metadata. The report’s
-`repositoryHead` identifies the primary checkout at recording time. An exact
-offline replay on the integration branch reproduced all 118 dispositions,
-scores and ranks. The previous November tape and report are preserved as
-`fit-quality-2026-11-06-*.json.gz` with their original corpus digest.
+The default tape covers the engine at `45e7a986e` after the language and fit
+prompt changes. Ember 1.1 Free at high effort recorded 56 provider calls across
+two sessions. An offline replay reproduced all 118 dispositions, scores and
+ranks in 58 logical calls with no provider access. The earlier December
+recording is preserved as `fit-quality-230179ad9-*.json.gz`. The November
+recording is preserved as `fit-quality-2026-11-06-*.json.gz`.
 
 The labels, personas, sample cards and posting details are unchanged. Seven
 public responses from December 14 supplement the October collection recordings
@@ -89,14 +89,13 @@ for Runware, Automattic and 37signals. This mixed-date corpus tests those
 collection paths and the original labelled sample. Use a separate live run to
 measure current vacancies. The 37signals feed explicitly confirmed zero openings.
 
-The configured Ember 1.1 Free model at high effort used 52 fresh calls and
-reused three identical requests. For a fresh recording, use the example
-above because the default allowance of 40 calls is too small for this route.
+Use the example above for a fresh recording. The default allowance of 40
+calls is too small for this route.
 
 | Search | Relevant jobs recovered including collection | Relevant in top ten | Input and output tokens |
 | --- | ---: | ---: | ---: |
-| High volume | 22/22 | 10/10 | 266,752 |
-| Close matches | 8/8 | 8/10 | 248,100 |
+| High volume | 22/22 | 10/10 | 261,033 |
+| Close matches | 8/8 | 8/10 | 257,412 |
 
 ## November 6, 2026
 

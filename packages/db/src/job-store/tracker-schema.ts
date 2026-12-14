@@ -13,7 +13,10 @@ export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   next_at INTEGER,
   next_title TEXT,
   -- Set when an inactive row is archived out of the active Applications queue.
-  archived_at INTEGER
+  archived_at INTEGER,
+  -- With status_source 'mailbox': which automatic check set the status
+  -- ('board' for a signed-in job board; NULL or 'mailbox' for mail).
+  status_reply_source TEXT CHECK (status_reply_source IN ('mailbox', 'board'))
 );`;
 
 /**
@@ -73,7 +76,11 @@ CREATE TABLE IF NOT EXISTS tracker_events (
   place TEXT,
   source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox')),
   edited_at INTEGER,
-  message_fingerprint TEXT
+  message_fingerprint TEXT,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  -- With source 'mailbox': which automatic check recorded the event ('board'
+  -- for a signed-in job board; NULL or 'mailbox' for mail).
+  reply_source TEXT CHECK (reply_source IN ('mailbox', 'board'))
 );
 CREATE INDEX IF NOT EXISTS tracker_events_by_job ON tracker_events (job_id, at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS tracker_agenda ON tracker_events (due_at, id) WHERE due_at IS NOT NULL AND done_at IS NULL;
@@ -114,7 +121,8 @@ CREATE TABLE IF NOT EXISTS tracker_reply_candidates (
   PRIMARY KEY (message_index, job_id)
 ) WITHOUT ROWID;
 
--- Opaque SHA-256 message fingerprints processed by reply checking so repeats and restarts never duplicate.
+-- Opaque SHA-256 fingerprints processed by reply checking so repeats and restarts never duplicate:
+-- mailbox messages, and job-board statuses (keyed apart, on the role and outcome only).
 CREATE TABLE IF NOT EXISTS tracker_reply_dedupe (
   fingerprint TEXT PRIMARY KEY,
   job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,

@@ -590,13 +590,6 @@ export async function readPriorSiteSendOutcomes(
   },
 ): Promise<PriorSiteSendOutcome[]> {
   const outcomes = await repository.listSubmissionOutcomeRecords();
-  const knownApplications = options?.applications ?? [];
-  const byRecordId = new Map(
-    knownApplications.map((app) => [`application_${app.id}`, app]),
-  );
-  const byJobId = new Map(
-    knownApplications.map((app) => [String(app.jobId), app]),
-  );
   const allParsedOutcomes = outcomes.flatMap((entry, index) => {
     const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
     return parsed.success
@@ -624,13 +617,63 @@ export async function readPriorSiteSendOutcomes(
     return origin;
   };
 
+  return priorSiteSendFacts(
+    origin,
+    parsedOutcomes,
+    getPreflightOrigin,
+    options,
+  );
+}
+
+/** Both views of a press come from one snapshot, including on receipt-only runs. */
+export function createApplyHistoryReader(
+  applications: ApplicationStore,
+  company: string,
+) {
+  let cached:
+    | {
+        origin: string;
+        history: CandidateApplicationHistory;
+        priorSiteSendOutcomes: PriorSiteSendOutcome[];
+      }
+    | undefined;
+  return async (origin: string) => {
+    const { history, outcomes, preflightOrigins } = applications.applyHistory();
+    if (cached?.history === history && origin === cached.origin) return cached;
+    const priorSiteSendOutcomes = await priorSiteSendFacts(
+      origin,
+      outcomes,
+      (id) => Promise.resolve(preflightOrigins.get(id) ?? null),
+      { applications: history.applications, company },
+    );
+    cached = { origin, history, priorSiteSendOutcomes };
+    return cached;
+  };
+}
+
+async function priorSiteSendFacts(
+  origin: string,
+  parsedOutcomes: readonly SubmissionOutcomeRecord[],
+  getPreflightOrigin: (id: string) => Promise<string | null>,
+  options?: {
+    applications?: readonly CandidateApplicationHistory["applications"][number][];
+    company?: string;
+  },
+): Promise<PriorSiteSendOutcome[]> {
+  const knownApplications = options?.applications ?? [];
+  const byRecordId = new Map(
+    knownApplications.map((app) => [`application_${app.id}`, app]),
+  );
+  const byJobId = new Map(
+    knownApplications.map((app) => [String(app.jobId), app]),
+  );
   // Pre-collect ALL employers observed on `origin` (target company, known
   // applications, and ledger records matching `origin`) and detect multiple
   // distinct employers pairwise so detection is strictly order-independent.
-  const employersOnOrigin: string[] = [];
+  const employersOnOrigin = new Set<string>();
   const addOriginEmployer = (company: string | undefined) => {
     const name = company?.trim();
-    if (name) employersOnOrigin.push(name);
+    if (name) employersOnOrigin.add(name);
   };
   addOriginEmployer(options?.company);
   for (const app of knownApplications) {
@@ -664,10 +707,11 @@ export async function readPriorSiteSendOutcomes(
       }
     }),
   );
+  const companies = [...employersOnOrigin];
   let multiEmployerOrigin = false;
-  for (let i = 0; i < employersOnOrigin.length && !multiEmployerOrigin; i++) {
-    for (let j = i + 1; j < employersOnOrigin.length; j++) {
-      if (!isSameEmployer(employersOnOrigin[i], employersOnOrigin[j])) {
+  for (let i = 0; i < companies.length && !multiEmployerOrigin; i++) {
+    for (let j = i + 1; j < companies.length; j++) {
+      if (!isSameEmployer(companies[i], companies[j])) {
         multiEmployerOrigin = true;
         break;
       }
@@ -787,9 +831,9 @@ export async function readPriorSiteSendOutcomes(
   // single-employer origin) not already represented by a ledger record above.
   for (const app of knownApplications) {
     if (matchedApplicationIds.has(app.id)) continue;
-    const isSubmitted =
-      app.state === "submitted" ||
-      app.submissionOutcome?.outcome === "submitted";
+    const isSubmitted = app.submissionOutcome
+      ? app.submissionOutcome.outcome === "submitted"
+      : app.state === "submitted";
     if (!isSubmitted) continue;
     const matchesCompany = Boolean(
       options?.company && isSameEmployer(app.company, options.company),
@@ -1804,9 +1848,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   function instructionsFor(
     site: JobSite | null,
     sourceInstructionArtifacts: readonly SourceInstructionArtifact[],
-    includeProfile = false,
-    resumeArtifact?: ApplicationResumeArtifact,
-    accountSite: JobSite | null = site,
+    accountSite?: JobSite | null,
   ): string[] {
     const instructions = site
       ? uniqueStrings([
@@ -1820,14 +1862,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ])
       : [];
     const siteProfile = accountSite?.siteProfile;
-    if (includeProfile && accountSite && siteProfile?.report) {
-      const tailoredPortalNote =
-        resumeArtifact && resumeArtifact.source !== "original_upload"
-          ? ` For this job's tailored PDF (${resumeArtifact.fileName}, documentId document_resume_${resumeArtifact.id}), if this account-profile portal or wizard has a resume upload/replacement step and no separate per-job upload field at Apply, upload or replace with document_resume_${resumeArtifact.id} rather than leaving an older or empty profile CV.`
-          : "";
+    if (accountSite && siteProfile?.report) {
       instructions.push(
         "Earlier job-board profile report, for context only. Check which site, account, role and resume are actually shown. A saved profile does not establish a submission." +
-          tailoredPortalNote +
           " " +
           JSON.stringify({
             site: accountSite.label, url: accountSite.url, reportedAt: siteProfile.reportedAt,
@@ -2532,8 +2569,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const instructions = instructionsFor(
       sourceSite,
       sourceInstructionArtifacts,
-      true,
-      artifact,
       accountSite,
     );
     const applyLink = applyLinkInstruction(job);
@@ -3659,7 +3694,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           canReclaimWaitingPage,
           prepareApplicationForm: createApplyFormPreparer({
             siteProfile: siteProfileFor(accountSite, artifact, profile, signal),
-            history: applications.history(),
+            readApplicationHistory: createApplyHistoryReader(
+              applications,
+              job.company,
+            ),
             relatedPostings: job.relatedPostings,
             onProgress: () => {
               captureMailboxProvenance();
@@ -3800,11 +3838,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               .filter((send) => !isWaitingSendOutcome(send))
               .map((send) => send.idempotencyKey),
             priorWaitingSend,
-            readPriorSiteSendOutcomes: (siteOrigin) =>
-              readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin, {
-                applications: applications.history().applications,
-                company: job.company,
-              }),
             saveAttemptProgress: saveProgress,
             saveSendObservation: (sendCallId, observation) => {
               const previousSnapshot =
@@ -5279,7 +5312,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ...(question.sameAsTaskId
                 ? { sameAsTaskId: question.sameAsTaskId }
                 : {}),
-              askReason,
+              askReason: question.roleSpecific
+                ? { ...askReason, roleSpecific: true }
+                : askReason,
             },
             { reuseAnswers: false, degradeOnConflict: true },
           );
@@ -7255,8 +7290,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     updateUncertainCheckSiteKey(id, nextSiteKey);
                   },
                   prepareApplicationForm: createApplyFormPreparer({
-                    siteProfile: siteProfileFor(accountSite, facts.resumeArtifact, profile, signal),
-                    history: applications.history(),
+                    siteProfile: siteProfileFor(
+                      accountSite,
+                      facts.resumeArtifact,
+                      profile,
+                      signal,
+                    ),
+                    readApplicationHistory: createApplyHistoryReader(
+                      applications,
+                      job.company,
+                    ),
                     relatedPostings: job.relatedPostings,
                     executionInput: facts,
                     applicationRecordId: identity.applicationRecordId,
@@ -7278,15 +7321,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         );
                       }
                     },
-                    readPriorSiteSendOutcomes: (siteOrigin) =>
-                      readPriorSiteSendOutcomes(
-                        deps.authorityRepository,
-                        siteOrigin,
-                        {
-                          applications: applications.history().applications,
-                          company: job.company,
-                        },
-                      ),
                     // Verification-only: never replay or execute a submission press.
                     submitApplication: () =>
                       Promise.resolve({

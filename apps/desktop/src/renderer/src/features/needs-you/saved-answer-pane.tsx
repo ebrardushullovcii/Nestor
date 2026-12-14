@@ -5,6 +5,13 @@ import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
 import { describeError } from "./task-pane";
 import { fallbackProblem, OptionFallbackField } from "./option-fallback-field";
+import { plural } from "./triage-format";
+
+export function savedAnswerOptions(options: readonly string[]) {
+  return options.length
+    ? `${plural(options.length, "option", "options")} (${options.join(", ")})`
+    : "";
+}
 
 export function SavedAnswerPane(props: {
   id: number;

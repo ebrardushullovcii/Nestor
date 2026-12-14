@@ -949,6 +949,7 @@ export function openJobStore(
 export type { JobSearches } from "./searches";
 
 export { resetJobStore } from "./reset";
+export { boardCheckTargets } from "./board-checks";
 export { createReplyScheduleStore } from "./reply-schedule";
 export {
   RESET_IN_PROGRESS_PAUSE,

@@ -319,7 +319,7 @@ describe("assistant action inventory", () => {
       expect.arrayContaining([
         expect.objectContaining({
           name: "edit_profile",
-          description: expect.stringContaining("background"),
+          description: expect.stringContaining("background") as unknown,
         }),
       ]),
     );

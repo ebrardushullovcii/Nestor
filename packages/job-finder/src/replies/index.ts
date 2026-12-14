@@ -1,3 +1,4 @@
+export { checkApplicationBoards } from "./board-check-service";
 export {
   createReplyCheckService,
   type CheckRepliesOptions,

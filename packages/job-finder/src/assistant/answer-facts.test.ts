@@ -111,6 +111,7 @@ it("keeps saved-answer provenance, pending confirmations and the database cursor
     label: "Relocation",
     prompt: "Can you relocate?",
     preview: "answer".repeat(18),
+    options: [],
     needsConfirmation: i % 2 === 0,
     scope: { country: "GB", siteOrigin: "https://example.test" },
     input: "text" as const,

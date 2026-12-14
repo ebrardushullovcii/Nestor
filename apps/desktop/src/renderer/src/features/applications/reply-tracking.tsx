@@ -1,11 +1,12 @@
-import { TRACKER_STATUS_LABEL, type ReplyCheckState, type TrackerReplyChange } from "@nestor/contracts";
+import { TRACKER_STATUS_LABEL, type ReplyCheckState, type TrackerReplyChange, type TrackerReplySource } from "@nestor/contracts";
 import { ChevronDown, MailCheck, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 
-import { AutomaticReplyChecks } from "./automatic-reply-checks";
+import { AutomaticReplyChecks, useAutomaticReplyChecks } from "./automatic-reply-checks";
 
 const time = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -23,12 +24,40 @@ function describe(change: TrackerReplyChange) {
   return "Reply received";
 }
 
-function ReplyChanges() {
+export type ChangeScope = "all" | TrackerReplySource;
+const changeScopes = [
+  { value: "all", label: "All" },
+  { value: "mailbox", label: "Email" },
+  { value: "board", label: "Job boards" },
+] as const;
+
+function currentStatus(change: TrackerReplyChange) {
+  if (!change.currentStatus || change.currentStatus === change.statusAfter) return null;
+  const source = change.currentStatusSource;
+  const attribution = source === "mailbox" ? " (email)"
+    : source === "board" ? " (job board)"
+    : source === "manual" ? " (manual)" : "";
+  return `Tracker now shows ${TRACKER_STATUS_LABEL[change.currentStatus]}${attribution}`;
+}
+
+function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, possibleMatches }: {
+  open: boolean;
+  onClose: () => void;
+  review: TrackerReplySource | undefined;
+  scope: ChangeScope;
+  setScope: (scope: ChangeScope) => void;
+  onView?: ((jobId: number) => void) | undefined;
+  possibleMatches?: ReplyCheckState["possibleMatches"];
+}) {
+  const mail = useAutomaticReplyChecks(false, open);
+  const boards = useAutomaticReplyChecks(true, open);
+  const [showLoading, setShowLoading] = useState(false);
   const [items, setItems] = useState<TrackerReplyChange[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const revision = useRef(0);
+  const session = useRef(0);
   const refresh = useCallback(async () => {
     const current = ++revision.current;
     try {
@@ -42,17 +71,27 @@ function ReplyChanges() {
     }
   }, []);
   useEffect(() => {
+    if (!open) {
+      setItems(null);
+      setError("");
+      setNotice("");
+      setBusy(false);
+      setShowLoading(false);
+      return;
+    }
     const stop = window.nestor.jobs.onChange((change) => {
-      if (change.cause === "tracker") void refresh();
+      if (change.cause === "tracker" || change.deliveryChanged) void refresh();
     });
     void refresh();
     return () => {
+      session.current++;
       revision.current++;
       stop();
     };
-  }, [refresh]);
+  }, [open, refresh]);
 
   async function undo(change: TrackerReplyChange) {
+    const started = session.current;
     setBusy(true);
     setNotice("");
     try {
@@ -60,24 +99,65 @@ function ReplyChanges() {
         "undo_tracker_change",
         { undoId: change.undoId, jobId: change.jobId },
       );
+      if (started !== session.current) return;
+      // Publish the successful Undo and remove its button in the same
+      // render, even if the subscription's list read is still in flight.
+      if (changed) {
+        revision.current++;
+        setItems((rows) =>
+          rows?.filter(
+            (row) => row.jobId !== change.jobId || row.undoId !== change.undoId,
+          ) ?? null,
+        );
+      }
       setNotice(
         changed
-          ? `Undid the update for ${change.company}.${skipped ? " Kept your later edits." : ""}`
+          ? `Undid the update for ${change.company} · ${change.title}.${skipped ? " Kept later changes." : ""}`
           : skipped
-            ? "Kept your later edits. Nothing could be undone."
+            ? "Kept later changes. Nothing could be undone."
             : "That update was already undone.",
       );
       await refresh();
     } catch {
-      setError("Couldn’t undo that update.");
+      if (started === session.current) setError("Couldn’t undo that update.");
     } finally {
-      setBusy(false);
+      if (started === session.current) setBusy(false);
     }
   }
 
-  return (
-    <section className="grid gap-2 border-t border-(--surface-panel-border) pt-4">
-      <h3 className="font-medium">Changes from your mailbox</h3>
+  const shown = items?.filter(
+    (row) => scope === "all" || (row.source ?? "mailbox") === scope,
+  );
+  const loading = !items && !error;
+  // Read all three panels in parallel. A fast local read paints a single
+  // complete dialog. A slow read still gets an accessible, closable dialog.
+  const ready = !loading && Boolean(mail.schedule || mail.error) &&
+    Boolean(boards.schedule || boards.error);
+  useEffect(() => {
+    if (!open || ready) return;
+    const timer = window.setTimeout(() => setShowLoading(true), 120);
+    return () => window.clearTimeout(timer);
+  }, [open, ready]);
+  const pausedTogether = Boolean(
+    mail.schedule?.enabled && boards.schedule?.enabled &&
+    mail.schedule.paused && boards.schedule.paused &&
+    !mail.schedule.checking && !boards.schedule.checking &&
+    !mail.error && !boards.error,
+  );
+  const history = (
+    <section className="grid gap-2" aria-busy={loading}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium">Application changes</h3>
+        <SegmentedControl<ChangeScope>
+          label="Change source"
+          value={scope}
+          onValueChange={(value) => {
+            setScope(value);
+            setNotice("");
+          }}
+          options={changeScopes}
+        />
+      </div>
       {error ? (
         <p role="alert" className="text-destructive">
           {error}{" "}
@@ -89,27 +169,46 @@ function ReplyChanges() {
       <p role="status" className="text-foreground-soft empty:hidden">
         {notice}
       </p>
-      {!items && !error ? <p>Loading changes…</p> : null}
-      {items?.length === 0 ? (
+      {loading ? <p role="status">Loading changes…</p> : null}
+      {!error && shown?.length === 0 ? (
         <p className="text-foreground-muted">
-          No changes to undo. When a reply changes an application, you’ll see it here.
+          {scope === "board"
+            ? "No job board changes to undo."
+            : scope === "mailbox"
+              ? "No email changes to undo."
+              : "No changes to undo. Updates from email and job boards will appear here."}
         </p>
       ) : null}
       <ul className="divide-y divide-(--surface-panel-border) empty:hidden">
-        {items?.map((change) => (
+        {shown?.map((change) => (
           <li
             key={`${change.undoId}-${change.jobId}`}
             className="flex items-center justify-between gap-3 py-3 first:pt-1"
           >
             <div className="grid min-w-0 gap-0.5 break-words">
-              <p className="font-medium">{change.company} · {change.title}</p>
+              {onView ? (
+                <button
+                  type="button"
+                  aria-label={`Open application for ${change.company}, ${change.title}`}
+                  className="focus-ring w-fit max-w-full rounded-(--radius-small) text-left font-medium hover:text-(--link) hover:underline"
+                  onClick={() => onView(change.jobId)}
+                >
+                  {change.company} · {change.title}
+                </button>
+              ) : (
+                <p className="font-medium">{change.company} · {change.title}</p>
+              )}
               <p>{describe(change)}</p>
+              <p className="font-medium empty:hidden" id={`current-${change.undoId}-${change.jobId}`}>
+                {currentStatus(change)}
+              </p>
               <p className="text-xs text-foreground-muted">
-                {change.automatic ? "Automatic check" : "Manual check"} · {time.format(Date.parse(change.at))}
+                {change.source === "board" ? "Job board" : "Mailbox"} · {change.automatic ? "Automatic check" : "Manual check"} · {time.format(Date.parse(change.at))}
               </p>
             </div>
             <Button
               aria-label={`Undo ${describe(change)} for ${change.company}, ${change.title}`}
+              aria-describedby={`current-${change.undoId}-${change.jobId}`}
               disabled={busy}
               size="compact"
               variant="outline"
@@ -122,6 +221,29 @@ function ReplyChanges() {
         ))}
       </ul>
     </section>
+  );
+  return (
+    <Dialog className="h-[40rem]" open={open && (ready || showLoading)} onClose={onClose} title="Reply tracking">
+    <div className="grid gap-5 text-sm">
+      {review === "mailbox" ? <PossibleMatches groups={possibleMatches} /> : null}
+      {review ? history : null}
+      <div className={review ? "grid gap-5 border-t border-(--surface-panel-border) pt-4" : "grid gap-5"}>
+        <AutomaticReplyChecks state={mail} sharedPause={pausedTogether} />
+        <AutomaticReplyChecks state={boards} sharedPause={pausedTogether} />
+        {pausedTogether ? (
+          <p role="status" className="text-foreground-soft">
+            Both checks will continue when you resume work on Home.
+          </p>
+        ) : null}
+      </div>
+      {review ? null : (
+        <>
+          <PossibleMatches groups={possibleMatches} />
+          <div className="border-t border-(--surface-panel-border) pt-4">{history}</div>
+        </>
+      )}
+    </div>
+    </Dialog>
   );
 }
 
@@ -152,6 +274,10 @@ export function ReplyTracking(props: {
   adjacent: boolean;
   updates: number;
   review?: boolean;
+  reviewSource?: TrackerReplySource | undefined;
+  scope?: ChangeScope;
+  onScopeChange?: (scope: ChangeScope) => void;
+  onView?: ((jobId: number) => void) | undefined;
   possibleMatches?: ReplyCheckState["possibleMatches"];
   /**
    * Controlled open state, so the dialog can live on a trigger that stays
@@ -168,6 +294,8 @@ export function ReplyTracking(props: {
     if (props.open === undefined) setOwnOpen(next);
     props.onOpenChange?.(next);
   };
+  const review = props.reviewSource ?? (props.review ? "mailbox" : undefined);
+  const [ownScope, setOwnScope] = useState<ChangeScope>(review ?? "all");
   const name = props.review
     ? props.updates ? "Review changes" : "Review possible matches"
     : "Reply tracking and changes";
@@ -188,13 +316,15 @@ export function ReplyTracking(props: {
         ) : null}
       </Button>
       {props.withDialog === false ? null : (
-        <Dialog open={open} onClose={() => setOpen(false)} title="Reply tracking">
-          <div className="grid gap-5 text-sm">
-            <AutomaticReplyChecks />
-            <PossibleMatches groups={props.possibleMatches} />
-            <ReplyChanges />
-          </div>
-        </Dialog>
+        <ReplyTrackingDialog
+          open={open}
+          onClose={() => setOpen(false)}
+          review={review}
+          scope={props.scope ?? ownScope}
+          setScope={props.onScopeChange ?? setOwnScope}
+          possibleMatches={props.possibleMatches}
+          onView={props.onView}
+        />
       )}
     </>
   );

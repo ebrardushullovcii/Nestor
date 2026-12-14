@@ -646,7 +646,7 @@ describe("Home's structured Shortlisted summary and scale", () => {
       needsApprovalId,
       resumeReadyId,
       writingId,
-      waitingId,
+      , // Waiting for an answer
       pausedId,
       aiAccessId,
       writeFailedId,
@@ -661,7 +661,7 @@ describe("Home's structured Shortlisted summary and scale", () => {
       legacyExclusionId,
       notListingId,
       mismatchId,
-    ] = added as number[];
+    ] = added;
 
     const lAgg = resumes.startWritingLease(needsApprovalId!, "aggressive")!;
     resumes.finishWriting(needsApprovalId!, draft(needsApprovalId!), lAgg);

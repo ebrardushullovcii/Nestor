@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { addMissingColumns, openJobStore } from "./job-store";
 import { invalidateEmployerFits } from "./applications";
 import { createPreferencesStore } from "./preferences-store";
+import { createReplyScheduleStore } from "./reply-schedule";
 import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
 
 /**
@@ -23,6 +24,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   legacy_workspace_imports: "source completed_at counts_json",
   legacy_workspace_jobs: "old_id job_id",
   activity_control: "id paused paused_at reason pause_behavior",
+  board_check_schedule: "id enabled next_check_at last_checked_at last_failed_at summary",
   reply_check_schedule: "id enabled next_check_at last_checked_at last_failed_at",
   application_answer_runs:
     "id application_id task_id origin answered_attempt queued_at started_at cancelled_at dismissed",
@@ -485,6 +487,41 @@ describe("job store schema", () => {
         reopened.close();
       });
     });
+  });
+
+  it("opens an existing board schedule before the first review without losing either setting", () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "nestor-schedules-"));
+    const file = path.join(folder, "schedule.sqlite");
+    try {
+      const initial = openJobStore(file);
+      try {
+        createReplyScheduleStore(initial).setEnabled(true, 450);
+        createReplyScheduleStore(initial, "board").setEnabled(true, 600);
+        initial.db.exec(`
+          UPDATE board_check_schedule SET summary='2 applications checked' WHERE id=1;
+          ALTER TABLE board_check_schedule DROP COLUMN reviewed_through;
+        `);
+      } finally {
+        initial.close();
+      }
+      const reopened = openJobStore(file);
+      try {
+        expect(createReplyScheduleStore(reopened).read()).toMatchObject({
+          enabled: true,
+          nextCheckAt: 450,
+        });
+        expect(createReplyScheduleStore(reopened, "board").read()).toMatchObject({
+          enabled: true,
+          nextCheckAt: 600,
+          boardSummary: "2 applications checked",
+          boardChanges: { count: 0, through: 0 },
+        });
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it("adds a missing column to a file that exists and keeps its rows", () => {

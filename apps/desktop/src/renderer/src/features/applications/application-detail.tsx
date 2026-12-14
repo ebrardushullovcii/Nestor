@@ -1018,6 +1018,12 @@ export function ApplicationDetail(props: {
           >
             Timeline
           </h3>
+          {events.some((event) => event.atPrecision === "unknown") ? (
+            <p className="text-sm text-foreground-muted">
+              The tracker currently shows {TRACKER_STATUS_LABEL[row.status]}. A “Recorded” date
+              shows when Nestor saw the update. The actual order may differ.
+            </p>
+          ) : null}
           <Disclosure
             className="text-sm"
             contentClassName="pl-7.5"
@@ -1243,12 +1249,12 @@ function StageStatus(props: {
                   </span>
                 </span>
               ))}
-          {props.statusSource === "mailbox" ? (
+          {props.statusSource === "mailbox" || props.statusSource === "board" ? (
             <span
               className="ml-1.5 whitespace-nowrap text-xs text-foreground-muted"
-              data-status-source="mailbox"
+              data-status-source={props.statusSource}
             >
-              · Updated from mailbox
+              · Updated from {props.statusSource === "board" ? "job board" : "mailbox"}
             </span>
           ) : null}
         </p>
@@ -1462,12 +1468,12 @@ function TimelineItem(props: {
           {event.kind === "status" ? (
             <span className="text-foreground-soft">
               Moved to {event.title}
-              {event.source === "mailbox" ? (
+              {event.source === "mailbox" || event.source === "board" ? (
                 <span
                   className="ml-1.5 text-xs text-foreground-muted"
-                  data-event-source="mailbox"
+                  data-event-source={event.source}
                 >
-                  · from mailbox
+                  · from {event.source === "board" ? "job board" : "mailbox"}
                 </span>
               ) : null}
             </span>
@@ -1475,12 +1481,12 @@ function TimelineItem(props: {
             <>
               <span className="font-semibold capitalize">{event.kind}</span>{" "}
               {event.title}
-              {event.source === "mailbox" ? (
+              {event.source === "mailbox" || event.source === "board" ? (
                 <span
-                  className="ml-2 inline-flex items-center rounded-full border border-(--surface-panel-border) px-1.5 py-0.5 align-middle text-[11px] font-normal text-foreground-muted no-underline"
-                  data-event-source="mailbox"
+                  className="ml-2 inline-flex items-center rounded-full border border-(--surface-panel-border) px-1.5 py-0.5 align-middle text-xs font-normal text-foreground-muted no-underline"
+                  data-event-source={event.source}
                 >
-                  {event.editedAt ? "From mailbox · edited" : "From mailbox"}
+                  {event.source === "board" ? "From job board" : "From mailbox"}{event.editedAt ? " · edited" : ""}
                 </span>
               ) : null}
             </>
@@ -1499,7 +1505,7 @@ function TimelineItem(props: {
         ) : null}
       </div>
       <span className="shrink-0 pt-0.5 text-xs text-foreground-muted">
-        {formatDay(event.at)}
+        {event.atPrecision === "unknown" ? "Recorded " : null}{formatDay(event.at)}
       </span>
       {event.kind !== "status" ? (
         // Two 32px targets with room between them, on the app's focus ring.

@@ -3,7 +3,7 @@ import {
   createDeterministicJobFinderAiClient,
 } from "@nestor/ai-providers";
 import type * as AiProviders from "@nestor/ai-providers";
-import type { ApplyBlocker } from "@nestor/browser-agent";
+import { inferQuestionKind, type ApplyBlocker } from "@nestor/browser-agent";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import {
   AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
@@ -125,7 +125,8 @@ const preparation = vi.hoisted(() => ({
   siteQuotaCooldowns: [] as Array<
     ApplicationPreparation.AgentApplicationPreparationInput["siteQuotaCooldown"]
   >,
-  histories: [] as (CandidateApplicationHistory | undefined)[],
+  histories:
+    [] as ApplicationPreparation.AgentApplicationPreparationInput["readApplicationHistory"][],
   givenAnswers: [] as NonNullable<
     ApplicationPreparation.AgentApplicationPreparationInput["reusableAnswers"]
   >[],
@@ -221,7 +222,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.priorWaitingSend = input.priorWaitingSend;
       preparation.saveProgress = input.saveAttemptProgress;
       preparation.saveSendObservation = input.saveSendObservation;
-      preparation.histories.push(input.history);
+      preparation.histories.push(input.readApplicationHistory);
       preparation.employerPacings.push(input.employerPacing);
       preparation.siteQuotaCooldowns.push(input.siteQuotaCooldown);
       preparation.pickerTries.push(
@@ -7231,7 +7232,9 @@ it("hands application and tracker interview history to the apply preparer", asyn
   await vi.waitFor(() =>
     expect(preparation.histories.length).toBeGreaterThan(0),
   );
-  const history = preparation.histories[0];
+  const { history } = await preparation.histories[0]!(
+    "https://apply.replica.test",
+  );
   expect(
     history?.applications.some(
       (entry) => entry.source === "applications" && entry.jobId === f.ids[1],
@@ -14510,6 +14513,93 @@ it("persists model-emitted Needs you fact links, groups across employers under A
     expect(f.applications.forJobs([initechJob!])[0]?.state).toBe("ready"),
   );
   expect(f.applications.needsYou.list().total).toBe(0);
+  expect(f.onError).not.toHaveBeenCalled();
+});
+
+it("links event travel mentioning entry visas across regions and keeps sponsorship and role decisions separate", async () => {
+  const f = await setup(2, 1, {
+    locations: ["Remote, Europe", "Remote, Asia"],
+  });
+  preparation.notReadyToSend = true;
+  await f.service.start();
+  const travel =
+    "Can you travel twice a year to company events, including obtaining entry visas?";
+  const offer = "Would you accept this role's schedule?";
+  const kind = inferQuestionKind({
+    kind: "checkbox",
+    label: travel,
+    groupLabel: "",
+    placeholder: "",
+  });
+  const memory = f.applications.needsYou;
+  for (const [i, job] of f.ids.entries()) {
+    f.applications.applyJobs(
+      { selection: { ids: [job] } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(i + 1));
+    const existingQuestionId = preparation.openNeedsYouQuestions?.find(
+      (task) => task.prompt === travel,
+    )?.id;
+    if (i) expect(existingQuestionId).toBeDefined();
+    const field = {
+      answerControlType: "boolean",
+      detectedAt: new Date().toISOString(),
+      answerScope: "employer",
+    };
+    f.releases.shift()!(
+      ApplyExecutionResultSchema.parse({
+        ...ready(),
+        state: "paused",
+        questions: [
+          { ...field, id: "events", prompt: travel, kind, existingQuestionId },
+          {
+            ...field,
+            id: "sponsor",
+            prompt: "Do you require sponsorship here?",
+            kind: "visa_sponsorship",
+            eligibilityCountry: i ? "GB" : "DE",
+          },
+          {
+            ...field,
+            id: "offer",
+            prompt: offer,
+            roleSpecific: true,
+          },
+        ],
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(f.applications.forJobs([job])[0]?.state).toBe("needs_you"),
+    );
+  }
+  const cards = memory.list().rows;
+  const events = cards.filter((card) => card.prompt === travel);
+  expect(events).toHaveLength(1);
+  expect(events[0]!.askReason?.eligibilityContext).toBeUndefined();
+  expect(memory.details(events[0]!.id)?.applications).toHaveLength(2);
+  expect(
+    cards
+      .flatMap((card) => card.askReason?.eligibilityContext?.country ?? [])
+      .sort(),
+  ).toEqual(["DE", "GB"]);
+  const open = memory.openQuestions();
+  expect(open.filter((card) => card.prompt === offer)).toMatchObject([
+    { roleSpecific: true },
+    { roleSpecific: true },
+  ]);
+  expect(open.find((card) => card.country === "DE")).toMatchObject({
+    eligibilityKind: "visa_sponsorship",
+    applications: [{ location: "Remote, Europe" }],
+  });
+  expect(
+    memory.answer({ id: events[0]!.id, answer: "Yes", remember: false }),
+  ).toMatchObject({
+    resolved: true,
+  });
+  for (const row of f.applications.forJobs(f.ids))
+    expect(memory.fieldAnswer(row.id, "events")?.answer).toBe("Yes");
+  expect(memory.list().total).toBe(4);
   expect(f.onError).not.toHaveBeenCalled();
 });
 

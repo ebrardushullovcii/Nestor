@@ -25,6 +25,7 @@ import { ToastProvider } from "@renderer/components/ui/toast";
 import { HomeScreen } from "@renderer/features/home/home-screen";
 
 import { ApplicationsScreen } from "./applications-screen";
+import { formatDay } from "./tracker-format";
 
 const EMPTY_COUNTS = Object.fromEntries(
   trackerFilterStatusValues.map((status) => [status, 0]),
@@ -198,6 +199,8 @@ describe("Check replies UI on Applications and Home", () => {
           row = makeRow({
             status: "interview",
             statusSource: "mailbox",
+            statusAt: "2026-12-14T12:00:04.000Z",
+            statusAtPrecision: "unknown",
             nextAt: "2026-12-16T15:00:00.000Z",
             nextTitle: "Technical interview with Acme",
           });
@@ -205,7 +208,8 @@ describe("Check replies UI on Applications and Home", () => {
             {
               id: 50,
               kind: "interview",
-              at: "2026-12-14T11:00:00.000Z",
+              at: row.statusAt,
+              atPrecision: "unknown",
               title: "Technical interview with Acme",
               body: "45-minute architecture discussion.",
               dueAt: "2026-12-16T15:00:00.000Z",
@@ -315,6 +319,9 @@ describe("Check replies UI on Applications and Home", () => {
     await waitFor(() => {
       expect(screen.getByText("From mailbox")).toBeTruthy();
       expect(screen.getByText(/Updated from mailbox/u)).toBeTruthy();
+      expect(screen.getByText(/The tracker currently shows .*The actual order may differ/)).toBeTruthy();
+      // Both the list and the timeline give the recording date.
+      expect(screen.getAllByText(`Recorded ${formatDay(row.statusAt)}`)).toHaveLength(2);
       expect(
         screen.getByText(/Email did not specify which Acme role/u),
       ).toBeTruthy();
@@ -386,7 +393,7 @@ describe("Check replies UI on Applications and Home", () => {
     Object.defineProperty(window, "nestor", {
       configurable: true,
       value: {
-        tracker: { run: trackerRun, exportCsv: vi.fn(), replySchedule },
+        tracker: { run: trackerRun, exportCsv: vi.fn(), replySchedule, boardSchedule: vi.fn().mockResolvedValue({ enabled: false }) },
         jobs: {
           run: vi.fn(() => Promise.resolve({ found: 0, hidden: 0, shortlisted: 0, resume: 0, applied: 1 })),
           onChange: (cb: (change: Change) => void) => {

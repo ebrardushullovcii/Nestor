@@ -62,7 +62,9 @@ export function SettingsUnsavedChangesBar({
             disabled={
               soleDirtySection.isSaving || soleDirtySection.isSaveDisabled
             }
-            onClick={() => soleDirtySection.save()}
+            onClick={() => {
+              void soleDirtySection.save();
+            }}
             pending={soleDirtySection.isSaving}
             size="compact"
             type="button"

@@ -75,7 +75,9 @@ describe("applications tracker", () => {
     const journal = tracker.setStatus([first, second], "rejected").undoId!;
     for (const id of [first, second]) {
       store.sql(
-        "INSERT INTO tracker_reply_changes VALUES (?, ?, 'applied', 'rejected', 'rejected', 1)",
+        `INSERT INTO tracker_reply_changes
+           (undo_id, job_id, status_before, status_after, outcome, automatic)
+         VALUES (?, ?, 'applied', 'rejected', 'rejected', 1)`,
       ).run(journal, id);
     }
     expect(tracker.replyChanges()).toHaveLength(2);
@@ -85,7 +87,7 @@ describe("applications tracker", () => {
     expect(tracker.getRow(first)?.status).toBe("applied");
     expect(tracker.getRow(second)?.status).toBe("rejected");
     expect(tracker.replyChanges()).toEqual([expect.objectContaining({
-      undoId: journal, jobId: second, automatic: true,
+      undoId: journal, jobId: second, automatic: true, source: "mailbox",
       statusBefore: "applied", statusAfter: "rejected",
     })]);
     expect(tracker.undoChange(journal, first).changed).toBe(0);

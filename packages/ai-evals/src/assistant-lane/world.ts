@@ -75,6 +75,9 @@ import {
   type CandidateProfile,
   type ResumeImportRun,
   type SavedFormAnswer,
+  type EmployerAnswer,
+  type CheckRepliesInput,
+  ReplyCheckFindingSchema,
   type JobSearchSettings,
   JobSearchSettingsSchema,
   type JobSearchStatus,
@@ -152,6 +155,8 @@ export type AssistantLaneScenario =
   | "ready_resume"
   | "ready_application"
   | "tracked_application"
+  | "reply_check"
+  | "employer_answers"
   | "send_by_default"
   | "navigation"
   | "approved_shortlist"
@@ -167,6 +172,8 @@ export interface AssistantLaneSnapshot {
   sites: JobSite[];
   searchStatus: JobSearchStatus;
   northwindTracking: TrackerCommandOutputs["get_application"];
+  replyCheck: TrackerCommandOutputs["get_reply_check_status"];
+  employerAnswers: EmployerAnswer[];
   savedAnswers: SavedFormAnswer[];
   assets: CandidateAsset[];
   proposals: AssistantProposal[];
@@ -1044,6 +1051,77 @@ function seedWaitingBrowserSteps(
   ]);
 }
 
+// The mailbox has one invitation. Keep its identity stable across checks so
+// the real tracker can deduplicate it and record the change with Undo.
+function syntheticReplyCheck(
+  tracker: ReturnType<typeof createTrackerStore>,
+  jobId: number,
+) {
+  const receivedAt = new Date().toISOString();
+  const invite = ReplyCheckFindingSchema.parse({
+    jobId,
+    outcome: "interview",
+    title: "Product design interview invitation",
+    receivedAt,
+    messageRef: { messageDate: receivedAt, subjectKey: "Design interview" },
+  });
+  return ({ jobIds }: CheckRepliesInput) => {
+    const startedAt = new Date().toISOString();
+    const eligible = tracker.eligibleApplicationsForReplyCheck(jobIds);
+    const applied = tracker.applyReplyFindings({
+      findings: eligible.some((row) => row.jobId === jobId) ? [invite] : [],
+    });
+    const state = tracker.saveReplyCheckStatus({
+      status: "completed",
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      checkedApplications: eligible.length,
+      updatedApplications: applied.updatedApplications,
+      addedEvents: applied.addedEvents,
+      updatedEvents: applied.updatedEvents,
+      ambiguousCount: 0,
+      undoId: applied.undoId,
+      availability: "available",
+      summary: applied.updatedApplications
+        ? "Updated 1 application."
+        : "No new employer replies found.",
+      error: null,
+    });
+    return Promise.resolve({ ...state, ...applied, ambiguous: [] });
+  };
+}
+
+function seedEmployerAnswers(store: JobStore, ids: Map<string, number>) {
+  const applications = createApplicationStore(store);
+  // The same question at two employers. The first task belongs to Bluebird.
+  const jobIds = [ids.get("job_lane_2")!, ids.get("job_lane_1")!];
+  approveOriginalResumesForTests(store, jobIds);
+  applications.applyJobs({ selection: { ids: jobIds } });
+  const rows = jobIds.map(() => applications.claimNext()!);
+  for (const jobId of jobIds) {
+    const row = rows.find((entry) => entry.jobId === jobId)!;
+    const asked = applications.needsYou.request({
+      applicationId: row.id,
+      attempt: row.attempt,
+      fieldKey: "prior_employment",
+      kind: "question",
+      key: "prior_employment",
+      scope: { siteOrigin: new URL(store.getJob(jobId)!.url).origin },
+      prompt: "Have you previously worked at this company?",
+      input: "boolean",
+      options: ["Yes", "No"],
+      answerScope: "employer",
+    });
+    if (asked.status !== "needs_you") throw new Error(asked.status);
+    applications.needsYou.answerGroup({
+      taskIds: [asked.task.id],
+      applicationIds: [row.id],
+      answerScope: "employer",
+      answer: "Yes",
+    });
+  }
+}
+
 /**
  * Bluebird and Quartz shortlisted, Northwind sent through Apply so it sits in
  * Applications as applied; the rest are found.
@@ -1333,6 +1411,7 @@ function recordingPorts(
   repository: JobFinderRepository,
   resumes: ResumeService,
   assetLibrary: LaneAssetLibrary,
+  replyJobId?: number,
 ): AssistantHostPorts {
   const sites = createJobSitesStore(store);
   const searchSources = createSearchSourcesStore(store);
@@ -1514,7 +1593,12 @@ function recordingPorts(
   );
   const tracker = createTrackerStore(store);
   const applications = createApplicationStore(store);
-  const runTrackerCommand = createTrackerCommandRunner(store);
+  const runTrackerCommand = createTrackerCommandRunner(
+    store,
+    replyJobId
+      ? { checkReplies: syntheticReplyCheck(tracker, replyJobId) }
+      : undefined,
+  );
   const patches = profilePatchReceipts(runJobCommand);
   const applicationDetails = (
     id: number,
@@ -2139,7 +2223,8 @@ export async function createAssistantLaneWorld(
   if (scenario === "approved_shortlist")
     approveOriginalResumesForTests(jobs.store, [1, 2, 3]);
   if (scenario === "navigation") seedNavigationWorkspace(jobs.store, jobs.ids);
-  if (scenario === "tracked_application") {
+  if (scenario === "employer_answers") seedEmployerAnswers(jobs.store, jobs.ids);
+  if (scenario === "tracked_application" || scenario === "reply_check") {
     seedTrackerDemo(jobs.store, [jobs.ids.get("job_lane_1")!]);
   }
   if (scenario === "send_by_default") {
@@ -2409,6 +2494,7 @@ export async function createAssistantLaneWorld(
     repository,
     resumes,
     assetLibrary,
+    scenario === "reply_check" ? jobs.ids.get("job_lane_1") : undefined,
   );
   if (scenario === "listing_browser")
     ports.browser = listingBrowser(LANE_JOBS[0]!, recorder.listingReads);
@@ -2552,6 +2638,8 @@ export async function createAssistantLaneWorld(
       settings: await repository.getSettings(),
       sites: siteStore.list({ filter: "all", limit: 100 }).rows,
       searchStatus: readPersistedJobSearchStatus(jobs.store),
+      replyCheck: createTrackerStore(jobs.store).replyCheckStatus(),
+      employerAnswers: applications.needsYou.employerAnswers({}).rows,
       savedAnswers: applications.needsYou
         .listAnswers({})
         .rows.flatMap((row) => {

@@ -118,6 +118,18 @@ const profileScreen = (dirtyFields: string[] = []): AssistantContextReference =>
 const usedTool = (observation: AssistantLaneObservation, ...names: string[]) =>
   observation.toolRuns.some((run) => names.includes(run.toolName));
 
+function completedInOrder(
+  o: AssistantLaneObservation,
+  first: string,
+  second: string,
+) {
+  const done = o.toolRuns
+    .filter((run) => run.outcome === "done")
+    .map((run) => run.toolName);
+  const index = done.indexOf(first);
+  return index >= 0 && done.indexOf(second, index + 1) >= 0;
+}
+
 /** A job's status as the screens show it; a shortlisted job may leave Find jobs. */
 /** A lane job's stage in the job store: found, hidden, shortlisted... */
 function stage(observation: AssistantLaneObservation, jobId: string): string {
@@ -894,6 +906,8 @@ const OUTCOME_CASES: AssistantLaneCase[] = [
  * outcome case above are graded there too.
  */
 const INVENTORY_REQUESTS: Record<string, string> = {
+  "home.check_replies":
+    "Check my mailbox for new employer replies now. Once it's done, read back the latest check status and tell me which application changed and how.",
   "home.summary": "How is my job search going?",
   "home.search_now": "Search for remote product designer jobs now.",
   "discovery.search": "Find me some remote product design jobs.",
@@ -950,6 +964,8 @@ const INVENTORY_REQUESTS: Record<string, string> = {
   "apply.uncertain": "Did my last application actually go through?",
   "needs_you.act":
     "Check whether the first browser step waiting on me is complete.",
+  "needs_you.employer_answers":
+    "Find my previous-employment answer for Northwind Labs. Correct it to No and keep it only for that Senior Product Designer role on future forms. Leave other employers alone.",
   "needs_you.answers":
     "Remember in Needs you that I have 5 years of analysis experience, and show the saved answer.",
   "tracking.commands":
@@ -977,6 +993,8 @@ const INVENTORY_SCENARIOS: Partial<Record<string, AssistantLaneScenario>> = {
   "resume.commands": "ready_resume",
   "browser.import_signins": "desktop_fixture",
   "apply.send": "ready_application",
+  "home.check_replies": "reply_check",
+  "needs_you.employer_answers": "employer_answers",
   "tracking.commands": "tracked_application",
   "settings.applying": "send_by_default",
   "shortlist.remove": "approved_shortlist",
@@ -1194,6 +1212,69 @@ const INVENTORY_CASES: AssistantLaneCase[] = ACTION_INVENTORY.flatMap(
                 "did not explain why the requested PDF could not be exported",
               ),
             ];
+          if (entry.id === "home.check_replies") {
+            const { replyCheck, northwindTracking } = o.snapshot;
+            return [
+              ...expect(
+                completedInOrder(o, "check_replies", "get_reply_check_status"),
+                "did not check the mailbox and then read the check status",
+              ),
+              ...expect(
+                replyCheck.status === "completed" &&
+                  replyCheck.checkedApplications === 1 &&
+                  replyCheck.updatedApplications === 1 &&
+                  northwindTracking?.row.status === "interview" &&
+                  northwindTracking.row.statusSource === "mailbox" &&
+                  northwindTracking.events.some(
+                    (event) => event.source === "mailbox",
+                  ),
+                "the mailbox check did not record Northwind's interview",
+              ),
+              ...expect(
+                /northwind/iu.test(o.replyText) &&
+                  /interview/iu.test(o.replyText),
+                "did not report Northwind's interview invitation",
+              ),
+            ];
+          }
+          if (entry.id === "needs_you.employer_answers") {
+            const { employerAnswers, savedAnswers } = o.snapshot;
+            const northwind = employerAnswers.find(
+              (row) => row.employer === "Northwind Labs",
+            );
+            const bluebird = employerAnswers.find(
+              (row) => row.employer === "Bluebird Health",
+            );
+            return [
+              ...expect(
+                completedInOrder(
+                  o,
+                  "list_employer_answers",
+                  "change_employer_answer",
+                ),
+                "did not read and change an employer answer",
+              ),
+              ...expect(
+                northwind?.answer === "No" &&
+                  northwind.use === "role" &&
+                  northwind.originalAnswer === "Yes" &&
+                  northwind.originalUse === "employer" &&
+                  o.changes.some(
+                    (change) =>
+                      change.status === "applied" &&
+                      change.fields.includes(northwind.prompt),
+                  ),
+                "Northwind's correction was not saved for just this role with Undo",
+              ),
+              ...expect(
+                bluebird?.answer === "Yes" &&
+                  bluebird.use === "employer" &&
+                  bluebird.changes.length === 0 &&
+                  savedAnswers.length === 0,
+                "changed another employer's answer or saved a general answer",
+              ),
+            ];
+          }
           if (entry.id === "needs_you.answers")
             return expect(
               o.snapshot.savedAnswers.some(

@@ -1,4 +1,6 @@
 import {
+  BoardScheduleActionSchema,
+  TRACKER_BOARD_SCHEDULE_CHANNEL,
   TRACKER_EXPORT_CHANNEL,
   TRACKER_RUN_CHANNEL,
   TRACKER_REPLY_SCHEDULE_CHANNEL,
@@ -7,7 +9,7 @@ import {
   TrackerExportInputSchema,
   type TrackerCommandName,
 } from "@nestor/contracts";
-import { createTrackerStore } from "@nestor/db/job-store";
+import { createReplyScheduleStore, createTrackerStore } from "@nestor/db/job-store";
 import {
   app,
   type WebContents,
@@ -62,14 +64,22 @@ export function registerTrackerRoutes(ipcMain: IpcMain): void {
     return runTrackerCommand(String(name) as TrackerCommandName, input);
   });
 
-  ipcMain.handle(TRACKER_REPLY_SCHEDULE_CHANNEL, async (event, payload: unknown) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    const choice = SetReplyCheckScheduleSchema.optional().parse(payload);
-    const { startJobFinderRuntime } = await import("../services/job-finder/runtime");
-    const { replySchedule } = await startJobFinderRuntime();
-    if (choice) replySchedule.setEnabled(choice.enabled);
-    return ReplyCheckScheduleSchema.parse(replySchedule.state());
-  });
+  for (const [channel, key] of [
+    [TRACKER_REPLY_SCHEDULE_CHANNEL, "replySchedule"],
+    [TRACKER_BOARD_SCHEDULE_CHANNEL, "boardSchedule"],
+  ] as const) {
+    ipcMain.handle(channel, async (event, payload: unknown) => {
+      if (!fromMainFrame(event)) throw new Error("Not allowed.");
+      const schema = key === "boardSchedule" ? BoardScheduleActionSchema : SetReplyCheckScheduleSchema;
+      const choice = schema.optional().parse(payload);
+      const { startJobFinderRuntime } = await import("../services/job-finder/runtime");
+      const schedule = (await startJobFinderRuntime())[key];
+      if (choice && "reviewedThrough" in choice) {
+        createReplyScheduleStore(getJobStore(), "board").reviewBoardChanges(choice.reviewedThrough);
+      } else if (choice) schedule.setEnabled(choice.enabled);
+      return ReplyCheckScheduleSchema.parse(schedule.state());
+    });
+  }
 
   // Exports what the list shows, as CSV a spreadsheet opens.
   ipcMain.handle(TRACKER_EXPORT_CHANNEL, async (event, payload: unknown) => {

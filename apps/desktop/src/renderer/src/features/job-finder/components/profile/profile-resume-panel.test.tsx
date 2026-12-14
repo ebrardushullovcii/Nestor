@@ -1280,9 +1280,9 @@ describe("ProfileResumePanel", () => {
     expect(container?.querySelector('[role="alert"]')?.textContent).toContain(
       refusal,
     );
-    const dismissButton = container?.querySelector(
+    const dismissButton = container?.querySelector<HTMLButtonElement>(
       'button[aria-label="Dismiss import error"]',
-    ) as HTMLButtonElement | null;
+    );
     act(() => {
       dismissButton?.click();
     });

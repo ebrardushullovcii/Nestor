@@ -10,11 +10,12 @@ export const REPLY_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 
 export function createReplyCheckScheduler(deps: {
   store: JobStore;
+  source?: "mailbox" | "board";
   isBrowserClosedByPerson: () => Promise<boolean>;
   check: (signal: AbortSignal) => Promise<boolean>;
   onChange: () => void;
 }) {
-  const schedule = createReplyScheduleStore(deps.store);
+  const schedule = createReplyScheduleStore(deps.store, deps.source);
   const control = createActivityControlStore(deps.store);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let current: AbortController | undefined;

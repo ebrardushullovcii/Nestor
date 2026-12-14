@@ -28,6 +28,10 @@ const handlers: Handlers = {
     NEEDS_YOU_TRIAGE_COMMANDS.needs_you_triage.input.parse(input ?? {});
     return store.triage();
   },
+  preview_answer_reuse: (store, input) =>
+    store.previewAnswerReuse(
+      NEEDS_YOU_TRIAGE_COMMANDS.preview_answer_reuse.input.parse(input),
+    ),
   answer_needs_you_group: (store, input) =>
     store.answerGroup(
       NEEDS_YOU_TRIAGE_COMMANDS.answer_needs_you_group.input.parse(input),

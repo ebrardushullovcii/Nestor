@@ -85,7 +85,7 @@ function writeCachedDetail(bucket: DetailCacheBucket, detail: JobDetail): void {
   }
 }
 
-function fetchJobDetail(
+export function fetchJobDetail(
   id: number,
   options?: { bypassCache?: boolean },
 ): Promise<JobDetail | null> {

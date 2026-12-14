@@ -27,6 +27,8 @@ export interface ToastInput {
   readonly description?: string;
   readonly tone?: "neutral" | "success" | "warning";
   readonly action?: { readonly label: string; readonly onClick: () => void };
+  /** Keep distinct edits with their own Undo even during a burst. */
+  readonly keepWhileQueued?: boolean;
   /** Milliseconds before it leaves on its own. */
   readonly duration?: number;
   /**
@@ -622,7 +624,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           (entry) =>
             !(toast.id && entry.id === toast.id) && !sameMessage(entry, toast),
         ),
-      ].slice(0, MAX_VISIBLE),
+      ].filter((entry, index) => index < MAX_VISIBLE || entry.keepWhileQueued),
     );
   }, []);
 
@@ -715,7 +717,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           data-toast-placement={layout.mode}
           data-toast-viewport
         >
-          {toasts.map((toast, index) => (
+          {toasts.slice(0, MAX_VISIBLE).map((toast, index) => (
             <ToastCard
               compact={layout.mode === "header"}
               // One at a time: an older toast waits under the newest with

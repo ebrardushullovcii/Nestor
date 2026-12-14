@@ -8,9 +8,11 @@ export function startReplyCheckSchedule(
   store: JobStore,
   check: (signal: AbortSignal) => Promise<boolean>,
   browser?: EmbeddedBrowser,
+  source: "mailbox" | "board" = "mailbox",
 ) {
   const schedule = createReplyCheckScheduler({
     store,
+    source,
     check,
     isBrowserClosedByPerson: () => Promise.resolve(browser?.isClosedByPerson() ?? false),
     onChange: () => {

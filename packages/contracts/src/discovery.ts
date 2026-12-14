@@ -12,6 +12,7 @@ import { z } from "zod";
 import { ApplicationQuestionAskReasonSchema } from "./application-question-reason";
 import {
   ApplyAlreadyAppliedSchema,
+  ApplyQuestionScopeSchema,
   ApplySiteQuotaReachedSchema,
   ConsolidateQuestionIdsSchema,
   NeedsYouFactLinksSchema,
@@ -2127,6 +2128,7 @@ export const ApplicationAttemptQuestionSchema = z.object({
   existingQuestionId: z.number().int().positive().optional(),
   consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
   ...NeedsYouFactLinksSchema.shape,
+  ...ApplyQuestionScopeSchema.shape,
   askReason: ApplicationQuestionAskReasonSchema.optional(),
   id: NonEmptyStringSchema,
   prompt: NonEmptyStringSchema,

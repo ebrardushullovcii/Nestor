@@ -25,7 +25,7 @@ export function createRowUndo(
     const { table, ...key } = target;
     const columns =
       table === "tracker"
-        ? "job_id, status, status_at, status_change_id, status_source, manual_status_at, archived_at"
+        ? "job_id, status, status_at, status_change_id, status_source, status_reply_source, manual_status_at, archived_at"
         : table === "job_sites"
           ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason, added_by, batch_id, added_reason, added_request_summary, site_profile_json"
           : "*";
@@ -59,6 +59,7 @@ export function createRowUndo(
         ...("archived_at" in row ? {} : { archived_at: null }),
         ...("status_source" in row ? {} : { status_source: "manual" }),
         ...("manual_status_at" in row ? {} : { manual_status_at: null }),
+        ...("status_reply_source" in row ? {} : { status_reply_source: null }),
         ...row,
       };
     }
@@ -67,6 +68,8 @@ export function createRowUndo(
         ...("source" in row ? {} : { source: "manual" }),
         ...("edited_at" in row ? {} : { edited_at: null }),
         ...("message_fingerprint" in row ? {} : { message_fingerprint: null }),
+        ...("at_precision" in row ? {} : { at_precision: null }),
+        ...("reply_source" in row ? {} : { reply_source: null }),
         ...row,
       };
     }
@@ -89,6 +92,46 @@ export function createRowUndo(
       .sql(`SELECT items_json FROM ${options.journal} WHERE id = ?`)
       .get(undoId) as { items_json: string } | undefined;
     return saved ? (JSON.parse(saved.items_json) as Change[]) : [];
+  };
+  // If a later edit superseded this one, leave the live row alone but
+  // unlink the dismissed version from the next Undo. Otherwise undoing
+  // those edits oldest-first could bring a dismissed status or interview
+  // back even after all its events had gone away. Match the whole snapshot,
+  // including its unique status change ID, never just the displayed status.
+  const unlinkSuperseded = (
+    undoId: number,
+    target: Target,
+    before: Row | null,
+    after: Row | null,
+  ) => {
+    if (options.journal !== "tracker_undo" || !after) return;
+    const version =
+      target.table === "tracker"
+        ? after.status_change_id
+        : target.table === "tracker_events"
+          ? after.message_fingerprint
+          : null;
+    if (typeof version !== "string" || !version) return;
+    const candidates = store.sql(
+      "SELECT id, items_json FROM tracker_undo WHERE id > ? AND instr(items_json, ?) > 0 ORDER BY id",
+    ).all(undoId, version) as { id: number; items_json: string }[];
+    for (const candidate of candidates) {
+      const next = JSON.parse(candidate.items_json) as Change[];
+      const successor = next.find((entry) =>
+        entry.target.table === target.table &&
+        same(normalizeLegacyRow(target.table, entry.before), after),
+      );
+      if (!successor) continue;
+      successor.before = before;
+      store.sql("UPDATE tracker_undo SET items_json = ? WHERE id = ?")
+        .run(JSON.stringify(next), candidate.id);
+      if (target.table === "tracker" && before) {
+        store.sql(
+          "UPDATE tracker_reply_changes SET status_before = ? WHERE undo_id = ? AND job_id = ?",
+        ).run(before.status!, candidate.id, target.job_id);
+      }
+      return;
+    }
   };
   return {
     changes,
@@ -159,6 +202,7 @@ export function createRowUndo(
                   )
                 : !same(current, after)
           ) {
+            unlinkSuperseded(undoId, item.target, before, after);
             skipped++;
             continue;
           }

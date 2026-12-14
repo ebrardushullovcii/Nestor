@@ -94,33 +94,38 @@ export function useUndoableAction(refresh: () => Promise<void>) {
     async <
       T extends { undoId: number | null; applyStartError?: string | undefined },
     >(
-      action: () => Promise<T>,
+      // Editors that report save failures inline can pass the committed result.
+      action: (() => Promise<T>) | T,
       title: (result: T) => UndoableTitle,
+      onUndone?: () => void,
     ): Promise<T | null> => {
       try {
-        const result = await action();
+        const result = typeof action === "function" ? await action() : action;
         void refresh();
         const undoId = result.undoId;
+        const receipt = title(result);
         const said = result.applyStartError
           ? {
               title: `Saved. Apply couldn’t start. ${result.applyStartError}`,
               tone: "warning" as const,
             }
-          : title(result);
+          : receipt;
         showToast({
           title: typeof said === "string" ? said : said.title,
-          ...(typeof said !== "string" && said.description
-            ? { description: said.description }
+          ...(typeof receipt !== "string" && receipt.description
+            ? { description: receipt.description }
             : {}),
           tone: typeof said === "string" ? "success" : (said.tone ?? "success"),
           duration: UNDO_MS,
           ...(undoId
             ? {
+                keepWhileQueued: true,
                 action: {
                   label: "Undo",
                   onClick: () =>
                     void runTriage("undo_needs_you_bulk", { undoId })
                       .then(({ changed, skipped, applyStartError }) => {
+                        if (changed) onUndone?.();
                         void refresh();
                         showToast({
                           title: applyStartError

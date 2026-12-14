@@ -23,6 +23,7 @@ import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { describeError } from "./task-pane";
 import { InlineAnswer } from "./inline-answer";
+import { QuestionVersions } from "./question-versions";
 import { useWorkbenchDraft } from "./use-workbench-draft";
 import {
   companiesLine,
@@ -357,9 +358,6 @@ export function AnswerCard(props: {
                     : "No application waiting now"}
               {companyText ? ` · ${companyText}` : ""}
             </span>
-            {group.taskIds.length > 1 ? (
-              <span>Asked {group.taskIds.length.toLocaleString()} times</span>
-            ) : null}
             {group.closed ? <span>Posting closed</span> : null}
             {group.rechecking ? (
               <span data-rechecking>
@@ -367,6 +365,12 @@ export function AnswerCard(props: {
               </span>
             ) : null}
           </div>
+          <QuestionVersions
+            item={group}
+            task={lead}
+            recipients={scope === "employer" ? roles.ids : undefined}
+            answer={value}
+          />
           <StillNeeds
             lines={stillNeedsLines(
               group.alsoWaiting,
@@ -658,6 +662,12 @@ export function WriteCard(props: {
               Rechecking with your saved answers before asking you
             </p>
           ) : null}
+          <QuestionVersions
+            item={props.item}
+            task={task}
+            recipients={roles.ids.length ? roles.ids : undefined}
+            answer={value}
+          />
           <StillNeeds
             lines={stillNeedsLines(
               props.item.alsoWaiting,

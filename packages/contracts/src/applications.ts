@@ -754,6 +754,7 @@ export const SavedFormAnswerSummarySchema = z.object({
   preview: z.string(),
   scope: FormAnswerScopeSchema,
   input: NeedsYouTaskSchema.shape.input,
+  options: NeedsYouTaskSchema.shape.options.default([]),
   updatedAt: IsoDateTimeSchema,
 });
 export type SavedFormAnswerSummary = z.infer<

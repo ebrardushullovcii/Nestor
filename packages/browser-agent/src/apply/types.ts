@@ -804,11 +804,14 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         > & {
           siteOrigin: string;
           country?: string;
+          eligibilityKind?: "work_authorization" | "visa_sponsorship";
+          roleSpecific?: boolean;
           applications: ReadonlyArray<{
             id: number;
             jobId: number;
             title: string;
             company: string;
+            location?: string;
           }>;
         }
       >
@@ -907,6 +910,15 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
           SubmissionOutcomeRecord["browserAction"]
         >["verificationForm"];
       }
+    | undefined;
+  /** A coherent application and ledger snapshot, reused while unchanged. */
+  readApplicationHistory?:
+    | ((origin: string) => Promise<{
+        history: CandidateApplicationHistory;
+        priorSiteSendOutcomes: Awaited<
+          ReturnType<NonNullable<ApplyAgentConfig["readPriorSiteSendOutcomes"]>>
+        >;
+      }>)
     | undefined;
   readPriorSiteSendOutcomes?:
     | ((origin: string) => Promise<

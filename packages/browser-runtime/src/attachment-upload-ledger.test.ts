@@ -27,7 +27,7 @@ import resumeReceipt from "../../../apps/desktop/test-fixtures/job-finder/apply-
  */
 
 type Answer =
-  | { status: number; body?: string; type?: string }
+  | { status: number; body?: string; type?: string; holdBody?: boolean }
   | { redirect: string }
   | "hold"
   | "drop";
@@ -80,11 +80,14 @@ async function startServer(html?: string): Promise<Server> {
           response.writeHead(307, { Location: answer.redirect }).end();
           return;
         }
-        response
-          .writeHead(answer.status, {
-            "content-type": answer.type ?? "application/json",
-          })
-          .end(answer.body ?? "");
+        response.writeHead(answer.status, {
+          "content-type": answer.type ?? "application/json",
+        });
+        if (answer.holdBody) {
+          response.flushHeaders();
+          await held;
+        }
+        response.end(answer.body ?? "");
       };
     },
   );
@@ -957,6 +960,11 @@ test("after storage accepts a PDF upload, a non-carrier HTTP 422 requesting an e
   );
   await page.locator("#submit-btn").click();
   await respPromise;
+  // A response event means headers arrived. The ledger still needs the
+  // body to tell a request for a code from a rejected attachment.
+  await expect
+    .poll(async () => (await session.readPage()).uploads?.[0]?.network)
+    .not.toBe("pending");
   const afterOtpPrompt = await session.readPage();
   expect(afterOtpPrompt.uploads).toEqual([
     { fileName: file.name, network: "accepted" },
@@ -1021,6 +1029,7 @@ test("after storage accepts a PDF upload, a later wizard step HTTP 400 non-attac
   });
   site.answers.set("/wizard/step-2", {
     status: 400,
+    holdBody: true,
     body: JSON.stringify({
       profile: { phoneNumber: "Phone number is required" },
     }),
@@ -1054,8 +1063,15 @@ test("after storage accepts a PDF upload, a later wizard step HTTP 400 non-attac
   );
   await page.locator("#next-step").click();
   await step2Resp;
-  const afterStep2 = await session.readPage();
-  expect(afterStep2.uploads).toEqual([
+  try {
+    // Headers arrived but the error has not. Do not call this a file rejection.
+    expect((await session.readPage()).uploads).toEqual([
+      { fileName: file.name, network: "pending" },
+    ]);
+  } finally {
+    site.release();
+  }
+  await expect.poll(async () => (await session.readPage()).uploads).toEqual([
     { fileName: file.name, network: "accepted" },
   ]);
 

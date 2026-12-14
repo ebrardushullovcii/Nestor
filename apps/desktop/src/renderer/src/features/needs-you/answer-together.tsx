@@ -8,7 +8,7 @@ import { InlineAnswer } from "./inline-answer";
 import { useJobFinderOverlayOwnership } from "../job-finder/lib/job-finder-overlay-ownership";
 import { describeError } from "./task-pane";
 import { reviewedAnswerError, reviewRole } from "./reviewed-answer-error";
-import { distinctRoleLabels, plural } from "./triage-format";
+import { companiesLine, distinctRoleLabels, plural } from "./triage-format";
 import { runTriage, useUndoableAction } from "./use-triage";
 
 type Props = {
@@ -100,13 +100,21 @@ export function AnswerTogether({ taskIds, refresh, onClose, onSaved }: Props) {
           },
         ),
       ({ saved, queued, changed }) => {
-        const title = `Saved ${plural(saved.length, "answer", "answers")}. ${queued ? plural(queued, "application queued", "applications queued") + "." : "More steps remain."}`;
-        return changed.length
-          ? {
-              title: title + " Changed questions stayed open.",
-              tone: "warning",
-            }
-          : title;
+        const keys = new Set(saved);
+        const companies = chosen
+          .filter((q) => keys.has(waitingQuestionKey(q)))
+          .map((q) => q.company);
+        return {
+          title: [
+            `Saved ${plural(saved.length, "answer", "answers")}.`,
+            queued
+              ? `${plural(queued, "application queued", "applications queued")}.`
+              : "",
+            changed.length ? "Changed questions stayed open." : "",
+          ].filter(Boolean).join(" "),
+          description: companiesLine([...new Set(companies)]),
+          ...(changed.length ? { tone: "warning" as const } : {}),
+        };
       },
     );
     setBusy(false);

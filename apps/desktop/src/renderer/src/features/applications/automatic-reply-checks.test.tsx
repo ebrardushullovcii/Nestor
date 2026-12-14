@@ -11,7 +11,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { AutomaticReplyChecks } from "./automatic-reply-checks";
+import { AutomaticReplyChecks, useAutomaticReplyChecks } from "./automatic-reply-checks";
+
+function Setting({ board = false }: { board?: boolean }) {
+  const state = useAutomaticReplyChecks(board, true);
+  return <AutomaticReplyChecks state={state} />;
+}
 
 const off: ReplyCheckSchedule = {
   enabled: false,
@@ -23,7 +28,7 @@ const off: ReplyCheckSchedule = {
   nextCheckAt: null,
 };
 
-function setup() {
+async function setup() {
   const request = vi
     .fn<(value?: { enabled: boolean }) => Promise<ReplyCheckSchedule>>()
     .mockResolvedValue(off);
@@ -38,8 +43,9 @@ function setup() {
       },
     },
   });
-  const ui = render(<AutomaticReplyChecks />);
-  const toggle = screen.getByRole("switch", {
+  const ui = render(<Setting />);
+  expect(screen.queryByRole("switch")).toBeNull();
+  const toggle = await screen.findByRole("switch", {
     name: "Check replies automatically",
   });
   const refresh = (state: ReplyCheckSchedule) => {
@@ -58,8 +64,7 @@ afterEach(() => {
 });
 
 it("reads without opting in, shows when tracking will run, and lets the person stop a check", async () => {
-  const { toggle, request, refresh, stop, unmount } = setup();
-  await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+  const { toggle, request, refresh, stop, unmount } = await setup();
   expect(request.mock.calls).toEqual([[]]);
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(screen.getByText(/signed-in mailbox every 6 hours/)).toBeTruthy();
@@ -100,8 +105,7 @@ it("reads without opting in, shows when tracking will run, and lets the person s
 });
 
 it("does not imply a failed save enabled mailbox access", async () => {
-  const { toggle, request } = setup();
-  await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+  const { toggle, request } = await setup();
   request.mockRejectedValueOnce(new Error("unavailable"));
   fireEvent.click(toggle);
   await screen.findByRole("alert");
@@ -109,4 +113,24 @@ it("does not imply a failed save enabled mailbox access", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(request.mock.calls).toEqual([[], [{ enabled: true }], []]);
+});
+
+it("never presents an unread setting as Off, including after a failed read", async () => {
+  const boardSchedule = vi.fn()
+    .mockRejectedValueOnce(new Error("unavailable"))
+    .mockResolvedValue({ ...off, enabled: true, paused: true });
+  vi.stubGlobal("nestor", {
+    tracker: { boardSchedule },
+    jobs: { onChange: () => () => {} },
+  });
+  render(<Setting board />);
+  expect(screen.queryByRole("switch", { hidden: true })).toBeNull();
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("switch", { hidden: true })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(screen.queryByRole("switch", { hidden: true })).toBeNull();
+  const toggle = await screen.findByRole("switch", { name: "Check job boards automatically" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(toggle.querySelector('[data-slot="switch-thumb"]')?.getAttribute("data-state")).toBe("checked");
+  expect(boardSchedule.mock.calls).toEqual([[], []]);
 });
