@@ -5119,12 +5119,24 @@ it("recovers interrupted preparation, settles an interrupted send from its saved
     ),
   );
   await f.service.start();
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
-  expect(f.applications.getApplication(unknown.id)?.state).toBe("uncertain");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.applications.getApplication(unknown.id)).toMatchObject({
+    state: "uncertain",
+    attempt: 1,
+    receiptCheckPending: true,
+  });
   expect(f.applications.getApplication(confirmed.id)?.state).toBe("submitted");
   expect(f.applications.getApplication(filling.id)?.attempt).toBe(2);
+  expect(
+    f.execute.mock.calls.some(
+      ([, input]) =>
+        input.job.id === String(unknown.jobId) &&
+        input.submitAuthorized === false &&
+        input.instructions?.includes(UNCERTAIN_SEND_CHECK_INSTRUCTION),
+    ),
+  ).toBe(true);
 
-  // The app closes mid-preparation and opens again on the same file.
+  // The app closes mid-preparation and mid-receipt-check and opens again on the same file.
   f.service.stop();
   f.jobs.close();
   const jobs = openJobStore(f.dbPath);
@@ -5135,15 +5147,29 @@ it("recovers interrupted preparation, settles an interrupted send from its saved
     jobs.close();
   });
   await restarted.start();
-  // Only the interrupted preparation runs again. Neither send is replayed
-  // or re-authorized, now or after the restart.
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
-  expect(applications.getApplication(unknown.id)?.state).toBe("uncertain");
+  // Interrupted preparation resumes and the unfinished receipt check resumes
+  // verification-only. Neither send is replayed or re-authorized.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
+  expect(applications.getApplication(unknown.id)).toMatchObject({
+    state: "uncertain",
+    attempt: 1,
+    receiptCheckPending: true,
+  });
   expect(applications.getApplication(confirmed.id)?.state).toBe("submitted");
-  expect(f.execute.mock.calls.map(([, input]) => input.job.id)).toEqual([
-    String(filling.jobId),
-    String(filling.jobId),
-  ]);
+  expect(
+    f.execute.mock.calls
+      .filter(([, input]) => input.job.id === String(unknown.jobId))
+      .every(
+        ([, input]) =>
+          input.submitAuthorized === false &&
+          input.instructions?.includes(UNCERTAIN_SEND_CHECK_INSTRUCTION),
+      ),
+  ).toBe(true);
+  expect(
+    f.execute.mock.calls.filter(
+      ([, input]) => input.job.id === String(confirmed.jobId),
+    ),
+  ).toHaveLength(0);
   expect(f.authorizeSending).not.toHaveBeenCalled();
 });
 
@@ -11096,11 +11122,22 @@ it("settles a running row with an armed-before-outcome crash via recoverArmedSub
   expect(applications.getApplication(rowBeforeCrash.id)).toMatchObject({
     state: "uncertain",
     attempt: 1,
+    receiptCheckPending: true,
   });
   const recoveredReceipt = applications.getSubmissionReceipt(rowBeforeCrash.id);
   expect(recoveredReceipt?.outcome).toBe("outcome_uncertain");
   expect(recoveredReceipt?.id).toMatch(/^recovery_outcome_/u);
-  expect(f.execute).toHaveBeenCalledOnce();
+  // Automatic verification-only receipt check starts on restart without replaying Send.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.execute.mock.calls[1]![1].submitAuthorized).toBe(false);
+  expect(f.execute.mock.calls[1]![1].instructions).toContain(
+    UNCERTAIN_SEND_CHECK_INSTRUCTION,
+  );
+  expect(action).toHaveBeenCalledOnce();
+  f.releases.at(-1)!();
+  await vi.waitFor(() =>
+    expect(applications.hasPendingReceiptCheck()).toBe(false),
+  );
   expect(action).toHaveBeenCalledOnce();
 });
 
@@ -16211,5 +16248,448 @@ describe("connectivity lost before any send", () => {
         { channel: "mailbox", result: "receipt_observed" },
       ],
     });
+  });
+
+  it("schedules an automatic receipt check on restart after a crash between receipt and persistence without sweeping already-uncertain siblings", async () => {
+    const f = await setup(2, 2, { onDisk: true });
+    const net = network(true);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.deps.connectivity = net.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const crashed = f.applications.claimNext()!;
+    const alreadyUncertain = f.applications.claimNext()!;
+    const at = new Date().toISOString();
+
+    const seedOutcome = (row: typeof crashed, suffix: string) => {
+      const identity = applicationIdentity(row.id, row.attempt);
+      const preflightId = `preflight_${suffix}`;
+      const sendCallId = `send_${suffix}`;
+      const outcome = SubmissionOutcomeRecordSchema.parse({
+        id: `outcome_${suffix}`,
+        preflightId,
+        idempotencyKey: sendCallId,
+        authorityEnvelopeId: "env-1",
+        authorityRevision: 1,
+        ...identity,
+        jobId: String(row.jobId),
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      f.jobs
+        .sql("INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)")
+        .run(
+          `key_${suffix}`,
+          sendCallId,
+          preflightId,
+          JSON.stringify({
+            id: `key_${suffix}`,
+            idempotencyKey: sendCallId,
+            preflightId,
+            authorityEnvelopeId: "env-1",
+            authorityRevision: 1,
+            ...identity,
+            jobId: String(row.jobId),
+            status: "outcome_uncertain",
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+            outcomeId: outcome.id,
+            outcome: "outcome_uncertain",
+          }),
+        );
+      f.jobs
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(outcome.id, String(row.jobId), JSON.stringify(outcome));
+      return { outcome, sendCallId };
+    };
+
+    // `crashed` was still `running` with a current-attempt `outcome_uncertain`
+    // ledger record and NO pending `application_receipt_checks` row (killed
+    // after 200 OK receipt before `record_send_outcome("confirmed")` persisted).
+    const crashedSend = seedOutcome(crashed, "after_receipt_before_persist");
+    // `alreadyUncertain` already finished its check earlier and sits in Needs you.
+    const siblingSend = seedOutcome(alreadyUncertain, "already_uncertain_sibling");
+    f.applications.beginSubmission(alreadyUncertain.id, alreadyUncertain.attempt);
+    f.applications.recordSubmission(
+      alreadyUncertain.id,
+      alreadyUncertain.attempt,
+      siblingSend.outcome,
+    );
+
+    f.service.stop();
+    f.jobs.close();
+
+    const jobs1 = openJobStore(f.dbPath);
+    const apps1 = createApplicationStore(jobs1);
+    const guards1 = createSendGuards(jobs1);
+    const restarted = createApplicationService({
+      ...f.deps,
+      jobs: jobs1,
+      applications: apps1,
+      authorityRepository: guards1,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs1.close();
+    });
+    await restarted.start();
+
+    expect(apps1.getApplication(crashed.id)).toMatchObject({
+      state: "uncertain",
+      attempt: 1,
+      receiptCheckPending: true,
+    });
+    expect(apps1.getApplication(alreadyUncertain.id)).toMatchObject({
+      state: "uncertain",
+      attempt: 1,
+    });
+    expect(apps1.getApplication(alreadyUncertain.id)?.receiptCheckPending).toBeUndefined();
+
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    expect(f.execute.mock.calls[0]![1].job.id).toBe(String(crashed.jobId));
+    expect(f.execute.mock.calls[0]![1].submitAuthorized).toBe(false);
+    expect(f.execute.mock.calls[0]![1].instructions).toContain(
+      UNCERTAIN_SEND_CHECK_INSTRUCTION,
+    );
+
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/employer/applied",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [{ channel: "employer_site", result: "receipt_observed" }],
+    });
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId: crashedSend.sendCallId,
+      outcome: "confirmed",
+      evidence: "Employer portal confirmed receipt after crash recovery.",
+      pageUrl: "https://replica.test/employer/applied",
+    });
+    expect(recorded.recorded).toBe(true);
+    f.releases.shift()!();
+
+    await vi.waitFor(() =>
+      expect(apps1.getApplication(crashed.id)?.state).toBe("submitted"),
+    );
+    expect(apps1.hasPendingReceiptCheck()).toBe(false);
+    expect(apps1.getApplication(alreadyUncertain.id)?.state).toBe("uncertain");
+    expect(
+      apps1.getSubmissionReceipt(crashed.id)?.evidence[0]?.receiptCheck,
+    ).toEqual({
+      automatic: true,
+      investigations: [{ channel: "employer_site", result: "receipt_observed" }],
+    });
+    expect(f.execute).toHaveBeenCalledTimes(1);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
+  });
+
+  it("settles a genuinely undelivered interrupted send to failed via automatic receipt check with zero auto-resend, then allows explicit re-Apply", async () => {
+    const f = await setup(1, 1, { onDisk: true });
+    const net = network(true);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.deps.connectivity = net.watch;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    const identity = applicationIdentity(row.id, row.attempt);
+    const at = new Date().toISOString();
+    const sendCallId = `send_undelivered_${row.id}`;
+    const preflightId = `pre_undelivered_${row.id}`;
+    const initialUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: `outcome_undelivered_${row.id}`,
+      preflightId,
+      idempotencyKey: sendCallId,
+      authorityEnvelopeId: "env-1",
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.jobs
+      .sql("INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)")
+      .run(
+        `key_undelivered_${row.id}`,
+        sendCallId,
+        preflightId,
+        JSON.stringify({
+          id: `key_undelivered_${row.id}`,
+          idempotencyKey: sendCallId,
+          preflightId,
+          authorityEnvelopeId: "env-1",
+          authorityRevision: 1,
+          ...identity,
+          jobId: String(row.jobId),
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+          outcomeId: initialUncertain.id,
+          outcome: "outcome_uncertain",
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(initialUncertain.id, String(row.jobId), JSON.stringify(initialUncertain));
+    f.service.stop();
+    f.jobs.close();
+
+    const jobs1 = openJobStore(f.dbPath);
+    const apps1 = createApplicationStore(jobs1);
+    const guards1 = createSendGuards(jobs1);
+    const restarted = createApplicationService({
+      ...f.deps,
+      jobs: jobs1,
+      applications: apps1,
+      authorityRepository: guards1,
+      connectivity: net.watch,
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs1.close();
+    });
+    await restarted.start();
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    expect(f.execute.mock.calls[0]![1].submitAuthorized).toBe(false);
+
+    preparation.saveProgress!({
+      pageUrl: "https://replica.test/employer/applied",
+      step: { label: null, index: null, total: null },
+      filledFields: [],
+      uploadedFiles: [],
+      investigations: [
+        { channel: "employer_site", result: "no_receipt_observed" },
+        { channel: "mailbox", result: "no_receipt_observed" },
+      ],
+    });
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId,
+      outcome: "failed",
+      evidence: "Employer portal and mailbox confirm no application was received.",
+      pageUrl: "https://replica.test/employer/applied",
+    });
+    expect(recorded.recorded).toBe(true);
+    f.releases.shift()!();
+
+    await vi.waitFor(() =>
+      expect(apps1.getApplication(row.id)?.state).toBe("failed"),
+    );
+    expect(apps1.hasPendingReceiptCheck()).toBe(false);
+    expect(apps1.getSubmissionReceipt(row.id)).toMatchObject({
+      outcome: "not_submitted",
+      evidence: [
+        expect.objectContaining({
+          receiptCheck: {
+            automatic: true,
+            investigations: [
+              { channel: "employer_site", result: "no_receipt_observed" },
+              { channel: "mailbox", result: "no_receipt_observed" },
+            ],
+          },
+        }),
+      ],
+    });
+    // Zero automatic retry after not_submitted.
+    await settle();
+    expect(f.execute).toHaveBeenCalledTimes(1);
+
+    // Explicit user re-Apply starts attempt 2 cleanly.
+    expect(restarted.retryPreparation(row.id)).toBe(true);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(apps1.getApplication(row.id)?.attempt).toBe(2);
+    expect(f.execute.mock.calls[1]![1].idempotencyKey).not.toBe(sendCallId);
+  });
+
+  it("handles mistaken operator denial ('It didn't go through') to stopped, then explicit re-Apply confirming the original send without a duplicate send", async () => {
+    const f = await setup(1, 1, { onDisk: true });
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    const identity = applicationIdentity(row.id, row.attempt);
+    const at = new Date().toISOString();
+    const docSha = "88".repeat(32);
+    f.applications.setResumeArtifact(
+      row.id,
+      row.attempt,
+      {
+        id: "r_mistaken_denial_1",
+        jobId: String(row.jobId),
+        source: "tailored_export",
+        fileName: "resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("resume.pdf"),
+        sha256: docSha,
+        approvedAt: at,
+      },
+      "digest-mistaken-denial-1",
+    );
+    const sendCallId = `send_mistaken_${row.id}`;
+    const preflightId = `pre_mistaken_${row.id}`;
+    f.applications.saveAttemptProgress(row.id, row.attempt, {
+      pageUrl: "https://replica.test/apply/1",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Cover letter"],
+      filledValues: [{ field: "Cover letter", value: "Cover token MISTAKEN-1" }],
+      uploadedFiles: [{ field: "Resume", fileName: "resume.pdf" }],
+      sends: [
+        {
+          sendCallId,
+          observation: {
+            pageUrl: "https://replica.test/apply/1",
+            headings: ["Apply"],
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Cover letter"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          review: ApplicationReviewCardSchema.parse({
+            siteLabel: "Replica",
+            pageUrl: "https://replica.test/apply/1",
+            answers: [
+              {
+                question: "Cover letter",
+                answer: "Cover token MISTAKEN-1",
+                source: "generated",
+                written: true,
+              },
+            ],
+            attachments: [
+              {
+                field: "Resume",
+                label: "Resume",
+                fileName: "resume.pdf",
+                savedSha256: docSha,
+                documentId: "r_mistaken_denial_1",
+              },
+            ],
+            letter: null,
+            preparedAt: at,
+          }),
+        },
+      ],
+    });
+    const initialUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: `outcome_mistaken_${row.id}`,
+      preflightId,
+      idempotencyKey: sendCallId,
+      authorityEnvelopeId: "env-1",
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.jobs
+      .sql("INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)")
+      .run(
+        `key_mistaken_${row.id}`,
+        sendCallId,
+        preflightId,
+        JSON.stringify({
+          id: `key_mistaken_${row.id}`,
+          idempotencyKey: sendCallId,
+          preflightId,
+          authorityEnvelopeId: "env-1",
+          authorityRevision: 1,
+          ...identity,
+          jobId: String(row.jobId),
+          status: "outcome_uncertain",
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          revokedAt: null,
+          outcomeId: initialUncertain.id,
+          outcome: "outcome_uncertain",
+        }),
+      );
+    f.jobs
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(initialUncertain.id, String(row.jobId), JSON.stringify(initialUncertain));
+    f.applications.beginSubmission(row.id, row.attempt);
+    f.applications.recordSubmission(row.id, row.attempt, initialUncertain);
+
+    // Operator mistakenly clicks "It didn't go through" (keyed resolution).
+    const deniedOutcome = SubmissionOutcomeRecordSchema.parse({
+      ...initialUncertain,
+      id: `outcome_mistaken_${row.id}_denied`,
+      outcome: "not_submitted",
+      verifiedAt: at,
+      evidence: [
+        {
+          id: `ev_mistaken_${row.id}_denied`,
+          kind: "operator_confirmation",
+          observedAt: at,
+          destination: { origin: "https://replica.test", safePath: "/apply/1" },
+          artifactRefId: null,
+          summary: "You reported that this application was not sent.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "policy_decision" },
+    });
+    const denied = await guards.resolveSubmissionOutcome({
+      expectedOutcomeId: initialUncertain.id,
+      expectedIdempotencyRevision: 1,
+      outcome: deniedOutcome,
+    });
+    expect(denied.status).toBe("recorded");
+    expect(f.applications.getApplication(row.id)).toMatchObject({
+      state: "stopped",
+      error: "You reported that this application was not sent.",
+      submittedAt: null,
+    });
+
+    // Start service: zero automatic resend after operator denial.
+    await f.service.start();
+    await settle();
+    expect(f.execute).not.toHaveBeenCalled();
+
+    // Operator explicitly clicks Apply again -> attempt 2 opens site, sees earlier receipt, confirms attempt 1!
+    expect(f.service.retryPreparation(row.id)).toBe(true);
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    expect(f.applications.getApplication(row.id)?.attempt).toBe(2);
+
+    const confirmed = await preparation.recordSendOutcome!({
+      sendCallId,
+      outcome: "confirmed",
+      evidence: "Employer portal confirms attempt 1 was already received.",
+      pageUrl: "https://replica.test/employer/applied",
+    });
+    expect(confirmed.recorded).toBe(true);
+    f.releases.shift()!();
+
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row.id)?.state).toBe("submitted"),
+    );
+    expect(f.jobs.getJob(row.jobId)?.stage).toBe("applied");
+    expect(f.applications.getWork(row.id)?.reviewCard?.answers).toContainEqual(
+      expect.objectContaining({
+        question: "Cover letter",
+        answer: "Cover token MISTAKEN-1",
+      }),
+    );
+    expect(f.applications.getSendHistory(row.id).map((r) => r.outcome)).toEqual([
+      "outcome_uncertain",
+      "not_submitted",
+      "submitted",
+    ]);
+    expect(f.authorizeSending).not.toHaveBeenCalled();
   });
 });

@@ -859,7 +859,8 @@ export function ApplicationDetail(props: {
         )}
 
         {stopReason &&
-        structuredOutcome?.kind !== "person_not_sent" ? (
+        structuredOutcome?.kind !== "person_not_sent" &&
+        stopReason !== structuredOutcome?.cause ? (
           <p className="min-w-0 whitespace-pre-line break-words text-sm text-foreground">
             {stopReason}
           </p>

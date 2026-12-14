@@ -120,13 +120,15 @@ describe("tracker-format unified declined application state", () => {
   });
 
   it("distinguishes a correction and an AI account pause from an ordinary failed attempt", () => {
-    const corrected = {
-      status: "not_sent",
-      work: "failed",
-      workError: APPLICATION_NOT_SENT_BY_PERSON,
-    } as const;
-    expect(describeStatus(corrected)).toEqual({ label: "Not sent", tone: "neutral" });
-    expect(getAttemptLabel("failed", corrected.workError)).toBe("Not sent");
+    for (const work of ["stopped", "failed"] as const) {
+      const corrected = {
+        status: "not_sent",
+        work,
+        workError: APPLICATION_NOT_SENT_BY_PERSON,
+      } as const;
+      expect(describeStatus(corrected)).toEqual({ label: "Not sent", tone: "neutral" });
+    }
+    expect(getAttemptLabel("failed", APPLICATION_NOT_SENT_BY_PERSON)).toBe("Not sent");
     const waiting = {
       status: "applying",
       work: "failed",
@@ -149,6 +151,12 @@ describe("tracker-format unified declined application state", () => {
       statusAt: "2026-12-13T12:00:00.000Z",
     };
     expect(describeSince({ ...dates, status: "applying", work: "uncertain" })).toBe("Tried Dec 5");
+    expect(describeSince({
+      ...dates, status: "not_sent", work: "stopped", workError: APPLICATION_NOT_SENT_BY_PERSON,
+    })).toBe("Tried Dec 5");
+    expect(describeSince({
+      statusAt: dates.statusAt, status: "not_sent", work: "stopped", workError: APPLICATION_NOT_SENT_BY_PERSON,
+    })).toBe("Marked not sent Dec 13");
     expect(describeSince({
       ...dates, status: "not_sent", work: "failed", workError: APPLICATION_NOT_SENT_BY_PERSON,
     })).toBe("Tried Dec 5");
