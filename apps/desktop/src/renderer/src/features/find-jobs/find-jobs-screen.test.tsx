@@ -204,7 +204,10 @@ it("reads Found once with the actual search floor, without flashing a provisiona
   await act(async () => {});
   expect(reads()).toHaveLength(0);
   expect(document.querySelector("[data-list-row-skeleton]")).toBeTruthy();
-  await act(async () => resolveStatus(searchStatus));
+  await act(() => {
+    resolveStatus(searchStatus);
+    return status.then(() => undefined);
+  });
   await waitFor(() => expect(openTitle()).not.toBeNull());
   expect(reads()).toHaveLength(1);
   expect(reads()[0]?.[1]).toMatchObject({ stage: "found", minFit: null });
@@ -1173,6 +1176,34 @@ it("opens the specific saved location of a similar role without merging postings
   );
   fireEvent.click(await screen.findByRole("link", { name: /Remote.*Found/ }));
   await waitFor(() => expect(fitViews.at(-1)?.[0]).toBe(ids[0]));
+});
+
+it("shows a prior application under another title before expanding similar postings", async () => {
+  const { added } = store.saveFoundJobs({
+    searchId: null,
+    jobs: ["former", "new"].map((slug, i) => ({
+      ...job(i + 4),
+      company: "Spool",
+      title: i === 0 ? "Platform Engineer" : "Product Engineer",
+      url: `https://board.example.test/jobs/550011-${slug}`,
+      sourceJobId: null,
+    })),
+  });
+  expect(added).toHaveLength(2);
+  const [previous, current] = added as [number, number];
+  store.sql("INSERT INTO job_keys (key, job_id) VALUES (?, ?)").run("id:board:550011", previous);
+  store.sql("UPDATE jobs SET stage = 'applied' WHERE id = ?").run(previous);
+  render(
+    <MemoryRouter initialEntries={[`/job-finder/discovery?job=${current}`]}>
+      <ToastProvider>
+        <FindJobsScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByText("You already applied to this posting"));
+  expect(await screen.findByRole("link", {
+    name: /Platform Engineer.*Same board posting 550011.*Applied/,
+  })).toBeTruthy();
 });
 
 it("opens unresolved eligibility from an empty list and keeps a known restriction separate", async () => {

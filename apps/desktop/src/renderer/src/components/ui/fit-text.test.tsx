@@ -53,6 +53,17 @@ it("drops the line when nothing fits, keeping the words for a screen reader", ()
   expect(kept.className).toContain("sr-only");
 });
 
+it("keeps a long employer visible without its location when it needs extra room", () => {
+  room = 160;
+  const employer = "8100 United States - Genesys Cloud Services, Inc.";
+  const full = employer + " · Remote";
+  render(<FitText candidates={[full, employer]} keepShortest />);
+  const line = screen.getByText(employer);
+  expect(line.closest("[data-fit-overflow]")).not.toBeNull();
+  expect(line.closest("[data-fit-none],.sr-only")).toBeNull();
+  expect(line.getAttribute("title")).toBe(full);
+});
+
 it("shortens a reason to its first clause, then a whole shorter phrase", () => {
   expect(
     shorterWords("Good overlap on product UI; asks for design systems."),

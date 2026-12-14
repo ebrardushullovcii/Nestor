@@ -844,22 +844,21 @@ const ListRowBody = memo(function ListRowBody(props: {
             className="flex min-w-0 flex-1 items-baseline"
             title={`${props.meta} · ${props.metaReason}`}
           >
-            {/* Both halves end on a word, never mid-word: the place
-                gives way first (employer · place, then the employer
-                alone, within half the line), and the reason keeps
-                the rest: whole, its short form, or cut after a word
-                with "…" (never a clause passed off as the whole). */}
+            {/* Drop the place first. If even the employer needs more
+                than half the line, give it priority over the reason.
+                Leave space to measure the reason again on resize. */}
             <FitText
-              boxClassName="max-w-1/2 shrink-0"
+              boxClassName="max-w-1/2 shrink-0 data-[fit-overflow]:max-w-[calc(100%-1.5rem)]"
               candidates={metaCandidates!}
               className={jobFinderListRowMetaClassName}
+              keepShortest
               room={halfTheLine}
               title={null}
               watch={watchMetaRoom}
             />
             <span
               aria-hidden="true"
-              className="shrink-0 px-1 text-foreground-soft"
+              className="shrink-0 px-1 text-foreground-soft [&:has(+[data-fit-none])]:invisible"
             >
               ·
             </span>

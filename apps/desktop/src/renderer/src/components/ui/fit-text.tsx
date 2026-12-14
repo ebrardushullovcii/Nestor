@@ -222,6 +222,9 @@ export function estimateRemainingFitRoom(
  */
 export const FitText = memo(function FitText(props: {
   candidates: readonly string[];
+  /** Keep essential text visible when no candidate fits the preferred room.
+   * The box can use data-fit-overflow to take more space in that case. */
+  keepShortest?: boolean;
   /** The words' type: size, colour. */
   className?: string;
   /** The box's own sizing in its row; `min-w-0 flex-1` by default. */
@@ -337,11 +340,13 @@ export const FitText = memo(function FitText(props: {
     // `key` stands for the candidates' words.
   }, [key]);
   const full = candidates[0] ?? "";
-  const text = candidates[shown];
+  const overflow = props.keepShortest && candidates[shown] === undefined;
+  const text = overflow ? candidates.at(-1) : candidates[shown];
   return (
     <span
       className={getFitBoxClassName(props.boxClassName)}
       data-fit-none={text === undefined ? "" : undefined}
+      data-fit-overflow={overflow ? "" : undefined}
       ref={boxRef}
     >
       {useCanvas ? null : (

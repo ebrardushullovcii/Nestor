@@ -93,6 +93,9 @@ export function RelatedPostings({
   const postings = job.relatedPostings;
   if (!postings?.length) return null;
   const applied = postings.filter((row) => row.stage === "applied").length;
+  const alreadyApplied = postings.some(
+    (row) => row.sharedPostingNumber && row.stage === "applied",
+  );
   return (
     <details
       className="min-w-0 border-b border-(--surface-panel-border) pb-3 text-(length:--text-small)"
@@ -100,10 +103,12 @@ export function RelatedPostings({
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
       <summary className="cursor-pointer font-semibold text-foreground">
-        {postings.length === 1
-          ? "1 similar posting at this employer"
-          : `${postings.length.toLocaleString()} similar postings at this employer`}
-        {applied > 0 && (
+        {alreadyApplied
+          ? "You already applied to this posting"
+          : postings.length === 1
+            ? "1 similar posting at this employer"
+            : `${postings.length.toLocaleString()} similar postings at this employer`}
+        {!alreadyApplied && applied > 0 && (
           <span className="font-normal text-foreground-soft">
             {" · "}
             {applied.toLocaleString()} applied
@@ -137,6 +142,7 @@ export function RelatedPostings({
                   to={savedJobHref(posting.id, posting.stage)}
                 >
                   <span className="min-w-0 wrap-anywhere">
+                    {posting.title !== job.title && `${posting.title} · `}
                     {posting.location || "Location unspecified"} · #{posting.id}
                     {posting.sharedPostingNumber &&
                       ` · Same board posting ${posting.sharedPostingNumber}`}

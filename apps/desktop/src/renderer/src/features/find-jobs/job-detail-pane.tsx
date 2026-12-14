@@ -225,7 +225,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
         <DetailSheetBack onBack={props.onBack} />
       ) : null}
       <header className="grid shrink-0 gap-3 border-b border-(--surface-panel-border) px-6 py-5">
-        <div className="grid gap-1">
+        <div className="grid min-w-0 gap-1 wrap-anywhere">
           <h2 className="font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
             {job.title}
           </h2>
