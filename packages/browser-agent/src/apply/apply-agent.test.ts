@@ -20473,3 +20473,70 @@ test("finish validates sameAsTaskId collisions with settledQuestionIds/consolida
     sameAsTaskId: 52,
   });
 });
+
+test("fill_fields reuses the fresh post-write observation between consecutive entries instead of double-observing", async () => {
+  const values: Record<string, string> = { c0: "", c1: "", c2: "" };
+  const makePage = (): RawApplyPage =>
+    page({
+      url: "https://apply.example.test/jobs/batch-observe",
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "first_name",
+          name: "first_name",
+          label: "First name",
+          value: values.c0 ?? "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "last_name",
+          name: "last_name",
+          label: "Last name",
+          value: values.c1 ?? "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          id: "city",
+          name: "city",
+          label: "City",
+          value: values.c2 ?? "",
+        },
+      ],
+    });
+  const input = config(makePage());
+  const observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(makePage(), "2026-12-14T00:00:00.000Z"),
+    ),
+  );
+  input.hands = {
+    ...input.hands,
+    observe,
+    fillText: vi.fn((ref: string, text: string) => {
+      values[ref] = text;
+      return Promise.resolve({ ok: true as const, observedValue: text });
+    }),
+  };
+  const client = model([
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          { tool: "type", ref: "c0", text: "Robin" },
+          { tool: "type", ref: "c1", text: "Ashford" },
+          { tool: "type", ref: "c2", text: "Austin" },
+        ],
+      },
+    },
+    done,
+  ]);
+  const result = await runApplyAgent(input, client);
+  expect(result.outcome).toBe("prepared");
+  expect(values).toEqual({ c0: "Robin", c1: "Ashford", c2: "Austin" });
+  // Initial page read (1) + entry 0 pre-write observe (1) + 3 post-write observes (3) = 5,
+  // avoiding the 2 redundant back-to-back pre-write observes on entries 1 and 2 (which made 7).
+  expect(observe).toHaveBeenCalledTimes(5);
+});

@@ -61,6 +61,7 @@ interface AttachedPage {
   info: TargetInfo;
   sessions: Set<string>;
   pointerFrame?: Promise<unknown>;
+  lastFocusEmulation?: boolean;
   dispose: () => void;
 }
 interface SessionBinding {
@@ -295,8 +296,9 @@ export class BrowserCdpBridge {
       return;
     const debuggerApi = page.contents.debugger;
     if (!debuggerApi.isAttached()) debuggerApi.attach("1.3");
+    const initialFocus = this.host.emulateFocus?.(page.id) ?? false;
     await debuggerApi.sendCommand("Emulation.setFocusEmulationEnabled", {
-      enabled: this.host.emulateFocus?.(page.id) ?? false,
+      enabled: initialFocus,
     });
     const native: unknown = await debuggerApi.sendCommand(
       "Target.getTargetInfo",
@@ -325,6 +327,7 @@ export class BrowserCdpBridge {
       page,
       info,
       sessions: new Set(),
+      lastFocusEmulation: initialFocus,
       dispose: () => undefined,
     };
     this.targets.set(page.id, target);
@@ -676,9 +679,9 @@ export class BrowserCdpBridge {
     // Native geometry stays host-owned. Focus emulation is decided by the
     // host (see syncFocusEmulation), never by the automation client.
     if (request.method === "Emulation.setFocusEmulationEnabled") {
-      return this.forward(binding, request.method, {
-        enabled: this.host.emulateFocus?.(binding.target.page.id) ?? false,
-      });
+      const enabled = this.host.emulateFocus?.(binding.target.page.id) ?? false;
+      binding.target.lastFocusEmulation = enabled;
+      return this.forward(binding, request.method, { enabled });
     }
     if (
       [
@@ -732,8 +735,10 @@ export class BrowserCdpBridge {
     let focusTimer: ReturnType<typeof setTimeout> | undefined;
     let focusReady: Promise<void> | undefined;
     try {
-      if (wakePage)
+      if (wakePage) {
+        if (needsFocus) delete binding.target.lastFocusEmulation;
         await this.host.onAutomationCommand?.(pageId, true, needsFocus);
+      }
       if (mouse) {
         // A newly loaded hidden tab can acknowledge input before it has a
         // surface that receives pointer events. Keep it awake through a paint
@@ -756,6 +761,7 @@ export class BrowserCdpBridge {
         // waiting for requestAnimationFrame (Playwright's stability checks).
         // Give only that command focus, rather than painting on every read.
         focusTimer = setTimeout(() => {
+          delete binding.target.lastFocusEmulation;
           focusReady = Promise.resolve().then(() =>
             this.host.onAutomationCommand?.(pageId, true, true),
           );
@@ -805,13 +811,16 @@ export class BrowserCdpBridge {
     await Promise.all(
       [...this.targets.values()]
         .filter((target) => !target.page.contents.isDestroyed())
-        .map((target) =>
-          target.page.contents.debugger
-            .sendCommand("Emulation.setFocusEmulationEnabled", {
-              enabled: this.host.emulateFocus?.(target.page.id) ?? false,
-            })
-            .catch(() => undefined),
-        ),
+        .map((target) => {
+          const enabled = this.host.emulateFocus?.(target.page.id) ?? false;
+          if (target.lastFocusEmulation === enabled) return Promise.resolve();
+          target.lastFocusEmulation = enabled;
+          return target.page.contents.debugger
+            .sendCommand("Emulation.setFocusEmulationEnabled", { enabled })
+            .catch(() => {
+              delete target.lastFocusEmulation;
+            });
+        }),
     );
   }
 
@@ -821,9 +830,11 @@ export class BrowserCdpBridge {
   ): Promise<Params> {
     const pageId = binding.target.page.id;
     try {
+      delete binding.target.lastFocusEmulation;
       await this.host.onAutomationCommand?.(pageId, true, true);
       return await this.captureAwakeScreenshot(binding, params);
     } finally {
+      delete binding.target.lastFocusEmulation;
       await this.host.onAutomationCommand?.(pageId, false, true);
     }
   }

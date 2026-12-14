@@ -1,5 +1,4 @@
 import type { Frame, Page, Locator } from "playwright";
-import { randomUUID } from "node:crypto";
 import { pressableLabel } from "./pressable-label";
 import { readPressability, readFieldValidation } from "./element-state";
 import { visiblePageText } from "./visible-page-text";
@@ -34,6 +33,10 @@ function freshHandle(state: RefState, kind: Kind, ordinal: string): string {
   return handle;
 }
 const bindings = new WeakMap<Page, RefState>();
+const compiledSnapshotReaders = new Map<
+  string,
+  (elements: Element[], arg: unknown) => unknown
+>();
 const groups = {
   c: "controls",
   a: "actions",
@@ -119,10 +122,15 @@ export function controlSnapshot(
           arg,
         ) as Promise<R>;
       const frame = "page" in root ? root : root.mainFrame();
-      // Both the reader and this wrapper are self-contained browser scripts.
-      const source = `(elements,arg)=>{
+      const selectorsJson = JSON.stringify(selectorsByKind);
+      const readSource = read.toString();
+      const cacheKey = `${selectorsJson}\0${readSource}`;
+      let compiled = compiledSnapshotReaders.get(cacheKey);
+      if (!compiled) {
+        // Both the reader and this wrapper are self-contained browser scripts.
+        const source = `(elements,arg)=>{
         const key=Symbol.for('nestor.controlRefs.v1');
-        const state=globalThis[key]??={ids:new WeakMap(),roots:new WeakSet(),prefix:${JSON.stringify(`n${randomUUID()}`)},next:0};
+        const state=globalThis[key]??={ids:new WeakMap(),roots:new WeakSet(),prefix:'n'+((globalThis.crypto&&typeof globalThis.crypto.randomUUID==='function')?globalThis.crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now().toString(36)),next:0};
         const identify=element=>{
           let ref=state.ids.get(element);
           if(!ref){ref=state.prefix+'-'+state.next++;state.ids.set(element,ref)}
@@ -143,8 +151,8 @@ export function controlSnapshot(
           }
           return ref;
         };
-        const result=(${read.toString()})(elements,arg);
-        for(const [kind,selector] of Object.entries(${JSON.stringify(selectorsByKind)})){
+        const result=(${readSource})(elements,arg);
+        for(const [kind,selector] of Object.entries(${selectorsJson})){
           const matched=elements.filter(element=>element.matches(selector));
           const entries=Array.isArray(result)?result:result[${JSON.stringify(groups)}[kind]];
           for(const entry of entries){
@@ -165,15 +173,19 @@ export function controlSnapshot(
         }
         return result;
       }`;
-      // This source contains only our self-contained DOM reader and fixed
-      // selector strings, never page content or model-provided JavaScript.
-      // eslint-disable-next-line @typescript-eslint/no-implied-eval
-      const compile = new Function(`return ${source}`) as () => (
-        elements: Element[],
-        arg: Arg,
-      ) => R;
+        // This source contains only our self-contained DOM reader and fixed
+        // selector strings, never page content or model-provided JavaScript.
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval
+        const compile = new Function(`return ${source}`) as () => (
+          elements: Element[],
+          arg: unknown,
+        ) => unknown;
+        compiled = compile();
+        if (compiledSnapshotReaders.size >= 64) compiledSnapshotReaders.clear();
+        compiledSnapshotReaders.set(cacheKey, compiled);
+      }
       const result = (await locator.evaluateAll(
-        compile() as Parameters<Locator["evaluateAll"]>[0],
+        compiled as Parameters<Locator["evaluateAll"]>[0],
         arg,
       )) as R;
       const state: RefState = bindings.get(page) ?? {

@@ -39,6 +39,7 @@ import {
 import { clickPreparedLoginAction } from "./application-login-action";
 import {
   executeUploadFileGesture,
+  primeUploadTargetField,
   uploadTargetField,
 } from "./upload-file-gesture";
 import { withAccountWindowSession } from "./account-window-session";
@@ -82,6 +83,7 @@ import type {
   RawApplyUpload,
   RawApplyLink,
   RawApplyPage,
+  RawApplyPageMessage,
 } from "@nestor/contracts";
 import { describeBrowserError, isPageReplacedError } from "@nestor/contracts";
 import type { Frame, Locator, Page, Request } from "playwright";
@@ -92,7 +94,6 @@ import {
 } from "./apply-embedded-frames";
 import { readPageLinkedText } from "./page-linked-text";
 import { isVisibleFrame, readVisibleText } from "./visible-page-text";
-import { readPageMessages } from "./page-messages";
 import {
   readClosedShadowControls,
   clickClosedShadowControl,
@@ -187,43 +188,122 @@ function mutationCounter(page: Page): { count: number } {
   return counter;
 }
 
+const APPLY_STEP_LABEL_SELECTOR =
+  "[aria-current='step'], [role='progressbar'], [aria-label*='step' i]";
+const CLOSED_SHADOW_SELECTOR = `${APPLY_CONTROL_SELECTOR}, ${APPLY_ACTION_SELECTOR}, ${APPLY_LINK_SELECTOR}, ${APPLY_CLICKABLE_SELECTOR}`;
+
+async function readChildFramePageMessages(
+  page: Page,
+  mainMessages: readonly RawApplyPageMessage[],
+): Promise<RawApplyPageMessage[]> {
+  const childFrames = page
+    .frames()
+    .filter((frame) => frame !== page.mainFrame());
+  if (childFrames.length === 0) {
+    return mainMessages.length > 1
+      ? [...mainMessages].sort((a, b) => a.at - b.at)
+      : [...mainMessages];
+  }
+  const childLists = await Promise.all(
+    childFrames.map((frame) =>
+      frame
+        .evaluate(
+          () =>
+            ((window as unknown as Record<string, unknown>)[
+              "__nestorPageMessages"
+            ] ?? []) as RawApplyPageMessage[],
+        )
+        .catch(() => [] as RawApplyPageMessage[]),
+    ),
+  );
+  const combined = [...mainMessages, ...childLists.flat()];
+  return combined.length > 1
+    ? combined.sort((a, b) => a.at - b.at)
+    : combined;
+}
+
 async function collectRawApplyPage(page: Page): Promise<RawApplyPage> {
   watchPageSelfLimits(page);
   const counter = mutationCounter(page);
-  const raw = await readRawApplyPageContent(page);
-  const closed = await readClosedShadowControls(
-    page,
-    `${APPLY_CONTROL_SELECTOR}, ${APPLY_ACTION_SELECTOR}, ${APPLY_LINK_SELECTOR}, ${APPLY_CLICKABLE_SELECTOR}`,
-  );
+  watchAttachmentUploads(page);
+  await settlePage(page);
+
+  const readOnce = async (): Promise<{
+    raw: RawApplyPage;
+    mainPageMessages: RawApplyPageMessage[];
+    closed: Awaited<ReturnType<typeof readClosedShadowControls>>;
+  }> => {
+    const [mainAndChildren, closed] = await Promise.all([
+      (async () => {
+        const { raw: mainRaw, mainPageMessages } =
+          await readRawApplyPageOnce(page);
+        const raw = withAttachmentUploadOutcomes(
+          page,
+          await includeChildFrameContent(page, mainRaw),
+        );
+        return { raw, mainPageMessages };
+      })(),
+      readClosedShadowControls(page, CLOSED_SHADOW_SELECTOR),
+    ]);
+    return { ...mainAndChildren, closed };
+  };
+
+  let collected: Awaited<ReturnType<typeof readOnce>>;
+  try {
+    collected = await readOnce();
+  } catch (error) {
+    if (!isPageReplacedError(error)) {
+      throw new Error(
+        describeBrowserError(error, "The page could not be read."),
+      );
+    }
+    // The page moved on while it was being read. Wait for where it went and
+    // read that: a second failure is genuinely the page's, and is said plainly.
+    await settlePage(page);
+    try {
+      collected = await readOnce();
+    } catch (retryError) {
+      throw new Error(
+        describeBrowserError(retryError, "The page could not be read."),
+      );
+    }
+  }
+
+  const { raw, mainPageMessages, closed } = collected;
   raw.clickables.push(...closed.clickables);
   raw.validationErrors.push(...closed.validationErrors);
   if (closed.bodyText)
     raw.bodyText = [raw.bodyText, closed.bodyText].filter(Boolean).join("\n\n");
-  // A dropzone's inner input often says only "Choose a file". Its actual
-  // question lives outside the shadow root, beside the widget's host.
-  for (const [index, frame] of page.frames().entries()) {
-    const fields = raw.controls.filter(
-      (control) =>
-        control.inputType === "file" &&
-        (controlRefFrame(page, control.ref) === frame ||
-          (!hasBoundControlRefs(page) &&
-            (index === 0
-              ? !control.ref?.startsWith("f")
-              : control.ref?.startsWith(`f${index - 1}c`)))),
+  // Main-frame file field labels were already collected in the single main
+  // snapshot evaluation; only child frames need a separate pass when present.
+  const frames = page.frames();
+  if (frames.length > 1) {
+    await Promise.all(
+      frames.slice(1).map(async (frame, childIdx) => {
+        const fields = raw.controls.filter(
+          (control) =>
+            control.inputType === "file" &&
+            (controlRefFrame(page, control.ref) === frame ||
+              (!hasBoundControlRefs(page) &&
+                control.ref?.startsWith(`f${childIdx}c`))),
+        );
+        if (!fields.length) return;
+        const labels = await frame
+          .locator("input[type='file']")
+          .evaluateAll(readFileFieldLabels)
+          .catch(() => []);
+        fields.forEach((control, ordinal) => {
+          if (labels[ordinal]) control.label = labels[ordinal]!;
+        });
+      }),
     );
-    if (!fields.length) continue;
-    const labels = await frame
-      .locator("input[type='file']")
-      .evaluateAll(readFileFieldLabels)
-      .catch(() => []);
-    fields.forEach((control, ordinal) => {
-      if (labels[ordinal]) control.label = labels[ordinal]!;
-    });
   }
-  return withPageMessages(page, {
+  const pageMessages = await readChildFramePageMessages(page, mainPageMessages);
+  return {
     ...raw,
+    ...(pageMessages.length ? { pageMessages } : {}),
     networkMutationCount: counter.count,
-  });
+  };
 }
 
 /** Self-contained for evaluation in each frame, including open shadow roots. */
@@ -276,43 +356,6 @@ function readFileFieldLabels(inputs: Element[]): string[] {
     }
     return "";
   });
-}
-
-/** Adds what the page said through its own alert, confirm or prompt. */
-async function withPageMessages(
-  page: Page,
-  raw: RawApplyPage,
-): Promise<RawApplyPage> {
-  const pageMessages = await readPageMessages(page);
-  return pageMessages.length ? { ...raw, pageMessages } : raw;
-}
-
-async function readRawApplyPageContent(page: Page): Promise<RawApplyPage> {
-  watchAttachmentUploads(page);
-  await settlePage(page);
-  try {
-    return withAttachmentUploadOutcomes(
-      page,
-      await includeChildFrameContent(page, await readRawApplyPageOnce(page)),
-    );
-  } catch (error) {
-    if (!isPageReplacedError(error)) {
-      throw new Error(
-        describeBrowserError(error, "The page could not be read."),
-      );
-    }
-  }
-  // The page moved on while it was being read. Wait for where it went and
-  // read that: a second failure is genuinely the page's, and is said plainly.
-  await settlePage(page);
-  try {
-    return withAttachmentUploadOutcomes(
-      page,
-      await includeChildFrameContent(page, await readRawApplyPageOnce(page)),
-    );
-  } catch (error) {
-    throw new Error(describeBrowserError(error, "The page could not be read."));
-  }
 }
 
 /**
@@ -616,48 +659,48 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
   }
 }
 
+function readApplyStepLabelFromElements(elements: Element[]): string | null {
+  const current = elements.find((element) =>
+    element.matches("[aria-current='step']"),
+  );
+  const container = current?.closest("[role='list'], ol, ul");
+  if (current && container) {
+    const steps = Array.from(container.children).filter(
+      (candidate) =>
+        candidate.matches("li, [role='listitem']") &&
+        (candidate.textContent ?? "").trim().length > 0,
+    );
+    const index = steps.findIndex(
+      (candidate) => candidate === current || candidate.contains(current),
+    );
+    if (index >= 0 && steps.length >= 2) {
+      const label = (
+        (current as HTMLElement).innerText ??
+        current.textContent ??
+        ""
+      ).trim();
+      return `Step ${index + 1} of ${steps.length}${label ? `: ${label}` : ""}`;
+    }
+  }
+  const progress = elements.find((element) =>
+    element.matches("[role='progressbar'], [aria-label*='step' i]"),
+  );
+  return progress
+    ? (
+        (progress as HTMLElement).innerText ??
+        progress.textContent ??
+        ""
+      ).trim()
+    : null;
+}
+
 /** Reads present progress markers without waiting for an optional element. */
 export async function readApplyStepLabel(
   page: Pick<Page, "locator">,
 ): Promise<string | null> {
   return page
-    .locator(
-      "[aria-current='step'], [role='progressbar'], [aria-label*='step' i]",
-    )
-    .evaluateAll((elements) => {
-      const current = elements.find((element) =>
-        element.matches("[aria-current='step']"),
-      );
-      const container = current?.closest("[role='list'], ol, ul");
-      if (current && container) {
-        const steps = Array.from(container.children).filter(
-          (candidate) =>
-            candidate.matches("li, [role='listitem']") &&
-            (candidate.textContent ?? "").trim().length > 0,
-        );
-        const index = steps.findIndex(
-          (candidate) => candidate === current || candidate.contains(current),
-        );
-        if (index >= 0 && steps.length >= 2) {
-          const label = (
-            (current as HTMLElement).innerText ??
-            current.textContent ??
-            ""
-          ).trim();
-          return `Step ${index + 1} of ${steps.length}${label ? `: ${label}` : ""}`;
-        }
-      }
-      const progress = elements.find((element) =>
-        element.matches("[role='progressbar'], [aria-label*='step' i]"),
-      );
-      return progress
-        ? (
-            (progress as HTMLElement).innerText ??
-            progress.textContent ??
-            ""
-          ).trim()
-        : null;
-    })
+    .locator(APPLY_STEP_LABEL_SELECTOR)
+    .evaluateAll(readApplyStepLabelFromElements)
     .catch(() => null);
 }
 
@@ -2812,36 +2855,181 @@ export function collectApplyDocumentSnapshot(
   };
 }
 
-async function readRawApplyPageOnce(page: Page): Promise<RawApplyPage> {
-  // One DOM snapshot, preserving selector order and shadow-root access.
-  const [snapshot, stepLabel, openedTabs, summaryRows] = await Promise.all([
+type MainApplyDocumentBundle = ReturnType<
+  typeof collectApplyDocumentSnapshot
+> & {
+  stepLabel: string | null;
+  summaryRows: { label: string; value: string }[];
+  customEntries: ReadonlyArray<readonly [number, CustomComboboxState | null]>;
+  heldEntries: ReadonlyArray<readonly [number, string[] | null]>;
+  fileLabels: string[];
+  mainPageMessages: RawApplyPageMessage[];
+};
+
+const APPLY_MAIN_SNAPSHOT_SELECTOR = `${Object.values(APPLY_PAGE_SELECTORS).join(", ")}, dl, ${APPLY_STEP_LABEL_SELECTOR}`;
+
+let cachedMainApplyBundleReader:
+  | ((
+      elements: Element[],
+      arg: {
+        selectors: typeof APPLY_PAGE_SELECTORS;
+        stepLabelSelector: string;
+      },
+    ) => MainApplyDocumentBundle)
+  | null = null;
+
+function getMainApplyBundleReader() {
+  if (!cachedMainApplyBundleReader) {
+    // Fixed in-package browser reader combining the main-frame snapshot,
+    // step label, summary rows, combobox enrichment, held items, file labels,
+    // and recorded page messages into one CDP evaluation.
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const compileMainApplyBundleReader = new Function(
+      `return (elements, arg) => {
+        const snapshot = (${collectApplyDocumentSnapshot.toString()})(elements, arg.selectors);
+        let stepLabel = null;
+        try {
+          stepLabel = (${readApplyStepLabelFromElements.toString()})(
+            elements.filter((element) => element.matches(arg.stepLabelSelector)),
+          );
+        } catch {}
+        let summaryRows = [];
+        try {
+          const lists = elements.filter((element) => element.matches("dl"));
+          if (lists.length) summaryRows = (${readApplySummaryRows.toString()})(lists);
+        } catch {}
+        const matchedControls = elements.filter((element) =>
+          element.matches(arg.selectors.controls),
+        );
+        const customIndexes = snapshot.controls
+          .filter(
+            (control) =>
+              control.tagName !== "select" &&
+              !["checkbox", "radio", "file", "password"].includes(control.inputType) &&
+              !["checkbox", "radio"].includes(control.role),
+          )
+          .map((control) => control.index);
+        const heldIndexes = snapshot.controls
+          .filter(
+            (control) =>
+              control.tagName !== "select" &&
+              (control.role === "combobox" ||
+                (["input", "textarea"].includes(control.tagName) &&
+                  ["text", "search", "", "textarea"].includes(control.inputType))),
+          )
+          .map((control) => control.index);
+        let customEntries = [];
+        try {
+          if (customIndexes.length)
+            customEntries = (${collectCustomComboboxStates.toString()})(
+              matchedControls,
+              customIndexes,
+            );
+        } catch {}
+        let heldEntries = [];
+        try {
+          if (heldIndexes.length)
+            heldEntries = (${collectHeldItems.toString()})(
+              matchedControls,
+              heldIndexes,
+            );
+        } catch {}
+        let fileLabels = [];
+        try {
+          const fileInputs = matchedControls.filter((element) =>
+            element.matches("input[type='file']"),
+          );
+          if (fileInputs.length)
+            fileLabels = (${readFileFieldLabels.toString()})(fileInputs);
+        } catch {}
+        const rawMessages = window["__nestorPageMessages"];
+        const mainPageMessages = Array.isArray(rawMessages) ? rawMessages : [];
+        return {
+          ...snapshot,
+          stepLabel,
+          summaryRows,
+          customEntries,
+          heldEntries,
+          fileLabels,
+          mainPageMessages,
+        };
+      }`,
+    ) as () => (
+      elements: Element[],
+      arg: {
+        selectors: typeof APPLY_PAGE_SELECTORS;
+        stepLabelSelector: string;
+      },
+    ) => MainApplyDocumentBundle;
+    cachedMainApplyBundleReader = compileMainApplyBundleReader();
+  }
+  return cachedMainApplyBundleReader;
+}
+
+async function readRawApplyPageOnce(page: Page): Promise<{
+  raw: RawApplyPage;
+  mainPageMessages: RawApplyPageMessage[];
+}> {
+  // One DOM snapshot for all main-frame facts, preserving selector order and
+  // open shadow-root access, while reading task-owned popups in parallel.
+  const [bundle, openedTabs] = await Promise.all([
     controlSnapshot(
       page,
-      page.locator(Object.values(APPLY_PAGE_SELECTORS).join(", ")),
+      page.locator(APPLY_MAIN_SNAPSHOT_SELECTOR),
       {
         c: APPLY_CONTROL_SELECTOR,
         a: APPLY_ACTION_SELECTOR,
         l: APPLY_LINK_SELECTOR,
         e: APPLY_CLICKABLE_SELECTOR,
       },
-    ).evaluateAll(collectApplyDocumentSnapshot, APPLY_PAGE_SELECTORS),
-    readApplyStepLabel(page),
+    ).evaluateAll(getMainApplyBundleReader(), {
+      selectors: APPLY_PAGE_SELECTORS,
+      stepLabelSelector: APPLY_STEP_LABEL_SELECTOR,
+    }),
     readOpenedTabs(page),
-    page
-      .locator("dl")
-      .evaluateAll(readApplySummaryRows)
-      .catch(() => [] as { label: string; value: string }[]),
   ]);
-  const { controls } = snapshot;
+  const {
+    stepLabel,
+    summaryRows,
+    customEntries,
+    heldEntries,
+    fileLabels,
+    mainPageMessages,
+    ...snapshot
+  } = bundle;
 
-  const enrichedControls = await enrichObservedControls(page, controls);
+  const customStates = new Map<number, CustomComboboxState>();
+  for (const [index, state] of customEntries) {
+    if (state) customStates.set(index, state);
+  }
+  const held = new Map<number, string[]>(
+    heldEntries.flatMap(([index, items]) =>
+      items ? [[index, items] as [number, string[]]] : [],
+    ),
+  );
+  const enrichedControls = applyObservedControlEnrichment(
+    snapshot.controls,
+    customStates,
+    held,
+  );
+  if (fileLabels.length > 0) {
+    let fileOrdinal = 0;
+    for (const control of enrichedControls) {
+      if (control.inputType !== "file") continue;
+      const fileLabel = fileLabels[fileOrdinal++];
+      if (fileLabel) control.label = fileLabel;
+    }
+  }
 
   return {
-    ...snapshot,
-    controls: enrichedControls,
-    openedTabs,
-    stepLabel,
-    ...(summaryRows.length ? { summaryRows } : {}),
+    raw: {
+      ...snapshot,
+      controls: enrichedControls,
+      openedTabs,
+      stepLabel,
+      ...(summaryRows.length ? { summaryRows } : {}),
+    },
+    mainPageMessages,
   };
 }
 
@@ -2886,6 +3074,14 @@ async function enrichObservedControls(
       : Promise.resolve(new Map<number, CustomComboboxState>()),
     readHeldItems(root, heldIndexes),
   ]);
+  return applyObservedControlEnrichment(controls, customStates, held);
+}
+
+function applyObservedControlEnrichment(
+  controls: readonly RawApplyControl[],
+  customStates: ReadonlyMap<number, CustomComboboxState>,
+  held: ReadonlyMap<number, string[]>,
+): RawApplyControl[] {
   return controls.map((rawControl) => {
     const custom = customStates.get(rawControl.index);
     const listboxHeld = held.get(rawControl.index);
@@ -2982,24 +3178,24 @@ async function listTaskOwnedPopups(root: Page): Promise<Page[]> {
     .context()
     .pages()
     .filter((candidate) => candidate !== root && !candidate.isClosed());
-  const owned: Page[] = [];
+  if (candidates.length === 0) return [];
 
-  for (const candidate of candidates) {
-    let current: Page | null = candidate;
-    const seen = new Set<Page>();
-    for (let depth = 0; current && depth < 8; depth += 1) {
-      if (seen.has(current)) break;
-      seen.add(current);
-      const opener: Page | null = await current.opener().catch(() => null);
-      if (opener === root) {
-        owned.push(candidate);
-        break;
+  const matched = await Promise.all(
+    candidates.map(async (candidate) => {
+      let current: Page | null = candidate;
+      const seen = new Set<Page>();
+      for (let depth = 0; current && depth < 8; depth += 1) {
+        if (seen.has(current)) break;
+        seen.add(current);
+        const opener: Page | null = await current.opener().catch(() => null);
+        if (opener === root) return candidate;
+        current = opener;
       }
-      current = opener;
-    }
-  }
+      return null;
+    }),
+  );
 
-  return owned;
+  return matched.filter((candidate): candidate is Page => candidate !== null);
 }
 
 async function adoptApplyPopup(
@@ -4099,6 +4295,7 @@ export function createPlaywrightApplyPageSession(input: {
           : false;
       if (fileField !== false)
         await openPrepareOnlyAttachmentUploadWindow(page, file, fileField);
+      primeUploadTargetField(page, ref, fileField);
       return mechanics.uploadFile(ref, file);
     },
     installPrepareOnlyGuard: async (guardInput) => {

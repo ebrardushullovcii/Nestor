@@ -1571,6 +1571,14 @@ export function createBrowserAgentRuntime(
         }
         return;
       }
+      if (
+        recovery.saved.snapshot &&
+        recovery.saved.reason === null &&
+        JSON.stringify(recovery.saved.snapshot) === JSON.stringify(snapshot) &&
+        JSON.stringify(recovery.saved.attachments) ===
+          JSON.stringify(attachments)
+      )
+        return;
       // Keep recovery.snapshot unset while the page remains live; it marks an
       // evicted or cold-loaded form that must be restored before reuse.
       recovery.saved = {
@@ -3076,14 +3084,24 @@ export function createBrowserAgentRuntime(
           return false;
         }
         if (recovery.saved && preparedFormStore) {
-          recovery.saved = {
-            ...recovery.saved,
-            snapshot,
-            attachments: attachments ?? [],
-            reason: null,
-            savedAt: new Date().toISOString(),
-          };
-          await preparedFormStore.save(recovery.saved);
+          const nextAttachments = attachments ?? [];
+          const unchanged =
+            recovery.saved.snapshot !== null &&
+            recovery.saved.reason === null &&
+            JSON.stringify(recovery.saved.snapshot) ===
+              JSON.stringify(snapshot) &&
+            JSON.stringify(recovery.saved.attachments) ===
+              JSON.stringify(nextAttachments);
+          if (!unchanged) {
+            recovery.saved = {
+              ...recovery.saved,
+              snapshot,
+              attachments: nextAttachments,
+              reason: null,
+              savedAt: new Date().toISOString(),
+            };
+            await preparedFormStore.save(recovery.saved);
+          }
         }
         // The readback and save awaited: a Send, ownership move, or the person
         // may have taken the page since. Close it only if it is still free right now.

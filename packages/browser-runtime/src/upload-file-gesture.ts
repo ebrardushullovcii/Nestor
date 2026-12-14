@@ -22,6 +22,20 @@ import {
   boundControlRefForNode,
 } from "./page-control-refs";
 
+const primedUploadTargetFields = new WeakMap<
+  Page,
+  { ref: string; field: string | null | false }
+>();
+
+/** Reuse the just-read upload target field across the immediately following gesture. */
+export function primeUploadTargetField(
+  page: Page,
+  ref: string,
+  field: string | null | false,
+): void {
+  primedUploadTargetFields.set(page, { ref, field });
+}
+
 /** A named input, an unnamed input or custom trigger, or an absent handle. */
 export function uploadTargetField(
   target: Locator,
@@ -59,7 +73,14 @@ export async function executeUploadFileGesture(input: {
   try {
     // Read before the file goes in: some widgets remove the input the
     // moment it changes.
-    const field = locator ? await uploadTargetField(locator) : null;
+    const primed = primedUploadTargetFields.get(page);
+    primedUploadTargetFields.delete(page);
+    const field =
+      primed && primed.ref === ref
+        ? primed.field
+        : locator
+          ? await uploadTargetField(locator)
+          : null;
     if (field === false) {
       return {
         ok: false,

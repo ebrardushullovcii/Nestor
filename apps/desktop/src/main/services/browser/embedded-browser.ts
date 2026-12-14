@@ -99,11 +99,14 @@ const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
 const MAX_TOTAL_TABS = EMBEDDED_BROWSER_MAX_TOTAL_TABS;
 const MEMORY_CLEANUP_INTERVAL_MS = 10_000;
 const MEMORY_CLEANUP_SLICE_MS = 5_000;
+const MEMORY_CLEANUP_QUIET_MS = 250;
 interface BrowserPage extends BrowserCdpPage {
   view: WebContentsView;
   createdAt: number;
   /** Which window currently holds the page's view; see `backstage`. */
   host: BaseWindow | null;
+  lastBounds?: ViewRect;
+  lastVisible?: boolean;
 }
 interface ActivityHooks {
   pause(reason: string): Promise<void>;
@@ -533,15 +536,32 @@ export class EmbeddedBrowser {
     visible: boolean,
   ): void {
     const moving = page.host !== host;
-    if (moving || !visible) page.view.setVisible(false);
+    const boundsChanged =
+      !page.lastBounds ||
+      page.lastBounds.x !== bounds.x ||
+      page.lastBounds.y !== bounds.y ||
+      page.lastBounds.width !== bounds.width ||
+      page.lastBounds.height !== bounds.height;
+    const visibilityChanged = page.lastVisible !== visible;
+    if (!moving && !boundsChanged && !visibilityChanged) return;
+    if (moving || (!visible && visibilityChanged)) {
+      page.view.setVisible(false);
+      page.lastVisible = false;
+    }
     if (moving && page.host && !page.host.isDestroyed())
       page.host.contentView.removeChildView(page.view);
-    page.view.setBounds(bounds);
+    if (moving || boundsChanged) {
+      page.view.setBounds(bounds);
+      page.lastBounds = { ...bounds };
+    }
     if (moving) {
       page.host = host;
       host.contentView.addChildView(page.view);
     }
-    if (visible) page.view.setVisible(true);
+    if (visible && page.lastVisible !== true) {
+      page.view.setVisible(true);
+      page.lastVisible = true;
+    }
   }
 
   ownsRenderer(id: number): boolean {
@@ -878,9 +898,16 @@ export class EmbeddedBrowser {
     }
     this.deferredReclaims.delete(tabs);
     this.reclaimedTabs.delete(tabs);
-    // One more live page than the limit closes the oldest that has settled.
-    if (this.liveWaitingForms().length > this.liveWaitingLimit)
-      void this.reduceWaitingFormMemory().catch(() => undefined);
+    // One more live page than the limit closes the oldest that has settled,
+    // deferred while active automation runs so exact refill checks never
+    // contend with active waves unless real memory/tab pressure requires it.
+    if (
+      this.operations.size === 0 &&
+      this.liveWaitingForms().length > this.liveWaitingLimit
+    )
+      void this.runReduceWaitingFormMemory(false, {
+        deferExcessWhileActive: true,
+      }).catch(() => undefined);
     return true;
   }
 
@@ -1721,6 +1748,7 @@ export class EmbeddedBrowser {
       if (previousTimer) clearTimeout(previousTimer);
       this.automationIdleTimers.delete(id);
     }
+    const hadFocused = this.focusedAutomationCommands.has(id);
     if (emulateFocus) {
       const focused = Math.max(
         0,
@@ -1729,10 +1757,10 @@ export class EmbeddedBrowser {
       if (focused) this.focusedAutomationCommands.set(id, focused);
       else this.focusedAutomationCommands.delete(id);
     }
-    const count = Math.max(
-      0,
-      (this.automationCommands.get(id) ?? 0) + (active ? 1 : -1),
-    );
+    const hasFocused = this.focusedAutomationCommands.has(id);
+    const focusChanged = emulateFocus && hadFocused !== hasFocused;
+    const hadCount = this.automationCommands.get(id) ?? 0;
+    const count = Math.max(0, hadCount + (active ? 1 : -1));
     if (!active && settle) {
       // Let field autosaves settle before freezing, without keeping focus or
       // painting hidden tabs. Native reads do not cancel this settling window.
@@ -1748,21 +1776,24 @@ export class EmbeddedBrowser {
       return this.tabLifecycle
         .setFrozen(page.contents, false)
         .then(async () => {
-          if (emulateFocus && !page.contents.isDestroyed())
+          if (focusChanged && !page.contents.isDestroyed())
             await page.contents.debugger.sendCommand(
               "Emulation.setFocusEmulationEnabled",
-              { enabled: this.focusedAutomationCommands.has(id) },
+              { enabled: hasFocused },
             );
         });
     }
     this.automationCommands.delete(id);
-    if (emulateFocus && page.contents.debugger.isAttached())
+    const syncAfter = () => {
+      if (!(!active && settle && hadCount > 0)) this.syncTabLifecycle(page);
+    };
+    if (focusChanged && page.contents.debugger.isAttached())
       return page.contents.debugger
         .sendCommand("Emulation.setFocusEmulationEnabled", {
-          enabled: this.focusedAutomationCommands.has(id),
+          enabled: hasFocused,
         })
-        .then(() => this.syncTabLifecycle(page));
-    this.syncTabLifecycle(page);
+        .then(syncAfter);
+    syncAfter();
     return Promise.resolve();
   }
 
@@ -1798,8 +1829,10 @@ export class EmbeddedBrowser {
 
   private memoryCleanup: Promise<void> | null = null;
   private memoryCleanupPending = false;
+  private memoryCleanupDeferExcess = false;
   private memoryCleanupContinuationTimer: ReturnType<typeof setTimeout> | null =
     null;
+  private memoryCleanupIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private memoryCleanupWaitingForCapacity = false;
   private lastMemoryCleanupAt = 0;
 
@@ -1808,16 +1841,43 @@ export class EmbeddedBrowser {
       clearTimeout(this.memoryCleanupContinuationTimer);
       this.memoryCleanupContinuationTimer = null;
     }
+    if (this.memoryCleanupIdleTimer !== null) {
+      clearTimeout(this.memoryCleanupIdleTimer);
+      this.memoryCleanupIdleTimer = null;
+    }
   }
 
-  private scheduleMemoryCleanupContinuation(): void {
+  private scheduleMemoryCleanupContinuation(deferExcessWhileActive: boolean): void {
     if (this.closing) return;
     if (this.memoryCleanupContinuationTimer !== null) return;
     this.memoryCleanupContinuationTimer = setTimeout(() => {
       this.memoryCleanupContinuationTimer = null;
       if (this.closing) return;
-      void this.runReduceWaitingFormMemory(true).catch(() => undefined);
+      void this.runReduceWaitingFormMemory(true, {
+        deferExcessWhileActive,
+      }).catch(() => undefined);
     }, 0);
+  }
+
+  private scheduleIdleMemoryCleanup(): void {
+    if (this.closing) return;
+    if (this.memoryCleanupIdleTimer !== null) return;
+    this.memoryCleanupIdleTimer = setTimeout(() => {
+      this.memoryCleanupIdleTimer = null;
+      if (this.closing) return;
+      void this.runReduceWaitingFormMemory(false, {
+        deferExcessWhileActive: true,
+      }).catch(() => undefined);
+    }, MEMORY_CLEANUP_QUIET_MS);
+    this.memoryCleanupIdleTimer.unref();
+  }
+
+  private hasWaitingFormTabs(): boolean {
+    for (const page of this.pageMap.values()) {
+      if (!page.contents.isDestroyed() && this.isWaitingFormTab(page.id))
+        return true;
+    }
+    return false;
   }
 
   /**
@@ -1854,23 +1914,32 @@ export class EmbeddedBrowser {
   }
 
   async reduceWaitingFormMemory(): Promise<WaitingFormMemory> {
-    return this.runReduceWaitingFormMemory(false);
+    return this.runReduceWaitingFormMemory(false, {
+      deferExcessWhileActive: false,
+    });
   }
 
   private async runReduceWaitingFormMemory(
     continuation: boolean,
+    options?: { deferExcessWhileActive?: boolean },
   ): Promise<WaitingFormMemory> {
+    const deferExcessWhileActive = options?.deferExcessWhileActive ?? false;
     if (this.closing) return this.getWaitingFormMemory();
+    if (!deferExcessWhileActive) this.memoryCleanupDeferExcess = false;
     this.clearMemoryCleanupContinuation();
     if (this.memoryCleanup) {
       this.memoryCleanupPending = true;
       await this.memoryCleanup;
       return this.getWaitingFormMemory();
     }
+    const deferExcess = () =>
+      this.memoryCleanupDeferExcess && this.operations.size > 0;
+    this.memoryCleanupDeferExcess = deferExcessWhileActive;
     // Live pages past the most recent `liveWaitingLimit`: the ones to close.
     // A page that could not close never makes a more recent one close.
-    const beyondLimit = () =>
-      new Set(
+    const beyondLimit = () => {
+      if (deferExcess()) return new Set<string>();
+      return new Set(
         this.liveWaitingForms()
           .sort(
             (a, b) =>
@@ -1886,6 +1955,7 @@ export class EmbeddedBrowser {
               !this.isReclaimDeferred(owner),
           ),
       );
+    };
     const tooManyForms = () => beyondLimit().size > 0;
     let memory = this.getWaitingFormMemory();
     const memoryPressure = () =>
@@ -1979,7 +2049,9 @@ export class EmbeddedBrowser {
           // time-slicing never strands waiting pages or blocks concurrent callers.
           this.memoryCleanupPending = false;
           if (nextReclaimCandidate() !== null)
-            this.scheduleMemoryCleanupContinuation();
+            this.scheduleMemoryCleanupContinuation(
+              this.memoryCleanupDeferExcess,
+            );
           break;
         }
         if (this.memoryCleanupPending) continue;
@@ -2019,18 +2091,30 @@ export class EmbeddedBrowser {
     })().finally(() => {
       this.memoryCleanup = null;
       this.memoryCleanupPending = false;
+      this.memoryCleanupDeferExcess = false;
     });
     await this.memoryCleanup;
     return this.getWaitingFormMemory();
   }
 
   hasAutomationTabCapacity(reservedTabs = 0): boolean {
-    const memory = this.getWaitingFormMemory();
+    const nearTabLimit =
+      this.openTabCount() + reservedTabs >= MAX_TOTAL_TABS - 2;
     if (
-      (memory.measurementComplete && !waitingFormsHaveCapacity(memory)) ||
-      this.openTabCount() + reservedTabs >= MAX_TOTAL_TABS - 2
-    )
-      void this.reduceWaitingFormMemory().catch(() => undefined);
+      nearTabLimit ||
+      (this.hasWaitingFormTabs() &&
+        (this.lastMemoryCleanupAt === 0 ||
+          Date.now() - this.lastMemoryCleanupAt > MEMORY_CLEANUP_INTERVAL_MS))
+    ) {
+      const memory = this.getWaitingFormMemory();
+      if (
+        (memory.measurementComplete && !waitingFormsHaveCapacity(memory)) ||
+        nearTabLimit
+      )
+        void this.runReduceWaitingFormMemory(false, {
+          deferExcessWhileActive: true,
+        }).catch(() => undefined);
+    }
     // Finished search tabs give way before a search waits for a free tab;
     // they close asynchronously, so the room shows at the next check.
     if (!this.hasTabCapacity(reservedTabs))
@@ -2154,29 +2238,39 @@ export class EmbeddedBrowser {
       string,
       { frameTreeNodeId: number; origin: string }
     >();
-    const installSubmitNotice = () => {
+    const pageMessageRecorderScript = `(${installPageMessageRecorderInPage.toString()})();`;
+    const installFrameObservers = () => {
       if (page.contents.isDestroyed()) return;
+      const isPreparedTab = [...this.preparedForms.keys()].some((owner) =>
+        this.ownedTabs.get(owner)?.has(page.id),
+      );
       for (const frame of page.contents.mainFrame.framesInSubtree) {
         // Electron can attribute a child console notice to the main frame.
         // Bind a separate document token while installing in the native frame.
-        const token = `${boundSendToken}:${randomUUID()}:`;
-        let context: { frameTreeNodeId: number; origin: string };
+        let context: { frameTreeNodeId: number; origin: string } | null = null;
         try {
           context = {
             frameTreeNodeId: frame.frameTreeNodeId,
             origin: new URL(frame.url).origin,
           };
         } catch {
+          context = null;
+        }
+        if (!context) {
+          void frame
+            .executeJavaScript(pageMessageRecorderScript)
+            .catch(() => undefined);
           continue;
         }
+        const token = `${boundSendToken}:${randomUUID()}:`;
         boundSendFrames.set(token, context);
+        const frameContext = context;
         void frame
           .executeJavaScript(
-            ([...this.preparedForms.keys()].some((owner) =>
-              this.ownedTabs.get(owner)?.has(page.id),
-            )
-              ? "window.__nestorNativePreparedApplication = true;"
-              : "") +
+            pageMessageRecorderScript +
+              (isPreparedTab
+                ? "window.__nestorNativePreparedApplication = true;"
+                : "") +
               sendObserverSource(submitNoticeToken, token) +
               ";window.__nestorNativePersonSubmissionObserver",
           )
@@ -2185,7 +2279,7 @@ export class EmbeddedBrowser {
               typeof installed === "string" &&
               installed.startsWith(boundSendToken)
             )
-              boundSendFrames.set(installed, context);
+              boundSendFrames.set(installed, frameContext);
             if (installed !== token) boundSendFrames.delete(token);
             if (boundSendFrames.size > 512) {
               const oldest = boundSendFrames.keys().next().value;
@@ -2195,21 +2289,8 @@ export class EmbeddedBrowser {
           .catch(() => undefined);
       }
     };
-    page.contents.on("dom-ready", installSubmitNotice);
-    page.contents.on("did-frame-finish-load", installSubmitNotice);
-    // The page's own alert, confirm and prompt are dismissed and their text
-    // kept; a run reads it, and the person sees it here in the app's design.
-    const installPageMessages = () => {
-      if (page.contents.isDestroyed()) return;
-      for (const frame of page.contents.mainFrame.framesInSubtree)
-        void frame
-          .executeJavaScript(
-            `(${installPageMessageRecorderInPage.toString()})()`,
-          )
-          .catch(() => undefined);
-    };
-    page.contents.on("dom-ready", installPageMessages);
-    page.contents.on("did-frame-finish-load", installPageMessages);
+    page.contents.on("dom-ready", installFrameObservers);
+    page.contents.on("did-frame-finish-load", installFrameObservers);
     page.contents.on("console-message", (details) => {
       if (forwardPageSelfLimitHit(details.message)) return;
       if (details.message === submitNoticeToken) this.noteUnboundSend(page.id);
@@ -2418,7 +2499,9 @@ export class EmbeddedBrowser {
         this.hasTabCapacity()
       ) {
         this.memoryCleanupWaitingForCapacity = false;
-        void this.reduceWaitingFormMemory().catch(() => undefined);
+        void this.runReduceWaitingFormMemory(false, {
+          deferExcessWhileActive: true,
+        }).catch(() => undefined);
       }
       this.layout();
       this.emit();
@@ -3100,6 +3183,10 @@ export class EmbeddedBrowser {
       ? AbortSignal.any([signal, controller.signal])
       : controller.signal;
     this.operations.set(controller, label);
+    if (this.memoryCleanupIdleTimer !== null) {
+      clearTimeout(this.memoryCleanupIdleTimer);
+      this.memoryCleanupIdleTimer = null;
+    }
     const { discoverySite } = options;
     const claim = {
       id: randomUUID(),
@@ -3155,7 +3242,9 @@ export class EmbeddedBrowser {
     this.emit();
     const updateActivity = (nextLabel: string): void => {
       if (!this.operations.has(controller)) return;
-      this.operations.set(controller, nextLabel.slice(0, 200));
+      const clipped = nextLabel.slice(0, 200);
+      if (this.operations.get(controller) === clipped) return;
+      this.operations.set(controller, clipped);
       this.emit();
     };
     try {
@@ -3176,9 +3265,29 @@ export class EmbeddedBrowser {
       for (const page of this.pageMap.values()) {
         this.syncTabLifecycle(page);
       }
-      void this.reduceWaitingFormMemory().catch(() => undefined);
-      if (this.operations.size === 0)
+      if (this.operations.size > 0) {
+        if (
+          this.openTabCount() >= MAX_TOTAL_TABS - 2 ||
+          (this.hasWaitingFormTabs() &&
+            (this.lastMemoryCleanupAt === 0 ||
+              Date.now() - this.lastMemoryCleanupAt >
+                MEMORY_CLEANUP_INTERVAL_MS))
+        )
+          void this.runReduceWaitingFormMemory(false, {
+            deferExcessWhileActive: true,
+          }).catch(() => undefined);
+      } else {
+        if (this.openTabCount() >= MAX_TOTAL_TABS - 2)
+          void this.runReduceWaitingFormMemory(false, {
+            deferExcessWhileActive: true,
+          }).catch(() => undefined);
+        else if (
+          this.liveWaitingForms().length > this.liveWaitingLimit ||
+          this.hasWaitingFormTabs()
+        )
+          this.scheduleIdleMemoryCleanup();
         await this.bridge?.syncFocusEmulation().catch(() => undefined);
+      }
       this.emit();
     }
   }

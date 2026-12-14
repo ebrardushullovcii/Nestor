@@ -90,15 +90,18 @@ export async function replaceFieldText(
     value,
   );
   const controlState = await controlResultState(locator);
-  const observedValue = await evaluatePresent(
-    locator,
-    (element) =>
-      element instanceof HTMLInputElement ||
-      element instanceof HTMLTextAreaElement
-        ? element.value
-        : null,
-    undefined,
-  );
+  const observedValue =
+    controlState.value !== undefined
+      ? controlState.value
+      : await evaluatePresent(
+          locator,
+          (element) =>
+            element instanceof HTMLInputElement ||
+            element instanceof HTMLTextAreaElement
+              ? element.value
+              : null,
+          undefined,
+        );
   return {
     ok: true,
     // An editor reads back as the lines it now holds, breaks kept.

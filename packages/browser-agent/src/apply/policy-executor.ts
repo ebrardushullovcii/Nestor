@@ -60,6 +60,8 @@ export function createApplyGuardState(
 }
 export interface ApplyExecutorDeps {
   seenObservation?: ApplyFormObservation;
+  /** True only when `seenObservation` came from an immediately preceding `observe()` with no intervening browser work. */
+  reuseSeenObservation?: boolean;
   config: ApplyAgentConfig;
   now: () => Date;
   guardState: ApplyGuardState;
@@ -528,7 +530,13 @@ export async function executeApplyProposal(
         : {}),
       forPerson: proposal.forPerson ?? [],
     };
-  const observation = await config.hands.observe();
+  const observation =
+    deps.reuseSeenObservation &&
+    deps.seenObservation &&
+    proposal.tool !== "observe" &&
+    proposal.tool !== "submit_application"
+      ? deps.seenObservation
+      : await config.hands.observe();
   const failed = (
     reason: string,
     uploadFailed = false,
