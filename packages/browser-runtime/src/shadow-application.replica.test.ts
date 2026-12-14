@@ -144,10 +144,15 @@ test.each(["bytes", "disk"])(
     }
     await expect.poll(() => received.length).toBe(before + 1);
     expect(Buffer.from(received.at(-1)!)).toEqual(syntheticPdf);
-    expect(
-      (await session.readPage()).controls.find((c) => c.label === "Resume *")
-        ?.upload?.network,
-    ).toBe("accepted");
+    // The server receives the bytes before Chromium observes the response.
+    // Verify both halves, including the final number of uploads.
+    await expect
+      .poll(async () =>
+        (await session.readPage()).controls.find((c) => c.label === "Resume *")
+          ?.upload?.network,
+      )
+      .toBe("accepted");
+    expect(received).toHaveLength(before + 1);
     await page.close();
   },
 );
