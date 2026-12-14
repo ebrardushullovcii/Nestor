@@ -273,6 +273,12 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
         : []),
     ].join(" "),
     spokenLanguages: profile.spokenLanguages,
+    ...(profile.spokenLanguages.length > 0
+      ? {
+          spokenLanguagesGuidance:
+            "spokenLanguages lists every language the person speaks, native languages included, each with its recorded level. When a form asks which languages the person speaks, give all of them, not only the posting's language.",
+        }
+      : {}),
     skills: profile.skills,
     skillGroups: profile.skillGroups,
     writtenAnswerGuidance:

@@ -1118,3 +1118,45 @@ describe("model-facts proof-bank employer provenance", () => {
     );
   });
 });
+
+it("shows every spoken language, native ones included, with a plain instruction to list all of them", () => {
+  const sources = makeSources([]);
+  sources.profile = CandidateProfileSchema.parse({
+    ...sources.profile,
+    spokenLanguages: [
+      { id: "lang-en", language: "English", proficiency: "Fluent (C2)" },
+      { id: "lang-sq", language: "Albanian", proficiency: "Native" },
+      { id: "lang-de", language: "German", proficiency: "Basic (A2)" },
+    ],
+  });
+  const { owner } = applicationModelFactsMessages(sources, false);
+  for (const value of [
+    "English",
+    "Fluent (C2)",
+    "Albanian",
+    "Native",
+    "German",
+    "Basic (A2)",
+  ])
+    expect(owner).toContain(`"${value}"`);
+  expect(owner).toContain(
+    "spokenLanguages lists every language the person speaks, native languages included, each with its recorded level. When a form asks which languages the person speaks, give all of them, not only the posting's language.",
+  );
+
+  // No languages recorded: no instruction about a list that is not there.
+  expect(applicationModelFactsMessages(makeSources([]), false).owner).not.toContain(
+    "spokenLanguagesGuidance",
+  );
+});
+
+it("lets work history at a listed subsidiary confirm prior employment while a missing record stays unknown", () => {
+  const message = applicationResumeFactsMessage(
+    { sources: makeSources([]), earlierQuestionAnswers: [] },
+    "Have you previously worked for Acme Corp or any of its subsidiaries?",
+  );
+  expect(message).toContain(
+    "A role there, or at a subsidiary or former name the question lists, confirms Yes.",
+  );
+  expect(message).toContain("Work history can be partial.");
+  expect(message).toContain("Never infer No from a missing record");
+});

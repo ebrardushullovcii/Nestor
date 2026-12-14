@@ -179,6 +179,73 @@ describe("createApplySystemPrompt", () => {
     }
   });
 
+  it("keeps at least 400 bytes of the 12 KiB budget free for every setting combination", () => {
+    const allDeclarations: ApplyAgentConfig["authority"]["preApprovedAttestationKinds"] =
+      [
+        "truthfulness_certification",
+        "privacy_notice_acknowledgement",
+        "terms_acceptance",
+        "background_check_consent",
+        "equal_opportunity_self_identification",
+        "marketing_contact_consent",
+      ];
+    let largest = 0;
+    for (const mode of [
+      "prepare_only",
+      "confirm_before_submit",
+      "autonomous_submit",
+    ] as const)
+      for (const representMe of [true, false])
+        for (const [eligibilityConflictPolicy, eligibilityConflictConfirmed] of [
+          ["skip", false],
+          ["ask_once", false],
+          ["always_apply", false],
+          ["always_apply", true],
+        ] as const)
+          for (const coverLetterPolicy of [
+            "never",
+            "when_required",
+            "when_possible",
+          ] as const)
+            for (const writtenAnswerLength of ["short", "full"] as const)
+              for (const salaryDisclosure of [
+                "answer_from_profile",
+                "pause_for_user",
+              ] as const)
+                for (const on of [true, false]) {
+                  const base = promptConfig(mode);
+                  const bytes = Buffer.byteLength(
+                    createApplySystemPrompt({
+                      ...base,
+                      authority: {
+                        ...base.authority,
+                        representMe,
+                        eligibilityConflictPolicy,
+                        eligibilityConflictConfirmed,
+                        preApprovedAttestationKinds: allDeclarations,
+                        salaryDisclosure,
+                      },
+                      writing: {
+                        coverLetterPolicy,
+                        writtenAnswerLength,
+                        preApprovedDeclarations: [...allDeclarations],
+                      },
+                      browserPermissions: {
+                        solveCaptchas: on,
+                        signIn: on,
+                        googleSignIn: on,
+                        createAccounts: on,
+                      },
+                    }),
+                    "utf8",
+                  );
+                  largest = Math.max(largest, bytes);
+                }
+    // Detail that does not need to sit in the system prompt belongs in the
+    // first task message, so the next fix does not have to rewrite this one.
+    expect(12_288 - largest).toBeGreaterThanOrEqual(400);
+  });
+
   describe.each([
     "prepare_only",
     "confirm_before_submit",
@@ -389,6 +456,45 @@ describe("createApplySystemPrompt", () => {
       );
     });
 
+    it("keeps a required privacy notice under the settings and leaves future data retention to the person", () => {
+      // System prompt: privacy and terms cover this application only.
+      expect(prompt).toContain(
+        "terms cover required agreements including arbitration and required privacy for this application",
+      );
+      expect(prompt).toContain(
+        "marketing covers recruitment/talent-pool opt-ins and future-role data retention",
+      );
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "A privacy notice that must be acknowledged to process this application follows the privacy and terms settings.",
+      );
+      expect(task).toContain(
+        "Consent to keep the person's data beyond this application (a talent pool, future roles, marketing, or storage for a stated period such as 720 days or two years) is a separate choice those settings never cover",
+      );
+      expect(task).toContain(
+        "only an enabled marketing or future-role contact declaration or a confirmed saved answer covers it",
+      );
+      expect(task).toContain(
+        "leave it unchecked or choose its decline option when optional, and ask once via forPerson when required",
+      );
+      // A receipt check fills nothing, so it carries no form rules.
+      const receipt = createApplyUserPrompt({
+        ...taskConfig(mode),
+        receiptOnly: true,
+      });
+      expect(receipt).not.toContain("Consent to keep the person's data");
+      expect(receipt).not.toContain("phoneFacts.primary.callingCode");
+    });
+
+    it("asks for every recorded spoken language when a form asks which languages the person speaks", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "When a form asks which languages the person speaks, list every spokenLanguages entry, native languages included, each at its recorded level, not only the posting's language.",
+      );
+      // The conflict rule is unchanged beside it.
+      expect(task).toContain(LANGUAGE_REQUIREMENT_RULE);
+    });
+
     it("requires evidence before an own-browser handoff and reports only completed work", () => {
       expect(prompt).toContain("Make a genuine attempt in Nestor's browser");
       expect(prompt).toContain(
@@ -529,10 +635,12 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toMatch(
         /verify page-prefilled\/parsed email, URLs, name, and phone character-for-character against contactFacts/iu,
       );
-      expect(prompt).toMatch(
+      // The detailed dialing-code rule is in the first task message.
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toMatch(
         /verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing \+code into the local number box, and never stretch a location fallback to a phone code/iu,
       );
-      expect(prompt).toMatch(
+      expect(task).toMatch(
         /Only if primary calling code is unavailable or mislisted, use backupPhone \/ phoneFacts\.backup if its code is offered and confirmed on read-back \(never replace an available primary code\); else follow a saved dialing-code rule \(across sites\) or pause on that step and ask once in forPerson without advancing or submitting/iu,
       );
     });

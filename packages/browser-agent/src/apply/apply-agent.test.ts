@@ -3247,8 +3247,6 @@ test.each([
       "selected resume path, and copyable Answer sheet",
       "finish with alreadyApplied",
       "default-CV switch",
-      "phoneFacts.primary.callingCode",
-      "committed calling code",
       "employerPageLocation",
       'finish with outcome: "declined"',
       "Distinguish physical residence from legal work authorization",
@@ -3257,6 +3255,10 @@ test.each([
       "submit_application for any press that may send an application (including a mail client's application Send)",
     ])
       expect(system).toContain(rule);
+    // The detailed dialing-code rule travels in the task, beside contactFacts.
+    const task = String(messages.at(-2)?.content);
+    expect(task).toContain("phoneFacts.primary.callingCode");
+    expect(task).toContain("committed calling code");
   },
 );
 

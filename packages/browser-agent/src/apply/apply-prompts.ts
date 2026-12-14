@@ -13,6 +13,7 @@ const PERSONAL_CLAIM_RULES = [
   `Self-identification (gender, race/ethnicity, veteran, disability) comes only from confirmed saved answers; Profile has no such fields, and "No" (not a veteran, no disability) is a factual claim. Without a saved answer choose the offered decline or prefer-not-to-say option when the question is required, and leave it blank when optional.`,
   "Pay: never convert net to gross or gross to net with an estimated multiplier. When no saved figure matches the field's tax basis, ask once. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
   LANGUAGE_REQUIREMENT_RULE,
+  "When a form asks which languages the person speaks, list every spokenLanguages entry, native languages included, each at its recorded level, not only the posting's language.",
 ].join(" ");
 import {
   controlValueFingerprint,
@@ -25,6 +26,16 @@ import type {
   ApplyFormObservation,
   ApplyPlacement,
 } from "./types";
+
+/**
+ * The privacy and terms settings cover what this application needs; keeping
+ * the person's data for later is a separate choice they make themselves.
+ */
+const DATA_RETENTION_RULE =
+  "A privacy notice that must be acknowledged to process this application follows the privacy and terms settings. Consent to keep the person's data beyond this application (a talent pool, future roles, marketing, or storage for a stated period such as 720 days or two years) is a separate choice those settings never cover: only an enabled marketing or future-role contact declaration or a confirmed saved answer covers it. Without one, leave it unchecked or choose its decline option when optional, and ask once via forPerson when required.";
+
+const PHONE_CODE_RULE =
+  "Phone code: match phoneFacts.primary.callingCode + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.";
 
 /** Prompts and observation formatting for the apply agent (plain language, no step quota). */
 
@@ -113,12 +124,17 @@ Call record_send_investigation while viewing each source, before switching to an
   );
   const browserSettings = `Perms: CAPTCHA=${perms.solveCaptchas ? "ON" : "OFF"} sign-in=${perms.signIn ? "ON" : "OFF"} Google=${perms.googleSignIn ? "ON" : "OFF"} accounts=${perms.createAccounts ? "ON" : "OFF"}.`;
 
+  // Prior employment stays a question for each employer even with a full work
+  // history: a resume can leave out short or contract stints, so only a named
+  // employer confirms Yes and a missing one is unknown. The person's answer is
+  // kept to that employer and reused for its other roles (employer-answers
+  // replica: Rosa, Meadow and Linden).
   return `Act via tools.
 
 Settings
 - ${modeInstruction}
 - ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net (match currency/period/tax). Annualize monthly × 12, conversion math in groundedIn; never convert net↔gross (none saved on that basis -> ask once). Ask required current/past pay and equity unless saved. Output clean number/range (midpoint if range).
-- Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Self-identification: saved answers only ("No" is a claim), else decline if required. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
+- Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy for this application; marketing covers recruitment/talent-pool opt-ins and future-role data retention). Ask only for separate commitments outside them. Self-identification: saved answers only ("No" is a claim), else decline if required. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
 - ${eligibilityConflictInstruction}
 - ${letterInstruction} "letter"/create_application_document; never fabricate samples/transcripts/certs.
 - ${answerLength} Motivation=written answer (no canned filler).
@@ -134,7 +150,6 @@ Facts
 - Hard conflicts cover residence/permit/language only (never low fit/location ambiguity; unlisted language = unknown). To decline, finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Quota -> siteQuotaReached (scope: platform|employer|unknown; never use platform unless the limit clearly covers all employers; never invent resetAt for rolling limits; settle refused send failed); check employerPacing. Narrower place -> employerPageLocation, omit finishWhenReady.
 - Confirmed send -> duplicateOfApplication; prior site send -> finish with alreadyApplied (quote+date).
 - Verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; fix mismatches.
-- Phone code: match phoneFacts.primary.callingCode + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.
 - Start dates: 0d=today. Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present"; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: handle/URL. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
 
 Page
@@ -147,7 +162,7 @@ Codes/anti-bot/Needs you
 - Keep form open. For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done. Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence.
 - Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha|sign_in|mfa|passkey|other) after real attempt fails (no answer sheet; only Open in browser/Nestor + Check again). If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked/refused: Turnstile resets, 412/403). Same for unreadable iframes, no-progress submit/CTA/pointer/checkbox loops, bounces/detours (onPage: own_browser/other). Location-disabled Apply/Send: decline (employerPageLocation) or hand off—never edit profile. Use onPage for a separate site action even with a saved answer.
 - Anti-bot: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled/CV), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson:true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. Turnstile/anti-bot wall resets repeatedly before the posting/form loads: keep tab, finish needsPerson:true, onPage: own_browser/captcha, never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.
-- Needs you: missing facts/secrets, failed steps. Fill knowns/files, leave unknown optional fields blank, omit thenContinue, finish (needsPerson:true; {ref, question}, {refs, question}, onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions. Fill forPerson schema fields.
+- Needs you: missing facts/secrets, failed steps. Fill knowns/files, leave unknown optional fields blank, omit thenContinue, finish (needsPerson:true; {ref, question}, {refs, question}, onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
 
 Ledger
 - Closed -> call finish with applicationClosed: true + evidence.
@@ -171,6 +186,8 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
       ? 'A required personal choice needs an answer from the person, their facts or their enabled permissions. A language missing from spokenLanguages has unknown proficiency: ask, never decline for it. "None" and "No knowledge" assert a level just as "Fluent" does. A required Yes/No about recording an interview, or one checkbox bundling recording or an AI notetaker with privacy consent, needs its own recording decision (a saved answer, else ask once), separate from optional checkboxes, AI screening, privacy terms and authority to submit; privacy and terms settings never cover the recording. Declining is a choice too. Reuse a matching answer within its scope. If unknown, leave the field unselected and ask once via forPerson before submitting.'
       : null,
     !config.receiptOnly ? PERSONAL_CLAIM_RULES : null,
+    !config.receiptOnly ? DATA_RETENTION_RULE : null,
+    !config.receiptOnly ? PHONE_CODE_RULE : null,
     !config.receiptOnly
       ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. Choose the selected job resume when offered. If the application includes a saved board resume, pass its visible filename or label as savedResume in submit_application. Overwrite any stale answers or carried-over resume prefilled from a prior job or site profile; if sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
       : null,

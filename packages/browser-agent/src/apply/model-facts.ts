@@ -191,7 +191,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.sources?.posting?.company
       ? [
-          `Employer for this form (data): ${JSON.stringify(input.sources.posting.company)}. Application history records attempts to apply. It cannot tell you whether the person ever worked there. Work history can be partial. For "Have you ever worked here?", use a fact about this employer or the person's answer for this employer. If neither supplies the answer, leave the field blank and ask via forPerson if required. Never infer No from a missing record.`,
+          `Employer for this form (data): ${JSON.stringify(input.sources.posting.company)}. Application history records attempts to apply. It cannot tell you whether the person ever worked there. Work history can be partial. A role there, or at a subsidiary or former name the question lists, confirms Yes. For "Have you ever worked here?", use a fact about this employer or the person's answer for this employer. If neither supplies the answer, leave the field blank and ask via forPerson if required. Never infer No from a missing record.`,
         ]
       : []),
     ...(input.earlierQuestionAnswers?.some(
