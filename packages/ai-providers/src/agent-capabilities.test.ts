@@ -2626,6 +2626,12 @@ describe("tool-using AI capabilities", () => {
         "Keep every real metric, scale figure, and outcome attached to the recorded action",
       );
       expect(prompt).toContain("In private review notes (assumption), state BOTH");
+      expect(prompt).toContain(
+        "bind each language explicitly to its own level",
+      );
+      expect(prompt).toContain(
+        "account for that target title or domain framing",
+      );
     }
 
     const draft = ResumeDraftSchema.parse({

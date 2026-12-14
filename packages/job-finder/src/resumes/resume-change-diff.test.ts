@@ -151,6 +151,10 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
           ?.label,
       ).toBe("Profile · Career tenure");
       expect(
+        review.sources.find((item) => item.id === "experience:lead:role")
+          ?.label,
+      ).toBe("Shift lead · Role dates");
+      expect(
         review.sources.find((item) => item.id === "language:fr")?.label,
       ).toBe("Profile · Language");
       expect(
@@ -161,6 +165,110 @@ describe("all-modes resume craft, change reasons, and Regenerate with note", () 
       ).toBe("Profile · Certification");
     },
   );
+
+  it("records writer-supplied headline assumptions and falls back to explicit employer/profile alignment notes", () => {
+    const seed = createSeed();
+    const job = {
+      ...seed.savedJobs[0]!,
+      title: "Healthcare Platform Backend Engineer",
+      company: "MedBridge Care",
+    };
+    const profile = CandidateProfileSchema.parse({
+      ...seed.profile,
+      headline: "Backend Software Engineer",
+    });
+    const request = {
+      profile,
+      job,
+      settings: seed.settings,
+      searchPreferences: {
+        ...seed.searchPreferences,
+        tailoringMode: "aggressive" as const,
+      },
+      resumeText: null,
+    };
+
+    const writtenWithHeadline = completeTailoredResumeDraft(
+      {
+        headline: {
+          text: "Healthcare Platform Backend Engineer",
+          evidenceRefs: ["profile:headline"],
+          jobRef: "description",
+          inferred: true,
+          assumption:
+            "Adopted target-role headline for MedBridge Care; recorded Profile headline is Backend Software Engineer with financial software experience.",
+        },
+        summary: {
+          text: "Backend engineer with Python and PostgreSQL experience.",
+          evidenceRefs: ["profile:summary"],
+        },
+      },
+      request,
+    );
+    expect(writtenWithHeadline.headline).toBe(
+      "Healthcare Platform Backend Engineer",
+    );
+    const draftWithWriterHeadline = buildResumeDraftFromTailoredDraft({
+      profile,
+      job,
+      templateId: seed.settings.resumeTemplateId,
+      draft: writtenWithHeadline,
+      createdAt: job.discoveredAt,
+      generationMethod: "ai",
+      headline: writtenWithHeadline.headline,
+    });
+    const reviewWithWriterHeadline = buildResumeWriterReview(
+      request,
+      writtenWithHeadline,
+      draftWithWriterHeadline,
+    );
+    expect(
+      reviewWithWriterHeadline.lines.find((l) => l.fieldId === "headline"),
+    ).toMatchObject({
+      fieldId: "headline",
+      writtenText: "Healthcare Platform Backend Engineer",
+      inferred: true,
+      assumption:
+        "Adopted target-role headline for MedBridge Care; recorded Profile headline is Backend Software Engineer with financial software experience.",
+      evidenceRefs: ["profile:headline"],
+      jobRefs: ["description"],
+    });
+    expect(
+      reviewWithWriterHeadline.sources.find((s) => s.id === "profile:headline")
+        ?.label,
+    ).toBe("Profile · Headline");
+
+    const writtenWithoutHeadline = completeTailoredResumeDraft(
+      {
+        summary: {
+          text: "Backend engineer with Python and PostgreSQL experience.",
+          evidenceRefs: ["profile:summary"],
+        },
+      },
+      request,
+    );
+    const draftWithFallbackHeadline = buildResumeDraftFromTailoredDraft({
+      profile,
+      job,
+      templateId: seed.settings.resumeTemplateId,
+      draft: writtenWithoutHeadline,
+      createdAt: job.discoveredAt,
+      generationMethod: "ai",
+      headline: "Healthcare Platform Backend Engineer",
+    });
+    const reviewWithFallbackHeadline = buildResumeWriterReview(
+      request,
+      writtenWithoutHeadline,
+      draftWithFallbackHeadline,
+    );
+    const fallbackLine = reviewWithFallbackHeadline.lines.find(
+      (l) => l.fieldId === "headline",
+    );
+    expect(fallbackLine?.inferred).toBe(true);
+    expect(fallbackLine?.assumption).toContain("MedBridge Care");
+    expect(fallbackLine?.assumption).toContain("Backend Software Engineer");
+    expect(fallbackLine?.assumption).toContain("domain framing");
+  });
 
   it("applies identical craft context across light, tailored, and aggressive modes (ADR 0018)", async () => {
     const seed = createSeed();

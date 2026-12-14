@@ -718,6 +718,7 @@ export function buildWriterProfileOutline(
       id: language.id,
       language: language.language,
       proficiency: language.proficiency,
+      ...(language.notes ? { notes: language.notes } : {}),
     })),
   };
 }
@@ -1365,10 +1366,15 @@ export async function runResumeGenerationAgentTask(input: {
                 {
                   required: ["summary"],
                   properties: {
+                    headline: {
+                      ...resumeProseParameters,
+                      description:
+                        "Optional headline displayed under the candidate's name. Omit to keep resumeHeadline, or supply text plus evidenceRefs, jobRef, inferred, and assumption whenever you refine the headline or adopt target-role title or industry/domain framing beyond the candidate's recorded Profile headline or background.",
+                    },
                     summary: {
                       ...resumeProseParameters,
                       description:
-                        "Write the finished opening in the candidate's voice. Lead with their strongest evidence for this job. A result, scale or qualification can make the case immediately. If you open with years of experience, check careerTimeline.roleSpans so a whole-career total (profile:yearsExperience) is never attached directly to a narrower role title, duty, or tool from only part of the timeline. Let the bullets add detail without repeating the opening.",
+                        "Write the finished opening in the candidate's voice. Lead with their strongest evidence for this job. A result, scale or qualification can make the case immediately. If you open with years of experience, check careerTimeline.roleSpans so a whole-career total (profile:yearsExperience) is never attached directly to a narrower role title, duty, or tool from only part of the timeline. Keep real metrics and scale figures tied strictly to the recorded actions/stack that produced them, state each spoken language unambiguously with its own proficiency level, and account in assumption for any target-role title or domain framing beyond recorded Profile facts. Let the bullets add detail without repeating the opening.",
                     },
                   },
                 },
@@ -1403,7 +1409,7 @@ export async function runResumeGenerationAgentTask(input: {
                 })),
               ],
               description:
-                "Sparse summary, experienceEntries, projectEntries, optional coreSkills/additionalSkills (strings for recorded skills or evidence-linked objects for proposed novel skills), and optional languagePresentation from the task instructions. Include non-empty summary or accomplishment prose; return saved wording explicitly when it already fits.",
+                "Sparse optional headline, summary, experienceEntries, projectEntries, optional coreSkills/additionalSkills (strings for recorded skills or evidence-linked objects for evidenced/proposed skills), and optional languagePresentation from the task instructions. Include non-empty summary or accomplishment prose; return saved wording explicitly when it already fits.",
             },
             templateId: {
               type: "string",

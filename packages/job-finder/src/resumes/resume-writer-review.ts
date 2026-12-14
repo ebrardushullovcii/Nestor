@@ -203,17 +203,55 @@ export function buildResumeWriterReview(
       )?.title?.trim() ||
       request.profile.experiences.find((entry) => !entry.isDraft)?.title?.trim() ||
       "";
+    const headlineChanged =
+      Boolean(writtenHeadline) &&
+      writtenHeadline.toLowerCase() !== profileHeadline.toLowerCase();
+    const fallbackHeadlineAssumption = () => {
+      const targetContext = request.job.company?.trim()
+        ? `the ${request.job.company.trim()} listing`
+        : "the target listing";
+      return profileHeadline
+        ? `Target-role headline "${writtenHeadline}" aligned to ${targetContext} (recorded Profile headline: "${profileHeadline}"); any role title or domain framing beyond your Profile is a draft-only alignment.`
+        : `Target-role headline "${writtenHeadline}" aligned to ${targetContext}; any role title or domain framing beyond your Profile is a draft-only alignment.`;
+    };
+    const writerHeadline = written.headlineSource;
     if (
-      request.searchPreferences.tailoringMode === "aggressive" &&
       writtenHeadline &&
-      writtenHeadline.toLowerCase() !== profileHeadline.toLowerCase()
+      writerHeadline &&
+      writerHeadline.text.trim().toLowerCase() === writtenHeadline.toLowerCase()
+    ) {
+      const inferred =
+        writerHeadline.inferred ||
+        (request.searchPreferences.tailoringMode === "aggressive" &&
+          headlineChanged);
+      record("headline", writtenHeadline, {
+        ...writerHeadline,
+        inferred,
+        assumption: inferred
+          ? writerHeadline.assumption?.trim() || fallbackHeadlineAssumption()
+          : null,
+        evidenceRefs:
+          writerHeadline.evidenceRefs.length > 0
+            ? writerHeadline.evidenceRefs
+            : request.profile.headline?.trim()
+              ? ["profile:headline"]
+              : [],
+        jobRef: writerHeadline.jobRef ?? (headlineChanged ? "description" : null),
+      });
+    } else if (
+      headlineChanged &&
+      (request.searchPreferences.tailoringMode === "aggressive" ||
+        Boolean(written.headline) ||
+        Boolean(
+          written.languagePresentation?.translations.some(
+            (entry) => entry.id === "headline",
+          ),
+        ))
     ) {
       record("headline", writtenHeadline, {
         text: writtenHeadline,
         inferred: true,
-        assumption: profileHeadline
-          ? `Aligned headline from "${profileHeadline}" to the target role title.`
-          : "Aligned headline to the target role title.",
+        assumption: fallbackHeadlineAssumption(),
         evidenceRefs: request.profile.headline?.trim()
           ? ["profile:headline"]
           : [],
@@ -236,7 +274,13 @@ export function buildResumeWriterReview(
       item.scope === "proof" &&
       profile.proofBank.find((entry) => entry.id === item.profileRecordId);
     const label = role
-      ? [role.title, role.companyName].filter(Boolean).join(" · ")
+      ? [
+          role.title,
+          role.companyName,
+          item.id === `experience:${role.id}:role` ? "Role dates" : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
       : project
         ? project.name
         : proof
@@ -245,13 +289,19 @@ export function buildResumeWriterReview(
             ? "Base resume"
             : item.id === "profile:yearsExperience"
               ? "Profile · Career tenure"
-              : item.id.startsWith("language:")
-                ? "Profile · Language"
-                : item.id.startsWith("education:")
-                  ? "Profile · Education"
-                  : item.id.startsWith("certification:")
-                    ? "Profile · Certification"
-                    : "Profile";
+              : item.id === "profile:headline"
+                ? "Profile · Headline"
+                : item.id === "profile:summary"
+                  ? "Profile · Summary"
+                  : item.id === "profile:skills"
+                    ? "Profile · Skills"
+                    : item.id.startsWith("language:")
+                      ? "Profile · Language"
+                      : item.id.startsWith("education:")
+                        ? "Profile · Education"
+                        : item.id.startsWith("certification:")
+                          ? "Profile · Certification"
+                          : "Profile";
     sources.push({ id: item.id, label: label || "Profile", text: item.text });
   }
   const jobIds = new Set(lines.flatMap((line) => line.jobRefs));

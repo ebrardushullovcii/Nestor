@@ -842,6 +842,10 @@ export function completeTailoredResumeDraft(
       revision: ResumeRevisionSchema.parse(normalizedPrimary),
     });
   }
+  const parsedHeadline = parseEvidenceLinkedText(
+    normalizedPrimary.headline,
+    normalizedPrimary.headlineEvidenceRefs,
+  );
   const parsedCoreSkills = parseSkillProposalList(normalizedPrimary.coreSkills);
   const sanitizedCoreSkills = parsedCoreSkills.skills;
   const sanitizedExperienceEntries = sanitizeStructuredEntries<{
@@ -1007,6 +1011,8 @@ export function completeTailoredResumeDraft(
 
   return TailoredResumeDraftSchema.parse({
     ...fallback,
+    ...(parsedHeadline?.text ? { headline: parsedHeadline.text } : {}),
+    ...(parsedHeadline ? { headlineSource: parsedHeadline } : {}),
     languagePresentation: normalizedPrimary.languagePresentation,
     summarySource:
       parseEvidenceLinkedText(

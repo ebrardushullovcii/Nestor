@@ -244,7 +244,8 @@ describe("Changed from your base diff review & Regenerate with note", () => {
     });
     expect(diff.skills?.addedSkills).toEqual(["Rust"]);
     expect(diff.skills?.trimmedSkills).toEqual(["TypeScript", "GraphQL"]);
-    expect(diff.totalChanges).toBe(4);
+    // 1 headline + 1 summary + 1 bullet + 1 added skill + 2 trimmed skills = 6
+    expect(diff.totalChanges).toBe(6);
   });
 
   it("supports inline bullet editing, reverting to base, and skill add/remove in ResumeDiffPanel", () => {

@@ -103,6 +103,129 @@ function InlineTextEditor(props: InlineTextEditorProps) {
   );
 }
 
+const LONG_SOURCE_COLLAPSE_CHARS = 240;
+
+function profileEvidencePriority(id: string): number {
+  const normalized = id.replace(/^previous:/u, "");
+  if (normalized === "profile:yearsExperience") return 0;
+  if (/^experience:[^:]+:role$/u.test(normalized)) return 1;
+  if (normalized.startsWith("language:")) return 2;
+  if (
+    normalized.startsWith("education:") ||
+    normalized.startsWith("certification:")
+  ) {
+    return 3;
+  }
+  if (
+    normalized.startsWith("experience:") ||
+    normalized.startsWith("project:") ||
+    normalized.startsWith("proof:")
+  ) {
+    return 4;
+  }
+  if (normalized === "profile:headline") return 5;
+  if (
+    normalized === "profile:summary" ||
+    normalized.startsWith("profile:professionalSummary")
+  ) {
+    return 6;
+  }
+  if (
+    normalized === "profile:skills" ||
+    normalized.startsWith("profile:skillGroup:")
+  ) {
+    return 7;
+  }
+  if (normalized === "baseResume:text") return 9;
+  return 8;
+}
+
+function sortProfileEvidenceIds(ids: readonly string[]): string[] {
+  return ids
+    .map((id, index) => ({ id, index, priority: profileEvidencePriority(id) }))
+    .sort((a, b) => a.priority - b.priority || a.index - b.index)
+    .map((entry) => entry.id);
+}
+
+function ReviewSourceGroups({
+  review,
+  evidenceRefs,
+  jobRefs,
+}: {
+  review: ResumeWriterReview | undefined;
+  evidenceRefs: readonly string[];
+  jobRefs: readonly string[];
+}) {
+  const renderSourceItem = (id: string, kind: "job" | "profile") => {
+    const key = kind === "job" ? `job:${id}` : id;
+    const source = review?.sources.find(
+      (item) =>
+        item.id === key && (kind === "job" || !item.id.startsWith("job:")),
+    );
+    const label =
+      source?.label ??
+      (kind === "job" ? "Listing reference unavailable" : "Source unavailable");
+    const text = source?.text ?? id;
+    const isLongDocumentSource =
+      (key === "job:description" ||
+        key === "job:previous:description" ||
+        key === "baseResume:text" ||
+        key === "previous:baseResume:text") &&
+      text.length > LONG_SOURCE_COLLAPSE_CHARS;
+    if (isLongDocumentSource) {
+      return (
+        <details
+          key={key}
+          className="rounded border border-(--surface-panel-border)/70 bg-background/60 px-2 py-1"
+          data-collapsible-source={key}
+        >
+          <summary className="cursor-pointer font-medium text-foreground-soft">
+            {label} · Show full text
+          </summary>
+          <p className="mt-1 whitespace-pre-wrap leading-relaxed text-foreground">
+            {text}
+          </p>
+        </details>
+      );
+    }
+    return (
+      <div key={key} className="grid gap-0.5">
+        <span className="font-medium text-foreground-soft">{label}</span>
+        <p className="whitespace-pre-wrap leading-relaxed text-foreground">
+          {text}
+        </p>
+      </div>
+    );
+  };
+
+  const orderedEvidenceRefs = sortProfileEvidenceIds(evidenceRefs);
+  return (
+    <div className="grid gap-2">
+      <div className="grid gap-1.5" data-writer-profile-sources>
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-foreground-muted">
+          Recorded Profile evidence
+        </span>
+        {orderedEvidenceRefs.length > 0 ? (
+          orderedEvidenceRefs.map((id) => renderSourceItem(id, "profile"))
+        ) : (
+          <p className="text-foreground-muted">No candidate source cited.</p>
+        )}
+      </div>
+      {jobRefs.length > 0 ? (
+        <div
+          className="grid gap-1.5 border-t border-(--surface-panel-border)/60 pt-1.5"
+          data-writer-job-sources
+        >
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-foreground-muted">
+            Target listing
+          </span>
+          {jobRefs.map((id) => renderSourceItem(id, "job"))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function WriterSources({
   review,
   fieldId,
@@ -117,27 +240,6 @@ function WriterSources({
   disabled: boolean;
 }) {
   const line = review?.lines.find((item) => item.fieldId === fieldId);
-  const sources = (ids: string[], kind: "job" | "profile") =>
-    ids.map((id) => {
-      const key = kind === "job" ? `job:${id}` : id;
-      const source = review?.sources.find(
-        (item) =>
-          item.id === key && (kind === "job" || !item.id.startsWith("job:")),
-      );
-      return (
-        <div key={key} className="grid gap-0.5">
-          <span className="font-medium text-foreground-soft">
-            {source?.label ??
-              (kind === "job"
-                ? "Listing reference unavailable"
-                : "Source unavailable")}
-          </span>
-          <p className="whitespace-pre-wrap leading-relaxed text-foreground">
-            {source?.text ?? id}
-          </p>
-        </div>
-      );
-    });
   const edited = line && line.writtenText !== text;
   return (
     <div className="grid min-w-0 gap-1 text-xs">
@@ -179,12 +281,11 @@ function WriterSources({
                 ? "Draft-only proposal beyond explicitly recorded Profile facts."
                 : "Backed by explicitly recorded Profile facts."}
             </p>
-            {sources(line.jobRefs, "job")}
-            {line.evidenceRefs.length ? (
-              sources(line.evidenceRefs, "profile")
-            ) : (
-              <p>No candidate source cited.</p>
-            )}
+            <ReviewSourceGroups
+              review={review}
+              evidenceRefs={line.evidenceRefs}
+              jobRefs={line.jobRefs}
+            />
           </div>
         </details>
       ) : null}
@@ -660,7 +761,11 @@ export function ResumeDiffPanel(props: {
               ? revision?.length
                 ? "Latest edits shown below"
                 : "No recorded changes"
-              : `${diff.totalChanges.toLocaleString()} ${diff.totalChanges === 1 ? "change" : "changes"} in this draft`}
+              : `${diff.totalChanges.toLocaleString()} ${diff.totalChanges === 1 ? "change" : "changes"} in this draft${
+                  totalAssumptions > 0
+                    ? ` · ${totalAssumptions.toLocaleString()} proposed ${totalAssumptions === 1 ? "assumption" : "assumptions"}`
+                    : ""
+                }`}
           </p>
         </div>
       </div>
@@ -1254,28 +1359,6 @@ export function ResumeDiffPanel(props: {
                 </div>
                 {groupedTrackedSkillProposals.map((group) => {
                   const primaryItem = group.items[0]!;
-                  const sources = (ids: string[], kind: "job" | "profile") =>
-                    ids.map((id) => {
-                      const key = kind === "job" ? `job:${id}` : id;
-                      const source = draft.writerReview?.sources.find(
-                        (entry) =>
-                          entry.id === key &&
-                          (kind === "job" || !entry.id.startsWith("job:")),
-                      );
-                      return (
-                        <div key={key} className="grid gap-0.5">
-                          <span className="font-medium text-foreground-soft">
-                            {source?.label ??
-                              (kind === "job"
-                                ? "Listing reference unavailable"
-                                : "Source unavailable")}
-                          </span>
-                          <p className="whitespace-pre-wrap leading-relaxed text-foreground">
-                            {source?.text ?? id}
-                          </p>
-                        </div>
-                      );
-                    });
                   const groupJobRefs = [
                     ...new Set(group.items.flatMap((item) => item.jobRefs)),
                   ];
@@ -1336,12 +1419,11 @@ export function ResumeDiffPanel(props: {
                               {group.items.length > 1 ? "s" : ""}
                             </summary>
                             <div className="mt-1.5 grid gap-1.5">
-                              {sources(groupJobRefs, "job")}
-                              {groupEvidenceRefs.length > 0 ? (
-                                sources(groupEvidenceRefs, "profile")
-                              ) : (
-                                <p>No candidate source cited.</p>
-                              )}
+                              <ReviewSourceGroups
+                                review={draft.writerReview}
+                                evidenceRefs={groupEvidenceRefs}
+                                jobRefs={groupJobRefs}
+                              />
                             </div>
                           </details>
                         ) : null}
