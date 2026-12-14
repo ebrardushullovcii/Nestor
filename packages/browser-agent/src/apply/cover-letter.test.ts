@@ -390,6 +390,11 @@ test("cover letters and intro-note grounding carry explicit employer/project or 
   expect(request.prompt).toContain(
     "name each employer or project explicitly in its own clause",
   );
+  expect(request.prompt).toContain(
+    "Within a paragraph dedicated to a single employer or project",
+  );
+  expect(request.prompt).toContain("skip canned openers");
+  expect(request.prompt).toContain("without a laundry-list skills recap");
   expect(request.prompt).toContain('"employerName": "Harbor Data L.L.C"');
   expect(request.prompt).toContain('"attribution": "unattributed"');
   expect(

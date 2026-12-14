@@ -635,4 +635,16 @@ describe("resume generation proof-bank employer provenance", () => {
       });
     }
   });
+
+  it("shares employer-ready voice, anti-meta-prose, recorded role headline, and clean skill capitalization across all tailoring modes", () => {
+    for (const mode of ["conservative", "balanced", "aggressive"] as const) {
+      const prompt = buildResumeRewriteProposalPrompt(mode);
+      expect(prompt).toContain("Proposed delivery adds FastAPI services");
+      expect(prompt).toContain("never use explicit first-person pronouns");
+      expect(prompt).toContain("third-person singular '-s' verbs");
+      expect(prompt).toContain("Omit a role summary when the bullets already carry the role's substance");
+      expect(prompt).toContain("own recorded current role title from experience:<id>:role");
+      expect(prompt).toContain("clean resume capitalization");
+    }
+  });
 });

@@ -201,8 +201,8 @@ export function buildAllModesResumeCraftContext(
   }
   priorityThemes.push(
     `Choose the strongest accomplishments for ${roleLabel}. Open with the best evidence of doing the work this employer needs done. Let the lead bullets add detail about how the person did it.`,
-    "Keep decisive qualifications and exact language proficiencies unambiguous, separate career-wide tenure from narrower tool or role durations, use past tense for every ended role, preserve distinct prior achievements and hard numbers when tightening, and keep real metrics and scale figures strictly attached to the recorded actions and stack that produced them rather than newly proposed frameworks. Cut repetition before cutting evidence.",
-    "Order core and additional skills with the posting's own technologies first, followed only by candidate skills relevant to this posting. Explain a proposed extension on the skill itself. Keep the work in each employer's own industry when demonstrating transferable skills.",
+    "Keep decisive qualifications and exact language proficiencies unambiguous, separate career-wide tenure from narrower tool or role durations, use consistent implied-first-person English resume voice (no 'I' and no third-person '-s' verbs, with past tense for every ended role and no internal review words like 'recorded' or 'proposed' in public text), preserve distinct prior achievements and hard numbers with natural grammar when tightening, and keep real metrics and scale figures strictly attached to the recorded actions and stack that produced them rather than newly proposed frameworks. Cut repetition before cutting evidence.",
+    "Order core and additional skills with the posting's own technologies first, followed only by candidate skills relevant to this posting, with clean resume capitalization. Explain a proposed extension on the skill itself and on any prose line using it. Keep the work in each employer's own industry when demonstrating transferable skills.",
   );
   return {
     companyNotes,

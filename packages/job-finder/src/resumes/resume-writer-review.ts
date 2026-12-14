@@ -71,6 +71,17 @@ export function buildResumeWriterReview(
     : fallbackHeadlineRole
       ? [`experience:${fallbackHeadlineRole.id}:role`]
       : [];
+  const titleEvidence = new Map<string, string[]>([
+    [profileHeadline.toLowerCase(), fallbackHeadlineEvidenceRefs],
+  ]);
+  for (const entry of request.profile.experiences) {
+    const key = entry.title?.trim().toLowerCase();
+    if (!entry.isDraft && key && !titleEvidence.has(key)) {
+      titleEvidence.set(key, [`experience:${entry.id}:role`]);
+    }
+  }
+  const recordedRole = (headline: string) =>
+    headline ? titleEvidence.get(headline.toLowerCase()) : undefined;
   const fallbackHeadlineAssumption = (headlineText: string) => {
     const targetContext = request.job.company?.trim()
       ? `the ${request.job.company.trim()} listing`
@@ -109,9 +120,8 @@ export function buildResumeWriterReview(
       const previousLine = previousLinesByFieldId.get(edit.fieldId);
       if (edit.fieldId === "headline") {
         const trimmedHeadline = edit.text.trim();
-        const matchesRecordedHeadline =
-          Boolean(profileHeadline) &&
-          trimmedHeadline.toLowerCase() === profileHeadline.toLowerCase();
+        const recorded = recordedRole(trimmedHeadline);
+        const matchesRecordedHeadline = Boolean(recorded);
         const trimmedAssumption = edit.assumption?.trim() || null;
         const changedFromPrevious =
           !previousLine ||
@@ -144,6 +154,7 @@ export function buildResumeWriterReview(
           : null;
         const evidenceRefs =
           edit.evidenceRefs ??
+          recorded ??
           (previousLine?.evidenceRefs.length
             ? previousLine.evidenceRefs
             : inferred
@@ -277,9 +288,8 @@ export function buildResumeWriterReview(
       }
     }
     const writtenHeadline = draft.identity?.headline?.trim() ?? "";
-    const headlineChanged =
-      Boolean(writtenHeadline) &&
-      writtenHeadline.toLowerCase() !== profileHeadline.toLowerCase();
+    const recorded = recordedRole(writtenHeadline);
+    const headlineChanged = Boolean(writtenHeadline) && !recorded;
     const writerHeadline = written.headlineSource;
     if (
       writtenHeadline &&
@@ -300,7 +310,7 @@ export function buildResumeWriterReview(
         evidenceRefs:
           writerHeadline.evidenceRefs.length > 0
             ? writerHeadline.evidenceRefs
-            : fallbackHeadlineEvidenceRefs,
+            : (recorded ?? fallbackHeadlineEvidenceRefs),
         jobRef: writerHeadline.jobRef ?? (headlineChanged ? "description" : null),
       });
     } else if (

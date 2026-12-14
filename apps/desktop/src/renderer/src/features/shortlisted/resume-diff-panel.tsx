@@ -11,6 +11,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
 import { Button } from "@renderer/components/ui/button";
@@ -64,23 +65,26 @@ function InlineTextEditor(props: InlineTextEditorProps) {
       {props.multiline ? (
         <textarea
           aria-label={props.label}
-          className="min-h-20 w-full rounded-(--radius-field) border border-(--control-border) bg-card px-2.5 py-1.5 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          autoFocus
+          className="min-h-24 [field-sizing:content] w-full rounded-(--radius-field) border border-(--control-border) bg-card px-3 py-2 text-sm leading-relaxed text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           disabled={props.disabled}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
+          rows={3}
           value={text}
         />
       ) : (
         <Input
           aria-label={props.label}
-          className="h-8 text-xs"
+          autoFocus
+          className="h-9 text-sm"
           disabled={props.disabled}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
           value={text}
         />
       )}
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button
           disabled={props.disabled || text.trim().length === 0}
           onClick={commit}
@@ -98,6 +102,9 @@ function InlineTextEditor(props: InlineTextEditorProps) {
         >
           Cancel
         </Button>
+        <span className="ml-auto text-[11px] text-foreground-muted">
+          Ctrl+Enter to save · Esc to cancel
+        </span>
       </div>
     </div>
   );
@@ -577,6 +584,7 @@ export function ResumeDiffPanel(props: {
   draft: ResumeDraft;
   expanded?: boolean;
   onExpandChange?: (open: boolean) => void;
+  reviewActions?: ReactNode;
   level?: ResumeLevel | null;
   baseProfile?: ResumeBaseProfile | null;
   disabled: boolean;
@@ -717,8 +725,39 @@ export function ResumeDiffPanel(props: {
     comparedFields.add(item.fieldId);
   }
   const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [highlightedFieldId, setHighlightedFieldId] = useState<string | null>(
+    null,
+  );
   const [note, setNote] = useState("");
   const noteInput = useRef<HTMLTextAreaElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const editorKeyForProposal = (item: ActiveProposalItem): string | null => {
+    if (item.kind === "headline") return "headline";
+    if (item.kind === "summary") return "summary";
+    if (item.kind === "entry_summary" && item.entryId)
+      return `entry-summary:${item.entryId}`;
+    if (item.kind === "entry_bullet" && item.bulletId)
+      return `bullet:${item.bulletId}`;
+    return null;
+  };
+  const jumpToProposal = (item: ActiveProposalItem, openEditor = false) => {
+    const nextEditKey = openEditor ? editorKeyForProposal(item) : null;
+    if (nextEditKey) setEditingKey(nextEditKey);
+    setHighlightedFieldId(item.fieldId);
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const candidates = container.querySelectorAll<HTMLElement>(
+      "[data-diff-field]",
+    );
+    for (const node of candidates) {
+      const exact = node.dataset.diffField === item.fieldId;
+      const list = node.dataset.diffFields?.split(" ") ?? [];
+      if (exact || list.includes(item.fieldId)) {
+        node.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+        break;
+      }
+    }
+  };
   const reviewLine = (fieldId: string, text: string) => (
     <WriterSources
       review={draft.writerReview}
@@ -760,7 +799,7 @@ export function ResumeDiffPanel(props: {
         }
       }}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-(--surface-panel-border) px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--surface-panel-border) px-3 py-2">
         <div className="min-w-0">
           <h3 className="text-xs font-semibold tracking-tight text-foreground">
             Changed from your base
@@ -777,21 +816,28 @@ export function ResumeDiffPanel(props: {
                 }`}
           </p>
         </div>
-        {props.onExpandChange ? (
-          <Button
-            aria-expanded={props.expanded}
-            onClick={() => props.onExpandChange?.(!props.expanded)}
-            size="toolbar"
-            type="button"
-            variant="ghost"
-          >
-            {props.expanded ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
-            {props.expanded ? "Collapse review" : "Expand review"}
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {props.expanded && props.reviewActions ? props.reviewActions : null}
+          {props.onExpandChange ? (
+            <Button
+              aria-expanded={props.expanded}
+              onClick={() => props.onExpandChange?.(!props.expanded)}
+              size="toolbar"
+              type="button"
+              variant="ghost"
+            >
+              {props.expanded ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+              {props.expanded ? "Collapse review" : "Expand review"}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs [overflow-wrap:anywhere]" data-review-changes>
+      <div
+        ref={scrollContainerRef}
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs [overflow-wrap:anywhere]"
+        data-review-changes
+      >
         {showAssumptionsSummary ? (
           <section
             className="grid gap-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-2 text-(--warning-text)"
@@ -823,46 +869,84 @@ export function ResumeDiffPanel(props: {
               </div>
             )}
             {groupedSummaryProposals.length > 0 ? (
-              <ul className="grid gap-1.5 border-t border-(--warning-border)/50 pt-1.5">
-                {groupedSummaryProposals.map((group) => (
-                  <li
-                    key={group.key}
-                    className="grid gap-1 rounded bg-background/60 px-2 py-1.5 text-foreground"
-                    data-shared-assumption-group={
-                      group.items.length > 1 ? "true" : undefined
-                    }
-                  >
-                    {group.assumption ? (
-                      <p className="font-medium leading-relaxed text-(--warning-text)">
-                        {group.assumption}
-                      </p>
-                    ) : null}
-                    <div className="flex flex-wrap items-center gap-1 text-foreground-soft">
-                      {group.items.map((item, idx) => (
-                        <span
-                          key={item.fieldId}
-                          className="inline-flex items-center gap-1"
-                        >
-                          {idx > 0 ? (
+              <details open className="border-t border-(--warning-border)/50 pt-1.5">
+                <summary className="cursor-pointer text-[11px] font-medium text-(--warning-text)/90">
+                  Review each proposed item ({groupedSummaryProposals.length})
+                </summary>
+                <ul className="mt-1.5 grid gap-1.5">
+                  {groupedSummaryProposals.map((group) => (
+                    <li
+                      key={group.key}
+                      className="grid gap-1 rounded bg-background/60 px-2 py-1.5 text-foreground"
+                      data-shared-assumption-group={
+                        group.items.length > 1 ? "true" : undefined
+                      }
+                    >
+                      {group.assumption ? (
+                        <p className="font-medium leading-relaxed text-(--warning-text)">
+                          {group.assumption}
+                        </p>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-1.5 text-foreground-soft">
+                        {group.items.map((item, idx) => {
+                          const hasDiffSection = comparedFields.has(
+                            item.fieldId,
+                          );
+                          const canInlineEdit =
+                            hasDiffSection &&
+                            editorKeyForProposal(item) !== null;
+                          return (
                             <span
-                              aria-hidden
-                              className="text-foreground-muted"
+                              key={item.fieldId}
+                              className="inline-flex items-center gap-1"
                             >
-                              ·
+                              {idx > 0 ? (
+                                <span
+                                  aria-hidden
+                                  className="text-foreground-muted"
+                                >
+                                  ·
+                                </span>
+                              ) : null}
+                              {hasDiffSection ? (
+                                <button
+                                  className="rounded px-1 py-0.5 text-left font-medium text-foreground-soft underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
+                                  data-jump-to-field={item.fieldId}
+                                  onClick={() => jumpToProposal(item, false)}
+                                  title="Jump to this item below"
+                                  type="button"
+                                >
+                                  {item.label}
+                                </button>
+                              ) : (
+                                <span className="font-medium">{item.label}</span>
+                              )}
+                              {canInlineEdit && !disabled ? (
+                                <button
+                                  aria-label={`Edit ${item.label}`}
+                                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] text-foreground-muted hover:bg-muted hover:text-foreground"
+                                  data-edit-proposal={item.fieldId}
+                                  onClick={() => jumpToProposal(item, true)}
+                                  title="Jump to and edit this item"
+                                  type="button"
+                                >
+                                  <Pencil className="size-2.5" aria-hidden />
+                                  Edit
+                                </button>
+                              ) : null}
+                              {item.edited ? (
+                                <span className="font-normal text-foreground-muted">
+                                  (edited)
+                                </span>
+                              ) : null}
                             </span>
-                          ) : null}
-                          <span className="font-medium">{item.label}</span>
-                          {item.edited ? (
-                            <span className="font-normal text-foreground-muted">
-                              (edited)
-                            </span>
-                          ) : null}
-                        </span>
-                      ))}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                          );
+                        })}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             ) : null}
             {untrackedAddedSkills.length > 0 ? (
               <div className="grid gap-0.5 border-t border-(--warning-border)/50 pt-1.5">
@@ -942,7 +1026,14 @@ export function ResumeDiffPanel(props: {
         ) : null}
 
         {diff.headline ? (
-          <section className="grid gap-1.5" data-diff-section="headline">
+          <section
+            className={cn(
+              "grid gap-1.5 rounded-(--radius-field) transition-shadow",
+              highlightedFieldId === "headline" && "ring-1 ring-ring p-1.5",
+            )}
+            data-diff-field="headline"
+            data-diff-section="headline"
+          >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-foreground-muted">
                 Headline
@@ -1005,7 +1096,12 @@ export function ResumeDiffPanel(props: {
 
         {diff.summary ? (
           <section
-            className="grid gap-1.5 border-t border-(--surface-panel-border) pt-2.5 first:border-t-0 first:pt-0"
+            className={cn(
+              "grid gap-1.5 border-t border-(--surface-panel-border) pt-2.5 first:border-t-0 first:pt-0",
+              highlightedFieldId === `${diff.summary.sectionId}:text` &&
+                "rounded-(--radius-field) ring-1 ring-ring p-1.5",
+            )}
+            data-diff-field={`${diff.summary.sectionId}:text`}
             data-diff-section="summary"
           >
             <div className="flex items-center justify-between gap-2">
@@ -1132,7 +1228,14 @@ export function ResumeDiffPanel(props: {
                 ) : null}
 
                 {group.summaryChange ? (
-                  <div className="grid gap-1 border-t border-(--surface-panel-border)/60 pt-1.5">
+                  <div
+                    className={cn(
+                      "grid gap-1 border-t border-(--surface-panel-border)/60 pt-1.5",
+                      highlightedFieldId === `${group.entryId}:summary` &&
+                        "rounded-(--radius-field) ring-1 ring-ring p-1.5",
+                    )}
+                    data-diff-field={`${group.entryId}:summary`}
+                  >
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-xs text-foreground-muted">
                         {group.sectionLabel === "Projects"
@@ -1218,8 +1321,13 @@ export function ResumeDiffPanel(props: {
                   const key = `bullet:${item.bulletId}`;
                   return (
                     <div
-                      className="grid gap-1 border-t border-(--surface-panel-border)/60 pt-1.5"
+                      className={cn(
+                        "grid gap-1 border-t border-(--surface-panel-border)/60 pt-1.5",
+                        highlightedFieldId === item.bulletId &&
+                          "rounded-(--radius-field) ring-1 ring-ring p-1.5",
+                      )}
                       data-diff-bullet={item.bulletId}
+                      data-diff-field={item.bulletId}
                       key={item.bulletId}
                     >
                       <div className="flex items-center justify-between gap-1">
@@ -1391,7 +1499,16 @@ export function ResumeDiffPanel(props: {
                   return (
                     <div
                       key={group.key}
-                      className="grid gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2 py-1.5 text-xs text-(--warning-text)"
+                      className={cn(
+                        "grid gap-1.5 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2 py-1.5 text-xs text-(--warning-text)",
+                        group.items.some(
+                          (item) => highlightedFieldId === item.fieldId,
+                        ) && "ring-1 ring-ring",
+                      )}
+                      data-diff-field={primaryItem.fieldId}
+                      data-diff-fields={group.items
+                        .map((item) => item.fieldId)
+                        .join(" ")}
                       data-proposed-assumption={primaryItem.fieldId}
                       data-proposed-skill-group
                     >
@@ -1582,19 +1699,19 @@ export function ResumeDiffPanel(props: {
       </div>
 
       <form
-        className="grid gap-1.5 border-t border-(--surface-panel-border) bg-background/60 p-2.5"
+        className="grid gap-1.5 border-t border-(--surface-panel-border) bg-background/60 px-2.5 py-2"
         data-rewrite-note-form
         onSubmit={submitNote}
       >
         <label className="sr-only" htmlFor={`rewrite-note-${draft.id}`}>
           Describe the changes to your resume
         </label>
-        <div className="grid min-w-0 items-center gap-1.5 @min-[28rem]/changes:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="grid min-w-0 items-center gap-1.5 @min-[24rem]/changes:grid-cols-[minmax(0,1fr)_auto]">
           <textarea
             ref={noteInput}
-            rows={2}
+            rows={1}
             aria-label="Rewrite note"
-            className="min-w-0 resize-y rounded-(--radius-field) border border-(--control-border) bg-card px-2 py-1 text-xs text-foreground focus:ring-1 focus:ring-ring"
+            className="min-h-8 max-h-28 [field-sizing:content] min-w-0 resize-y rounded-(--radius-field) border border-(--control-border) bg-card px-2 py-1.5 text-xs text-foreground focus:ring-1 focus:ring-ring"
             disabled={disabled || regenerating}
             id={`rewrite-note-${draft.id}`}
             onChange={(event) => setNote(event.target.value)}
