@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useJobList, type JobListFilter } from "./use-job-list";
 import { useStageCounts } from "./use-stage-counts";
-import { useStoreList } from "./use-store-list";
+import { HOLD_MS, useStoreList } from "./use-store-list";
 import { affectsTracker } from "../applications/tracker-format";
 
 beforeEach(() => {
@@ -414,4 +414,60 @@ it("reads a smaller page size for the first page and each page after it", async 
   await act(() => result.current.loadMore());
   expect(source.pages.at(-1)).toEqual({ cursor: "30", limit: 30 });
   expect(result.current.rows).toHaveLength(60);
+});
+
+it("keeps the shown page, marked stale, while another filter in the same list loads, and lets a slow read go after HOLD_MS", async () => {
+  const source = install(120);
+  const { result, rerender } = renderHook(
+    ({ key, holdKey }: { key: string; holdKey?: string }) =>
+      useStoreList({ key, holdKey, load: source.load }),
+    { initialProps: { key: "any-fit", holdKey: "found" } },
+  );
+  await tick();
+  await act(() => result.current.loadMore());
+  expect(result.current.rows).toHaveLength(100);
+  const shown = result.current.rows;
+
+  // Every commit while the next filter loads still has the previous rows.
+  const finish = source.hold();
+  source.rows.splice(0, 110);
+  rerender({ key: "strong", holdKey: "found" });
+  expect(result.current).toMatchObject({
+    rows: shown,
+    total: 120,
+    loading: true,
+    stale: true,
+    holdExpired: false,
+  });
+  // A held page is another query's: no next page of it, and the new query
+  // reads one first page, not the held page's length.
+  void result.current.loadMore();
+  await act(finish);
+  expect(result.current).toMatchObject({
+    rows: source.rows,
+    total: 10,
+    loading: false,
+    stale: false,
+  });
+  expect(source.pages.at(-1)).toEqual({ cursor: null, limit: 50 });
+
+  // A read slower than HOLD_MS lets the held rows go, placeholder first.
+  const slow = source.hold();
+  rerender({ key: "good", holdKey: "found" });
+  expect(result.current.stale).toBe(true);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+  });
+  expect(result.current).toMatchObject({
+    rows: [],
+    loading: true,
+    stale: false,
+    holdExpired: true,
+  });
+  await act(slow);
+  expect(result.current).toMatchObject({ loading: false, holdExpired: false });
+
+  // Another list (a different tab) starts over at once.
+  rerender({ key: "shortlisted", holdKey: "shortlisted" });
+  expect(result.current).toMatchObject({ rows: [], stale: false, loading: true });
 });

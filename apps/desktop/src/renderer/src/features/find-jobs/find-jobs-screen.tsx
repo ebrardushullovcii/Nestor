@@ -269,6 +269,9 @@ export function FindJobsScreen() {
   // Restored review scopes can exclude the job last open in normal Found.
   // Resolve the first matching job before offering a single-job re-score.
   const [activeId, setActiveId] = useState(review ? null : remembered.activeId);
+  // Another filter in the same tab keeps the open job drawn beside the rows
+  // still shown; the new list's first job opens once its rows arrive.
+  const [openFirst, setOpenFirst] = useState(false);
   // Stacked (beside a docked assistant on a narrow window), the details
   // open as a sheet over the list when the person opens a row.
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -354,7 +357,14 @@ export function FindJobsScreen() {
   // Commit the first rows with their active job. Waiting for a passive
   // effect painted “Pick a job” and only requested details on a second
   // commit. A review change can still be showing the outgoing rows.
-  if (
+  if (openFirst && !list.loading) {
+    setOpenFirst(false);
+    const first = list.rows[0]?.id ?? null;
+    if (first !== activeId) setActiveId(first);
+  } else if (openFirst && list.holdExpired && activeId !== null) {
+    // A slow read lets the held rows go: the open job goes with them.
+    setActiveId(null);
+  } else if (
     activeId === null &&
     !list.loading &&
     previousReview.current === review &&
@@ -453,14 +463,25 @@ export function FindJobsScreen() {
   const rememberedId = useRef<number | null>(activeId);
 
   // A new list starts with nothing ticked (still in select mode, if it was)
-  // and its first job open.
+  // and its first job open. Another filter, date or text in the same tab
+  // keeps the open job drawn while the rows still shown are replaced, so
+  // the details never blank for a frame; the first new row opens with them.
+  const listScope = useRef<string | null>(null);
   useEffect(() => {
     setSelection(clearSelected);
     const pinned = review ? null : firstJobId ?? rememberedId.current;
-    setActiveId(pinned);
-    setSheetOpen(pinned !== null);
+    const scope = JSON.stringify([stage, review ?? null, sourceKey, firstJobId]);
+    const sameList = listScope.current === scope;
+    listScope.current = scope;
     rememberedId.current = null;
     if (firstJobId === null) setLinkedRow(null);
+    setSheetOpen(pinned !== null);
+    if (sameList && !review && pinned === null) {
+      setOpenFirst(true);
+      return;
+    }
+    setOpenFirst(false);
+    setActiveId(pinned);
   }, [stage, text, floor, review, sourceKey, posted, searchId, firstJobId]);
   // When the open job leaves this tab from outside the screen (the Assistant
   // moved it, or another window did), the one after it opens, or nothing when
@@ -476,7 +497,9 @@ export function FindJobsScreen() {
       return;
     }
     const before = shownRows.current;
-    shownRows.current = list.rows;
+    // Rows held from the previous filter are not this list's: its first
+    // rows choose their own open job (`openFirst`).
+    shownRows.current = list.loading ? [] : list.rows;
     if (list.loading || activeId === null || before === list.rows) return;
     const at = before.findIndex((row) => row.id === activeId);
     if (at < 0 && !review) return;
@@ -812,6 +835,8 @@ export function FindJobsScreen() {
   ]);
 
   const activate = useCallback((id: number) => {
+    // A row picked while the next filter's rows load stays open.
+    setOpenFirst(false);
     setActiveId(id);
     // Only a stacked layout covers the list with the details, and a press in
     // select mode ticks rows instead.
@@ -1339,6 +1364,13 @@ export function FindJobsScreen() {
     text,
     totalCapped,
   ]);
+  // While the next filter's rows are read, the list keeps the summary that
+  // describes the rows it still shows, not new wording over old numbers.
+  const shownSummary = useRef(summary);
+  if (!list.stale) shownSummary.current = summary;
+  const listSummary = list.stale ? shownSummary.current : summary;
+  // A held list let go after its wait paints its placeholders at once.
+  const placeholderNow = firstRead || list.holdExpired;
   const countText =
     selectedCount === 0
       ? "0"
@@ -1697,7 +1729,7 @@ export function FindJobsScreen() {
               bulkActive={selectedCount > 0}
               list={listBeside}
               listLoading={list.loading || firstRowsComing}
-              firstRead={firstRead}
+              firstRead={placeholderNow}
               onBack={closeSheet}
               onMove={handleDetailMove}
               stage={stage}
@@ -1706,7 +1738,7 @@ export function FindJobsScreen() {
         }
         list={
           <ListPane
-            immediatePlaceholder={firstRead}
+            immediatePlaceholder={placeholderNow}
             onVisibleRows={handleVisibleRows}
             activeId={activeId}
             counting={counting}
@@ -1716,6 +1748,7 @@ export function FindJobsScreen() {
             hasMore={list.nextCursor !== null}
             label={`${STAGE_LABEL[stage]} jobs`}
             loading={list.loading}
+            stale={list.stale}
             error={list.error}
             onRetry={handleListRetry}
             onLoadMore={handleListLoadMore}
@@ -1726,7 +1759,7 @@ export function FindJobsScreen() {
             rows={list.rows}
             selectedCount={selectedCount}
             selection={selection}
-            summary={summary}
+            summary={listSummary}
             toolbar={listToolbar}
             total={matching}
             totalCapped={totalCapped}

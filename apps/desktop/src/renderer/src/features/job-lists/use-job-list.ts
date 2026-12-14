@@ -35,12 +35,23 @@ export function useJobList(
     const timer = setTimeout(() => setSettled(reviewText), 180);
     return () => clearTimeout(timer);
   }, [reviewText, rawText, settled]);
+  // Within one tab (and source scope), another filter, sort or search text
+  // keeps the shown rows up until its own rows arrive. A review reads the
+  // whole result set again and never shows the previous matches.
+  const holdKey = queryFilter.review
+    ? undefined
+    : JSON.stringify([
+        queryFilter.stage,
+        queryFilter.sourceIds ?? null,
+        queryFilter.firstJobId ?? null,
+      ]);
   return useStoreList<
     JobRow,
     JobListPage["counts"],
     Pick<JobListPage, "belowFloor" | "belowFloorCapped">
   >({
     key: queryKey,
+    holdKey,
     pauseUpdates: waitingForFilter || Boolean(reviewText && reviewText !== settled),
     refreshOn: (change) => {
       if (change.stages.includes(queryFilter.stage)) return true;

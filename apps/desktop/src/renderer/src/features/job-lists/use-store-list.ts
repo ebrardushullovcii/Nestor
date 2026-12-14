@@ -33,6 +33,18 @@ export type StoreListState<
      * "–", never as 0.
      */
     countsKnown: boolean;
+    /**
+     * The rows, counts and extras are the previous query's, kept drawn
+     * while this query's first page is read (`holdKey`). `loading` is true
+     * meanwhile: nothing here describes the new query yet.
+     */
+    stale: boolean;
+    /**
+     * A held page was let go because the new one took longer than
+     * `HOLD_MS`: whatever stands in for it paints at once, not after a
+     * second wait.
+     */
+    holdExpired: boolean;
   };
 
 export const LIST_PAGE_SIZE = 50;
@@ -40,6 +52,13 @@ export const LIST_PAGE_SIZE = 50;
 const REFRESH_MAX = 200;
 /** Changes arrive in bursts during a search; refetch at most this often. */
 const REFRESH_GAP_MS = 400;
+/**
+ * How long a held page stays up while the next query is read: the
+ * loading placeholder's own wait. A read that usually lands within a frame
+ * never blanks the list; a slow one shows the placeholder, never the old
+ * rows as if they answered the new query.
+ */
+export const HOLD_MS = 120;
 
 const EMPTY_COUNTS: JobStageCounts = {
   found: 0,
@@ -95,12 +114,31 @@ function reuseRows<Row extends { id: number }>(
   return changed ? rows : (before as Row[]);
 }
 
+/** The same list with no page yet: a new query's first read is under way. */
+function clearedPage<State extends StoreListState<unknown, unknown>>(
+  state: State,
+): State {
+  return {
+    ...state,
+    rows: [],
+    nextCursor: null,
+    total: 0,
+    totalCapped: false,
+    loading: true,
+    error: null,
+    stale: false,
+    holdExpired: false,
+  };
+}
+
 /**
  * Any list read from the job store: the first page, more pages as the person
  * scrolls, and a quiet refetch of what is on screen when a `jobs:changed`
  * event touches it. Rows a move takes away leave at once (`removeRows`).
  *
- * `key` names the list's query; a new key starts the list over. `load`
+ * `key` names the list's query; a new key starts the list over, or, with
+ * the same `holdKey`, keeps the shown page up (`stale`) until its own
+ * first page arrives. `load`
  * fetches one page from a cursor. `refreshOn` decides which changes matter
  * and can request just the tab counts when the rows are unaffected.
  * An immediate refresh supersedes any queued background change.
@@ -124,6 +162,13 @@ export function useStoreList<
   pauseUpdates?: boolean;
   /** Rows in the first page and each page after it; 50 by default. */
   pageSize?: number;
+  /**
+   * The list apart from its filters (its tab, its scope). A new `key` with
+   * the same `holdKey` keeps the shown page drawn, marked `stale`, until
+   * the new first page arrives (at most `HOLD_MS`), so changing a filter
+   * never blanks the list for a frame. Without it, a new key starts over.
+   */
+  holdKey?: string | undefined;
 }) {
   const { key } = options;
   type State = StoreListState<Row, Counts, Extra>;
@@ -140,6 +185,8 @@ export function useStoreList<
       loading: true,
       error: null,
       countsKnown: false,
+      stale: false,
+      holdExpired: false,
     };
     return empty as State;
   });
@@ -154,26 +201,48 @@ export function useStoreList<
   const loadedKey = useRef<string | null>(null);
   const dirtyWhileHidden = useRef<"rows" | "counts" | null>(null);
   const onShownChange = useRef<((change: JobChange) => void) | null>(null);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const endHold = useCallback(() => {
+    if (holdTimer.current !== null) clearTimeout(holdTimer.current);
+    holdTimer.current = null;
+  }, []);
+  useEffect(() => endHold, [endHold]);
   const reader = useRef<{
     refresh: () => Promise<void>;
     loadMore: () => Promise<void>;
     resume: () => void;
   } | null>(null);
 
+  // Whether a new key keeps the shown page up: the same list (`holdKey`)
+  // with a page that answered its query, or one already held.
+  const holds = (shown: State) =>
+    options.holdKey !== undefined &&
+    latest.current.holdKey === options.holdKey &&
+    (shown.stale || (!shown.loading && shown.error === null));
+  // The render that brings a new key runs before the effect below: it
+  // already says the rows are not this query's, so nothing reads the held
+  // page (or its counts) as the new query's answer.
+  const keyChanging = latest.current.key !== key;
+  const holdingNow = keyChanging && holds(current.current);
+
   useLayoutEffect(() => {
     if (latest.current.key !== key) {
       revision.current++;
       loadedKey.current = null;
       dirtyWhileHidden.current = null;
-      publish({
-        ...current.current,
-        rows: [],
-        nextCursor: null,
-        total: 0,
-        totalCapped: false,
-        loading: true,
-        error: null,
-      });
+      const shown = current.current;
+      const hold = holds(shown);
+      endHold();
+      if (hold) {
+        if (!shown.stale) publish({ ...shown, loading: true, stale: true });
+        holdTimer.current = setTimeout(() => {
+          holdTimer.current = null;
+          if (current.current.stale)
+            publish({ ...clearedPage(current.current), holdExpired: true });
+        }, HOLD_MS);
+      } else {
+        publish(clearedPage(shown));
+      }
     }
     latest.current = options;
   });
@@ -238,7 +307,8 @@ export function useStoreList<
         const append = kind === "more";
         const rows = append ? [...before.rows] : [];
         const seen = new Set(rows.map((row) => row.id));
-        const want = Math.max(pageSize, before.rows.length);
+        // A held page is another query's: read a first page, not its length.
+        const want = Math.max(pageSize, before.stale ? 0 : before.rows.length);
         let cursor = append ? before.nextCursor : null;
         let page: StoreListPage<Row, Counts> & Extra;
         do {
@@ -267,8 +337,11 @@ export function useStoreList<
           loading: false,
           error: null,
           countsKnown: true,
+          stale: false,
+          holdExpired: false,
         };
         loadedKey.current = key;
+        endHold();
         if (
           Object.keys(next).length !== Object.keys(before).length ||
           Object.keys(next).some((name) => {
@@ -278,8 +351,15 @@ export function useStoreList<
         )
           publish(next);
       } catch (error) {
-        if (valid())
-          publish({ ...before, loading: false, error: describe(error) });
+        if (valid()) {
+          endHold();
+          // A held page never stands beside the new query's error.
+          publish({
+            ...(before.stale ? clearedPage(before) : before),
+            loading: false,
+            error: describe(error),
+          });
+        }
       }
     }
 
@@ -318,6 +398,7 @@ export function useStoreList<
         if (
           !paging &&
           current.current.nextCursor &&
+          !current.current.stale &&
           !latest.current.pauseUpdates
         )
           more = true;
@@ -369,7 +450,7 @@ export function useStoreList<
       reader.current = null;
       if (timer) clearTimeout(timer);
     };
-  }, [key, publish]);
+  }, [key, publish, endHold]);
 
   const refresh = useCallback(
     () => reader.current?.refresh() ?? Promise.resolve(),
@@ -386,7 +467,9 @@ export function useStoreList<
       const before = current.current;
       const rows = before.rows.filter((row) => !moved(row.id));
       // An earlier read must not put an optimistically removed row back.
-      revision.current++;
+      // Held rows are another query's: the read for this one goes on, and
+      // the move's own change reads the list again after it.
+      if (!before.stale) revision.current++;
       publish({
         ...before,
         rows,
@@ -396,7 +479,14 @@ export function useStoreList<
     [publish],
   );
 
-  return { ...state, loadMore, refresh, removeRows };
+  return {
+    ...state,
+    loading: state.loading || keyChanging,
+    stale: state.stale || holdingNow,
+    loadMore,
+    refresh,
+    removeRows,
+  };
 }
 
 export type StoreList<Row extends { id: number }> = ReturnType<
