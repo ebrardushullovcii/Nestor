@@ -323,6 +323,22 @@ CREATE TRIGGER IF NOT EXISTS employer_answer_edit_reopened AFTER UPDATE OF resol
 WHEN NEW.resolved_at IS NULL OR OLD.answer IS NOT NEW.answer BEGIN
   DELETE FROM employer_answer_edits WHERE task_id = OLD.id;
 END;
+-- Each change the person made to an answer kept to one employer or role, in
+-- order: the answer and use later forms had from then on. Undo removes the
+-- change it took back. Edits made before this log have only their latest
+-- state in employer_answer_edits.
+CREATE TABLE IF NOT EXISTS employer_answer_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES needs_you(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  answer TEXT NOT NULL,
+  use TEXT NOT NULL CHECK (use IN ('employer', 'role', 'withdrawn'))
+);
+CREATE INDEX IF NOT EXISTS employer_answer_history_task ON employer_answer_history(task_id, id);
+CREATE TRIGGER IF NOT EXISTS employer_answer_history_reopened AFTER UPDATE OF resolved_at, answer ON needs_you
+WHEN NEW.resolved_at IS NULL OR OLD.answer IS NOT NEW.answer BEGIN
+  DELETE FROM employer_answer_history WHERE task_id = OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS needs_you_by_prompt ON needs_you(prompt_key,country,site_origin) WHERE kind='question' AND resolved_at IS NULL AND reuse_prompt=1;
 CREATE TABLE IF NOT EXISTS needs_you_counts (kind TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
 INSERT OR IGNORE INTO needs_you_counts (kind, n) VALUES ('question',0),('sign_in',0),('captcha',0),('mfa',0),('other',0),('saved',0);

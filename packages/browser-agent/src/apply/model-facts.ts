@@ -169,7 +169,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.earlierQuestionAnswers?.length
       ? [
-          "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. Reuse facts that still apply to that employer (like prior employment there) without asking again. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. correctedAt marks the person's correction: answer is the corrected one. withdrawnAt means the person withdrew that answer from later forms; it is history, not an answer to reuse. Missing sites and countries are unknown.",
+          "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. Reuse facts that still apply to that employer (like prior employment there) without asking again, passing the entry's storedFactId. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. correctedAt marks the person's correction: answer is the corrected one. withdrawnAt means the person withdrew that answer from later forms; it is history, not an answer to reuse. Missing sites and countries are unknown.",
         ]
       : []),
     ...(input.pendingQuestions?.length

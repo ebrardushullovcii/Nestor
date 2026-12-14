@@ -208,6 +208,66 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
           `Forgot ${value.forgotten} saved answers.`,
           context,
         ),
+      list_employer_answers: ({ rows }) => {
+        const withdrawn = rows.filter((row) => row.use === "withdrawn").length;
+        return {
+          summary: `${plural(rows.length - withdrawn, "answer")} kept for one employer that later forms may use${withdrawn ? `, ${withdrawn} withdrawn (no form uses them)` : ""}. Each row lists the roles it was given for and what each was sent, other roles whose form record names it, and the person's changes in order. These are not in list_form_answers.`,
+          data: { rows },
+        };
+      },
+      change_employer_answer: async (value, input, { session }) => {
+        if (!value.changed || !value.undoId)
+          return {
+            summary: "Nothing changed: the answer already reads that way.",
+            data: value,
+          };
+        const row = (
+          await run("list_employer_answers", { text: "", employer: "" })
+        ).rows.find((entry) => entry.taskId === input.taskId);
+        const after = row?.changes.at(-1);
+        const before = row?.changes.at(-2) ?? {
+          answer: row?.originalAnswer ?? "",
+          use: row?.originalUse ?? "employer",
+        };
+        const describe = (state: { answer: string; use: string }) =>
+          state.use === "withdrawn"
+            ? `${state.answer} (withdrawn)`
+            : `${state.answer} (${state.use === "employer" ? "every role at the employer" : "only its roles"})`;
+        const summary =
+          input.use === "withdrawn"
+            ? "Withdrew the answer from later forms. Sent applications keep the answer they went with."
+            : "Changed the answer for later forms. Sent applications keep the answer they went with.";
+        const { part } = await session.recordChange({
+          target: "app_command",
+          targetId: String(value.undoId),
+          summary,
+          undoCommand: {
+            name: "undo_employer_answer_change",
+            input: { undoId: value.undoId },
+            expectedCount: 2,
+          },
+          entries: [
+            {
+              path: ["employerAnswers", `#id:${input.taskId}`, "answer"],
+              kind: "set",
+              before: describe(before),
+              after: after ? describe(after) : "Changed",
+              index: null,
+              label: (row?.prompt ?? "Answer kept for one employer").slice(
+                0,
+                200,
+              ),
+            },
+          ],
+        });
+        return { summary, data: value, parts: [part] };
+      },
+      undo_employer_answer_change: (value) => ({
+        summary: value.changed
+          ? `Restored the answer for later forms.${value.skipped ? " Later edits were kept." : ""} Sent applications were never changed.`
+          : "Nothing to undo: it changed since.",
+        data: value,
+      }),
       undo_form_answer_change: (value) => ({
         summary: `Restored ${value.changed} saved answers for future forms.${value.skipped ? " Later edits were kept." : ""} Answers already used in applications were kept.`,
         data: value,

@@ -58,7 +58,11 @@ import {
   type AnswerRecipient,
 } from "./answer-progress";
 import { runTriage, useTriage, useUndoableAction } from "./use-triage";
-import { EmployerAnswersSection, useEmployerAnswers } from "./employer-answers";
+import {
+  EmployerAnswersSection,
+  splitEmployerAnswers,
+  useEmployerAnswers,
+} from "./employer-answers";
 import { SavedAnswerPane } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
@@ -1128,7 +1132,11 @@ function NeedsYouList(props: NeedsViewProps) {
   const undoable = useUndoableAction(list.refresh);
   // Answers kept to one employer or role: listed with saved answers, never
   // mixed into the every-site or one-site ones.
-  const employerAnswers = useEmployerAnswers(tab === "saved" ? text : null);
+  const employerAnswers = useEmployerAnswers(
+    tab === "saved" ? text : null,
+    employer,
+  );
+  const employerAnswerRows = splitEmployerAnswers(employerAnswers.rows);
   const employerSummaries = list.employerSummaries ?? [];
   // A list read that lands while the counts are still unknown reads them
   // again too, so a recovered list never sits under "–" tabs.
@@ -1526,8 +1534,21 @@ function NeedsYouList(props: NeedsViewProps) {
         {uncertainCount > 0 ? ` · ${uncertainLabel} uncertain` : ""}
       </span>
     ) : (
-      <span className="tabular-nums">
-        {plural(total, "saved answer", "saved answers")}
+      // The two lists below, as filtered: answers for any employer, and
+      // those kept for one employer that later forms still use. Withdrawn
+      // ones are records, not answers.
+      <span className="tabular-nums" data-saved-summary>
+        {employerAnswers.rows === null
+          ? plural(total, "saved answer", "saved answers")
+          : `${plural(
+              total + employerAnswerRows.inUse.length,
+              "saved answer",
+              "saved answers",
+            )} · ${total.toLocaleString()} for any employer · ${employerAnswerRows.inUse.length.toLocaleString()} kept for one employer${
+              employerAnswerRows.withdrawn.length
+                ? ` · ${employerAnswerRows.withdrawn.length.toLocaleString()} withdrawn`
+                : ""
+            }`}
       </span>
     );
   const showingSheet =
@@ -2091,12 +2112,12 @@ function NeedsYouList(props: NeedsViewProps) {
                   }}
                   detail={
                     employerAnswers.rows?.length
-                      ? "Answers kept for one employer are below. Answers you save for every site fill the same question on later forms."
+                      ? "Answers kept for one employer are below. Answers you save for any employer fill the same question on later forms."
                       : "Answers you save fill the same question on later forms. Save one from a question, or add one now."
                   }
                   title={
                     employerAnswers.rows?.length
-                      ? "No answers saved for every site"
+                      ? "No answers saved for any employer"
                       : "No saved answers yet"
                   }
                 />

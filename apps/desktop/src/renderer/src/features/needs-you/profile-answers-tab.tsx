@@ -344,13 +344,14 @@ export function ProfileAnswersTab() {
           <div className="grid gap-1">
             <h3 className="font-medium">
               Saved answers{" "}
-              <span className="text-foreground-muted">
-                {saved.total.toLocaleString()}
+              <span className="text-foreground-muted" data-saved-answers-count>
+                {saved.total.toLocaleString()} for any employer
               </span>
             </h3>
             <p className="text-(length:--text-small) text-foreground-soft">
-              Answers kept to one site are used only there until you apply them
-              everywhere. Country limits still apply.
+              Used on any employer’s forms. Answers kept to one site are used
+              only there until you apply them everywhere. Country limits still
+              apply. Answers kept for one employer are listed below.
             </p>
           </div>
           {saved.siteScopedTotal ? (
@@ -387,7 +388,7 @@ export function ProfileAnswersTab() {
             {text
               ? "No saved answer matches."
               : employer.rows?.length
-                ? "No answer saved for every site yet. Answers kept for one employer are below."
+                ? "No answer saved for any employer yet. Answers kept for one employer are below."
                 : "No saved answers yet. They appear as you answer in Needs you."}
           </p>
         ) : (

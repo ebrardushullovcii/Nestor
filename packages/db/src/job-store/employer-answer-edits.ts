@@ -32,3 +32,15 @@ export const KEPT_EMPLOYER_ANSWER = `t.answer_scope = 'employer' AND t.resolved_
   AND t.answer IS NOT NULL AND t.kind = 'question' AND t.input <> 'file'
   AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
   AND EXISTS (SELECT 1 FROM application_needs_you n WHERE n.task_id = t.id)`;
+
+/**
+ * The ID Apply gives the model for an answer kept to one employer when it
+ * offers it to another role there. A form record entry naming it as its
+ * source shows that role used this answer.
+ */
+export const employerAnswerSourceId = (taskId: number) =>
+  `employerAnswer.${taskId}`;
+
+/** The ID of an answered question Apply gives back to its own role. */
+export const linkedAnswerSourceId = (applicationId: number, fieldKey: string) =>
+  `answerLibrary.${applicationId}_${fieldKey}`;

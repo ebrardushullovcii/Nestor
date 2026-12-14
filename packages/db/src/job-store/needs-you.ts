@@ -67,6 +67,7 @@ import {
   EFFECTIVE_EMPLOYER_SCOPE,
   EMPLOYER_ANSWER_EDIT_JOIN,
   KEPT_EMPLOYER_ANSWER,
+  employerAnswerSourceId,
 } from "./employer-answer-edits";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
@@ -720,10 +721,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     ).get(reviewQueue(sql)) as { parked: number; applicationActions: number };
     if (parked) value.parked = parked;
     if (applicationActions) value.applicationActions = applicationActions;
-    const { kept } = sql(
-      `SELECT COUNT(*) AS kept FROM needs_you t WHERE ${KEPT_EMPLOYER_ANSWER}`,
-    ).get() as { kept: number };
+    // A withdrawn answer is kept as a record but no form uses it.
+    const { kept, withdrawn } = sql(
+      `SELECT COUNT(*) FILTER (WHERE ${EFFECTIVE_EMPLOYER_SCOPE} <> 'withdrawn') AS kept,
+         COUNT(*) FILTER (WHERE ${EFFECTIVE_EMPLOYER_SCOPE} = 'withdrawn') AS withdrawn
+       FROM needs_you t ${EMPLOYER_ANSWER_EDIT_JOIN} WHERE ${KEPT_EMPLOYER_ANSWER}`,
+    ).get() as { kept: number; withdrawn: number };
     if (kept) value.employerAnswers = kept;
+    if (withdrawn) value.withdrawnEmployerAnswers = withdrawn;
     const siteProfileSteps = readSiteProfileSteps(store);
     if (siteProfileSteps.length) value.siteProfileSteps = siteProfileSteps;
     // The Workbench's own units: its cards and the applications they hold up.
@@ -2656,7 +2661,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       // withdrew it, and any answer the person widened to the employer
       // (its company is compared below like every other row).
       const rows = sql(
-        `SELECT DISTINCT j.company, j.title, j.url, j.apply_url,
+        `SELECT DISTINCT t.id AS task_id, j.company, j.title, j.url, j.apply_url,
            t.resolved_at, ${EFFECTIVE_ANSWER} AS answer, t.answer AS given,
            e.updated_at AS edited_at, n.field_key, t.answer_key,
            COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
@@ -2674,6 +2679,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
            AND t.answer_scope = 'employer' AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
          ORDER BY t.resolved_at, n.application_id`,
       ).all(current.strictKey, applicationId) as Array<{
+        task_id: number;
         company: string;
         title: string;
         url: string;
@@ -2709,6 +2715,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         ) return [];
         return [{
           priorRole: { company: row.company, title: row.title },
+          // Named as the source when Apply uses it, so the person's list of
+          // these answers can show each later role it reached.
+          storedFactId: employerAnswerSourceId(row.task_id),
           prompt: row.prompt,
           answer: row.answer,
           options: JSON.parse(row.options_json) as string[],
@@ -2816,6 +2825,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     promoteAnswers: bulk.promoteAnswers,
     employerAnswers: bulk.employerAnswers,
     changeEmployerAnswer: bulk.changeEmployerAnswer,
+    undoEmployerAnswerChange: bulk.undoEmployerAnswerChange,
     undoBulk: bulk.undo,
   };
 }

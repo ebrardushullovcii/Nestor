@@ -119,6 +119,7 @@ function jsonArrayAfter(text: string, key: string): unknown[] {
 
 type Earlier = {
   priorRole?: { company: string; title: string };
+  storedFactId?: string;
   answer: string;
   withdrawnAt?: number;
   correctedAt?: number;
@@ -312,12 +313,19 @@ test("an answer kept to Rosa reaches Rosa's other roles only, follows the person
                 }[]
               ).find((entry) => entry.question === PROMPT)?.answer ?? null;
             given.push({ path, earlier, own });
-            const reuse =
-              own ??
-              earlier.find(
-                (entry) => entry.priorRole && entry.withdrawnAt === undefined,
-              )?.answer;
-            if (reuse) return call("type", { ref: input.ref, text: reuse });
+            const prior = earlier.find(
+              (entry) => entry.priorRole && entry.withdrawnAt === undefined,
+            );
+            const reuse = own ?? prior?.answer;
+            // Like the real model, it names the answer it used.
+            if (reuse)
+              return call("type", {
+                ref: input.ref,
+                text: reuse,
+                ...(own === null && prior?.storedFactId
+                  ? { storedFactId: prior.storedFactId }
+                  : {}),
+              });
             return call("finish", {
               reason: "Only the person knows this.",
               needsPerson: true,
@@ -496,7 +504,30 @@ test("an answer kept to Rosa reaches Rosa's other roles only, follows the person
       answer: "No",
       originalAnswer: "Yes",
       use: "withdrawn",
+      // Each later Rosa role whose form record names this answer, with what
+      // it actually sent: Yes before the correction, No after it.
+      laterRoles: [
+        {
+          title: "Platform Engineer",
+          answer: "Yes",
+          sentAt: expect.any(String) as unknown,
+        },
+        {
+          title: "Data Engineer",
+          answer: "No",
+          sentAt: expect.any(String) as unknown,
+        },
+      ],
+      changes: [
+        { answer: "No", use: "employer" },
+        { answer: "No", use: "withdrawn" },
+      ],
     });
+    // Meadow and Linden list no Rosa role.
+    for (const employer of ["Meadow Labs", "Linden Systems"])
+      expect(
+        memory().employerAnswers({ employer }).rows[0]!.laterRoles,
+      ).toEqual([]);
 
     // A second restart repeats no send and keeps every edit.
     service.stop();

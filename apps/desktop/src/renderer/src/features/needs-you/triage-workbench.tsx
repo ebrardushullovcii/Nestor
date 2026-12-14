@@ -155,7 +155,7 @@ export function TriageWorkbench(props: {
     const index = order.indexOf(key);
     return order[index + 1] ?? order[index - 1] ?? null;
   };
-  // Only ignore a second press where the removed button was. A different
+  // Only ignore a second press where the first one landed. A different
   // choice, an unrelated refresh and keyboard input are immediately usable.
   const lastPress = useRef<{
     card: Element;
@@ -170,7 +170,17 @@ export function TriageWorkbench(props: {
     }
     const previous = lastPress.current;
     const now = performance.now();
-    if (previous && !previous.card.isConnected && now - previous.at < CARD_SETTLE_MS) {
+    // The second press of a double press, where the first one was, while
+    // the cards settle: either a replacement card moved under the pointer,
+    // or the same card now answers for another role (a shared question
+    // whose one remaining employer is picked by itself once the first
+    // answer saves). Either way it was meant for the first press's answer.
+    if (
+      previous &&
+      now - previous.at < CARD_SETTLE_MS &&
+      (!previous.card.isConnected ||
+        (event.detail > 1 && button.getAttribute("role") !== "checkbox"))
+    ) {
       const { left, right, top, bottom } = previous.button;
       if (event.clientX >= left && event.clientX <= right &&
           event.clientY >= top && event.clientY <= bottom) return true;

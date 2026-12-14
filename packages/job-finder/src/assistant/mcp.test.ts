@@ -3,6 +3,7 @@ import {
   resetAiAccessState,
 } from "@nestor/ai-providers/access-state";
 import {
+  approveOriginalResumesForTests,
   openJobStore,
   createJobSitesStore,
   createProfileStore,
@@ -978,6 +979,162 @@ it("states per-kind Needs you totals and plainly says when no browser step is wa
       await mcp.close();
     }
   } finally {
+    store.close();
+  }
+});
+
+it("lets the assistant see, correct, withdraw and undo an answer kept for one employer, as the screens do", async () => {
+  const store = openJobStore(":memory:");
+  const applications = createApplicationStore(store);
+  const origin = "https://board.example.test";
+  const { added } = store.saveFoundJobs({
+    searchId: "search",
+    jobs: (
+      [
+        ["Rosa Software", "Backend Engineer"],
+        ["Rosa Software", "Platform Engineer"],
+      ] as const
+    ).map(([company, title], i) => ({
+      title,
+      company,
+      location: "Remote",
+      workModes: ["remote"],
+      url: `${origin}/rosa-software/jobs/${i}`,
+      applyUrl: null,
+      sourceId: "replica",
+      sourceLabel: "Replica",
+      sourceJobId: String(i),
+      postedAt: null,
+      salaryText: null,
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      seniority: null,
+      employmentType: null,
+      summary: null,
+      description: "Synthetic listing",
+    })),
+  });
+  approveOriginalResumesForTests(store, added);
+  applications.applyJobs({ selection: { ids: added } });
+  const [rosaA, rosaB] = added.map(() => applications.claimNext()!);
+  const asked = applications.needsYou.request({
+    applicationId: rosaA!.id,
+    attempt: rosaA!.attempt,
+    fieldKey: "prior",
+    kind: "question",
+    key: "prior",
+    scope: { siteOrigin: origin },
+    prompt: "Have you previously worked at this company?",
+    input: "boolean",
+    options: ["Yes", "No"],
+    answerScope: "employer",
+  });
+  if (asked.status !== "needs_you") throw new Error(asked.status);
+  applications.needsYou.answerGroup({
+    taskIds: [asked.task.id],
+    applicationIds: [rosaA!.id],
+    answerScope: "employer",
+    answer: "Yes",
+  });
+  const run = createNeedsYouCommandRunner(() => applications, {
+    retry: () => Promise.resolve(),
+    open: () => Promise.resolve(false),
+    check: () => Promise.resolve(false),
+  });
+  const ctx = context();
+  const recordChange = vi.fn<AssistantToolContext["session"]["recordChange"]>(
+    (input) =>
+      Promise.resolve({
+        receipt: AssistantChangeReceiptSchema.parse({
+          id: "receipt",
+          conversationId: "chat",
+          ...input,
+          createdAt: new Date().toISOString(),
+        }),
+        part: { type: "text", text: "Employer answer changed" },
+      }),
+  );
+  ctx.session.recordChange = recordChange;
+  const mcp = await connectAssistantMcp(needsYouCommandTools(run), ctx);
+  const tool = (name: string) => mcp.tools.find((entry) => entry.name === name)!;
+  try {
+    // The saved-answer library alone does not hold it; the employer list does.
+    expect(
+      SavedFormAnswersPageSchema.parse(
+        (await tool("list_form_answers").execute({}, ctx)).data,
+      ).total,
+    ).toBe(0);
+    const listed = await tool("list_employer_answers").execute({}, ctx);
+    expect(listed.summary).toMatch(/^1 answer kept for one employer/u);
+    expect(listed.data).toMatchObject({
+      rows: [
+        {
+          taskId: asked.task.id,
+          employer: "Rosa Software",
+          answer: "Yes",
+          use: "employer",
+        },
+      ],
+    });
+
+    const corrected = await tool("change_employer_answer").execute(
+      { taskId: asked.task.id, answer: "No" },
+      ctx,
+    );
+    expect(recordChange.mock.calls.at(-1)![0]).toMatchObject({
+      undoCommand: { name: "undo_employer_answer_change" },
+      entries: [
+        {
+          label: "Have you previously worked at this company?",
+          before: "Yes (every role at the employer)",
+          after: "No (every role at the employer)",
+        },
+      ],
+    });
+    // Apply's next Rosa form is told the corrected answer, as from the screen.
+    expect(
+      applications.needsYou.earlierEmployerAnswers(rosaB!.id, origin),
+    ).toMatchObject([{ answer: "No", correctedAt: expect.any(Number) as unknown }]);
+
+    await tool("change_employer_answer").execute(
+      { taskId: asked.task.id, use: "withdrawn" },
+      ctx,
+    );
+    expect(
+      applications.needsYou.earlierEmployerAnswers(rosaB!.id, origin),
+    ).toEqual([]);
+    const after = await tool("list_employer_answers").execute({}, ctx);
+    expect(after.summary).toMatch(/^0 answers .* 1 withdrawn/u);
+
+    // Undo of the correction keeps the later withdrawal; the withdrawal's
+    // own Undo restores the employer-wide answer.
+    const { undoId } = corrected.data as { undoId: number };
+    expect(await run("undo_employer_answer_change", { undoId })).toEqual({
+      changed: 0,
+      skipped: 2,
+    });
+    const withdrawUndo = recordChange.mock.calls.at(-1)![0].undoCommand!;
+    expect(
+      await run(
+        "undo_employer_answer_change",
+        withdrawUndo.input as { undoId: number },
+      ),
+    ).toEqual({ changed: 2, skipped: 0 });
+    expect(
+      applications.needsYou.earlierEmployerAnswers(rosaB!.id, origin),
+    ).toMatchObject([{ answer: "No" }]);
+    // It never undoes some other Needs you action.
+    const other = applications.needsYou.park({
+      taskIds: [asked.task.id],
+      parked: true,
+    });
+    if (other.undoId)
+      await expect(
+        run("undo_employer_answer_change", { undoId: other.undoId }),
+      ).rejects.toThrow("not for an answer kept to one employer");
+  } finally {
+    await mcp.close();
     store.close();
   }
 });

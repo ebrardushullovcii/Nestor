@@ -54,6 +54,8 @@ import {
   EFFECTIVE_EMPLOYER_SCOPE,
   EMPLOYER_ANSWER_EDIT_JOIN,
   KEPT_EMPLOYER_ANSWER,
+  employerAnswerSourceId,
+  linkedAnswerSourceId,
 } from "./employer-answer-edits";
 import { normalizeEmployerKey, strictEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
@@ -106,6 +108,7 @@ type Row = Record<string, SQLInputValue>;
 type UndoTable =
   | "application_facts_revision"
   | "employer_answer_edits"
+  | "employer_answer_history"
   | "needs_you"
   | "applications"
   | "application_needs_you"
@@ -117,6 +120,7 @@ type UndoTable =
 const KEYS: Record<UndoTable, readonly string[]> = {
   application_facts_revision: ["id"],
   employer_answer_edits: ["task_id"],
+  employer_answer_history: ["id"],
   needs_you: ["id"],
   applications: ["id"],
   application_needs_you: ["application_id", "field_key"],
@@ -134,6 +138,7 @@ const RESTORE_ORDER: Record<UndoTable, number> = {
   applications: 1,
   // After its question is back as the action found it.
   employer_answer_edits: 5,
+  employer_answer_history: 5,
   application_needs_you: 2,
   needs_you_drafts: 3,
   needs_you: 4,
@@ -259,6 +264,16 @@ function createJournal(store: JobStore) {
               item.before.resolved_at === null &&
               hasOpenTwin(item.before)),
         )
+      ) {
+        sql("DELETE FROM needs_you_bulk_undo WHERE id = ?").run(undoId);
+        return { changed: 0, skipped: items.length, tables };
+      }
+      // A change to an answer kept for one employer and its line in the
+      // change history go together: once a later change replaced it, the
+      // history keeps it as it happened.
+      if (
+        saved?.action === "employer_answer" &&
+        items.some((item) => !unchanged(item))
       ) {
         sql("DELETE FROM needs_you_bulk_undo WHERE id = ?").run(undoId);
         return { changed: 0, skipped: items.length, tables };
@@ -2072,25 +2087,60 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
   }
 
   function employerAnswerRoles(taskIds: readonly number[]) {
-    return sql(`SELECT DISTINCT n.task_id, a.id AS application_id, a.job_id,
-        a.submitted_at, j.title, j.company
+    return sql(`SELECT DISTINCT n.task_id, n.field_key, a.id AS application_id, a.job_id,
+        a.state, a.submitted_at, j.title, j.company
       FROM application_needs_you n JOIN applications a ON a.id = n.application_id
       JOIN jobs j ON j.id = a.job_id
       WHERE n.task_id IN (SELECT value FROM json_each(?))
       ORDER BY n.task_id, a.id`).all(JSON.stringify(taskIds)) as Array<{
       task_id: number;
+      field_key: string;
       application_id: number;
       job_id: number;
+      state: string;
       submitted_at: number | null;
       title: string;
       company: string;
     }>;
   }
 
+  /**
+   * Form record entries (the latest run's review card for each application)
+   * whose source is one of these IDs: what Apply entered from the answer.
+   * Only entries the run named this way count; nothing is matched by
+   * wording.
+   */
+  function recordedUses(sourceIds: readonly string[]) {
+    if (!sourceIds.length) return [];
+    return sql(`SELECT d.application_id, a.job_id, a.state, a.submitted_at,
+        j.title, j.company,
+        json_extract(x.value, '$.sourceId') AS source_id,
+        json_extract(x.value, '$.answer') AS answer
+      FROM application_details d
+      JOIN applications a ON a.id = d.application_id
+      JOIN jobs j ON j.id = a.job_id,
+      json_each(d.review_json, '$.answers') x
+      WHERE d.review_json IS NOT NULL
+        AND (d.review_json LIKE '%"employerAnswer.%' OR d.review_json LIKE '%"answerLibrary.%')
+        AND json_extract(x.value, '$.sourceId') IN (SELECT value FROM json_each(?))
+      ORDER BY COALESCE(a.submitted_at, a.updated_at), a.id`).all(
+      JSON.stringify(sourceIds),
+    ) as Array<{
+      application_id: number;
+      job_id: number;
+      state: string;
+      submitted_at: number | null;
+      title: string;
+      company: string;
+      source_id: string;
+      answer: string;
+    }>;
+  }
+
   function employerAnswers(
     input: NeedsYouTriageCommandInput<"list_employer_answers">,
   ): NeedsYouTriageCommandOutput<"list_employer_answers"> {
-    const { text } =
+    const { text, employer: employerFilter } =
       NEEDS_YOU_TRIAGE_COMMANDS.list_employer_answers.input.parse(input);
     const tasks = sql(`SELECT t.*, e.answer AS edit_answer, e.updated_at AS edited_at,
         ${EFFECTIVE_EMPLOYER_SCOPE} AS kept
@@ -2105,22 +2155,80 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         kept: "employer" | "role" | "withdrawn";
       }
     >;
+    const ids = tasks.map((task) => task.id);
     const roles = new Map<number, ReturnType<typeof employerAnswerRoles>>();
-    for (const role of employerAnswerRoles(tasks.map((task) => task.id)))
+    const linked = employerAnswerRoles(ids);
+    for (const role of linked)
       roles.set(role.task_id, [...(roles.get(role.task_id) ?? []), role]);
+    // Each role's own answered field, and this answer offered elsewhere.
+    const uses = recordedUses([
+      ...ids.map(employerAnswerSourceId),
+      ...linked.map((role) =>
+        linkedAnswerSourceId(role.application_id, role.field_key),
+      ),
+    ]);
+    const changes = new Map<
+      number,
+      Array<{ at: number; answer: string; use: EmployerAnswerUse }>
+    >();
+    for (const change of sql(`SELECT task_id, at, answer, use FROM employer_answer_history
+        WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY id`).all(
+      JSON.stringify(ids),
+    ) as Array<{
+      task_id: number;
+      at: number;
+      answer: string;
+      use: EmployerAnswerUse;
+    }>)
+      changes.set(change.task_id, [...(changes.get(change.task_id) ?? []), change]);
+    const sentAt = (role: { state: string; submitted_at: number | null }) =>
+      role.state === "submitted" && role.submitted_at !== null
+        ? toIso(role.submitted_at)
+        : null;
     const needle = text.toLowerCase();
+    const only = employerFilter ? normalizeEmployerKey(employerFilter) : null;
     const rows = tasks.flatMap((task) => {
-      const linked = roles.get(task.id) ?? [];
-      const employer = linked[0]?.company ?? "";
+      const given = roles.get(task.id) ?? [];
+      const employer = given[0]?.company ?? "";
+      if (only && normalizeEmployerKey(employer) !== only) return [];
       const parsed = deps.toTask(task);
+      const givenIds = new Set(given.map((role) => role.application_id));
+      const recorded = (applicationId: number, fieldKey: string) =>
+        uses.find(
+          (use) =>
+            use.application_id === applicationId &&
+            (use.source_id === linkedAnswerSourceId(applicationId, fieldKey) ||
+              use.source_id === employerAnswerSourceId(task.id)),
+        )?.answer ?? null;
+      const later = new Map<number, (typeof uses)[number]>();
+      for (const use of uses)
+        if (
+          use.source_id === employerAnswerSourceId(task.id) &&
+          !givenIds.has(use.application_id)
+        )
+          later.set(use.application_id, use);
       const row = {
         taskId: task.id,
         employer,
-        roles: linked.map((role) => ({
+        roles: given.map((role) => ({
           applicationId: role.application_id,
           jobId: role.job_id,
           title: role.title,
-          sentAt: role.submitted_at === null ? null : toIso(role.submitted_at),
+          sentAt: sentAt(role),
+          recordedAnswer: recorded(role.application_id, role.field_key),
+        })),
+        laterRoles: [...later.values()].map((use) => ({
+          applicationId: use.application_id,
+          jobId: use.job_id,
+          title: use.title,
+          company: use.company,
+          answer: use.answer,
+          sentAt: sentAt(use),
+        })),
+        changes: (changes.get(task.id) ?? []).map((change) => ({
+          at: toIso(change.at),
+          answer: change.answer,
+          use: change.use,
         })),
         prompt: task.prompt,
         input: parsed.input,
@@ -2137,6 +2245,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       return !needle ||
         [row.employer, row.prompt, row.answer, row.originalAnswer]
           .concat(row.roles.map((role) => role.title))
+          .concat(row.laterRoles.map((role) => role.title))
           .some((value) => value.toLowerCase().includes(needle))
         ? [row]
         : [];
@@ -2190,6 +2299,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         return { changed: false, undoId: null };
       const entry = journal.begin();
       entry.capture("employer_answer_edits", { task_id: task.id }, !current);
+      const at = Date.now();
       if (answer === null && scope === null)
         sql("DELETE FROM employer_answer_edits WHERE task_id = ?").run(task.id);
       else
@@ -2199,8 +2309,20 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           task.id,
           answer,
           scope,
-          Date.now(),
+          at,
         );
+      // The change in order, so the list can show what later forms had
+      // when. Undo takes it back with the edit.
+      const logged = Number(
+        sql(`INSERT INTO employer_answer_history (task_id, at, answer, use)
+          VALUES (?, ?, ?, ?)`).run(
+          task.id,
+          at,
+          answer ?? task.answer,
+          scope ?? (task.question_employer_key ? "employer" : "role"),
+        ).lastInsertRowid,
+      );
+      entry.capture("employer_answer_history", { id: logged }, true);
       deps.changed();
       return { changed: true, undoId: entry.finish("employer_answer") };
     });
@@ -2229,6 +2351,18 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     });
   }
 
+  /** Undo of one employer answer change, and of nothing else. */
+  function undoEmployerAnswerChange(undoId: number) {
+    const entry = sql("SELECT action FROM needs_you_bulk_undo WHERE id = ?").get(
+      undoId,
+    ) as { action: string } | undefined;
+    if (entry && entry.action !== "employer_answer")
+      throw new Error("That Undo is not for an answer kept to one employer.");
+    if (!entry) return { changed: 0, skipped: 0 };
+    const { changed, skipped } = undo({ undoId });
+    return { changed, skipped };
+  }
+
   return {
     triage,
     withEligibilityChoice,
@@ -2244,6 +2378,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     promoteAnswers,
     employerAnswers,
     changeEmployerAnswer,
+    undoEmployerAnswerChange,
     undo,
   };
 }
