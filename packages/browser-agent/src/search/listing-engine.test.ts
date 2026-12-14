@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   CandidateProfileSchema,
   DiscoveryPageReadError,
@@ -5048,6 +5048,8 @@ test.each([
     label: "Ashby board page",
     url: "https://jobs.ashbyhq.com/sample",
     employerPage: "https://jobs.ashbyhq.com/sample",
+    // The provider's embed mode for the sampled posting is tried too.
+    embedProbe: "https://jobs.ashbyhq.com/Sample/ash-1?embed=js",
     feed: {
       jobs: [
         {
@@ -5072,6 +5074,7 @@ test.each([
     label: "Greenhouse metadata",
     url: "https://boards.greenhouse.io/sample",
     employerPage: "https://boards-api.greenhouse.io/v1/boards/sample",
+    embedProbe: null,
     feed: {
       jobs: [
         {
@@ -5093,7 +5096,7 @@ test.each([
   },
 ])(
   "a failed $label keeps the working provider feed and records what the hosted pages answered",
-  async ({ url, employerPage, feed }) => {
+  async ({ url, employerPage, embedProbe, feed }) => {
     // Live 2026-12-14: PostHog's hosted Ashby board and postings answered 404
     // while its public posting API listed every current vacancy.
     const reads: string[] = [];
@@ -5116,8 +5119,9 @@ test.each([
     const sample = inventory.cards[0].url;
     // One feed, the failed employer page, one sampled hosted posting.
     expect(reads.filter((target) => target === employerPage)).toHaveLength(1);
-    expect(reads.at(-1)).toBe(sample);
-    expect(reads).toHaveLength(3);
+    expect(reads.slice(2)).toEqual(
+      embedProbe ? [sample, embedProbe] : [sample],
+    );
     for (const card of inventory.cards) {
       expect(card.listingText).toBeTruthy();
       // No employer name was read, so no provider facts claim one.
@@ -5160,5 +5164,230 @@ test("a provider feed whose hosted postings still load says so and keeps the emp
   expect(inventory.complete).toBe(true);
   expect(inventory.cards[0].text).toContain(
     `${url} answered HTTP 503; sampled posting page https://jobs.ashbyhq.com/sample/ash-1 loaded.`,
+  );
+});
+
+test("a board whose hosted pages are off links each posting's page and form in the provider's embed mode", async () => {
+  // Live 2026-12-14: PostHog's hosted Ashby board and postings answered 404;
+  // Ashby's embed mode served the posting, its form and the employer's name.
+  const url = "https://jobs.ashbyhq.com/sample";
+  const appData = (id: string) =>
+    `<script>window.__appData = ${JSON.stringify({
+      organization: {
+        name: "Sample Analytics",
+        customJobsPageUrl: "https://sample.example/careers",
+      },
+      posting: { id, title: "Product Engineer" },
+    })};</script>`;
+  const reads: string[] = [];
+  const inventory = await collectSource({
+    source: { id: "board", label: "Sample", url },
+    readPage: (target) => {
+      reads.push(target);
+      if (target.includes("posting-api"))
+        return Promise.resolve({
+          finalUrl: target,
+          html: JSON.stringify({
+            jobs: ["ash-1", "ash-2"].map((id) => ({
+              id,
+              title: ` Engineer ${id} `,
+              jobUrl: `https://jobs.ashbyhq.com/Sample/${id}`,
+              applyUrl: `https://jobs.ashbyhq.com/Sample/${id}/application`,
+              location: "Remote",
+              descriptionPlain: "Build product analytics features.",
+            })),
+          }),
+        });
+      if (target.endsWith("?embed=js"))
+        return Promise.resolve({ finalUrl: target, html: appData("ash-1") });
+      return Promise.reject(new DiscoveryPageReadError(404));
+    },
+  });
+  expect(inventory.complete).toBe(true);
+  expect(reads).toHaveLength(4);
+  expect(inventory.cards.map((card) => card.title)).toEqual([
+    "Engineer ash-1",
+    "Engineer ash-2",
+  ]);
+  for (const [index, card] of inventory.cards.entries()) {
+    const hosted = `https://jobs.ashbyhq.com/Sample/ash-${index + 1}`;
+    expect(card.url).toBe(`${hosted}?embed=js`);
+    expect(card.sourceJobId).toBe(`ash-${index + 1}`);
+    expect(card.providerFacts).toMatchObject({
+      company: "Sample Analytics",
+      applyUrl: `${hosted}/application?embed=js`,
+      facts: { employerPosting: { pageUrl: `${hosted}?embed=js` } },
+    });
+    expect(card.text).toContain(
+      `so this listing links there instead of its hosted page ${hosted}. The employer's own careers page, as the provider names it: https://sample.example/careers.`,
+    );
+  }
+  expect(inventory.notes.join(" ")).toContain(
+    "named the employer Sample Analytics; each listing links its page and application form there.",
+  );
+});
+
+test("an embed page for another posting does not stand in for the sampled one", async () => {
+  const url = "https://jobs.ashbyhq.com/sample";
+  const inventory = await collectSource({
+    source: { id: "board", label: "Sample", url },
+    readPage: (target) =>
+      target.includes("posting-api")
+        ? Promise.resolve({
+            finalUrl: target,
+            html: JSON.stringify({
+              jobs: [
+                {
+                  id: "ash-1",
+                  title: "Engineer",
+                  jobUrl: "https://jobs.ashbyhq.com/Sample/ash-1",
+                  descriptionPlain: "Build features.",
+                },
+              ],
+            }),
+          })
+        : target.endsWith("?embed=js")
+          ? Promise.resolve({
+              finalUrl: target,
+              html: `<script>window.__appData = {"organization":{"name":"Other"},"posting":null};</script>`,
+            })
+          : Promise.reject(new DiscoveryPageReadError(404)),
+  });
+  expect(inventory.cards[0].providerFacts).toBeUndefined();
+  expect(inventory.cards[0].text).toContain(
+    "This listing was read from the provider's public job feed.",
+  );
+});
+
+describe("a careers page's own declared feed", () => {
+  const page = (feedHref: string) =>
+    `<html><head><title>Jobs</title><link rel="alternate" type="application/atom+xml" title="Jobs feed" href="${feedHref}"></head><body><main><h1>Working here</h1><p>Read about us.</p><form><input type="email" name="email"><button>Notify me</button></form></main></body></html>`;
+  const atom = (alternate: string, entries: string) =>
+    `<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><link href="https://synthetic.example/feed/jobs.xml" rel="self" type="application/atom+xml" /><link href="${alternate}" rel="alternate" type="text/html" /><title>Jobs</title>${entries}</feed>`;
+  const reader =
+    (pages: Record<string, string>) =>
+    (target: string): Promise<{ html: string; finalUrl: string }> =>
+      target in pages
+        ? Promise.resolve({ html: pages[target], finalUrl: target })
+        : Promise.reject(new DiscoveryPageReadError(404));
+  const source = {
+    id: "careers",
+    label: "Synthetic",
+    url: "https://synthetic.example/jobs/",
+  };
+
+  test("an empty feed that names the page confirms there are no openings", async () => {
+    // Live 2026-12-14: 37signals' jobs page links its own empty Atom feed.
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("/feed/jobs.xml"),
+        "https://synthetic.example/feed/jobs.xml": atom(
+          "https://synthetic.example/jobs",
+          "",
+        ),
+      }),
+    });
+    expect(inventory).toMatchObject({
+      complete: true,
+      emptyConfirmed: true,
+      requiresBrowser: false,
+      cards: [],
+    });
+    expect(inventory.notes.join(" ")).toContain(
+      "https://synthetic.example/feed/jobs.xml, the feed https://synthetic.example/jobs/ publishes of itself, lists no openings.",
+    );
+  });
+
+  test.each([
+    atom(source.url, "").replace("</feed>", ""),
+    atom(source.url, "<entry><title>Engineer</title></entry>"),
+    atom(source.url, "<entry><title>&#99999999;</title></entry>"),
+    `<rss><channel><link>${source.url}</link><item/></channel></rss>`,
+  ])("a truncated or unreadable list never proves a page empty (%#)", async (body) => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("/feed/jobs.xml"),
+        "https://synthetic.example/feed/jobs.xml": body,
+      }),
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.requiresBrowser).toBe(true);
+    expect(inventory.emptyConfirmed).toBeUndefined();
+  });
+
+  test("a feed of another page proves nothing about this one", async () => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("/feed/blog.xml"),
+        "https://synthetic.example/feed/blog.xml": atom(
+          "https://synthetic.example/blog",
+          "",
+        ),
+      }),
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.emptyConfirmed).toBeUndefined();
+  });
+
+  test("an unreadable declared feed is reported and proves nothing", async () => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({ [source.url]: page("/feed/jobs.xml") }),
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.notes.join(" ")).toContain(
+      "The feed https://synthetic.example/feed/jobs.xml that https://synthetic.example/jobs/ declares could not be read (HTTP 404).",
+    );
+  });
+
+  test("feed entries become listings, and the page still needs its own read", async () => {
+    const inventory = await collectSource({
+      source,
+      readPage: reader({
+        [source.url]: page("https://synthetic.example/feed/jobs.xml"),
+        "https://synthetic.example/feed/jobs.xml": atom(
+          "https://synthetic.example/jobs/",
+          `<entry><title>Data &amp; Platform Engineer</title><link rel="alternate" href="https://synthetic.example/jobs/data-platform"/><published>2026-12-01T10:00:00Z</published><summary type="html">&lt;p&gt;Remote, Europe.&lt;/p&gt;</summary></entry>`,
+        ),
+      }),
+    });
+    expect(inventory.cards).toEqual([
+      expect.objectContaining({
+        url: "https://synthetic.example/jobs/data-platform",
+        title: "Data & Platform Engineer",
+        text: "Data & Platform Engineer\nRemote, Europe.",
+        postedAt: "2026-12-01T10:00:00.000Z",
+      }),
+    ]);
+    expect(inventory.complete).toBe(false);
+    expect(inventory.requiresBrowser).toBe(true);
+  });
+});
+
+test("a provider feed the site rate limits is reported and tried again, not read as an empty board", async () => {
+  const url = "https://synthetic.wd1.myworkdayjobs.com/en-US/Careers";
+  const inventory = await collectSource({
+    source: { id: "wd", label: "Synthetic", url },
+    readPage: (target, options) =>
+      options.jsonQuery
+        ? Promise.reject(
+            new DiscoveryPageReadError(429, target, {
+              rateLimited: true,
+              retryAfterMs: 30_000,
+            }),
+          )
+        : Promise.resolve({
+            finalUrl: target,
+            html: "<html><body><div id='root'></div><script src='/app.js'></script></body></html>",
+          }),
+  });
+  expect(inventory.complete).toBe(false);
+  expect(inventory.cutShort).toBe(true);
+  expect(inventory.requiresBrowser).toBe(true);
+  expect(inventory.notes[0]).toBe(
+    `The provider's public job feed for ${url} could not be read (HTTP 429: the site asked us to slow down and wait 30 s); the board page was read instead.`,
   );
 });

@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { DiscoveryPageReadError } from "@nestor/contracts";
 import { collectSource, readListings } from "./listing-engine";
 import { collectAtsFeed, readAtsListing } from "./ats-public-feed";
 const client = {
@@ -119,6 +120,10 @@ test("public widget merges locations by vacancy and supplies full requirements w
   expect(inventory.cards).toHaveLength(1);
   expect(inventory.complete).toBe(false);
   expect(inventory.requiresBrowser).toBe(true);
+  // The paginated list answered without listings, so the widget was read.
+  expect(inventory.notes[0]).toBe(
+    "The provider's paginated job list https://apply.workable.com/api/v3/accounts/synthetic/jobs could not be read (The public provider feed did not return its listings); its unpaginated list https://apply.workable.com/api/v1/widget/accounts/synthetic was read instead.",
+  );
   expect(inventory.notes.join(" ")).toContain("did not report a total");
   expect(inventory.cards[0].locationHint).toContain("Germany");
   expect(inventory.cards[0].locationHint).toContain("United Kingdom");
@@ -132,7 +137,167 @@ test("public widget merges locations by vacancy and supplies full requirements w
     "Complete requirement: SQL and Python",
   );
   expect(read.jobs[0].description).toContain("Flexible hours");
-  expect(readPage).toHaveBeenCalledTimes(2);
+  expect(readPage).toHaveBeenCalledTimes(3);
+});
+
+test("Workable's paginated list reads every vacancy once with all its locations and proves coverage", async () => {
+  // Live 2026-12-14: Runware's widget repeated 28 vacancies across 48
+  // location rows with no total; the paginated list reports 28 and pages by token.
+  const source = {
+    id: "wk",
+    label: "Synthetic studio",
+    url: "https://apply.workable.com/synthetic",
+  };
+  const pages: Record<string, unknown> = {
+    "": {
+      total: 3,
+      nextPage: "t2",
+      results: [
+        {
+          shortcode: "AAA",
+          title: "Data Analyst",
+          type: "full",
+          workplace: "remote",
+          department: ["Data"],
+          published: "2026-12-10T00:00:00.000Z",
+          locations: [
+            { city: "Berlin", region: "Berlin", country: "Germany" },
+            { city: "London", country: "United Kingdom" },
+          ],
+        },
+        {
+          shortcode: "BBB",
+          title: "Platform Engineer",
+          type: "contract",
+          workplace: "hybrid",
+          locations: [{ country: "Spain" }],
+        },
+      ],
+    },
+    t2: {
+      total: 3,
+      results: [
+        {
+          shortcode: "CCC",
+          title: "Designer",
+          workplace: "on_site",
+          location: { city: "Paris", country: "France" },
+        },
+      ],
+    },
+  };
+  const readPage = vi.fn(
+    (url: string, options: { jsonQuery?: Record<string, unknown> }) => {
+      if (url.endsWith("/api/v1/accounts/synthetic"))
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({ name: "Synthetic Studio" }),
+        });
+      expect(url).toBe(
+        "https://apply.workable.com/api/v3/accounts/synthetic/jobs",
+      );
+      return Promise.resolve({
+        finalUrl: url,
+        html: JSON.stringify(
+          pages[
+            typeof options.jsonQuery?.token === "string"
+              ? options.jsonQuery.token
+              : ""
+          ],
+        ),
+      });
+    },
+  );
+  const inventory = await collectSource({ source, readPage });
+  expect(inventory).toMatchObject({
+    provider: "workable",
+    complete: true,
+    requiresBrowser: false,
+    pagesRead: 3,
+  });
+  expect(readPage.mock.calls.map(([, options]) => options.jsonQuery)).toEqual([
+    {},
+    undefined,
+    { token: "t2" },
+  ]);
+  expect(inventory.cards).toEqual([
+    expect.objectContaining({
+      url: "https://apply.workable.com/synthetic/j/AAA",
+      title: "Data Analyst",
+      companyHint: "Synthetic Studio",
+      sourceJobId: "AAA",
+      locationHint: "Berlin, Germany; London, United Kingdom",
+      text: "Data Analyst\nBerlin, Germany; London, United Kingdom\nFull-time\nRemote\nData",
+      postedAt: "2026-12-10T00:00:00.000Z",
+    }),
+    expect.objectContaining({
+      title: "Platform Engineer",
+      text: "Platform Engineer\nSpain\nContract\nHybrid",
+    }),
+    expect.objectContaining({
+      title: "Designer",
+      locationHint: "Paris, France",
+    }),
+  ]);
+  expect(inventory.notes).toEqual([
+    "3 distinct listings collected from 3 public provider pages; 3 reported by the site; all reported listings covered.",
+  ]);
+});
+
+test("a Workable list that stops paging before its total stays incomplete", async () => {
+  const inventory = await collectAtsFeed({
+    source: {
+      id: "wk",
+      label: "S",
+      url: "https://apply.workable.com/synthetic",
+    },
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: JSON.stringify(
+          url.includes("/v1/accounts/")
+            ? { name: "S" }
+            : {
+                total: 2,
+                results: [{ shortcode: "AAA", title: "Analyst" }],
+              },
+        ),
+      }),
+  });
+  expect(inventory?.complete).toBe(false);
+  expect(inventory?.notes.join(" ")).toContain(
+    "The provider offered no further page after 1 of 2 reported listings.",
+  );
+});
+
+test("a provider page that fails after the first keeps every listing already read and asks for another try", async () => {
+  const inventory = await collectAtsFeed({
+    source: {
+      id: "bounded",
+      label: "Synthetic",
+      url: "https://synthetic.wd1.myworkdayjobs.com/Careers",
+    },
+    readPage: (url, options) =>
+      Number(options.jsonQuery?.offset) > 0
+        ? Promise.reject(
+            new DiscoveryPageReadError(429, url, { rateLimited: true }),
+          )
+        : Promise.resolve({
+            finalUrl: url,
+            html: JSON.stringify({
+              total: 4,
+              jobPostings: [
+                { title: "Engineer a", externalPath: "/job/Engineer_a" },
+                { title: "Engineer b", externalPath: "/job/Engineer_b" },
+              ],
+            }),
+          }),
+  });
+  expect(inventory?.cards).toHaveLength(2);
+  expect(inventory).toMatchObject({ complete: false, cutShort: true });
+  expect(inventory?.notes.join(" ")).toContain(
+    "Provider page 2 could not be read (HTTP 429: the site asked us to slow down); the listings from the 1 page already read are kept.",
+  );
 });
 
 test("a provider total larger than its repeated page remains incomplete", async () => {

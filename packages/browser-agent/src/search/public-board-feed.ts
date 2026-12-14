@@ -1,5 +1,4 @@
 import {
-  DiscoveryPageReadError,
   type IndexPageLog,
   type ListingCard,
   type ListingSearchReader,
@@ -15,6 +14,7 @@ import {
   isActiveOpeningsAtsFeedUrl,
   isActiveOpeningsAtsPostingUrl,
   readAtsPostingDetail,
+  readFailure,
   type StructuredAtsPosting,
 } from "./ats-public-feed";
 import { postingUrlKey } from "./known-listings";
@@ -47,6 +47,18 @@ interface PublicBoardRule {
     apiUrl: string;
     boardMode: "single" | "board_list";
   } | null;
+  /**
+   * The provider's embed mode: the posting page and form an employer places
+   * on its own site, served even when the hosted board is turned off.
+   */
+  embedded?: {
+    url(hostedUrl: string): string;
+    /** The employer facts the embedded page carries for this posting. */
+    read(
+      html: string,
+      postingId: string,
+    ): { company: string; careersPage: string | null } | null;
+  };
 }
 
 /** Provider protocols live here; orchestration never contains individual board rules. */
@@ -206,8 +218,60 @@ const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
         boardMode: "board_list",
       };
     },
+    embedded: {
+      // Ashby's embed script loads `<posting>?embed=js` into the employer's page.
+      url(hostedUrl) {
+        const url = new URL(hostedUrl);
+        url.searchParams.set("embed", "js");
+        return url.href;
+      },
+      read(html, postingId) {
+        const data = object(scriptJson(html, "window.__appData"));
+        const posting = object(data.posting);
+        const organization = object(data.organization);
+        const company = string(organization.name).trim();
+        if (string(posting.id) !== postingId || !company) return null;
+        const careersPage = URL.parse(string(organization.customJobsPageUrl));
+        return {
+          company,
+          careersPage:
+            careersPage &&
+            (careersPage.protocol === "https:" ||
+              careersPage.protocol === "http:")
+              ? careersPage.href
+              : null,
+        };
+      },
+    },
   },
 ];
+
+/** The object literal a page script assigns to `name`, or null. */
+function scriptJson(html: string, name: string): unknown {
+  const at = html.indexOf(name);
+  if (at < 0) return null;
+  const start = html.indexOf("{", at + name.length);
+  if (start < 0 || !/^\s*=\s*$/u.test(html.slice(at + name.length, start)))
+    return null;
+  let depth = 0,
+    quoted = false;
+  for (let index = start; index < html.length; index++) {
+    const char = html[index];
+    if (quoted) {
+      if (char === "\\") index++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) {
+      try {
+        return JSON.parse(html.slice(start, index + 1));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
 
 function decodePathSegment(segment: string): string | null {
   try {
@@ -905,13 +969,6 @@ function extractEmployerFromTitle(rawTitle: string): string {
   return firstLine.replace(/\s*(?:[|–-]\s*)?(?:Jobs|Careers)\s*$/iu, "").trim();
 }
 
-const readOutcome = (error: unknown): string =>
-  error instanceof DiscoveryPageReadError
-    ? `HTTP ${error.status}`
-    : error instanceof Error && error.message
-      ? error.message.replace(/\.+$/u, "")
-      : "unreadable";
-
 /**
  * The employer name is optional evidence. A hosted board or metadata page
  * that fails must not discard listings its working public feed returned.
@@ -941,32 +998,57 @@ async function readFeedEmployer(
     return {
       company: "",
       companyEvidence: "",
-      unavailable: { url, outcome: readOutcome(error) },
+      unavailable: { url, outcome: readFailure(error) },
     };
   }
 }
 
 /**
  * When the provider's own page for this board failed, read one hosted posting
- * page so each card carries what the hosted pages answered, not a guess.
+ * page so each card carries what the hosted pages answered, not a guess. If
+ * that page fails too, the provider's embed mode for the same posting is the
+ * working page and form, and it names the employer.
  */
 async function hostedPageEvidence(
   input: ListingSearchReader,
   unavailable: { url: string; outcome: string },
-  postingUrl: string,
+  rule: PublicBoardRule,
+  sample: { url: string; id: string },
 ) {
   let posting = "loaded";
+  let embedded: {
+    company: string;
+    careersPage: string | null;
+    url: string;
+  } | null = null;
   try {
-    await input.readPage(postingUrl, { signal: input.signal });
+    await input.readPage(sample.url, { signal: input.signal });
   } catch (error) {
     input.signal?.throwIfAborted();
-    posting = `answered ${readOutcome(error)}`;
+    posting = `answered ${readFailure(error)}`;
+    if (rule.embedded && sample.id) {
+      const url = rule.embedded.url(sample.url);
+      try {
+        const page = await input.readPage(url, { signal: input.signal });
+        const facts = rule.embedded.read(page.html, sample.id);
+        if (facts) embedded = { ...facts, url };
+      } catch {
+        input.signal?.throwIfAborted();
+      }
+    }
   }
+  const careers = embedded?.careersPage
+    ? ` The employer's own careers page, as the provider names it: ${embedded.careersPage}.`
+    : "";
   // No clock in card text: it keys screening and stored card evidence, so the
   // same observation on a later search must not look like a changed card.
   return {
-    card: `Provider hosted page check when this listing was collected: ${unavailable.url} answered ${unavailable.outcome}; sampled posting page ${postingUrl} ${posting}. This listing was read from the provider's public job feed.`,
-    note: `The provider page ${unavailable.url} answered ${unavailable.outcome}, so the employer name was not read from it; listings were read from the public job feed. A sampled hosted posting page ${postingUrl} ${posting}.`,
+    embedded,
+    card: (cardUrl: string) =>
+      embedded && rule.embedded
+        ? `Provider hosted page check when this listing was collected: ${unavailable.url} answered ${unavailable.outcome}; sampled posting page ${sample.url} ${posting}. The provider serves this board's postings and application forms in its embed mode, so this listing links there instead of its hosted page ${cardUrl}.${careers}`
+        : `Provider hosted page check when this listing was collected: ${unavailable.url} answered ${unavailable.outcome}; sampled posting page ${sample.url} ${posting}. This listing was read from the provider's public job feed.`,
+    note: `The provider page ${unavailable.url} answered ${unavailable.outcome}, so the employer name was not read from it; listings were read from the public job feed. A sampled hosted posting page ${sample.url} ${posting}.${embedded ? ` The provider's embed mode served that posting at ${embedded.url} and named the employer ${embedded.company}; each listing links its page and application form there.${careers}` : ""}`,
   };
 }
 
@@ -1127,7 +1209,7 @@ function feedCards(
     .map((row) => {
       const job = object(row),
         categories = object(job.categories);
-      const title = string(job.title) || string(job.text);
+      const title = (string(job.title) || string(job.text)).trim();
       const url = feedRowUrl(job);
       const { jobLocations, locationDetails, locationHint, offices } =
         extractPostingLocations(job);
@@ -1342,18 +1424,29 @@ export async function collectPublicFeed(
         );
         pagesRead++;
         const sample = rows
-          .filter((row) => object(row).isListed !== false)
-          .map((row) => feedRowUrl(object(row)))
-          .find((url) => /^https?:/u.test(url));
+          .map(object)
+          .filter((row) => row.isListed !== false)
+          .map((row) => ({
+            url: feedRowUrl(row),
+            id:
+              typeof row.id === "string" || typeof row.id === "number"
+                ? String(row.id)
+                : "",
+          }))
+          .find(({ url }) => /^https?:/u.test(url));
         if (employer.unavailable && sample) {
           hostedPages = await hostedPageEvidence(
             input,
             employer.unavailable,
+            feed,
             sample,
           );
-          pagesRead++;
+          pagesRead += hostedPages.embedded ? 2 : 1;
+          if (hostedPages.embedded)
+            employer = { ...employer, company: hostedPages.embedded.company };
         }
       }
+      const embed = hostedPages?.embedded ? feed.embedded : undefined;
       const pageCards = employer
         ? feedCards(
             rows,
@@ -1361,11 +1454,37 @@ export async function collectPublicFeed(
             employer,
             feed.listsOnlyActiveOpenings,
             feed.provider,
-          ).map((card) =>
-            hostedPages
-              ? { ...card, text: `${card.text}\n${hostedPages.card}` }
-              : card,
-          )
+          ).map((card) => {
+            if (!hostedPages) return card;
+            const text = `${card.text}\n${hostedPages.card(card.url)}`;
+            if (!embed) return { ...card, text };
+            // The hosted page answers 404; the embed page is the posting a
+            // person can open. Saved jobs still match by the provider's id.
+            const url = embed.url(card.url);
+            const facts = card.providerFacts?.facts;
+            const posting = facts?.employerPosting;
+            return {
+              ...card,
+              url,
+              text,
+              ...(card.providerFacts
+                ? {
+                    providerFacts: {
+                      ...card.providerFacts,
+                      applyUrl: embed.url(
+                        card.providerFacts.applyUrl ?? card.url,
+                      ),
+                      facts: {
+                        ...facts,
+                        ...(posting && typeof posting === "object"
+                          ? { employerPosting: { ...posting, pageUrl: url } }
+                          : {}),
+                      },
+                    },
+                  }
+                : {}),
+            };
+          })
         : [];
       const freshRaw = pageCards.filter((card) => !seenInRun.has(card.url));
       if (pageCards.length && !freshRaw.length) {
