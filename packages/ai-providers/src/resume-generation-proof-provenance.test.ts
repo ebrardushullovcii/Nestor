@@ -211,7 +211,7 @@ describe("resume generation proof-bank employer provenance", () => {
           "consistent resume voice in the summary, bullets and targeted edits",
         );
         expect(prompt).toContain(
-          "‘build’ for ongoing work and ‘built’ for a completed project",
+          "‘build’ for ongoing work and past tense (‘Built’, ‘Shipped’, ‘Reduced’, ‘Cut’) for every completed build, project, or deliverable with achieved metrics",
         );
       }
     }
