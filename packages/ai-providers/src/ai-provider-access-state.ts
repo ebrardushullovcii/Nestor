@@ -7,6 +7,7 @@ import {
   AiRoutingStageSchema,
   type AiRoutingStage,
 } from "@nestor/contracts";
+import { modelAuthorization } from "./model-request-identity";
 import type {
   ResolvedAiRouteConfig,
   StageRoutedClientResolution,
@@ -467,9 +468,7 @@ export function modelCredentialId(
 
 function routeAccount(route: ResolvedAiRouteConfig): string | null {
   return route.apiKey
-    ? modelCredentialId(route.baseUrl, {
-        Authorization: `Bearer ${route.apiKey}`,
-      })
+    ? modelCredentialId(route.baseUrl, modelAuthorization(route.apiKey))
     : null;
 }
 

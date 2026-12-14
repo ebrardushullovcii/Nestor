@@ -1203,7 +1203,7 @@ describe("buildDeterministicResumeProfileExtraction", () => {
           "Tools",
           "Docker, Kafka, PostgreSQL",
           "Soft Skills",
-          "Collaboration, Incident communication",
+          "Collaboration, Incident communication, Stakeholder alignment Mentoring",
         ].join("\n"),
       },
       "deterministic",
@@ -1224,6 +1224,8 @@ describe("buildDeterministicResumeProfileExtraction", () => {
     expect(standaloneExtraction.skillGroups.softSkills).toEqual([
       "Collaboration",
       "Incident communication",
+      "Stakeholder alignment",
+      "Mentoring",
     ]);
   });
 

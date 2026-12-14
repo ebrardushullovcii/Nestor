@@ -184,6 +184,29 @@ function repairWrappedSkills(text: string): string {
   );
 }
 
+// PDF columns can flatten to single spaces. Split adjacent entries only when
+// doing so accounts for the entire text, including any multi-word skill.
+const skillPhrases = [...knownSoftSkillPhrases, ...knownSkillPhrases].sort(
+  (left, right) => right.length - left.length,
+);
+
+function splitFlattenedSkills(entry: string): string[] | null {
+  if (!entry.includes(" ")) return null;
+  const parts: string[] = [];
+  let remaining = entry.toLowerCase();
+  while (remaining) {
+    const match = skillPhrases.find(
+      (skill) =>
+        remaining === skill.toLowerCase() ||
+        remaining.startsWith(skill.toLowerCase() + " "),
+    );
+    if (!match) return null;
+    parts.push(match);
+    remaining = remaining.slice(match.length).trimStart();
+  }
+  return parts.length > 1 ? parts : null;
+}
+
 function splitSkillLine(line: string): string[] {
   line = stripInlineSkillCategory(line);
   // Remove complete spoken-language entries before parentheses are expanded;
@@ -201,6 +224,8 @@ function splitSkillLine(line: string): string[] {
 
   return uniqueStrings(
     rawEntries.flatMap((entry) => {
+      const flattened = splitFlattenedSkills(entry);
+      if (flattened) return flattened;
       const isListItem =
         entry.split(/\s+/).length <= 4 &&
         !/\b(?:and|or|with|in|using|including)\b/i.test(entry) &&
