@@ -2589,6 +2589,62 @@ describe("legacy state startup reconciliation", () => {
     });
   });
 
+  it("persists optional exact speedLimits across reopen and clears back to null cleanly", () => {
+    withFile((file) => {
+      const first = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(first);
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: null,
+          applyAtOnce: null,
+          waitingPages: null,
+        });
+
+        prefs.settings.patch({
+          fields: {
+            "speedLimits.searchPages": 7,
+            "speedLimits.applyAtOnce": 12,
+            "speedLimits.waitingPages": 0,
+          },
+          lists: {},
+        });
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: 7,
+          applyAtOnce: 12,
+          waitingPages: 0,
+        });
+      } finally {
+        first.close();
+      }
+
+      const reopened = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(reopened);
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: 7,
+          applyAtOnce: 12,
+          waitingPages: 0,
+        });
+
+        prefs.settings.patch({
+          fields: {
+            "speedLimits.searchPages": null,
+            "speedLimits.applyAtOnce": null,
+            "speedLimits.waitingPages": null,
+          },
+          lists: {},
+        });
+        expect(prefs.settings.read().speedLimits).toEqual({
+          searchPages: null,
+          applyAtOnce: null,
+          waitingPages: null,
+        });
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
   it("upgrades pre-PR-G1 listing triggers to guard shortlisted/resume/applied and open applications and reconciles stuck fit_stale back to 0 on startup", () => {
     withFile((file) => {
       const initial = openJobStore(file);

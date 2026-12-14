@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Gauge, X } from "lucide-react";
-import { speedLevelOf } from "@nestor/contracts";
+import { hasCustomSpeedLimits, speedLevelOf } from "@nestor/contracts";
 import { JOB_FINDER_ROUTE_PATHS } from "../lib/job-finder-route-hrefs";
 import {
   Tooltip,
@@ -116,7 +116,8 @@ export function SpeedTip({ collapsed = false }: { collapsed?: boolean }) {
             !live ||
             tipSeen() ||
             !isStrongComputer(device) ||
-            speedLevelOf(settings) !== "standard"
+            speedLevelOf(settings) !== "standard" ||
+            hasCustomSpeedLimits(settings)
           )
             return;
           const searched =

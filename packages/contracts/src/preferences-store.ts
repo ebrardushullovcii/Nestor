@@ -10,6 +10,7 @@ import {
   AiJobSearchBehaviorSchema,
   AiApplyingBehaviorSchema,
 } from "./workspace";
+import { SpeedCustomLimitsSchema } from "./speed-schema";
 import { BrowserAgentPermissionsSchema } from "./browser-permissions";
 import { prefixFieldShape } from "./profile-store";
 
@@ -82,7 +83,9 @@ export const SettingsFieldsSchema = z
       applicationCrm: true,
       coverLetter: true,
       aiBehavior: true,
+      speedLimits: true,
     }).shape,
+    ...prefixFieldShape("speedLimits", SpeedCustomLimitsSchema.shape),
     ...prefixFieldShape("coverLetter", CoverLetterPreferenceSchema.shape),
     ...prefixFieldShape(
       "aiBehavior.profileAssistant",

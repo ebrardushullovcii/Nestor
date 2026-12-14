@@ -21,7 +21,11 @@ test("an in-flight freeze completes before a wake and its following browser read
   const lifecycle = new TabLifecycle();
   const freeze = lifecycle.setFrozen(contents, true);
   const wake = lifecycle.setFrozen(contents, false);
-  await vi.waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() =>
+    expect(sendCommand).toHaveBeenCalledWith("Page.setWebLifecycleState", {
+      state: "frozen",
+    }),
+  );
   finishFreeze();
   await Promise.all([freeze, wake]);
   expect(
@@ -29,6 +33,26 @@ test("an in-flight freeze completes before a wake and its following browser read
       .filter((call) => call[0] === "Page.setWebLifecycleState")
       .map((call) => call[1].state),
   ).toEqual(["frozen", "active"]);
+});
+
+test("freezing collects unreachable garbage first and still freezes if GC is rejected", async () => {
+  const sendCommand = vi.fn((method: string) =>
+    method === "HeapProfiler.collectGarbage"
+      ? Promise.reject(new Error("GC unavailable"))
+      : Promise.resolve(),
+  );
+  const contents = {
+    id: 2,
+    isDestroyed: () => false,
+    debugger: { isAttached: () => true, sendCommand },
+  } as unknown as WebContents;
+  const lifecycle = new TabLifecycle();
+  await lifecycle.setFrozen(contents, true);
+  expect(sendCommand.mock.calls.map((call) => call[0])).toEqual([
+    "Emulation.setFocusEmulationEnabled",
+    "HeapProfiler.collectGarbage",
+    "Page.setWebLifecycleState",
+  ]);
 });
 
 test("destroyed pages never receive deferred lifecycle commands", async () => {

@@ -29,6 +29,22 @@ export class TabLifecycle {
             "Emulation.setFocusEmulationEnabled",
             { enabled: false },
           );
+          // Collect unreachable V8/Blink garbage before freezing so idle
+          // waiting forms do not pin transient script heaps in RAM. Live DOM,
+          // answers, and uploaded files stay untouched. Skip if already waking.
+          if (!contents.isDestroyed() && current.requested === requested) {
+            let gcTimer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              contents.debugger
+                .sendCommand("HeapProfiler.collectGarbage")
+                .catch(() => undefined),
+              new Promise<void>((resolve) => {
+                gcTimer = setTimeout(resolve, 500);
+                gcTimer.unref?.();
+              }),
+            ]).finally(() => clearTimeout(gcTimer));
+          }
+          if (contents.isDestroyed()) return;
         }
         await contents.debugger.sendCommand("Page.setWebLifecycleState", {
           state: requested ? "frozen" : "active",

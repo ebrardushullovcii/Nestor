@@ -11,8 +11,11 @@ import {
   UpdateAiBehaviorInputSchema,
   UpdateApplicationDefaultsInputSchema,
   UpdateWorkspaceBehaviorInputSchema,
+  MEMORY_PER_PAGE_MB,
   SPEED_LEVELS,
-  speedLevelOf,
+  SPEED_LIMIT_BOUNDS,
+  hasCustomSpeedLimits,
+  resolveSpeedLimits,
   speedLevelValues,
   collapsesSideMenuWithAssistant,
   writesResumesOnShortlist,
@@ -41,6 +44,10 @@ const SETTINGS_LABELS: Record<string, string> = {
     "Collapse the side menu while the assistant is open",
   writeResumesOnShortlist: "Write resumes when I shortlist",
   speedLevel: "Speed",
+  speedLimits: "Custom speed limits",
+  "speedLimits.searchPages": "Search pages at once",
+  "speedLimits.applyAtOnce": "Applications at once",
+  "speedLimits.waitingPages": "Waiting tabs kept open",
   tailoringMode: "Resume level",
   searchSelectivity: "Search selectivity",
 };
@@ -56,7 +63,7 @@ async function recordSettingsChange(
   summary: string,
 ): Promise<{ parts: AssistantMessagePart[]; receiptId: string | null }> {
   const labelFor = (path: readonly string[]) =>
-    SETTINGS_LABELS[path[0] ?? ""] ?? null;
+    SETTINGS_LABELS[path.join(".")] ?? SETTINGS_LABELS[path[0] ?? ""] ?? null;
   const entries = [
     ...diffValues(before.settings, after.settings, { labelFor }).map(
       (entry) => ({
@@ -122,8 +129,10 @@ export const readSettingsTool = defineTool({
         ),
         writeResumesOnShortlist: writesResumesOnShortlist(snapshot.settings),
         speed: {
-          level: speedLevelOf(snapshot.settings),
-          ...SPEED_LEVELS[speedLevelOf(snapshot.settings)],
+          ...resolveSpeedLimits(snapshot.settings),
+          ...(hasCustomSpeedLimits(snapshot.settings)
+            ? { customLimits: snapshot.settings.speedLimits }
+            : {}),
         },
         activityPaused: snapshot.activityControl.paused ?? false,
         templates: snapshot.availableResumeTemplates.map((template) => ({
@@ -280,8 +289,33 @@ export const updateWorkspaceBehaviorTool = defineTool({
     ),
     speedLevel: json.enumOf(
       [...speedLevelValues],
-      `standard (the default: ${describeLevel("standard")}), faster (${describeLevel("faster")}) or maximum (${describeLevel("maximum")}). Faster levels use more memory and spend AI limits sooner; change it only when the person asks.`,
+      `standard (the default: ${describeLevel("standard")}), faster (${describeLevel("faster")}) or maximum (${describeLevel("maximum")}). Picking a preset clears any custom counts unless speedLimits is also supplied. Faster levels use more memory and spend AI limits sooner; change it only when the person asks.`,
     ),
+    speedLimits: {
+      type: ["object", "null"],
+      description: `Optional exact concurrency counts overriding the active preset (send null to reset all custom counts back to the preset; send null for a field to reset just that count). Ranges: searchPages (${SPEED_LIMIT_BOUNDS.searchPages.min}-${SPEED_LIMIT_BOUNDS.searchPages.max}), applyAtOnce (${SPEED_LIMIT_BOUNDS.applyAtOnce.min}-${SPEED_LIMIT_BOUNDS.applyAtOnce.max}), waitingPages (${SPEED_LIMIT_BOUNDS.waitingPages.min}-${SPEED_LIMIT_BOUNDS.waitingPages.max}, 0 closes finished forms after saving them). Active search and apply tabs share the 16-tab browser ceiling and same-site serialization still applies; higher counts use more memory (~${MEMORY_PER_PAGE_MB} MB per open page) and spend AI limits faster. Changes take effect immediately: raising starts queued work, lowering lets running work finish first, and lowering waitingPages closes the oldest saved forms.`,
+      properties: {
+        searchPages: {
+          type: ["integer", "null"],
+          minimum: SPEED_LIMIT_BOUNDS.searchPages.min,
+          maximum: SPEED_LIMIT_BOUNDS.searchPages.max,
+          description: `Concurrent browser search pages (${SPEED_LIMIT_BOUNDS.searchPages.min}-${SPEED_LIMIT_BOUNDS.searchPages.max}), or null for the preset default.`,
+        },
+        applyAtOnce: {
+          type: ["integer", "null"],
+          minimum: SPEED_LIMIT_BOUNDS.applyAtOnce.min,
+          maximum: SPEED_LIMIT_BOUNDS.applyAtOnce.max,
+          description: `Concurrent applications (${SPEED_LIMIT_BOUNDS.applyAtOnce.min}-${SPEED_LIMIT_BOUNDS.applyAtOnce.max}), or null for the preset default.`,
+        },
+        waitingPages: {
+          type: ["integer", "null"],
+          minimum: SPEED_LIMIT_BOUNDS.waitingPages.min,
+          maximum: SPEED_LIMIT_BOUNDS.waitingPages.max,
+          description: `Waiting application tabs kept open (${SPEED_LIMIT_BOUNDS.waitingPages.min}-${SPEED_LIMIT_BOUNDS.waitingPages.max}), or null for the preset default.`,
+        },
+      },
+      additionalProperties: false,
+    },
   }),
   input: UpdateWorkspaceBehaviorInputSchema,
   label: () => "Changing workspace settings",
@@ -291,6 +325,7 @@ export const updateWorkspaceBehaviorTool = defineTool({
     context.session.assertCurrent();
     await context.service.updateWorkspaceBehavior(input);
     const after = await context.ports.readPersonalState();
+    const resolvedSpeed = resolveSpeedLimits(after.settings);
     const recorded = await recordSettingsChange(
       context,
       before,
@@ -303,7 +338,11 @@ export const updateWorkspaceBehaviorTool = defineTool({
               ? `${SETTINGS_LABELS[key] ?? key}: ${value ? "on" : "off"}`
               : key === "speedLevel"
                 ? `Speed: ${SPEED_LEVELS[value as keyof typeof SPEED_LEVELS].label}`
-                : (SETTINGS_LABELS[key] ?? key),
+                : key === "speedLimits"
+                  ? resolvedSpeed.custom
+                    ? `Speed: Custom (${resolvedSpeed.searchPages} search pages, ${resolvedSpeed.applyAtOnce} applications, ${resolvedSpeed.waitingPages} waiting tabs)`
+                    : `Speed: ${SPEED_LEVELS[resolvedSpeed.level].label}`
+                  : (SETTINGS_LABELS[key] ?? key),
           )
           .join(", ") || "workspace settings"
       }`,
@@ -311,7 +350,7 @@ export const updateWorkspaceBehaviorTool = defineTool({
     context.ports.publishWorkspaceUpdate();
     return {
       summary: "Saved.",
-      data: { receiptId: recorded.receiptId },
+      data: { receiptId: recorded.receiptId, speed: resolvedSpeed },
       parts: recorded.parts,
     };
   },

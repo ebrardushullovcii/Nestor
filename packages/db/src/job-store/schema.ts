@@ -162,6 +162,22 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   // Empty means Standard (speedLevelOf), as in a file that never had it.
   { table: "profile_settings", column: "speed_level", definition: "TEXT" },
+  // Optional exact concurrency overrides; NULL uses the active speed preset.
+  {
+    table: "profile_settings",
+    column: "speed_limits_search_pages",
+    definition: "INTEGER",
+  },
+  {
+    table: "profile_settings",
+    column: "speed_limits_apply_at_once",
+    definition: "INTEGER",
+  },
+  {
+    table: "profile_settings",
+    column: "speed_limits_waiting_pages",
+    definition: "INTEGER",
+  },
   // Empty means off, as in a file from before the browser permissions.
   {
     table: "profile_settings",

@@ -151,6 +151,8 @@ export interface JobSearchEngine {
     context: JobSearchContext;
     signal: AbortSignal;
   }): Promise<JobFitUpdate[]>;
+  /** Wake queued browser page reads after searchPages concurrency increases. */
+  wakeBrowserQueue?: () => void;
 }
 
 export function createListingSearchEngine(deps: {
@@ -1148,6 +1150,9 @@ export function createListingSearchEngine(deps: {
               }),
           ),
       );
+    },
+    wakeBrowserQueue() {
+      browser.wake();
     },
   };
 }

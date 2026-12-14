@@ -229,10 +229,15 @@ export function createDesktopResumeVisionProvider(
 
 let stopFollowingSpeed: (() => void) | null = null;
 
-/** Keeps the browser's live waiting pages at the Speed level's number. */
-function followSpeedLevel(embedded: ReturnType<typeof getEmbeddedBrowser>) {
-  const apply = () =>
+/** Keeps browser waiting pages and application scheduler in sync with Speed changes. */
+function followSpeedLevel(
+  embedded: ReturnType<typeof getEmbeddedBrowser>,
+  onSpeedChange?: () => void,
+) {
+  const apply = () => {
     embedded.setLiveWaitingPageLimit(currentSpeedLimits().waitingPages);
+    onSpeedChange?.();
+  };
   apply();
   stopFollowingSpeed?.();
   stopFollowingSpeed = getJobStore().onChange((change) => {
@@ -269,7 +274,6 @@ export function createDesktopBrowserRuntime(
       (desktopTestApiEnabled && env.NESTOR_BROWSER_HOST !== "embedded")
         ? null
         : getEmbeddedBrowser();
-    if (embedded) followSpeedLevel(embedded);
     const baseRuntime = createBrowserAgentRuntime({
       applicationConcurrency: () => currentSpeedLimits().applyAtOnce,
       ...(input.preparedFormStore
@@ -333,6 +337,9 @@ export function createDesktopBrowserRuntime(
           }
         : {}),
     });
+    if (embedded) {
+      followSpeedLevel(embedded, () => baseRuntime.wakeApplicationScheduler?.());
+    }
     const runtime = embedded
       ? withEmbeddedBrowserActivity(baseRuntime, embedded)
       : baseRuntime;
