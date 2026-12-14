@@ -18,6 +18,9 @@ import {
   type AssistantToolDefinition,
 } from "./tool-kit";
 
+/** The longest delay a Node timer holds (about 24.8 days). */
+const MAX_TIMER_MS = 2_147_483_647;
+
 const ResultSchema = z.object({
   images: z
     .array(z.object({ dataUrl: z.string(), label: z.string() }))
@@ -152,7 +155,11 @@ export async function connectAssistantMcp(
                   arguments: input as Record<string, unknown>,
                 },
                 undefined,
-                { signal: context.session.signal },
+                // The in-process call lasts as long as its command (ADR 0079:
+                // no time budget). The SDK's 60-second default reported a
+                // slow page read as failed while its work carried on; Stop
+                // still ends the call through the turn's signal.
+                { signal: context.session.signal, timeout: MAX_TIMER_MS },
               ),
             );
             const parsed = ResultSchema.safeParse(result.structuredContent);

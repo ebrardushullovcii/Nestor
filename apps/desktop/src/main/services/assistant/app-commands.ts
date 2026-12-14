@@ -10,6 +10,7 @@ import {
 } from "@nestor/contracts";
 import {
   assistantCommandTools,
+  followStartedSearch,
   trackerReadReceipts,
   guardResumeEditor,
   resumeCommandReceipts,
@@ -209,6 +210,14 @@ export function assistantAppCommands() {
         },
         results: {
           ...profilePatchReceiptsForCommands.results,
+          start_search: (status, _input, { session }) =>
+            followStartedSearch(status, session, "The search"),
+          keep_reading: (status, _input, { session }) =>
+            followStartedSearch(
+              status,
+              session,
+              "Reading on where the last search stopped",
+            ),
           stage_counts: (counts) => ({
             summary: "Current job counts.",
             data: assistantJobCounts(counts),

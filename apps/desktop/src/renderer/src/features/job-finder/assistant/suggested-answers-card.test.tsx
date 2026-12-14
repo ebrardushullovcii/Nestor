@@ -687,7 +687,7 @@ it("reviews one proposal for 32 matching roles and sends exactly the checked val
   });
   expect(screen.getByText("0 of 33 selected")).toBeTruthy();
   fireEvent.click(screen.getByText("Select all"));
-  fireEvent.click(screen.getByRole("checkbox", { name: /#100\b/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Use answer for Engineer 0 · Synthetic · Prague — Notice?" }));
   fireEvent.click(roleRow("1/99").getByRole("checkbox"));
   const last = roleRow("1/131");
   fireEvent.click(last.getByText("Edit separately"));

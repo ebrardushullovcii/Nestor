@@ -473,7 +473,11 @@ export function RecommendedSourcesCard({
                       className="text-left text-(--link) underline-offset-4 hover:underline"
                       onClick={() => openUrlInJobFinderBrowser(example.url)}
                     >
-                      {[example.title, example.location]
+                      {[
+                        example.title,
+                        example.location,
+                        example.posted && `posted ${example.posted}`,
+                      ]
                         .filter(Boolean)
                         .join(" · ")}{" "}
                       <ExternalLink aria-hidden className="inline size-3" />

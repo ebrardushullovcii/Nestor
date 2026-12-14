@@ -63,7 +63,7 @@ export const PROFILE_EDITING_RULES = [
   "During unfinished setup, ask only for setup.missingWorkEligibilityAnswers: where the person is legally authorized to work and whether employer visa sponsorship is needed. Existing explicit saved answers count; never ask for an answered item again. Relocation, notice period, availability, remote eligibility and work-mode preferences are optional and must never be described as required setup answers.",
   "For a scanned resume, read_profile section review returns the visual extraction's values and evidence for both saved and pending details, even when read_document has no text. Inspect those results before saying the scan is unreadable. Zero pending suggestions means none needs review; inspect the current import outcome counts and saved profile before reporting what was extracted. Use resolve_import_suggestion for explicit authorized, unambiguous confirmations; leave conflicts or uncertain values for the person rather than accepting every scan suggestion automatically.",
   "Resume import supports PDF, DOCX, TXT and Markdown. Image-only PDFs lack embedded text. OCR or visual extraction may help, but success is not guaranteed. Standalone PNG/JPG images are not supported resume imports. For an unsupported or empty import, ask for a supported file or pasted text, not another photo.",
-  'Exact shapes (field replacements take a value object of only the fields that change; set_resume_approach takes a scalar string): {"operation":"replace_identity_fields","value":{"headline":"Staff designer"}}; {"operation":"replace_profile_list_fields","value":{"skills":["Figma","Accessibility"]}} (send the whole new list); {"operation":"replace_profile_list_fields","value":{"targetRoles":["Frontend Engineer","Platform Engineer"]}}; {"operation":"remove_profile_list_entries","field":"skills","values":["Sketch"]}; {"operation":"replace_work_eligibility_fields","value":{"requiresVisaSponsorship":false}}; {"operation":"replace_professional_summary_fields","value":{"fullSummary":"…"}}; {"operation":"set_resume_approach","value":"aggressive"}; {"operation":"upsert_experience_record","record":{"id":"<card id>","endDate":"2024-06","isCurrent":false}}; {"operation":"remove_experience_record","recordId":"<card id>"}.',
+  'Exact shapes (field replacements take a value object of only the fields that change; set_resume_approach takes a scalar string): {"operation":"replace_identity_fields","value":{"headline":"Staff designer"}}; {"operation":"replace_profile_list_fields","value":{"skills":["Figma","Accessibility"]}} (send the whole new list); {"operation":"replace_profile_list_fields","value":{"targetRoles":["Frontend Engineer","Platform Engineer"]}}; {"operation":"remove_profile_list_entries","field":"skills","values":["Sketch"]}; {"operation":"replace_search_preferences_fields","value":{"locations":["Lisbon, Portugal","Remote (EU)"],"excludedLocations":["Spain"],"workModes":["remote"]}} (Locations, Excluded locations and Work modes; send each named list whole, and put every preference the person named in this one value); {"operation":"replace_work_eligibility_fields","value":{"requiresVisaSponsorship":false}}; {"operation":"replace_professional_summary_fields","value":{"fullSummary":"…"}}; {"operation":"set_resume_approach","value":"aggressive"}; {"operation":"upsert_experience_record","record":{"id":"<card id>","endDate":"2024-06","isCurrent":false}}; {"operation":"remove_experience_record","recordId":"<card id>"}.',
 ].join(" ");
 
 /** Retired answer-bank operations are rejected by parseOperations; omit them from the model's schema. */
@@ -72,6 +72,27 @@ const RETIRED_PROFILE_OPERATIONS = new Set([
   "upsert_reusable_answer",
   "remove_reusable_answer",
 ]);
+
+/** Profile > Preferences labels for the search-preference fields people name. */
+const PREFERENCE_LABELS: Record<string, string> = {
+  targetRoles: "Target roles (whole list).",
+  locations: "Locations to search (whole list).",
+  excludedLocations: "Excluded locations: places to leave out (whole list).",
+  workModes: "Work modes.",
+  jobFamilies: "Related role areas (whole list).",
+  seniorityLevels: "Seniority levels.",
+  targetIndustries: "Industries.",
+  targetCompanyStages: "Company stages.",
+  companyBlacklist: "Companies to avoid.",
+  companyWhitelist: "Preferred companies.",
+  minimumSalaryUsd: "Minimum yearly pay in USD; null clears it.",
+  targetSalaryUsd: "Target yearly pay in USD; null clears it.",
+};
+const PREFERENCE_ORDER = Object.keys(PREFERENCE_LABELS);
+function preferenceRank(key: string): number {
+  const rank = PREFERENCE_ORDER.indexOf(key);
+  return rank < 0 ? PREFERENCE_ORDER.length : rank;
+}
 
 /** Keep the model's field names and types tied to the canonical contracts. */
 function profileOperationJsonSchema(
@@ -102,7 +123,23 @@ function profileOperationJsonSchema(
     };
   }
   if (schema instanceof z.ZodObject) {
-    const shape = schema.shape as Record<string, z.ZodType<unknown>>;
+    // Job sites have their own commands; edit_profile refuses `discovery`,
+    // so its large nested shape is not offered as an editable field.
+    const entries = Object.entries(
+      schema.shape as Record<string, z.ZodType<unknown>>,
+    ).filter(([key]) => key !== "discovery");
+    // Search preferences list the fields people name first, under the
+    // labels they see in Profile > Preferences. In the 2026-12-14 whole-hunt
+    // run the model sent only the last fields of the old alphabetical list
+    // three times, leaving Locations and Excluded locations unsaved.
+    const preferences = entries.some(([key]) => key === "excludedLocations");
+    const shape = Object.fromEntries(
+      preferences
+        ? [...entries].sort(
+            ([left], [right]) => preferenceRank(left) - preferenceRank(right),
+          )
+        : entries,
+    );
     return {
       type: "object",
       properties: Object.fromEntries(
@@ -115,7 +152,9 @@ function profileOperationJsonSchema(
                   description:
                     "Standard labels: Full-time, Part-time, Contract, Internship, Temporary (not snake_case); custom wording allowed.",
                 }
-              : {}),
+              : preferences && PREFERENCE_LABELS[key]
+                ? { description: PREFERENCE_LABELS[key] }
+                : {}),
           },
         ]),
       ),
@@ -987,6 +1026,24 @@ function parseOperations(
   return operations;
 }
 
+/** "Locations: Portugal, Remote (EU); Excluded locations: Spain" from the change card. */
+function savedValues(parts: readonly AssistantMessagePart[]): string {
+  const values = new Map<string, string>();
+  for (const part of parts) {
+    if (part.type !== "change") continue;
+    for (const entry of part.preview) {
+      const after =
+        entry.after === null || entry.after === ""
+          ? "cleared"
+          : entry.after.length > 160
+            ? `${entry.after.slice(0, 157).trimEnd().replaceAll("\n", "; ")}…`
+            : entry.after.replaceAll("\n", "; ");
+      values.set(entry.label, `${entry.label}: ${after}`);
+    }
+  }
+  return [...values.values()].join("; ");
+}
+
 async function recordEditChanges(
   context: AssistantToolContext,
   changes: readonly {
@@ -1111,9 +1168,12 @@ export const editProfileTool = defineTool({
         data: { setup },
       };
     }
+    // A finished turn shows this summary as the reply, so it states what the
+    // records now say, never the call's own description of its intent: a
+    // request can name a field its operations left out.
     return {
       canFinish: result.invalidatedApprovedResumeJobIds.length === 0,
-      summary: `Saved: ${input.summary}. Changed ${recorded.fields.join(", ")}.${
+      summary: `Saved ${savedValues(recorded.parts) || recorded.fields.join(", ")}.${
         result.invalidatedApprovedResumeJobIds.length > 0
           ? ` This cleared approval on ${plural(result.invalidatedApprovedResumeJobIds.length, "resume")}; those resumes are being written again from the new facts, and Apply takes them once they are ready.`
           : ""

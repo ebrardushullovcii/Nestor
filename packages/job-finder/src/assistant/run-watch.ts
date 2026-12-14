@@ -1,5 +1,10 @@
-import type { AssistantRunRef } from "@nestor/contracts";
+import type {
+  ApplicationRow,
+  AssistantRunRef,
+  JobSearchStatus,
+} from "@nestor/contracts";
 import type { AssistantHostPorts } from "./ports";
+import type { AssistantToolContext, AssistantToolResult } from "./tool-kit";
 export interface RunStatus {
   jobIds?: string[];
   done: boolean;
@@ -42,6 +47,15 @@ export async function readRunStatus(
       details: null,
     };
   const row = value.application;
+  // Apply owns the scheduled check. Keep the conversation attached to
+  // this job until the receipt arrives or the check is inconclusive.
+  if (awaitingReceipt(row))
+    return {
+      done: false,
+      summary: `${row.title} at ${row.company}: waiting for the automatic receipt check${row.receiptCheckAt ? " at " + row.receiptCheckAt : ""}.`,
+      jobIds: [String(row.jobId)],
+      details: value,
+    };
   const waiting = row.state === "needs_you";
   const needs = waiting
     ? await ports.readCommand("application_needs", { id: row.id })
@@ -77,4 +91,71 @@ export async function readRunStatus(
         }
       : {}),
   };
+}
+
+function awaitingReceipt(row: ApplicationRow): boolean {
+  return row.state === "uncertain" && row.receiptCheckPending === true;
+}
+
+type WatchingSession = Pick<AssistantToolContext["session"], "watchRun">;
+
+/**
+ * A search the chat started is followed like any other run it starts
+ * (ADR 0037): when it ends, the conversation continues with what it found,
+ * so the person hears back without asking.
+ */
+export async function followStartedSearch(
+  status: JobSearchStatus,
+  session: WatchingSession,
+  what: string,
+): Promise<AssistantToolResult> {
+  const search = status.search;
+  if (search?.state !== "running")
+    return {
+      summary: status.parked
+        ? `No search is running: ${status.parked.message}`
+        : `No search is running${search ? ` (the last one is ${search.state})` : ""}.`,
+      data: status,
+    };
+  await session.watchRun(
+    { kind: "discovery", id: search.id, jobIds: [] },
+    `${what} (${search.sourcesTotal} ${search.sourcesTotal === 1 ? "site" : "sites"})`,
+  );
+  return {
+    summary: `${what} is running on ${search.sourcesTotal} ${search.sourcesTotal === 1 ? "job site" : "job sites"} in the background. This chat continues with its results when it ends; nothing needs checking until then.`,
+    data: status,
+  };
+}
+
+/**
+ * Applications the chat queued or continued for the person are followed one
+ * by one. A step only the person can take, and the site's receipt, come back
+ * into this conversation as they happen.
+ */
+export async function followApplications(
+  applications: readonly ApplicationRow[],
+  session: WatchingSession,
+  what: string,
+  options?: { follow?: boolean },
+): Promise<number[]> {
+  const followed: number[] = [];
+  for (const application of applications) {
+    if (
+      !["queued", "running", "submitting"].includes(application.state) &&
+      !awaitingReceipt(application)
+    )
+      continue;
+    await session.watchRun(
+      {
+        kind: "apply_run",
+        id: String(application.id),
+        jobIds: [String(application.jobId)],
+      },
+      // The run's own status names the job; the note says whose request it is.
+      what,
+      options,
+    );
+    followed.push(application.id);
+  }
+  return followed;
 }

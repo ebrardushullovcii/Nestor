@@ -10,6 +10,7 @@ import {
 import {
   assistantCommandTools,
   decideUnderGrants,
+  followApplications,
   AssistantToolError,
   type AssistantToolContext,
 } from "@nestor/job-finder";
@@ -103,9 +104,29 @@ export function assistantApplicationCommands() {
               result.notReady += next.notReady;
             }
           }
+          // Jobs the person named are followed in this chat: a step only
+          // they can take, and the site's receipt, come back here as they
+          // happen. A filter-wide batch is read with list_application_work.
+          const followed: number[] = [];
+          if (!bulk && result.queued > 0) {
+            const picked = [...groups.values()].flat();
+            for (let offset = 0; offset < picked.length; offset += 200) {
+              const rows = await runApplicationCommand(
+                "applications_for_jobs",
+                { jobIds: picked.slice(offset, offset + 200) },
+              );
+              followed.push(
+                ...(await followApplications(
+                  rows,
+                  session,
+                  "The application the person asked for",
+                )),
+              );
+            }
+          }
           return {
-            summary: `Queued ${result.queued} applications; ${result.unchanged} already queued, prepared or sent; ${result.notReady} not ready to apply yet (still writing, failed, or Aggressive drafts awaiting your approval).${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""} Apply runs in the background.`,
-            data: { ...result, refused: refused.length },
+            summary: `Queued ${result.queued} applications; ${result.unchanged} already queued, prepared or sent; ${result.notReady} not ready to apply yet (still writing, failed, or Aggressive drafts awaiting your approval).${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""} Apply runs in the background.${followed.length ? " This chat continues when each one is sent, fails or needs the person, so there is nothing to check until then." : ""}`,
+            data: { ...result, refused: refused.length, followed },
           };
         },
       };

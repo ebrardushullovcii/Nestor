@@ -10,7 +10,8 @@ import { savedAnswerFacts, waitingQuestionFacts } from "./answer-facts";
 import { assistantNeedsYouWorkload } from "./needs-you-workload";
 import { suggestNeedAnswersTool } from "./tools/suggest-need-answers";
 import { plural } from "./tools/format";
-import type { AssistantToolContext } from "./tool-kit";
+import type { AssistantToolContext, AssistantToolDefinition } from "./tool-kit";
+import { followApplications } from "./run-watch";
 
 async function answerChange<
   T extends {
@@ -274,5 +275,57 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
       }),
     },
   });
-  return [...tools, suggestNeedAnswersTool(run)];
+  return [
+    ...tools.map((tool) =>
+      tool.name === "answer_need"
+        ? followAnsweredApplications(tool, run)
+        : tool,
+    ),
+    suggestNeedAnswersTool(run),
+  ];
+}
+
+/**
+ * An answer given in the chat continues the applications waiting on it, and
+ * the chat follows them on (ADR 0037): the next step only the person can
+ * take, or the site's receipt, comes back here without being asked for.
+ * The person may have started them elsewhere, so the chat only follows:
+ * Stop never cancels them.
+ */
+function followAnsweredApplications(
+  tool: AssistantToolDefinition,
+  run: RunNeedsYouCommand,
+): AssistantToolDefinition {
+  return {
+    ...tool,
+    async execute(input, context) {
+      const id = (input as { id?: unknown }).id;
+      const waiting =
+        typeof id === "number"
+          ? ((await run("get_need", { id }).catch(() => null))?.applications ??
+            [])
+          : [];
+      const result = await tool.execute(input, context);
+      const data = result.data as { queued?: number } | undefined;
+      if (!data?.queued || waiting.length === 0) return result;
+      const rows = [];
+      for (const application of waiting) {
+        const details = await context.ports
+          .readCommand("get_application_details", { id: application.id })
+          .catch(() => null);
+        if (details) rows.push(details.application);
+      }
+      const followed = await followApplications(
+        rows,
+        context.session,
+        "The application the person's answer continued",
+        { follow: true },
+      );
+      if (!followed.length) return result;
+      return {
+        ...result,
+        summary: `${result.summary} This chat continues when ${followed.length === 1 ? "it is sent, fails or needs" : "they are sent, fail or need"} the person again.`,
+      };
+    },
+  };
 }

@@ -531,6 +531,16 @@ function AssistantSidebarPanel() {
   } = useAssistantConversation({
     onOpenRoute: async (route) => {
       assistant?.setNarrowView("page");
+      // An asked-for screen is shown, not left under a browser sheet from
+      // earlier research. Hide keeps every tab, so the page is one press away.
+      const browser = window.nestor?.browser;
+      const sheet = await browser?.getState().catch(() => null);
+      if (
+        sheet &&
+        sheet.phase !== "closed" &&
+        sheet.presentation !== "minimized"
+      )
+        await browser?.command({ type: "minimize" }).catch(() => undefined);
       await navigate(route, { state: ASSISTANT_NAVIGATION_STATE });
       return waitForDisplayedDestination(
         route,
