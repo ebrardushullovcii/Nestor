@@ -34,6 +34,7 @@ import {
   resolveApplicationPreparationTarget,
   resolveApplySiteLabel,
   runAgentApplicationPreparation as runProductionApplicationPreparation,
+  tailoredResumeUploadInstruction,
   toApplyDocuments,
   toApplyLlmClient,
 } from "./agent-application-preparation";
@@ -1994,6 +1995,35 @@ describe("toApplyDocuments", () => {
     expect(label({ source: "original_upload", level: "original" })).toBe(
       "Your CV (original file, not marked approved)",
     );
+  });
+
+  test("supplies multi-step account-profile portal upload guidance for tailored PDFs and omits it for original uploads", () => {
+    const tailored = tailoredResumeUploadInstruction({
+      id: "resume_reframe",
+      fileName: "Reframe-Senior-Engineer.pdf",
+      filePath: "/tmp/Reframe-Senior-Engineer.pdf",
+      sha256: "b".repeat(64),
+      source: "tailored_export",
+      level: "tailored",
+      approvedAt: "2026-12-14T10:00:00.000Z",
+    } as Parameters<typeof tailoredResumeUploadInstruction>[0]);
+    expect(tailored).toContain("document_resume_resume_reframe");
+    expect(tailored).toContain("Reframe-Senior-Engineer.pdf");
+    expect(tailored).toContain("approved tailored resume");
+    expect(tailored).toContain("account-profile wizard");
+    expect(tailored).toContain("YC Work at a Startup");
+    expect(tailored).toContain("without inventing a blocker");
+
+    const original = tailoredResumeUploadInstruction({
+      id: "resume_orig",
+      fileName: "Original.pdf",
+      filePath: "/tmp/Original.pdf",
+      sha256: "c".repeat(64),
+      source: "original_upload",
+      level: "original",
+      approvedAt: null,
+    } as Parameters<typeof tailoredResumeUploadInstruction>[0]);
+    expect(original).toBeNull();
   });
 });
 

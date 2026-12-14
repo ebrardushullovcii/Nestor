@@ -2,6 +2,7 @@ import type { AssistantHandleStore, AssistantTurnSession } from "../tool-kit";
 import {
   hasStructuredAtsPostingAdapter,
   listsOnlyActiveOpeningsForUrl,
+  readPublicBoardEmployerName,
   readStructuredAtsPosting,
 } from "@nestor/browser-agent/public-board-feed";
 import {
@@ -185,10 +186,13 @@ export function lookupProbedJobSource(
   );
 }
 
-function buildProbeTarget(canonicalUrl: string): JobDiscoveryTarget {
+function buildProbeTarget(
+  canonicalUrl: string,
+  boardLabel?: string | null,
+): JobDiscoveryTarget {
   return {
     id: "probe_candidate",
-    label: jobSiteLabel(canonicalUrl),
+    label: boardLabel?.trim() || jobSiteLabel(canonicalUrl),
     startingUrl: canonicalUrl,
     enabled: true,
     adapterKind: "auto",
@@ -612,6 +616,7 @@ export type ProbeJobSourcesUrlHandler = (input: {
 interface ProbeInput {
   read?: PublicRead | undefined;
   rawUrl: string;
+  boardLabel?: string | null | undefined;
   signal?: AbortSignal | undefined;
   timeoutMs: number;
   probeUrl?: ProbeJobSourcesUrlHandler | undefined;
@@ -622,7 +627,7 @@ interface ProbeInput {
 async function probePublicAtsFeed(
   input: ProbeInput & { canonicalUrl: string },
 ): Promise<ProbeEvidence | null> {
-  const target = buildProbeTarget(input.canonicalUrl);
+  const target = buildProbeTarget(input.canonicalUrl, input.boardLabel);
   const intelligence = inferSourceIntelligenceFromTarget({
     target,
     currentArtifact: null,
@@ -998,6 +1003,7 @@ async function readOpeningDetail(
 export async function readSourceOpenings(input: {
   url: string;
   openingUrls: readonly string[];
+  boardLabel?: string | null | undefined;
   signal?: AbortSignal;
 }) {
   const selection = new Map<string, Opening | null>(
@@ -1007,6 +1013,7 @@ export async function readSourceOpenings(input: {
   if (!selection.size) return { selection, failures };
   const probe = await probeOneJobSource({
     rawUrl: input.url,
+    boardLabel: input.boardLabel,
     signal: input.signal,
     timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
     selection,
@@ -1030,6 +1037,46 @@ export async function readSourceOpenings(input: {
       .map((link) => [link.url, link]),
   );
   let reader: ListingSearchReader | undefined;
+  const ensureReader = async (): Promise<ListingSearchReader> => {
+    if (!reader) {
+      const { createHttpPageReader } = await import("@nestor/browser-runtime");
+      reader = {
+        readPage: createHttpPageReader(),
+        ...(input.signal ? { signal: input.signal } : {}),
+      };
+    }
+    return reader;
+  };
+  let boardEmployerName: string | null | undefined;
+  const resolveFeedBoardEmployerName = async (
+    feed: JobPosting,
+  ): Promise<string | null> => {
+    if (boardEmployerName !== undefined) return boardEmployerName;
+    if (input.boardLabel?.trim()) {
+      boardEmployerName = null;
+      return null;
+    }
+    // Only look up board metadata when the feed fell back to capitalizing a
+    // raw ATS slug (e.g. `triggerdev` -> `Triggerdev`).
+    const slug = feed.providerIdentifier?.trim();
+    const slugFallback = slug
+      ? slug
+          .replace(/[._-]+/gu, " ")
+          .replace(/\bjobs?\b/giu, " ")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .replace(/\b\p{L}/gu, (character) => character.toLocaleUpperCase())
+      : null;
+    if (!slugFallback || feed.company !== slugFallback) {
+      boardEmployerName = null;
+      return null;
+    }
+    boardEmployerName = await readPublicBoardEmployerName(
+      await ensureReader(),
+      probe.canonicalUrl ?? input.url,
+    ).catch(() => null);
+    return boardEmployerName;
+  };
   for (const [url, feed] of selection) {
     input.signal?.throwIfAborted();
     const row = rows.get(url);
@@ -1064,16 +1111,8 @@ export async function readSourceOpenings(input: {
       ];
       let posting: JobPosting | null = card;
       if (!hasBody(card)) {
-        if (!reader) {
-          const { createHttpPageReader } =
-            await import("@nestor/browser-runtime");
-          reader = {
-            readPage: createHttpPageReader(),
-            ...(input.signal ? { signal: input.signal } : {}),
-          };
-        }
         posting = await readOpeningDetail(
-          reader,
+          await ensureReader(),
           probe.canonicalUrl ?? input.url,
           card,
           evidence,
@@ -1084,6 +1123,11 @@ export async function readSourceOpenings(input: {
           throw new Error(
             "The listing did not return a description. Open it or retry.",
           );
+      } else if (feed) {
+        const displayCompany = await resolveFeedBoardEmployerName(feed);
+        if (displayCompany) {
+          posting = { ...posting, company: displayCompany };
+        }
       }
       selection.set(url, {
         ...posting,

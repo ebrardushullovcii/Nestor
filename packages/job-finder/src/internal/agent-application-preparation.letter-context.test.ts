@@ -195,6 +195,17 @@ test("the writer receives the original resume and saved answers without tailored
   expect(system?.content).toContain(
     "present each accomplishment, duty, and tool once",
   );
+  expect(system?.content).toContain("unified candidate voice");
+  expect(system?.content).toContain(
+    "never contrast 'my profile' with 'my attached CV'",
+  );
+  expect(system?.content).toContain(
+    "never mention resume tailoring, drafting, tailoring modes, or skill extensions",
+  );
+  expect(system?.content).toContain(
+    "verbatim copy-paste of multi-metric resume bullets",
+  );
+  expect(system?.content).toContain("40-word metric-packed sentences");
   const factsJson = user?.content
     .split("\n")
     .find((line) => line.startsWith('{"applicant":'));

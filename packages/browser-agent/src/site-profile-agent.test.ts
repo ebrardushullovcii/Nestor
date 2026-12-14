@@ -575,3 +575,30 @@ test.each([
   current.page.url = url;
   expect((await runSiteProfileAgent(current.input)).profileUrl).toBeNull();
 });
+
+test("supports uploading a tailored resume PDF on a multi-step portal wizard without inventing a blocker", async () => {
+  const f = fixture(
+    ["upload_original_resume", { ref: "c3" }],
+    ["finish", { ...saved, resume: "uploaded", summary: "Uploaded tailored resume PDF." }],
+  );
+  f.editor();
+  f.input.resume = {
+    name: "Reframe-Tailored.pdf",
+    mimeType: "application/pdf",
+    loadBytes: f.loadBytes,
+    kind: "tailored",
+  };
+  const report = await runSiteProfileAgent(f.input);
+  expect(report.resume).toBe("uploaded");
+  expect(f.input.hands.uploadFile).toHaveBeenCalledWith(
+    "c3",
+    expect.objectContaining({
+      name: "Reframe-Tailored.pdf",
+      mimeType: "application/pdf",
+      bytes: f.bytes,
+    }),
+  );
+  expect(f.history[0]).toContain("supplied tailored resume PDF");
+  expect(f.history[0]).toContain('report resume: "unavailable"');
+  expect(f.history[1]).toContain("The browser attached the tailored resume PDF.");
+});

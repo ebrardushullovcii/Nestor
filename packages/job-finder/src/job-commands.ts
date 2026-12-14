@@ -273,9 +273,14 @@ export function createJobCommandRunner(deps: {
     save_source_openings: async (input) => {
       const urls = [...new Set(input.openingUrls)];
       const prior = store.knownListingsByUrl(urls);
+      const matchedSite = sites.matchRecommendations(
+        [input.url],
+        providerBoardKeyForUrl,
+      )[0]?.saved;
       const { selection, failures } = await readSourceOpenings({
         url: input.url,
         openingUrls: urls.filter((url) => !prior.has(url)),
+        boardLabel: matchedSite?.label,
       });
       const { saved, missing, failed } = store.transaction(() => {
         const saved: JobCommandOutputs["save_source_openings"]["saved"] = [];

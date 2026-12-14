@@ -969,6 +969,16 @@ function extractEmployerFromTitle(rawTitle: string): string {
   return firstLine.replace(/\s*(?:[|–-]\s*)?(?:Jobs|Careers)\s*$/iu, "").trim();
 }
 
+function extractEmployerFromHtml(html: string): string {
+  const appData = object(scriptJson(html, "window.__appData"));
+  const organization = object(appData.organization);
+  const orgName = string(organization.name).trim();
+  if (orgName && !isProviderBrandName(orgName)) return orgName;
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(html)?.[1] ?? "";
+  const fromTitle = extractEmployerFromTitle(titleMatch);
+  return fromTitle && !isProviderBrandName(fromTitle) ? fromTitle : "";
+}
+
 /**
  * The employer name is optional evidence. A hosted board or metadata page
  * that fails must not discard listings its working public feed returned.
@@ -984,15 +994,22 @@ async function readFeedEmployer(
 }> {
   const url = metadata ?? boardUrl;
   try {
-    const companyEvidence = metadata
-      ? (await input.readPage(metadata, { signal: input.signal })).html
-      : ((await input.readPage(boardUrl, { signal: input.signal })).html.match(
-          /<title\b[^>]*>([\s\S]*?)<\/title>/iu,
-        )?.[1] ?? "");
-    const company = metadata
-      ? string(object(JSON.parse(companyEvidence)).name)
-      : extractEmployerFromTitle(companyEvidence);
-    return { company, companyEvidence };
+    if (metadata) {
+      const companyEvidence = (
+        await input.readPage(metadata, { signal: input.signal })
+      ).html;
+      const company = string(object(JSON.parse(companyEvidence)).name).trim();
+      return {
+        company: company && !isProviderBrandName(company) ? company : "",
+        companyEvidence,
+      };
+    }
+    const html = (await input.readPage(boardUrl, { signal: input.signal }))
+      .html;
+    const titleEvidence =
+      /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(html)?.[1] ?? "";
+    const company = extractEmployerFromHtml(html);
+    return { company, companyEvidence: titleEvidence || company };
   } catch (error) {
     input.signal?.throwIfAborted();
     return {
@@ -1001,6 +1018,23 @@ async function readFeedEmployer(
       unavailable: { url, outcome: readFailure(error) },
     };
   }
+}
+
+/**
+ * Reads the real employer display name for a public ATS board URL from the
+ * board's metadata endpoint (e.g. Greenhouse board JSON) or hosted board page
+ * (e.g. Ashby `window.__appData.organization.name` or `<title>`), returning
+ * null when unavailable or generic.
+ */
+export async function readPublicBoardEmployerName(
+  input: ListingSearchReader,
+  boardUrl: string,
+): Promise<string | null> {
+  const feed = publicBoardFeed(boardUrl);
+  if (!feed) return null;
+  const { company } = await readFeedEmployer(input, boardUrl, feed.metadata);
+  const trimmed = company.trim();
+  return trimmed && !isProviderBrandName(trimmed) ? trimmed : null;
 }
 
 /**

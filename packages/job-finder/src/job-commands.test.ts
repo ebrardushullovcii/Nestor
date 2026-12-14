@@ -218,9 +218,16 @@ describe("save_source_openings", () => {
   });
 
   it("re-reads only the board, saves the selected body and employer links, and scores just that job", async () => {
-    const request = vi
-      .fn()
-      .mockImplementation(() => Promise.resolve(Response.json({ jobs })));
+    const request = vi.fn((target: string | URL) =>
+      String(target).includes("api.ashbyhq.com")
+        ? Promise.resolve(Response.json({ jobs }))
+        : Promise.resolve(
+            new Response("<html><head><title>Example Jobs</title></head></html>", {
+              status: 200,
+              headers: { "content-type": "text/html" },
+            }),
+          ),
+    );
     vi.stubGlobal("fetch", request);
     const scoreUnscored = vi.fn(() => Promise.resolve(1));
     const start = vi.fn();
@@ -286,8 +293,10 @@ describe("save_source_openings", () => {
     expect(scoreUnscored).toHaveBeenCalledExactlyOnceWith(true, [id]);
     expect(start).not.toHaveBeenCalled();
     expect((await save("list_sites", {})).total).toBe(0);
-    expect(request).toHaveBeenCalledTimes(2);
+    // 1 feed read for probeJobSources, 1 feed read + 1 board metadata read for save_source_openings (never per-posting reads).
+    expect(request).toHaveBeenCalledTimes(3);
     expect(request.mock.calls[1]?.[0]).toBe(request.mock.calls[0]?.[0]);
+    expect(request.mock.calls[2]?.[0]).toBe(url);
     const again = await save("save_source_openings", {
       url,
       openingUrls: [first],
@@ -305,14 +314,26 @@ describe("save_source_openings", () => {
       jobUrl: `${url}/other-${i}`,
       descriptionPlain: "Other vacancy.",
     }));
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ jobs: [jobs[0], ...others] }))
-      .mockResolvedValueOnce(
-        Response.json({
-          jobs: [...others, { ...jobs[0], descriptionPlain: "Updated body." }],
+    let feedCalls = 0;
+    const request = vi.fn((target: string | URL) => {
+      if (String(target).includes("api.ashbyhq.com")) {
+        feedCalls += 1;
+        return Promise.resolve(
+          Response.json({
+            jobs:
+              feedCalls === 1
+                ? [jobs[0], ...others]
+                : [...others, { ...jobs[0], descriptionPlain: "Updated body." }],
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response("<html><head><title>Example Jobs</title></head></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
         }),
       );
+    });
     vi.stubGlobal("fetch", request);
     const preview = await run("preview_source_lead", { url });
     const result = await run("save_source_openings", {
@@ -325,7 +346,8 @@ describe("save_source_openings", () => {
       description: "Updated body.",
     });
     expect(store.stageCounts().found).toBe(1);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(feedCalls).toBe(2);
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("hydrates only requested board rows, keeps the original card and reports missing and failed pages separately", async () => {
@@ -641,18 +663,31 @@ describe("save_source_openings", () => {
   it("does not merge tenants that reuse requisition numbers or lose history when the board fails", async () => {
     const otherBoard = "https://jobs.ashbyhq.com/other";
     const other = otherBoard + "/role-1";
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ jobs }))
-      .mockResolvedValueOnce(
-        Response.json({
-          jobs: [
-            { ...jobs[0], jobUrl: other, applyUrl: other + "/application" },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    let apiCalls = 0;
+    const request = vi.fn((target: string | URL) => {
+      const href = String(target);
+      if (href === url || href === otherBoard) {
+        if (apiCalls >= 2) return Promise.resolve(new Response(null, { status: 503 }));
+        return Promise.resolve(
+          new Response(
+            `<html><head><title>${href === otherBoard ? "Other" : "Example"} Jobs</title></head></html>`,
+            { status: 200, headers: { "content-type": "text/html" } },
+          ),
+        );
+      }
+      apiCalls += 1;
+      if (apiCalls === 1) return Promise.resolve(Response.json({ jobs }));
+      if (apiCalls === 2) {
+        return Promise.resolve(
+          Response.json({
+            jobs: [
+              { ...jobs[0], jobUrl: other, applyUrl: other + "/application" },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 503 }));
+    });
     vi.stubGlobal("fetch", request);
     const a = await run("save_source_openings", { url, openingUrls: [first] });
     const b = await run("save_source_openings", {
@@ -743,6 +778,84 @@ describe("save_source_openings", () => {
       unsubscribe();
       store.db.exec("DROP TRIGGER fail_second");
     }
+  });
+
+  it("uses the board page display name instead of a raw capitalized ATS slug when saving openings", async () => {
+    const board = "https://jobs.ashbyhq.com/triggerdev";
+    const posting = `${board}/senior-eng`;
+    const request = vi.fn((target: string | URL) => {
+      const href = String(target);
+      if (href.includes("api.ashbyhq.com")) {
+        return Promise.resolve(
+          Response.json({
+            jobs: [
+              {
+                id: "senior-eng",
+                jobUrl: posting,
+                applyUrl: `${posting}/application`,
+                title: "Senior Full-Stack Engineer",
+                location: "Remote",
+                descriptionPlain: "Build durable background jobs infrastructure.",
+                publishedAt: "2026-12-01T10:00:00.000Z",
+              },
+            ],
+          }),
+        );
+      }
+      if (href === board) {
+        return Promise.resolve(
+          new Response(
+            `<!doctype html><html><head><title>Trigger.dev Jobs</title></head><body><script>window.__appData = {"organization":{"name":"Trigger.dev"}};</script></body></html>`,
+            { status: 200, headers: { "content-type": "text/html" } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("Not found", { status: 404 }));
+    });
+    vi.stubGlobal("fetch", request);
+
+    const result = await run("save_source_openings", {
+      url: board,
+      openingUrls: [posting],
+    });
+    expect(result.saved).toHaveLength(1);
+    expect(store.getJob(result.saved[0]!.id)?.company).toBe("Trigger.dev");
+  });
+
+  it("uses Greenhouse board metadata name instead of a raw slug when saving openings", async () => {
+    const board = "https://boards.greenhouse.io/triggerdev";
+    const posting = `${board}/jobs/42`;
+    const request = vi.fn((target: string | URL) => {
+      const href = String(target);
+      if (href.includes("/v1/boards/triggerdev/jobs")) {
+        return Promise.resolve(
+          Response.json({
+            jobs: [
+              {
+                id: 42,
+                absolute_url: posting,
+                title: "Platform Engineer",
+                location: { name: "Remote" },
+                content: "<p>Build reliable workflows.</p>",
+                first_published: "2026-12-01T10:00:00.000Z",
+              },
+            ],
+          }),
+        );
+      }
+      if (href === "https://boards-api.greenhouse.io/v1/boards/triggerdev") {
+        return Promise.resolve(Response.json({ name: "Trigger.dev" }));
+      }
+      return Promise.resolve(new Response("Not found", { status: 404 }));
+    });
+    vi.stubGlobal("fetch", request);
+
+    const result = await run("save_source_openings", {
+      url: board,
+      openingUrls: [posting],
+    });
+    expect(result.saved).toHaveLength(1);
+    expect(store.getJob(result.saved[0]!.id)?.company).toBe("Trigger.dev");
   });
 });
 

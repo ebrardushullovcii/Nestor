@@ -66,12 +66,14 @@ type PublicApiResponseAdapter = {
     employmentType?: PublicApiFieldSelector;
     department?: PublicApiFieldSelector;
     team?: PublicApiFieldSelector;
+    company?: PublicApiFieldSelector;
   };
 };
 
 type NormalizedPublicApiJobRecord = {
   sourceJobId: string | null;
   title: string | null;
+  company: string | null;
   canonicalUrl: string | null;
   applicationUrl: string | null;
   location: string | null;
@@ -128,6 +130,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       description: [["content"]],
       postedAt: [["first_published"]],
       updatedAt: [["updated_at"]],
+      company: [["company_name"], ["company", "name"]],
     },
   },
   lever: {
@@ -147,6 +150,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       employmentType: [["categories", "commitment"]],
       department: [["categories", "department"]],
       team: [["categories", "team"]],
+      company: [["company"], ["company_name"]],
     },
   },
   ashby: {
@@ -164,6 +168,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       employmentType: [["employmentType"]],
       department: [["department"]],
       team: [["team"]],
+      company: [["organizationName"], ["companyName"], ["company_name"], ["company", "name"]],
     },
   },
   workday: {
@@ -179,6 +184,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       description: [["jobDescription"]],
       postedAt: [["startDate"]],
       employmentType: [["timeType"]],
+      company: [["companyName"], ["company", "name"]],
     },
   },
 } satisfies Record<string, PublicApiResponseAdapter>;
@@ -503,6 +509,18 @@ function parsePublicApiJobRecords(
     value,
     adapter,
   );
+  const topLevelCompany =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (parseNullableString(
+          getFirstValueAtPaths(value as Record<string, unknown>, [
+            ["organizationName"],
+            ["companyName"],
+            ["company_name"],
+            ["company", "name"],
+            ["organization", "name"],
+          ]),
+        )?.value ?? null)
+      : null;
 
   return {
     records: records.map((record) => {
@@ -528,12 +546,18 @@ function parsePublicApiJobRecords(
         ),
       ].filter((part): part is string => Boolean(part?.trim()));
 
+      const recordCompany =
+        parseNullableString(
+          getFirstValueAtPaths(record, adapter.fields.company),
+        )?.value ?? topLevelCompany;
+
       return {
         sourceJobId,
         title:
           parseOptionalString(
             getFirstValueAtPaths(record, adapter.fields.title),
           )?.value ?? null,
+        company: recordCompany,
         canonicalUrl:
           parseOptionalString(
             getFirstValueAtPaths(record, adapter.fields.canonicalUrl),
@@ -3595,6 +3619,20 @@ function toProviderJobPosting(
     ? input.target.startingUrl
     : job.canonicalUrl;
   const location = job.location?.trim() || "Unknown";
+  const explicitCompany = job.company?.trim();
+  const normalizedExplicitCompany = explicitCompany?.toLocaleLowerCase();
+  const normalizedProviderLabel = provider.label.trim().toLocaleLowerCase();
+  const company =
+    explicitCompany &&
+    normalizedExplicitCompany !== normalizedProviderLabel &&
+    normalizedExplicitCompany !== provider.key.toLocaleLowerCase()
+      ? explicitCompany
+      : resolveProviderCompanyLabel({
+          targetLabel: input.target.label,
+          targetStartingUrl: input.target.startingUrl,
+          providerLabel: provider.label,
+          providerIdentifier: provider.providerIdentifier,
+        });
   return JobPostingSchema.parse({
     source: input.source,
     sourceJobId: job.sourceJobId,
@@ -3603,12 +3641,7 @@ function toProviderJobPosting(
     canonicalUrl,
     applicationUrl,
     title: job.title,
-    company: resolveProviderCompanyLabel({
-      targetLabel: input.target.label,
-      targetStartingUrl: input.target.startingUrl,
-      providerLabel: provider.label,
-      providerIdentifier: provider.providerIdentifier,
-    }),
+    company,
     location,
     workMode: inferWorkModes(`${location} ${job.workplaceType ?? ""}`),
     applyPath: "external_redirect",

@@ -420,6 +420,47 @@ function ensureTerminalPunctuation(value: string): string {
     : `${value}.`;
 }
 
+const LABELED_PROJECT_TECH_STACK_PATTERN =
+  /^(Skills used|Skills|Tech stack|Stack|Technologies|Tools|Technologien|Kenntnisse|Tecnolog[ií]as|Comp[eé]tences)\s*:\s*(.+)$/iu;
+const PROSE_LIST_ITEM_PREFIX_PATTERN =
+  /^(?:and|or|which|that|with|for|to|in|from|while|where|when)\s+/iu;
+
+function stripTrailingPeriod(value: string): string {
+  return value.trim().replace(/\.+$/u, "").trim();
+}
+
+function parseProjectTechStackLine(
+  line: string,
+  allowUnlabeled: boolean,
+): { label: string | null; text: string } | null {
+  const cleaned = stripBulletGlyphs(line);
+  if (!cleaned) return null;
+  const labeled = LABELED_PROJECT_TECH_STACK_PATTERN.exec(cleaned);
+  if (labeled?.[1] && labeled[2]) {
+    const text = stripTrailingPeriod(labeled[2]);
+    return text ? { label: labeled[1].trim(), text } : null;
+  }
+  if (!allowUnlabeled) return null;
+  const withoutTrailingPeriod = stripTrailingPeriod(cleaned);
+  if (!withoutTrailingPeriod.includes(",")) return null;
+  if (/[!?]/u.test(withoutTrailingPeriod) || /\.\s+/u.test(withoutTrailingPeriod)) {
+    return null;
+  }
+  const items = withoutTrailingPeriod
+    .split(/\s*,\s*/u)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (items.length < 2) return null;
+  const isCleanSkillList = items.every(
+    (item) =>
+      item.length <= 45 &&
+      item.split(/\s+/u).length <= 4 &&
+      !PROSE_LIST_ITEM_PREFIX_PATTERN.test(item),
+  );
+  if (!isCleanSkillList) return null;
+  return { label: null, text: items.join(", ") };
+}
+
 /**
  * Legacy profiles carry inline "● item ● item" lists or long paragraphs in
  * an entry summary while the entry has no real bullets. Present that text as
@@ -427,12 +468,16 @@ function ensureTerminalPunctuation(value: string): string {
  * summary as their preview target so clicking one still opens the summary
  * field in the editor.
  */
-export function presentEntryNarrative(entry: {
-  summary: string | null;
-  bullets: ReadonlyArray<{ id: string; text: string }>;
-}): {
+export function presentEntryNarrative(
+  entry: {
+    summary: string | null;
+    bullets: ReadonlyArray<{ id: string; text: string }>;
+  },
+  options?: { isProject?: boolean },
+): {
   summary: string | null;
   bullets: Array<{ id: string; text: string; derivedFromSummary?: boolean }>;
+  techStack: { label: string | null; text: string } | null;
 } {
   const cleanedBullets = entry.bullets
     .map((bullet) => ({
@@ -442,16 +487,32 @@ export function presentEntryNarrative(entry: {
       text: ensureTerminalPunctuation(stripBulletGlyphs(bullet.text)),
     }))
     .filter((bullet) => bullet.text.length > 0);
-  const summary = entry.summary?.trim() ?? "";
-  if (!summary) {
-    return { summary: null, bullets: cleanedBullets };
+  const rawSummary = entry.summary?.trim() ?? "";
+  if (!rawSummary) {
+    return { summary: null, bullets: cleanedBullets, techStack: null };
   }
   // A line break in a summary ends a line: a project's status and its
   // "Skills used" line never run together.
-  const lines = summary
+  const rawLines = rawSummary
     .split(/\s*\n\s*/u)
     .map((line) => line.trim())
     .filter(Boolean);
+  let techStack: { label: string | null; text: string } | null = null;
+  const lines = [...rawLines];
+  if (options?.isProject && lines.length > 0) {
+    const parsed = parseProjectTechStackLine(
+      lines[lines.length - 1]!,
+      lines.length >= 2,
+    );
+    if (parsed) {
+      techStack = parsed;
+      lines.pop();
+    }
+  }
+  const summary = lines.join("\n");
+  if (!summary) {
+    return { summary: null, bullets: cleanedBullets, techStack };
+  }
   const paragraph = lines.map(stripBulletGlyphs).filter(Boolean).join("\n");
 
   const glyphCount = summary.match(INLINE_BULLET_GLYPH_PATTERN)?.length ?? 0;
@@ -491,10 +552,10 @@ export function presentEntryNarrative(entry: {
         derived = sentences;
       }
     } else {
-      return { summary: paragraph, bullets: cleanedBullets };
+      return { summary: paragraph, bullets: cleanedBullets, techStack };
     }
   } else {
-    return { summary: paragraph, bullets: cleanedBullets };
+    return { summary: paragraph, bullets: cleanedBullets, techStack };
   }
 
   const seen = new Set(
@@ -519,11 +580,13 @@ export function presentEntryNarrative(entry: {
   return {
     summary: lead,
     bullets: [...derivedBullets, ...cleanedBullets],
+    techStack,
   };
 }
 
 function renderStructuredSection(input: {
   sectionId?: string;
+  sectionKind?: RenderSection["kind"];
   title: string;
   proseBullets?: boolean;
   className?: string;
@@ -553,9 +616,10 @@ function renderStructuredSection(input: {
           : ensureTerminalPunctuation(stripBulletGlyphs(bullet.text)),
     }))
     .filter((bullet) => bullet.text.length > 0);
+  const isProjectSection = input.sectionKind === "projects";
   const entries = (input.entries ?? []).map((entry) => ({
     ...entry,
-    ...presentEntryNarrative(entry),
+    ...presentEntryNarrative(entry, { isProject: isProjectSection }),
   }));
   const hasContent =
     Boolean(input.text) || bullets.length > 0 || entries.length > 0;
@@ -663,6 +727,26 @@ function renderStructuredSection(input: {
                       .join("")}</ul>`
                   : ""
               }
+              ${
+                entry.techStack && input.sectionId
+                  ? `<p class="entry-tech-stack"${renderPreviewAttributes({
+                      ...withPreviewSelection({
+                        mode: input.mode ?? "export",
+                        sectionId: input.sectionId,
+                        entryId: entry.id,
+                        targetId: getResumeEntryFieldTargetId(
+                          input.sectionId,
+                          entry.id,
+                          "summary",
+                        ),
+                      }),
+                    })}>${
+                      entry.techStack.label
+                        ? `<span class="entry-tech-stack-label">${escapeHtml(entry.techStack.label)}:</span> `
+                        : ""
+                    }${escapeHtml(entry.techStack.text)}</p>`
+                  : ""
+              }
             </article>
           `,
         )
@@ -703,6 +787,7 @@ function renderSection(
 
   const payload = {
     sectionId: section.id,
+    sectionKind: section.kind,
     title: section.label,
     proseBullets: section.kind !== "skills",
     mode,
@@ -711,6 +796,7 @@ function renderSection(
     entries: section.entries,
   } satisfies {
     sectionId: string;
+    sectionKind: RenderSection["kind"];
     title: string;
     proseBullets: boolean;
     mode: "catalog" | "export" | "preview" | undefined;
@@ -811,13 +897,51 @@ function renderSkillMatrixSection(input: {
     return "";
   }
 
+  const hasLabels = groups.some((group) => Boolean(group.label));
+  if (!hasLabels) {
+    const mergedValues = groups.flatMap((group) =>
+      group.values.map((value) => ({
+        value,
+        sectionId: group.sectionId ?? null,
+      })),
+    );
+    return `
+    <section class="section-block skill-matrix${input.className ? ` ${input.className}` : ""}">
+      <h3>${escapeHtml(input.title)}</h3>
+      <div class="skill-groups">
+        <div class="skill-group"${renderPreviewAttributes({
+          ...withPreviewSelection({
+            mode: input.mode ?? "export",
+            sectionId: mergedValues[0]?.sectionId ?? null,
+          }),
+        })}>
+          <ul class="skill-pill-list">${mergedValues
+            .map(
+              ({ value, sectionId }, index) =>
+                `<li${renderPreviewAttributes({
+                  ...withPreviewSelection({
+                    mode: input.mode ?? "export",
+                    sectionId,
+                    targetId: sectionId
+                      ? getResumeSectionBulletTargetId(sectionId, value.id)
+                      : null,
+                  }),
+                })}>${escapeHtml(value.text)}${index < mergedValues.length - 1 ? "," : ""}</li>`,
+            )
+            .join(" ")}</ul>
+        </div>
+      </div>
+    </section>
+  `;
+  }
+
   return `
     <section class="section-block skill-matrix${input.className ? ` ${input.className}` : ""}">
       <h3>${escapeHtml(input.title)}</h3>
       <div class="skill-groups">
         ${groups
           .map(
-            (group, groupIndex) => `
+            (group) => `
               <div class="skill-group"${renderPreviewAttributes({
                 ...withPreviewSelection({
                   mode: input.mode ?? "export",
@@ -839,7 +963,7 @@ function renderSkillMatrixSection(input: {
                               )
                             : null,
                         }),
-                      })}>${escapeHtml(value.text)}${index < group.values.length - 1 || groupIndex < groups.length - 1 ? "," : ""}</li>`,
+                      })}>${escapeHtml(value.text)}${index < group.values.length - 1 ? "," : ""}</li>`,
                   )
                   .join(" ")}</ul>
               </div>
@@ -1886,6 +2010,8 @@ export function renderResumeTemplateHtml(
     .entry-block { display: grid; gap: 0.18rem; margin-top: 0.24rem; break-inside: avoid; page-break-inside: avoid; }
     .entry-primary { flex: 1 1 auto; }
     .entry-meta { color: var(--muted); font-size: 0.84rem; font-weight: 500; }
+    .entry-tech-stack { color: var(--muted); font-size: 0.8rem; line-height: 1.3; }
+    .entry-tech-stack-label { color: var(--ink); font-weight: 600; }
     .inline-lines { display: grid; gap: 0.1rem; }
     .inline-lines p { line-height: 1.32; }
     .inline-lines strong { color: var(--ink); font-weight: 700; }
@@ -1922,6 +2048,8 @@ export function renderResumeTemplateHtml(
     .theme-compact_exec .section-cluster { gap: 0.3rem; }
     .theme-modern_split .name { font-size: 1.92rem; letter-spacing: -0.04em; }
     .theme-modern_split h3 { border-bottom: 0; border-left: 0.04in solid var(--accent); padding: 0 0 0 0.14rem; }
+    .theme-modern_split .section-intro-band .section-surface-block { border-bottom: 0; padding-bottom: 0.04in; }
+    .theme-modern_split .section-project-spotlight + .section-cluster-supporting > .section-subtle-card:first-child { border-top: 0; padding-top: 0; }
     .theme-technical_matrix .name { font-size: 1.62rem; letter-spacing: -0.015em; }
     .theme-technical_matrix h3 { color: var(--accent); border-bottom: 2px solid var(--accent); font-size: 0.72rem; }
     .theme-technical_matrix .skill-pill-list li { font-size: 0.79rem; }
@@ -1961,7 +2089,7 @@ export function renderResumeTemplateHtml(
       .page-credentials { page: resume-credentials; }
       .page-longform { page: resume-longform; }
       .page-pivot { page: resume-pivot; }
-      .header, h3, h4, .entry-summary, .skill-group, .resume-bullet-list li { break-inside: avoid; page-break-inside: avoid; }
+      .header, h3, h4, .entry-summary, .entry-tech-stack, .skill-group, .resume-bullet-list li { break-inside: avoid; page-break-inside: avoid; }
       a { color: inherit; text-decoration: none; }
       /* Chromium prints a grid container as one unbreakable box. With the
          body and every section laid out as grids, a resume a few pixels
