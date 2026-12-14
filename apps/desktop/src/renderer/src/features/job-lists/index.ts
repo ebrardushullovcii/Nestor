@@ -14,6 +14,7 @@ export {
   ListRowSkeleton,
   isStackedLayout,
   listRowPlacement,
+  prepareListRowTransition,
   useListDetailRegionId,
   useRowPress,
   type ListRowState,

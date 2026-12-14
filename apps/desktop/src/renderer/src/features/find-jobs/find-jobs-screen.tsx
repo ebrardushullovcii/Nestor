@@ -41,6 +41,7 @@ import {
   isStackedLayout,
   plural,
   prefetchJobDetails,
+  prepareListRowTransition,
   stepSelectAll,
   toSelectionInput,
   toggleSelection,
@@ -476,7 +477,7 @@ export function FindJobsScreen() {
     }
     const before = shownRows.current;
     shownRows.current = list.rows;
-    if (list.loading || activeId === null) return;
+    if (list.loading || activeId === null || before === list.rows) return;
     const at = before.findIndex((row) => row.id === activeId);
     if (at < 0 && !review) return;
     if (list.rows.some((row) => row.id === activeId)) return;
@@ -688,6 +689,7 @@ export function FindJobsScreen() {
       const next =
         rows.slice(lastIndex + 1).find((row) => !moved(row.id)) ??
         [...rows].reverse().find((row) => !moved(row.id));
+      prepareListRowTransition(next?.id ?? null, { skipScroll: true });
       list.removeRows(moved);
       setActiveId(next?.id ?? null);
       if (ticked) setSelection(NO_SELECTION);

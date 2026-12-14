@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ListPane,
   NO_SELECTION,
+  prepareListRowTransition,
   toggleSelection,
   useListKeys,
   type ListSelection,
@@ -357,4 +358,119 @@ it("skips scrolling when J moves within view, scrolls scrollTop directly past th
   expect(shifted.style.getPropertyValue("--row-from")).toBe("92px");
   // At most 1 newly entering bottom overscan row computes fit (2 calls).
   expect(renders.count).toBeLessThanOrEqual(2);
+});
+
+it("pre-moves focus and roving tabindex before row removal, skips off-screen motion, and keeps lightweight row checkboxes", () => {
+  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  const initialRows = Array.from({ length: 30 }, (_, i) => row(i + 1));
+
+  function TriageWithPreFocus() {
+    const [listRows, setListRows] = useState<readonly JobRow[]>(initialRows);
+    const [activeId, setActiveId] = useState<number | null>(initialRows[0]!.id);
+    const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
+    const activate = useCallback((id: number) => setActiveId(id), []);
+    const toggle = useCallback(
+      (id: number, shiftKey: boolean) =>
+        setSelection((current) => toggleSelection(current, id, shiftKey, listRows)),
+      [listRows],
+    );
+    const removeFirst = useCallback(() => {
+      setListRows((current) => {
+        const next = current.slice(1);
+        prepareListRowTransition(next[0]?.id ?? null, { skipScroll: true });
+        setActiveId(next[0]?.id ?? null);
+        return next;
+      });
+    }, []);
+    useListKeys({
+      rows: listRows,
+      activeId,
+      setActiveId,
+      toggle,
+      selectAll: () => undefined,
+      clearSelection: () => setSelection(NO_SELECTION),
+      actions: { h: removeFirst },
+    });
+    return (
+      <>
+        <button data-testid="outside-btn" type="button">
+          Outside
+        </button>
+        <ListPane
+          activeId={activeId}
+          empty={null}
+          hasMore={false}
+          label="Found jobs"
+          loading={false}
+          onLoadMore={() => undefined}
+          onSelectionChange={setSelection}
+          renderRow={(job, state) => (
+            <FindJobsRow
+              {...state}
+              onActivate={activate}
+              onToggle={toggle}
+              row={job}
+            />
+          )}
+          rows={listRows}
+          selectedCount={selection.ids.size}
+          selection={selection}
+          total={listRows.length}
+          totalCapped={false}
+          windowed
+        />
+      </>
+    );
+  }
+
+  render(<TriageWithPreFocus />);
+  // Lightweight row checkbox avoids hidden form <input> nodes per row.
+  expect(
+    document.querySelectorAll("[data-list-row-check] input").length,
+  ).toBe(0);
+
+  const scrollFrame = document.querySelector<HTMLElement>(
+    "[data-list-scroll-frame]",
+  )!;
+  const firstRowButton = rowNamed("Designer 1").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  firstRowButton.focus();
+
+  // Removing the focused row must keep focus inside the scroll frame throughout
+  // (never dropping focusout with relatedTarget === null).
+  const droppedFocusOuts: FocusEvent[] = [];
+  scrollFrame.addEventListener("focusout", (event) => {
+    if (event.relatedTarget === null) droppedFocusOuts.push(event);
+  });
+
+  act(() => {
+    fireEvent.keyDown(window, { key: "h" });
+  });
+
+  const nextRowButton = rowNamed("Designer 2").querySelector<HTMLElement>(
+    "[aria-controls]",
+  )!;
+  expect(document.activeElement).toBe(nextRowButton);
+  expect(nextRowButton.getAttribute("tabindex")).toBe("0");
+  expect(droppedFocusOuts).toHaveLength(0);
+
+  // Visible surviving rows animate; off-screen overscan rows (> visible viewport)
+  // do not receive unnecessary CSS slide animations.
+  expect(rowNamed("Designer 2").getAttribute("data-row-moving")).toBeTruthy();
+  const offscreen = rowNamed("Designer 12");
+  expect(offscreen.getAttribute("data-row-moving")).toBeNull();
+
+  // When focus is outside the list, J/K must leave focus where it is.
+  const outside = screen.getByTestId("outside-btn");
+  outside.focus();
+  act(() => {
+    fireEvent.keyDown(window, { key: "j" });
+  });
+  expect(document.activeElement).toBe(outside);
+  expect(
+    rowNamed("Designer 3")
+      .querySelector("[aria-controls]")
+      ?.getAttribute("tabindex"),
+  ).toBe("0");
 });
