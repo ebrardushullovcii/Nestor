@@ -201,6 +201,9 @@ describe("resume generation proof-bank employer provenance", () => {
         expect(prompt).toContain("measure the roles that mention a skill");
         expect(prompt).toContain("Keep references to records, evidence, proposals and source material in the private review notes");
         expect(prompt).toContain("Explain the added part in assumption");
+        expect(prompt).toContain("each employer's business, customers and data");
+        expect(prompt).toContain("the entire label of each skill");
+        expect(prompt).toContain("give the skill its own structured entry with evidenceRefs");
         expect(prompt).toContain("the exact changed or added claim");
         expect(prompt).toContain("explain the exact timeline basis and arithmetic");
         expect(prompt).toContain("keep the bullets intact");
