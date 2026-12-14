@@ -274,10 +274,17 @@ function createJournal(store: JobStore) {
       // history keeps it as it happened.
       if (
         saved?.action === "employer_answer" &&
-        items.some((item) => !unchanged(item))
+        items.some(
+          (item) =>
+            item.table !== "application_facts_revision" && !unchanged(item),
+        )
       ) {
         sql("DELETE FROM needs_you_bulk_undo WHERE id = ?").run(undoId);
-        return { changed: 0, skipped: items.length, tables };
+        // The facts revision is bookkeeping, not one of the person's rows.
+        const rows = items.filter(
+          (item) => item.table !== "application_facts_revision",
+        );
+        return { changed: 0, skipped: rows.length, tables };
       }
       // Parents before the rows that point at them; an item reopens last,
       // once its applications and links are back.
@@ -1723,6 +1730,12 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           entry.capture("application_facts_revision", { id: 1 });
           saveEmployerFact(entry, lead, answer, targets);
           savedToProfile = true;
+        } else if (resolved) {
+          // A labeled answer kept to this employer is a fact for its other
+          // waiting roles too (Apply offers it there), including one that
+          // parks later on facts read before it. Their model reviews it.
+          entry.capture("application_facts_revision", { id: 1 });
+          advanceApplicationFacts(store);
         }
         // A scoped answer can resolve a copy, leaving the original open
         // for a different role. Its editor must not inherit the used draft.
@@ -2352,6 +2365,10 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         ).lastInsertRowid,
       );
       entry.capture("employer_answer_history", { id: logged }, true);
+      // What later forms at this employer are told changed: the waiting
+      // ones read it once the edit settles, if their model says it helps.
+      entry.capture("application_facts_revision", { id: 1 });
+      advanceApplicationFacts(store);
       deps.changed();
       return { changed: true, undoId: entry.finish("employer_answer") };
     });
