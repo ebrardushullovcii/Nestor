@@ -75,8 +75,13 @@ export {
 export {
   runReplyCheckAgent,
   type ReplyCheckAgentInput,
+  type ReplyCheckMessageLookup,
   type ReplyCheckTrackedApplication,
 } from "./replies/reply-check-agent";
+export {
+  KNOWN_WEBMAIL,
+  webmailUrlForEmail,
+} from "./replies/webmail";
 export {
   createPageTools,
   type PageTools,

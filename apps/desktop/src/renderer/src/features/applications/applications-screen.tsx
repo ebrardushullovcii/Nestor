@@ -502,6 +502,7 @@ export function ApplicationsScreen() {
     (counts.not_sent ?? 0);
   const hasSentApplications = sentTrackedCount > 0 || archivedCount > 0;
   const replyCheck = useReplyCheck(hasSentApplications);
+  const [replyTrackingOpen, setReplyTrackingOpen] = useState(false);
   const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
@@ -949,6 +950,8 @@ export function ApplicationsScreen() {
                   adjacent={hasSentApplications}
                   possibleMatches={replyCheck.state.possibleMatches}
                   updates={replyCheck.state.undoId === null ? 0 : replyCheck.state.updatedApplications}
+                  open={replyTrackingOpen}
+                  onOpenChange={setReplyTrackingOpen}
                 />
                 </div>
                 <Button
@@ -998,6 +1001,7 @@ export function ApplicationsScreen() {
             <ReplyCheckNotice
               ambiguous={replyCheck.ambiguous}
               onDismiss={replyCheck.dismissNotice}
+              onReview={() => setReplyTrackingOpen(true)}
               state={replyCheck.state}
             />
           ) : null}

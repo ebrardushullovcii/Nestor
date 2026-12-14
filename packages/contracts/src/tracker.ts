@@ -329,6 +329,8 @@ export const ReplyCheckMessageRefSchema = z
   .strict();
 export type ReplyCheckMessageRef = z.infer<typeof ReplyCheckMessageRefSchema>;
 
+const ReplyCheckFindingKeySchema = z.string().trim().min(1).max(80);
+
 export const ReplyCheckFindingSchema = z
   .object({
     jobId: JobIdSchema,
@@ -340,6 +342,16 @@ export const ReplyCheckFindingSchema = z
     place: z.string().trim().max(500).nullable().default(null),
     rescheduleEventId: z.number().int().positive().nullable().default(null),
     cancelEventIds: z.array(z.number().int().positive()).default([]),
+    /**
+     * Opaque label for this finding within one check (e.g. "f1"), so a later
+     * finding in the same chronological batch can reschedule or cancel the
+     * interview this one records before it is persisted. Never stored.
+     */
+    key: ReplyCheckFindingKeySchema.optional(),
+    /** Earlier finding (same check) whose interview this message reschedules. */
+    rescheduleFindingKey: ReplyCheckFindingKeySchema.nullable().optional(),
+    /** Earlier findings (same check) whose interviews this message cancels. */
+    cancelFindingKeys: z.array(ReplyCheckFindingKeySchema).optional(),
     keepCurrentStatus: z.boolean().optional(),
     messageRef: ReplyCheckMessageRefSchema,
   })

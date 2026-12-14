@@ -138,7 +138,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   tracker_reply_candidates: "message_index job_id",
   tracker_events: "id job_id kind at title body due_at done_at place",
   tracker_reply_checks:
-    "id status started_at finished_at checked_applications updated_applications added_events updated_events ambiguous_count undo_id availability summary error",
+    "id status started_at finished_at checked_applications updated_applications added_events updated_events ambiguous_count undo_id availability summary error mailbox_url full_check_started_at",
   tracker_reply_dedupe: "fingerprint job_id event_id kind recorded_at",
   tracker_tags: "tag job_id",
   tracker_undo: "id at items_json",

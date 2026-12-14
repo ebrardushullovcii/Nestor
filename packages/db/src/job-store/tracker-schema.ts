@@ -85,7 +85,10 @@ CREATE INDEX IF NOT EXISTS tracker_events_by_kind ON tracker_events (kind, at);
 CREATE INDEX IF NOT EXISTS tracker_events_due ON tracker_events (kind, due_at)
   WHERE due_at IS NOT NULL AND done_at IS NULL;
 
--- Privacy-safe latest reply check status (no raw email content, headers, codes or mailbox URLs).
+-- Privacy-safe latest reply check status (no raw email content, headers or codes).
+-- mailbox_url keeps only the webmail root that last worked (origin and account
+-- path, never a message, folder or search URL). full_check_started_at is when the
+-- last completed check of every sent application began.
 CREATE TABLE IF NOT EXISTS tracker_reply_checks (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'completed', 'unavailable', 'failed')),
@@ -99,7 +102,9 @@ CREATE TABLE IF NOT EXISTS tracker_reply_checks (
   undo_id INTEGER,
   availability TEXT CHECK (availability IN ('available', 'signed_out', 'unavailable', 'no_applications', 'ai_unavailable')),
   summary TEXT,
-  error TEXT
+  error TEXT,
+  mailbox_url TEXT,
+  full_check_started_at INTEGER
 );
 
 -- Only local job IDs, never the mailbox subject, sender or explanation.

@@ -6,6 +6,7 @@ import {
 import {
   createApplyPageHands,
   runReplyCheckAgent,
+  webmailUrlForEmail,
 } from "@nestor/browser-agent";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import {
@@ -15,11 +16,13 @@ import {
   type ReplyCheckState,
   type ReplyCheckUpdateSummary,
 } from "@nestor/contracts";
+import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 import type { JobFinderRepository } from "@nestor/db";
 import { createTrackerStore, type JobStore } from "@nestor/db/job-store";
 import { toApplyLlmClient } from "../internal/agent-application-preparation";
 
-const DEFAULT_MAILBOX_URL = "https://mail.google.com/mail/u/0/";
+/** `ai_usage.purpose` for every model call a reply check makes. */
+export const REPLY_CHECK_USAGE_PURPOSE = "reply_check";
 
 export interface CheckRepliesOptions {
   /** Who invoked this check: user/assistant ("manual") or the scheduler ("scheduled"). */
@@ -37,7 +40,10 @@ export interface ReplyCheckServiceDeps {
   repository: Pick<JobFinderRepository, "getProfile">;
   browser: Pick<BrowserSessionRuntime, "withTaskPage">;
   aiClient: Pick<JobFinderAiClient, "chatWithTools" | "getStatus">;
-  /** Resolves the mailbox URL to open (e.g. an open webmail tab or signed-in Gmail). */
+  /**
+   * An open webmail tab to start from, if any. Without one the check reopens
+   * the mailbox that last worked, else the webmail for the intended address.
+   */
   resolveMailboxUrl?: () => string | null | Promise<string | null>;
   connectivity?: { isOnline(): boolean };
   waitForBrowserReady?: () => Promise<void>;
@@ -234,10 +240,14 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
       const profile = await deps.repository.getProfile();
       signal.throwIfAborted();
 
+      const candidateEmail = intendedAccountEmail(profile);
+      const memory = tracker.replyCheckMemory();
       const resolvedMailboxUrl =
         options.mailboxUrl?.trim() ||
         (await deps.resolveMailboxUrl?.())?.trim() ||
-        DEFAULT_MAILBOX_URL;
+        memory.mailboxUrl ||
+        webmailUrlForEmail(candidateEmail);
+      let lastMailboxUrl: string | null = null;
 
       const timeZone =
         profile.timeZone?.trim() ||
@@ -248,10 +258,10 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         profile.fullName?.trim() ||
         [profile.firstName, profile.lastName].filter(Boolean).join(" ").trim() ||
         null;
-      const candidateEmail = intendedAccountEmail(profile);
 
+      // Reply checks run on the apply model but are their own work in usage.
       const { value: agentResult } = await withModelUsageContext(
-        {},
+        { purpose: REPLY_CHECK_USAGE_PURPOSE },
         () =>
           deps.browser.withTaskPage!(
             {
@@ -270,6 +280,12 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
                 applications: eligible,
                 nowIso: new Date(now()).toISOString(),
                 timeZone,
+                lastCompletedCheckAt: memory.lastCompletedCheckAt,
+                isMessageProcessed: (message) =>
+                  tracker.isReplyMessageProcessed(message, timeZone),
+                onMailboxUrl: (url) => {
+                  lastMailboxUrl = url;
+                },
                 signal: taskSignal,
                 modelContextWindowTokens:
                   aiStatus.modelContextWindowTokens ?? undefined,
@@ -304,6 +320,20 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         findings: agentResult.findings,
         automatic: trigger === "scheduled",
         now: now(),
+        timeZone,
+      });
+
+      // Remember a real webmail that opened signed in (never a local replica),
+      // and when a check of every sent application last read it.
+      const workedMailbox = [lastMailboxUrl, resolvedMailboxUrl].find(
+        (url): url is string => typeof url === "string" && isVerificationMailboxUrl(url),
+      );
+      const coveredAll =
+        !options.jobIds?.length ||
+        tracker.eligibleApplicationsForReplyCheck().length === eligible.length;
+      tracker.saveReplyCheckMemory({
+        mailboxUrl: workedMailbox ?? null,
+        fullCheckStartedAt: coveredAll ? startedAt : null,
       });
 
       const summary = summarizeCheckResult({

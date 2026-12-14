@@ -331,6 +331,100 @@ describe("Check replies UI on Applications and Home", () => {
     });
   });
 
+  it("keeps Reply tracking open when turning on automatic checks starts a check", async () => {
+    type Change = { cause: string; stages: string[]; ids: number[] | null; searchId: string | null };
+    const listeners = new Set<(change: Change) => void>();
+    let replyState: ReplyCheckState = {
+      ...IDLE_REPLY_STATE,
+      status: "completed",
+      startedAt: "2026-12-14T12:00:00.000Z",
+      finishedAt: "2026-12-14T12:00:04.000Z",
+      checkedApplications: 2,
+      ambiguousCount: 1,
+      possibleMatches: [[
+        { jobId: 1, company: "Acme Corp", title: "Staff Backend Engineer" },
+        { jobId: 2, company: "Acme Corp", title: "Platform Engineer" },
+      ]],
+      availability: "available",
+      summary: "1 email could match multiple roles and was left unchanged.",
+    };
+    const row = makeRow();
+    const trackerRun = vi.fn((name: string) => {
+      if (name === "list_applications") {
+        const page: TrackerPage = {
+          rows: [row],
+          nextCursor: null,
+          total: 1,
+          totalCapped: false,
+          counts: { ...EMPTY_COUNTS, applied: 1 },
+          archivedCount: 0,
+        };
+        return Promise.resolve(page);
+      }
+      if (name === "get_application") return Promise.resolve(makeApplication(row));
+      if (name === "list_views") return Promise.resolve({ views: [] });
+      if (name === "list_tags") return Promise.resolve({ tags: [] });
+      if (name === "list_reply_changes") return Promise.resolve([]);
+      if (name === "get_reply_check_status") return Promise.resolve(replyState);
+      return Promise.resolve({});
+    });
+    let schedule = {
+      enabled: false, checking: false, paused: false, browserClosed: false,
+      lastCheckedAt: null, lastFailedAt: null, nextCheckAt: null,
+    };
+    const replySchedule = vi.fn((input?: { enabled: boolean }) => {
+      if (input) {
+        // Turning the switch on starts a check right away.
+        schedule = { ...schedule, enabled: input.enabled, checking: input.enabled };
+        replyState = { ...replyState, status: "running", finishedAt: null };
+        for (const listener of listeners) {
+          listener({ cause: "tracker", stages: ["applied"], ids: null, searchId: null });
+        }
+      }
+      return Promise.resolve(schedule);
+    });
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: {
+        tracker: { run: trackerRun, exportCsv: vi.fn(), replySchedule },
+        jobs: {
+          run: vi.fn(() => Promise.resolve({ found: 0, hidden: 0, shortlisted: 0, resume: 0, applied: 1 })),
+          onChange: (cb: (change: Change) => void) => {
+            listeners.add(cb);
+            return () => listeners.delete(cb);
+          },
+        },
+        jobFinder: {
+          applicationsForJobs: vi.fn(() => Promise.resolve([])),
+          getApplicationDetails: vi.fn(() => Promise.resolve(null)),
+          onApplicationsChange: () => () => undefined,
+        },
+        browser: { command: vi.fn(() => Promise.resolve({})) },
+        needsYou: { run: vi.fn(() => Promise.resolve({ items: [] })) },
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <ApplicationsScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Review possible matches" }));
+    const toggle = await screen.findByRole("switch", { name: "Check replies automatically" });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(toggle);
+
+    await screen.findByText("Checking for replies…");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Review possible matches" })).toBeNull(),
+    );
+    expect(screen.getByRole("switch", { name: "Check replies automatically" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("Acme Corp · Platform Engineer")).toBeTruthy();
+  });
+
   it("shows Check replies on Home when sent applications exist and surfaces signed-out mailbox notice", async () => {
     const openBrowser = vi.fn(() => Promise.resolve({}));
     const trackerRun = vi.fn((name: string) => {

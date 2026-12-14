@@ -120,8 +120,13 @@ export {
 export { createTrackerStore, type TrackerStore } from "./tracker";
 export {
   computeReplyFingerprint,
+  mailboxRootUrl,
+  normalizeReplySubject,
+  replyMessageDay,
   type ApplyReplyFindingsResult,
   type ReplyCheckEligibleApplication,
+  type ReplyCheckMemory,
+  type ReplyFingerprintInput,
 } from "./tracker-replies";
 export {
   createDailyRunStore,

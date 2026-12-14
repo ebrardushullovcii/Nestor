@@ -43,8 +43,12 @@ import {
 import {
   applyReplyFindings,
   eligibleApplicationsForReplyCheck,
+  isReplyMessageProcessed,
+  readReplyCheckMemory,
   readReplyCheckState,
+  saveReplyCheckMemory,
   saveReplyCheckState,
+  type ReplyFingerprintInput,
 } from "./tracker-replies";
 
 const DAY_MS = 86_400_000;
@@ -786,10 +790,26 @@ export function createTrackerStore(store: JobStore) {
       return eligibleApplicationsForReplyCheck(store, jobIds);
     },
 
+    replyCheckMemory() {
+      return readReplyCheckMemory(store);
+    },
+
+    saveReplyCheckMemory(input: {
+      mailboxUrl: string | null;
+      fullCheckStartedAt: string | null;
+    }): void {
+      saveReplyCheckMemory(store, input);
+    },
+
+    isReplyMessageProcessed(finding: ReplyFingerprintInput, timeZone?: string) {
+      return isReplyMessageProcessed(store, finding, timeZone);
+    },
+
     applyReplyFindings(input: {
       findings: readonly ReplyCheckFinding[];
       automatic?: boolean;
       now?: number;
+      timeZone?: string;
     }) {
       return applyReplyFindings(
         store,

@@ -15,13 +15,20 @@ import { registerServiceStopper } from "./service-stoppers";
 
 let service: ReplyCheckService | null = null;
 
+/**
+ * Any open webmail tab (Gmail, Outlook, Yahoo, Proton, a work webmail…), the
+ * active one first. Without one, the reply check reopens the mailbox that last
+ * worked or the webmail for the person's intended address.
+ */
 function openMailboxTabUrl(embeddedBrowser?: EmbeddedBrowser): string | null {
   if (!embeddedBrowser) return null;
   try {
     const state = embeddedBrowser.getState();
-    const match = state.tabs.find(
+    const mailboxTabs = state.tabs.filter(
       (tab) => tab.url && isVerificationMailboxUrl(tab.url),
     );
+    const match =
+      mailboxTabs.find((tab) => tab.id === state.activeTabId) ?? mailboxTabs[0];
     return match?.url ?? null;
   } catch {
     return null;

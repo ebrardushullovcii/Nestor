@@ -1,4 +1,5 @@
 import type { FoundJob, ReplyCheckFinding } from "@nestor/contracts";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +13,12 @@ import {
   type JobStore,
 } from "./job-store";
 import { createTrackerStore } from "./tracker";
+import {
+  computeReplyFingerprint,
+  mailboxRootUrl,
+  normalizeReplySubject,
+  replyMessageDay,
+} from "./tracker-replies";
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -591,5 +598,278 @@ describe("tracker reply updates", () => {
     expect(
       tracker.events(ids[1]!).some((event) => event.kind === "reply"),
     ).toBe(false);
+  });
+
+  it("lets a later finding reschedule an interview recorded earlier in the same check", () => {
+    const { ids, tracker, now } = seedTrackedApps([makeJob(1)]);
+    const jobId = ids[0]!;
+    const result = tracker.applyReplyFindings({
+      now,
+      findings: [
+        finding({
+          jobId,
+          key: "f1",
+          outcome: "interview",
+          title: "Technical interview",
+          receivedAt: iso(now - 5 * HOUR),
+          dueAt: iso(now + 2 * DAY),
+          place: "Zoom",
+          messageRef: { messageDate: "2026-12-14", subjectKey: "Interview with Northwind" },
+        }),
+        finding({
+          jobId,
+          key: "f2",
+          outcome: "interview_rescheduled",
+          rescheduleFindingKey: "f1",
+          title: "Interview moved",
+          receivedAt: iso(now - 1 * HOUR),
+          dueAt: iso(now + 3 * DAY),
+          place: "Google Meet",
+          messageRef: { messageDate: "2026-12-14", subjectKey: "Re: Interview with Northwind" },
+        }),
+      ],
+    });
+    const interviews = tracker.events(jobId).filter((event) => event.kind === "interview");
+    expect(interviews).toHaveLength(1);
+    expect(interviews[0]).toMatchObject({
+      dueAt: iso(now + 3 * DAY),
+      place: "Google Meet",
+      doneAt: null,
+    });
+    expect(result.updatedEvents).toBe(1);
+    expect(tracker.getRow(jobId)?.status).toBe("interview");
+
+    // Undo reverts both the new interview and its in-place move.
+    tracker.undoChange(result.undoId!);
+    expect(tracker.events(jobId).some((event) => event.kind === "interview")).toBe(false);
+  });
+
+  it("closes an interview recorded earlier in the same check when a later rejection cancels it", () => {
+    const { ids, tracker, now } = seedTrackedApps([makeJob(1), makeJob(2)]);
+    const [jobId, otherJobId] = [ids[0]!, ids[1]!];
+    tracker.applyReplyFindings({
+      now,
+      findings: [
+        finding({
+          jobId,
+          key: "invite",
+          outcome: "interview",
+          title: "Phone screen",
+          receivedAt: iso(now - 6 * HOUR),
+          dueAt: iso(now + DAY),
+          messageRef: { messageDate: "2026-12-14", subjectKey: "Phone screen" },
+        }),
+        finding({
+          jobId: otherJobId,
+          key: "other",
+          outcome: "interview",
+          title: "Other interview",
+          receivedAt: iso(now - 5 * HOUR),
+          dueAt: iso(now + DAY),
+          messageRef: { messageDate: "2026-12-14", subjectKey: "Other screen" },
+        }),
+        finding({
+          jobId,
+          outcome: "rejected",
+          // A key from another role never closes that role's interview.
+          cancelFindingKeys: ["invite", "other", "missing"],
+          title: "Position filled",
+          receivedAt: iso(now - HOUR),
+          messageRef: { messageDate: "2026-12-14", subjectKey: "Update on your application" },
+        }),
+      ],
+    });
+    const interview = tracker.events(jobId).find((event) => event.kind === "interview");
+    expect(interview?.doneAt).toBe(iso(now - HOUR));
+    expect(tracker.getRow(jobId)?.status).toBe("rejected");
+    expect(
+      tracker.events(otherJobId).find((event) => event.kind === "interview")?.doneAt,
+    ).toBeNull();
+  });
+
+  it("resolves a finding key to the interview an earlier check already recorded", () => {
+    const { ids, tracker, now } = seedTrackedApps([makeJob(1)]);
+    const jobId = ids[0]!;
+    const invite = finding({
+      jobId,
+      key: "f1",
+      outcome: "interview",
+      title: "Onsite",
+      receivedAt: iso(now - 2 * DAY),
+      dueAt: iso(now + DAY),
+      messageRef: { messageDate: "2026-12-12", subjectKey: "Onsite invitation" },
+    });
+    tracker.applyReplyFindings({ now: now - DAY, findings: [invite] });
+    tracker.applyReplyFindings({
+      now,
+      findings: [
+        invite,
+        finding({
+          jobId,
+          outcome: "interview_rescheduled",
+          rescheduleFindingKey: "f1",
+          title: "Onsite moved",
+          receivedAt: iso(now - HOUR),
+          dueAt: iso(now + 4 * DAY),
+          messageRef: { messageDate: "2026-12-14", subjectKey: "RE: Onsite invitation" },
+        }),
+      ],
+    });
+    const interviews = tracker.events(jobId).filter((event) => event.kind === "interview");
+    expect(interviews).toHaveLength(1);
+    expect(interviews[0]?.dueAt).toBe(iso(now + 4 * DAY));
+  });
+
+  it("keeps an undone update undone when the mailbox shows only the date or adds Re:/Fwd: prefixes", () => {
+    const { ids, tracker, now } = seedTrackedApps([makeJob(1)]);
+    const jobId = ids[0]!;
+    const timeZone = "America/New_York";
+    // 21:30 on Dec 13 in New York, already Dec 14 in UTC.
+    const receivedAt = "2026-12-14T02:30:00Z";
+    const first = tracker.applyReplyFindings({
+      now,
+      timeZone,
+      findings: [
+        finding({
+          jobId,
+          outcome: "rejected",
+          title: "Not moving forward",
+          receivedAt,
+          messageRef: { messageDate: receivedAt, subjectKey: "Your application to Northwind" },
+        }),
+      ],
+    });
+    tracker.undoChange(first.undoId!);
+    expect(tracker.getRow(jobId)?.status).toBe("applied");
+
+    for (const variant of [
+      { messageDate: "2026-12-13", subjectKey: "RE: Your application to Northwind" },
+      { messageDate: "Dec 13, 2026", subjectKey: "Fwd: Re: your application to  Northwind" },
+      { messageDate: "Sun, Dec 13, 2026, 9:30 PM", subjectKey: "AW: Your application to Northwind" },
+    ]) {
+      const again = tracker.applyReplyFindings({
+        now,
+        timeZone,
+        findings: [
+          finding({ jobId, outcome: "rejected", title: "Rejected", messageRef: variant }),
+        ],
+      });
+      expect(again.updatedApplications, variant.messageDate).toBe(0);
+      expect(again.undoId).toBeNull();
+    }
+    expect(tracker.getRow(jobId)?.status).toBe("applied");
+    expect(
+      tracker.isReplyMessageProcessed(
+        {
+          jobId,
+          outcome: "rejected",
+          receivedAt: null,
+          dueAt: null,
+          messageRef: { messageDate: "2026-12-13", subjectKey: "Re: Your application to Northwind" },
+        },
+        timeZone,
+      ),
+    ).toBe(true);
+
+    // A message on another day, or a different kind of update, still records.
+    const later = tracker.applyReplyFindings({
+      now,
+      timeZone,
+      findings: [
+        finding({
+          jobId,
+          outcome: "replied",
+          title: "Follow-up question",
+          messageRef: { messageDate: "2026-12-13", subjectKey: "Re: Your application to Northwind" },
+        }),
+        finding({
+          jobId,
+          outcome: "rejected",
+          title: "Rejected again",
+          messageRef: { messageDate: "2026-12-14", subjectKey: "Your application to Northwind" },
+        }),
+      ],
+    });
+    expect(later.addedEvents).toBe(2);
+  });
+
+  it("still honours fingerprints recorded by the previous format", () => {
+    const { ids, store, tracker, now } = seedTrackedApps([makeJob(1)]);
+    const jobId = ids[0]!;
+    const legacy = createHash("sha256")
+      .update(JSON.stringify([jobId, "offer letter", Math.floor(Date.parse("2026-12-14T09:00:00Z") / 1000)]))
+      .digest("hex");
+    store
+      .sql(
+        "INSERT INTO tracker_reply_dedupe (fingerprint, job_id, event_id, kind, recorded_at) VALUES (?, ?, NULL, 'offer', ?)",
+      )
+      .run(legacy, jobId, now);
+    const result = tracker.applyReplyFindings({
+      now,
+      findings: [
+        finding({
+          jobId,
+          outcome: "offer",
+          title: "Offer",
+          receivedAt: "2026-12-14T09:00:00Z",
+          messageRef: { messageDate: "2026-12-14T09:00:00Z", subjectKey: "Offer letter" },
+        }),
+      ],
+    });
+    expect(result.updatedApplications).toBe(0);
+  });
+
+  it("normalizes subjects and days for the fingerprint", () => {
+    expect(normalizeReplySubject("RE: Fwd:  Interview  at ACME")).toBe("interview at acme");
+    expect(normalizeReplySubject("Re[2]: SV: VS: Interview")).toBe("interview");
+    expect(normalizeReplySubject("Re:")).toBe("re:");
+    expect(normalizeReplySubject("Regarding the role")).toBe("regarding the role");
+    expect(
+      replyMessageDay(
+        { receivedAt: "2026-12-15T03:00:00Z", messageRef: { messageDate: "x", subjectKey: "s" } },
+        "America/Los_Angeles",
+      ),
+    ).toBe("2026-12-14");
+    expect(
+      replyMessageDay({ receivedAt: null, messageRef: { messageDate: "yesterday", subjectKey: "s" } }),
+    ).toBe("yesterday");
+    expect(
+      replyMessageDay(
+        { receivedAt: null, messageRef: { messageDate: "2026-12-14", subjectKey: "s" } },
+        "Not/AZone",
+      ),
+    ).toBe("2026-12-14");
+    const base = {
+      jobId: 1,
+      outcome: "interview_rescheduled" as const,
+      receivedAt: null,
+      messageRef: { messageDate: "2026-12-14", subjectKey: "Interview" },
+    };
+    // Two moves of one interview on the same day stay distinct.
+    expect(computeReplyFingerprint({ ...base, dueAt: "2026-12-20T10:00:00Z" })).not.toBe(
+      computeReplyFingerprint({ ...base, dueAt: "2026-12-21T10:00:00Z" }),
+    );
+  });
+
+  it("remembers only the webmail root that worked and when a full check started", () => {
+    const { tracker } = seedTrackedApps([makeJob(1)]);
+    expect(tracker.replyCheckMemory()).toEqual({ mailboxUrl: null, lastCompletedCheckAt: null });
+    tracker.saveReplyCheckMemory({
+      mailboxUrl: "https://mail.google.com/mail/u/2/#search/acme/FMfcg123",
+      fullCheckStartedAt: "2026-12-14T08:00:00.000Z",
+    });
+    tracker.saveReplyCheckMemory({ mailboxUrl: null, fullCheckStartedAt: null });
+    expect(tracker.replyCheckMemory()).toEqual({
+      mailboxUrl: "https://mail.google.com/mail/u/2/",
+      lastCompletedCheckAt: "2026-12-14T08:00:00.000Z",
+    });
+    expect(mailboxRootUrl("https://outlook.live.com/mail/0/inbox/id/AQMk?x=1")).toBe(
+      "https://outlook.live.com/mail/",
+    );
+    expect(mailboxRootUrl("https://app.fastmail.com/mail/Inbox/abc")).toBe(
+      "https://app.fastmail.com/mail/",
+    );
+    expect(mailboxRootUrl("https://mail.proton.me/u/0/inbox/xyz")).toBe("https://mail.proton.me/");
+    expect(mailboxRootUrl("javascript:alert(1)")).toBeNull();
   });
 });
