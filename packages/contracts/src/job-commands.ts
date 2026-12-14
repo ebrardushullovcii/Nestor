@@ -147,7 +147,7 @@ export const JOB_COMMANDS = {
   list_site_yield: {
     effect: "read",
     description:
-      "Compare Profile job sites over windowDays (default 30), including disabled and zero-result sites. Filter by siteIds, text or status, sort by fit65_desc, spend_desc or label. Pass nextCursor as cursor with the same filters. jobsFound counts distinct jobs first saved in the window across all stages, fit65Found uses their current saved scores ≥65. Applications count attempted or non-queued records by submission or latest activity in the window, including older jobs. Each site with a sighting gets credit, so totals overlap; jobsOnlyHere and fit65OnlyHere count the jobs no other site listed, the openings that site alone added. Use list_jobs with string sourceIds and get_job to inspect examples.",
+      "Compare Profile job sites over windowDays (default 30), including disabled and zero-result sites. Filter by siteIds, text or status, sort by fit65_desc, spend_desc or label. Pass nextCursor as cursor with the same filters. jobsFound counts distinct jobs first saved in the window across all stages, including personal dismissals and excluding known closed listings. fit65Found uses their current saved scores ≥65. Applications count attempted or non-queued records by submission or latest activity in the window, including older jobs. Each site with a sighting gets credit, so totals overlap; jobsOnlyHere and fit65OnlyHere count the jobs no other site listed, the openings that site alone added. Use list_jobs with string sourceIds and get_job to inspect examples.",
     input: JobSiteYieldQuerySchema,
   },
   get_site: {

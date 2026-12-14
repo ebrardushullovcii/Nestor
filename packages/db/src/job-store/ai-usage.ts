@@ -423,7 +423,7 @@ export function createAiUsageStore(store: JobStore) {
              ) THEN j.id END) AS fit65_only_here
            FROM job_sightings js
            JOIN jobs j ON j.id = js.job_id
-           WHERE j.found_at >= ?
+           WHERE j.found_at >= ? AND j.hide_owner IS NOT 'closed_listing'
            GROUP BY js.source_id
          ),
          apps_by_site AS (

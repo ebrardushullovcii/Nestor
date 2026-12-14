@@ -421,6 +421,20 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
         fit65Found: 2,
         fit65OnlyHere: 1,
       });
+      // A failed link can still be recorded in history, but contributes no openings.
+      const gone = "https://careers.example.test/jobs/no-longer-available";
+      store.saveFoundJobs({ searchId: null, jobs: [posting(careers, gone, "Principal Engineer")] });
+      expect(store.closeFoundUrls([gone])).toBe(1);
+      expect(usage.siteYieldMetrics({ windowDays: 30 }).bySiteId[String(careers!.id)])
+        .toMatchObject({ jobsFound: 1, jobsOnlyHere: 0, fit65Found: 1, fit65OnlyHere: 0 });
+      // A real opening hidden by its reader still counts. A closed high fit does not.
+      store.sql("UPDATE jobs SET stage='hidden', hide_owner='person' WHERE url=?")
+        .run("https://ats.example.test/acme/jobs/700456");
+      expect(usage.siteYieldMetrics({ windowDays: 30 }).bySiteId[String(ats!.id)])
+        .toMatchObject({ jobsFound: 2, jobsOnlyHere: 1, fit65Found: 2, fit65OnlyHere: 1 });
+      expect(store.closeFoundUrls(["https://careers.example.test/jobs/backend-engineer"])).toBe(1);
+      expect(usage.siteYieldMetrics({ windowDays: 30 }).bySiteId[String(ats!.id)])
+        .toMatchObject({ jobsFound: 1, jobsOnlyHere: 1, fit65Found: 1, fit65OnlyHere: 1 });
     } finally {
       store.close();
     }
