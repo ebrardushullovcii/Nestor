@@ -2047,3 +2047,58 @@ it("surfaces unresolved employer Needs you blockers before bulk apply and lets t
     screen.getByText(/Canonical already has 1 unresolved Needs you item/u),
   ).toBeTruthy();
 });
+
+it("finds the exact stored punctuated title Web Engineer - JS/TS/Flutter in To review without matching punctuation-stripped lookalikes", async () => {
+  const exactTitle = "Web Engineer - JS/TS/Flutter";
+  const { added } = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(10),
+        title: exactTitle,
+        company: "Kite Labs",
+        url: "https://board.example.test/jobs/web-flutter-exact",
+        sourceJobId: "web-flutter-exact",
+      },
+      {
+        ...job(11),
+        title: "Web Engineer JS TS Flutter",
+        company: "Kite Labs",
+        url: "https://board.example.test/jobs/web-flutter-plain",
+        sourceJobId: "web-flutter-plain",
+      },
+      {
+        ...job(12),
+        title: "Web Engineer (JS/TS/Flutter)",
+        company: "Kite Labs",
+        url: "https://board.example.test/jobs/web-flutter-parens",
+        sourceJobId: "web-flutter-parens",
+      },
+    ],
+  });
+  store.setStage(added, "shortlisted");
+
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  const search = await screen.findByRole("searchbox", {
+    name: "Find a shortlisted job",
+  });
+  fireEvent.change(search, { target: { value: exactTitle } });
+
+  expect(
+    await screen.findByRole("button", { name: new RegExp(`^${exactTitle},`) }),
+  ).toBeTruthy();
+  expect(screen.queryByText(/No job matches/u)).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /^Web Engineer JS TS Flutter,/ }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /^Web Engineer \(JS\/TS\/Flutter\),/ }),
+  ).toBeNull();
+});

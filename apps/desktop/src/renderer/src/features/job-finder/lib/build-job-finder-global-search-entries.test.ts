@@ -108,6 +108,32 @@ describe("searchSavedJobs", () => {
       });
   });
 
+  it("finds exact punctuated titles and pure-punctuation tokens without false positives", async () => {
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        job(1, "Web Engineer - JS/TS/Flutter", "Kite Labs"),
+        job(2, "Web Engineer JS TS Flutter", "Kite Labs"),
+        job(3, "C++ Systems Engineer", "KernelWorks"),
+        job(4, "Cloud Network Engineer", "CloudCo"),
+        job(5, "Platform -- Core Engineer", "DashCo"),
+      ],
+    });
+    store.setStage([added[0]!], "shortlisted");
+
+    expect(
+      (await searchSavedJobs("Web Engineer - JS/TS/Flutter")).entries.map(
+        (entry) => entry.title,
+      ),
+    ).toEqual(["Web Engineer - JS/TS/Flutter"]);
+    expect(
+      (await searchSavedJobs("C++")).entries.map((entry) => entry.title),
+    ).toEqual(["C++ Systems Engineer"]);
+    expect(
+      (await searchSavedJobs("--")).entries.map((entry) => entry.title),
+    ).toEqual(["Platform -- Core Engineer"]);
+  });
+
   it("keeps the stages it could read when one fails", async () => {
     const { added } = store.saveFoundJobs({
       searchId: null,

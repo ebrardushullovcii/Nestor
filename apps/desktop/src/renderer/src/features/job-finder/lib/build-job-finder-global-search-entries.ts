@@ -108,8 +108,8 @@ export async function searchSavedJobs(
   /** A stage filled its `perStage` rows, so it may hold more matches. */
   limited: boolean;
 }> {
-  // The store's text filter needs a word; without one it would list any job.
-  if (!/[\p{L}\p{N}]/u.test(query))
+  // Blank queries skip the store; punctuation-only queries match literally.
+  if (!query.trim())
     return { entries: [], incomplete: false, failed: false, limited: false };
   // Fast single-IPC path: one materialized FTS5 lookup in SQLite covering all
   // stages and active application states in one round-trip.

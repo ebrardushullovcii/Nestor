@@ -22,6 +22,7 @@ import {
   getJob,
   jobCountSql,
   jobPageSql,
+  toTextMatch,
   toWorkModeMask,
 } from "./job-list";
 import { openJobStore, type JobStore } from "./job-store";
@@ -1516,4 +1517,195 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
     resume: 0,
     applied: 0,
   });
+});
+
+it("matches exact punctuated titles, standalone punctuation, and >8-word titles with query/action/palette parity", () => {
+  const store = open();
+  const exactTitle = "Web Engineer - JS/TS/Flutter";
+  const longTitle =
+    "Senior Principal Full Stack Web Engineer - JS / TS / Flutter / React (Remote, EU)";
+  const { added } = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      found(1, { title: exactTitle, company: "Kite Labs", location: "Remote" }),
+      found(2, {
+        title: "Web Engineer JS TS Flutter",
+        company: "Kite Labs",
+        location: "Remote",
+      }),
+      found(3, {
+        title: "Web Engineer (JS/TS/Flutter)",
+        company: "Kite Labs",
+        location: "Remote",
+      }),
+      found(4, {
+        title: "Web Engineer - JS / TS / Flutter",
+        company: "Kite Labs",
+        location: "Remote",
+      }),
+      found(5, {
+        title: "C++ Systems Engineer",
+        company: "KernelWorks",
+        location: "Berlin",
+      }),
+      found(6, {
+        title: "C# / .NET Developer",
+        company: "DotNetCo",
+        location: "Remote",
+      }),
+      found(7, {
+        title: "Cloud Network Engineer",
+        company: "CloudCo",
+        location: "Remote",
+      }),
+      found(8, {
+        title: 'Build 100% 50%_time build\\tools "local" Role',
+        company: "WildcardCo",
+        location: "Remote",
+      }),
+      found(9, {
+        title: "Build 1000 500Xtime buildtools local Role",
+        company: "WildcardCo",
+        location: "Remote",
+      }),
+      found(10, {
+        title: longTitle,
+        company: "LongRoleCo",
+        location: "Remote",
+      }),
+      found(11, {
+        title: "Café Platform Engineer",
+        company: "Zürich Labs",
+        location: "Remote",
+      }),
+    ],
+  });
+  const [
+    exactId,
+    noPunctId,
+    parensId,
+    spacedSlashId,
+    cppId,
+    csharpId,
+    cloudNetId,
+    wildcardId,
+    plainWildcardId,
+    longId,
+    cafeId,
+  ] = added as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  store.setStage(added, "shortlisted");
+
+  // Pure punctuation tokens never emit empty FTS5 phrases like `"-"*`.
+  expect(toTextMatch("-")).toBeNull();
+  expect(toTextMatch("C++")).toBeNull();
+  expect(toTextMatch(exactTitle)).toBe('"Web"* "Engineer"* "TS"* "Flutter"*');
+
+  const expectShortlistedIds = (text: string, expected: number[]) => {
+    const filter = JobFilterSchema.parse({ stage: "shortlisted", text });
+    const page = store.listJobs(filter);
+    expect(page.rows.map((row) => row.id), `listJobs(${text})`).toEqual(expected);
+    expect(page.total, `listJobs.total(${text})`).toBe(expected.length);
+    expect(store.countJobs(filter), `countJobs(${text})`).toBe(expected.length);
+    expect(
+      store.searchPalette(text, 20).map((row) => row.id),
+      `searchPalette(${text})`,
+    ).toEqual(expected);
+  };
+
+  expectShortlistedIds(exactTitle, [exactId]);
+  expectShortlistedIds("web engineer - js/ts/flutter", [exactId]);
+  expectShortlistedIds("JS/TS/Flutter", [parensId, exactId]);
+  expectShortlistedIds("-", [longId, spacedSlashId, exactId]);
+  expectShortlistedIds("C++", [cppId]);
+  expectShortlistedIds("C#", [csharpId]);
+  expectShortlistedIds(".NET", [csharpId]);
+  expectShortlistedIds("100%", [wildcardId]);
+  expectShortlistedIds("50%_time", [wildcardId]);
+  expectShortlistedIds("build\\tools", [wildcardId]);
+  expectShortlistedIds('"local"', [wildcardId]);
+  expectShortlistedIds('"', [wildcardId]);
+  expectShortlistedIds(longTitle, [longId]);
+  // Pure word diacritic folding stays intact.
+  expectShortlistedIds("Cafe", [cafeId]);
+  expectShortlistedIds("Zurich", [cafeId]);
+  // Confirm non-matching control rows are never pulled into C++ or .NET.
+  expect(
+    store.listJobs({ stage: "shortlisted", text: "C++" }).rows.map((r) => r.id),
+  ).not.toContain(cloudNetId);
+  expect(
+    store.listJobs({ stage: "shortlisted", text: ".NET" }).rows.map((r) => r.id),
+  ).not.toContain(cloudNetId);
+  expect(
+    store
+      .listJobs({ stage: "shortlisted", text: exactTitle })
+      .rows.map((r) => r.id),
+  ).not.toContain(noPunctId);
+  expect(
+    store.listJobs({ stage: "shortlisted", text: "100%" }).rows.map((r) => r.id),
+  ).not.toContain(plainWildcardId);
+
+  // Filter-wide actions (resumes counts, Apply selection, and moveJobs) share the exact predicate.
+  const resumes = createResumeStore(store);
+  const applications = createApplicationStore(store);
+  const now = Date.now();
+  for (const id of [exactId, noPunctId, parensId, spacedSlashId]) {
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at)
+         VALUES (?, 'original', 'ready', ?)`,
+      )
+      .run(id, now);
+  }
+  const exactFilter = JobFilterSchema.parse({
+    stage: "shortlisted",
+    text: exactTitle,
+  });
+  expect(resumes.countReady(exactFilter)).toBe(1);
+  expect(resumes.countReady(exactFilter, true)).toBe(1);
+  expect(resumes.listBulkApplyReadyCompanies(exactFilter)).toEqual([
+    { id: exactId, company: "Kite Labs" },
+  ]);
+  expect(
+    applications.selectedJobIds({ filter: exactFilter, except: [] }),
+  ).toEqual([exactId]);
+  const move = store.moveJobs({
+    selection: { filter: exactFilter, except: [] },
+    to: "found",
+  });
+  expect(move.moved).toBe(1);
+  expect(store.getJob(exactId)?.stage).toBe("found");
+  expect(store.getJob(noPunctId)?.stage).toBe("shortlisted");
+  expect(store.getJob(parensId)?.stage).toBe("shortlisted");
+  expect(store.getJob(spacedSlashId)?.stage).toBe("shortlisted");
+  store.undoMove(move.moveId!);
+  expect(store.getJob(exactId)?.stage).toBe("shortlisted");
+
+  // Palette >256 FTS hits with literal punctuation narrowing stays exact.
+  const bulkJobs = Array.from({ length: 270 }, (_, idx) =>
+    found(100 + idx, {
+      title: `Network Platform Engineer ${idx + 1}`,
+      company: "NetCorp",
+      location: "Remote",
+    }),
+  );
+  store.saveFoundJobs({ searchId: null, jobs: bulkJobs });
+  expect(store.searchPalette(".NET", 8).map((row) => row.id)).toEqual([
+    csharpId,
+  ]);
+  expect(store.searchPalette("C++", 8).map((row) => row.id)).toEqual([cppId]);
+  expect(store.searchPalette(exactTitle, 8).map((row) => row.id)).toEqual([
+    exactId,
+  ]);
 });

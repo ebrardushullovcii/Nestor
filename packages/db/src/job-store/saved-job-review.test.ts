@@ -535,3 +535,36 @@ it("handles cold queries, background sliced warm-up, prefix narrowing and all-ma
     ).toBe(expectedCount);
   }
 });
+
+it("matches exact punctuated titles like Web Engineer - JS/TS/Flutter in saved review with list, count, fit preview, and move parity", () => {
+  store = openJobStore(":memory:");
+  const exactTitle = "Web Engineer - JS/TS/Flutter";
+  const [exactId, plainId, parensId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      { ...listing(1, "Frontend stack"), title: exactTitle },
+      { ...listing(2, "Frontend stack"), title: "Web Engineer JS TS Flutter" },
+      { ...listing(3, "Frontend stack"), title: "Web Engineer (JS/TS/Flutter)" },
+    ],
+  }).added as [number, number, number];
+  store.setFit([fit(exactId, 82), fit(plainId, 80), fit(parensId, 78)]);
+
+  const filter = JobFilterSchema.parse({ ...review, text: exactTitle });
+  expect(store.listJobs(filter).rows.map((row) => row.id)).toEqual([exactId]);
+  expect(store.countJobs(filter)).toBe(1);
+  expect(store.countJobs({ ...review, text: "-" })).toBe(1);
+  expect(
+    store.listJobs({ ...review, text: "JS/TS/Flutter" }).rows.map((row) => row.id),
+  ).toEqual([exactId, parensId]);
+  expect(store.previewSelectedFits({ filter, except: [] }).ids).toEqual([
+    exactId,
+  ]);
+  const moved = store.moveJobs({
+    selection: { filter, except: [] },
+    to: "hidden",
+  });
+  expect(moved.moved).toBe(1);
+  expect(store.getJob(exactId)?.stage).toBe("hidden");
+  expect(store.getJob(plainId)?.stage).toBe("found");
+  expect(store.getJob(parensId)?.stage).toBe("found");
+});

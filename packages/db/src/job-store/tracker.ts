@@ -30,7 +30,7 @@ import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
 import { modelWaitFor } from "./application-model-waits";
 import { invalidateEmployerFits } from "./applications";
 import type { JobStore } from "./job-store";
-import { toIso, toTextMatch } from "./job-list";
+import { jobTextFilterSql, toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
 import {
   APPLICATION_AWAITS_AI,
@@ -155,13 +155,9 @@ function toFilterSql(filter: TrackerFilter, now: number, sql: JobStore["sql"]) {
     clauses.push("t.job_id IN (SELECT job_id FROM tracker_tags WHERE tag = ?)");
     params.push(filter.tag);
   }
-  const match = toTextMatch(filter.text);
-  if (match) {
-    clauses.push(
-      "j.rowid IN (SELECT rowid FROM jobs_text WHERE jobs_text MATCH ?)",
-    );
-    params.push(match);
-  }
+  const textFilter = jobTextFilterSql(filter.text);
+  clauses.push(...textFilter.clauses);
+  params.push(...textFilter.params);
   if (filter.due) {
     clauses.push("t.next_at IS NOT NULL AND t.next_at <= ?");
     params.push(now);
@@ -396,7 +392,7 @@ export function createTrackerStore(store: JobStore) {
       const stageOnly =
         !query.archived &&
         !query.tag &&
-        !query.text &&
+        !query.text.trim() &&
         !query.due &&
         query.quietForDays === null;
       const total = stageOnly
