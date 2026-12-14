@@ -183,6 +183,10 @@ describe("profile editing rules", () => {
     expect(
       propertiesFor("replace_profile_list_fields", "value").properties,
     ).not.toHaveProperty("workModes");
+    // Job sites have their own commands; edit_profile refuses `discovery`.
+    expect(preferences.properties).not.toHaveProperty("discovery");
+    expect(preferences.properties).toHaveProperty("excludedLocations");
+    expect(PROFILE_EDITING_RULES).toContain('"excludedLocations":["Spain"]');
     const exposedOps = schemas.map(
       (schema) => (schema.properties.operation as { const: string }).const,
     );
@@ -296,6 +300,81 @@ describe("profile editing rules", () => {
       expect((error as Error).message).toContain("Unknown field");
       expect((error as Error).message).toContain("Allowed fields");
     }
+  });
+
+  it("reports what was saved rather than the call's own summary, and a cleared amount leaves the pay currency alone", async () => {
+    const seed = createSeed();
+    // No pay saved yet, as in the run: the currency still awaits the person.
+    seed.searchPreferences.minimumSalaryUsd = null;
+    seed.searchPreferences.salaryCurrency = null;
+    seed.searchPreferences.compensation = {
+      ...seed.searchPreferences.compensation,
+      minimum: null,
+      maximum: null,
+      currency: null,
+      currencyStatus: "needs_clarification",
+    };
+    const { service } = createProfileServiceHarness({ seed });
+    const before = await service.read();
+    const recordChange = vi.fn((input: { entries: { label: string }[] }) =>
+      Promise.resolve({
+        receipt: { id: "receipt_1", fieldLabels: ["Target roles"] },
+        part: {
+          type: "change",
+          receiptId: "receipt_1",
+          target: "search_preferences",
+          targetId: null,
+          summary: "Update target roles, locations, and excluded locations",
+          fields: ["Target roles"],
+          preview: input.entries.map((entry) => ({
+            label: entry.label,
+            before: "Frontend Engineer",
+            after: "Frontend Engineer, Accessibility Engineer",
+          })),
+          status: "applied",
+          unsaved: false,
+        },
+      }),
+    );
+    const session = {
+      assertCurrent: () => undefined,
+      recordChange,
+    } as unknown as AssistantTurnSession;
+    const ports = {
+      ...assistantTestReads(service),
+      publishWorkspaceUpdate: () => undefined,
+    } as unknown as AssistantHostPorts;
+    // The 2026-12-14 whole-hunt run: the call named locations and
+    // exclusions in its summary but sent only target roles.
+    const result = await editProfileTool.execute(
+      editProfileTool.input.parse({
+        summary: "Update target roles, locations, and excluded locations",
+        operations: [
+          {
+            operation: "replace_search_preferences_fields",
+            value: {
+              targetRoles: ["Frontend Engineer", "Accessibility Engineer"],
+              targetSalaryUsd: null,
+            },
+          },
+        ],
+      }),
+      { service, session, ports },
+    );
+    expect(result.summary).toBe(
+      "Saved Target roles: Frontend Engineer, Accessibility Engineer.",
+    );
+    expect(result.summary).not.toContain("locations");
+    const after = await service.read();
+    expect(after.searchPreferences.targetRoles).toEqual([
+      "Frontend Engineer",
+      "Accessibility Engineer",
+    ]);
+    expect(before.searchPreferences.compensation.currency).toBeNull();
+    expect(after.searchPreferences.compensation).toMatchObject({
+      currency: null,
+      currencyStatus: "needs_clarification",
+    });
   });
 
   it("preserves valid partial updates, custom preference strings and suggestion drafts", async () => {

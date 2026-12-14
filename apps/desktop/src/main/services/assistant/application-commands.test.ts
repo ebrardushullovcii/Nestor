@@ -113,6 +113,7 @@ function context(ids: number[] = []) {
     },
     session: {
       assertCurrent: () => undefined,
+      watchRun: vi.fn(() => Promise.resolve()),
       signal: new AbortController().signal,
       conversationId: "conversation",
       now: () => "2026-10-25T15:00:00Z",
@@ -193,6 +194,8 @@ it("freezes all approved jobs across pages, respects exclusions and keeps later 
       unchanged: 0,
       notReady: 0,
       refused: 1,
+      // A filter-wide batch is read with list_application_work, not followed one by one.
+      followed: [],
     });
     expect(applications.forJobs([ids[0]!, later])).toEqual([]);
     expect(
@@ -232,12 +235,28 @@ it("Assistant Apply all keeps a skipped job skipped; naming the job brings it ba
 it("uses one/selected ids, applies with an unapproved ready resume, counts one still writing as not ready, and never upgrades or duplicates existing Fill work", async () => {
   const ids = add(4);
   const { ctx } = context(ids);
+  const { watchRun } = ctx.session as unknown as {
+    watchRun: ReturnType<typeof vi.fn>;
+  };
   const selection = { ids: ids.slice(0, 2) };
   await record(ctx, selection, "prepare");
   const tool = assistantApplicationCommands().find(
     (t) => t.name === "apply_to_jobs",
   )!;
-  await tool.execute({ selection }, ctx);
+  const first = await tool.execute({ selection }, ctx);
+  // Jobs the person named are followed in this chat until they settle.
+  const followed = applications.forJobs(ids.slice(0, 2)).map((r) => r.id);
+  expect(first.data).toMatchObject({ queued: 2, followed });
+  expect(first.summary).toContain("This chat continues when each one is sent");
+  expect(watchRun).toHaveBeenCalledWith(
+    {
+      kind: "apply_run",
+      id: String(followed[0]),
+      jobIds: [String(ids[0])],
+    },
+    "The application the person asked for",
+    undefined,
+  );
   mode = "autonomous_submit";
   await record(ctx, selection, "prepare_and_send");
   expect((await tool.execute({ selection }, ctx)).data).toMatchObject({

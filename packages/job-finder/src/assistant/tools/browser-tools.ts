@@ -523,6 +523,9 @@ export const collectPageJobsTool = defineTool({
           location: posting.location,
           workMode: posting.workMode,
           salary: posting.salaryText,
+          // As the page shows it ("3mo", "Posted Dec 9"): an old opening is
+          // not evidence that a board is hiring now.
+          posted: posting.postedAt ?? posting.postedAtText ?? null,
           url: posting.applicationUrl ?? posting.canonicalUrl,
           summary: posting.summary?.slice(0, 300) ?? null,
         })),

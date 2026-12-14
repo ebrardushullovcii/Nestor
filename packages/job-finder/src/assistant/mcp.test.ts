@@ -194,7 +194,9 @@ it("creates and reads the real Needs you answer library through MCP", async () =
 });
 
 it("executes a Needs you answer directly through the shared command runner", async () => {
-  const run = vi.fn(() => Promise.resolve({ resolved: true, queued: 2 }));
+  const run = vi.fn<(name: string, input: unknown) => Promise<unknown>>(() =>
+    Promise.resolve({ resolved: true, queued: 2 }),
+  );
   const ctx = context();
   const mcp = await connectAssistantMcp(
     needsYouCommandTools(run as unknown as RunNeedsYouCommand),
@@ -207,11 +209,11 @@ it("executes a Needs you answer directly through the shared command runner", asy
       ctx,
     );
     expect(saved.data).toEqual({ resolved: true, queued: 2 });
-    expect(run).toHaveBeenCalledExactlyOnceWith("answer_need", {
-      id: 1,
-      answer: "0",
-      remember: true,
-    });
+    // The waiting applications are read first so the chat can follow them.
+    expect(run.mock.calls).toEqual([
+      ["get_need", { id: 1 }],
+      ["answer_need", { id: 1, answer: "0", remember: true }],
+    ]);
   } finally {
     await mcp.close();
   }

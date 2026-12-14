@@ -126,3 +126,56 @@ it("keeps a check the person asked for unfinished until Apply claims that page",
     pendingHandoffKey: "7:3:11",
   });
 });
+
+it("follows the search and the picked applications the chat started, so their results come back unasked", async () => {
+  const { followApplications, followStartedSearch } =
+    await import("./run-watch");
+  const watchRun = vi.fn(() => Promise.resolve());
+  const session = { watchRun };
+  const running = {
+    search: {
+      id: "search_1",
+      state: "running",
+      sourcesTotal: 2,
+    },
+  } as unknown as Parameters<typeof followStartedSearch>[0];
+  const started = await followStartedSearch(running, session, "The search");
+  expect(watchRun).toHaveBeenCalledWith(
+    { kind: "discovery", id: "search_1", jobIds: [] },
+    "The search (2 sites)",
+  );
+  expect(started.summary).toContain("continues with its results when it ends");
+  watchRun.mockClear();
+  const idle = await followStartedSearch(
+    { search: null, parked: null } as unknown as Parameters<
+      typeof followStartedSearch
+    >[0],
+    session,
+    "The search",
+  );
+  expect(watchRun).not.toHaveBeenCalled();
+  expect(idle.summary).toBe("No search is running.");
+
+  const row = (id: number, state: string) =>
+    ({
+      id,
+      jobId: id + 10,
+      title: "Role",
+      company: "Quayside",
+      state,
+    }) as never;
+  expect(
+    await followApplications(
+      [row(1, "queued"), row(2, "submitted"), row(3, "running")],
+      session,
+      "The application the person asked for",
+      { follow: true },
+    ),
+  ).toEqual([1, 3]);
+  expect(watchRun).toHaveBeenCalledWith(
+    { kind: "apply_run", id: "1", jobIds: ["11"] },
+    "The application the person asked for",
+    { follow: true },
+  );
+  expect(watchRun).toHaveBeenCalledTimes(2);
+});

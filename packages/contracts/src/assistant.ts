@@ -280,6 +280,8 @@ export const AssistantRecommendedSourceSchema =
         title: NonEmptyStringSchema,
         url: JobSiteSchema.shape.url,
         location: NonEmptyStringSchema.optional(),
+        /** When the opening was posted, as observed ("2026-12-09", "3 months ago"). */
+        posted: NonEmptyStringSchema.max(80).optional(),
       })
       .strict()
       .optional(),
