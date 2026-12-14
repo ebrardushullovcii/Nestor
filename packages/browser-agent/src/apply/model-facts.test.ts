@@ -157,6 +157,119 @@ it("shows all related jobs beside the current, confirmed and uncertain applicati
   });
 });
 
+it("shows Apply a confirmed send to the same board posting under its earlier title", () => {
+  const at = "2026-12-10T09:00:00.000Z";
+  const record = (
+    id: number,
+    jobId: number,
+    title: string,
+    url: string,
+    state: "running" | "submitted",
+  ) => ({
+    source: "applications" as const,
+    id,
+    jobId,
+    mode: "autonomous_submit" as const,
+    title,
+    company: "Capmo",
+    location: "Remote (Everywhere)",
+    state,
+    attempt: 1,
+    queuedAt: at,
+    updatedAt: at,
+    submittedAt: state === "submitted" ? at : null,
+    error: null,
+    url,
+    applyUrl: url,
+    submissionOutcome:
+      state === "submitted"
+        ? {
+            outcome: "submitted" as const,
+            attemptedAt: at,
+            verifiedAt: at,
+            evidence: [],
+          }
+        : null,
+  });
+  const office =
+    "https://wellfound.com/jobs/4420223-senior-fullstack-engineer-event-driven-systems-3-days-in-the-office";
+  const remote =
+    "https://wellfound.com/jobs/4420223-senior-product-engineer-with-ai-remote";
+  const sources = makeSources([
+    record(
+      7,
+      1952,
+      "Senior Fullstack Engineer (3 days in the office)",
+      office,
+      "running",
+    ),
+    record(
+      692,
+      10315,
+      "Senior Product Engineer with AI (remote)",
+      remote,
+      "submitted",
+    ),
+    record(
+      693,
+      20001,
+      "Engineering Manager",
+      "https://wellfound.com/jobs/5133312-engineering-manager",
+      "submitted",
+    ),
+  ]);
+  sources.posting = {
+    title: "Senior Fullstack Engineer (3 days in the office)",
+    company: "Capmo",
+    location: "Berlin, Germany",
+    description: "Build construction software.",
+  };
+  sources.relatedPostings = [
+    {
+      id: 10315,
+      title: "Senior Product Engineer with AI (remote)",
+      company: "Capmo",
+      location: "Remote (Everywhere)",
+      stage: "applied",
+      fitScore: 90,
+      url: remote,
+      sharedPostingNumber: "4420223",
+    },
+  ];
+  const { job } = applicationModelFactsMessages(
+    sources,
+    false,
+    "application_7",
+    undefined,
+    office,
+  );
+  expect(job).toContain("sharedPostingNumber");
+  const facts = JSON.parse(job.slice(job.indexOf("{"))) as {
+    relatedPostings: unknown;
+    alreadySentToEmployer: unknown;
+  };
+  expect(facts.relatedPostings).toEqual([
+    expect.objectContaining({ id: 10315, sharedPostingNumber: "4420223" }),
+  ]);
+  // The send to the same board posting comes first, though its title and
+  // address differ; another posting of this employer is not marked.
+  expect(facts.alreadySentToEmployer).toEqual([
+    {
+      applicationId: 692,
+      title: "Senior Product Engineer with AI (remote)",
+      submittedAt: at,
+      sameTitle: false,
+      sharedPostingNumber: "4420223",
+    },
+    {
+      applicationId: 693,
+      title: "Engineering Manager",
+      submittedAt: at,
+      sameTitle: false,
+    },
+  ]);
+});
+
 describe("model-facts URL sanitization", () => {
   it("omits rejected URLs (javascript:, file:, mailbox, mailto:) instead of falling back to raw record.url", () => {
     const at = "2026-12-01T10:00:00.000Z";

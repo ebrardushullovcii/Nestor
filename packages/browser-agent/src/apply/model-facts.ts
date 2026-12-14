@@ -518,6 +518,11 @@ function modelHistory(
   // Keep the full history for these saved jobs even when the employer
   // was recorded under different wording in an earlier application.
   const relatedIds = new Set(relatedPostings?.map(({ id }) => id));
+  const sharedPostingNumbers = new Map(
+    (relatedPostings ?? []).flatMap(({ id, sharedPostingNumber }) =>
+      sharedPostingNumber ? [[id, sharedPostingNumber] as const] : [],
+    ),
+  );
   const tracker = new Map(
     history?.tracker.map((entry) => [entry.jobId, entry]),
   );
@@ -727,6 +732,7 @@ function modelHistory(
       return [];
     const samePostingUrl = sharesAddress(record);
     if (!samePostingUrl && !isRelevantApplication(record)) return [];
+    const sharedPostingNumber = sharedPostingNumbers.get(record.jobId);
     return [
       {
         applicationId: record.id,
@@ -734,6 +740,7 @@ function modelHistory(
         title: record.title,
         attemptedAt: record.submissionOutcome?.attemptedAt ?? null,
         samePostingUrl,
+        ...(sharedPostingNumber ? { sharedPostingNumber } : {}),
         urls: [...new Set(recordUrls(record))],
       },
     ];
@@ -751,6 +758,7 @@ function modelHistory(
         (employerTokens(record.company).length === 0 &&
           employerTokens(targetCompany).length === 0);
       const samePostingUrl = employerCompatible && sharesAddress(record);
+      const sharedPostingNumber = sharedPostingNumbers.get(record.jobId);
       return {
         applicationId: record.id,
         title: record.title,
@@ -763,11 +771,15 @@ function modelHistory(
           targetTitleKey.length > 0 &&
           normalizeJobTitle(record.title) === targetTitleKey,
         ...(samePostingUrl ? { samePostingUrl: true } : {}),
+        ...(sharedPostingNumber ? { sharedPostingNumber } : {}),
       };
     })
     .sort((left, right) => {
-      const leftUrl = left.samePostingUrl === true;
-      const rightUrl = right.samePostingUrl === true;
+      const leftUrl =
+        left.samePostingUrl === true || left.sharedPostingNumber !== undefined;
+      const rightUrl =
+        right.samePostingUrl === true ||
+        right.sharedPostingNumber !== undefined;
       if (leftUrl !== rightUrl) return leftUrl ? -1 : 1;
       if (left.sameTitle !== right.sameTitle) return left.sameTitle ? -1 : 1;
       return left.applicationId - right.applicationId;
@@ -865,12 +877,12 @@ export function applicationModelFactsMessages(
       (history.unresolvedPriorSends.length
         ? "unresolvedPriorSends lists earlier applications with uncertain receipt. Compare requisitions, including redirects and recorded form URLs. Different roles may share a form. If the posting may be the same, check the employer's applied list, page or receipt before deciding to send. If it was received, finish without sending and cite the prior application and evidence. Never report an uncertain receipt as confirmed or use another application's sendCallId. "
         : "") +
-      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. alreadySentToEmployer lists confirmed submissions. sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts. Check samePostingUrl and sameTitle matches and any employer-wide quota or duplicate-role rule. " +
+      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. alreadySentToEmployer lists confirmed submissions. sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts. Check samePostingUrl, sharedPostingNumber and sameTitle matches and any employer-wide quota or duplicate-role rule. " +
       (history.sameEmployerHistory.some(record => "openSteps" in record && record.openSteps?.length)
         ? "An openSteps entry describes a prior form, not a submission or a quota. Check the current posting for the same issue. Try the employer’s direct route if a board was blocked. Work independently on distinct roles, leave parked steps and other drafts alone, and link identical missing facts to the existing question. "
         : "") +
       (sources.relatedPostings?.length
-        ? "relatedPostings lists other saved jobs under this employer and title. Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt. Different listings may lead to one opening. Treat distinct requisitions separately. "
+        ? "relatedPostings lists other saved jobs under this employer and title, or on the same board under the same posting number (sharedPostingNumber), whatever their titles say now. Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt. Different listings may lead to one opening. A sharedPostingNumber means both addresses name the same board posting. A confirmed submission through either address counts for both. An uncertain send remains uncertain. Treat distinct requisitions separately. "
         : "") +
       "For a confirmed prior application to the same opening, finish without sending and use duplicateOfApplication with its application ID. Any savedAnswers here are scoped to an application. Read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
       serializeApplicationData(jobFacts) +
