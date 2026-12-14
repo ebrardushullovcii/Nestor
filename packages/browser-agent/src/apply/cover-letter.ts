@@ -78,7 +78,8 @@ export function requiredLetterFileType(
 }
 
 const LENGTH_GUIDANCE: Record<CoverLetterPreference["length"], string> = {
-  short: "About 120 words. Three short paragraphs at most.",
+  short:
+    "About 120 words (including greeting and sign-off). Two or three brief paragraphs that still clearly name the role, employer fit, and relevant experience.",
   standard: "About 250 words. Roughly one page.",
   detailed: "About 400 words, still one page.",
 };
@@ -197,10 +198,11 @@ export function buildCoverLetterRequest(input: {
     `- ${APPLICATION_DOCUMENT_GROUNDING}`,
     "- Compare this role’s employment type, hours and location with the person’s goals and availability. Do not repeat an incompatible generic career goal or promise hours or relocation they have not agreed to. Do not ask the employer to accommodate incompatible hours, location or employment type unless the person has agreed to that wording for this application. If the role needs a change of intent, flag it for the person rather than claiming that change.",
     "- No invented employers, dates, numbers, qualifications, or enthusiasm for things not in the posting.",
-    "- Open directly with the specific problem, responsibility, or stake in this posting that connects to what the person has actually done — skip canned openers ('I am writing to apply for...', 'Your posting describes...') and do not summarize the job ad back to the employer.",
-    "- Choose two or three supported examples and explain in fresh, concrete prose how each meets a stated need in the posting, instead of pasting resume bullets verbatim or repeating formulaic bridges ('This work relates to your need for...', 'aligns closely with your need for...'). Do not recap the full career or skills list.",
+    "- Always frame the letter with a natural greeting that names the employer when known (for example, 'Dear [Company] Hiring Team,') and a clean closing phrase and sign-off with the person's name (such as 'Sincerely,' or a tone-appropriate equivalent), even for short letters.",
+    "- Make the target role, employer, and the person's grounded motivation clear early in natural prose: open directly with the specific responsibility, problem, or career transition that connects what the person has actually done to what this employer needs — skip canned openers ('I am writing to apply for...', 'Your posting describes...') and do not summarize the job ad back to the employer.",
+    "- Choose two or three supported examples and connect each directly to a stated need in the posting where you introduce it, in fresh, concrete prose instead of pasting resume bullets verbatim or repeating formulaic bridges ('This work relates to your need for...', 'aligns closely with your need for...'). Present each accomplishment, duty, and tool once so every paragraph moves the letter forward — never restate earlier accomplishments, duties, or tools in a later summary paragraph or closing, and do not recap the full career or skills list.",
     "- Keep tense consistent within each role (past tense for ended roles; present tense for ongoing responsibilities at a current role and past tense for completed projects) and state exact spoken-language proficiency levels unambiguously whenever languages are relevant (never omit a recorded non-fluent level such as B1 intermediate or A2 basic when discussing bilingual work).",
-    "- Close briefly and naturally in one or two lines without a laundry-list skills recap ('I would welcome the opportunity to discuss how my experience with A, B, C, and D...'), and always include a natural greeting and a clean sign-off with the person's name.",
+    "- Close briefly and naturally in one or two fresh sentences that express genuine, grounded interest in this role and employer without repeating earlier accomplishments and without a laundry-list skills recap ('I would welcome the opportunity to discuss how my experience with A, B, C, and D...').",
     `- ${DOCUMENT_PROSE_GUIDANCE} Use the original imported resume and saved Profile to clarify how facts and qualifiers relate.`,
     "- Use the role dates and today’s date for any duration. If the dates do not establish it, omit the duration.",
     `- ${TONE_GUIDANCE[preference.tone]}`,
