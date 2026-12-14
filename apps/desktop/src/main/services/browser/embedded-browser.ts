@@ -467,6 +467,8 @@ export class EmbeddedBrowser {
   private readonly operations = new Map<AbortController, string>();
   private readonly automationCommands = new Map<string, number>();
   private readonly focusedAutomationCommands = new Map<string, number>();
+  /** Per-page in-flight focus-emulation transitions, serialized so pipelined input stays ordered. */
+  private readonly focusEmulationSync = new Map<string, Promise<void>>();
   private readonly automationIdleTimers = new Map<
     string,
     ReturnType<typeof setTimeout>
@@ -1771,29 +1773,54 @@ export class EmbeddedBrowser {
       timer.unref();
       this.automationIdleTimers.set(id, timer);
     }
-    const syncFocus = async () => {
-      if (!focusChanged || page.contents.isDestroyed()) return;
-      const enabled = this.focusedAutomationCommands.has(id);
-      this.bridge?.noteFocusEmulation?.(id, enabled);
-      try {
-        await page.contents.debugger.sendCommand(
-          "Emulation.setFocusEmulationEnabled",
-          { enabled },
-        );
-      } catch (error) {
-        this.bridge?.noteFocusEmulation?.(id, !enabled);
-        throw error;
+    const syncFocus = (after?: Promise<void>): Promise<void> => {
+      const previous = this.focusEmulationSync.get(id);
+      if (!focusChanged) {
+        // Pipelined commands (e.g. mouseMoved -> mousePressed -> mouseReleased)
+        // must await the in-flight focus transition in arrival order rather than
+        // overtaking the command that started it.
+        if (emulateFocus && previous) return previous;
+        return after ?? Promise.resolve();
       }
+      const enabled = hasFocused;
+      const ready = after
+        ? previous
+          ? after.then(() => previous.catch(() => undefined))
+          : after
+        : (previous?.catch(() => undefined) ?? Promise.resolve());
+      const run = ready.then(async () => {
+        if (page.contents.isDestroyed()) return;
+        if (!enabled && !page.contents.debugger.isAttached()) return;
+        this.bridge?.noteFocusEmulation?.(id, enabled);
+        try {
+          await page.contents.debugger.sendCommand(
+            "Emulation.setFocusEmulationEnabled",
+            { enabled },
+          );
+        } catch (error) {
+          this.bridge?.noteFocusEmulation?.(id, !enabled);
+          throw error;
+        }
+      });
+      this.focusEmulationSync.set(id, run);
+      void run.finally(() => {
+        if (this.focusEmulationSync.get(id) === run) {
+          this.focusEmulationSync.delete(id);
+        }
+      });
+      return run;
     };
     if (count > 0) {
       this.automationCommands.set(id, count);
-      return this.tabLifecycle.setFrozen(page.contents, false).then(syncFocus);
+      return syncFocus(this.tabLifecycle.setFrozen(page.contents, false));
     }
     this.automationCommands.delete(id);
     const syncAfter = () => {
       if (active || !settle || hadCount === 0) this.syncTabLifecycle(page);
     };
     if (focusChanged && page.contents.debugger.isAttached())
+      return syncFocus().then(syncAfter);
+    if (emulateFocus && this.focusEmulationSync.has(id))
       return syncFocus().then(syncAfter);
     syncAfter();
     return Promise.resolve();
@@ -2459,6 +2486,7 @@ export class EmbeddedBrowser {
       this.automationIdleTimers.delete(page.id);
       this.automationCommands.delete(page.id);
       this.focusedAutomationCommands.delete(page.id);
+      this.focusEmulationSync.delete(page.id);
       this.tabLifecycle.forget(page.contents.id);
       this.applicationTabLabels.delete(page.id);
       this.applicationHandoffs.delete(page.id);
@@ -3664,6 +3692,7 @@ export class EmbeddedBrowser {
       this.preparedFormSyncPromises.clear();
       this.discardedFormLabels.clear();
       this.releasedOwnedTabs.clear();
+      this.focusEmulationSync.clear();
       this.closePromise = null;
       this.emit();
     });

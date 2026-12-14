@@ -861,4 +861,50 @@ describe("scoped embedded browser transport", () => {
     );
     expect(loading.sendCommand).not.toHaveBeenCalled();
   });
+
+  test("pointer paint wait wakes the compositor with a scoped frame subscription", async () => {
+    const { transport, page } = await fixture();
+    const beginFrameSubscription = vi.fn();
+    const endFrameSubscription = vi.fn();
+    Object.assign(page.contents, {
+      beginFrameSubscription,
+      endFrameSubscription,
+    });
+    const client = await connect(transport);
+    await client.send("Target.setAutoAttach", { autoAttach: true });
+    const session = String(
+      client.messages.find(
+        (message) => message.method === "Target.attachedToTarget",
+      )?.params?.sessionId,
+    );
+    const native = vi.spyOn(page.contents.debugger, "sendCommand");
+    let finishPaint!: () => void;
+    native.mockReturnValueOnce(
+      new Promise<Record<string, unknown>>((resolve) => {
+        finishPaint = () => resolve({});
+      }),
+    );
+
+    const gesture = Promise.all(
+      ["mouseMoved", "mousePressed", "mouseReleased"].map((type) =>
+        client.send(
+          "Input.dispatchMouseEvent",
+          { type, x: 30, y: 40 },
+          session,
+        ),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(beginFrameSubscription).toHaveBeenCalledTimes(1),
+    );
+    expect(beginFrameSubscription).toHaveBeenCalledWith(
+      true,
+      expect.any(Function),
+    );
+    expect(endFrameSubscription).not.toHaveBeenCalled();
+
+    finishPaint();
+    expect((await gesture).every((reply) => !reply.error)).toBe(true);
+    expect(endFrameSubscription).toHaveBeenCalledTimes(1);
+  });
 });

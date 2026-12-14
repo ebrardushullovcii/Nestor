@@ -62,6 +62,7 @@ interface AttachedPage {
   sessions: Set<string>;
   focusEmulated?: boolean;
   pointerFrame?: Promise<unknown>;
+  paintSubscriptions?: number;
   dispose: () => void;
 }
 interface SessionBinding {
@@ -428,6 +429,14 @@ export class BrowserCdpBridge {
     target.dispose = () => {
       debuggerApi.removeListener("message", onMessage);
       if (!page.contents.isDestroyed()) {
+        if ((target.paintSubscriptions ?? 0) > 0) {
+          target.paintSubscriptions = 0;
+          try {
+            page.contents.endFrameSubscription?.();
+          } catch {
+            /* Best-effort frame subscription cleanup on dispose. */
+          }
+        }
         page.contents.removeListener("did-navigate", onNavigate);
         page.contents.removeListener("did-navigate-in-page", onChange);
         page.contents.removeListener("page-title-updated", onChange);
@@ -752,9 +761,13 @@ export class BrowserCdpBridge {
         // A newly loaded hidden tab can acknowledge input before it has a
         // surface that receives pointer events. Keep it awake through a paint
         // and share that wait across the move, press and release commands.
-        const frame = (target.pointerFrame ??= contents.debugger.sendCommand(
-          "Runtime.evaluate",
-          { expression: WAIT_FOR_PAINT, awaitPromise: true },
+        const frame = (target.pointerFrame ??= this.waitForPaintFrame(
+          target,
+          () =>
+            contents.debugger.sendCommand("Runtime.evaluate", {
+              expression: WAIT_FOR_PAINT,
+              awaitPromise: true,
+            }),
         ));
         try {
           await frame;
@@ -846,6 +859,50 @@ export class BrowserCdpBridge {
     );
   }
 
+  /**
+   * Hidden WebContentsViews throttle requestAnimationFrame to ~1 Hz while no
+   * capturer is attached. Subscribing briefly for the paint wait wakes the
+   * compositor without showing the view, disabling background throttling, or
+   * keeping the page active afterwards.
+   */
+  private async waitForPaintFrame(
+    target: AttachedPage,
+    wait: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const contents = target.page.contents;
+    const canSubscribe =
+      !contents.isDestroyed() &&
+      typeof contents.beginFrameSubscription === "function" &&
+      typeof contents.endFrameSubscription === "function";
+    let subscribed = false;
+    if (canSubscribe) {
+      target.paintSubscriptions = (target.paintSubscriptions ?? 0) + 1;
+      subscribed = true;
+      if (target.paintSubscriptions === 1) {
+        try {
+          contents.beginFrameSubscription(true, () => undefined);
+        } catch {
+          target.paintSubscriptions = 0;
+          subscribed = false;
+        }
+      }
+    }
+    try {
+      return await wait();
+    } finally {
+      if (subscribed && (target.paintSubscriptions ?? 0) > 0) {
+        target.paintSubscriptions = (target.paintSubscriptions ?? 1) - 1;
+        if (target.paintSubscriptions === 0 && !contents.isDestroyed()) {
+          try {
+            contents.endFrameSubscription();
+          } catch {
+            /* A destroyed or detached webContents has no active subscription. */
+          }
+        }
+      }
+    }
+  }
+
   private async captureScreenshot(
     binding: SessionBinding,
     params: Params,
@@ -898,10 +955,12 @@ export class BrowserCdpBridge {
     const contents = binding.target.page.contents;
     // Focus is scoped to this screenshot by captureScreenshot. Wait for a
     // current frame on this page without unthrottling the whole host window.
-    await this.forward(binding, "Runtime.evaluate", {
-      expression: WAIT_FOR_PAINT,
-      awaitPromise: true,
-    });
+    await this.waitForPaintFrame(binding.target, () =>
+      this.forward(binding, "Runtime.evaluate", {
+        expression: WAIT_FOR_PAINT,
+        awaitPromise: true,
+      }),
+    );
     const snapshot = await contents.capturePage(
       {
         x: Math.round(x),
