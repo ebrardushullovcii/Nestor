@@ -8,6 +8,7 @@ import type {
 import { useToast } from "@renderer/components/ui/toast";
 import { onApplicationChanges } from "./application-changes";
 import { describeError } from "./task-pane";
+import { plural } from "./triage-format";
 
 /** How long an Undo stays offered after a workbench action. */
 export const UNDO_MS = 10_000;
@@ -25,6 +26,7 @@ export function useTriage(progressOnly = false) {
     NeedsYouTriageCommandOutput<"answer_progress">
   >([]);
   const [error, setError] = useState<string | null>(null);
+  const [checkingProgress, setCheckingProgress] = useState(false);
   const latest = useRef(0);
   const refresh = useCallback(async () => {
     const read = ++latest.current;
@@ -58,8 +60,19 @@ export function useTriage(progressOnly = false) {
       }
     } catch (reason) {
       if (read === latest.current) setError(describeError(reason));
+    } finally {
+      if (read === latest.current) setCheckingProgress(false);
     }
   }, [progressOnly]);
+  // The old queue no longer describes this edit. Wait for the winning
+  // read even if a store notification supersedes the immediate one.
+  // Undo can outlive All items and run back on the workbench.
+  const currentRefresh = useRef(refresh);
+  currentRefresh.current = refresh;
+  const refreshAfterAnswer = useCallback(() => {
+    setCheckingProgress(true);
+    return currentRefresh.current();
+  }, []);
   useEffect(() => {
     // A job site signed in or moved, or a job closed or was hidden.
     const unsubscribe = onApplicationChanges(refresh, () => latest.current++, [
@@ -75,7 +88,15 @@ export function useTriage(progressOnly = false) {
       unsubscribe();
     };
   }, [refresh]);
-  return { triage, setTriage, progress, error, refresh };
+  return {
+    triage,
+    setTriage,
+    progress,
+    error,
+    refresh,
+    checkingProgress,
+    refreshAfterAnswer,
+  };
 }
 
 /** What the action's toast says; a warning when it did not do what was asked. */
@@ -83,13 +104,36 @@ export type UndoableTitle =
   | string
   | { title: string; description?: string; tone?: "warning" };
 
+function undoMessage({
+  changed,
+  skipped,
+  applyStartError,
+  alreadyResumed,
+}: NeedsYouTriageCommandOutput<"undo_needs_you_bulk">) {
+  if (applyStartError)
+    return `Undo recorded. Apply couldn’t start. ${applyStartError}`;
+  if (alreadyResumed) {
+    const count = plural(alreadyResumed, "application", "applications");
+    return `${changed ? "Partially undone." : "Nothing was undone."} ${count} already resumed.`;
+  }
+  if (!skipped) return "Undone.";
+  return changed
+    ? "Partially undone. Kept later changes."
+    : "Nothing was undone. This item has changed.";
+}
+
 /**
  * Runs one workbench action and offers its Undo for ten seconds. The undo
  * restores only what no later change has touched, and says so. Resolves
  * with the action's result, or null when it failed.
  */
-export function useUndoableAction(refresh: () => Promise<void>) {
-  const { showToast } = useToast();
+export function useUndoableAction(
+  refresh: () => Promise<void>,
+  onUndo?: (undoId: number) => void,
+  announce?: ReturnType<typeof useToast>["showToast"],
+) {
+  const { showToast, dismissToast } = useToast();
+  const report = announce ?? showToast;
   return useCallback(
     async <
       T extends { undoId: number | null; applyStartError?: string | undefined },
@@ -97,20 +141,22 @@ export function useUndoableAction(refresh: () => Promise<void>) {
       // Editors that report save failures inline can pass the committed result.
       action: (() => Promise<T>) | T,
       title: (result: T) => UndoableTitle,
-      onUndone?: () => void,
+      onUndone?: (refreshed: Promise<void>) => void,
     ): Promise<T | null> => {
       try {
         const result = typeof action === "function" ? await action() : action;
         void refresh();
         const undoId = result.undoId;
         const receipt = title(result);
+        // A hidden "Undone" mustn't reappear when the next edit's Undo is clicked.
+        dismissToast("needs-you-undo-success");
         const said = result.applyStartError
           ? {
               title: `Saved. Apply couldn’t start. ${result.applyStartError}`,
               tone: "warning" as const,
             }
           : receipt;
-        showToast({
+        report({
           title: typeof said === "string" ? said : said.title,
           ...(typeof receipt !== "string" && receipt.description
             ? { description: receipt.description }
@@ -124,17 +170,16 @@ export function useUndoableAction(refresh: () => Promise<void>) {
                   label: "Undo",
                   onClick: () =>
                     void runTriage("undo_needs_you_bulk", { undoId })
-                      .then(({ changed, skipped, applyStartError }) => {
-                        if (changed) onUndone?.();
-                        void refresh();
-                        showToast({
-                          title: applyStartError
-                            ? `Undo recorded. Apply couldn’t start. ${applyStartError}`
-                            : skipped && !changed
-                              ? "Nothing to undo: it changed since."
-                              : skipped
-                                ? "Undone, except what changed since."
-                                : "Undone.",
+                      .then((result) => {
+                        const { changed, skipped, applyStartError } = result;
+                        const refreshed = refresh();
+                        if (changed) {
+                          onUndo?.(undoId);
+                          onUndone?.(refreshed);
+                        }
+                        report({
+                          ...(!skipped && !applyStartError ? { id: "needs-you-undo-success" } : {}),
+                          title: undoMessage(result),
                           tone:
                             skipped || applyStartError ? "warning" : "success",
                         });
@@ -155,6 +200,6 @@ export function useUndoableAction(refresh: () => Promise<void>) {
         return null;
       }
     },
-    [refresh, showToast],
+    [refresh, showToast, dismissToast, onUndo, report],
   );
 }

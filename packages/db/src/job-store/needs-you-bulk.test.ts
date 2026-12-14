@@ -89,6 +89,69 @@ function ask(
   return result.task;
 }
 
+it.each([1, 2])(
+  "keeps the claimed role's answer on partial Undo across %i listed roles",
+  (count) => {
+    const folder = mkdtempSync(path.join(tmpdir(), "nestor-partial-undo-"));
+    folders.push(folder);
+    const file = path.join(folder, "jobs.sqlite");
+    const store = open(file);
+    const { applications } = store;
+    const roles = running(store, ["Acme", "Globex"].slice(0, count));
+    const memory = applications.needsYou;
+    const [task] = roles.map((role) => ask(applications, role));
+    const answer = "Four weeks";
+    const draft = memory.saveDraft({
+      id: task!.id,
+      answer,
+      remember: false,
+      revision: 0,
+    });
+    const saved = memory.answerGroup({
+      taskIds: [task!.id],
+      answerScope: "listed",
+      applicationIds: roles.map((role) => role.id),
+      answer,
+      draftRevision: draft.revision,
+    });
+    expect(saved.queued).toBe(count);
+    const claimed = applications.claimNext()!;
+    const undone = memory.undoBulk({ undoId: saved.undoId! });
+    expect(undone.skipped).toBeGreaterThan(0);
+    expect(undone.alreadyResumed).toBe(1);
+    const remaining = roles.filter((role) => role.id !== claimed.id);
+    expect(memory.counts().question).toBe(remaining.length);
+    expect(memory.fieldAnswer(claimed.id, "notice")?.answer).toBe(answer);
+    expect(applications.getApplication(claimed.id)?.state).toBe("running");
+    store.jobs.close();
+
+    const reopened = open(file);
+    const after = reopened.applications.needsYou;
+    expect(after.triage().total).toBe(remaining.length);
+    expect(after.answerProgress().map((role) => role.id)).toEqual([claimed.id]);
+    expect(after.answeredFields(claimed.id)).toMatchObject([{ answer }]);
+    if (remaining.length) {
+      const other = remaining[0]!;
+      const details = after.details(task!.id);
+      expect(details?.applications.map((role) => role.id)).toEqual([other.id]);
+      expect(details?.draft?.answer).toBe(answer);
+      expect(after.fieldAnswer(other.id, "notice")).toBeNull();
+      expect(after.answerGroup({
+        taskIds: [task!.id],
+        applicationIds: [other.id],
+        answerScope: "listed",
+        answer: "Next week",
+        draftRevision: draft.revision,
+      }).queued).toBe(1);
+      expect(after.fieldAnswer(claimed.id, "notice")?.answer).toBe(answer);
+      expect(after.fieldAnswer(other.id, "notice")?.answer).toBe("Next week");
+    } else {
+      expect(reopened.jobs.sql("SELECT * FROM needs_you_drafts").all()).toEqual([]);
+    }
+    expect(reopened.jobs.sql("PRAGMA foreign_key_check").all()).toEqual([]);
+  },
+);
+
 it("remembers one field from a private role draft with a single Undo across restarts", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "nestor-remember-"));
   folders.push(folder);
@@ -897,6 +960,7 @@ it("answers a global fact once: saves it for every site, fills Profile, continue
   expect(result).toMatchObject({
     resolved: 3,
     queued: 2,
+    recipients: [{ id: acme!.id }, { id: globex!.id }, { id: initech!.id }],
     leftOpen: [],
     savedToProfile: true,
   });
@@ -1228,6 +1292,7 @@ it("keeps a mixed-format scoped fact for the selected role and rechecks just tha
   expect(result).toMatchObject({
     resolved: 1,
     leftOpen: [other.id],
+    recipients: [{ id: acme!.id }],
     rechecking: 1,
     // No model labeled it: the person's answer stays a Profile fact that
     // names where it was given, for later forms' models to judge.

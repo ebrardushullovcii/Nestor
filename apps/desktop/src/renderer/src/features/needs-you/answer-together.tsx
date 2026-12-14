@@ -15,12 +15,13 @@ type Props = {
   taskIds: number[];
   refresh: () => Promise<void>;
   onClose: () => void;
-  onSaved: (recipients: AnswerRecipient[]) => void;
+  onSaved: (recipients: AnswerRecipient[], undoId: number | null) => void;
+  onUndo: ((undoId: number) => void) | undefined;
 };
 
 /** The person chooses which differently worded questions share a reply.
  * Commit only the task and application pairs displayed in this review. */
-export function AnswerTogether({ taskIds, refresh, onClose, onSaved }: Props) {
+export function AnswerTogether({ taskIds, refresh, onClose, onSaved, onUndo }: Props) {
   const [rows, setRows] = useState<WaitingQuestion[]>();
   const [excluded, setExcluded] = useState(new Set<string>());
   const [answer, setAnswer] = useState("");
@@ -30,7 +31,7 @@ export function AnswerTogether({ taskIds, refresh, onClose, onSaved }: Props) {
   const editor = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
-  const undoable = useUndoableAction(refresh);
+  const undoable = useUndoableAction(refresh, onUndo);
   const close = () => {
     if (!busy) onClose();
   };
@@ -130,7 +131,7 @@ export function AnswerTogether({ taskIds, refresh, onClose, onSaved }: Props) {
           company: q.company,
         });
     }
-    if (roles.size) onSaved([...roles.values()]);
+    if (roles.size) onSaved([...roles.values()], result.undoId);
     onClose();
   };
   return (

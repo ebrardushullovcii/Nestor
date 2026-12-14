@@ -470,7 +470,7 @@ function RoleAnswers({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const undoable = useUndoableAction(refresh);
+  const undoable = useUndoableAction(refresh, followUp.onUndo);
   const submit = shown.fields.filter(
     (f) => !f.held && values.get(f.question.taskId)?.trim(),
   );
@@ -551,7 +551,7 @@ function RoleAnswers({
               });
           }
         }
-        followUp.setRecipients([...recipients.values()]);
+        followUp.setRecipients([...recipients.values()], result.undoId);
       }
       back();
     } catch (reason) {

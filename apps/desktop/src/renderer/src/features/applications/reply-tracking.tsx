@@ -40,7 +40,7 @@ function currentStatus(change: TrackerReplyChange) {
   return `Tracker now shows ${TRACKER_STATUS_LABEL[change.currentStatus]}${attribution}`;
 }
 
-function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, possibleMatches }: {
+function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, possibleMatches, mailboxAvailability }: {
   open: boolean;
   onClose: () => void;
   review: TrackerReplySource | undefined;
@@ -48,6 +48,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   setScope: (scope: ChangeScope) => void;
   onView?: ((jobId: number) => void) | undefined;
   possibleMatches?: ReplyCheckState["possibleMatches"];
+  mailboxAvailability?: ReplyCheckState["availability"] | undefined;
 }) {
   const mail = useAutomaticReplyChecks(false, open);
   const boards = useAutomaticReplyChecks(true, open);
@@ -228,7 +229,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       {review === "mailbox" ? <PossibleMatches groups={possibleMatches} /> : null}
       {review ? history : null}
       <div className={review ? "grid gap-5 border-t border-(--surface-panel-border) pt-4" : "grid gap-5"}>
-        <AutomaticReplyChecks state={mail} sharedPause={pausedTogether} />
+        <AutomaticReplyChecks state={mail} mailboxAvailability={mailboxAvailability} sharedPause={pausedTogether} />
         <AutomaticReplyChecks state={boards} sharedPause={pausedTogether} />
         {pausedTogether ? (
           <p role="status" className="text-foreground-soft">
@@ -279,6 +280,7 @@ export function ReplyTracking(props: {
   onScopeChange?: (scope: ChangeScope) => void;
   onView?: ((jobId: number) => void) | undefined;
   possibleMatches?: ReplyCheckState["possibleMatches"];
+  mailboxAvailability?: ReplyCheckState["availability"] | undefined;
   /**
    * Controlled open state, so the dialog can live on a trigger that stays
    * mounted while a check runs (a notice's trigger disappears then).
@@ -323,6 +325,7 @@ export function ReplyTracking(props: {
           scope={props.scope ?? ownScope}
           setScope={props.onScopeChange ?? setOwnScope}
           possibleMatches={props.possibleMatches}
+          mailboxAvailability={props.mailboxAvailability}
           onView={props.onView}
         />
       )}

@@ -183,6 +183,20 @@ it("reads all recipients in batches without one details request per answer", asy
   expect(read).toHaveBeenLastCalledWith({ jobIds: [301] });
 });
 
+it("keeps an identical queue compact while the next question is open", async () => {
+  const roles = [first, other];
+  const read = vi.fn().mockResolvedValue(roles.map((role) => ({
+    ...role, attempt: 1, state: "queued",
+  })));
+  mount(roles, read, true);
+  await screen.findByText("2 applications · 2 queued");
+  expect(screen.queryByRole("list")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show all 2" }));
+  expect(screen.getAllByText("Queued for Apply")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+  expect(screen.queryByRole("list")).toBeNull();
+});
+
 it("leaves room for outstanding questions and still exposes every update", async () => {
   const roles = [first, other];
   const read = vi.fn().mockResolvedValue(roles.map((role) => ({

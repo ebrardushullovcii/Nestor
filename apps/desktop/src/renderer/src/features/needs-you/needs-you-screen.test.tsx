@@ -1019,6 +1019,269 @@ it.each([false, true])(
   },
 );
 
+it("shows the next question with current progress and restores the draft before the store debounce", async () => {
+  const first = ask(0);
+  ask(1);
+  const next = ask(2, "city", "Current city");
+  let finish!: () => void;
+  const read = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const applicationsForJobs = vi.fn(
+    async ({ jobIds }: { jobIds: number[] }) => {
+      await read;
+      return applications.forJobs(jobIds);
+    },
+  );
+  Object.assign(window.nestor, { jobFinder: { applicationsForJobs } });
+  show();
+  const input = await screen.findByRole("textbox", { name: first.prompt });
+  vi.useFakeTimers();
+  try {
+    fireEvent.change(input, { target: { value: "Four weeks" } });
+    await act(() => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Save and continue" }),
+      );
+      return vi.advanceTimersByTimeAsync(0);
+    });
+    expect(applicationsForJobs).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Loading question…")).toBeNull();
+    expect(screen.queryByText("Checking applications…")).toBeNull();
+    expect(screen.getByDisplayValue("Four weeks")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("button", { name: "All items 2" })).toBeTruthy();
+    expect(input.closest("[inert]")?.getAttribute("data-needs-detail-id")).toBe(
+      String(first.id),
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /^What is your notice period/,
+        current: true,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: next.prompt })).toBeNull();
+    await act(() => {
+      finish();
+      return read;
+    });
+    expect(screen.getByRole("textbox", { name: next.prompt })).toBeTruthy();
+    expect(screen.getByText("2 applications · 2 queued")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "All items 1" })).toBeTruthy();
+    expect(document.querySelector("[data-answer-application]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 2" }));
+    expect(
+      document
+        .querySelector("[data-answer-application]")
+        ?.getAttribute("data-answer-application"),
+    ).toBe(String(applications.needsYou.answerProgress()[0]!.id));
+    await act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      return vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByDisplayValue("Four weeks")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "All items 2" })).toBeTruthy();
+    expect(screen.queryByText("Queued for Apply")).toBeNull();
+    expect(document.querySelector("[data-answer-progress]")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  "keeps the current row and pane together during Undo (navigate: %s)",
+  async (navigate) => {
+    const first = ask(0);
+    const next = ask(1, "city", "Current city");
+    const third = ask(2, "country", "Current country");
+    show();
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: first.prompt }),
+      {
+        target: { value: "Four weeks" },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    const city = await screen.findByRole("textbox", { name: next.prompt });
+    const run = window.nestor.needsYou.run.bind(window.nestor.needsYou);
+    let finish!: () => void;
+    const read = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const restoring = vi.fn(() => read);
+    Object.assign(window.nestor.needsYou, {
+      run: async (...args: Parameters<typeof run>) => {
+        if (
+          args[0] === "get_need" &&
+          "id" in args[1] &&
+          args[1].id === first.id
+        )
+          await restoring();
+        return run(...args);
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(restoring).toHaveBeenCalled());
+    expect(screen.getByRole("textbox", { name: next.prompt })).toBe(city);
+    expect(
+      screen.getByRole("button", { name: /^Current city/, current: true }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Loading question…")).toBeNull();
+    if (navigate) {
+      fireEvent.click(screen.getByRole("button", { name: /^Current country/ }));
+      fireEvent.change(
+        await screen.findByRole("textbox", { name: third.prompt }),
+        {
+          target: { value: "Ireland" },
+        },
+      );
+    }
+    await act(() => {
+      finish();
+      return read;
+    });
+    if (navigate) {
+      expect(screen.getByDisplayValue("Ireland")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /^Current city/ }));
+      await waitFor(() =>
+        expect(applications.needsYou.details(third.id)?.draft?.answer).toBe(
+          "Ireland",
+        ),
+      );
+    } else {
+      expect(await screen.findByDisplayValue("Four weeks")).toBeTruthy();
+      expect(
+        screen.getByRole("button", {
+          name: /^What is your notice period/,
+          current: true,
+        }),
+      ).toBeTruthy();
+      expect(restoring).toHaveBeenCalledTimes(1);
+    }
+  },
+);
+
+it("restores an editable draft when Undo overtakes automatic advancement", async () => {
+  const first = ask(0);
+  ask(1, "city", "Current city");
+  const run = window.nestor.needsYou.run.bind(window.nestor.needsYou);
+  Object.assign(window.nestor.needsYou, {
+    run: async (...args: Parameters<typeof run>) => {
+      if (args[0] === "get_need" && "id" in args[1] && args[1].id !== first.id)
+        return new Promise<never>(() => undefined);
+      return run(...args);
+    },
+  });
+  Object.assign(window.nestor, {
+    jobFinder: { applicationsForJobs: () => new Promise(() => undefined) },
+  });
+  show();
+  const input = await screen.findByRole("textbox", { name: first.prompt });
+  vi.useFakeTimers();
+  try {
+    fireEvent.change(input, { target: { value: "Four weeks" } });
+    await act(() => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Save and continue" }),
+      );
+      return vi.advanceTimersByTimeAsync(0);
+    });
+    expect(input).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(120));
+    await act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      return vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByDisplayValue("Four weeks")).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(screen.getByRole("button", { name: "All items 2" })).toBeTruthy();
+    expect(document.querySelector("[data-answer-progress]")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the next question usable while a slow application read continues", async () => {
+  const first = ask(0);
+  const next = ask(1, "city", "Current city");
+  Object.assign(window.nestor, {
+    jobFinder: { applicationsForJobs: () => new Promise(() => undefined) },
+  });
+  show();
+  const input = await screen.findByRole("textbox", { name: first.prompt });
+  fireEvent.change(input, { target: { value: "Four weeks" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await screen.findByText("Checking applications…");
+  expect(
+    await screen.findByRole("textbox", { name: next.prompt }),
+  ).toBeTruthy();
+});
+
+it("keeps the current question when Undo skips a run that already started", async () => {
+  const first = ask(0);
+  const next = ask(1, "city", "Current city");
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+        Promise.resolve(applications.forJobs(jobIds)),
+    },
+  });
+  show();
+  fireEvent.change(await screen.findByRole("textbox", { name: first.prompt }), {
+    target: { value: "Four weeks" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await screen.findByText("Queued for Apply");
+  act(() => {
+    expect(applications.claimNext()?.id).toBe(claimed[0]!.id);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Nothing was undone. 1 application already resumed.");
+  expect(await screen.findByText("Filling in application…")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: /^What is your notice period/ }),
+  ).toBeNull();
+  expect(screen.getByRole("button", { name: "All items 1" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: next.prompt })).toBeTruthy();
+  expect(screen.queryByText("Queued for Apply")).toBeNull();
+});
+
+it("doesn’t move a new edit when the previous Save finishes late", async () => {
+  const first = ask(0);
+  ask(1, "city", "Current city");
+  const third = ask(2, "country", "Current country");
+  let finish!: () => void;
+  const applying = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  useWorkbench().mockReturnValueOnce(applying);
+  show();
+  fireEvent.change(await screen.findByRole("textbox", { name: first.prompt }), {
+    target: { value: "Four weeks" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  await waitFor(() =>
+    expect(applications.needsYou.details(first.id)).toBeNull(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Current country/ }));
+  fireEvent.change(await screen.findByRole("textbox", { name: third.prompt }), {
+    target: { value: "Ireland" },
+  });
+  await act(() => {
+    finish();
+    return applying;
+  });
+  expect(screen.getByDisplayValue("Ireland")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(screen.getByDisplayValue("Ireland")).toBeTruthy();
+});
+
 it("leaves a different draft open when an earlier answer is undone", async () => {
   const first = ask(0);
   const other = ask(0, "city", "Current city");
@@ -5131,6 +5394,55 @@ it("shows every role an employer answer reached, in order, with what each was se
   ]);
 });
 
+it.each(["list", "workbench"])(
+  "shows all partial recipients and clears them on Undo from %s",
+  async (view) => {
+    useWorkbench();
+    Object.assign(window.nestor, {
+      jobFinder: {
+        applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+          Promise.resolve(applications.forJobs(jobIds)),
+      },
+    });
+    if (view === "list") claimed = claimJobs(2, "Acme");
+    const prompt = "How many employers have you had since graduation?";
+    for (const index of [0, 1]) {
+      request(index, {
+        key: `graduate_${index}`,
+        input: "choice",
+        reusePrompt: true,
+        ...(view === "workbench" ? { answerScope: "global" as const } : {}),
+        prompt,
+        options: Array.from({ length: view === "list" ? 11 : 4 }, (_, i) => String(i)).slice(index),
+        scope: { siteOrigin: "https://jobs.example.test" },
+      });
+      request(index, { key: `other_${index}`, prompt: `Another question ${index}?` });
+    }
+    show(`/job-finder/actions?view=${view}`);
+    if (view === "list") {
+      const cards = await screen.findAllByRole("button", { name: /How many employers/ });
+      fireEvent.click(cards.find((card) => card.textContent?.includes("Engineer 0")) ?? cards[0]!);
+      fireEvent.click(await screen.findByRole("radio", { name: "3" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Remember for matching questions" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    } else {
+      const card = within(await screen.findByRole("article", { name: prompt }));
+      fireEvent.click(card.getByRole("button", { name: "3" }));
+    }
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    expect(applications.needsYou.waitingQuestions()).toHaveLength(2);
+    expect(applications.needsYou.answerProgress()).toHaveLength(0);
+    const progress = await screen.findByRole("region", {
+      name: "Applications continued from Needs you",
+    });
+    await within(progress).findByText("2 applications");
+    fireEvent.click(undo);
+    await screen.findByText("Undone.");
+    expect(applications.needsYou.waitingQuestions()).toHaveLength(4);
+    expect(document.querySelector("[data-answer-progress]")).toBeNull();
+  },
+);
+
 it("shows which role omits zero before saving a shared answer", async () => {
   useWorkbench();
   const options = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10+"];
@@ -5160,6 +5472,20 @@ it("shows which role omits zero before saving a shared answer", async () => {
   expect(card.getByText("Both applications offer “3”.")).toBeTruthy();
   expect(card.queryByText(/doesn’t offer/)).toBeNull();
   expect(applications.needsYou.counts().saved).toBe(0);
+  fireEvent.click(card.getByRole("button", { name: "Company or role only" }));
+  fireEvent.change(card.getByRole("combobox", { name: "Company or role" }), {
+    target: { value: String(claimed[1]!.id) },
+  });
+  fireEvent.change(card.getByRole("combobox", { name: prompt }), { target: { value: "0" } });
+  expect(card.queryByRole("button", { name: "Save answer" })).toBeNull();
+  expect(card.getByText(/The question will stay open/)).toBeTruthy();
+  fireEvent.click(card.getByRole("button", { name: "Save for recheck" }));
+  await screen.findByText(/Saved for recheck. No question was answered/);
+  expect(applications.needsYou.waitingQuestions()).toHaveLength(2);
+  expect(applications.needsYou.answerProgress()).toEqual([]);
+  expect(document.querySelector("[data-answer-progress]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
 });
 
 it("keeps each employer's wording visible on a shared text question", async () => {

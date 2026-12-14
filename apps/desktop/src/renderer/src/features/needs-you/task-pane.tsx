@@ -1,5 +1,12 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import type {
   ApplicationDetails,
@@ -36,6 +43,7 @@ import {
 import { ActionNeededLine } from "@renderer/features/applications/action-needed-line";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
+import { HOLD_MS } from "@renderer/features/job-lists/use-store-list";
 import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { AnswerField } from "./answer-field";
 import { handoffText } from "./handoff-text";
@@ -203,52 +211,79 @@ function MatchingRoles({
   draft: WorkbenchDraft;
   allSites: boolean;
 }) {
-  const [matches, setMatches] = useState<
-    NeedsYouTriageCommandOutput<"preview_answer_reuse"> | "error" | null
-  >(null);
   const answer = draft.answer.trim();
   const group = draft.workbench?.taskIds;
+  // A refresh of the waiting applications invalidates every prior choice,
+  // even if the task IDs and answer are unchanged.
+  const scope = useMemo(
+    () =>
+      ({
+        taskIds: group ?? [details.task.id],
+        answerScope: allSites ? "global" : "remember",
+        input: details.task.input,
+      }) as const,
+    [details, group, allSites],
+  );
+  type Result = NeedsYouTriageCommandOutput<"preview_answer_reuse"> | "error";
+  const [preview, setPreview] = useState<{
+    scope: typeof scope;
+    results: Map<string, Result>;
+  }>();
+  const matches =
+    preview?.scope === scope ? preview.results.get(answer) : undefined;
+
   useEffect(() => {
     let live = true;
-    setMatches(null);
+    function show(result: Result) {
+      if (!live) return;
+      // Revisit fixed options immediately while refreshing from the store.
+      // Never accumulate a history of typed answers.
+      const fixed = scope.input === "choice" || scope.input === "boolean";
+      setPreview((previous) => {
+        const results = new Map(
+          fixed && previous?.scope === scope ? previous.results : undefined,
+        );
+        results.set(answer, result);
+        return { scope, results };
+      });
+    }
     const read = () =>
       void window.nestor.needsYou
         .triage("preview_answer_reuse", {
-          taskIds: group ?? [details.task.id],
+          taskIds: scope.taskIds,
           answer,
-          answerScope: allSites ? "global" : "remember",
+          answerScope: scope.answerScope,
         })
-        .then((rows) => {
-          if (live) setMatches(rows);
-        })
-        .catch(() => {
-          if (live) setMatches("error");
-        });
-    const timer =
-      details.task.input === "text" ? setTimeout(read, 250) : undefined;
+        .then(show, () => show("error"));
+    const timer = scope.input === "text" ? setTimeout(read, 250) : undefined;
     if (!timer) read();
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [details, group, answer, allSites]);
-  if (matches === "error")
-    return (
-      <p className="text-xs text-foreground-muted">
-        Couldn’t check which other open questions match. Remembering can still
-        answer them.
-      </p>
-    );
-  if (!matches?.length) return null;
+  }, [scope, answer]);
+
   return (
-    <div className="text-sm break-words">
-      {matches.length === 1 ? (
+    <div className="min-h-[2lh] text-sm break-words" aria-live="polite">
+      {matches === undefined ? (
+        <p className="text-foreground-muted">Checking other open questions…</p>
+      ) : matches === "error" ? (
+        <p className="text-xs text-foreground-muted">
+          Couldn’t check which other open questions match. Remembering can still
+          answer them.
+        </p>
+      ) : matches.length === 0 ? (
+        <p className="text-foreground-muted">
+          No other open questions match this answer.
+        </p>
+      ) : matches.length === 1 ? (
         <p>
           Also answers an open question for {matches[0]!.title} at{" "}
           {matches[0]!.company}.
         </p>
       ) : (
         <Disclosure
+          size="block"
           summary={`Also answers open questions for ${plural(matches.length, "role", "roles")}`}
         >
           <ul className="grid gap-1 px-2 pb-2">
@@ -272,6 +307,8 @@ export type AnswerReceipt = {
 export function TaskPane(props: {
   id: number;
   forApplicationId?: number | null;
+  pendingProgress?: boolean;
+  onPrepared?: ((available: boolean) => void) | undefined;
   onEditing: (editing: boolean) => void;
   onResolved: (id: number, message: string, answer?: AnswerReceipt) => void;
   onMissing?: (id: number) => void;
@@ -281,7 +318,7 @@ export function TaskPane(props: {
   const detailId = useListDetailRegionId();
   const { showToast } = useToast();
   const onMissing = useRef(props.onMissing);
-  onMissing.current = props.onMissing;
+  onMissing.current = props.onPrepared ? undefined : props.onMissing;
   const [details, setDetails] = useState<NeedsYouDetails | null>(null);
   const [loaded, setLoaded] = useState(false);
   const rememberHint = useId();
@@ -302,6 +339,10 @@ export function TaskPane(props: {
   const saves = useRef(Promise.resolve());
   const live = useRef(true);
   const conflict = useRef(false);
+  // The commit itself can notify this pane that its question has gone.
+  // Keep the submitted draft visible while the next editor is prepared.
+  const answering = useRef(false);
+  const [answered, setAnswered] = useState(false);
 
   useEffect(() => {
     live.current = true;
@@ -348,11 +389,11 @@ export function TaskPane(props: {
     if (!loaded) return;
     let live = true;
     const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause !== "application") return;
+      if (change.cause !== "application" || answering.current) return;
       void window.nestor.needsYou
         .run("get_need", { id })
         .then((value) => {
-          if (live)
+          if (live && !answering.current)
             setDetails((previous) =>
               !accessTask && previous && value
                 ? {
@@ -427,9 +468,10 @@ export function TaskPane(props: {
     try {
       await action();
     } catch (reason) {
+      answering.current = false;
       setError(describeError(reason));
     } finally {
-      if (live.current) setBusy(false);
+      if (live.current && !answering.current) setBusy(false);
     }
   }
   const country = details ? reusableAnswerCountry(details.task) : null;
@@ -509,6 +551,7 @@ export function TaskPane(props: {
         : workbench || allSites
           ? "global"
           : "remember";
+    answering.current = true;
     const result = await window.nestor.needsYou.triage(
       "answer_needs_you_group",
       {
@@ -525,7 +568,6 @@ export function TaskPane(props: {
               : {}),
       },
     );
-    onEditing(false);
     const roles = applications.filter(
       (row) => !selected || selected.includes(row.id),
     );
@@ -557,6 +599,7 @@ export function TaskPane(props: {
       : scope === "listed" || selected
         ? `For ${plural(roles.length, "role", "roles")} only.`
         : `Saved for ${reuseScope}.`;
+    setAnswered(true);
     onResolved(id, title, {
       roles: skipped ? [] : roles,
       result,
@@ -586,6 +629,27 @@ export function TaskPane(props: {
       ? details.applications[0]!
       : null;
   const record = useWaitingApplication(single);
+  // Only automatic transitions wait for the progress and lead line.
+  // A slow auxiliary read must not block the next answer.
+  const preparing = !!props.onPrepared;
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!preparing) return;
+    const timer = setTimeout(() => setExpired(true), HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [preparing]);
+  const available =
+    !!task && (task.kind !== "question" || !!details.applications.length);
+  const waiting =
+    !loaded ||
+    (available &&
+      !expired &&
+      (props.pendingProgress || (!!single && record === undefined)));
+  useLayoutEffect(() => {
+    if (waiting || !props.onPrepared) return;
+    if (error) showToast({ title: error, tone: "warning" });
+    props.onPrepared(available);
+  }, [waiting, available, error, showToast, props.onPrepared]);
   const formUrl = task ? captchaFormUrl(task, record) : null;
   /** Opens the waiting page in Nestor's browser; a run under way owns it. */
   async function openInNestor(blocked: boolean) {
@@ -630,16 +694,21 @@ export function TaskPane(props: {
         : "Marked as not sent. Apply won't send it again by itself.",
     );
   }
+  // The list promotes this same keyed editor once its first paint is ready.
+  if (props.onPrepared) return null;
   return (
     <section
       id={detailId}
+      inert={busy}
       aria-label="Task details"
+      aria-busy={!loaded || busy}
+      data-toast-keep-clear={task?.kind === "question" || undefined}
       data-needs-detail-id={task?.id}
       className="surface-panel-shell min-h-0 min-w-0 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
     >
       {!loaded ? (
         <p role="status">Loading question…</p>
-      ) : !task ? (
+      ) : !task || (task.kind === "question" && !details.applications.length) ? (
         <p>This item is no longer waiting for you.</p>
       ) : linkedRoleFinished ? (
         <div className="grid gap-3 text-sm">
@@ -1084,7 +1153,7 @@ export function TaskPane(props: {
                   variant="primary"
                 >
                   {busy
-                    ? "Saving…"
+                    ? answered ? "Saved" : "Saving…"
                     : task.eligibilityContinuation &&
                         draft.answer ===
                           ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER

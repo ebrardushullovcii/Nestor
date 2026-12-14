@@ -1,6 +1,7 @@
 import type { ApplicationRow } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { Button } from "@renderer/components/ui/button";
 import { applicationOutcome } from "../applications/application-outcome";
 import { MODEL_WAIT_WORDS } from "../applications/tracker-format";
@@ -15,7 +16,8 @@ export type AnswerRecipient = Pick<
 
 export type AnswerFollowUp = {
   recipients: readonly AnswerRecipient[];
-  setRecipients: (roles: AnswerRecipient[]) => void;
+  setRecipients: (roles: AnswerRecipient[], undoId: number | null) => void;
+  onUndo?: (undoId: number) => void;
   dismiss: (shown: readonly AnswerRecipient[]) => void;
 };
 
@@ -33,26 +35,26 @@ export const PROGRESS_ROWS_SHOWN = 6;
 // Saving an answer says nothing about whether the form was filled or sent.
 // Read only the exact applications that received this answer.
 export function AnswerProgress(props: Props) {
+  const progress = useAnswerProgress(props.recipients);
   if (!props.recipients.length || !window.nestor.jobFinder?.applicationsForJobs)
     return null;
-  return <Updates {...props} />;
+  return <AnswerProgressRows {...props} {...progress} />;
 }
 
-function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
-  const navigate = useNavigate();
+export function useAnswerProgress(recipients: Props["recipients"] | null) {
   const [latest, setLatest] = useState<{
     recipients: Props["recipients"];
     rows: Map<number, ApplicationRow> | null;
   }>();
   const [retry, setRetry] = useState(0);
-  const [error, setError] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const navigation = useRef(0);
   useEffect(() => {
+    if (!recipients?.length || !window.nestor.jobFinder?.applicationsForJobs) {
+      setLatest(undefined);
+      return;
+    }
     const jobs = new Set(recipients.map((role) => role.jobId));
     const ids = [...jobs];
     let revision = 0;
-    setError(false);
     const read = async () => {
       const own = ++revision;
       try {
@@ -79,10 +81,40 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
     void read();
     return () => {
       revision++;
-      navigation.current++;
       stop();
     };
   }, [recipients, retry]);
+
+  return {
+    rows: latest?.recipients === recipients ? latest.rows : undefined,
+    retry: () => setRetry((value) => value + 1),
+  };
+}
+
+export function AnswerProgressRows({
+  recipients,
+  rows,
+  retry,
+  onLeave,
+  onDismiss,
+  compact,
+}: Props & ReturnType<typeof useAnswerProgress>) {
+  const navigate = useNavigate();
+  const [error, setError] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const navigation = useRef(0);
+  useEffect(() => {
+    setError(false);
+    return () => {
+      navigation.current++;
+    };
+  }, [recipients]);
+  if (rows === undefined)
+    return (
+      <LoadingPlaceholder>
+        <p role="status">Checking applications…</p>
+      </LoadingPlaceholder>
+    );
 
   const open = async (
     role: AnswerRecipient,
@@ -108,7 +140,6 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
     onLeave?.();
     void navigate(to);
   };
-  const rows = latest?.recipients === recipients ? latest.rows : undefined;
   const applications = recipients.map((role) => {
     const record = rows?.get(role.id);
     const row = record?.jobId === role.jobId ? record : undefined;
@@ -125,7 +156,10 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
   const resumedCount = applications.filter((item) => item.resumed).length;
   // Leave room for unanswered questions. The full progress list stays
   // available in place, and opens by default once the inbox is clear.
-  const rowLimit = compact ? 1 : PROGRESS_ROWS_SHOWN;
+  // While another question is open, a batch of identical queued states
+  // needs just one line. A running or blocked form still gets its own row.
+  const summaryOnly = compact && queued > 1 && queued === applications.length && !expanded;
+  const rowLimit = summaryOnly ? 0 : compact ? 1 : PROGRESS_ROWS_SHOWN;
   const hidden = expanded
     ? 0
     : Math.max(0, applications.length - rowLimit);
@@ -137,7 +171,7 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
       className="grid min-w-0 gap-2 text-sm"
     >
       <div className="flex items-center justify-between gap-2">
-        <div>
+        <div className={summaryOnly ? "flex flex-1 flex-wrap gap-x-3" : undefined}>
           <h4 className="font-medium">Applications continued from Needs you</h4>
           {rows && recipients.length > 1 ? (
             <p className="text-foreground-muted" data-answer-progress-summary>
@@ -154,25 +188,24 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
             </p>
           ) : null}
         </div>
+        {summaryOnly ? (
+          <Button aria-expanded={false} size="sm" variant="ghost" onClick={() => setExpanded(true)}>
+            Show all {applications.length.toLocaleString()}
+          </Button>
+        ) : null}
         {onDismiss ? (
           <Button variant="ghost" size="sm" onClick={onDismiss}>
             Dismiss
           </Button>
         ) : null}
       </div>
-      {rows === null ? (
+      {summaryOnly ? null : rows === null ? (
         <div className="flex flex-wrap items-center gap-2" role="alert">
           Couldn’t check application progress.
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setRetry((value) => value + 1)}
-          >
+          <Button size="sm" variant="outline" onClick={retry}>
             Try again
           </Button>
         </div>
-      ) : !rows ? (
-        <p role="status">Checking applications…</p>
       ) : (
         <ul className="grid min-w-0 gap-2" aria-live="polite">
           {shownRows.map(({ role, row, resumed }) => {
@@ -230,7 +263,7 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
           })}
         </ul>
       )}
-      {rows && applications.length > rowLimit ? (
+      {!summaryOnly && rows && applications.length > rowLimit ? (
         <Button
           aria-expanded={expanded}
           className="justify-self-start"

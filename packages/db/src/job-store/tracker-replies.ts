@@ -438,6 +438,9 @@ export function readReplyCheckState(store: JobStore): ReplyCheckState {
     .sql("SELECT * FROM tracker_reply_checks WHERE id = 1")
     .get() as StoredReplyCheckRow | undefined;
   if (!row) return { ...DEFAULT_REPLY_CHECK_STATE };
+  // Counts belong to this attempt. The review list belongs to the last
+  // completed check, even while a new one is running or needs sign-in.
+  const matches = possibleMatches(store);
   return {
     status: row.status,
     startedAt: row.started_at === null ? null : toIso(row.started_at),
@@ -447,7 +450,7 @@ export function readReplyCheckState(store: JobStore): ReplyCheckState {
     addedEvents: row.added_events,
     updatedEvents: row.updated_events,
     ambiguousCount: row.ambiguous_count,
-    ...(row.ambiguous_count ? { possibleMatches: possibleMatches(store) } : {}),
+    ...(matches.length ? { possibleMatches: matches } : {}),
     undoId: row.undo_id !== null && store.sql(
       "SELECT 1 FROM tracker_reply_changes WHERE undo_id = ? LIMIT 1",
     ).get(row.undo_id) ? row.undo_id : null,
@@ -497,8 +500,9 @@ export function saveReplyCheckState(
         state.summary,
         state.error,
       );
-    store.sql("DELETE FROM tracker_reply_candidates").run();
-    if (state.ambiguousCount && state.possibleMatches) {
+    if (state.status === "completed")
+      store.sql("DELETE FROM tracker_reply_candidates").run();
+    if (state.status === "completed" && state.ambiguousCount && state.possibleMatches) {
       const insert = store.sql(
         `INSERT OR IGNORE INTO tracker_reply_candidates (message_index, job_id)
          SELECT ?, id FROM jobs WHERE id = ?`,

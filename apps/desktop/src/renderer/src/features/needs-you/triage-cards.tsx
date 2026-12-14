@@ -287,6 +287,18 @@ export function AnswerCard(props: {
   const keptWithEmployer =
     !lead.answerScope && !lead.factKey && !lead.profileTarget;
   const disabled = busy || (scope === "employer" && !roles.ids.length);
+  // A shared card can offer a true answer that none of the selected
+  // forms accepts. Keep that fact available to Apply without presenting
+  // the recheck as a completed field (or starting one on a chip click).
+  const selectedFields = scope === "employer" && lead.input === "choice"
+    ? group.versions?.filter((field) =>
+        field.applicationIds.some((id) => roles.ids.includes(id)),
+      )
+    : undefined;
+  const recheckOnly = (answer: string) =>
+    !!answer && !!selectedFields?.length &&
+    selectedFields.every(({ options }) => options.length && !options.includes(answer));
+  const recheck = recheckOnly(value);
   const save = (answer: string) => {
     if (disabled || !answer.trim()) return;
     void draft
@@ -385,7 +397,7 @@ export function AnswerCard(props: {
           <InlineAnswer
             disabled={disabled}
             onChange={(next) => {
-              if (instant) save(next);
+              if (instant && !recheckOnly(next)) save(next);
               else draft.change(next, scope === "global", roles.ids, target);
             }}
             question={lead}
@@ -393,16 +405,22 @@ export function AnswerCard(props: {
             value={value}
           />
         </div>
-        {instant ? null : (
+        {instant && !recheck ? null : (
           <Button
-            aria-label="Save answer"
+            aria-label={recheck ? "Save for recheck" : "Save answer"}
             disabled={disabled || !value.trim()}
             onClick={() => save(value)}
             size="sm"
             variant="primary"
           >
-            <Check /> Save answer
+            <Check /> {recheck ? "Save for recheck" : "Save answer"}
           </Button>
+        )}
+        {recheck && (
+          <p className="basis-full text-(length:--text-small) text-foreground-soft" role="status">
+            This choice is missing from the selected forms. Nestor can keep your
+            answer and check again. The question will stay open.
+          </p>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-(length:--text-small)">

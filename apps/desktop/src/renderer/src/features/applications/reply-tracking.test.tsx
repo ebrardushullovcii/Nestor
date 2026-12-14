@@ -182,3 +182,21 @@ it("starts both settings reads alongside review and reveals them on history fail
   await screen.findByText("No email changes to undo.");
   expect(schedule).toHaveBeenCalledTimes(2);
 });
+
+it("explains how to resume a signed-out mailbox without attributing that failure to a board", async () => {
+  const failed = {
+    enabled: true, checking: false, paused: false, browserClosed: false,
+    lastFailedAt: Date.now(), nextCheckAt: Date.now() + 21600000, lastCheckedAt: null,
+  };
+  const schedule = vi.fn().mockResolvedValue(failed);
+  vi.stubGlobal("nestor", {
+    tracker: { run: vi.fn().mockResolvedValue([]), replySchedule: schedule, boardSchedule: schedule },
+    jobs: { onChange: () => () => undefined },
+  });
+  const ui = render(<ReplyTracking adjacent open updates={0} mailboxAvailability="signed_out" />);
+  await screen.findByText(/Your mailbox was signed out.*Sign in under Browser.*Check replies.*Next check/);
+  expect(screen.getByText(/Some boards couldn’t be checked.*See Board results/)).toBeTruthy();
+  ui.rerender(<ReplyTracking adjacent open updates={0} mailboxAvailability="ai_unavailable" />);
+  expect(screen.queryByText(/Your mailbox was signed out/)).toBeNull();
+  expect(screen.getByText(/Check your AI connection in Settings/)).toBeTruthy();
+});

@@ -51,6 +51,7 @@ export function ReplyCheckNotice(props: {
           adjacent={false}
           updates={changed ? state.updatedApplications : 0}
           possibleMatches={state.possibleMatches}
+          mailboxAvailability={state.availability}
           {...(props.onReview
             ? {
                 withDialog: false,

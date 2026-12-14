@@ -1,4 +1,4 @@
-import type { ReplyCheckSchedule } from "@nestor/contracts";
+import type { ReplyCheckSchedule, ReplyCheckState } from "@nestor/contracts";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { Disclosure } from "@renderer/components/ui/disclosure";
@@ -11,7 +11,11 @@ const time = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
-function status(schedule: ReplyCheckSchedule, board: boolean) {
+function status(
+  schedule: ReplyCheckSchedule,
+  board: boolean,
+  mailboxAvailability?: ReplyCheckState["availability"],
+) {
   if (!schedule.enabled) return null;
   if (schedule.checking)
     return board ? "Checking job boards…" : "Checking for replies…";
@@ -25,10 +29,15 @@ function status(schedule: ReplyCheckSchedule, board: boolean) {
   if (nextCheckAt === null || nextCheckAt <= Date.now())
     return "Check due now.";
   const next = `Next check ${time.format(nextCheckAt)}.`;
-  if (lastFailedAt !== null)
-    return board
-      ? `Some boards couldn’t be checked. ${next}`
-      : `Couldn’t finish the last check. ${next}`;
+  if (lastFailedAt !== null) {
+    if (board)
+      return `Some boards couldn’t be checked. See Board results for details. ${next}`;
+    if (mailboxAvailability === "signed_out")
+      return `Your mailbox was signed out. Sign in under Browser, then choose Check replies. ${next}`;
+    if (mailboxAvailability === "ai_unavailable")
+      return `AI was unavailable. Check your AI connection in Settings. ${next}`;
+    return `Couldn’t finish the last automatic check. ${next}`;
+  }
   if (lastCheckedAt === null) return next;
   return `Last checked ${time.format(lastCheckedAt)}. ${next}`;
 }
@@ -92,9 +101,11 @@ export function useAutomaticReplyChecks(board: boolean, active: boolean) {
 export function AutomaticReplyChecks({
   state,
   sharedPause = false,
+  mailboxAvailability,
 }: {
   state: ReturnType<typeof useAutomaticReplyChecks>;
   sharedPause?: boolean;
+  mailboxAvailability?: ReplyCheckState["availability"] | undefined;
 }) {
   const id = useId();
   const { board, schedule, error, read, saving, change } = state;
@@ -158,7 +169,7 @@ export function AutomaticReplyChecks({
       ) : (
         sharedPause ? null : (
           <p role="status" className="min-h-[21px] text-foreground-soft">
-            {schedule ? status(schedule, board) : "Loading setting…"}
+            {schedule ? status(schedule, board, mailboxAvailability) : "Loading setting…"}
           </p>
         )
       )}

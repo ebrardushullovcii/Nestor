@@ -15,7 +15,9 @@ function workbench(error: string | null): Workbench {
     progress: [],
     error,
     refresh: () => Promise.resolve(),
-  } as Workbench;
+    checkingProgress: false,
+    refreshAfterAnswer: () => Promise.resolve(),
+  };
 }
 
 function renderScreen(value: Workbench) {

@@ -129,6 +129,39 @@ function finding(
 }
 
 describe("tracker reply updates", () => {
+  it("keeps possible matches through sign-out and restart until a completed check replaces them", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "reply-candidates-"));
+    dirs.push(dir);
+    const filePath = path.join(dir, "jobs.sqlite");
+    const { tracker, ids, store } = seedTrackedApps(
+      [makeJob(1), makeJob(2, { company: "Northwind 1" })],
+      { filePath },
+    );
+    const empty = tracker.replyCheckStatus();
+    const possibleMatches = [ids.map((jobId, i) => ({
+      jobId, company: "Northwind 1", title: `Software Engineer ${i + 1}`,
+    }))];
+    tracker.saveReplyCheckStatus({
+      ...empty, status: "completed", availability: "available", ambiguousCount: 1, possibleMatches,
+    });
+    const running = tracker.saveReplyCheckStatus({ ...empty, status: "running" });
+    expect(running.ambiguousCount).toBe(0);
+    expect(running.possibleMatches).toEqual(possibleMatches);
+    tracker.saveReplyCheckStatus({ ...empty, status: "unavailable", availability: "signed_out" });
+    stores.splice(stores.indexOf(store), 1);
+    store.close();
+    const reopened = openJobStore(filePath);
+    stores.push(reopened);
+    const again = createTrackerStore(reopened);
+    expect(again.replyCheckStatus()).toMatchObject({
+      availability: "signed_out", ambiguousCount: 0, possibleMatches,
+    });
+    expect(again.saveReplyCheckStatus({ ...empty, status: "failed" }).possibleMatches).toEqual(possibleMatches);
+    const clean = again.saveReplyCheckStatus({ ...empty, status: "completed", availability: "available" });
+    expect(clean.possibleMatches).toBeUndefined();
+    expect(reopened.sql("SELECT * FROM tracker_reply_candidates").all()).toHaveLength(0);
+  });
+
   it("includes older applications, undoes each separately, and remembers undone messages", () => {
     const { ids, now, tracker } = seedTrackedApps(
       Array.from({ length: 328 }, (_, index) => makeJob(index + 1)),

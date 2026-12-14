@@ -59,7 +59,9 @@ function answerReceipt(
     : roles[0]?.company;
   return {
     title: [
-      result.savedToProfile ? "Saved to Profile." : "Saved.",
+      !result.resolved && result.leftOpen.length
+        ? "Saved for recheck. No question was answered."
+        : result.savedToProfile ? "Saved to Profile." : "Saved.",
       result.queued
         ? `${plural(result.queued, "application queued", "applications queued")}.`
         : "",
@@ -162,7 +164,7 @@ export function TriageWorkbench(props: {
 }) {
   const { triage, setTriage, refresh } = props;
   const openPages = useOpenPageTasks(triage.onPage.length > 0);
-  const undoable = useUndoableAction(refresh);
+  const undoable = useUndoableAction(refresh, props.followUp.onUndo);
   const { recipients, setRecipients } = props.followUp;
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [together, setTogether] = useState<number[]>();
@@ -335,7 +337,7 @@ export function TriageWorkbench(props: {
         (result) =>
           answerReceipt(result, group.lead, scope === "global" ? [] : roles),
       );
-      if (done) setRecipients(roles);
+      if (done) setRecipients(done.recipients ?? roles, done.undoId);
       if (done && scope === "global" && !done.leftOpen.length) {
         drop(group.taskIds);
         setFocusNext({ from: group.key, to: next });
@@ -382,7 +384,7 @@ export function TriageWorkbench(props: {
             : answerReceipt(result, item.task, roles),
       );
       if (done) {
-        setRecipients(roles);
+        setRecipients(done.recipients ?? roles, done.undoId);
         toggle([item.task.id], false);
         await refresh();
         setFocusNext({ from: writeKey(item), to: next });
@@ -468,8 +470,9 @@ export function TriageWorkbench(props: {
           taskIds={together}
           refresh={refresh}
           onClose={() => setTogether(undefined)}
-          onSaved={(roles) => {
-            setRecipients(roles);
+          onUndo={props.followUp.onUndo}
+          onSaved={(roles, undoId) => {
+            setRecipients(roles, undoId);
             toggle(together, false);
           }}
         />

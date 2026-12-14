@@ -3,6 +3,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,7 +26,8 @@ import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { useToast } from "@renderer/components/ui/toast";
+import { useToast, type ToastInput } from "@renderer/components/ui/toast";
+import { HOLD_MS } from "../job-lists/use-store-list";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import {
@@ -53,7 +55,8 @@ import {
 import { handoffText } from "./handoff-text";
 import { TaskPane, describeError, type AnswerReceipt } from "./task-pane";
 import {
-  AnswerProgress,
+  AnswerProgressRows,
+  useAnswerProgress,
   type AnswerFollowUp,
   type AnswerRecipient,
 } from "./answer-progress";
@@ -316,9 +319,7 @@ function useOpenReady() {
 
 type NeedsViewProps = {
   onView: (view: NeedsYouView) => void;
-  followUp: Omit<AnswerFollowUp, "setRecipients"> & {
-    setRecipients: React.Dispatch<React.SetStateAction<AnswerRecipient[]>>;
-  };
+  followUp: AnswerFollowUp;
 };
 
 // Keep a live progress row until the corresponding action is actually visible.
@@ -982,9 +983,9 @@ export function NeedsYouScreen() {
   }, [progress, recent]);
   const recipients = useMemo(() => {
     if (!recent.length) return progress;
-    const merged = new Map(recent.map((role) => [role.id, role]));
-    for (const role of progress) merged.set(role.id, role);
-    return [...merged.values()];
+    const persisted = new Set(progress.map((role) => role.id));
+    const partial = recent.filter((role) => !persisted.has(role.id));
+    return partial.length ? [...partial, ...progress] : progress;
   }, [recent, progress]);
   const dismiss = (shown: readonly AnswerRecipient[]) => {
     // The first frame after saving can precede the workbench refresh.
@@ -1013,7 +1014,17 @@ export function NeedsYouScreen() {
       }),
     );
   };
-  const followUp = { recipients, setRecipients: setRecent, dismiss };
+  // Partial answers have no durable queue row. A delayed Undo must remove
+  // only its own preview, even when two saves were for the same role.
+  const recentEdit = useRef<number | null>(null);
+  const setRecipients = useCallback<AnswerFollowUp["setRecipients"]>((roles, undoId) => {
+    recentEdit.current = undoId;
+    setRecent(roles);
+  }, []);
+  const onUndo = useCallback((undoId: number) => {
+    if (recentEdit.current === undoId) setRecent([]);
+  }, []);
+  const followUp = { recipients, setRecipients, dismiss, onUndo };
   const onView = useCallback(
     (next: NeedsYouView) =>
       setSearchParams(
@@ -1022,7 +1033,7 @@ export function NeedsYouScreen() {
     [setSearchParams],
   );
   return list ? (
-    <NeedsYouList onView={onView} followUp={followUp} />
+    <NeedsYouList onView={onView} followUp={followUp} workbench={workbench} />
   ) : (
     <Workbench
       workbench={workbench}
@@ -1033,7 +1044,14 @@ export function NeedsYouScreen() {
   );
 }
 
-function NeedsYouList(props: NeedsViewProps) {
+function NeedsYouList(
+  props: NeedsViewProps & { workbench: ReturnType<typeof useTriage> },
+) {
+  const {
+    checkingProgress,
+    refreshAfterAnswer,
+    error: progressError,
+  } = props.workbench;
   const { recipients, setRecipients } = props.followUp;
   const { showToast } = useToast();
   const [tab, setTab] = useState<"tasks" | "saved">("tasks");
@@ -1085,19 +1103,21 @@ function NeedsYouList(props: NeedsViewProps) {
   const pinned = useRef<number | null>(null);
   // Undo can return to the answered question after automatic advancement.
   // Leave the person where they are once they choose or edit something else.
-  const returnToAnswer = useRef<number | null>(null);
+  const returnToAnswer = useRef<AnswerReceipt | null>(null);
   const snapshot = useNeedsYouCounts();
-  const counts = snapshot ?? EMPTY_COUNTS;
   const accountNeeds = useAiAccountNeeds();
   // Job site setup steps: one item each, apart from tasks and applications.
   const siteSteps = useSiteProfileSteps();
   const standalone = accountNeeds.length + siteSteps.length;
   // Until the counts are read they are unknown ("–"), never 0.
   const countsKnown = snapshot !== null;
-  const list = useStoreList<
+  const refreshed = useStoreList<
     Item,
     NeedsYouCounts,
-    { employerSummaries?: EmployerNeedsYouSummary[] | undefined }
+    {
+      employerSummaries?: EmployerNeedsYouSummary[] | undefined;
+      publishCounts?: () => void;
+    }
   >({
     key: JSON.stringify([tab, text, kind, employer]),
     emptyCounts: EMPTY_COUNTS,
@@ -1115,9 +1135,9 @@ function NeedsYouList(props: NeedsViewProps) {
           ...(employer ? { employer } : {}),
           group: "applications",
         });
-        publishCounts(page.counts);
         return {
           ...page,
+          publishCounts: () => publishCounts(page.counts),
           nextCursor: page.nextCursor === null ? null : String(page.nextCursor),
         };
       }
@@ -1134,7 +1154,50 @@ function NeedsYouList(props: NeedsViewProps) {
       };
     },
   });
+  // Keep the outgoing row and editor together until the incoming editor
+  // has read its draft. Undo may arrive before Save has finished advancing.
+  const [pending, setPending] = useState<{
+    before: typeof refreshed;
+    id: number;
+  } | null>(null);
+  const [editor, setEditor] = useState(0);
+  const list = pending?.before ?? refreshed;
+  // Publishing in the IPC callback wakes the sidebar and summary before
+  // React can show the rows, including while Undo prepares a restored draft.
+  useLayoutEffect(() => list.publishCounts?.(), [list.publishCounts]);
+  const counts = pending?.before.counts ?? snapshot ?? EMPTY_COUNTS;
   const undoable = useUndoableAction(list.refresh);
+  const refreshAnswer = useCallback(() => {
+    void refreshAfterAnswer();
+    return list.refresh();
+  }, [list.refresh, refreshAfterAnswer]);
+  // A success toast in the header must not precede the rows it describes.
+  // A slow read must not keep the Undo action away from the person either.
+  const receipts = useRef<ToastInput[]>([]);
+  const [receiptVersion, setReceiptVersion] = useState(0);
+  const mounted = useRef(false);
+  const deliver = useCallback(() => {
+    for (const receipt of receipts.current.splice(0)) showToast(receipt);
+  }, [showToast]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      deliver();
+    };
+  }, [deliver]);
+  const announce = useCallback((receipt: ToastInput) => {
+    if (!mounted.current) return showToast(receipt);
+    receipts.current.push(receipt);
+    setReceiptVersion((value) => value + 1);
+  }, [showToast]);
+  useLayoutEffect(() => {
+    if (!receipts.current.length) return;
+    if (!pending && !checkingProgress) return deliver();
+    const timer = setTimeout(deliver, HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [pending, checkingProgress, receiptVersion, deliver]);
+  const answerUndoable = useUndoableAction(refreshAnswer, props.followUp.onUndo, announce);
   // Answers kept to one employer or role: listed with saved answers, never
   // mixed into the every-site or one-site ones.
   const employerAnswers = useEmployerAnswers(
@@ -1222,9 +1285,13 @@ function NeedsYouList(props: NeedsViewProps) {
     setSitesExpanded(null);
     pinned.current = null;
     returnToAnswer.current = null;
+    setPending(null);
   }, [tab, text, kind, employer]);
   useEffect(() => {
-    if (editing || creating) returnToAnswer.current = null;
+    if (editing || creating) {
+      returnToAnswer.current = null;
+      setPending(null);
+    }
   }, [editing, creating]);
   useEffect(() => {
     if (
@@ -1248,6 +1315,7 @@ function NeedsYouList(props: NeedsViewProps) {
   const sheet = useDetailSheet();
   const activate = useCallback((id: number) => {
     returnToAnswer.current = null;
+    setPending(null);
     setEditing(false);
     setReadyId(null);
     setActiveId(id);
@@ -1340,59 +1408,52 @@ function NeedsYouList(props: NeedsViewProps) {
         : sites.loadMore()),
     filterSelector: "#needs-you-filter",
   });
-  const latest = useRef({
+  const currentList = {
     list,
     rows,
     selection: visibleSelection,
-    activeId,
-    total,
-  });
-  latest.current = {
-    list,
-    rows,
-    selection: visibleSelection,
-    activeId,
+    activeId: readyId === null && !creating ? activeId : null,
+    tab,
     total,
   };
+  const latest = useRef(currentList);
+  latest.current = currentList;
   const resolved = useCallback(
     (id: number, message: string, answer?: AnswerReceipt) => {
-      if (answer) setRecipients(answer.roles);
-      const { list, rows, selection } = latest.current;
+      if (answer) setRecipients(answer.result.recipients ?? answer.roles, answer.result.undoId);
+      const { list, rows, selection, activeId, tab } = latest.current;
       const next =
         rows.find((row) => row.id !== id && isSelected(selection, row.id)) ??
         rows.find((row) => row.id > id) ??
         rows.find((row) => row.id !== id);
-      list.removeRows((value) => value === id);
+      if (tab === "tasks") list.removeRows((value) => value === id);
       // A walk on this question moves on to its own next item.
       const walking = currentWorkItem(walkThroughState.current)?.id === id;
-      returnToAnswer.current = answer && !walking ? id : null;
       if (walking) workThrough.finished(id);
-      else setActiveId(next?.id ?? null);
-      setEditing(false);
-      setSelection((value) =>
-        value.all
-          ? value
-          : {
-              ...value,
-              ids: new Set([...value.ids].filter((value) => value !== id)),
-            },
-      );
+      if (tab === "tasks" && activeId === id) {
+        returnToAnswer.current = answer && !walking ? answer : null;
+        if (answer && !walking && next && !isSite(next))
+          setPending({ before: list, id: next.id });
+        else if (!walking) setActiveId(next?.id ?? null);
+        setEditing(false);
+      }
+      if (tab === "tasks")
+        setSelection((value) =>
+          value.all
+            ? value
+            : {
+                ...value,
+                ids: new Set([...value.ids].filter((value) => value !== id)),
+              },
+        );
       if (answer) {
-        void undoable(
+        void answerUndoable(
           answer.result,
           () => ({ title: message, description: answer.description }),
-          // Partial answers have no queue record. Clear only this edit's
-          // temporary progress, even if a later answer went to the same role.
           () => {
-            if (returnToAnswer.current === id) {
-              returnToAnswer.current = null;
-              pinned.current = id;
-              setActiveId(id);
-            }
-            const undone = new Set<AnswerRecipient>(answer.roles);
-            setRecipients((current) =>
-              current.filter((row) => !undone.has(row)),
-            );
+            if (returnToAnswer.current !== answer) return;
+            returnToAnswer.current = null;
+            setPending({ before: latest.current.list, id });
           },
         );
       } else {
@@ -1400,7 +1461,7 @@ function NeedsYouList(props: NeedsViewProps) {
         void list.refresh();
       }
     },
-    [showToast, setRecipients, undoable],
+    [showToast, setRecipients, answerUndoable],
   );
   async function forget(ids: number[], everything = false) {
     const { forgotten } = await window.nestor.needsYou.run(
@@ -1482,6 +1543,18 @@ function NeedsYouList(props: NeedsViewProps) {
   }, [ready.rows, uncertain.rows, employer]);
   // Here the ready list selects a side pane. Keep its direct review shortcut.
   const queues = useAnsweredQueues(recipients, visibleUncertainRows);
+  const showProgress =
+    tab === "tasks" && !!window.nestor.jobFinder?.applicationsForJobs;
+  const progress = useAnswerProgress(
+    showProgress && !checkingProgress && !progressError
+      ? queues.progress
+      : null,
+  );
+  const pendingProgress =
+    showProgress &&
+    !progressError &&
+    (checkingProgress ||
+      (queues.progress.length > 0 && progress.rows === undefined));
   // A form that was sent or stopped leaves the list, and its details with it.
   const readyRow =
     tab === "tasks" && readyId !== null
@@ -1489,11 +1562,53 @@ function NeedsYouList(props: NeedsViewProps) {
       : undefined;
   const selectReady = (id: number) => {
     returnToAnswer.current = null;
+    setPending(null);
     setEditing(false);
     setCreating(false);
     setReadyId(id);
     sheet.openIfStacked();
   };
+  const taskPane = (id: number, preparing: boolean) => (
+    <TaskPane
+      key={`task:${preparing ? editor + 1 : editor}:${id}:${searchParams.get("applicationId") ?? ""}`}
+      id={id}
+      onPrepared={
+        preparing
+          ? (available) => {
+              setPending(null);
+              if (!available) return;
+              pinned.current = id;
+              setEditor((value) => value + 1);
+              setActiveId(id);
+            }
+          : undefined
+      }
+      pendingProgress={pendingProgress}
+      forApplicationId={
+        Number(searchParams.get("stepId")) === id
+          ? Number(searchParams.get("applicationId")) || null
+          : null
+      }
+      onEditing={setEditing}
+      onMissing={missing}
+      onPark={async (id, parked) => {
+        const result = await undoable(
+          () => runTriage("park_needs_you", { taskIds: [id], parked }),
+          ({ changed }) =>
+            !changed
+              ? {
+                  title: "This item already changed.",
+                  tone: "warning",
+                }
+              : parked
+                ? "Parked for later."
+                : "Back in Needs you.",
+        );
+        return result !== null;
+      }}
+      onResolved={resolved}
+    />
+  );
   const readyCount = visibleReadyRows.length;
   const readyLabel = readyCount.toLocaleString();
   const uncertainCount = visibleUncertainRows.length;
@@ -1751,8 +1866,20 @@ function NeedsYouList(props: NeedsViewProps) {
                 : []),
             ]}
           />
-          {tab === "tasks" && (
-            <AnswerProgress
+          {showProgress && progressError ? (
+            <div role="alert">
+              Couldn’t check application progress.{" "}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refreshAfterAnswer()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : showProgress && (checkingProgress || queues.progress.length > 0) && (
+            <AnswerProgressRows
+              {...progress}
               recipients={queues.progress}
               compact={list.total > 0 || uncertainCount > 0 || standalone > 0}
               onDismiss={() => props.followUp.dismiss(queues.progress)}
@@ -2295,34 +2422,7 @@ function NeedsYouList(props: NeedsViewProps) {
                 />
               </section>
             ) : tab === "tasks" ? (
-              <TaskPane
-                key={`task:${activeId}:${searchParams.get("applicationId") ?? ""}`}
-                id={activeId}
-                forApplicationId={
-                  Number(searchParams.get("stepId")) === activeId
-                    ? Number(searchParams.get("applicationId")) || null
-                    : null
-                }
-                onEditing={setEditing}
-                onMissing={missing}
-                onPark={async (id, parked) => {
-                  const result = await undoable(
-                    () =>
-                      runTriage("park_needs_you", { taskIds: [id], parked }),
-                    ({ changed }) =>
-                      !changed
-                        ? {
-                            title: "This item already changed.",
-                            tone: "warning",
-                          }
-                        : parked
-                          ? "Parked for later."
-                          : "Back in Needs you.",
-                  );
-                  return result !== null;
-                }}
-                onResolved={resolved}
-              />
+              taskPane(activeId, false)
             ) : (
               <SavedAnswerPane
                 key={`answer:${activeId}`}
@@ -2336,6 +2436,7 @@ function NeedsYouList(props: NeedsViewProps) {
                 onForget={forget}
               />
             )}
+            {pending && taskPane(pending.id, true)}
           </div>
         }
       />

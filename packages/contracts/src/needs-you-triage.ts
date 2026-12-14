@@ -255,6 +255,8 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
       rechecking: z.number().int().nonnegative(),
       /** Items the answer does not fit (another site's options); still open. */
       leftOpen: z.array(z.number().int().positive()),
+      /** Roles whose question was actually resolved, including partial forms. */
+      recipients: z.array(WaitingApplicationSchema).optional(),
       savedToProfile: z.boolean(),
     }),
   },
@@ -338,6 +340,8 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
     output: ApplyStartSchema.extend({
       changed: z.number().int().nonnegative(),
       skipped: z.number().int().nonnegative(),
+      /** Distinct applications that started from this answer before Undo. */
+      alreadyResumed: z.number().int().positive().optional(),
     }),
   },
 } as const;

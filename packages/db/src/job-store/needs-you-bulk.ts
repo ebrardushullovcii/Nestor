@@ -141,8 +141,9 @@ const RESTORE_ORDER: Record<UndoTable, number> = {
   employer_answer_edits: 5,
   employer_answer_history: 5,
   application_needs_you: 2,
-  needs_you_drafts: 3,
-  needs_you: 4,
+  needs_you: 3,
+  // Restore a draft only after its question successfully reopened.
+  needs_you_drafts: 4,
   // Once the applications it marks are back as the action found them.
   application_facts_revision: 5,
 };
@@ -159,6 +160,10 @@ interface UndoItem {
  */
 function createJournal(store: JobStore) {
   const { sql } = store;
+  // Match the question targets in details(). Earlier attempts remain linked
+  // for Apply's answer history, but they are no longer asking the person.
+  const waitingQuestion =
+    "n.attempt = a.attempt AND a.state IN ('needs_you', 'failed')";
   const where = (table: UndoTable) =>
     KEYS[table].map((column) => `${column} = ?`).join(" AND ");
   const keyOf = (table: UndoTable, row: Row): Row =>
@@ -248,6 +253,19 @@ function createJournal(store: JobStore) {
         "SELECT action, items_json FROM needs_you_bulk_undo WHERE id = ?",
       ).get(undoId) as { action: string; items_json: string } | undefined;
       const items = saved ? (JSON.parse(saved.items_json) as UndoItem[]) : [];
+      // Count actual starts from this edit, not skipped journal rows. A
+      // manual retry after Stop has a different queue transition.
+      const resumed = () =>
+        items.filter(
+          ({ table, before, after }) =>
+            table === "applications" &&
+            before?.state !== "queued" &&
+            after?.state === "queued" &&
+            sql(`SELECT 1 FROM application_answer_runs WHERE application_id = ?
+              AND answered_attempt = ? AND queued_at = ? AND started_at IS NOT NULL`).get(
+              after.id!, after.attempt!, after.queued_at!,
+            ),
+        ).length;
       const tables = new Set<UndoTable>();
       let changed = 0;
       let skipped = 0;
@@ -267,7 +285,7 @@ function createJournal(store: JobStore) {
         )
       ) {
         sql("DELETE FROM needs_you_bulk_undo WHERE id = ?").run(undoId);
-        return { changed: 0, skipped: items.length, tables };
+        return { changed: 0, skipped: items.length, tables, alreadyResumed: resumed() };
       }
       // A change to an answer kept for one employer and its line in the
       // change history go together: once a later change replaced it, the
@@ -286,8 +304,7 @@ function createJournal(store: JobStore) {
         );
         return { changed: 0, skipped: rows.length, tables };
       }
-      // Parents before the rows that point at them; an item reopens last,
-      // once its applications and links are back.
+      // Reopen an item after its applications and links, before its draft.
       const ordered = [...items].sort(
         (a, b) => RESTORE_ORDER[a.table] - RESTORE_ORDER[b.table],
       );
@@ -322,6 +339,13 @@ function createJournal(store: JobStore) {
             ...KEYS[item.table].map((column) => item.key[column]!),
           );
         } else {
+          if (
+            item.table === "needs_you" &&
+            before.kind === "question" &&
+            before.resolved_at === null &&
+            item.after?.answer != null
+          )
+            keepAnswerForLaterWork(item.after);
           const columns = Object.keys(before);
           sql(
             `INSERT INTO ${item.table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})
@@ -332,7 +356,7 @@ function createJournal(store: JobStore) {
         changed++;
       }
       sql("DELETE FROM needs_you_bulk_undo WHERE id = ?").run(undoId);
-      return { changed, skipped, tables };
+      return { changed, skipped, tables, alreadyResumed: skipped ? resumed() : 0 };
     },
   };
   function hasOpenTwin(before: Row) {
@@ -345,6 +369,26 @@ function createJournal(store: JobStore) {
       before.site_origin!,
       before.id!,
     );
+  }
+
+  function keepAnswerForLaterWork(answered: Row) {
+    // When only part of a shared answer can be undone, a later edit of the
+    // reopened question must not change what a running form already received.
+    const moved = sql(`SELECT DISTINCT n.application_id FROM application_needs_you n
+      JOIN applications a ON a.id = n.application_id
+      WHERE n.task_id = ? AND NOT (${waitingQuestion})`).all(answered.id!);
+    if (!moved.length) return;
+    const columns = Object.keys(answered).filter((key) => key !== "id").join(", ");
+    const { lastInsertRowid } = sql(
+      `INSERT INTO needs_you (${columns}) SELECT ${columns} FROM needs_you WHERE id = ?`,
+    ).run(answered.id!);
+    const ids = JSON.stringify(moved.map((row) => row.application_id));
+    for (const table of ["application_needs_you", "application_answer_runs"]) {
+      sql(`UPDATE ${table} SET task_id = ? WHERE task_id = ?
+        AND application_id IN (SELECT value FROM json_each(?))`).run(
+        lastInsertRowid, answered.id!, ids,
+      );
+    }
   }
 
   /**
@@ -368,7 +412,7 @@ function createJournal(store: JobStore) {
         : application.attempt !== before.attempt;
     }
     if (table === "needs_you_drafts")
-      return !read("needs_you", { id: before.task_id! });
+      return read("needs_you", { id: before.task_id! })?.resolved_at !== null;
     if (table === "form_answers")
       return !!sql(
         "SELECT 1 FROM form_answers WHERE answer_key = ? AND country = ? AND site_origin = ? AND id <> ?",
@@ -378,18 +422,22 @@ function createJournal(store: JobStore) {
         before.site_origin!,
         before.id!,
       );
-    if (table === "needs_you" && before.resolved_at === null)
+    if (table === "needs_you" && before.resolved_at === null) {
+      const waiter =
+        before.kind === "question"
+          ? waitingQuestion
+          : "n.attempt <= a.attempt AND a.state IN ('queued', 'running', 'needs_you', 'failed')";
       return (
         hasOpenTwin(before) ||
         !sql(`SELECT 1 WHERE EXISTS (SELECT 1 FROM application_needs_you n
             JOIN applications a ON a.id = n.application_id
-            WHERE n.task_id = ? AND n.attempt <= a.attempt
-              AND a.state IN ('queued', 'running', 'needs_you', 'failed'))
+            WHERE n.task_id = ? AND ${waiter})
           OR EXISTS (SELECT 1 FROM source_needs_you WHERE task_id = ?)`).get(
           before.id!,
           before.id!,
         )
       );
+    }
     if (table === "applications" && before.job_id != null)
       return !sql("SELECT 1 FROM jobs WHERE id = ?").get(before.job_id);
     return false;
@@ -1461,8 +1509,12 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       remember && task.answer_scope !== "employer" && country !== null;
     const eligibility = question.askReason?.eligibilityContext;
     let resolved = 0;
+    const recipients: Link[] = [];
     const resolve: NeedsYouBulkDeps["resolve"] = (row, text, origin) => {
-      if (entry) captureTasks(entry, [row.id]);
+      if (entry) {
+        captureTasks(entry, [row.id]);
+        recipients.push(...openLinks([row.id]).filter(isLive));
+      }
       resolved++;
       return deps.resolve(row, text, origin);
     };
@@ -1490,7 +1542,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           },
         )
       : 0;
-    return { resolved, queued, rechecking };
+    return { resolved, queued, rechecking, recipients: waitingApplications(recipients) };
   }
 
   function fitAnswers(tasks: Task[], answer: string, leftOpen: number[] = []) {
@@ -1859,6 +1911,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         )
           throw new Error("Choose a waiting role or the roles at one company.");
         const pending = new Set<number>();
+        const recipients: Link[] = [];
         for (const id of selected) entry.capture("applications", { id });
         for (const task of chosen) {
           const links = live.filter(
@@ -1891,6 +1944,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             leftOpen.push(task.id);
             continue;
           }
+          recipients.push(...links);
           const shared = sql(
             "SELECT count(*) AS n FROM application_needs_you WHERE task_id = ?",
           ).get(task.id) as { n: number };
@@ -1949,6 +2003,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         if (pending.size) deps.changed();
         return {
           ...result(),
+          recipients: waitingApplications(recipients),
           undoId: batch ? null : entry.finish("scoped_answer"),
         };
       }
@@ -1965,6 +2020,9 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         all.map((task) => task.id),
       );
       const fitted = fitAnswers(all, answer, leftOpen);
+      // Resolve changes the application state and closes its question. Read
+      // the current links here, including matches added since the preview.
+      const recipients = waitingApplications(openLinks([...fitted.keys()]).filter(isLive));
       // Save once per key and hiring country across sites. A job condition
       // or an unresolved jurisdiction cannot be represented by country alone.
       // Those answers stay dated on the application links below.
@@ -2040,7 +2098,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       rechecking = recheckLinked(entry, keys.values());
       deps.savedAnswersChanged();
       deps.changed();
-      return { ...result(), undoId: entry.finish("answer") };
+      return { ...result(), recipients, undoId: entry.finish("answer") };
 
       function result() {
         return { resolved, queued, rechecking, leftOpen, savedToProfile };
@@ -2554,7 +2612,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     const { undoId } =
       NEEDS_YOU_TRIAGE_COMMANDS.undo_needs_you_bulk.input.parse(input);
     return store.transaction(() => {
-      const { changed, skipped, tables } = journal.undo(undoId);
+      const { changed, skipped, tables, alreadyResumed } = journal.undo(undoId);
       if (tables.has("form_answers")) deps.savedAnswersChanged();
       if (tables.has("profile_settings"))
         store.notify({ cause: "settings", stages: [], ids: [], searchId: null });
@@ -2567,7 +2625,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             : undefined,
         );
       if (changed) deps.changed();
-      return { changed, skipped };
+      return { changed, skipped, ...(alreadyResumed ? { alreadyResumed } : {}) };
     });
   }
 

@@ -146,6 +146,8 @@ function mockLayout({
         );
       if (this.hasAttribute("data-job-finder-sidebar"))
         return rect(0, 56, railRight, 844);
+      if (this.hasAttribute("data-toast-keep-clear"))
+        return rect(680, 220, 500, 680);
       if (this.hasAttribute("data-toast-avoid")) return rect(288, 780, 600, 44);
       if (this.hasAttribute("data-collection-pagination"))
         return rect(288, pagerTop ?? 856, 600, 44);
@@ -312,6 +314,15 @@ it.each([112, 260])(
     expect(parseFloat(spacer.style.height)).toBe(stackHeight + bottom + 8);
   },
 );
+
+it("keeps the next answer editor clickable when the receipt fits beside it", () => {
+  mockLayout();
+  vi.stubGlobal("innerWidth", 1200);
+  render(<><ScrollFixture /><section data-toast-keep-clear /></>);
+  fireEvent.click(screen.getByText("Hide jobs"));
+  const viewport = document.querySelector<HTMLElement>("[data-toast-viewport]")!;
+  expect(viewport.style.left).toBe("288px");
+});
 
 it("sits at the content's bottom right, beside a docked assistant, and follows the sidebar's width", async () => {
   vi.useFakeTimers();

@@ -222,10 +222,20 @@ function useToastLayout(
             .getComputedStyle(document.documentElement)
             .getPropertyValue("--assistant-sidebar-reserved"),
         ) || 0;
-      const left = Math.max(
+      const rightAligned = Math.max(
         contentLeft,
         Math.round(window.innerWidth - reserved - EDGE_GAP - width),
       );
+      // After Save the next editor can be ready immediately. If the other
+      // pane has room, leave the editor's choices and action unobstructed.
+      const editor = document.querySelector<HTMLElement>("[data-toast-keep-clear]");
+      const bounds = editor?.getBoundingClientRect();
+      const left =
+        bounds && bounds.width > 0 && bounds.height > 0 &&
+        bounds.left >= contentLeft + width + CONTENT_GAP &&
+        bounds.left < rightAligned + width && bounds.right > rightAligned
+          ? contentLeft
+          : rightAligned;
       // Enlarged text: the content makes room below itself (see setToastBand),
       // so there is nothing to lift over and no scroll range to add.
       const banded =
@@ -349,6 +359,7 @@ function useToastLayout(
       for (const element of [
         viewport,
         ...(sidebar ? [sidebar] : []),
+        ...(editor ? [editor] : []),
         ...avoid,
         ...owners,
       ]) {
