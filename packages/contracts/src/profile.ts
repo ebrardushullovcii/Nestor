@@ -258,6 +258,16 @@ export const CandidateReusableAnswerSchema = z.object({
       givenBy: z.string().optional(),
       country: z.string().optional(),
       formContext: z.string().optional(),
+      /** The forms whose question the person answered with this, newest first. */
+      askedBy: z
+        .array(
+          z.object({
+            company: z.string(),
+            title: z.string(),
+            askedAt: z.number(),
+          }),
+        )
+        .optional(),
     })
     .optional(),
   id: NonEmptyStringSchema,

@@ -32,6 +32,7 @@ import {
   type NeedsYouBucket,
   type NeedsYouPageGroup,
   type NeedsYouTask,
+  type NeedsYouAlsoWaiting,
   type NeedsYouTriage,
   type NeedsYouTriageCommandInput,
   type NeedsYouTriageCommandOutput,
@@ -840,6 +841,24 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     }
     const liveLinks = (ids: Iterable<number>) =>
       [...ids].flatMap((id) => (linksByTask.get(id) ?? []).filter(isLive));
+    const taskById = new Map(tasks.map((task) => [task.id, task]));
+    /** What else each waiting application still needs once `ids` are answered. */
+    const alsoWaitingOn = (
+      waiting: Iterable<number>,
+      ids: ReadonlySet<number>,
+    ): NeedsYouAlsoWaiting[] =>
+      [...new Set(waiting)].flatMap((applicationId) => {
+        const items = [...(openByApplication.get(applicationId) ?? [])]
+          .filter((id) => !ids.has(id))
+          .sort((a, b) => a - b)
+          .flatMap((id) => {
+            const other = taskById.get(id);
+            return other
+              ? [{ id, kind: other.kind, prompt: other.prompt }]
+              : [];
+          });
+        return items.length ? [{ applicationId, items }] : [];
+      });
     /** Every posting behind the item closed (an item with none is not "closed"). */
     const closedItem = (ids: readonly number[]) => {
       const all = ids.flatMap((id) => linksByTask.get(id) ?? []);
@@ -881,6 +900,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
             ? "queued"
             : undefined;
       const waitingIds = new Set(live.map((link) => link.application_id));
+      const alsoWaiting = alsoWaitingOn(waitingIds, new Set([task.id]));
       const rechecking =
         task.kind === "question" &&
         task.input !== "file" &&
@@ -896,6 +916,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         waiting: waitingIds.size,
         companies: rankCompanies(live.length ? live : all),
         applications: waitingApplications(live),
+        ...(alsoWaiting.length ? { alsoWaiting } : {}),
         closed: closedItem([task.id]),
         antiBot: task.kind === "captcha" || Boolean(task.blocked_url),
       };
@@ -940,11 +961,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       const ids = new Set(active.map((m) => m.id));
       const live = liveLinks(ids);
       const waiting = new Set(live.map((link) => link.application_id));
-      const unlocks = [...waiting].filter((applicationId) =>
-        [...(openByApplication.get(applicationId) ?? [])].every((id) =>
-          ids.has(id),
-        ),
-      ).length;
+      const alsoWaiting = alsoWaitingOn(waiting, ids);
+      const unlocks = waiting.size - alsoWaiting.length;
       const head = active[0]!;
       const headInput = deps.inputOf(head) as NeedsYouTask["input"];
       const headEligibility = deps.toTask(head).askReason?.eligibilityContext;
@@ -980,6 +998,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         waiting: waiting.size,
         companies: rankCompanies(live),
         applications: waitingApplications(live),
+        ...(alsoWaiting.length ? { alsoWaiting } : {}),
         suggestedScope,
         ...(suggestedScope === "employer" && askedBy !== undefined
           ? {

@@ -288,6 +288,15 @@ export function TriageWorkbench(props: {
   ) =>
     act(async () => {
       const next = nextAfter(group.key);
+      const recipients = new Set(
+        scope === "global"
+          ? group.applications.map((role) => role.id)
+          : applicationIds,
+      );
+      // Roles this answer reaches that still wait on another item.
+      const stillWaiting = (group.alsoWaiting ?? []).filter((entry) =>
+        recipients.has(entry.applicationId),
+      ).length;
       const done = await undoable(
         () =>
           runTriage("answer_needs_you_group", {
@@ -311,6 +320,9 @@ export function TriageWorkbench(props: {
               : result.leftOpen.length
                 ? `${plural(result.leftOpen.length, "item remains", "items remain")} open.`
                 : "",
+            stillWaiting
+              ? `${plural(stillWaiting, "application still needs", "applications still need")} another answer or step.`
+              : "",
           ]
             .filter(Boolean)
             .join(" "),
@@ -344,6 +356,11 @@ export function TriageWorkbench(props: {
         ? item.task.eligibilityContinuation
         : undefined;
       const recipients = always?.applicationIds ?? applicationIds;
+      const stillWaiting = always
+        ? 0
+        : (item.alsoWaiting ?? []).filter((entry) =>
+            recipients.includes(entry.applicationId),
+          ).length;
       const next = nextAfter(writeKey(item));
       const done = await undoable(
         () =>
@@ -361,9 +378,16 @@ export function TriageWorkbench(props: {
               : answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
                 ? eligibilityAlwaysToast(result.resolved)
                 : "Confirmed for this job."
-            : result.queued
-              ? `Saved. ${plural(result.queued, "application queued", "applications queued")}.`
-              : "Saved.",
+            : [
+                result.queued
+                  ? `Saved. ${plural(result.queued, "application queued", "applications queued")}.`
+                  : "Saved.",
+                stillWaiting
+                  ? `${plural(stillWaiting, "application still needs", "applications still need")} another answer or step.`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" "),
       );
       if (done) {
         const selectedRoles = new Set(recipients);

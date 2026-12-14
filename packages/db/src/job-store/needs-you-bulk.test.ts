@@ -733,6 +733,87 @@ it("persists the apply model's fact links and sorts open items into three bucket
   });
 });
 
+it("tells each card what else its waiting roles still need after the answer", () => {
+  const store = open();
+  const { applications } = store;
+  const [acme, globex] = running(store, ["Acme", "Globex"]);
+  const consent = ask(applications, acme!, {
+    key: "consent-acme",
+    prompt: "Do you consent to AI screening?",
+    factKey: "ai_screening_consent",
+  });
+  ask(applications, globex!, {
+    key: "consent-globex",
+    prompt: "May we use AI tools to review your application?",
+    factKey: "ai_screening_consent",
+  });
+  const portfolio = ask(applications, globex!, {
+    key: "portfolio",
+    prompt: "Upload your portfolio",
+    input: "file",
+  });
+
+  const triage = applications.needsYou.triage();
+  const card = triage.answerOnce.find((group) =>
+    group.taskIds.includes(consent.id),
+  )!;
+  expect(card).toMatchObject({ unlocks: 1, waiting: 2 });
+  expect(card.alsoWaiting).toEqual([
+    {
+      applicationId: globex!.id,
+      items: [
+        { id: portfolio.id, kind: "question", prompt: "Upload your portfolio" },
+      ],
+    },
+  ]);
+  const upload = triage.writeUpload.find(
+    (item) => item.task.id === portfolio.id,
+  )!;
+  expect(upload.alsoWaiting).toEqual([
+    {
+      applicationId: globex!.id,
+      items: [
+        expect.objectContaining({
+          kind: "question",
+          prompt: "May we use AI tools to review your application?",
+        }),
+      ],
+    },
+  ]);
+});
+
+it("records which forms asked a saved answer, for the model reading it later", () => {
+  const store = open();
+  const { applications } = store;
+  const [acme, globex] = running(store, ["Acme", "Globex"]);
+  const task = ask(applications, acme!, {
+    key: "contract",
+    prompt: "Are you open to B2B?",
+    input: "boolean",
+    options: ["Yes", "No"],
+  });
+  ask(applications, globex!, {
+    key: "contract",
+    prompt: "Are you open to B2B?",
+    input: "boolean",
+    options: ["Yes", "No"],
+  });
+  applications.needsYou.answerGroup({
+    taskIds: [task.id],
+    answer: "Yes",
+    answerScope: "global",
+    profileTarget: null,
+  });
+  const [saved] = readSavedApplicationAnswers(store.jobs);
+  expect(saved?.answer).toBe("Yes");
+  expect(
+    saved?.context?.askedBy
+      ?.map(({ company, title }) => `${company} · ${title}`)
+      .sort(),
+  ).toEqual(["Acme · Engineer 0", "Globex · Engineer 1"]);
+  expect(typeof saved?.context?.askedBy?.[0]?.askedAt).toBe("number");
+});
+
 it("answers a global fact once: saves it for every site, fills Profile, continues every linked application, and undoes it", () => {
   const store = open();
   const { jobs, applications } = store;

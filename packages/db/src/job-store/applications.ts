@@ -3577,10 +3577,11 @@ export function readSavedApplicationAnswers(
   void _siteOrigin;
   const rows = store
     .sql(
-      `SELECT id,kind,label,prompt,answer,country,site_origin,options_json,updated_at,needs_confirmation,role_families_json,proof_entry_ids_json,option_fallback_json FROM form_answers ORDER BY id`,
+      `SELECT id,answer_key,kind,label,prompt,answer,country,site_origin,options_json,updated_at,needs_confirmation,role_families_json,proof_entry_ids_json,option_fallback_json FROM form_answers ORDER BY id`,
     )
     .all() as Array<{
     id: number;
+    answer_key: string;
     kind: CandidateAnswerKind;
     label: string;
     prompt: string;
@@ -3594,6 +3595,46 @@ export function readSavedApplicationAnswers(
     role_families_json: string;
     proof_entry_ids_json: string;
   }>;
+  // Where each saved answer was given: the forms whose question the person
+  // answered under the same key and country. Older rows carry no other record.
+  const asked = new Map<
+    string,
+    { company: string; title: string; askedAt: number }[]
+  >();
+  for (const origin of store
+    .sql(
+      `SELECT DISTINCT t.answer_key AS key, t.country, j.company, j.title, t.opened_at AS askedAt
+       FROM needs_you t
+       JOIN application_needs_you l ON l.task_id = t.id
+       JOIN applications a ON a.id = l.application_id
+       JOIN jobs j ON j.id = a.job_id
+       WHERE t.kind = 'question' AND t.answer IS NOT NULL
+         AND EXISTS (SELECT 1 FROM form_answers f WHERE f.answer_key = t.answer_key)
+       ORDER BY t.opened_at DESC`,
+    )
+    .all() as Array<{
+    key: string;
+    country: string;
+    company: string;
+    title: string;
+    askedAt: number;
+  }>) {
+    const id = JSON.stringify([origin.key, origin.country]);
+    const list = asked.get(id) ?? [];
+    if (
+      list.length < 5 &&
+      !list.some(
+        (entry) =>
+          entry.company === origin.company && entry.title === origin.title,
+      )
+    )
+      list.push({
+        company: origin.company,
+        title: origin.title,
+        askedAt: origin.askedAt,
+      });
+    asked.set(id, list);
+  }
   return rows.map((row) => ({
     context: {
       options: JSON.parse(row.options_json) as string[],
@@ -3602,6 +3643,9 @@ export function readSavedApplicationAnswers(
       savedAt: row.updated_at,
       givenBy: row.needs_confirmation ? "unconfirmed suggestion" : "person",
       country: row.country,
+      ...(asked.get(JSON.stringify([row.answer_key, row.country]))?.length
+        ? { askedBy: asked.get(JSON.stringify([row.answer_key, row.country])) }
+        : {}),
     },
     needsConfirmation: row.needs_confirmation === 1,
     id: `form_answer_${row.id}`,

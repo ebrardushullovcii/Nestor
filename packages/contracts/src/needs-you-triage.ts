@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   NeedsYouAnswerScopeSchema,
+  NeedsYouKindSchema,
   NeedsYouTaskSchema,
   WorkbenchDraftSchema,
   type WorkbenchDraft,
@@ -37,6 +38,25 @@ const WaitingApplicationSchema = z.object({
   location: z.string(),
 });
 
+/**
+ * A waiting application this item alone does not continue, and the other
+ * open items it still waits on, so the person can tell what an answer
+ * unblocks and what is left after it.
+ */
+export const NeedsYouAlsoWaitingSchema = z.object({
+  applicationId: z.number().int().positive(),
+  items: z
+    .array(
+      z.object({
+        id: z.number().int().positive(),
+        kind: NeedsYouKindSchema,
+        prompt: z.string(),
+      }),
+    )
+    .min(1),
+});
+export type NeedsYouAlsoWaiting = z.infer<typeof NeedsYouAlsoWaitingSchema>;
+
 export const NeedsYouTriageItemSchema = z.object({
   task: NeedsYouTaskSchema,
   draft: WorkbenchDraftSchema.optional(),
@@ -46,6 +66,8 @@ export const NeedsYouTriageItemSchema = z.object({
   /** Employers waiting, most applications first. */
   companies: z.array(z.string()),
   applications: z.array(WaitingApplicationSchema),
+  /** Waiting applications that also wait on other open items. */
+  alsoWaiting: z.array(NeedsYouAlsoWaitingSchema).optional(),
   /** Every waiting posting is closed, or nothing live waits on it. */
   closed: z.boolean(),
   /** A CAPTCHA, or a site that refused Nestor's browser. */
@@ -80,6 +102,8 @@ export const NeedsYouAnswerGroupSchema = z.object({
   waiting: z.number().int().nonnegative(),
   companies: z.array(z.string()),
   applications: z.array(WaitingApplicationSchema),
+  /** The waiting applications this answer alone does not continue, with what else each waits on. */
+  alsoWaiting: z.array(NeedsYouAlsoWaitingSchema).optional(),
   /** What the scope pill starts on. */
   suggestedScope: NeedsYouAnswerScopeSchema,
   /**

@@ -30,7 +30,36 @@ import {
   eligibilityScopeLine,
   itemDetailsRoute,
   plural,
+  stillNeedsLines,
 } from "./triage-format";
+
+/** What else the chosen waiting roles need after this answer. */
+function StillNeeds(props: { lines: readonly string[] }) {
+  if (!props.lines.length) return null;
+  const shown = props.lines.slice(0, 3);
+  return (
+    <ul
+      className="grid gap-0.5 text-(length:--text-small) text-foreground-soft"
+      data-still-needs
+    >
+      {shown.map((line) => (
+        <li className="break-words [overflow-wrap:anywhere]" key={line}>
+          {line}
+        </li>
+      ))}
+      {props.lines.length > shown.length ? (
+        <li>
+          {plural(
+            props.lines.length - shown.length,
+            "more application needs",
+            "more applications need",
+          )}{" "}
+          other steps too
+        </li>
+      ) : null}
+    </ul>
+  );
+}
 
 export function Bucket(props: {
   title: string;
@@ -327,6 +356,13 @@ export function AnswerCard(props: {
               </span>
             ) : null}
           </div>
+          <StillNeeds
+            lines={stillNeedsLines(
+              group.alsoWaiting,
+              group.applications,
+              scope === "employer" ? roles.ids : undefined,
+            )}
+          />
         </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -608,6 +644,13 @@ export function WriteCard(props: {
               Rechecking with your saved answers before asking you
             </p>
           ) : null}
+          <StillNeeds
+            lines={stillNeedsLines(
+              props.item.alsoWaiting,
+              props.item.applications,
+              roles.ids.length ? roles.ids : undefined,
+            )}
+          />
         </div>
       </div>
       {onlyRole && roles.ids.length === 1 ? null : roles.picker}

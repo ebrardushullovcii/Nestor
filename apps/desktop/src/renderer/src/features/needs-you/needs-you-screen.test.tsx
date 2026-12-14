@@ -3789,6 +3789,27 @@ it("explains why an answer is useful when the role still has more steps", async 
   expect(region.textContent).not.toContain("Unlocks 0");
 });
 
+it("says on each card what else a waiting role needs, and in the toast how many still wait", async () => {
+  useWorkbench();
+  const notice = request(0, { key: "notice", factKey: "notice" });
+  request(1, { key: "notice-1", factKey: "notice" });
+  request(1, { key: "city", factKey: "city", prompt: "Current city" });
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", { name: notice.prompt });
+  const still = within(card).getByText(/also needs “Current city”/u);
+  expect(still.closest("[data-still-needs]")).toBeTruthy();
+  fireEvent.click(within(card).getByRole("button", { name: "All sites" }));
+  fireEvent.change(within(card).getByRole("textbox"), {
+    target: { value: "Two weeks" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Save answer" }));
+  await screen.findByText(
+    /1 application queued\. 1 application still needs another answer or step\./u,
+  );
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
+  expect(applications.getApplication(claimed[1]!.id)?.state).toBe("needs_you");
+});
+
 it("opens an own-browser posting with the prepared answer sheet and résumé right on its card", async () => {
   useWorkbench();
   const task = request(0, {
