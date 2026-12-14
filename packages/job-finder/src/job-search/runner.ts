@@ -26,7 +26,6 @@ import {
   type JobSearchRecord,
   type JobSearchStatus,
   type JobSearchSettingsInput,
-  type JobSearchProgress,
   type SourceInventory,
 } from "@nestor/contracts";
 import { abortable, concurrency, errorMessage } from "./async";
@@ -53,28 +52,7 @@ import type {
   JobSearchRunner,
   JobSearchRunnerDeps,
 } from "./types";
-
-type FitQueue = ReturnType<typeof createFitQueue>;
-type PendingRateLimitContinuation = ReturnType<
-  ReturnType<typeof createSearchSourcesStore>["pendingRateLimitContinuations"]
->[number];
-interface ActiveSearch {
-  suspended?: boolean;
-  controller: AbortController;
-  record: JobSearchRecord | null;
-  starting: Promise<JobSearchRecord> | null;
-  fits: FitQueue | null;
-  ready: Promise<FitQueue | null>;
-  setReady(fits: FitQueue | null): void;
-  queueProgress?: () => Partial<JobSearchProgress>;
-  wakeBrowserPool?: () => void;
-  flush?: () => void;
-  enqueue?: (
-    target: JobDiscoveryTarget,
-    force: boolean,
-    full?: boolean,
-  ) => void;
-}
+import type { FitQueue, PendingRateLimitContinuation, ActiveSearch } from "./search-run-state";
 
 /** How long site progress gathers before it commits in one write. */
 const SOURCE_WRITE_GATHER_MS = 200;

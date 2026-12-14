@@ -10,7 +10,6 @@ import {
   installPageMessageRecorderInPage,
   PAGE_MESSAGE_CONSOLE_PREFIX,
   pageMessageReadsAsFailure,
-  readVisibleVerificationInputs,
 } from "@nestor/browser-runtime/apply-page";
 import {
   MAX_LIVE_WAITING_FORMS,
@@ -39,7 +38,6 @@ import {
   EMBEDDED_BROWSER_MAX_WORKING_TABS,
   EMBEDDED_BROWSER_MAX_TOTAL_TABS,
   resolveBrowserAddress,
-  isVerificationCodeControl,
   type DesktopBrowserState,
   type DesktopBrowserAttention,
   type DesktopBrowserCommand,
@@ -75,24 +73,7 @@ import {
   isSameBrowserNavigation,
   normalizeBrowserNavigation,
 } from "./browser-navigation";
-
-const READ_VERIFICATION_INPUTS = `(${readVisibleVerificationInputs.toString()})()`;
-async function snapshotIsPrivate(contents: BrowserPage["contents"]) {
-  return (
-    isVerificationMailboxUrl(contents.getURL()) ||
-    (
-      await Promise.all(
-        contents.mainFrame.framesInSubtree.map(async (frame) => {
-          if (isVerificationMailboxUrl(frame.url)) return true;
-          const inputs = (await frame.executeJavaScript(
-            READ_VERIFICATION_INPUTS,
-          )) as ReturnType<typeof readVisibleVerificationInputs>;
-          return inputs.some(isVerificationCodeControl);
-        }),
-      )
-    ).some(Boolean)
-  );
-}
+import { snapshotIsPrivate } from "./browser-snapshot-privacy";
 
 export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
