@@ -165,6 +165,9 @@ describe("tracker-format unified declined application state", () => {
 
   it("formats persisted not_sent tracker rows truthfully", () => {
     expect(
+      describeStatus({ status: "not_sent", work: "failed", checkedNotSent: true }),
+    ).toEqual({ label: "Not sent", tone: "warning" });
+    expect(
       describeStatus({
         status: "not_sent",
         work: "failed",

@@ -254,6 +254,7 @@ export function describeStatus(
         | "workError"
         | "resumeApprovalRequired"
         | "receiptCheckPending"
+        | "checkedNotSent"
         | "modelWait"
       >
     >,
@@ -268,6 +269,8 @@ export function describeStatus(
     });
     if (work === "uncertain" && row.receiptCheckPending)
       return { label: "Receipt check", tone: "active" };
+    if (work === "failed" && row.checkedNotSent)
+      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "warning" };
     if (work === "queued" && row.resumeApprovalRequired)
       return { label: "Needs resume approval", tone: "warning" };
     if (work === "running" && row.modelWait)

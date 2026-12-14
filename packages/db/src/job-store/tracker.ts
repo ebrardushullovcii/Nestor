@@ -42,6 +42,7 @@ const DAY_MS = 86_400_000;
 type RowRecord = {
   application_id: number | null;
   application_attempt: number | null;
+  submission_outcome_id: string | null;
   job_id: number;
   title: string;
   company: string;
@@ -69,7 +70,7 @@ type EventRecord = {
   place: string | null;
 };
 
-const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, t.job_id, j.title, j.company, j.location,
+const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, a.submission_outcome_id, t.job_id, j.title, j.company, j.location,
   CASE WHEN t.status = 'not_sent' AND ${APPLICATION_AWAITS_AI} THEN 'applying' ELSE t.status END AS status,
   t.status_at,
   t.applied_at, t.next_at, t.next_title, t.archived_at,
@@ -257,6 +258,13 @@ export function createTrackerStore(store: JobStore) {
       const review =
         row.application_id && row.work ? reviews.get(row.application_id) : null;
       const uncertain = Boolean(review?.uncertainCount);
+      // An older receipt can remain in history after a new attempt fails to
+      // open. Only the outcome attached to this row explains its failure.
+      const checkedNotSent =
+        row.work === "failed" &&
+        review?.receipt?.outcome === "not_submitted" &&
+        review.receipt.id === row.submission_outcome_id &&
+        review.receipt.evidence.some((entry) => entry.receiptCheck);
       const settled =
         review?.receipt?.outcome === "not_submitted" &&
         (row.work === "uncertain" ||
@@ -264,7 +272,7 @@ export function createTrackerStore(store: JobStore) {
       // Keep sorting by the latest status change. A correction never changes
       // the date of the earlier send that the person is checking.
       const attemptedAt =
-        uncertain || row.work_error === APPLICATION_NOT_SENT_BY_PERSON
+        uncertain || checkedNotSent || row.work_error === APPLICATION_NOT_SENT_BY_PERSON
           ? review?.receipt?.attemptedAt
           : undefined;
       return {
@@ -276,6 +284,7 @@ export function createTrackerStore(store: JobStore) {
         statusAt: toIso(row.status_at),
         ...(attemptedAt ? { attemptedAt } : {}),
         ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+        ...(checkedNotSent ? { checkedNotSent: true } : {}),
         ...(uncertain || settled
           ? {}
           : modelWaitFor(store, {

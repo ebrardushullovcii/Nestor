@@ -146,6 +146,8 @@ export const TrackerRowSchema = z.object({
   /** The original send time can predate a later correction or status change. */
   attemptedAt: z.string().optional(),
   receiptCheckPending: z.boolean().optional(),
+  /** The receipt check on this attempt found the application was not sent. */
+  checkedNotSent: z.boolean().optional(),
   /** Only while Apply fills in the form: what the AI request is waiting on. */
   modelWait: ApplicationModelWaitSchema.optional(),
   /** Apply's step while `applying` or `not_sent`; null once sent or when added by hand. */
