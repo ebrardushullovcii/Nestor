@@ -230,6 +230,8 @@ const WriterLineSchema = z.object({
 
 export const TailoredResumeDraftSchema = z.object({
   revision: ResumeRevisionSchema.optional(),
+  headline: NullableStringSchema.optional(),
+  headlineSource: WriterLineSchema.optional(),
   summarySource: WriterLineSchema.optional(),
   hiddenProjectIds: z.array(NonEmptyStringSchema).optional(),
   languagePresentation: ResumeLanguageTranslationSchema.optional(),

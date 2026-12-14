@@ -201,7 +201,7 @@ export function buildAllModesResumeCraftContext(
   }
   priorityThemes.push(
     `Choose the strongest accomplishments for ${roleLabel}. Open with the best evidence of doing the work this employer needs done. Let the lead bullets add detail about how the person did it.`,
-    "Keep decisive qualifications visible, separate career-wide tenure from narrower tool or role durations, and keep real results attached to the actions that produced them. Cut repetition before cutting evidence.",
+    "Keep decisive qualifications and exact language proficiencies unambiguous, separate career-wide tenure from narrower tool or role durations, and keep real metrics and scale figures strictly attached to the recorded actions and stack that produced them rather than newly proposed frameworks. Cut repetition before cutting evidence.",
     "Order core and additional skills with the posting's own technologies first, followed only by candidate skills relevant to this posting.",
   );
   return {

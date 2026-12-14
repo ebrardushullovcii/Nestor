@@ -472,6 +472,14 @@ export function computeResumeBaseDiff(
     }
   }
 
+  const skillChanges = skills
+    ? skills.addedSkills.length + skills.trimmedSkills.length > 0
+      ? skills.addedSkills.length + skills.trimmedSkills.length
+      : skills.reordered
+        ? 1
+        : 0
+    : 0;
+
   const totalChanges =
     (headline ? 1 : 0) +
     (summary ? 1 : 0) +
@@ -483,7 +491,7 @@ export function computeResumeBaseDiff(
         group.bulletChanges.length,
       0,
     ) +
-    (skills ? 1 : 0);
+    skillChanges;
 
   return {
     appliedNote,

@@ -469,4 +469,164 @@ describe("Aggressive proposal review presentation, skill notes, and untracked dr
       ),
     ).toBeTruthy();
   });
+
+  it("keeps Changes count aligned with Proposed assumptions and shows dated Profile evidence before long job descriptions", () => {
+    const draft = makeProposalDraft(5);
+    const longDescription =
+      "MedBridge Care is hiring a Backend Engineer for our patient intake and scheduling platform. ".repeat(
+        6,
+      );
+    draft.writerReview = {
+      lines: [
+        {
+          fieldId: "summary:text",
+          writtenText: draft.sections[0]!.text!,
+          inferred: true,
+          assumption:
+            "Proposed 3 years and Next.js/NestJS from dated roles and recorded 2 years of TypeScript.",
+          evidenceRefs: [
+            "profile:skills",
+            "experience:exp_1:role",
+            "profile:yearsExperience",
+          ],
+          jobRefs: ["description"],
+        },
+        {
+          fieldId: "b1",
+          writtenText: draft.sections[1]!.entries[0]!.bullets[0]!.text,
+          inferred: true,
+          assumption: "Proposed Next.js and NestJS from React SPA work.",
+          evidenceRefs: ["exp_1:b1"],
+          jobRefs: ["description"],
+        },
+        {
+          fieldId: "sk3",
+          writtenText: "Next.js",
+          inferred: true,
+          assumption: "Proposed Next.js from React work.",
+          evidenceRefs: ["profile:skills"],
+          jobRefs: ["description"],
+        },
+        {
+          fieldId: "sk4",
+          writtenText: "NestJS",
+          inferred: true,
+          assumption: "Proposed NestJS from TypeScript API work.",
+          evidenceRefs: ["profile:skills"],
+          jobRefs: ["description"],
+        },
+        {
+          fieldId: "headline",
+          writtenText: draft.identity!.headline!,
+          inferred: true,
+          assumption: "Target-role headline aligned to listing.",
+          evidenceRefs: ["profile:headline"],
+          jobRefs: ["description"],
+        },
+      ],
+      sources: [
+        {
+          id: "job:description",
+          label: "Job description",
+          text: longDescription,
+        },
+        {
+          id: "profile:skills",
+          label: "Profile · Skills",
+          text: "TypeScript, React",
+        },
+        {
+          id: "experience:exp_1:role",
+          label: "Software Engineer · Northstar Web · Role dates",
+          text: "Software Engineer · Northstar Web · Start: 2024-01 · Current role",
+        },
+        {
+          id: "profile:yearsExperience",
+          label: "Profile · Career tenure",
+          text: "Total professional experience across roles: 2 years.",
+        },
+        {
+          id: "exp_1:b1",
+          label: "Software Engineer · Northstar Web",
+          text: "Built React SPA pages and TypeScript API clients.",
+        },
+        {
+          id: "profile:headline",
+          label: "Profile · Headline",
+          text: "TypeScript Engineer",
+        },
+      ],
+    };
+
+    render(
+      <ResumeDiffPanel
+        baseProfile={{
+          headline: "TypeScript Engineer",
+          summary:
+            "TypeScript engineer with 2 years building React web applications.",
+          skills: ["TypeScript", "React"],
+          experiences: [
+            {
+              id: "exp_1",
+              title: "Software Engineer",
+              company: "Northstar Web",
+              achievements: ["Built React SPA pages and TypeScript API clients."],
+            },
+          ],
+        } as unknown as NonNullable<
+          Parameters<typeof ResumeDiffPanel>[0]["baseProfile"]
+        >}
+        disabled={false}
+        draft={draft}
+        level="aggressive"
+        onChange={vi.fn()}
+        onRegenerateWithNote={vi.fn()}
+        regenerating={false}
+      />,
+    );
+
+    // 1 headline + 1 summary + 1 bullet + 2 added skills = 5 changes; 5 proposed assumptions (never Changes < Assumptions).
+    expect(
+      screen.getByText(/5 changes in this draft · 5 proposed assumptions/),
+    ).toBeTruthy();
+
+    const summarySection = document.querySelector<HTMLElement>(
+      '[data-diff-section="summary"]',
+    )!;
+    fireEvent.click(
+      within(summarySection).getByText("Writer sources · Proposed assumption"),
+    );
+
+    const profileBlock = summarySection.querySelector<HTMLElement>(
+      "[data-writer-profile-sources]",
+    )!;
+    const jobBlock = summarySection.querySelector<HTMLElement>(
+      "[data-writer-job-sources]",
+    )!;
+    expect(profileBlock).toBeTruthy();
+    expect(jobBlock).toBeTruthy();
+    // Recorded Profile evidence precedes Target listing in the DOM.
+    expect(
+      Boolean(
+        profileBlock.compareDocumentPosition(jobBlock) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    // Career tenure and dated role timeline are prioritized ahead of generic profile skills.
+    const profileText = profileBlock.textContent ?? "";
+    expect(profileText.indexOf("Profile · Career tenure")).toBeGreaterThan(-1);
+    expect(profileText.indexOf("Start: 2024-01")).toBeGreaterThan(
+      profileText.indexOf("Profile · Career tenure"),
+    );
+    expect(profileText.indexOf("Profile · Skills")).toBeGreaterThan(
+      profileText.indexOf("Start: 2024-01"),
+    );
+    // Long job description is collapsed inside a nested <details> so it never buries dated Profile evidence.
+    const collapsedJob = jobBlock.querySelector<HTMLDetailsElement>(
+      '[data-collapsible-source="job:description"]',
+    );
+    expect(collapsedJob).toBeTruthy();
+    expect(collapsedJob?.open).toBe(false);
+    expect(collapsedJob?.textContent).toContain("Job description · Show full text");
+  });
 });

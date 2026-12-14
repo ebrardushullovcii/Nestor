@@ -178,9 +178,7 @@ function headlineFor(
 function extractDirectWriterHeadline(
   draft: Parameters<typeof buildResumeDraftFromTailoredDraft>[0]["draft"],
 ): string | undefined {
-  const raw = (draft as { headline?: unknown }).headline;
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
+  const trimmed = draft.headline?.trim();
   return trimmed || undefined;
 }
 
