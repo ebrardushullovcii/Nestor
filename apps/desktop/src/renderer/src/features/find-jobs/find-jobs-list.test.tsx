@@ -180,6 +180,29 @@ it("draws only the rows in view of 2,000, and a J press re-renders at most two",
   expect(renders.count).toBe(0);
 });
 
+it("keeps a slide running when the store refreshes the same rows or fills the page", () => {
+  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1));
+  const { rerender } = render(<FoundJobs rows={rows} />);
+  const movement = () => rowNamed("Designer 3").getAttribute("data-row-moving");
+  const remaining = rows.slice(1);
+  rerender(<FoundJobs rows={remaining} />);
+  const first = movement();
+  expect(first).toBeTruthy();
+  const refreshed = remaining.map((job) => ({ ...job, fitScore: 81 }));
+  rerender(<FoundJobs rows={refreshed} />);
+  expect(movement()).toBe(first);
+  rerender(<FoundJobs rows={[...refreshed, row(31)]} />);
+  expect(movement()).toBe(first);
+
+  // A second removal still starts a new slide, and sorting ends it.
+  rerender(<FoundJobs rows={[...refreshed.slice(1), row(31)]} />);
+  expect(movement()).toBeTruthy();
+  expect(movement()).not.toBe(first);
+  rerender(<FoundJobs rows={[row(4), row(3), ...refreshed.slice(3), row(31)]} />);
+  expect(movement()).toBeNull();
+});
+
 it("keeps the open row drawn when the person scrolls far from it", () => {
   const rows = Array.from({ length: 2000 }, (_, i) => row(i + 1));
   const onVisibleRows = vi.fn<(rows: readonly JobRow[]) => void>();

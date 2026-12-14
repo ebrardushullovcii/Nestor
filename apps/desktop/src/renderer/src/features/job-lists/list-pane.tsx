@@ -1366,6 +1366,10 @@ function useRowMotion<Row extends { id: number }>(
       if (was < last) ordered = false;
       last = was;
     }
+    // The store can confirm a hide or shortlist while the rows are still
+    // sliding. A refresh or an append leaves every existing slot intact.
+    // Keep the animation and its original expiry, but use the latest rows.
+    if (ordered && left === 0 && returned === 0) return { ...prev, rows };
     const generation = prev.generation + 1;
     const motion = new Map<number, RowMotionState>();
     if (
