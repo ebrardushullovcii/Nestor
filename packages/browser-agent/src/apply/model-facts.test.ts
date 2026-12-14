@@ -310,6 +310,29 @@ describe("model-facts URL sanitization", () => {
     expect(message).toContain("ask via forPerson if required");
   });
 
+  it("shows how to credit the actual earlier employer answer on a batched choice", () => {
+    const entry = {
+      priorRole: { company: "Acme Corp", title: "Engineer" },
+      storedFactId: "employerAnswer.23",
+      prompt: "Have you worked for us before?",
+      answer: "Yes",
+      options: ["Yes", "No"],
+      siteOrigin: "https://acme.example",
+      country: "",
+      savedAt: 123,
+      correctedAt: 456,
+    };
+    const render = (answer: typeof entry & { withdrawnAt?: number }) =>
+      applicationResumeFactsMessage(
+        { sources: makeSources([]), earlierQuestionAnswers: [answer] },
+        "Have you previously worked here?",
+      );
+    expect(render(entry)).toContain('"storedFactId":"employerAnswer.23"');
+    expect(render(entry)).toContain('"correctedAt":456');
+    expect(render(entry)).toContain("In fill_fields put storedFactId inside");
+    expect(render({ ...entry, withdrawnAt: 789 })).not.toContain("In fill_fields put storedFactId inside");
+  });
+
   it("separates a former question's assumptions from current form requirements and recorded facts", () => {
     const text = applicationResumeFactsMessage(
       {

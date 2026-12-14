@@ -194,6 +194,13 @@ export function applicationResumeFactsMessage(
           `Employer for this form (data): ${JSON.stringify(input.sources.posting.company)}. Application history records attempts to apply. It cannot tell you whether the person ever worked there. Work history can be partial. For "Have you ever worked here?", use a fact about this employer or the person's answer for this employer. If neither supplies the answer, leave the field blank and ask via forPerson if required. Never infer No from a missing record.`,
         ]
       : []),
+    ...(input.earlierQuestionAnswers?.some(
+      (entry) => entry.priorRole && entry.storedFactId && entry.withdrawnAt === undefined,
+    )
+      ? [
+          "When using an earlier employer answer, copy its exact storedFactId from earlierQuestionAnswers onto the field you write, including a Yes/No choice. This links the new role to the person's answer in Saved answers. In fill_fields put storedFactId inside the individual type, select or set_checkbox entry, alongside ref and the value or option. A groundedIn note alone does not link the role. Cite only the answer you actually use.",
+        ]
+      : []),
     "",
     opening,
   ].join("\n");

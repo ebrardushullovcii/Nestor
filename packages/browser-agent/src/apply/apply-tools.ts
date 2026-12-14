@@ -21,7 +21,7 @@ const GROUNDED_IN_PARAMETER = {
 const STORED_FACT_PARAMETER = {
   type: "string",
   description:
-    "Pass the stored fact or saved answer ID you used, including for name and email. The record shows this source alongside what you entered, even when you format, calculate, combine or adapt values. Omit it for answers you chose without a stored source.",
+    "Copy the storedFactId you used, including for name, email and Yes/No choices. For an employer answer use the ID on that earlierQuestionAnswers entry. This records the source alongside what you entered, even when you adapt the value. Omit it for answers you chose without a stored source.",
 };
 const NEEDS_YOU_FACT_LINK_PROPERTIES = {
   answerScope: {
