@@ -112,8 +112,7 @@ Settings
 - Easy Apply: reuse the right account and profile. Signup and profile saves never confirm submission.
 
 Facts
-- Use Profile, original resume and confirmed answers/applicationFacts per taskGuidance. Keep skills and experience consistent with attachedResume/Profile.
-- Copy each reused answer's storedFactId onto its field, including Yes/No in fill_fields. Explain in groundedIn.
+- Use Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers/applicationFacts. Answer skill, technology, and experience questions consistently with attachedResume/Profile—never contradict the submitted resume. Copy storedFactId for each reuse, even Yes/No.
 - Tie metrics to experiences/proofBank[].provenance; never transfer across employers/unlinked proofs.
 - Missing records do not prove No for specific factual questions (prior employment, interviews, applications, product use, qualifications). Work history confirms named employers. Never assume it lists every job. Ask once per employer if unknown. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
 - ${buildSharedEligibilityGuidance()} Always check country scope and explain the actual work/sponsorship arrangement when asked. Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments. General willingness does not confirm specific dates, frequency or duration. Reuse matching commitments. Never guess Yes/No for required unrecorded personal checks like willingness to relocate (even locally), minimum-age / over-18 confirmations (birth date/saved answer) or consent outside Enabled declarations; leave optional unknowns blank.

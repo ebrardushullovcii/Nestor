@@ -232,8 +232,7 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain(
         "Missing records do not prove No for specific factual questions",
       );
-      expect(prompt).toContain("Copy each reused answer's storedFactId onto its field");
-      expect(prompt).toContain("including Yes/No in fill_fields");
+      expect(prompt).toContain("Copy storedFactId for each reuse, even Yes/No");
       expect(prompt).not.toContain("storedFactId optional");
       expect(prompt).toContain("proofBank[].provenance");
       expect(prompt).toContain("never transfer across employers");
