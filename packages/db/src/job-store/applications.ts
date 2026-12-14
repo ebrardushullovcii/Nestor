@@ -368,13 +368,15 @@ export function createApplicationStore(store: JobStore) {
       submittedAtMs,
     });
   };
-  const changed = (ids: number[] | null = null) =>
+  const changed = (ids: number[] | null = null, deliveryChanged = false) =>
     store.notify({
       cause: "application",
+      ...(deliveryChanged ? { deliveryChanged: true } : {}),
       stages: ["resume", "applied"],
       ids,
       searchId: null,
     });
+  const deliveryChanged = (jobId: number) => changed([jobId], true);
   const modelWaits = applicationModelWaits(store);
   const toRow = (row: Row): ApplicationRow => ({
     ...toStoredRow(row),
@@ -1032,7 +1034,7 @@ export function createApplicationStore(store: JobStore) {
             updated = Boolean(update.changes);
           }
         }
-        if (inserted.changes || updated) changed([getApplication(id)!.jobId]);
+        if (inserted.changes || updated) deliveryChanged(getApplication(id)!.jobId);
         return Boolean(inserted.changes || updated);
       });
     },
@@ -1092,7 +1094,7 @@ export function createApplicationStore(store: JobStore) {
             )
           : sql(`DELETE FROM application_receipt_checks
               WHERE application_id=? AND attempt=?`).run(id, attempt);
-        if (update.changes) changed([getApplication(id)!.jobId]);
+        if (update.changes) deliveryChanged(getApplication(id)!.jobId);
         return Boolean(update.changes);
       });
     },
@@ -1983,7 +1985,7 @@ export function createApplicationStore(store: JobStore) {
         id,
         receipt.idempotencyKey,
       );
-      changed([Number(row.job_id)]);
+      deliveryChanged(Number(row.job_id));
       return true;
     },
 
@@ -2062,7 +2064,7 @@ export function createApplicationStore(store: JobStore) {
             id,
             attempt,
           ) as { job_id: number } | undefined;
-        if (row) changed([row.job_id]);
+        if (row) deliveryChanged(row.job_id);
       });
     },
 
@@ -2166,7 +2168,7 @@ export function createApplicationStore(store: JobStore) {
         ) {
           invalidateEmployerFits(store, current.company, id);
         }
-        changed([current.jobId]);
+        deliveryChanged(current.jobId);
         return true;
       });
     },
@@ -2223,7 +2225,7 @@ export function createApplicationStore(store: JobStore) {
           );
         }
         invalidateEmployerFits(store, current.company, id);
-        changed([current.jobId]);
+        deliveryChanged(current.jobId);
         return true;
       });
     },
@@ -2310,7 +2312,7 @@ export function createApplicationStore(store: JobStore) {
               submittedAtMs ?? Date.now(),
             );
             invalidateEmployerFits(store, current.company, id);
-            changed([current.jobId]);
+            deliveryChanged(current.jobId);
             return true;
           }
           return false;
@@ -2347,7 +2349,7 @@ export function createApplicationStore(store: JobStore) {
           );
         }
         invalidateEmployerFits(store, current.company, id);
-        changed([current.jobId]);
+        deliveryChanged(current.jobId);
         return true;
       });
     },

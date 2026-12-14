@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { getAttemptLabel } from "@renderer/features/job-finder/lib/job-finder-utils";
 import {
+  affectsTracker,
   describeDue,
   describeDueTime,
   describeNext,
@@ -13,6 +14,13 @@ import {
 } from "./tracker-format";
 import { formatTime } from "@renderer/features/job-finder/lib/format-date";
 import { toLocalInput } from "./application-detail";
+
+it("refreshes delivery changes immediately while coalescing routine Apply progress", () => {
+  const change = { ids: [9], stages: [], searchId: null };
+  expect(affectsTracker({ ...change, cause: "application_progress" })).toBe(true);
+  expect(affectsTracker({ ...change, cause: "application" })).toBe(true);
+  expect(affectsTracker({ ...change, cause: "application", deliveryChanged: true })).toBe("immediate");
+});
 
 describe("tracker-format blocked handoff copy", () => {
   it("explains that a blocked application is waiting in Needs you with the link and resume file", () => {

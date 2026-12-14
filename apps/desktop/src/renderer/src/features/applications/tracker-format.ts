@@ -24,9 +24,9 @@ import { aiAccessWait } from "./ai-access-wait";
 
 /** The tracker includes queued/unsent applications as well as sent ones. */
 export function affectsTracker(change: JobChange): boolean | "immediate" {
-  // Keep a person's edit or Undo in sync across both views. Background
-  // Apply events still use the normal coalesced refresh.
-  if (change.cause === "tracker") return "immediate";
+  // Keep edits, Undo and receipt checks in sync with the detail pane.
+  // Frequent form edits and model progress still use the coalesced refresh.
+  if (change.cause === "tracker" || change.deliveryChanged) return "immediate";
   return (
     change.cause === "application" ||
     change.cause === "application_progress" ||

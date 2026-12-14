@@ -91,7 +91,10 @@ function start(): void {
     read();
     unsubscribes = [
       window.nestor.activity.onChange?.(refreshActivityFeed),
-      window.nestor.jobs.onChange?.(refreshActivityFeed),
+      window.nestor.jobs.onChange?.((change) => {
+        if (change.deliveryChanged) readActivityFeedNow();
+        else refreshActivityFeed();
+      }),
       window.nestor.jobs.onSearchStatus?.(refreshActivityFeed),
     ].filter((unsubscribe): unsubscribe is () => void => !!unsubscribe);
   });

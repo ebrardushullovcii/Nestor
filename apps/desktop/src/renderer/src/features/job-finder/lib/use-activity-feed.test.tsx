@@ -37,6 +37,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test("a stopped receipt check clears the running count during a progress burst", async () => {
+  const { Feed } = await load();
+  const onChange = vi.fn<typeof window.nestor.jobs.onChange>(() => unsubscribe);
+  Object.assign(window.nestor.jobs, { onChange });
+  feed.mockResolvedValueOnce({ running: 1 });
+  render(<Feed />);
+  await settle();
+  const changed = onChange.mock.calls[0]![0];
+  const change = { ids: [7], stages: [], searchId: null };
+  changed({ ...change, cause: "application_progress" });
+  expect(feed).toHaveBeenCalledTimes(1);
+  feed.mockResolvedValueOnce({ running: 0 });
+  changed({ ...change, cause: "application", deliveryChanged: true });
+  await settle();
+  expect(screen.getByTestId("feed").textContent).toBe('{"running":0}');
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(feed).toHaveBeenCalledTimes(2);
+});
+
 test("a refresh due after the last user unmounts never reads", async () => {
   const { Feed, refreshActivityFeed } = await load();
   render(<Feed />);

@@ -421,6 +421,8 @@ export const JobChangeSchema = z.object({
     "settings",
     "ai_account",
   ]),
+  /** Send state or receipt timing changed. Refresh the tracker and running count together. */
+  deliveryChanged: z.literal(true).optional(),
   stages: z.array(JobStageSchema),
   ids: z.array(JobIdSchema).nullable(),
   searchId: z.string().nullable(),

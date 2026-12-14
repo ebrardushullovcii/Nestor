@@ -321,6 +321,7 @@ export function createSendGuards(store: JobStore): SendGuards {
           if (historical)
             store.notify({
               cause: "application",
+              deliveryChanged: true,
               stages: ["shortlisted", "resume", "applied"],
               ids: [Number(historical.job_id)],
               searchId: null,
@@ -433,6 +434,7 @@ export function createSendGuards(store: JobStore): SendGuards {
         }
         store.notify({
           cause: "application",
+          deliveryChanged: true,
           stages: ["shortlisted", "resume", "applied"],
           ids: [application.job_id],
           searchId: null,

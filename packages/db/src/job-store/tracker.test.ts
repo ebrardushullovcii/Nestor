@@ -402,6 +402,10 @@ describe("applications tracker", () => {
     const immediate = apps.claimNext()!;
     const t0 = Date.parse("2026-12-14T12:00:00.000Z");
     const checkAt = t0 + 300_000;
+    const deliveryUpdates: Array<number[] | null> = [];
+    store.onChange((change) => {
+      if (change.deliveryChanged) deliveryUpdates.push(change.ids);
+    });
 
     expect(apps.beginSubmission(delayed.id, delayed.attempt)).toBe(true);
     expect(
@@ -413,6 +417,7 @@ describe("applications tracker", () => {
     ).toBe(false);
     expect(apps.scheduleReceiptCheck(delayed.id, delayed.attempt)).toBe(false);
     apps.submissionUnknown(delayed.id, delayed.attempt);
+    expect(deliveryUpdates).toEqual([[delayed.jobId], [delayed.jobId]]);
 
     expect(apps.hasPendingReceiptCheck()).toBe(true);
     expect(apps.hasDueReceiptCheck(t0)).toBe(false);
@@ -455,6 +460,7 @@ describe("applications tracker", () => {
     expect(apps.finishReceiptCheck(delayed.id, delayed.attempt, "stopped")).toBe(
       true,
     );
+    expect(deliveryUpdates.at(-1)).toEqual([delayed.jobId]);
     expect(apps.nextPendingReceiptCheckAt(t0)).toBeNull();
     expect(
       apps.scheduleReceiptCheck(delayed.id, delayed.attempt, {
