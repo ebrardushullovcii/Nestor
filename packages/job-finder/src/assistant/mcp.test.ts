@@ -902,6 +902,40 @@ it("states per-kind Needs you totals and plainly says when no browser step is wa
       );
       const missing = await tool("get_need").execute({ id: 1 }, ctx);
       expect(missing.summary).toContain("No open Needs you item has id 1");
+      const sites = createJobSitesStore(store);
+      const id = sites.add({ text: "https://board.test/" }).firstAddedId!;
+      const now = new Date().toISOString();
+      sites.setSiteProfile(id, sites.get(id)!.url, {
+        status: "finished",
+        reportedDuring: "setup",
+        reportedAt: now,
+        startedAt: now,
+        reviewedAt: null,
+        originalFileName: null,
+        error: null,
+        report: {
+          account: "signed_in",
+          profile: "partial",
+          resume: "already_present",
+          summary: "The site needs a phone number.",
+          updatedFields: [],
+          remaining: ["Phone"],
+          personStep: "Add your phone number.",
+          profileUrl: null,
+        },
+      });
+      const waiting = await tool("list_needs_you").execute({}, ctx);
+      expect(waiting.summary).not.toContain("Nothing is waiting");
+      expect(waiting.summary).toContain("1 job site setup");
+      expect(waiting.data).toMatchObject({
+        workload: { total: 1, activeTasks: 0, siteSetupSteps: 1, blocked: 0 },
+        counts: {
+          siteProfileSteps: [{ siteId: id, instruction: "Add your phone number." }],
+        },
+      });
+      expect(sites.reviewSiteProfile(id, now)).toBe(true);
+      const cleared = await tool("list_needs_you").execute({}, ctx);
+      expect(cleared.summary).toContain("Nothing is waiting");
     } finally {
       await mcp.close();
     }

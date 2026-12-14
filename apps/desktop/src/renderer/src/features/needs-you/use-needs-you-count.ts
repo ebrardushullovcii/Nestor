@@ -15,8 +15,8 @@ export function countOpenNeedsYouTasks(counts: NeedsYouCounts): number {
 
 /**
  * What the badge and the Workbench count: one per card (a question one
- * answer covers counts once), plus ready forms and uncertain sends, which
- * have application rows, not question rows.
+ * answer covers counts once), plus ready forms, uncertain sends and
+ * job site setup steps.
  */
 export function countNeedsYouActions(counts: NeedsYouCounts): number {
   return needsYouWorkload(counts).total;
@@ -110,9 +110,5 @@ export function useNeedsYouCount(): number {
   const actions = useSyncExternalStore(subscribe, () =>
     counts ? countNeedsYouActions(counts) : 0,
   );
-  const siteSteps = useSyncExternalStore(
-    subscribe,
-    () => counts?.siteProfileSteps?.length ?? 0,
-  );
-  return actions + accountSteps + siteSteps;
+  return actions + accountSteps;
 }

@@ -3485,7 +3485,7 @@ it("opens the exact waiting resume from an answer that still needs approval", as
   const card = await screen.findByRole("article", { name: prompt });
   fireEvent.click(within(card).getByRole("button", { name: "Yes" }));
   const progress = await screen.findByRole("region", {
-    name: "Application progress",
+    name: "Applications continued from Needs you",
   });
   await within(progress).findByText("Answer saved. Approve the resume to continue.");
   expect(within(progress).queryByText("Queued for Apply")).toBeNull();
@@ -3528,7 +3528,7 @@ it("restores progress after leaving Needs you and keeps dismissal separate from 
   const next = applications.claimNext()!;
   const opened = show("/job-finder/actions");
   const progress = await screen.findByRole("region", {
-    name: "Application progress",
+    name: "Applications continued from Needs you",
   });
   expect(
     await within(progress).findByText("Filling in application…"),
@@ -3540,14 +3540,14 @@ it("restores progress after leaving Needs you and keeps dismissal separate from 
   fireEvent.click(within(progress).getByRole("button", { name: "Dismiss" }));
   await waitFor(() =>
     expect(
-      screen.queryByRole("region", { name: "Application progress" }),
+      screen.queryByRole("region", { name: "Applications continued from Needs you" }),
     ).toBeNull(),
   );
   opened.unmount();
   show("/job-finder/actions");
   await screen.findByText("Nothing needs you.");
   expect(
-    screen.queryByRole("region", { name: "Application progress" }),
+    screen.queryByRole("region", { name: "Applications continued from Needs you" }),
   ).toBeNull();
   expect(applications.getApplication(next.id)).toEqual(next);
   expect(start).toHaveBeenCalledOnce();
@@ -3595,7 +3595,7 @@ it("moves each answered role into its own Workbench queue without a second actio
   const uncertain = await screen.findByRole("region", {
     name: "Check uncertain sends",
   });
-  const progress = screen.getByRole("region", { name: "Application progress" });
+  const progress = screen.getByRole("region", { name: "Applications continued from Needs you" });
   await waitFor(() =>
     expect(within(progress).getAllByRole("listitem")).toHaveLength(1),
   );

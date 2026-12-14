@@ -9,6 +9,7 @@ import {
 import { assistantCommandTools } from "./command-tools";
 import { savedAnswerFacts, waitingQuestionFacts } from "./answer-facts";
 import { suggestNeedAnswersTool } from "./tools/suggest-need-answers";
+import { plural } from "./tools/format";
 import type { AssistantToolContext } from "./tool-kit";
 
 async function answerChange<
@@ -64,7 +65,7 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
         const byKind = `${counts.question} questions, ${counts.sign_in} sign-in, ${counts.captcha} CAPTCHA, ${counts.mfa} MFA and ${counts.other} other page steps (per-kind totals include parked)`;
         return {
           summary:
-            `Matching items including parked: ${page.total}${page.totalCapped ? "+" : ""}. Across Needs you: ${workload.activeTasks} active steps, ${workload.applicationActions} ready or uncertain applications, ${workload.parked} parked; by kind ${byKind}.` +
+            `Matching questions and browser steps including parked: ${page.total}${page.totalCapped ? "+" : ""}. Across Needs you: ${workload.cards} cards for ${workload.activeTasks} active steps, ${workload.applicationActions} ready or uncertain applications, ${plural(workload.siteSetupSteps, "job site setup")}, ${workload.parked} parked. Totals by kind ${byKind}.` +
             (workload.total === 0 && workload.parked === 0
               ? " Nothing is waiting on the person: no question, browser step (sign-in, CAPTCHA, MFA or other page step) or application is open in Needs you."
               : ""),

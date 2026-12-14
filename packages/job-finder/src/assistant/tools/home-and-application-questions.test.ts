@@ -1,5 +1,6 @@
 import {
   TRACKER_COMMANDS,
+  type NeedsYouCounts,
   type TrackerCommandOutputs,
   type TrackerStatusCounts,
 } from "@nestor/contracts";
@@ -36,7 +37,7 @@ const zeroCounts: TrackerStatusCounts = {
 
 async function summaryWith(input: {
   agenda: number;
-  needs: Partial<Record<"question" | "sign_in" | "captcha" | "mfa", number>>;
+  needs: Partial<NeedsYouCounts>;
   applications: Partial<TrackerStatusCounts>;
 }) {
   const { service } = createProfileServiceHarness();
@@ -68,7 +69,7 @@ async function summaryWith(input: {
           captcha: 0,
           mfa: 0,
           other: 0,
-          answers: 4,
+          saved: 4,
           ...input.needs,
         });
       case "list_tracker_agenda": {
@@ -105,6 +106,42 @@ async function summaryWith(input: {
 }
 
 describe("get_workspace_summary", () => {
+  it("includes a site setup even when every application question is parked", async () => {
+    const step = {
+      siteId: 32,
+      label: "Design jobs",
+      kind: "details" as const,
+      instruction: "Add your phone number.",
+      reportedAt: "2026-12-14T03:00:00.000Z",
+    };
+    const { result } = await summaryWith({
+      agenda: 0,
+      needs: { question: 2, parked: 2, cards: 0, siteProfileSteps: [step] },
+      applications: {},
+    });
+    expect(result.summary).toContain("Needs you: 1 step");
+    expect(result.summary).toContain("1 job site setup");
+    expect(result.data).toMatchObject({
+      needsYou: 1,
+      needsYouWorkload: { parked: 2, activeTasks: 0, siteSetupSteps: 1 },
+      siteProfileSteps: [step],
+    });
+  });
+
+  it("counts a shared question once alongside ready and uncertain applications", async () => {
+    const { result } = await summaryWith({
+      agenda: 0,
+      needs: { question: 5, cards: 1, blocked: 5, applicationActions: 2 },
+      applications: { ready: 1, needs_you: 6 },
+    });
+    expect(result.summary).toContain("Needs you: 3 steps");
+    expect(result.data).toMatchObject({
+      needsYou: 3,
+      needsYouByKind: { question: 5 },
+      needsYouWorkload: { cards: 1, blocked: 5, applicationActions: 2 },
+    });
+  });
+
   it("answers overall progress in one read, including Needs you by kind and upcoming interviews and reminders", async () => {
     const { result, reads, readCommand } = await summaryWith({
       agenda: 2,

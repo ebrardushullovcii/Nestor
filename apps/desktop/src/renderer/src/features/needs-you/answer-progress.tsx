@@ -133,12 +133,12 @@ function Updates({ recipients, onLeave, onDismiss, compact }: Props) {
   return (
     <section
       data-answer-progress
-      aria-label="Application progress"
+      aria-label="Applications continued from Needs you"
       className="grid min-w-0 gap-2 text-sm"
     >
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h4 className="font-medium">Application progress</h4>
+          <h4 className="font-medium">Applications continued from Needs you</h4>
           {rows && recipients.length > 1 ? (
             <p className="text-foreground-muted" data-answer-progress-summary>
               {[

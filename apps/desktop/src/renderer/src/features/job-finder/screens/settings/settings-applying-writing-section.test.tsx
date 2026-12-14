@@ -325,7 +325,7 @@ describe("SettingsApplyingWritingSection", () => {
       screen.getByText(/Declarations it may tick for you: 4 of 6 allowed/i),
     ).toBeTruthy();
     expect(
-      screen.getByRole("radio", { name: /^Ask me once/ }).getAttribute("aria-checked"),
+      screen.getByRole("radio", { name: /^Ask for each job/ }).getAttribute("aria-checked"),
     ).toBe("true");
     // The choice says what a conflict is, what it covers, and that Needs
     // you's "Always apply" is the same setting.

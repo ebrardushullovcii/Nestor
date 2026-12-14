@@ -554,8 +554,8 @@ export const NeedsYouCountsSchema = z.object({
 export type NeedsYouCounts = z.infer<typeof NeedsYouCountsSchema>;
 /** Unfiltered Workbench totals. Parked items stay in All items and the
  * application list supplies the ready and uncertain rows separately.
- * `total` counts what the person acts on: Workbench cards plus ready or
- * uncertain applications; `activeTasks` keeps the raw unparked items. */
+ * `total` counts cards, ready or uncertain applications and job site setups.
+ * `activeTasks` keeps the raw unparked items behind the cards. */
 export function needsYouWorkload(counts: NeedsYouCounts) {
   const parked = counts.parked ?? 0;
   const applicationActions = counts.applicationActions ?? 0;
@@ -567,13 +567,15 @@ export function needsYouWorkload(counts: NeedsYouCounts) {
     counts.other -
     parked;
   const cards = counts.cards ?? activeTasks;
+  const siteSetupSteps = counts.siteProfileSteps?.length ?? 0;
   return {
     activeTasks,
     cards,
     blocked: counts.blocked ?? null,
     parked,
     applicationActions,
-    total: cards + applicationActions,
+    siteSetupSteps,
+    total: cards + applicationActions + siteSetupSteps,
   };
 }
 export const NeedsYouPageSchema = z.object({

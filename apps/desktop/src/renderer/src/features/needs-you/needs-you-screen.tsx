@@ -2044,7 +2044,7 @@ function NeedsYouList(props: NeedsViewProps) {
                     onClick: () => void navigateTo("/job-finder/applications"),
                   }}
                   title="No more questions or site steps"
-                  detail="Check Application progress above for the next step on each form."
+                  detail="See the applications above for the next step on each form."
                 />
               ) : tab === "tasks" ? (
                 <ListEmpty

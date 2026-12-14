@@ -73,8 +73,8 @@ const eligibilityConflictBehaviorOptions: readonly ChoiceCardOption<EligibilityC
   [
     {
       id: "ask_once",
-      label: "Ask me once",
-      detail: "Ask in Needs you before applying to each job.",
+      label: "Ask for each job",
+      detail: "Wait for your decision in Needs you before applying.",
     },
     {
       id: "always_apply",

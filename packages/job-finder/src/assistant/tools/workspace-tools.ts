@@ -12,6 +12,7 @@ import {
   ResumeViewModeSchema,
   JobIdSchema,
   JobDetailSchema,
+  needsYouWorkload,
   NonEmptyStringSchema,
   TRACKER_STATUS_LABEL,
   type JobStage,
@@ -54,7 +55,11 @@ export const getWorkspaceSummaryTool = defineTool({
       mfa: needs.mfa,
       other: needs.other,
     };
-    const needsYou = Object.values(needsYouByKind).reduce((a, b) => a + b, 0);
+    const workload = needsYouWorkload(needs);
+    const needsYou = workload.total;
+    const setups = workload.siteSetupSteps
+      ? `, including ${plural(workload.siteSetupSteps, "job site setup")}`
+      : "";
     const applicationStatuses = Object.entries(tracker.counts)
       .filter(([, count]) => count > 0)
       .map(
@@ -65,7 +70,7 @@ export const getWorkspaceSummaryTool = defineTool({
       summary: [
         `Jobs: ${counts.found} found, ${counts.hidden} hidden, ${counts.shortlisted + counts.resume} shortlisted, ${counts.resume} approved, ${counts.applied} applied.`,
         `Applications: ${applicationStatuses.length ? applicationStatuses.join(", ") : "none yet"}.`,
-        `Needs you: ${needsYou ? plural(needsYou, "step") : "nothing waiting"}.`,
+        `Needs you: ${needsYou ? plural(needsYou, "step") + setups : "nothing waiting"}.`,
         `Interviews and reminders due in ${SUMMARY_AGENDA_DAYS} days: ${agenda.length >= SUMMARY_AGENDA_LIMIT ? `${SUMMARY_AGENDA_LIMIT}+ (list_tracker_agenda for all)` : agenda.length}.`,
       ].join(" "),
       data: {
@@ -79,6 +84,8 @@ export const getWorkspaceSummaryTool = defineTool({
         applyMode: personal.settings.applicationAutomationMode,
         needsYou,
         needsYouByKind,
+        needsYouWorkload: workload,
+        siteProfileSteps: needs.siteProfileSteps ?? [],
         upcoming: agenda,
         ...readAssistantWorkState(ports, personal),
       },
@@ -107,7 +114,7 @@ export const readResultTool = defineTool({
   name: "read_result",
   group: "workspace",
   description:
-    "Reads more of a long result: a result set (resultSetId, stable order, so position 2 is always the same job) or a stored tool output (handle).",
+    "Page through a stable job list by resultSetId or a stored tool output by handle.",
   parameters: json.object({
     resultSetId: json.string(),
     handle: json.string(),
@@ -304,7 +311,7 @@ export const askPersonTool = defineTool({
   name: "ask_person",
   group: "workspace",
   description:
-    "Asks the person one question when only they know the answer or a real conflict needs their choice. The turn ends and continues when they answer. Offer short options when there are a few clear choices. When the question is a Needs you step's question, pass its requestId as needsYouRequestId: if they answer it on the Needs you screen instead, the question here closes and you are told.",
+    "Ask one question only the person can answer or decide. Offer short options for clear choices. The turn resumes on reply. For a Needs you question pass its requestId as needsYouRequestId so answering there closes this question and notifies you.",
   parameters: json.object(
     {
       question: json.string(),

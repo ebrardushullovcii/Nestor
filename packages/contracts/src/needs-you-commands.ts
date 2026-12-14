@@ -117,14 +117,14 @@ export const NEEDS_YOU_COMMANDS = {
   list_needs_you: {
     effect: "read",
     description:
-      "One page of things only the person can do, oldest first, with counts and an optional kind or text filter.",
+      "Questions and browser steps by kind or text, oldest first. See counts.siteProfileSteps for job site setup.",
     input: NeedsYouListQuerySchema,
     output: NeedsYouPageSchema,
   },
   needs_you_counts: {
     effect: "read",
     description:
-      "Counts of unanswered questions, sign-in steps, CAPTCHA, MFA and remembered answers.",
+      "Card, application, parked and saved counts, task totals by kind and job site setup steps.",
     input: z.object({}).strict(),
     output: NeedsYouCountsSchema,
   },
