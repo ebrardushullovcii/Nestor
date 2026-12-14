@@ -37,6 +37,7 @@ import {
   createSettings,
 } from "./test-fixtures";
 import { createDeterministicJobFinderAiClient } from "./deterministic";
+import { buildResumeRewriteProposalPrompt } from "./openai-compatible";
 
 function createToolClient(
   replies: Array<{
@@ -2612,5 +2613,111 @@ describe("tool-using AI capabilities", () => {
     );
     expect(balancedLayout.estimatedFixedChromeLines).toBeTypeOf("number");
     expect(Number(balancedLayout.estimatedFixedChromeLines)).toBeGreaterThan(0);
+  });
+
+  test("delivers asOfDate and draftTimeline in resume edit revisions and shares timeline, coherence, and review guidance across all modes", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    for (const mode of ["conservative", "balanced", "aggressive"] as const) {
+      const prompt = buildResumeRewriteProposalPrompt(mode);
+      expect(prompt).toContain("careerTimeline.datedNonOverlappingSpan");
+      expect(prompt).toContain("Never attach a whole-career year count directly");
+      expect(prompt).toContain("Keep methods technically coherent");
+      expect(prompt).toContain(
+        "Keep every real metric, scale figure, and outcome attached to the recorded action",
+      );
+      expect(prompt).toContain("In private review notes (assumption), state BOTH");
+    }
+
+    const draft = ResumeDraftSchema.parse({
+      id: "draft_timeline_test",
+      jobId: "job_1",
+      templateId: "classic_ats",
+      status: "needs_review",
+      generationMethod: "ai",
+      targetPageCount: 1,
+      createdAt: "2026-12-14T00:00:00.000Z",
+      updatedAt: "2026-12-14T00:00:00.000Z",
+      sections: [
+        {
+          id: "section_experience",
+          kind: "experience",
+          label: "Experience",
+          sortOrder: 0,
+          included: true,
+          origin: "ai_generated",
+          updatedAt: "2026-12-14T00:00:00.000Z",
+          entries: [
+            {
+              id: "exp_1",
+              entryType: "experience",
+              title: "Accounts payable specialist",
+              subtitle: "Alder Stone Supply",
+              dateRange: "Sep 2022 – Present",
+              startDate: "2022-09",
+              endDate: null,
+              isCurrent: true,
+              sortOrder: 0,
+              included: true,
+              origin: "ai_generated",
+              updatedAt: "2026-12-14T00:00:00.000Z",
+              bullets: [],
+            },
+          ],
+          bullets: [],
+        },
+      ],
+    });
+
+    let readContextPayload: Record<string, unknown> | null = null;
+    let editSystemPrompt = "";
+    const baseClient = createDeterministicJobFinderAiClient();
+    const client: AgentCapableJobFinderAiClient = {
+      ...baseClient,
+      chatWithTools(messages) {
+        editSystemPrompt =
+          messages.find((m) => m.role === "system")?.content ?? "";
+        readContextPayload = JSON.parse(
+          messages.find((m) => m.role === "user")?.content ?? "{}",
+        ) as Record<string, unknown>;
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "call_reply",
+              type: "function",
+              function: {
+                name: "set_response_content",
+                arguments: JSON.stringify({ content: "Checked timeline." }),
+              },
+            },
+            {
+              id: "call_finish",
+              type: "function",
+              function: { name: "finish_task", arguments: "{}" },
+            },
+          ],
+        });
+      },
+    };
+
+    await runResumeEditAgentTask({
+      client,
+      request: {
+        draft,
+        job: createJobPosting(),
+        request: "Check my AP tenure.",
+        tailoringStrength: "balanced",
+      },
+    });
+
+    expect(editSystemPrompt).toContain("Use asOfDate and draftTimeline");
+    expect(readContextPayload).not.toBeNull();
+    expect(readContextPayload!.asOfDate).toBe(today);
+    const draftTimeline = readContextPayload!.draftTimeline as {
+      asOfDate: string;
+      roleSpans: Array<{ entryId: string; duration: string | null }>;
+    };
+    expect(draftTimeline.asOfDate).toBe(today);
+    expect(draftTimeline.roleSpans[0]?.entryId).toBe("exp_1");
+    expect(draftTimeline.roleSpans[0]?.duration).toContain(`as of ${today}`);
   });
 });

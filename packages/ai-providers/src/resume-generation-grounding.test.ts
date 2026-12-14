@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildCareerTimelineFacts,
+  buildDraftTimelineFacts,
   buildGroundedResumeRewriteModelPayload,
   collectListingRequestedSkills,
   describeAggressiveResumeEditPolicy,
@@ -355,5 +357,195 @@ describe("describeAggressiveResumeEditPolicy", () => {
     );
     expect(describeAggressiveResumeEditPolicy("conservative")).toBeNull();
     expect(describeAggressiveResumeEditPolicy("balanced")).toBeNull();
+  });
+});
+
+describe("career and draft timeline facts", () => {
+  it("separates per-role durations from whole-career non-overlapping span and counts overlapping roles once", () => {
+    const timeline = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 6,
+      experiences: [
+        {
+          id: "ap_role",
+          title: "Accounts payable specialist",
+          companyName: "Alder Stone Supply",
+          startDate: "2022-09",
+          endDate: null,
+          isCurrent: true,
+        },
+        {
+          id: "clerk_role",
+          title: "Accounts clerk",
+          companyName: "Cobalt Street Books",
+          startDate: "2020-04",
+          endDate: "2022-08",
+          isCurrent: false,
+        },
+        {
+          id: "draft_role",
+          title: "Draft entry",
+          companyName: "Unfinished",
+          startDate: "2018-01",
+          endDate: "2020-01",
+          isCurrent: false,
+          isDraft: true,
+        },
+      ],
+    });
+
+    expect(timeline.asOfDate).toBe("2026-12-14");
+    expect(timeline.recordedOverallYears).toBe(6);
+    expect(timeline.datedNonOverlappingSpan).toBe(
+      "6 years 8 months (2020-04 to 2026-12-14)",
+    );
+    expect(timeline.roleSpans).toEqual([
+      {
+        experienceId: "ap_role",
+        evidenceRef: "experience:ap_role:role",
+        title: "Accounts payable specialist",
+        companyName: "Alder Stone Supply",
+        startDate: "2022-09",
+        endDate: null,
+        isCurrent: true,
+        duration: "4 years 3 months as of 2026-12-14",
+      },
+      {
+        experienceId: "clerk_role",
+        evidenceRef: "experience:clerk_role:role",
+        title: "Accounts clerk",
+        companyName: "Cobalt Street Books",
+        startDate: "2020-04",
+        endDate: "2022-08",
+        isCurrent: false,
+        duration: "2 years 5 months",
+      },
+    ]);
+
+    const overlapping = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 4,
+      experiences: [
+        {
+          id: "role_a",
+          title: "Engineer",
+          companyName: "Alpha",
+          startDate: "2022-01",
+          endDate: "2024-06",
+          isCurrent: false,
+        },
+        {
+          id: "role_b",
+          title: "Advisor",
+          companyName: "Beta",
+          startDate: "2023-01",
+          endDate: "2025-06",
+          isCurrent: false,
+        },
+      ],
+    });
+    expect(overlapping.datedNonOverlappingSpan).toBe(
+      "3 years 6 months (2022-01 to 2025-06)",
+    );
+  });
+
+  it("preserves year-only precision and builds currentResumeTimeline during revision", () => {
+    const yearOnly = buildCareerTimelineFacts({
+      asOfDate: "2026-12-14",
+      yearsExperience: 5,
+      experiences: [
+        {
+          id: "lead",
+          title: "Shift lead",
+          companyName: "North",
+          startDate: "2024",
+          endDate: null,
+          isCurrent: true,
+        },
+      ],
+    });
+    expect(yearOnly.roleSpans[0]?.duration).toBe(
+      "~2 years (2024 to 2026-12-14, year-only start)",
+    );
+
+    const draftTimeline = buildDraftTimelineFacts(
+      [
+        {
+          kind: "experience",
+          included: true,
+          entries: [
+            {
+              id: "experience_exp_1",
+              included: true,
+              title: "Principal Frontend Engineer",
+              subtitle: "Northstar Parcel Software",
+              dateRange: "Mar 2021 – Present",
+              startDate: "2021-03",
+              endDate: null,
+              isCurrent: true,
+            },
+            {
+              id: "experience_exp_hidden",
+              included: false,
+              title: "Earlier role",
+              subtitle: "Hidden Co",
+              dateRange: "Jan 2010 – Dec 2011",
+              startDate: "2010-01",
+              endDate: "2011-12",
+              isCurrent: false,
+            },
+          ],
+        },
+      ],
+      "2026-12-14",
+    );
+    expect(draftTimeline.datedNonOverlappingSpan).toBe(
+      "5 years 9 months (2021-03 to 2026-12-14)",
+    );
+    expect(draftTimeline.roleSpans).toHaveLength(1);
+    expect(draftTimeline.roleSpans[0]?.duration).toBe(
+      "5 years 9 months as of 2026-12-14",
+    );
+
+    const payload = buildGroundedResumeRewriteModelPayload({
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      settings: createSettings(),
+      job: createJobPosting(),
+      resumeText: "Resume text",
+      currentResume: {
+        headline: "Frontend Engineer",
+        editableFieldIds: ["section_summary:text"],
+        sections: [
+          {
+            id: "section_experience",
+            kind: "experience",
+            label: "Experience",
+            text: null,
+            bullets: [],
+            entries: [
+              {
+                id: "experience_exp_1",
+                title: "Principal Frontend Engineer",
+                subtitle: "Northstar Parcel Software",
+                location: null,
+                dateRange: "Mar 2021 – Present",
+                startDate: "2021-03",
+                endDate: null,
+                isCurrent: true,
+                heading: "Principal Frontend Engineer",
+                summary: null,
+                bullets: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(payload.careerTimeline.asOfDate).toBe(payload.asOfDate);
+    expect(payload.currentResumeTimeline?.asOfDate).toBe(payload.asOfDate);
+    expect(payload.currentResumeTimeline?.roleSpans[0]?.startDate).toBe(
+      "2021-03",
+    );
   });
 });

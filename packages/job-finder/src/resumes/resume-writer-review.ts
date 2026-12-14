@@ -243,7 +243,15 @@ export function buildResumeWriterReview(
           ? proof.title
           : item.id === "baseResume:text"
             ? "Base resume"
-            : "Profile";
+            : item.id === "profile:yearsExperience"
+              ? "Profile · Career tenure"
+              : item.id.startsWith("language:")
+                ? "Profile · Language"
+                : item.id.startsWith("education:")
+                  ? "Profile · Education"
+                  : item.id.startsWith("certification:")
+                    ? "Profile · Certification"
+                    : "Profile";
     sources.push({ id: item.id, label: label || "Profile", text: item.text });
   }
   const jobIds = new Set(lines.flatMap((line) => line.jobRefs));
