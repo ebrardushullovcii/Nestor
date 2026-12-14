@@ -1471,6 +1471,13 @@ export function ListPane<Row extends { id: number }>(props: {
   totalCapped: boolean;
   loading: boolean;
   /**
+   * The rows and summary are the previous filter's, kept drawn (and marked
+   * busy) while this one's first rows are read, so the list never blanks
+   * for a frame. The rows that replace them are a new list: none of them
+   * slides or fades as if it moved within the old one.
+   */
+  stale?: boolean;
+  /**
    * Rows are on their way although none are here yet (a first search is
    * running): skeleton rows instead of the empty message.
    */
@@ -1688,7 +1695,12 @@ export function ListPane<Row extends { id: number }>(props: {
   // A windowed list never draws a leaving row (its rows move instead); a
   // list in the flow folds the leaving row away in place.
   // A list with another name (a tab, a filter) is another list.
-  const listKey = props.listKey ?? props.label;
+  // Held rows replaced by a new filter's rows start another list.
+  const stale = props.stale ?? false;
+  const [held, setHeld] = useState({ stale, lists: 0 });
+  if (held.stale !== stale)
+    setHeld({ stale, lists: held.lists + (stale ? 0 : 1) });
+  const listKey = `${props.listKey ?? props.label}#${held.lists}`;
   // Keep visible rows, ±1 neighbor, the active row, and already-mounted
   // overscan rows synchronous; when `rows` changes (e.g. `s`/`h` triage),
   // defer mounting newly entering far-offscreen overscan rows (>1 row outside
@@ -2064,8 +2076,9 @@ export function ListPane<Row extends { id: number }>(props: {
     : `Select all ${totalText} matching`;
 
   // No "0 jobs" over rows that are on their way.
+  // A summary held over from the previous filter stays as it was.
   const summaryLoading = Boolean(
-    props.loading || (props.pending && rows.length === 0),
+    (props.loading && !stale) || (props.pending && rows.length === 0),
   );
   const summary =
     summaryLoading ? (
@@ -2274,6 +2287,7 @@ export function ListPane<Row extends { id: number }>(props: {
                   ("Show all") keep their full hit target; long summaries with
                   live fit status wrap cleanly instead of clipping mid-word. */}
               <div
+                aria-busy={stale || undefined}
                 className="min-w-0 flex-1 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft"
                 data-list-summary
                 ref={summaryRef}
@@ -2340,7 +2354,7 @@ export function ListPane<Row extends { id: number }>(props: {
               // One list element from loading to loaded, so the rows that
               // arrive replace the skeleton rows in place.
               <ul
-                aria-busy={showSkeleton || undefined}
+                aria-busy={showSkeleton || stale || undefined}
                 aria-label={props.label}
                 className={
                   drawWindow && !showSkeleton

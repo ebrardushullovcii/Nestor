@@ -358,6 +358,89 @@ it("requests an open job outside the filtered list and clears fit priority when 
   expect(fitViews.at(-1)?.[0]).toBe(id);
 });
 
+it("keeps the rows, summary and open job drawn while another fit floor loads", async () => {
+  pastSearch();
+  const strong = ids[0]!;
+  // One job under the Good+ floor, so the summary names the floor.
+  const { added } = store.saveFoundJobs({ searchId: null, jobs: [job(4)] });
+  store.setFit([
+    { id: strong, score: 90, summary: "Strong fit", reasons: [], gaps: [] },
+    { id: added[0]!, score: 50, summary: "Stretch", reasons: [], gaps: [] },
+  ]);
+  const jobs = window.nestor.jobs as unknown as {
+    run: (name: string, input: unknown) => Promise<unknown>;
+  };
+  const run = jobs.run.bind(jobs);
+  let release: (() => void) | null = null;
+  let holdReads = false;
+  Object.assign(jobs, {
+    run: (name: string, input: unknown) =>
+      name === "list_jobs" && holdReads
+        ? new Promise((resolve) => {
+            release = () => resolve(run(name, input));
+          })
+        : run(name, input),
+  });
+  const frame = () => ({
+    rows: document.querySelectorAll("[data-list-row-id]").length,
+    summary:
+      document.querySelector("[data-list-summary] [data-list-scope]")
+        ?.textContent ?? "",
+    detail: openTitle(),
+  });
+  const commits: ReturnType<typeof frame>[] = [];
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <Profiler id="find-jobs" onRender={() => commits.push(frame())}>
+          <FindJobsScreen />
+        </Profiler>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  await waitFor(() => {
+    expect(frame().rows).toBe(3);
+    expect(frame().summary).toBe("3 of 4 jobs · 1 below good fit · Show all");
+    expect(openTitle()).toBe(store.getJob(strong)!.title);
+  });
+  const before = frame();
+
+  holdReads = true;
+  commits.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Strong" }));
+  await act(async () => {});
+  expect(release).not.toBeNull();
+  // The read is still out: the previous rows, summary and job stay drawn,
+  // the list marked busy, nothing blank in between.
+  expect(frame()).toEqual(before);
+  expect(
+    document.querySelector('ul[aria-label="Found jobs"]')?.getAttribute("aria-busy"),
+  ).toBe("true");
+  expect(document.querySelector("[data-list-row-skeleton]")).toBeNull();
+  expect(document.querySelector("[data-job-detail-skeleton]")).toBeNull();
+
+  holdReads = false;
+  await act(() => {
+    release!();
+    return Promise.resolve();
+  });
+  await waitFor(() => expect(frame().rows).toBe(1));
+  const after = frame();
+  expect(after.summary).toBe("1 of 4 jobs · 3 below strong fit · Show all");
+  expect(openTitle()).toBe(store.getJob(strong)!.title);
+  expect(
+    document.querySelector('ul[aria-label="Found jobs"]')?.getAttribute("aria-busy"),
+  ).toBeNull();
+  expect(commits.length).toBeGreaterThan(0);
+  // Every commit shows either the previous answer or the new one, whole:
+  // never a blank list, summary or pane, nor new wording over old numbers.
+  for (const commit of commits) {
+    expect(commit.rows).toBeGreaterThan(0);
+    expect([before.summary, after.summary]).toContain(commit.summary);
+    expect(commit.detail).not.toBeNull();
+  }
+});
+
 it("opens the next found job when the chat moves the open one, and says all caught up when Found empties", async () => {
   render(
     <MemoryRouter>
@@ -366,16 +449,14 @@ it("opens the next found job when the chat moves the open one, and says all caug
       </ToastProvider>
     </MemoryRouter>,
   );
-  const shown = await waitFor(() => {
-    const title = openTitle();
-    expect(title).not.toBeNull();
-    return title;
-  });
   const order = store
     .listJobs({ stage: "found", sort: "best_fit", limit: 50 })
     .rows.map((row) => row.id);
-  const first = order.find((id) => store.getJob(id)!.title === shown)!;
-  const second = order[order.indexOf(first) + 1]!;
+  // A job remembered from before stays open while the list's first read
+  // settles on its fit floor; then the list's first job opens.
+  const first = order[0]!;
+  const second = order[1]!;
+  await waitFor(() => expect(openTitle()).toBe(store.getJob(first)!.title));
 
   hideFromChat(first);
   await waitFor(() => expect(openTitle()).toBe(store.getJob(second)!.title));
