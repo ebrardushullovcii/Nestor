@@ -1424,7 +1424,9 @@ test("the apply model gets the pay range's tax basis and estimates the other bas
   expect(system).toContain(
     "Read preferences.compensation.taxBasis or saved pay answers for gross/net",
   );
-  expect(system).toContain("apply local net-to-gross");
+  // The model is never handed an estimated net-to-gross multiplier.
+  expect(system).not.toContain("net-to-gross");
+  expect(system).toContain("never convert net↔gross");
   expect(system).toContain("conversion math in groundedIn");
   expect(system).not.toContain("otherwise ask for it under Needs you");
   const client = model([done]);

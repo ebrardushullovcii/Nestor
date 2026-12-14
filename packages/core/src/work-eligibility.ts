@@ -7,6 +7,14 @@ export const SHARED_WORK_ELIGIBILITY_RULES = [
   "Counting remote jobs as any location affects preferred places only. It never overrides a country restriction. Keep genuine worldwide or regional remote work covering home and eligible B2B/contractor work competitive without speculating about unstated payroll arrangements.",
 ] as const;
 
+/**
+ * One rule for spoken-language requirements across Apply, Fit and listing
+ * checks: a conflict is recorded proficiency below the requirement; a
+ * language the person has not listed is unknown.
+ */
+export const LANGUAGE_REQUIREMENT_RULE =
+  "A language conflict means the person's recorded proficiency in that language (spokenLanguages or a confirmed saved answer) is below the employer's required level. A required language the person has not listed has unknown proficiency, not a conflict: never decline, reject or score it as a blocker for that reason; Apply asks the person.";
+
 export function buildSharedEligibilityGuidance(): string {
   return SHARED_WORK_ELIGIBILITY_RULES.join(" ");
 }

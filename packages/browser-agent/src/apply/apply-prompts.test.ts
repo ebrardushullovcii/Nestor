@@ -11,6 +11,7 @@ import {
 import { observedCommittedCallingCode } from "./phone-answer";
 import { buildApplyFormObservation } from "./page-hands";
 import { applicationResumeFactsMessage } from "./model-facts";
+import { LANGUAGE_REQUIREMENT_RULE } from "../shared-eligibility";
 import type { ApplyAgentConfig } from "./types";
 
 function promptConfig(
@@ -37,6 +38,18 @@ function promptConfig(
     },
     siteLabel: "Replica ATS",
   };
+}
+
+function taskConfig(
+  mode: ApplyAgentConfig["authority"]["mode"],
+): ApplyAgentConfig {
+  const config = promptConfig(mode);
+  config.sources.posting = {
+    ...config.sources.posting,
+    title: "Engineer",
+    company: "Acme",
+  };
+  return config;
 }
 
 describe("createApplySystemPrompt", () => {
@@ -276,17 +289,62 @@ describe("createApplySystemPrompt", () => {
         company: "Acme",
       };
       const task = createApplyUserPrompt(config);
-      expect(task).toContain("An unlisted language has unknown proficiency");
+      expect(task).toContain(
+        "A language missing from spokenLanguages has unknown proficiency: ask, never decline for it.",
+      );
       expect(task).toContain("required Yes/No about recording an interview");
       expect(task).toContain("ask once via forPerson");
+      // "No" about the person's own circumstances is a claim, not a default.
+      expect(task).toContain(
+        `Any Yes/No about the person's own history, legal status, obligations, relationships or health is a factual claim, and "No" asserts it as much as "Yes": non-compete or conflict of interest, relatives or friends at the employer, prior termination, criminal record, health or disability.`,
+      );
+      expect(task).toContain(
+        "otherwise ask once when required and leave it blank when optional",
+      );
+    });
+
+    it("answers self-identification only from saved answers and declines without one", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "Self-identification (gender, race/ethnicity, veteran, disability) comes only from confirmed saved answers; Profile has no such fields",
+      );
+      expect(task).toContain(
+        '"No" (not a veteran, no disability) is a factual claim',
+      );
+      expect(task).toContain(
+        "choose the offered decline or prefer-not-to-say option when the question is required, and leave it blank when optional",
+      );
+      expect(prompt).toContain(
+        'Self-identification: saved answers only ("No" is a claim), else decline if required.',
+      );
+      expect(prompt).not.toContain("answered from your profile");
+    });
+
+    it("needs the person's recording decision for a box bundling recording with privacy consent", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "one checkbox bundling recording or an AI notetaker with privacy consent, needs its own recording decision (a saved answer, else ask once)",
+      );
+      expect(task).toContain(
+        "privacy and terms settings never cover the recording",
+      );
+    });
+
+    it("states one language rule in the task and the system prompt", () => {
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(LANGUAGE_REQUIREMENT_RULE);
+      expect(LANGUAGE_REQUIREMENT_RULE).toContain(
+        "recorded proficiency in that language (spokenLanguages or a confirmed saved answer) is below the employer's required level",
+      );
+      expect(LANGUAGE_REQUIREMENT_RULE).toContain(
+        "never decline, reject or score it as a blocker",
+      );
+      expect(prompt).toContain("unlisted language = unknown");
     });
 
     it("applies saved terms, separates optional consent and derives concise pay answers", () => {
       expect(prompt).toContain(
         "terms cover required agreements including arbitration and required privacy",
-      );
-      expect(prompt).toContain(
-        "Choose an offered opt-out for required unknown self-identification",
       );
       expect(prompt).toContain(
         "Leave optional extras (AI recording, default-CV switch) off unless authorized",
@@ -295,8 +353,17 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("conversion math in groundedIn");
       expect(prompt).toContain("Annualize monthly × 12");
       expect(prompt).toContain("preferences.compensation.taxBasis");
+      // No invented net-to-gross multiplier: a missing basis is asked once.
+      expect(prompt).not.toMatch(/1\.35|1\.55|net-to-gross/u);
       expect(prompt).toContain(
-        "for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field",
+        "never convert net↔gross (none saved on that basis -> ask once)",
+      );
+      expect(prompt).toContain(
+        "Ask required current/past pay and equity unless saved.",
+      );
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain(
+        "Pay: never convert net to gross or gross to net with an estimated multiplier. When no saved figure matches the field's tax basis, ask once. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
       );
       expect(prompt).toContain("midpoint");
     });
@@ -890,6 +957,85 @@ describe("createApplySystemPrompt", () => {
     for (const label of smallLabels) {
       expect(rendered).toContain(label);
     }
+  });
+
+  it("splits still-empty fields into required visible, optional visible and hidden", () => {
+    const control = (
+      index: number,
+      overrides: Partial<
+        Parameters<typeof buildApplyFormObservation>[0]["controls"][number]
+      >,
+    ) => ({
+      index,
+      tagName: "input",
+      inputType: "text",
+      role: "",
+      id: `f${index}`,
+      name: `f${index}`,
+      label: `Field ${index}`,
+      groupLabel: "",
+      placeholder: "",
+      autocomplete: "",
+      required: false,
+      invalid: false,
+      validationMessage: "",
+      disabled: false,
+      readOnly: false,
+      visible: true,
+      value: "",
+      checked: false,
+      multiple: false,
+      options: [],
+      selectedOptionLabel: "",
+      ...overrides,
+    });
+    const observe = (controls: ReturnType<typeof control>[]) =>
+      buildApplyFormObservation(
+        {
+          url: "https://apply.example.test/form",
+          title: "Apply",
+          bodyText: "Apply",
+          controls,
+          actions: [],
+          links: [],
+          headings: [],
+          clickables: [],
+          openedTabs: [],
+          loading: false,
+          validationErrors: [],
+          stepLabel: null,
+        },
+        "2026-12-04T10:00:00.000Z",
+      );
+    // Every required visible field is filled; what remains empty is optional
+    // or a hidden backing input.
+    const before = observe([
+      control(0, { required: true, value: "" }),
+      control(1, { required: false }),
+      control(2, { required: true, visible: false }),
+      control(3, { required: false, visible: false }),
+    ]);
+    const after = observe([
+      control(0, { required: true, value: "Robin" }),
+      control(1, { required: false }),
+      control(2, { required: true, visible: false }),
+      control(3, { required: false, visible: false }),
+    ]);
+    const view = applyObservationView(after);
+    expect(view.emptyFields).toBe(3);
+    expect(view.emptyCounts).toEqual({
+      requiredVisible: 0,
+      optionalVisible: 1,
+      hidden: 2,
+    });
+    const update = describeObservationUpdate(after, before);
+    expect(update).toContain(
+      "Page update: 4 field handles; still empty: 0 required visible, 1 optional visible, 2 hidden or off-screen.",
+    );
+    expect(update).not.toMatch(/\b3 still empty\b/u);
+    expect(
+      applyObservationView(before).emptyCounts.requiredVisible,
+    ).toBe(1);
   });
 
   it("extracts committed calling codes factually across phone widgets and ignores non-phone fields", () => {

@@ -1,6 +1,21 @@
-import type { ApplyAgentTiming, ModelTokenUsage } from "@nestor/contracts";
+import { createHash } from "node:crypto";
+import {
+  APPLY_REQUEST_TOOL_CALLS_RECORDED,
+  type ApplyAgentTiming,
+  type ModelTokenUsage,
+} from "@nestor/contracts";
+import type { AgentLoopTurnEvent } from "@nestor/agent-runtime";
 import type { LLMClient } from "../agent/contracts";
-import type { ApplyPageHands } from "./types";
+import { screenKey } from "./form-replay";
+import type { ApplyFormObservation, ApplyPageHands } from "./types";
+
+/** A short one-way fingerprint of the page address (no query) and step. */
+export function applyPageStepHash(observation: ApplyFormObservation): string {
+  return createHash("sha256")
+    .update(screenKey(observation))
+    .digest("hex")
+    .slice(0, 16);
+}
 
 let nextProfileId = 0;
 
@@ -51,6 +66,7 @@ export function createApplyTiming(now: () => Date) {
     requests: [],
   };
   let observationChars = 0;
+  let pageStepHash: string | undefined;
   const answerSources: Array<{
     storedFactFills: number;
     answersWaited: number;
@@ -93,6 +109,31 @@ export function createApplyTiming(now: () => Date) {
   return {
     setObservationChars: (chars: number) => {
       observationChars = chars;
+    },
+    setPage: (observation: ApplyFormObservation) => {
+      pageStepHash = applyPageStepHash(observation);
+    },
+    onTurnEvent: (event: AgentLoopTurnEvent) => {
+      const request = timing.requests.at(-1);
+      if (!request) return;
+      if (event.type === "reconnected") request.reconnected = true;
+      else if (event.type === "no_tool_reply") request.noToolReply = true;
+      else {
+        const names = (request.toolNames ??= []);
+        const statuses = (request.toolStatuses ??= []);
+        if (names.length < APPLY_REQUEST_TOOL_CALLS_RECORDED) {
+          names.push(event.toolName.slice(0, 100) || "unnamed");
+          statuses.push(event.status);
+        }
+        if (event.status === "not_attempted")
+          request.unattemptedCount = (request.unattemptedCount ?? 0) + 1;
+      }
+    },
+    /** Entries inside one batched call that never ran. */
+    onEntriesNotAttempted: (count: number) => {
+      const request = timing.requests.at(-1);
+      if (request && count > 0)
+        request.unattemptedCount = (request.unattemptedCount ?? 0) + count;
     },
     onStepAdvanced: () => {
       const request = timing.requests.at(-1);
@@ -245,6 +286,12 @@ export function createApplyTiming(now: () => Date) {
             answersWaited: 0,
             stepsAdvanced: 0,
             uploadsAttached: 0,
+            toolNames: [],
+            toolStatuses: [],
+            unattemptedCount: 0,
+            reconnected: false,
+            noToolReply: false,
+            ...(pageStepHash ? { pageStepHash } : {}),
           });
         } else timing.auxiliaryModelCalls += 1;
         const usage = timing.tokenUsage!;
@@ -392,9 +439,13 @@ export function createApplyTiming(now: () => Date) {
         uploadMs: timing.uploadMs + pendingMs("uploadMs"),
         // Record owning tool spans once, rather than their nested reads again.
         longestSteps: [...timing.longestSteps],
-        requests: timing.requests
-          .slice(0, 1000)
-          .map((request) => ({ ...request })),
+        requests: timing.requests.slice(0, 1000).map((request) => ({
+          ...request,
+          ...(request.toolNames ? { toolNames: [...request.toolNames] } : {}),
+          ...(request.toolStatuses
+            ? { toolStatuses: [...request.toolStatuses] }
+            : {}),
+        })),
       };
     },
   };

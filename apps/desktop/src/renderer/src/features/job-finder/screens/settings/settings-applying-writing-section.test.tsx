@@ -192,6 +192,16 @@ describe("SettingsApplyingWritingSection", () => {
     ).toBeNull();
   });
 
+  it("says self-identification comes only from saved answers and is declined without one", () => {
+    renderSection(vi.fn(() => Promise.resolve(true)));
+    expect(
+      screen.getByText(
+        'Voluntary gender, ethnicity, veteran and disability questions, answered only from your saved answers. A "No" counts as your answer too. Without a saved answer, Nestor picks "Prefer not to say" when a question is required and leaves optional ones blank.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/answered from your profile/u)).toBeNull();
+  });
+
   it("shows default per-employer pacing limit (3), edits on blur, and toggles Unlimited (null)", async () => {
     const onUpdateAiBehavior = vi
       .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()

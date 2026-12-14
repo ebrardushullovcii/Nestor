@@ -125,7 +125,7 @@ const declarationChoices: ReadonlyArray<{
     kind: "equal_opportunity_self_identification",
     label: "Self-identification",
     description:
-      "Voluntary gender, ethnicity, veteran and disability questions, answered from your profile.",
+      'Voluntary gender, ethnicity, veteran and disability questions, answered only from your saved answers. A "No" counts as your answer too. Without a saved answer, Nestor picks "Prefer not to say" when a question is required and leaves optional ones blank.',
   },
   {
     kind: "marketing_contact_consent",

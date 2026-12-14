@@ -483,7 +483,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
             eligibilityConflictConfirmation: {
               type: "object",
               description:
-                "Use ONLY when the Eligibility conflicts setting says ASK ONCE, you observed a genuine hard employer requirement (residence, work permit/authorization, or required spoken language) that conflicts with known applicant facts, AND the form still accepts honest, accurate answers. This field alone displays the choice to apply once, always apply to chosen jobs, or skip. Omit needsPerson and forPerson unless there is also a separate missing fact or on-site step. Never use for a low fit score, location ambiguity, or missing profile facts (put missing facts in forPerson).",
+                "Use ONLY when the Eligibility conflicts setting says ASK ONCE, you observed a genuine hard employer requirement (residence, work permit/authorization, or a required spoken language above the person's recorded proficiency; an unlisted language is unknown, so ask instead) that conflicts with known applicant facts, AND the form still accepts honest, accurate answers. This field alone displays the choice to apply once, always apply to chosen jobs, or skip. Omit needsPerson and forPerson unless there is also a separate missing fact or on-site step. Never use for a low fit score, location ambiguity, or missing profile facts (put missing facts in forPerson).",
               properties: {
                 kind: {
                   type: "string",
@@ -1045,19 +1045,19 @@ export const FILL_FIELDS_TOOL_DEFINITION = {
   function: {
     name: "fill_fields",
     description:
-      "Batch the visible step in one call. Keep correct committed answers and uploads. For each change pass tool, ref and only the relevant arguments. Use text for type, option for select, checked for set_checkbox, documentId for upload and reason for click. On each answer taken from a stored fact include its exact storedFactId. Omit unused properties. Use thenContinue for Continue or Next when no required answer is missing. Fields execute in the supplied order; clicks, uploads and writes to the same field or choice group retain their order. Click may dismiss a cookie banner or add a required history row on this step; use handles already observed and read the returned page for newly revealed handles. Choose a radio with set_checkbox on its option's ref. A planned field the page redraws is followed to its new ref; the batch stops when a planned ref's field is no longer on the page or when an upload fails or is rejected or cleared by the site. A failed or site-rejected upload halts remaining batch entries (suppressing trailing actions such as thenContinue and finishWhenReady) and returns a fresh page read; independent ordinary field errors still return as facts and continue. Ordinary upload buttons changing after a successful upload or a chore click revealing a row on this same page do not stop planned entries. Omit thenContinue when a question needs the person; fill everything else, then finish once. Never use this tool to send. Validation errors or an unchanged step are reported with one fresh page observation.",
+      "Batch the visible step in one call. Keep correct committed answers and uploads. For each change pass tool, ref and only the relevant arguments. Use text for type, option for select, checked for set_checkbox, documentId for upload and reason for click. On each answer taken from a stored fact include its exact storedFactId. Omit unused properties. Use thenContinue for Continue or Next when no required answer is missing. Fields execute in the supplied order; clicks, uploads and writes to the same field or choice group retain their order. Click may dismiss a cookie banner or add a required history row on this step; use handles already observed and read the returned page for newly revealed handles. Choose a radio with set_checkbox on its option's ref. A planned field the page redraws is followed to its new ref; the batch stops when a planned ref's field is no longer on the page or when an upload fails or is rejected or cleared by the site. A failed or site-rejected upload halts remaining batch entries (suppressing trailing actions such as thenContinue and finishWhenReady) and returns a fresh page read; other entries still run after an ordinary failed entry, but any failed entry leaves Continue unpressed (reported as \"Continue not pressed: entry N failed.\") and keeps finishWhenReady from finishing, with a one-line reason naming the failed entry or new validation errors. Ordinary upload buttons changing after a successful upload or a chore click revealing a row on this same page do not stop planned entries. Omit thenContinue when a question needs the person; fill everything else, then finish once. Never use this tool to send. Validation errors or an unchanged step are reported with one fresh page observation.",
     parameters: {
       type: "object",
       properties: {
         thenContinue: {
           type: "string",
           description:
-            "Optional ref of this step’s Continue or Next control. Omit or leave blank to stay on this page. Use a ref only when every required field is answered.",
+            "Optional ref of this step’s Continue or Next control. Omit or leave blank to stay on this page. Use a ref only when every required field is answered. It is pressed only after every entry in the batch went through.",
         },
         finishWhenReady: {
           type: "boolean",
           description:
-            "On the final page under Fill in for me, finish after a successful batch; never presses Send. A failed action or new site validation error returns the page so you can correct it. Under Send for me, follow the submit_application instruction instead.",
+            "On the final page under Fill in for me, finish after a successful batch; never presses Send. A failed entry or new site validation error returns the page, with a line saying which entry failed or which validation errors appeared, so you can correct it. Under Send for me, follow the submit_application instruction instead.",
         },
         fields: {
           type: "array",

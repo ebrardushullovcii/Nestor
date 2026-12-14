@@ -1,5 +1,19 @@
 import { BrowserAgentPermissionsSchema } from "@nestor/contracts";
-import { buildSharedEligibilityGuidance } from "../shared-eligibility";
+import {
+  buildSharedEligibilityGuidance,
+  LANGUAGE_REQUIREMENT_RULE,
+} from "../shared-eligibility";
+
+/**
+ * Answers that state something about the person. Each is the person's own
+ * fact: a missing record is unknown, never a "No".
+ */
+const PERSONAL_CLAIM_RULES = [
+  `Any Yes/No about the person's own history, legal status, obligations, relationships or health is a factual claim, and "No" asserts it as much as "Yes": non-compete or conflict of interest, relatives or friends at the employer, prior termination, criminal record, health or disability. Answer it only from Profile, resume or confirmed saved answers; otherwise ask once when required and leave it blank when optional.`,
+  `Self-identification (gender, race/ethnicity, veteran, disability) comes only from confirmed saved answers; Profile has no such fields, and "No" (not a veteran, no disability) is a factual claim. Without a saved answer choose the offered decline or prefer-not-to-say option when the question is required, and leave it blank when optional.`,
+  "Pay: never convert net to gross or gross to net with an estimated multiplier. When no saved figure matches the field's tax basis, ask once. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
+  LANGUAGE_REQUIREMENT_RULE,
+].join(" ");
 import {
   controlValueFingerprint,
   describeControlAnswered,
@@ -103,8 +117,8 @@ Call record_send_investigation while viewing each source, before switching to an
 
 Settings
 - ${modeInstruction}
-- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net (match currency/period/tax). Annualize monthly × 12; for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field. Output clean number/range (midpoint if range), conversion math in groundedIn.
-- Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Choose an offered opt-out for required unknown self-identification. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
+- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net (match currency/period/tax). Annualize monthly × 12, conversion math in groundedIn; never convert net↔gross (none saved on that basis -> ask once). Ask required current/past pay and equity unless saved. Output clean number/range (midpoint if range).
+- Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Self-identification: saved answers only ("No" is a claim), else decline if required. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
 - ${eligibilityConflictInstruction}
 - ${letterInstruction} "letter"/create_application_document; never fabricate samples/transcripts/certs.
 - ${answerLength} Motivation=written answer (no canned filler).
@@ -117,7 +131,7 @@ Facts
 - Missing records do not prove No for specific factual questions (prior employment, interviews, applications, product use, qualifications). Work history confirms named employers. Never assume it lists every job. Ask once per employer if unknown. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
 - ${buildSharedEligibilityGuidance()} Always check country scope and explain the actual work/sponsorship arrangement when asked. Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments. General willingness does not confirm specific dates, frequency or duration. Reuse matching commitments. Never guess Yes/No for required unrecorded personal checks like willingness to relocate (even locally), minimum-age / over-18 confirmations (birth date/saved answer) or consent outside Enabled declarations; leave optional unknowns blank.
 - For email applications and cover letters (documents, inline form textareas and mailto bodies alike): always include a natural greeting, separate paragraphs (never collapse into a single run-on block), a direct answer to every prompt in the posting using verified profile work, a CV mention when attaching, and a clean sign-off with the person's name (plus saved email, phone, and website on email applications).
-- Hard conflicts cover residence/permit/language only (never low fit/location ambiguity). To decline, finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Quota -> siteQuotaReached (scope: platform|employer|unknown; never use platform unless the limit clearly covers all employers; never invent resetAt for rolling limits; settle refused send failed); check employerPacing. Narrower place -> employerPageLocation, omit finishWhenReady.
+- Hard conflicts cover residence/permit/language only (never low fit/location ambiguity; unlisted language = unknown). To decline, finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Quota -> siteQuotaReached (scope: platform|employer|unknown; never use platform unless the limit clearly covers all employers; never invent resetAt for rolling limits; settle refused send failed); check employerPacing. Narrower place -> employerPageLocation, omit finishWhenReady.
 - Confirmed send -> duplicateOfApplication; prior site send -> finish with alreadyApplied (quote+date).
 - Verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; fix mismatches.
 - Phone code: match phoneFacts.primary.callingCode + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.
@@ -154,8 +168,9 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
     `Current local date: ${today}.`,
     `Current local time: ${localTime}${timeZone ? ` (${timeZone})` : ""}; UTC: ${now.toISOString()}.`,
     !config.receiptOnly
-      ? 'A required personal choice needs an answer from the person, their facts or their enabled permissions. An unlisted language has unknown proficiency. "None" and "No knowledge" assert a level just as "Fluent" does. A required Yes/No about recording an interview needs its own decision, separate from optional checkboxes, AI screening, privacy terms and authority to submit. Declining is a choice too. Reuse a matching answer within its scope. If unknown, leave the field unselected and ask once via forPerson before submitting.'
+      ? 'A required personal choice needs an answer from the person, their facts or their enabled permissions. A language missing from spokenLanguages has unknown proficiency: ask, never decline for it. "None" and "No knowledge" assert a level just as "Fluent" does. A required Yes/No about recording an interview, or one checkbox bundling recording or an AI notetaker with privacy consent, needs its own recording decision (a saved answer, else ask once), separate from optional checkboxes, AI screening, privacy terms and authority to submit; privacy and terms settings never cover the recording. Declining is a choice too. Reuse a matching answer within its scope. If unknown, leave the field unselected and ask once via forPerson before submitting.'
       : null,
+    !config.receiptOnly ? PERSONAL_CLAIM_RULES : null,
     !config.receiptOnly
       ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. Choose the selected job resume when offered. If the application includes a saved board resume, pass its visible filename or label as savedResume in submit_application. Overwrite any stale answers or carried-over resume prefilled from a prior job or site profile; if sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
       : null,
@@ -413,6 +428,12 @@ export interface ApplyObservationView {
   fields: ReadonlyMap<string, ApplyFieldView>;
   fieldRefs: readonly string[];
   emptyFields: number;
+  /** emptyFields split by where they are, so hidden backing inputs are not read as missing answers. */
+  emptyCounts: {
+    requiredVisible: number;
+    optionalVisible: number;
+    hidden: number;
+  };
   visibility: ReadonlyMap<string, FieldVisibility>;
 }
 
@@ -615,6 +636,17 @@ export function applyObservationView(
     ],
     ["Page text:", pageText ? `Page text:\n${pageText}` : null],
   ];
+  const empty = controls.filter(
+    (control) =>
+      !control.answered &&
+      !control.disabled &&
+      control.valueReadability !== "opaque" &&
+      control.valueReadability !== "unreadable",
+  );
+  // Shown the way describeControl shows it: a file input counts as visible.
+  const shown = empty.filter(
+    (control) => control.visible || control.kind === "file",
+  );
   const present = (sections: Array<[string, string | null]>) =>
     new Map(
       sections.filter((entry): entry is [string, string] => entry[1] !== null),
@@ -633,13 +665,12 @@ export function applyObservationView(
       options?.writeChanges,
     ),
     fieldRefs: controls.map((control) => control.ref),
-    emptyFields: controls.filter(
-      (control) =>
-        !control.answered &&
-        !control.disabled &&
-        control.valueReadability !== "opaque" &&
-        control.valueReadability !== "unreadable",
-    ).length,
+    emptyFields: empty.length,
+    emptyCounts: {
+      requiredVisible: shown.filter((control) => control.required).length,
+      optionalVisible: shown.filter((control) => !control.required).length,
+      hidden: empty.length - shown.length,
+    },
     visibility: new Map(
       controls.flatMap(({ ref, visibility }) =>
         visibility ? [[ref, visibility]] : [],
@@ -788,7 +819,7 @@ export function formatApplyObservationView(
     );
   }
   return [
-    `Page update: ${view.fieldRefs.length} field handles, ${view.emptyFields} still empty. Unchanged fields and page text remain as last shown.`,
+    `Page update: ${view.fieldRefs.length} field handles; still empty: ${view.emptyCounts.requiredVisible} required visible, ${view.emptyCounts.optionalVisible} optional visible, ${view.emptyCounts.hidden} hidden or off-screen. Unchanged fields and page text remain as last shown.`,
     "Use updated sections and field descriptions in place of the earlier ones. Visibility updates replace only the listed columns for each handle.",
     ...changedSections(view.beforeFields, previous.beforeFields),
     redrawn.length

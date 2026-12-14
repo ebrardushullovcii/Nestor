@@ -261,8 +261,15 @@ test("Apply sees permit limits alongside scoped, dated updates to those limits",
   expect(facts.eligibilityInterpretation).not.toContain(
     "Reusable answers cannot override permit conditions",
   );
-  expect(applicationOwnerFacts(sources)).not.toHaveProperty(
-    "eligibilityInterpretation",
+  // Without limited permits the sponsorship reading against
+  // authorizedWorkCountries is still given; only the permit text is left out.
+  const general = applicationOwnerFacts(sources).eligibilityInterpretation;
+  expect(general).toContain(
+    "requiresVisaSponsorship is about work outside authorizedWorkCountries. In a country listed in authorizedWorkCountries the person can work without sponsorship",
+  );
+  expect(general).not.toContain("Limited permissions");
+  expect(facts.eligibilityInterpretation).toContain(
+    "requiresVisaSponsorship is about work outside authorizedWorkCountries",
   );
 });
 

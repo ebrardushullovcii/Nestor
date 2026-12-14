@@ -1753,6 +1753,7 @@ async function runApplyAgentPrivate(
     receipts.observe(next);
     reconcileReview(next);
     timingRecord.setObservationChars(describeObservation(next).length);
+    timingRecord.setPage(next);
   };
   const reconcileReview = (
     next: ApplyFormObservation,
@@ -4675,6 +4676,18 @@ async function runApplyAgentPrivate(
         ];
         const lines: string[] = [];
         let entryFailed = false;
+        // 1-based entries that failed; trailing Continue and finish wait on them.
+        const failedEntries: number[] = [];
+        const markFailed = (entry: number) => {
+          entryFailed = true;
+          if (!failedEntries.includes(entry)) failedEntries.push(entry);
+        };
+        const entryList = (entries: readonly number[]) =>
+          entries.length === 1
+            ? `entry ${entries[0]}`
+            : `entries ${entries.slice(0, -1).join(", ")} and ${entries.at(-1)}`;
+        const finishNotHonored = (why: string) =>
+          parsed.finishWhenReady ? [`finishWhenReady not honored: ${why}`] : [];
         const refs = (observation: ApplyFormObservation | null) =>
           new Set(
             observation
@@ -4727,17 +4740,33 @@ async function runApplyAgentPrivate(
             was.length === now.length ? now[was.indexOf(control)] : undefined;
           return match && match.ref !== ref ? match.ref : null;
         };
-        const notAttempted = (from: number, reason: string) =>
-          steps
+        const notAttempted = (from: number, reason: string) => {
+          const skipped = steps
             .slice(from)
             .map(
               (entry, index) =>
                 `${from + index + 1}. ${entry.tool}${"ref" in entry ? ` ${entry.ref}` : ""}: not attempted (${reason}).`,
             );
+          timingRecord.onEntriesNotAttempted(skipped.length);
+          return skipped;
+        };
         let pageFresh = false;
         for (const [index, entry] of steps.entries()) {
           let step = entry;
           context.signal?.throwIfAborted();
+          // Continue/Next only follows a batch whose every entry went through,
+          // the same rule a failed upload already applies.
+          if (
+            parsed.thenContinue &&
+            index === steps.length - 1 &&
+            failedEntries.length
+          ) {
+            lines.push(
+              `${index + 1}. click ${parsed.thenContinue}: not attempted. Continue not pressed: ${entryList(failedEntries)} failed.`,
+            );
+            timingRecord.onEntriesNotAttempted(1);
+            break;
+          }
           const plannedRef = "ref" in step ? step.ref : undefined;
           const moved =
             plannedRef && planned.has(plannedRef) && !refs(page).has(plannedRef)
@@ -4751,7 +4780,12 @@ async function runApplyAgentPrivate(
             !refs(page).has(step.ref)
           ) {
             const reason = `planned ref ${step.ref} is stale or missing; observe again`;
-            lines.push(...notAttempted(index, reason));
+            lines.push(
+              ...notAttempted(index, reason),
+              ...finishNotHonored(
+                `entry ${index + 1}'s field is no longer on the page.`,
+              ),
+            );
             traceOurs("browser-agent/fill_fields", "blocked", reason);
             return {
               kind: "ok",
@@ -4826,7 +4860,7 @@ async function runApplyAgentPrivate(
               return result;
             }
             const ref = "ref" in step ? step.ref : undefined;
-            entryFailed ||= result.status === "failed";
+            if (result.status === "failed") markFailed(index + 1);
             lines.push(
               `${index + 1}. ${step.tool}${ref ? ` ${ref}` : ""}${plannedRef && ref && plannedRef !== ref ? ` (planned as ${plannedRef}; the page redrew that field)` : ""}: ${result.content}`,
             );
@@ -4834,12 +4868,18 @@ async function runApplyAgentPrivate(
               step.tool === "upload" &&
               (uploadSiteRejected || result.status === "failed")
             ) {
-              entryFailed = true;
+              markFailed(index + 1);
               if (index + 1 < steps.length) {
                 const reason = uploadSiteRejected
                   ? "the site rejected or cleared the upload; inspect the updated page before continuing"
                   : "the upload failed; inspect the updated page before continuing";
-                lines.push(...notAttempted(index + 1, reason));
+                lines.push(
+                  ...notAttempted(index + 1, reason),
+                  ...(parsed.thenContinue
+                    ? [`Continue not pressed: entry ${index + 1} failed.`]
+                    : []),
+                  ...finishNotHonored(`entry ${index + 1} (upload) failed.`),
+                );
                 return {
                   kind: "ok",
                   status: "failed",
@@ -4850,7 +4890,7 @@ async function runApplyAgentPrivate(
             }
           } catch (error) {
             context.signal?.throwIfAborted();
-            entryFailed = true;
+            markFailed(index + 1);
             lines.push(
               `${index + 1}. ${step.tool}: failed (${describeBrowserError(error, "The browser action failed.")}).`,
             );
@@ -4868,7 +4908,13 @@ async function runApplyAgentPrivate(
             if (step.tool === "upload" && index + 1 < steps.length) {
               const reason =
                 "the upload failed; inspect the updated page before continuing";
-              lines.push(...notAttempted(index + 1, reason));
+              lines.push(
+                ...notAttempted(index + 1, reason),
+                ...(parsed.thenContinue
+                  ? [`Continue not pressed: entry ${index + 1} failed.`]
+                  : []),
+                ...finishNotHonored(`entry ${index + 1} (upload) failed.`),
+              );
               return {
                 kind: "ok",
                 status: "failed",
@@ -4878,21 +4924,43 @@ async function runApplyAgentPrivate(
             }
           }
         }
-        const validationAppeared =
-          page?.validationErrors.some(
+        const newValidationErrors = [
+          ...(page?.validationErrors.filter(
             (error) => !plannedPage?.validationErrors.includes(error),
-          ) ||
-          page?.controls.some(
-            (control) =>
-              control.visible &&
-              control.invalid &&
-              !plannedPage?.controls.some(
-                (prior) =>
-                  prior.ref === control.ref &&
-                  prior.visible &&
-                  prior.invalid &&
-                  prior.validationMessage === control.validationMessage,
-              ),
+          ) ?? []),
+          ...(page?.controls
+            .filter(
+              (control) =>
+                control.visible &&
+                control.invalid &&
+                !plannedPage?.controls.some(
+                  (prior) =>
+                    prior.ref === control.ref &&
+                    prior.visible &&
+                    prior.invalid &&
+                    prior.validationMessage === control.validationMessage,
+                ),
+            )
+            .map(
+              (control) =>
+                `${control.ref} ${control.label.trim() || "(no label)"}: ${control.validationMessage.trim() || "invalid"}`,
+            ) ?? []),
+        ];
+        const validationAppeared = newValidationErrors.length > 0;
+        if (parsed.finishWhenReady && (entryFailed || validationAppeared))
+          lines.push(
+            ...finishNotHonored(
+              `${[
+                failedEntries.length
+                  ? `${entryList(failedEntries)} failed`
+                  : null,
+                validationAppeared
+                  ? `new validation errors appeared: ${newValidationErrors.map((error) => JSON.stringify(error)).join(", ")}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join("; ")}.`,
+            ),
           );
         if (parsed.finishWhenReady && !entryFailed && !validationAppeared) {
           const result = finish("The model finished filling this form.");
@@ -5605,6 +5673,7 @@ async function runApplyAgentPrivate(
         (input.modelContextWindowTokens ?? 64000) * 3.6 * 0.8,
       ),
       onToolTiming: timingRecord.onToolTiming,
+      onTurnEvent: timingRecord.onTurnEvent,
       ...(input.onProgress
         ? {
             onStep: (progress) =>

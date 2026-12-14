@@ -148,7 +148,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
-import { accumulateApplyUsage } from "./apply-usage";
+import { accumulateApplyUsage, stampApplyTimingAttempt } from "./apply-usage";
 import {
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
@@ -4690,6 +4690,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         : sanitizedResult.checkpoints;
     const finalWorkExecution = {
       ...sanitizedResult,
+      ...(sanitizedResult.agentTiming
+        ? {
+            agentTiming: stampApplyTimingAttempt(
+              sanitizedResult.agentTiming,
+              finalUsageTotals.preparationAttempts,
+            ),
+          }
+        : {}),
       checkpoints: finalWorkCheckpoints,
       ...(effectiveSubmitted
         ? {

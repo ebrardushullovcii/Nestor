@@ -644,7 +644,20 @@ test("fill_fields description matches upload-halt and ordinary-field-continuatio
   expect(description).toContain("thenContinue");
   expect(description).toContain("finishWhenReady");
   expect(description).toContain("returns a fresh page read");
-  expect(description).toContain("independent ordinary field errors");
+  expect(description).toContain(
+    "other entries still run after an ordinary failed entry",
+  );
+  expect(description).toContain(
+    'any failed entry leaves Continue unpressed (reported as "Continue not pressed: entry N failed.")',
+  );
+  expect(description).toContain(
+    "keeps finishWhenReady from finishing, with a one-line reason naming the failed entry or new validation errors",
+  );
+  const properties = FILL_FIELDS_TOOL_DEFINITION.function.parameters
+    .properties as Record<string, { description?: string }>;
+  expect(properties.thenContinue?.description).toContain(
+    "pressed only after every entry in the batch went through",
+  );
 });
 
 test("finish forPerson description clarifies non-own_browser cards have no answer sheet", () => {

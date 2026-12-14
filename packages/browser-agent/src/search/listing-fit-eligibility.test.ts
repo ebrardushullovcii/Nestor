@@ -4,6 +4,7 @@ import type { LLMClient } from "../agent/contracts";
 import { createApplySystemPrompt } from "../apply/apply-prompts";
 import {
   buildSharedEligibilityGuidance,
+  LANGUAGE_REQUIREMENT_RULE,
   SHARED_WORK_ELIGIBILITY_RULES,
 } from "../shared-eligibility";
 import { createJobSearchPrompts } from "./job-search-prompts";
@@ -516,10 +517,16 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "Keep genuine worldwide or regional remote work covering home and eligible B2B/contractor work competitive",
   );
   expect(messages[0].content).toContain(
-    "treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–39 (Poor / Blocker), naming the language conflict in why and w.",
+    "is below the required level, treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–39 (Poor / Blocker), naming the language conflict in why and w.",
   );
+  // An unlisted language is unknown, never a blocker: the same rule Apply gets.
+  expect(messages[0].content).toContain(LANGUAGE_REQUIREMENT_RULE);
   expect(messages[0].content).toContain(
-    "If the profile and resume record no language proficiency at all, keep language fit unknown rather than assigning a conflict.",
+    "When a required working language is missing from spokenLanguages and the resume, keep that requirement unknown, name it in why, and weigh it as an open question, never as a blocker.",
+  );
+  expect(messages[0].content).not.toContain("non-profile language conflict");
+  expect(messages[0].content).toContain(
+    "mandatory language required above the person's recorded proficiency",
   );
   expect(messages[0].content).toContain("undisclosed pay carries no deduction");
   expect(messages[0].content).toContain(

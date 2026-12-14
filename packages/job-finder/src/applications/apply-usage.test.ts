@@ -1,6 +1,9 @@
 import { expect, test } from "vitest";
-import { ApplicationApplyUsageTotalsSchema } from "@nestor/contracts";
-import { accumulateApplyUsage } from "./apply-usage";
+import {
+  ApplicationApplyUsageTotalsSchema,
+  ApplyAgentTimingSchema,
+} from "@nestor/contracts";
+import { accumulateApplyUsage, stampApplyTimingAttempt } from "./apply-usage";
 
 test("resumed preparations retain estimates separately from provider totals and old rows still load", () => {
   const before = ApplicationApplyUsageTotalsSchema.parse({
@@ -125,4 +128,56 @@ test("mid-fill restart recovery preserves interrupted attempt-1 calls and tokens
     reasoningTokens: 6_500,
     preparationAttempts: 2,
   });
+});
+
+test("a resumed run's timing names its preparation attempt beside its own calls", () => {
+  const timing = ApplyAgentTimingSchema.parse({
+    totalMs: 10,
+    modelMs: 5,
+    modelTurns: 2,
+    auxiliaryModelMs: 0,
+    auxiliaryModelCalls: 0,
+    toolMs: 5,
+    pageReadMs: 1,
+    pageReads: 1,
+    writeMs: 1,
+    uploadMs: 0,
+    longestSteps: [],
+    requests: [
+      { turn: 1, historyChars: 10, observationChars: 5 },
+      { turn: 2, historyChars: 20, observationChars: 5 },
+    ],
+  });
+  const totals = accumulateApplyUsage(
+    {
+      applyUsageTotals: ApplicationApplyUsageTotalsSchema.parse({
+        calls: 9,
+        unreportedCalls: 0,
+        inputTokens: 1,
+        outputTokens: 1,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        preparationAttempts: 2,
+      }),
+    },
+    {
+      calls: 2,
+      unreportedCalls: 0,
+      inputTokens: 1,
+      outputTokens: 1,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+    },
+  );
+  expect(totals.preparationAttempts).toBe(3);
+  expect(totals.calls).toBe(11);
+  const stamped = stampApplyTimingAttempt(timing, totals.preparationAttempts);
+  expect(stamped.preparationAttempts).toBe(3);
+  expect(stamped.requests.map((request) => request.attemptIndex)).toEqual([
+    3, 3,
+  ]);
+  // This run's two calls stay its own; the cumulative 11 is separate.
+  expect(stamped.modelTurns).toBe(2);
+  expect(ApplyAgentTimingSchema.parse(stamped)).toEqual(stamped);
+  expect(timing.requests[0]).not.toHaveProperty("attemptIndex");
 });

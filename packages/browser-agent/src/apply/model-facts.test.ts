@@ -1036,6 +1036,7 @@ describe("model-facts proof-bank employer provenance", () => {
     ).toEqual({
       id: "profile.applicationFacts.standingFacts.0",
       at: "/applicationFacts/standingFacts/0",
+      label: "your standing application facts",
     });
     expect(longOwner.applicationFacts.standingFacts[0]).toBe(
       longStanding.trim(),
@@ -1048,9 +1049,72 @@ describe("model-facts proof-bank employer provenance", () => {
     ).toEqual({
       id: "profile.workEligibility.workAuthorizationInOwnWords",
       at: "/workEligibility/workAuthorizationInOwnWords",
+      label: "your work authorization",
     });
     expect(longOwner.workEligibility.workAuthorizationInOwnWords).toBe(
       longWorkAuth.trim(),
+    );
+  });
+
+  it("keeps each stored fact's meaning and scope beside its value in the catalog", () => {
+    const sources = makeSources([]);
+    sources.profile = CandidateProfileSchema.parse({
+      ...sources.profile,
+      workEligibility: {
+        authorizedWorkCountries: ["Kosovo"],
+        requiresVisaSponsorship: true,
+        willingToRelocate: true,
+        preferredRelocationRegions: ["Berlin"],
+        remoteEligible: true,
+      },
+    });
+    const messages = applicationModelFactsMessages(sources, false);
+    const owner = JSON.parse(
+      messages.owner.slice(messages.owner.indexOf("{")),
+    ) as {
+      eligibilityInterpretation: string;
+      storedFactCatalog: Array<{
+        id: string;
+        value?: string;
+        at?: string;
+        label: string;
+        scope?: string;
+      }>;
+    };
+    const entry = (id: string) =>
+      owner.storedFactCatalog.find((fact) => fact.id === id);
+
+    expect(entry("profile.workEligibility.requiresVisaSponsorship")).toEqual({
+      id: "profile.workEligibility.requiresVisaSponsorship",
+      value: "Yes",
+      label: "whether you require visa sponsorship",
+      scope:
+        "Applies to work in a country outside workEligibility.authorizedWorkCountries. In a listed country the person can work without sponsorship; a limitedWorkPermissions entry or workAuthorizationInOwnWords statement for a country governs that country.",
+    });
+    const relocation = entry("profile.workEligibility.willingToRelocate");
+    expect(relocation).toMatchObject({
+      value: "Yes",
+      label:
+        "whether you are willing to relocate within your chosen destinations",
+    });
+    expect(relocation?.scope).toContain(
+      "Covers only the places in workEligibility.preferredRelocationRegions",
+    );
+    expect(entry("profile.workEligibility.remoteEligible")?.scope).toContain(
+      "not permission to work from or in other countries",
+    );
+    // Every catalog entry says what it is.
+    for (const fact of owner.storedFactCatalog)
+      expect(fact.label.length).toBeGreaterThan(0);
+    // The sponsorship reading is given even without limited permits.
+    expect(owner.eligibilityInterpretation).toContain(
+      "requiresVisaSponsorship is about work outside authorizedWorkCountries",
+    );
+    expect(owner.eligibilityInterpretation).not.toContain(
+      "Limited permissions",
+    );
+    expect(messages.owner).toContain(
+      "label says what each fact is; scope, when present, says where it holds",
     );
   });
 });

@@ -264,12 +264,14 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     workEligibility: workEligibilityForModel(profile.workEligibility),
     savedAnswerGuidance:
       "Only confirmed answers are evidence. Respect the recorded application, site and hiring country. Site answers belong only to that origin. A global answer with a country applies across employers and sites in that country only. Compare savedAt within the applicable scope, including later edits. A past answer for one role does not establish permission for another.",
-    ...(profile.workEligibility.limitedWorkPermissions?.length
-      ? {
-          eligibilityInterpretation:
+    eligibilityInterpretation: [
+      "requiresVisaSponsorship is about work outside authorizedWorkCountries. In a country listed in authorizedWorkCountries the person can work without sponsorship, so a sponsorship question for that country is answered No. For any other country use requiresVisaSponsorship, a newer confirmed saved answer within its scope or workAuthorizationInOwnWords; ask the person if none settles it.",
+      ...(profile.workEligibility.limitedWorkPermissions?.length
+        ? [
             "Limited permissions establish present authorization only within their country and stated conditions. requiresFutureSponsorship describes future work, not a blanket answer for this application. Compare the job type, hours and dates with the permit. Use a newer confirmed answer that explicitly updates a condition within its scope, comparing savedAt for applicable answers. A general answer does not lift a specific limit. Ask the person only if authorization or sponsorship remains unresolved.",
-        }
-      : {}),
+          ]
+        : []),
+    ].join(" "),
     spokenLanguages: profile.spokenLanguages,
     skills: profile.skills,
     skillGroups: profile.skillGroups,
@@ -390,7 +392,17 @@ interface StoredFact {
   sourceKind: ApplyAnswer["sourceKind"];
   sourceId: string;
   provenanceLabel: string;
+  /** Where the fact holds, for the model; the person reads provenanceLabel. */
+  scope?: string;
 }
+
+/** Sponsorship is read against the countries the person may already work in. */
+const SPONSORSHIP_SCOPE =
+  "Applies to work in a country outside workEligibility.authorizedWorkCountries. In a listed country the person can work without sponsorship; a limitedWorkPermissions entry or workAuthorizationInOwnWords statement for a country governs that country.";
+const RELOCATION_SCOPE =
+  "Covers only the places in workEligibility.preferredRelocationRegions when that list is non-empty. General willingness does not confirm a specific date, cost arrangement or other place.";
+const REMOTE_SCOPE =
+  "Remote work from the country the person lives in for an employer elsewhere; not permission to work from or in other countries.";
 
 export function storedFacts(
   sources: ApplyAnswerSources,
@@ -404,10 +416,17 @@ export function storedFacts(
     sourceId: string,
     provenanceLabel: string,
     sourceKind: ApplyAnswer["sourceKind"] = "profile",
+    scope?: string,
   ) => {
     const trimmed = value?.trim();
     if (trimmed) {
-      facts.push({ value: trimmed, sourceKind, sourceId, provenanceLabel });
+      facts.push({
+        value: trimmed,
+        sourceKind,
+        sourceId,
+        provenanceLabel,
+        ...(scope ? { scope } : {}),
+      });
     }
   };
   const addRecord = (value: unknown, sourceId: string, label: string): void => {
@@ -554,6 +573,8 @@ export function storedFacts(
       profile.workEligibility.requiresVisaSponsorship ? "Yes" : "No",
       "profile.workEligibility.requiresVisaSponsorship",
       "whether you require visa sponsorship",
+      "profile",
+      SPONSORSHIP_SCOPE,
     );
   }
   if (profile.workEligibility.willingToRelocate !== null) {
@@ -561,6 +582,8 @@ export function storedFacts(
       profile.workEligibility.willingToRelocate ? "Yes" : "No",
       "profile.workEligibility.willingToRelocate",
       "whether you are willing to relocate within your chosen destinations",
+      "profile",
+      RELOCATION_SCOPE,
     );
   }
   if (profile.workEligibility.willingToTravel !== null) {
@@ -575,6 +598,8 @@ export function storedFacts(
       profile.workEligibility.remoteEligible ? "Yes" : "No",
       "profile.workEligibility.remoteEligible",
       "whether you can work remotely from home",
+      "profile",
+      REMOTE_SCOPE,
     );
   }
   if (profile.workEligibility.noticePeriodDays !== null) {
