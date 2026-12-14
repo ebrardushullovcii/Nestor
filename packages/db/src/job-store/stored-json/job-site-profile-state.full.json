@@ -1,0 +1,21 @@
+{
+  "status": "finished",
+  "startedAt": "2026-12-14T00:00:00.000Z",
+  "reportedAt": "2026-12-14T00:00:15.000Z",
+  "reportedDuring": "setup",
+  "intendedEmail": "candidate@example.test",
+  "reviewedAt": "2026-12-14T00:01:00.000Z",
+  "creationReportedAt": "2026-12-14T00:00:15.000Z",
+  "originalFileName": "sample.pdf",
+  "report": {
+    "account": "created",
+    "profile": "partial",
+    "resume": "uploaded",
+    "summary": "The account and résumé are saved. The phone number needs verification.",
+    "updatedFields": ["Name", "Skills"],
+    "remaining": ["Phone verification"],
+    "personStep": "Verify your phone number.",
+    "profileUrl": "https://board.example.test/profile"
+  },
+  "error": null
+}
