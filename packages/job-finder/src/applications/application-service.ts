@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
 import { recordEmployerPageLocation } from "../job-search/employer-page-location";
 import {
@@ -7277,9 +7278,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                               "No send with that call ID belongs to this application. Read the send ledger facts.",
                           };
                         }
+                        // The final report can repeat the receipt tool's
+                        // finding. Coalesce only a repeat from this check.
+                        // A later investigation still gets its own record.
+                        const prior = previous.evidence[0];
+                        const sameFinding =
+                          checkedReceipts.get(previous.idempotencyKey)?.id === previous.id &&
+                          previous.outcome === outcome &&
+                          prior?.summary === sanitizedEvidence &&
+                          isDeepStrictEqual(prior.destination, destinationRecord) &&
+                          isDeepStrictEqual(prior.receiptCheck, evidenceEntry.receiptCheck);
                         if (
-                          previous.outcome === "submitted" &&
-                          outcome === "submitted"
+                          (previous.outcome === "submitted" && outcome === "submitted") ||
+                          sameFinding
                         ) {
                           retainCheckedReceipt(previous);
                           checkedSummary =
@@ -7289,7 +7300,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           return {
                             recorded: true,
                             sendCallId: previous.idempotencyKey,
-                            content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
+                            content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.${noteReschedule()}`,
                           };
                         }
                         const baseOutcomeId = previous.id.replace(

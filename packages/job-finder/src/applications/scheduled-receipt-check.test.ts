@@ -506,6 +506,52 @@ describe("model-scheduled automatic receipt checks", () => {
     });
   });
 
+  it("keeps one record for a repeated non-delivery report but retains new evidence", async () => {
+    let sendCallId = "";
+    const recorded: boolean[] = [];
+    const h = await createHarness({
+      handler: async (input, prep) => {
+        const pageUrl = input.job.applicationUrl ?? "https://replica-1.example.test/jobs/1";
+        if (input.submitAuthorized) {
+          const sent = await prep.submitApplication?.({
+            actionRef: "a0",
+            actionLabel: "Send application",
+          });
+          sendCallId = sent!.sendCallId!;
+          await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "uncertain",
+            evidence: "Release pending.",
+            pageUrl,
+            receiptCheck: { checkAt: new Date(Date.now() + 100).toISOString() },
+          });
+          return readyResult(pageUrl, "Scheduled");
+        }
+        const evidence = "The employer reports no application was received.";
+        for (const summary of [evidence, evidence, "The portal also shows an unsent draft."]) {
+          const result = await prep.recordSendOutcome?.({
+            sendCallId,
+            outcome: "failed",
+            evidence: summary,
+            pageUrl,
+          });
+          recorded.push(result?.recorded === true);
+        }
+        return readyResult(pageUrl, "No receipt");
+      },
+    });
+    await h.service.start();
+    h.applications.applyJobs({ selection: { ids: h.ids } }, "autonomous_submit");
+    await vi.waitFor(() => expect(recorded).toEqual([true, true, true]));
+    const row = h.applications.forJobs(h.ids)[0]!;
+    const findings = h.applications.getSendHistory(row.id)
+      .filter((entry) => entry.outcome === "not_submitted");
+    expect(findings).toHaveLength(2);
+    expect(h.applications.getSubmissionReceipt(row.id)?.evidence[0]?.summary)
+      .toBe("The portal also shows an unsent draft.");
+    expect(h.execute).toHaveBeenCalledTimes(2);
+  });
+
   it("survives restart during the waiting period and automatically confirms once checkAt arrives", async () => {
     let sendCallId = "";
     let checkAtMs = 0;
