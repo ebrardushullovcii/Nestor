@@ -395,6 +395,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "permissions_json",
     definition: "TEXT",
   },
+  // Epoch ms when a model-scheduled receipt check becomes due; NULL means due immediately.
+  {
+    table: "application_receipt_checks",
+    column: "check_at",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS = `

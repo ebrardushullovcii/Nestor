@@ -397,6 +397,82 @@ describe("applications tracker", () => {
     expect(apps.needsYou.counts().applicationActions).toBe(2);
   });
 
+  it("tracks delayed check_at timing across due queries, tracker rows, and explicit stop", () => {
+    const { store, tracker } = sent(2);
+    const apps = createApplicationStore(store);
+    const delayed = apps.claimNext()!;
+    const immediate = apps.claimNext()!;
+    const t0 = Date.parse("2026-12-14T12:00:00.000Z");
+    const checkAt = t0 + 300_000;
+
+    expect(apps.beginSubmission(delayed.id, delayed.attempt)).toBe(true);
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, { checkAt }),
+    ).toBe(true);
+    // Re-scheduling with the same timestamp is a no-op; omitting checkAt keeps the scheduled time.
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, { checkAt }),
+    ).toBe(false);
+    expect(apps.scheduleReceiptCheck(delayed.id, delayed.attempt)).toBe(false);
+    apps.submissionUnknown(delayed.id, delayed.attempt);
+
+    expect(apps.hasPendingReceiptCheck()).toBe(true);
+    expect(apps.hasDueReceiptCheck(t0)).toBe(false);
+    expect(apps.pendingReceiptChecks({ dueAt: t0 })).toEqual([]);
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBe(checkAt);
+    expect(apps.getApplication(delayed.id)).toMatchObject({
+      state: "uncertain",
+      receiptCheckPending: true,
+      receiptCheckAt: new Date(checkAt).toISOString(),
+    });
+    expect(
+      tracker
+        .list({ statuses: ["applying"] })
+        .rows.find((row) => row.id === delayed.jobId),
+    ).toMatchObject({
+      id: delayed.jobId,
+      work: "uncertain",
+      receiptCheckPending: true,
+      receiptCheckAt: new Date(checkAt).toISOString(),
+    });
+
+    // Once due, it enters due queries and nextPendingReceiptCheckAt clears.
+    expect(apps.hasDueReceiptCheck(checkAt)).toBe(true);
+    expect(apps.pendingReceiptChecks({ dueAt: checkAt }).map((r) => r.id)).toEqual([
+      delayed.id,
+    ]);
+    expect(apps.nextPendingReceiptCheckAt(checkAt)).toBeNull();
+
+    // Immediate (NULL check_at) checks are due right away without disturbing delayed ones.
+    expect(apps.beginSubmission(immediate.id, immediate.attempt)).toBe(true);
+    expect(apps.scheduleReceiptCheck(immediate.id, immediate.attempt)).toBe(true);
+    apps.submissionUnknown(immediate.id, immediate.attempt);
+    expect(apps.hasDueReceiptCheck(t0)).toBe(true);
+    expect(apps.pendingReceiptChecks({ dueAt: t0 }).map((r) => r.id)).toEqual([
+      immediate.id,
+    ]);
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBe(checkAt);
+
+    // Explicit stop cancels the delayed check and ordinary scheduleReceiptCheck does not override it.
+    expect(apps.finishReceiptCheck(delayed.id, delayed.attempt, "stopped")).toBe(
+      true,
+    );
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBeNull();
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, {
+        checkAt: checkAt + 60_000,
+      }),
+    ).toBe(false);
+    // An explicit fresh check reschedule can re-arm it.
+    expect(
+      apps.scheduleReceiptCheck(delayed.id, delayed.attempt, {
+        checkAt: checkAt + 60_000,
+        reschedule: true,
+      }),
+    ).toBe(true);
+    expect(apps.nextPendingReceiptCheckAt(t0)).toBe(checkAt + 60_000);
+  });
+
   it("keeps a recoverable account pause active in the tracker and Shortlisted until Stop", () => {
     const { store, tracker, ids } = sent(3);
     const [waiting, ordinary, active] = ids as [number, number, number];

@@ -156,6 +156,12 @@ export const RECEIPT_CHECK_PENDING = `(a.state = 'uncertain' AND a.id IN (
   SELECT application_id FROM application_receipt_checks WHERE interruption IS NULL
 ))`;
 
+/** Scheduled epoch ms when a delayed pending receipt check becomes due, if any. */
+export const RECEIPT_CHECK_AT = `CASE WHEN ${RECEIPT_CHECK_PENDING} THEN (
+  SELECT check_at FROM application_receipt_checks
+  WHERE application_id = a.id AND attempt = a.attempt AND interruption IS NULL
+) END`;
+
 export const APPLICATION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS applications (
   posting_closed INTEGER NOT NULL DEFAULT 0,
@@ -209,7 +215,8 @@ CREATE INDEX IF NOT EXISTS applications_queue ON applications(state, queued_at, 
 CREATE TABLE IF NOT EXISTS application_receipt_checks (
   application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
   attempt INTEGER NOT NULL,
-  interruption TEXT CHECK(interruption IN ('stopped','failed'))
+  interruption TEXT CHECK(interruption IN ('stopped','failed')),
+  check_at INTEGER
 );
 CREATE TRIGGER IF NOT EXISTS applications_receipt_check_done
 AFTER UPDATE OF state, attempt, submitted_at, posting_closed, disposition ON applications

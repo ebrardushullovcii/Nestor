@@ -21,7 +21,7 @@ import {
   APPLICATION_AWAITS_AI,
   APPLICATION_AWAITS_APPROVAL,
 } from "./shortlist-status";
-import { RECEIPT_CHECK_PENDING } from "./application-schema";
+import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
 import { modelWaitFor } from "./application-model-waits";
 
 /** Finished work stays in Activity this long. */
@@ -198,7 +198,7 @@ function openActivityStore(store: JobStore) {
       const applications = (
         sql(
           `SELECT a.id, a.attempt, a.job_id, j.title, j.company, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state, a.updated_at, a.error,
-            ${RECEIPT_CHECK_PENDING} AS receipt_check_pending, ${CHECK_RUNNING} AS checking
+            ${RECEIPT_CHECK_PENDING} AS receipt_check_pending, ${RECEIPT_CHECK_AT} AS receipt_check_at, ${CHECK_RUNNING} AS checking
            FROM applications a JOIN jobs j ON j.id = a.job_id
            WHERE a.state IN ('running', 'submitting') OR ${APPLY_WAITING}
               OR ((a.state IN ('ready', 'submitted', 'stopped', 'failed', 'uncertain') OR a.disposition='blocked')
@@ -214,6 +214,7 @@ function openActivityStore(store: JobStore) {
           company: string;
           state: ApplicationWorkState;
           receipt_check_pending: number;
+          receipt_check_at: number | null;
           checking: number;
           updated_at: number;
           error: string | null;
@@ -223,6 +224,9 @@ function openActivityStore(store: JobStore) {
           id: row.id,
           ...(row.checking ? { receiptCheckRunning: true } : {}),
           ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
+          ...(row.receipt_check_pending && row.receipt_check_at !== null
+            ? { receiptCheckAt: toIso(row.receipt_check_at) }
+            : {}),
           ...modelWaitFor(store, {
             id: row.id,
             state: row.state,

@@ -157,20 +157,58 @@ export type ApplyEligibilityConflictConfirmation = z.infer<
   typeof ApplyEligibilityConflictConfirmationSchema
 >;
 
-/** A model decision about an already-issued send; this tool never presses anything. */
-export const ApplySendOutcomeDecisionSchema = z
+/**
+ * When delivery is still pending because the site reported a future release or
+ * processing window (for example, an Undo delay or scheduled send), the model
+ * can schedule the existing verification-only receipt check for that time.
+ */
+export const ApplyReceiptCheckScheduleSchema = z
+  .object({
+    checkAt: z.string().datetime({ offset: true }),
+    reason: z.string().trim().min(1).max(300).optional(),
+  })
+  .strict();
+export type ApplyReceiptCheckSchedule = z.infer<
+  typeof ApplyReceiptCheckScheduleSchema
+>;
+
+const ApplySendOutcomeDecisionBaseSchema = z
   .object({
     sendCallId: z.string().min(1),
     outcome: z.enum(["confirmed", "failed", "uncertain", "waiting"]),
     evidence: z.string().min(1),
+    receiptCheck: ApplyReceiptCheckScheduleSchema.optional(),
   })
   .strict();
+
+function validateSendOutcomeReceiptCheck(
+  value: {
+    outcome: "confirmed" | "failed" | "uncertain" | "waiting";
+    receiptCheck?: ApplyReceiptCheckSchedule | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.receiptCheck !== undefined && value.outcome !== "uncertain") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["receiptCheck"],
+      message: "receiptCheck is only allowed when outcome is 'uncertain'.",
+    });
+  }
+}
+
+/** A model decision about an already-issued send; this tool never presses anything. */
+export const ApplySendOutcomeDecisionSchema =
+  ApplySendOutcomeDecisionBaseSchema.superRefine(
+    validateSendOutcomeReceiptCheck,
+  );
 export type ApplySendOutcomeDecision = z.infer<
   typeof ApplySendOutcomeDecisionSchema
 >;
 /** Without a sendCallId, finish reports the latest send call. */
-export const ApplyFinishSendOutcomeSchema =
-  ApplySendOutcomeDecisionSchema.partial({ sendCallId: true });
+export const ApplyFinishSendOutcomeSchema = ApplySendOutcomeDecisionBaseSchema
+  .partial({ sendCallId: true })
+  .superRefine(validateSendOutcomeReceiptCheck);
 export type ApplyFinishSendOutcome = z.infer<
   typeof ApplyFinishSendOutcomeSchema
 >;

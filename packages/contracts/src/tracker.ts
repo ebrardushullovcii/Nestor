@@ -148,6 +148,8 @@ export const TrackerRowSchema = z.object({
   receiptCheckPending: z.boolean().optional(),
   /** The receipt check on this attempt found the application was not sent. */
   checkedNotSent: z.boolean().optional(),
+  /** When the pending receipt check is scheduled to run (ISO-8601), if delayed for an observed release window. */
+  receiptCheckAt: z.string().optional(),
   /** Only while Apply fills in the form: what the AI request is waiting on. */
   modelWait: ApplicationModelWaitSchema.optional(),
   /** Apply's step while `applying` or `not_sent`; null once sent or when added by hand. */
