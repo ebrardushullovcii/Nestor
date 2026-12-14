@@ -33,6 +33,7 @@ import {
   useListDetailRegionId,
 } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
+import { useDetailSwitchMotion } from "@renderer/lib/motion";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { ApplicationStopReason } from "./application-stop-reason";
 import { OpenApplicationNeed } from "../needs-you/open-application-need";
@@ -247,6 +248,9 @@ export function ResumePane(props: {
   useEffect(() => {
     if (!unwritten || writeRequested !== job?.id) setWriteRequested(null);
   }, [unwritten, job?.id, writeRequested]);
+  // Another job's resume settles into the pane rather than snapping in.
+  const detailRef = useRef<HTMLElement>(null);
+  useDetailSwitchMotion(detailRef, job?.id ?? null);
 
   if (!job) {
     if (view.loadError)
@@ -501,6 +505,7 @@ export function ResumePane(props: {
     <section
       aria-label={`Resume for ${job.title}`}
       data-job-detail-id={job.id}
+      ref={detailRef}
       data-resume-mode={draft ? mode : undefined}
       // The one detail frame (Find jobs, Applications, Needs you share it):
       // a bordered panel, with the paper's desk as the only level inside.

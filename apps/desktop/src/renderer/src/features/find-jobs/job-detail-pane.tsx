@@ -3,6 +3,7 @@ import { ExternalLink } from "lucide-react";
 import { memo, useCallback, useRef } from "react";
 
 import { Button } from "@renderer/components/ui/button";
+import { useDetailSwitchMotion } from "@renderer/lib/motion";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import {
   JobEligibilityNotice,
@@ -161,6 +162,10 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
   const handleOpenListing = useCallback(() => {
     if (jobUrlRef.current) openUrlInJobFinderBrowser(jobUrlRef.current);
   }, []);
+  // Another job settles into the pane (J/K, a row click) rather than
+  // snapping in; the job already shown never moves.
+  const detailRef = useRef<HTMLElement>(null);
+  useDetailSwitchMotion(detailRef, job?.id ?? null);
   if (props.jobId === null) {
     // The screen's first read: the list paints its placeholder rows at once,
     // so the pane beside them does too, rather than an empty box. The same
@@ -216,6 +221,7 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
       aria-busy={loaded ? undefined : true}
       aria-label="Job details"
       data-job-detail-id={job.id}
+      ref={detailRef}
       className="surface-panel-shell flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) [contain:content]"
       id={detailId}
     >
