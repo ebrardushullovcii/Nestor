@@ -419,4 +419,140 @@ describe("Aggressive structured skill review linkage and revision preservation",
       assumption: "Proposed GraphQL from your recorded TypeScript API work.",
     });
   });
+
+  it("clears stale headline assumptions when revising back to the recorded Profile headline and refreshes them when revising to a different proposed headline", async () => {
+    const seed = createSeed();
+    seed.profile.headline = "Senior Software Engineer";
+    const job = makeAggressiveJob(seed);
+    const template = ResumeTemplateDefinitionSchema.parse({
+      id: seed.settings.resumeTemplateId,
+      label: "Classic",
+      description: "Classic layout",
+      density: "balanced",
+      applyEligible: true,
+    });
+
+    let call = 0;
+    const deps: ResumeWriterDeps = {
+      documentManager: {
+        listResumeTemplates: () => [template],
+        renderResumeArtifact: vi.fn(),
+      },
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        createResumeDraft: (request) => {
+          call += 1;
+          if (call === 1) {
+            return Promise.resolve(
+              completeTailoredResumeDraft(
+                {
+                  headline: {
+                    text: "Full-Stack TypeScript Engineer",
+                    evidenceRefs: ["profile:headline"],
+                    jobRef: "description",
+                    inferred: true,
+                    assumption:
+                      "Proposed Full-Stack TypeScript Engineer from the listing (recorded Profile headline: Senior Software Engineer).",
+                  },
+                  summary: {
+                    text: "Full-Stack TypeScript Engineer with 2 years building web applications.",
+                    evidenceRefs: ["profile:summary"],
+                  },
+                },
+                request,
+              ),
+            );
+          }
+          if (call === 2) {
+            return Promise.resolve(
+              completeTailoredResumeDraft(
+                {
+                  edits: [
+                    {
+                      fieldId: "headline",
+                      text: "Principal Frontend Engineer",
+                      evidenceRefs: ["profile:headline"],
+                    },
+                  ],
+                },
+                request,
+              ),
+            );
+          }
+          return Promise.resolve(
+            completeTailoredResumeDraft(
+              {
+                edits: [
+                  {
+                    fieldId: "headline",
+                    text: "Senior Software Engineer",
+                    evidenceRefs: ["profile:headline"],
+                  },
+                ],
+              },
+              request,
+            ),
+          );
+        },
+      },
+    };
+
+    const initial = ResumeDraftSchema.parse(
+      await writeResume(deps, { ...seed, job, level: "aggressive" }),
+    );
+    const initialHeadline = initial.writerReview?.lines.find(
+      (l) => l.fieldId === "headline",
+    );
+    expect(initialHeadline).toMatchObject({
+      writtenText: "Full-Stack TypeScript Engineer",
+      inferred: true,
+    });
+    expect(initialHeadline?.assumption).toContain(
+      "Full-Stack TypeScript Engineer",
+    );
+
+    const revisedDifferent = ResumeDraftSchema.parse(
+      await writeResume(deps, {
+        ...seed,
+        job,
+        level: "aggressive",
+        currentDraft: initial,
+        rewriteNote: "Use Principal Frontend Engineer as the headline.",
+      }),
+    );
+    const revisedHeadlineLine = revisedDifferent.writerReview?.lines.find(
+      (l) => l.fieldId === "headline",
+    );
+    expect(revisedHeadlineLine).toMatchObject({
+      writtenText: "Principal Frontend Engineer",
+      inferred: true,
+    });
+    expect(revisedHeadlineLine?.assumption).toContain(
+      "Principal Frontend Engineer",
+    );
+    expect(revisedHeadlineLine?.assumption).not.toContain(
+      "Full-Stack TypeScript Engineer",
+    );
+
+    const revertedToProfile = ResumeDraftSchema.parse(
+      await writeResume(deps, {
+        ...seed,
+        job,
+        level: "aggressive",
+        currentDraft: revisedDifferent,
+        rewriteNote: "Revert headline to Senior Software Engineer.",
+      }),
+    );
+    expect(
+      revertedToProfile.writerReview?.lines.find(
+        (l) => l.fieldId === "headline",
+      ),
+    ).toEqual({
+      fieldId: "headline",
+      writtenText: "Senior Software Engineer",
+      inferred: false,
+      evidenceRefs: ["profile:headline"],
+      jobRefs: ["description"],
+    });
+  });
 });

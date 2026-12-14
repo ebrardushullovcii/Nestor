@@ -187,11 +187,21 @@ describe("resume generation proof-bank employer provenance", () => {
         expect(prompt).not.toContain("Use a different example");
         expect(prompt).toContain("the person's actual proficiency");
         expect(prompt).toContain(
-          "profile:yearsExperience and careerTimeline.datedNonOverlappingSpan describe the whole career",
+          "profile:yearsExperience and careerTimeline.datedNonOverlappingSpan describe the whole career across roles",
         );
+        expect(prompt).toContain("careerTimeline.datedSkillSpans");
         expect(prompt).toContain("keeping a method with the step it served");
+        expect(prompt).toContain(
+          "In private review notes (assumption), state BOTH",
+        );
+        expect(prompt).toContain(
+          "cite the specific role timeline IDs (experience:<id>:role)",
+        );
+        expect(prompt).toContain("must use past tense throughout");
+        expect(prompt).toContain("measure the roles that mention a skill");
+        expect(prompt).toContain("Keep references to records, evidence, proposals and source material in the private review notes");
+        expect(prompt).toContain("Explain the added part in assumption");
         expect(prompt).toContain("the exact changed or added claim");
-        expect(prompt).toContain("cite the specific role timeline IDs");
         expect(prompt).toContain("explain the exact timeline basis and arithmetic");
         expect(prompt).toContain("keep the bullets intact");
         expect(prompt).toContain(
