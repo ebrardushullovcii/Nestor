@@ -395,6 +395,13 @@ test("cover letters and intro-note grounding carry explicit employer/project or 
   );
   expect(request.prompt).toContain("skip canned openers");
   expect(request.prompt).toContain("without a laundry-list skills recap");
+  expect(request.prompt).toContain("even for short letters");
+  expect(request.prompt).toContain(
+    "Make the target role, employer, and the person's grounded motivation clear early",
+  );
+  expect(request.prompt).toContain(
+    "Present each accomplishment, duty, and tool once",
+  );
   expect(request.prompt).toContain('"employerName": "Harbor Data L.L.C"');
   expect(request.prompt).toContain('"attribution": "unattributed"');
   expect(

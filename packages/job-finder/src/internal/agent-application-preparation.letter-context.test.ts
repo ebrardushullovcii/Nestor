@@ -188,6 +188,13 @@ test("the writer receives the original resume and saved answers without tailored
   expect(system?.content).toContain(
     "how often the person did something, which tools they used for particular work, and the dates or durations",
   );
+  expect(system?.content).toContain("even in short letters");
+  expect(system?.content).toContain(
+    "Make the target role, employer, and the person's grounded motivation clear early",
+  );
+  expect(system?.content).toContain(
+    "present each accomplishment, duty, and tool once",
+  );
   const factsJson = user?.content
     .split("\n")
     .find((line) => line.startsWith('{"applicant":'));
