@@ -4,7 +4,7 @@ import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 // A rubric-only bump keeps saved scores until an explicit rescore.
-export const LISTING_FIT_SCORER_VERSION = 26;
+export const LISTING_FIT_SCORER_VERSION = 27;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 

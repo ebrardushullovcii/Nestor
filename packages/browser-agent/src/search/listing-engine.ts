@@ -7,6 +7,7 @@ import {
   type AgentLoopMessage,
   type ModelTurnStreamEvent,
 } from "@nestor/agent-runtime";
+import { candidateZoneOffsets } from "../shared-eligibility";
 import { traceEvent, withTraceScope } from "@nestor/core/run-trace";
 import {
   buildRoleScreenWorkPlaces,
@@ -2656,6 +2657,7 @@ export async function fitJobs(
             ...stableContext,
             ...(input.request ? { request: input.request } : {}),
             assessmentDate,
+            ...candidateZoneOffsets(input.profile.timeZone, assessmentDate),
             ...(input.postedWithin ? { postedWithin: input.postedWithin } : {}),
             ...(descriptionBlocks ? { descriptionBlocks } : {}),
             ...(descriptionEndings.length ? { descriptionEndings } : {}),

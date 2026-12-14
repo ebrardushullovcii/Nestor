@@ -116,6 +116,7 @@ export interface RoleScreenWorkPlaces {
   currentRegion?: string | null;
   currentCountry?: string | null;
   timeZone?: string | null;
+  candidateOffsetsAtUtcNoon?: Record<string, string>;
   citizenshipCountries?: readonly string[];
   workEligibility?: {
     authorizedWorkCountries: readonly string[];

@@ -17,7 +17,10 @@ import {
 } from "@nestor/contracts";
 import { z } from "zod";
 import type { BrowserAgentReasoningTask, LLMClient } from "../agent/contracts";
-import { buildSharedEligibilityGuidance } from "../shared-eligibility";
+import {
+  buildSharedEligibilityGuidance,
+  candidateZoneOffsets,
+} from "../shared-eligibility";
 import type { StructuredAtsPosting } from "./ats-public-feed";
 import { workEligibilityForModel } from "./listing-fit-person";
 import {
@@ -162,6 +165,7 @@ function buildPersonFacts(input: {
     currentRegion: profile.currentRegion,
     currentCountry: profile.currentCountry,
     ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
+    ...candidateZoneOffsets(profile.timeZone),
     ...(profile.citizenshipCountries.length
       ? { citizenshipCountries: profile.citizenshipCountries }
       : {}),

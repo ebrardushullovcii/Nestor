@@ -91,6 +91,9 @@ export const FindJobsRow = memo(function FindJobsRow(
         ? "Earlier score"
         : describeFit(row.fitScore, row.stage).label;
     const sources = row.matchingSourceLabels?.join(", ");
+    const notice = row.eligibilityUnconfirmed ? "Eligibility unclear" : "";
+    const withNotice = (text: string) =>
+      notice && text ? `${notice} · ${text}` : notice || text;
     const reason = row.stageNote
       ? `Hidden by the search: ${row.stageNote}`
       : (row.fitSummary ?? row.salaryText ?? "");
@@ -132,9 +135,8 @@ export const FindJobsRow = memo(function FindJobsRow(
             : `${scoreChanged ? `from ${before} to ` : ""}${row.fitScore}, ${fitLabel}`,
         trailing: postedAge ? `Posted ${postedAge}` : age,
       },
-      meta: row.eligibilityUnconfirmed
-        ? ["Eligibility unclear", describeWhere(row)].filter(Boolean).join(" · ")
-        : describeWhere(row),
+      meta: withNotice(describeWhere(row)),
+      metaMinimum: withNotice(row.company.trim()),
       metaReason: sources ? `Via ${sources}` : reason || undefined,
       metaReasonShort:
         !sources && !row.stageNote && row.fitSummary
@@ -157,6 +159,7 @@ export const FindJobsRow = memo(function FindJobsRow(
       id={row.id}
       nameParts={content.nameParts}
       meta={content.meta}
+      metaMinimum={content.metaMinimum}
       metaReason={content.metaReason}
       metaReasonShort={content.metaReasonShort}
       onActivate={props.onActivate}

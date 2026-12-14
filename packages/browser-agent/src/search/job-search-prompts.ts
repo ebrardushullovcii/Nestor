@@ -1,6 +1,9 @@
 import { describeBrowserPermissions } from "../browser-permission-policy";
 import { KEYBOARD_INSTRUCTIONS } from "../keyboard-instructions";
-import { buildSharedEligibilityGuidance } from "../shared-eligibility";
+import {
+  buildSharedEligibilityGuidance,
+  candidateZoneOffsets,
+} from "../shared-eligibility";
 import type { AgentConfig } from "../types";
 import { workEligibilityForModel } from "./listing-fit-person";
 
@@ -82,6 +85,7 @@ export function wherePersonCanWork(config: AgentConfig) {
     currentRegion: profile.currentRegion,
     currentCountry: profile.currentCountry,
     ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
+    ...candidateZoneOffsets(profile.timeZone),
     ...(profile.citizenshipCountries.length
       ? { citizenshipCountries: profile.citizenshipCountries }
       : {}),

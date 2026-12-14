@@ -6,6 +6,7 @@ import {
   savedQuestionMatches,
   type CandidateReusableAnswer,
 } from "@nestor/contracts";
+import { candidateZoneOffsets } from "../shared-eligibility";
 import { questionLabel, questionPrompt } from "./question-text";
 
 import { currentCountryTimezone } from "./current-timezone";
@@ -231,6 +232,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       region: profile.currentRegion,
       country: profile.currentCountry,
       timeZone: profile.timeZone,
+      ...candidateZoneOffsets(profile.timeZone),
     },
     postalAddress: {
       street: profile.streetAddress,

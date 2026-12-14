@@ -6,7 +6,10 @@ import type {
   SavedFitAnswer,
   SavedOptionFallback,
 } from "@nestor/contracts";
-import { buildSharedEligibilityGuidance } from "../shared-eligibility";
+import {
+  buildSharedEligibilityGuidance,
+  candidateZoneOffsets,
+} from "../shared-eligibility";
 import { workEligibilityForModel } from "./listing-fit-person";
 import { atsProviderForUrl } from "./public-board-feed";
 
@@ -148,6 +151,7 @@ export function buildRoleScreenWorkPlaces(input: {
       ? { currentCountry: profile.currentCountry }
       : {}),
     ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
+    ...candidateZoneOffsets(profile.timeZone),
     ...(profile.citizenshipCountries.length
       ? { citizenshipCountries: [...profile.citizenshipCountries] }
       : {}),

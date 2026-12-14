@@ -1353,3 +1353,45 @@ test("readListings and fitJobs attribute direct employer ATS headers separately 
     expect(listings[4]).toMatchObject({ atsProvider: "ashby" });
   }
 });
+
+test("Fit sees the candidate's seasonal offsets for the recorded assessment date", async () => {
+  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>().mockResolvedValue({
+    content: JSON.stringify({
+      fits: [
+        {
+          id: 1,
+          s: 52,
+          why: "Confirm which time zones are accepted.",
+          w: "Remote, scope unclear",
+          r: ["strong", "Matched duties"],
+          p: ["mixed", "Conflicting location text"],
+          c: ["strong", "Direct evidence"],
+          e: ["review", "GMT-8 to GMT-6", "country_remote", "US"],
+        },
+      ],
+    }),
+  });
+  await fitJobs({
+    client: { chatWithTools },
+    profile: {
+      ...profile,
+      currentLocation: "Austin, TX",
+      currentCity: "Austin",
+      currentRegion: "Texas",
+      currentCountry: "United States",
+      timeZone: "America/Chicago",
+    },
+    assessmentDate: "2025-11-20",
+    goals: { targetRoles: [], locations: [] },
+    jobs: [{ ...job, description: "US remote, GMT-8 to GMT-6." }],
+  });
+  const [messages] = chatWithTools.mock.calls[0];
+  expect(JSON.parse(messages[1].content)).toMatchObject({
+    person: { timeZone: "America/Chicago" },
+    candidateOffsetsAtUtcNoon: {
+      "2025-01-15": "GMT-06:00",
+      "2025-07-15": "GMT-05:00",
+      "2025-11-20": "GMT-06:00",
+    },
+  });
+});

@@ -1,4 +1,7 @@
-import { buildSharedEligibilityGuidance } from "@nestor/core";
+import {
+  buildSharedEligibilityGuidance,
+  candidateZoneOffsets,
+} from "@nestor/core";
 import {
   FitRecommendationSchema,
   formatProofBankForModel,
@@ -43,7 +46,7 @@ export function buildFitEvidenceInstructions(): string {
     "Read Limited work permissions by country: Conditions describe present permission, and Will need sponsorship later describes future work, not necessarily the present job. Compare the job type, hours and dates with every permit condition. Limited permission is neither unrestricted authorization nor absent permission. Unresolved conditions require review_before_applying with a clear question for the person.",
     "The person's rule in their own words, when present, is their own statement of where and how they may work, for example remote from their home country without sponsorship but needing sponsorship to work inside another country. It is the country-specific condition for every country or work arrangement it names and wins over the general country list and sponsorship answer there; judge the job by its actual arrangement.",
     buildSharedEligibilityGuidance(),
-    "Attribute material location evidence in your explanation to the employer's text or the job board's label. Compare title, location, canonicalUrl, producingPageUrl, source, atsProvider, description and required work-location questions. The employer can publish on its ATS, a founder- or direct-employer posting platform, or state an explicit employer hiring-scope header. Evaluate time-zone limits independently against home and timeZone even when a location list includes home's country. Read the entire hiring sentence including parenthetical qualifiers. A narrower residence or candidate time-zone requirement applies alongside the country header. Explain the combined conditions and distinguish them from working hours, team locations and preferences. Do not infer authorization from residence, education or past employers.",
+    "Attribute material location evidence in your explanation to the employer's text or the job board's label. Compare title, location, canonicalUrl, producingPageUrl, source, atsProvider, description and required work-location questions. The employer can publish on its ATS, a founder- or direct-employer posting platform, or state an explicit employer hiring-scope header. Evaluate time-zone limits independently against home and timeZone even when a location list includes home's country. Read parentheticals. Compare named zones and inclusive offsets across seasons. Explain uncertainty for conflicts or partial-year matches. Separate hiring limits from team preferences and hours. Never assume shift availability from location. Do not infer authorization from residence, education or past employers.",
     "If every employer location excludes home and accepted moves, or requires unmet residence or presence, apply step 2 even with work authorization and no sponsorship needed. Also use step 2 when existing permission is required and there is no existing authorization in any offered country, unless a confirmed single-country relocation exception permits this person to apply. Apply exceptions only to the requirement they address.",
     "For board-only or unattributed scope, say that the hiring scope is unverified and weigh that uncertainty in the score. If the only named countries exclude home and accepted moves without employer evidence of broader hiring, that country mismatch is a material eligibility tradeoff (apply step 5, never apply_with_original or strong_fit). Unresolved conflicting location evidence also needs review.",
     "For the location preference 'Reachable remote work matches any preferred place', Yes accepts remote work from a reachable location. With No, compare remote with saved places and lower the score for a different place. For hybrid or onsite work, compare the actual office city and required attendance. Report material place or eligibility mismatches in preferencesExplanation, gaps and summary. Say what must be confirmed.",
@@ -571,6 +574,7 @@ export function buildJobFitAssessmentPayload(
     profile: canonicalizeStableValue(buildFullFitPerson(profile)),
     searchPreferences: canonicalizeStableValue(compactGoals(searchPreferences)),
     ...rest,
+    ...candidateZoneOffsets(profile.timeZone, rest.assessmentDate),
     // SavedJob callers also carry prior sightings and assessment history.
     // The full fit read needs the current listing, not discovery diagnostics.
     job: {
@@ -640,6 +644,7 @@ export function buildJobFitJudgingPayload(
       ? { savedAnswers: canonicalizeStableValue(input.savedAnswers) }
       : {}),
     assessmentDate: input.assessmentDate,
+    ...candidateZoneOffsets(input.profile.timeZone, input.assessmentDate),
     ...(input.postedWithin ? { postedWithin: input.postedWithin } : {}),
     jobs: input.jobs.map((job) =>
       compactJob(

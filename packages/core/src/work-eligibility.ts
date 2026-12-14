@@ -10,3 +10,35 @@ export const SHARED_WORK_ELIGIBILITY_RULES = [
 export function buildSharedEligibilityGuidance(): string {
   return SHARED_WORK_ELIGIBILITY_RULES.join(" ");
 }
+
+/** Sample the saved zone on the assessment date and in both halves of its
+ * year. These are clock facts only. Never substitute the device's zone for
+ * an absent or free-form profile answer. */
+export function candidateZoneOffsets(
+  timeZone: string | null | undefined,
+  assessmentDate = new Date().toISOString(),
+): { candidateOffsetsAtUtcNoon?: Record<string, string> } {
+  if (!timeZone?.trim()) return {};
+  const instant = new Date(assessmentDate);
+  if (!Number.isFinite(instant.getTime())) return {};
+  const day = instant.toISOString().slice(0, 10);
+  const year = day.slice(0, 4);
+  try {
+    const clock = new Intl.DateTimeFormat("en", {
+      timeZone: timeZone.trim(),
+      timeZoneName: "longOffset",
+    });
+    const offsets: Record<string, string> = {};
+    for (const date of [day, year + "-01-15", year + "-07-15"]) {
+      const offset = clock
+        .formatToParts(new Date(date + "T12:00:00Z"))
+        .find((part) => part.type === "timeZoneName");
+      if (offset) offsets[date] = offset.value;
+    }
+    return { candidateOffsetsAtUtcNoon: offsets };
+  } catch (error) {
+    // The original timeZone text still goes to the model.
+    if (error instanceof RangeError) return {};
+    throw error;
+  }
+}

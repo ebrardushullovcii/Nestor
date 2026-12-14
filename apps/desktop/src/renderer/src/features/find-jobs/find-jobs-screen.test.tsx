@@ -1206,6 +1206,41 @@ it("shows a prior application under another title before expanding similar posti
   })).toBeTruthy();
 });
 
+it("keeps the employer with the eligibility warning when the list narrows", async ({
+  onTestFinished,
+}) => {
+  const width = vi
+    .spyOn(Element.prototype, "clientWidth", "get")
+    .mockReturnValue(320);
+  const measure = vi
+    .spyOn(Element.prototype, "scrollWidth", "get")
+    .mockImplementation(function (this: Element) {
+      return (this.getAttribute("data-text") ?? "").length * 7;
+    });
+  onTestFinished(() => {
+    width.mockRestore();
+    measure.mockRestore();
+  });
+  pastSearch();
+  store.setFit([
+    {
+      id: ids[0]!,
+      score: 68,
+      summary: "Check summer hours",
+      reasons: [],
+      gaps: [],
+      limit: { kind: "eligibility_unconfirmed", countries: ["US"] },
+    },
+  ]);
+  renderScreen();
+  const row = await screen.findByRole("button", {
+    name: /Eligibility unclear, Spool 1, Remote, Check summer hours/,
+  });
+  const label = within(row).getByText("Eligibility unclear · Spool 1");
+  expect(label.closest("[data-fit-overflow]")).not.toBeNull();
+  expect(label.closest("[data-fit-none],.sr-only")).toBeNull();
+});
+
 it("opens unresolved eligibility from an empty list and keeps a known restriction separate", async () => {
   pastSearch();
   store.setFit(

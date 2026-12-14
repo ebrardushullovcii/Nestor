@@ -74,11 +74,15 @@ import { DetailSheetForcedContext } from "./sheet-mode";
 import { modShortcut } from "./platform-keys";
 
 /** "Employer · Place · Mode", then without its last parts, down to the employer. */
-function metaLines(meta: string): string[] {
-  const parts = meta.split(" · ");
-  return parts.map((_, index) =>
-    parts.slice(0, parts.length - index).join(" · "),
-  );
+function metaLines(meta: string, minimum?: string): string[] {
+  const lines = [meta];
+  const floor = minimum?.length ?? 0;
+  let end = meta.lastIndexOf(" · ");
+  while (end > 0 && end >= floor) {
+    lines.push(meta.slice(0, end));
+    end = meta.lastIndexOf(" · ", end - 1);
+  }
+  return lines;
 }
 
 /** The meta's room on a row's second line: at most half of it. */
@@ -784,6 +788,7 @@ const ListRowBody = memo(function ListRowBody(props: {
   badge?: ReactNode;
   titleLead?: ReactNode;
   meta: string;
+  metaMinimum?: string | undefined;
   metaReason?: string | undefined;
   metaReasonShort?: string | null | undefined;
   metaTrailing?: ReactNode;
@@ -791,8 +796,9 @@ const ListRowBody = memo(function ListRowBody(props: {
   trailing?: ReactNode;
 }) {
   const metaCandidates = useMemo(
-    () => (props.metaReason ? metaLines(props.meta) : null),
-    [props.meta, props.metaReason],
+    () =>
+      props.metaReason ? metaLines(props.meta, props.metaMinimum) : null,
+    [props.meta, props.metaMinimum, props.metaReason],
   );
   const reasonCandidates = useMemo(
     () =>
@@ -941,11 +947,9 @@ export const ListRowFrame = memo(function ListRowFrame(
     titleLead?: ReactNode;
     /** Under the title: employer, place. */
     meta: string;
-    /**
-     * After the meta on the same line: why it fits. It keeps at least half
-     * the line, so a long employer and place never push the reason out;
-     * the place gives way first.
-     */
+    /** Keep this prefix together when dropping location and work mode. */
+    metaMinimum?: string | undefined;
+    /** Why it fits. A long employer can take extra room before this. */
     metaReason?: string | undefined;
     /** The reason in a few words, for a narrow row (a job's `fitShort`). */
     metaReasonShort?: string | null | undefined;
@@ -993,6 +997,7 @@ export const ListRowFrame = memo(function ListRowFrame(
       <ListRowBody
         badge={props.badge}
         meta={props.meta}
+        metaMinimum={props.metaMinimum}
         metaReason={props.metaReason}
         metaReasonShort={props.metaReasonShort}
         metaTrailing={props.metaTrailing}
@@ -1005,6 +1010,7 @@ export const ListRowFrame = memo(function ListRowFrame(
     [
       props.badge,
       props.meta,
+      props.metaMinimum,
       props.metaReason,
       props.metaReasonShort,
       props.metaTrailing,
