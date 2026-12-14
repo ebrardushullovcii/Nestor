@@ -1,4 +1,10 @@
 import {
+  nextAiProviderRequestSeq,
+  noteAiProviderAccessFailure,
+  noteAiProviderRequestSucceeded,
+  resetAiAccessState,
+} from "@nestor/ai-providers/access-state";
+import {
   TRACKER_COMMANDS,
   type NeedsYouCounts,
   type TrackerCommandOutputs,
@@ -106,6 +112,62 @@ async function summaryWith(input: {
 }
 
 describe("get_workspace_summary", () => {
+  it("counts only AI account steps the person can resolve and removes them on recovery", async () => {
+    const read = async () =>
+      (await summaryWith({ agenda: 0, needs: {}, applications: {} })).result;
+    const refusal = {
+      provider: "https://model.example.test",
+      providerMessage: "Private provider text",
+      status: 402,
+      retryAt: Date.now() + 60_000,
+      fetchImpl: fetch,
+    };
+    try {
+      noteAiProviderAccessFailure({
+        ...refusal,
+        credentials: "bundled",
+        owner: "nestor",
+      });
+      noteAiProviderAccessFailure({
+        ...refusal,
+        credentials: "missing-route",
+        status: 404,
+      });
+      expect((await read()).data).toMatchObject({ needsYou: 0 });
+      noteAiProviderAccessFailure({ ...refusal, credentials: "personal" });
+      const waiting = await read();
+      expect(waiting.summary).toContain("1 step, including 1 AI account step");
+      expect(waiting.data).toMatchObject({
+        needsYou: 1,
+        needsYouWorkload: { blocked: null, aiAccountSteps: 1, total: 1 },
+        aiAccountSteps: [{ provider: refusal.provider, reason: "funding" }],
+      });
+      expect(JSON.stringify(waiting.data)).not.toContain(
+        refusal.providerMessage,
+      );
+      noteAiProviderRequestSucceeded("personal", nextAiProviderRequestSeq());
+      expect((await read()).data).toMatchObject({
+        needsYou: 0,
+        aiAccountSteps: [],
+      });
+    } finally {
+      resetAiAccessState();
+    }
+  });
+
+  it("distinguishes parked questions from an empty list", async () => {
+    const { result } = await summaryWith({
+      agenda: 0,
+      needs: { question: 2, parked: 2, cards: 0 },
+      applications: {},
+    });
+    expect(result.summary).toContain("Needs you: no active steps");
+    expect(result.data).toMatchObject({
+      needsYou: 0,
+      needsYouWorkload: { parked: 2, activeTasks: 0 },
+    });
+  });
+
   it("includes a site setup even when every application question is parked", async () => {
     const step = {
       siteId: 32,

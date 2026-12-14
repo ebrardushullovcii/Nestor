@@ -1,6 +1,5 @@
 import {
   NEEDS_YOU_COMMANDS,
-  needsYouWorkload,
   type NeedsYouCommandName,
   type NeedsYouCommandInput,
   type NeedsYouCommandOutput,
@@ -8,6 +7,7 @@ import {
 } from "@nestor/contracts";
 import { assistantCommandTools } from "./command-tools";
 import { savedAnswerFacts, waitingQuestionFacts } from "./answer-facts";
+import { assistantNeedsYouWorkload } from "./needs-you-workload";
 import { suggestNeedAnswersTool } from "./tools/suggest-need-answers";
 import { plural } from "./tools/format";
 import type { AssistantToolContext } from "./tool-kit";
@@ -57,19 +57,34 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
       answer_need: ["resolve_needs_you", "answer_application_question"],
     },
     results: {
+      needs_you_counts: (counts) => {
+        const { workload, aiAccountSteps, summary } =
+          assistantNeedsYouWorkload(counts);
+        return {
+          summary: `Needs you: ${summary}.`,
+          data: { ...counts, workload, aiAccountSteps },
+        };
+      },
       list_needs_you: (page) => {
-        const workload = needsYouWorkload(page.counts);
         const { counts } = page;
+        const { workload, aiAccountSteps, summary } =
+          assistantNeedsYouWorkload(counts);
+        const cards = workload.cards
+          ? `${plural(workload.cards, "card")} for ${plural(workload.activeTasks, "active question or browser step", "active questions or browser steps")}. `
+          : "";
+        const actions = workload.applicationActions
+          ? `${plural(workload.applicationActions, "ready or uncertain application")}. `
+          : "";
         // Per-kind totals answer "any sign-in/CAPTCHA/browser step?" from one
         // read, so a kind question needs no further filtered calls.
-        const byKind = `${counts.question} questions, ${counts.sign_in} sign-in, ${counts.captcha} CAPTCHA, ${counts.mfa} MFA and ${counts.other} other page steps (per-kind totals include parked)`;
+        const byKind = `${plural(counts.question, "question")}, ${counts.sign_in} sign-in, ${counts.captcha} CAPTCHA, ${counts.mfa} MFA and ${plural(counts.other, "other page step")} (per-kind totals include parked)`;
         return {
           summary:
-            `Matching questions and browser steps including parked: ${page.total}${page.totalCapped ? "+" : ""}. Across Needs you: ${workload.cards} cards for ${workload.activeTasks} active steps, ${workload.applicationActions} ready or uncertain applications, ${plural(workload.siteSetupSteps, "job site setup")}, ${workload.parked} parked. Totals by kind ${byKind}.` +
+            `Across Needs you: ${summary}. ${cards}${actions}${workload.parked} parked. Matching questions and browser steps including parked: ${page.total}${page.totalCapped ? "+" : ""}. Totals by kind ${byKind}.` +
             (workload.total === 0 && workload.parked === 0
               ? " Nothing is waiting on the person: no question, browser step (sign-in, CAPTCHA, MFA or other page step) or application is open in Needs you."
               : ""),
-          data: { ...page, workload },
+          data: { ...page, workload, aiAccountSteps },
         };
       },
       get_need: (value, { id }) => ({

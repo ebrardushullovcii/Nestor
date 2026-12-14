@@ -1,4 +1,8 @@
 import {
+  noteAiProviderAccessFailure,
+  resetAiAccessState,
+} from "@nestor/ai-providers/access-state";
+import {
   openJobStore,
   createJobSitesStore,
   createProfileStore,
@@ -933,9 +937,43 @@ it("states per-kind Needs you totals and plainly says when no browser step is wa
           siteProfileSteps: [{ siteId: id, instruction: "Add your phone number." }],
         },
       });
-      expect(sites.reviewSiteProfile(id, now)).toBe(true);
+      try {
+        noteAiProviderAccessFailure({
+          credentials: "personal",
+          provider: "https://model.example.test",
+          status: 401,
+          providerMessage: "Private provider text",
+          retryAt: Date.now() + 60_000,
+          fetchImpl: fetch,
+        });
+        const both = await tool("needs_you_counts").execute({}, ctx);
+        expect(both.summary).toContain(
+          "2 steps, including 1 job site setup and 1 AI account step",
+        );
+        expect(both.data).toMatchObject({
+          workload: { total: 2, aiAccountSteps: 1, siteSetupSteps: 1, blocked: 0 },
+          siteProfileSteps: [{ siteId: id }],
+          aiAccountSteps: [{ reason: "authentication" }],
+        });
+        expect(sites.reviewSiteProfile(id, now)).toBe(true);
+        const refused = await tool("list_needs_you").execute({}, ctx);
+        expect(refused.summary).not.toContain("Nothing is waiting");
+        expect(refused.summary).toContain("1 AI account step");
+        expect(refused.data).toMatchObject({
+          workload: { total: 1, aiAccountSteps: 1, blocked: 0 },
+          aiAccountSteps: [{ reason: "authentication" }],
+        });
+        expect(JSON.stringify(refused.data)).not.toContain(
+          "Private provider text",
+        );
+      } finally {
+        resetAiAccessState();
+      }
       const cleared = await tool("list_needs_you").execute({}, ctx);
       expect(cleared.summary).toContain("Nothing is waiting");
+      const counts = await tool("needs_you_counts").execute({}, ctx);
+      expect(counts.data).toMatchObject({ workload: { total: 0 } });
+      expect(counts.summary).toContain("nothing waiting");
     } finally {
       await mcp.close();
     }

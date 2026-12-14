@@ -12,7 +12,6 @@ import {
   ResumeViewModeSchema,
   JobIdSchema,
   JobDetailSchema,
-  needsYouWorkload,
   NonEmptyStringSchema,
   TRACKER_STATUS_LABEL,
   type JobStage,
@@ -21,6 +20,7 @@ import {
 import { z } from "zod";
 import { AssistantToolError, defineTool, json } from "../tool-kit";
 import { readAssistantWorkState } from "../work-state";
+import { assistantNeedsYouWorkload } from "../needs-you-workload";
 import { plural } from "./format";
 
 const Id = NonEmptyStringSchema.max(200);
@@ -55,11 +55,9 @@ export const getWorkspaceSummaryTool = defineTool({
       mfa: needs.mfa,
       other: needs.other,
     };
-    const workload = needsYouWorkload(needs);
+    const { workload, aiAccountSteps, summary } =
+      assistantNeedsYouWorkload(needs);
     const needsYou = workload.total;
-    const setups = workload.siteSetupSteps
-      ? `, including ${plural(workload.siteSetupSteps, "job site setup")}`
-      : "";
     const applicationStatuses = Object.entries(tracker.counts)
       .filter(([, count]) => count > 0)
       .map(
@@ -70,7 +68,7 @@ export const getWorkspaceSummaryTool = defineTool({
       summary: [
         `Jobs: ${counts.found} found, ${counts.hidden} hidden, ${counts.shortlisted + counts.resume} shortlisted, ${counts.resume} approved, ${counts.applied} applied.`,
         `Applications: ${applicationStatuses.length ? applicationStatuses.join(", ") : "none yet"}.`,
-        `Needs you: ${needsYou ? plural(needsYou, "step") + setups : "nothing waiting"}.`,
+        `Needs you: ${summary}.`,
         `Interviews and reminders due in ${SUMMARY_AGENDA_DAYS} days: ${agenda.length >= SUMMARY_AGENDA_LIMIT ? `${SUMMARY_AGENDA_LIMIT}+ (list_tracker_agenda for all)` : agenda.length}.`,
       ].join(" "),
       data: {
@@ -85,6 +83,7 @@ export const getWorkspaceSummaryTool = defineTool({
         needsYou,
         needsYouByKind,
         needsYouWorkload: workload,
+        aiAccountSteps,
         siteProfileSteps: needs.siteProfileSteps ?? [],
         upcoming: agenda,
         ...readAssistantWorkState(ports, personal),
