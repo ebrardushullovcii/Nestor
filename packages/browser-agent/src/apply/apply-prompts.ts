@@ -107,7 +107,7 @@ Settings
 - Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Choose an offered opt-out for required unknown self-identification. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
 - ${eligibilityConflictInstruction}
 - ${letterInstruction} "letter"/create_application_document; never fabricate samples/transcripts/certs.
-- ${answerLength} Motivation=written answer.
+- ${answerLength} Motivation=written answer (no canned filler).
 - ${browserSettings} CAPTCHA ON: screenshot+pointer (20–30s wait). Prefer signed-in Google/LinkedIn over creating a separate password account. Vault types passwords; no secrets/non-email MFA.
 - Easy Apply: reuse the right account and profile. Signup and profile saves never confirm submission.
 

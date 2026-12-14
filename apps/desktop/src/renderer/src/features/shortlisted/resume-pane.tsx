@@ -1036,6 +1036,76 @@ export function ResumePane(props: {
                   )}
                   expanded={reviewing}
                   onExpandChange={(open) => setExpandedReview(open ? reviewKey : null)}
+                  reviewActions={
+                    reviewing && ready ? (
+                      <>
+                        <StatusBadge tone={status.tone}>
+                          {status.label}
+                        </StatusBadge>
+                        {waitingForApproval ? (
+                          <Button
+                            disabled={
+                              !canApprove || props.approving || props.applying
+                            }
+                            onClick={props.onApprove}
+                            pending={props.approving}
+                            size="toolbar"
+                            title="Approve this exact draft for your existing application"
+                          >
+                            Approve Aggressive
+                          </Button>
+                        ) : !approved &&
+                          (!props.application ||
+                            (failedApply && needsAggressiveApproval)) ? (
+                          <>
+                            <Button
+                              disabled={
+                                !canApprove ||
+                                props.applying ||
+                                props.approving ||
+                                Boolean(props.approvingAndApplying)
+                              }
+                              onClick={props.onApprove}
+                              pending={props.approving}
+                              size="toolbar"
+                              title={
+                                needsAggressiveApproval
+                                  ? "Confirm this exact Aggressive draft after reviewing its proposed assumptions"
+                                  : "Approve this resume and move it to Approved"
+                              }
+                              variant={
+                                !props.onApproveAndApply && !props.bulkActive
+                                  ? "primary"
+                                  : "outline"
+                              }
+                            >
+                              {`Approve ${shownLevel ? LEVEL_LABEL[shownLevel] : "resume"}`}
+                            </Button>
+                            {props.onApproveAndApply ? (
+                              <Button
+                                disabled={
+                                  !canApprove ||
+                                  props.approving ||
+                                  Boolean(props.approvingAndApplying) ||
+                                  props.applying
+                                }
+                                onClick={props.onApproveAndApply}
+                                pending={Boolean(props.approvingAndApplying)}
+                                size="toolbar"
+                                variant={
+                                  needsAggressiveApproval && !props.bulkActive
+                                    ? "primary"
+                                    : "outline"
+                                }
+                              >
+                                Approve &amp; apply
+                              </Button>
+                            ) : null}
+                          </>
+                        ) : null}
+                      </>
+                    ) : null
+                  }
                   disabled={busy || !ready}
                   draft={draft}
                   key={`${job.id}:${draft.id}`}

@@ -629,4 +629,61 @@ describe("Aggressive proposal review presentation, skill notes, and untracked dr
     expect(collapsedJob?.open).toBe(false);
     expect(collapsedJob?.textContent).toContain("Job description · Show full text");
   });
+
+  it("lets the reviewer jump straight to inline editing from Proposed assumptions and keeps approval actions visible in expanded review", () => {
+    const draft = makeProposalDraft(99);
+    const onApprove = vi.fn();
+    render(
+      <ResumeDiffPanel
+        baseProfile={{
+          headline: "TypeScript Engineer",
+          summary:
+            "TypeScript engineer with 2 years building React web applications.",
+          skills: ["TypeScript", "React"],
+          experiences: [
+            {
+              id: "exp_1",
+              title: "Software Engineer",
+              company: "Northstar Web",
+              achievements: ["Built React SPA pages and TypeScript API clients."],
+            },
+          ],
+        } as unknown as NonNullable<
+          Parameters<typeof ResumeDiffPanel>[0]["baseProfile"]
+        >}
+        disabled={false}
+        draft={draft}
+        expanded
+        level="aggressive"
+        onChange={vi.fn()}
+        onExpandChange={vi.fn()}
+        onRegenerateWithNote={vi.fn()}
+        regenerating={false}
+        reviewActions={
+          <button onClick={onApprove} type="button">
+            Approve Aggressive
+          </button>
+        }
+      />,
+    );
+
+    const approveBtn = screen.getByRole("button", {
+      name: "Approve Aggressive",
+    });
+    expect(approveBtn).toBeTruthy();
+    fireEvent.click(approveBtn);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+
+    const editSummaryFromIndex = document.querySelector<HTMLButtonElement>(
+      '[data-edit-proposal="summary:text"]',
+    );
+    expect(editSummaryFromIndex).toBeTruthy();
+    fireEvent.click(editSummaryFromIndex!);
+
+    const inlineEditor = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Edit summary text",
+    });
+    expect(inlineEditor).toBeTruthy();
+    expect(inlineEditor.value).toContain("Next.js");
+  });
 });

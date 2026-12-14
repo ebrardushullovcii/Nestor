@@ -71,6 +71,18 @@ export function buildResumeWriterReview(
     : fallbackHeadlineRole
       ? [`experience:${fallbackHeadlineRole.id}:role`]
       : [];
+  const recordedTitles = new Set(
+    [
+      profileHeadline,
+      ...request.profile.experiences
+        .filter((entry) => !entry.isDraft)
+        .map((entry) => entry.title?.trim() ?? ""),
+    ]
+      .filter(Boolean)
+      .map((title) => title.toLowerCase()),
+  );
+  const matchesRecordedRoleTitle = (headlineText: string) =>
+    recordedTitles.has(headlineText.trim().toLowerCase());
   const fallbackHeadlineAssumption = (headlineText: string) => {
     const targetContext = request.job.company?.trim()
       ? `the ${request.job.company.trim()} listing`
@@ -109,9 +121,7 @@ export function buildResumeWriterReview(
       const previousLine = previousLinesByFieldId.get(edit.fieldId);
       if (edit.fieldId === "headline") {
         const trimmedHeadline = edit.text.trim();
-        const matchesRecordedHeadline =
-          Boolean(profileHeadline) &&
-          trimmedHeadline.toLowerCase() === profileHeadline.toLowerCase();
+        const matchesRecordedHeadline = matchesRecordedRoleTitle(trimmedHeadline);
         const trimmedAssumption = edit.assumption?.trim() || null;
         const changedFromPrevious =
           !previousLine ||
@@ -278,8 +288,7 @@ export function buildResumeWriterReview(
     }
     const writtenHeadline = draft.identity?.headline?.trim() ?? "";
     const headlineChanged =
-      Boolean(writtenHeadline) &&
-      writtenHeadline.toLowerCase() !== profileHeadline.toLowerCase();
+      Boolean(writtenHeadline) && !matchesRecordedRoleTitle(writtenHeadline);
     const writerHeadline = written.headlineSource;
     if (
       writtenHeadline &&

@@ -271,10 +271,12 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     spokenLanguages: profile.spokenLanguages,
     skills: profile.skills,
     skillGroups: profile.skillGroups,
+    writtenAnswerGuidance:
+      "For open-text employer questions and cover letters, answer directly in plain human prose without echoing the question stem ('I want to join X because...', 'What draws me to X is...'). Connect concrete recorded work and results to a specific problem in this posting rather than recapping the resume or posting. Keep tense consistent (past for ended roles and completed projects, present for ongoing duties), keep exact spoken-language levels clear when relevant, keep each employer's industry distinct, and skip canned essay closings ('This experience showed me...', 'I would welcome the opportunity...').",
     ...(hasMultiSourceWorkHistory || formattedProofBank.length > 0
       ? {
           attributionGuidance:
-            "Keep every achievement, metric, and project explicitly bound to its owning employer or personal project from experiences, projects, or proofBank[].provenance. When combining achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting an earlier employer opening or a system/product phrase stand in for the second employer.",
+            "Keep every achievement, metric, and project explicitly bound to its owning employer or personal project from experiences, projects, or proofBank[].provenance. Within a passage about one employer or project, name it once naturally rather than repeating 'At [Employer], I...' on every sentence; when combining achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting an earlier employer opening or a system/product phrase stand in for the second employer.",
         }
       : {}),
     proofBank: formattedProofBank,

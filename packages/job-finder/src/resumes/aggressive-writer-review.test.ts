@@ -555,4 +555,60 @@ describe("Aggressive structured skill review linkage and revision preservation",
       jobRefs: ["description"],
     });
   });
+
+  it("treats the candidate's own recorded current role title as a fact rather than an inferred headline assumption", async () => {
+    const seed = createSeed();
+    seed.profile.headline = "Senior Software Engineer";
+    seed.profile.experiences[0]!.title = "Principal Frontend Engineer";
+    seed.profile.experiences[0]!.isCurrent = true;
+    const job = makeAggressiveJob(seed);
+    const template = ResumeTemplateDefinitionSchema.parse({
+      id: seed.settings.resumeTemplateId,
+      label: "Classic",
+      description: "Classic layout",
+      density: "balanced",
+      applyEligible: true,
+    });
+
+    const deps: ResumeWriterDeps = {
+      documentManager: {
+        listResumeTemplates: () => [template],
+        renderResumeArtifact: vi.fn(),
+      },
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        createResumeDraft: (request) =>
+          Promise.resolve(
+            completeTailoredResumeDraft(
+              {
+                headline: {
+                  text: "Principal Frontend Engineer",
+                  evidenceRefs: [`experience:${seed.profile.experiences[0]!.id}:role`],
+                  inferred: false,
+                },
+                summary: {
+                  text: "Principal Frontend Engineer leading React architecture.",
+                  evidenceRefs: ["profile:summary"],
+                  inferred: false,
+                },
+              },
+              request,
+            ),
+          ),
+      },
+    };
+
+    const tailored = ResumeDraftSchema.parse(
+      await writeResume(deps, { ...seed, job, level: "tailored" }),
+    );
+    expect(
+      tailored.writerReview?.lines.find((l) => l.fieldId === "headline"),
+    ).toEqual({
+      fieldId: "headline",
+      writtenText: "Principal Frontend Engineer",
+      inferred: false,
+      evidenceRefs: [`experience:${seed.profile.experiences[0]!.id}:role`],
+      jobRefs: [],
+    });
+  });
 });
