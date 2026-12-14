@@ -4,7 +4,7 @@ import type {
   ResumeLevel,
   ResumeWriterReview,
 } from "@nestor/contracts";
-import { Pencil, RotateCcw, Sparkles, X } from "lucide-react";
+import { Maximize2, Minimize2, Pencil, RotateCcw, Sparkles, X } from "lucide-react";
 import {
   useMemo,
   useRef,
@@ -575,6 +575,8 @@ function groupProposalsByNote(
 
 export function ResumeDiffPanel(props: {
   draft: ResumeDraft;
+  expanded?: boolean;
+  onExpandChange?: (open: boolean) => void;
   level?: ResumeLevel | null;
   baseProfile?: ResumeBaseProfile | null;
   disabled: boolean;
@@ -746,10 +748,17 @@ export function ResumeDiffPanel(props: {
     <aside
       aria-label="Changed from your base"
       className={cn(
-        "flex min-h-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-card/40",
+        "@container/changes flex min-h-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-card/40",
         props.className,
       )}
       data-resume-diff-panel
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && props.expanded && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          props.onExpandChange?.(false);
+        }
+      }}
     >
       <div className="flex items-center justify-between gap-2 border-b border-(--surface-panel-border) px-3 py-2">
         <div className="min-w-0">
@@ -768,9 +777,21 @@ export function ResumeDiffPanel(props: {
                 }`}
           </p>
         </div>
+        {props.onExpandChange ? (
+          <Button
+            aria-expanded={props.expanded}
+            onClick={() => props.onExpandChange?.(!props.expanded)}
+            size="toolbar"
+            type="button"
+            variant="ghost"
+          >
+            {props.expanded ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+            {props.expanded ? "Collapse review" : "Expand review"}
+          </Button>
+        ) : null}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs [overflow-wrap:anywhere]">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2.5 text-xs [overflow-wrap:anywhere]" data-review-changes>
         {showAssumptionsSummary ? (
           <section
             className="grid gap-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-2.5 py-2 text-(--warning-text)"
@@ -1568,7 +1589,7 @@ export function ResumeDiffPanel(props: {
         <label className="sr-only" htmlFor={`rewrite-note-${draft.id}`}>
           Describe the changes to your resume
         </label>
-        <div className="grid min-w-0 gap-1.5">
+        <div className="grid min-w-0 items-center gap-1.5 @min-[28rem]/changes:grid-cols-[minmax(0,1fr)_auto]">
           <textarea
             ref={noteInput}
             rows={2}

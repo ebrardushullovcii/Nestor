@@ -164,6 +164,7 @@ export function ResumePane(props: {
   const detailId = useListDetailRegionId();
   const [mode, setMode] = useState<ResumeViewMode>("read");
   const [explicitMode, setExplicitMode] = useState(false);
+  const [expandedReview, setExpandedReview] = useState<string | null>(null);
   const consumedMode = useRef<{ key: string; waiting: boolean } | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const { key: navigationKey } = useLocation();
@@ -293,7 +294,9 @@ export function ResumePane(props: {
   const showChanges =
     mode === "read" &&
     (changeView?.jobId === job.id ? changeView.show : needsAggressiveApproval);
+  const reviewKey = `${job.id}:${draft?.id}`;
   const chooseView = (next: ResumeViewMode | "changes") => {
+    setExpandedReview(null);
     consumedMode.current = null;
     setMode(next === "changes" ? "read" : next);
     setExplicitMode(false);
@@ -322,6 +325,9 @@ export function ResumePane(props: {
     isRegeneratingWithNote ||
     (unwritten && !paused && !onDemand && !props.application) ||
     resume?.state === "writing";
+  const reviewing = Boolean(
+    showChanges && draft && !writing && expandedReview === reviewKey,
+  );
   const shownLevel = pendingLevel ?? level;
   const resumeName = shownLevel
     ? `${LEVEL_LABEL[shownLevel]} resume`
@@ -501,7 +507,7 @@ export function ResumePane(props: {
       className="@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
       id={detailId}
     >
-      {props.onBack ? <DetailSheetBack onBack={props.onBack} /> : null}
+      {props.onBack && !reviewing ? <DetailSheetBack onBack={props.onBack} /> : null}
       <header className="flex flex-wrap items-start gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1">
           {/* Autosave says so beside the title, as a document editor does:
@@ -562,7 +568,7 @@ export function ResumePane(props: {
         </Button>
       </header>
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className={reviewing ? "hidden" : "flex flex-wrap items-center gap-3"}>
         <SegmentedControl<ResumeLevel | "">
           label="Resume level"
           onValueChange={(next) => next && void changeLevel(next)}
@@ -905,7 +911,7 @@ export function ResumePane(props: {
         </div>
       ) : null}
 
-      {needsAggressiveApproval && ready && draft && !writing && (!props.application || waitingForApproval || failedApply) ? (
+      {needsAggressiveApproval && ready && draft && !writing && !reviewing && (!props.application || waitingForApproval || failedApply) ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-xs text-(--warning-text)"
           data-aggressive-approval-banner
@@ -988,7 +994,7 @@ export function ResumePane(props: {
           <div className="flex min-h-0 flex-1 gap-4">
             <ResumeEditor
               className={cn(
-                !explicitMode && "@min-[88rem]/resume:flex",
+                !explicitMode && !reviewing && "@min-[88rem]/resume:flex",
                 mode === "read" && "hidden",
               )}
               disabled={busy || !ready}
@@ -1007,7 +1013,9 @@ export function ResumePane(props: {
               <div
                 className={cn(
                   "min-h-0 min-w-0 flex-1",
-                  showChanges
+                  reviewing
+                    ? "hidden"
+                    : showChanges
                     ? "hidden @min-[62rem]/resume:flex @min-[88rem]/resume:hidden @min-[112rem]/resume:flex"
                     : "flex",
                 )}
@@ -1022,7 +1030,12 @@ export function ResumePane(props: {
               {showChanges ? (
                 <ResumeDiffPanel
                   baseProfile={baseProfile}
-                  className="min-w-0 flex-1 @min-[62rem]/resume:w-96 @min-[62rem]/resume:flex-none @min-[88rem]/resume:w-auto @min-[88rem]/resume:flex-1 @min-[112rem]/resume:w-96 @min-[112rem]/resume:flex-none"
+                  className={cn(
+                    "min-w-0 flex-1",
+                    !reviewing && "@min-[62rem]/resume:w-96 @min-[62rem]/resume:flex-none @min-[88rem]/resume:w-auto @min-[88rem]/resume:flex-1 @min-[112rem]/resume:w-96 @min-[112rem]/resume:flex-none",
+                  )}
+                  expanded={reviewing}
+                  onExpandChange={(open) => setExpandedReview(open ? reviewKey : null)}
                   disabled={busy || !ready}
                   draft={draft}
                   key={`${job.id}:${draft.id}`}

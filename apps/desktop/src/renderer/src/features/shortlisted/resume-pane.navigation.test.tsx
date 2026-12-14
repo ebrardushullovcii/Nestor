@@ -185,6 +185,17 @@ it("repeats edit after the person chooses Resume on the kept job, consumes reque
     ).getByRole("button", { name: /^Resume$/ }),
   );
   expect(pane().getAttribute("data-resume-mode")).toBe("read");
+  fireEvent.click(screen.getByRole("button", { name: /^Changes/ }));
+  const note = screen.getByRole("textbox", { name: "Rewrite note" });
+  fireEvent.change(note, { target: { value: "Shorten the summary" } });
+  fireEvent.click(screen.getByRole("button", { name: "Expand review" }));
+  expect(screen.getByRole("button", { name: "Collapse review" })
+    .getAttribute("aria-expanded")).toBe("true");
+  fireEvent.keyDown(note, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Expand review" })
+    .getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("textbox", { name: "Rewrite note" })).toBe(note);
+  expect((note as HTMLTextAreaElement).value).toBe("Shorten the summary");
   fireEvent.click(screen.getByRole("button", { name: "Request edit" }));
   await waitFor(() =>
     expect(pane().getAttribute("data-resume-mode")).toBe("edit"),
