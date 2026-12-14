@@ -193,6 +193,14 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
     linear-gradient(var(--shell-header-bg), var(--shell-header-bg)),
     var(--background);
 }
+/* On Windows the window's own caption buttons (8.5rem, job-finder-shell.tsx)
+   stay above the sidebar at the window's top right; its header keeps clear of
+   them so New chat, History, Search and Close stay reachable. */
+html:has(.browser-peek-backdrop):has([data-window-controls])
+  aside[data-assistant-sidebar]
+  > header {
+  padding-inline-end: calc(8.5rem + 0.25rem);
+}
 /* Fill the window edge to edge. The toolbar keeps clear of the native macOS
    traffic lights, which paint above everything; the shell passes that inset
    as --browser-chrome-inset-start and drops it in native fullscreen. */
@@ -204,6 +212,13 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 }
 .browser-peek.is-expanded .browser-toolbar {
   padding-inline-start: var(--browser-chrome-inset-start, 2px);
+}
+/* Windows: with no Assistant docked beside it, the expanded toolbar reaches
+   the window's right edge, under its caption buttons. */
+html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
+  .browser-peek.is-expanded
+  .browser-toolbar {
+  padding-inline-end: calc(8.5rem + 2px);
 }
 .browser-peek button {
   cursor: pointer;

@@ -3,8 +3,10 @@
 import {
   ASSISTANT_MESSAGE_MAX_CHARS,
   AssistantConversationSchema,
+  AssistantMessageSchema,
   type AssistantActivity,
   type AssistantConversation,
+  type AssistantMessage,
   type AssistantSendMessageInput,
 } from "@nestor/contracts";
 import {
@@ -55,7 +57,7 @@ function fakeBridge(
     readConversation: vi.fn(() =>
       Promise.resolve({
         conversation,
-        messages: [],
+        messages: [] as AssistantMessage[],
         hasOlderMessages: false,
         activeTurn: null,
         activity,
@@ -573,4 +575,134 @@ it("shrinks the cleared composer and keeps the narrow switch outside the form", 
   expect(toggle).not.toBeNull();
   expect(toggle!.closest("form")).toBeNull();
   expect(toggle!.className).not.toContain("fixed");
+});
+
+describe("screens the Assistant opens", () => {
+  const withRoute = AssistantMessageSchema.parse({
+    id: "msg_records",
+    conversationId: "conv_1",
+    role: "assistant",
+    origin: "host",
+    createdAt: "2026-09-27T10:00:00.000Z",
+    parts: [
+      {
+        type: "records",
+        kind: "applications",
+        rows: [
+          {
+            id: "app_1",
+            title: "Frontend Engineer",
+            route: "/job-finder/applications?jobId=1",
+          },
+        ],
+      },
+    ],
+  });
+
+  async function renderWithBrowser(presentation: "peek" | "minimized") {
+    const bridge = fakeBridge(() => Promise.reject(new Error("unused")));
+    bridge.readConversation.mockImplementation(() =>
+      Promise.resolve({
+        conversation,
+        messages: [withRoute],
+        hasOlderMessages: false,
+        activeTurn: null,
+        activity: null,
+        draftText: null,
+        plans: [],
+        lastSequence: 0,
+        pendingMessageIds: [],
+      }),
+    );
+    await renderSidebar(bridge);
+    const browser = {
+      getState: vi.fn(() =>
+        Promise.resolve({ phase: "ready", presentation, tabs: [] }),
+      ),
+      command: vi.fn(() => Promise.resolve()),
+    };
+    (window as unknown as { nestor: Record<string, unknown> }).nestor.browser =
+      browser;
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Frontend Engineer/ }),
+    );
+    return browser;
+  }
+
+  it("hides a research browser sheet when a card opens a screen, keeping its tabs", async () => {
+    const browser = await renderWithBrowser("peek");
+    await waitFor(() =>
+      expect(browser.command).toHaveBeenCalledWith({ type: "minimize" }),
+    );
+    expect(browser.command).not.toHaveBeenCalledWith({ type: "close" });
+  });
+
+  it("leaves an already hidden browser alone", async () => {
+    const browser = await renderWithBrowser("minimized");
+    await waitFor(() => expect(browser.getState).toHaveBeenCalled());
+    expect(browser.command).not.toHaveBeenCalled();
+  });
+});
+
+describe("following the latest", () => {
+  it("keeps the latest in view when a card grows, until the person scrolls away", async () => {
+    let resized: () => void = () => undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const scrolls: number[] = [];
+    Element.prototype.scrollTo = function scrollTo(
+      this: Element,
+      options?: ScrollToOptions | number,
+    ) {
+      if (
+        this.matches("[data-assistant-thread]") &&
+        typeof options === "object"
+      )
+        scrolls.push(options.top ?? -1);
+    };
+    await renderSidebar(fakeBridge(() => Promise.reject(new Error("unused"))));
+    const thread = document.querySelector<HTMLElement>(
+      "[data-assistant-thread]",
+    )!;
+    const size = { height: 1000, top: 400 };
+    Object.defineProperty(thread, "scrollHeight", {
+      get: () => size.height,
+    });
+    Object.defineProperty(thread, "clientHeight", { value: 600 });
+    Object.defineProperty(thread, "scrollTop", {
+      get: () => size.top,
+      set: (value: number) => (size.top = value),
+    });
+
+    // A card below grew by 120px while the person was at the bottom.
+    scrolls.length = 0;
+    size.height = 1120;
+    resized();
+    expect(scrolls).toEqual([1120]);
+
+    // Scroll anchoring moved the thread before the resize was seen.
+    scrolls.length = 0;
+    size.height = 1240;
+    size.top = 560;
+    fireEvent.scroll(thread);
+    expect(scrolls).toEqual([1240]);
+    expect(screen.queryByRole("button", { name: /Jump to latest/ })).toBeNull();
+
+    // The person scrolls up: growth no longer moves the thread.
+    size.top = 200;
+    fireEvent.scroll(thread);
+    await screen.findByRole("button", { name: /Jump to latest/ });
+    scrolls.length = 0;
+    size.height = 1400;
+    resized();
+    expect(scrolls).toEqual([]);
+  });
 });

@@ -1,4 +1,5 @@
 import { lazy, Suspense, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { animateIn } from "@renderer/lib/motion";
 import { BrowserPeek } from "./browser-peek";
 import { itemDetailsRoute } from "../../needs-you/triage-format";
@@ -1154,10 +1155,17 @@ export function JobFinderShell({
               </button>
             ) : null}
           </div>
-
-          {isWindows ? (
+        </div>
+      </header>
+      {/* The caption buttons this frameless window paints itself stay usable
+          above every overlay, as the native macOS traffic lights do. They
+          live outside #root, which the browser sheet makes inert, and above
+          the Assistant, which takes the full window height beside the sheet. */}
+      {isWindows && typeof document !== "undefined"
+        ? createPortal(
             <div
-              className="absolute right-0 top-0 z-40 flex h-12 items-stretch"
+              className="fixed right-0 top-0 z-[150] flex h-12 items-stretch"
+              data-window-controls
               role="group"
               aria-label="Window controls"
               style={noDragRegionStyle}
@@ -1198,10 +1206,10 @@ export function JobFinderShell({
               >
                 <X className="size-3.5" />
               </Button>
-            </div>
-          ) : null}
-        </div>
-      </header>
+            </div>,
+            document.body,
+          )
+        : null}
 
       <aside
         aria-label="Job Finder sidebar"
