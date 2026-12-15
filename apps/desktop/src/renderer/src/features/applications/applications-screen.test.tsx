@@ -1342,6 +1342,26 @@ describe("Applications", () => {
     expect(within(posting).queryByTitle(sighting)).toBeNull();
   });
 
+  it("names a board that listed the job at two addresses once under Posted on", async () => {
+    const id = ids[1]!;
+    const insert = store.sql(
+      "INSERT INTO job_sightings (job_id, url, site, source_id, source_label, seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    for (const [url, label] of [
+      ["https://remote.example.test/job/backend-2/", "remote.example.test/work"],
+      ["https://remote.example.test/job/backend/", "remote.example.test/work"],
+      ["https://nomads.example.test/jobs/backend", "nomads.example.test/jobs"],
+    ] as const)
+      insert.run(id, url, "board", label, label, Date.now());
+    renderScreen(`/job-finder/applications?jobId=${id}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    const posting = within(detail).getByRole("region", { name: "Job posting" });
+    expect(within(posting).getAllByText("remote.example.test/work")).toHaveLength(1);
+    expect(within(posting).getAllByText("nomads.example.test/jobs")).toHaveLength(1);
+  });
+
   it("jumps past a long sent form to the posting or the timeline", async () => {
     // The detail's own region scrolls, never the screen around it.
     const scrolled: Element[] = [];

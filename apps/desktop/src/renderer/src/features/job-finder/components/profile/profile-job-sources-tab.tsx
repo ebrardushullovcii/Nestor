@@ -111,6 +111,19 @@ export function ProfileJobSourcesTab(
   >(props.requestedFilter === "needs_attention" ? "needs_attention" : "all");
   const [sort, setSort] = useState<JobSiteListSort>("label");
   const list = useSitePage({ text, filter, sort, limit: 25 });
+  // Another page, search, filter or sort is another list, not rows leaving
+  // this one. Its rows are new once they arrive; until then the previous
+  // rows stay drawn as stale. Passed without this, every page turn kept the
+  // previous page's 25 rows folding away between the new ones, as blank
+  // strips that stayed blank while the window was not painting.
+  const requestKey = JSON.stringify([text, filter, sort, list.pageIndex]);
+  const [shownList, setShownList] = useState({
+    rows: list.rows,
+    key: requestKey,
+  });
+  if (shownList.rows !== list.rows)
+    setShownList({ rows: list.rows, key: requestKey });
+  const shownKey = shownList.rows === list.rows ? shownList.key : requestKey;
   const [yieldBySiteId, setYieldBySiteId] = useState<
     Record<string, JobSiteYieldMetrics>
   >({});
@@ -264,6 +277,7 @@ export function ProfileJobSourcesTab(
               label="Job sites"
               noun="site"
               rows={list.rows}
+              stale={shownKey !== requestKey}
               total={list.total}
               totalCapped={false}
               loading={list.loading}

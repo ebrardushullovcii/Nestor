@@ -215,19 +215,19 @@ describe("App & device: Speed", () => {
     fireEvent.change(waitingInput, { target: { value: "3" } });
     expect(
       screen.getByText(
-        /with the 3 most recent forms that are Ready or waiting on a site step \(like a CAPTCHA or sign-in\) kept open\./u,
+        /keeping the 3 most recent forms that are Ready or waiting on a browser step \(like a CAPTCHA or sign-in\) open\. Forms waiting only on your answers close once saved, then reopen and refill when you answer\./u,
       ),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        /A form waiting only on your Needs you answers doesn't keep a tab: it closes once saved and reopens from its saved state when you answer or open it\./u,
+        /A form waiting on a step in the browser \(like a CAPTCHA or sign-in\) stays open in its tab until you finish it\. A form waiting only on your Needs you answers doesn't keep a tab: it closes once saved, then reopens and refills from its saved state when you answer, or when you open it\./u,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/forms waiting for you kept open/u)).toBeNull();
     fireEvent.change(waitingInput, { target: { value: "1" } });
     expect(
       screen.getByText(
-        /with the most recent form that is Ready or waiting on a site step \(like a CAPTCHA or sign-in\) kept open\./u,
+        /keeping the most recent form that is Ready or waiting on a browser step \(like a CAPTCHA or sign-in\) open\./u,
       ),
     ).toBeTruthy();
 
@@ -245,7 +245,7 @@ describe("App & device: Speed", () => {
     fireEvent.change(applyInput, { target: { value: "12" } });
     fireEvent.change(waitingInput, { target: { value: "0" } });
     expect(
-      screen.getByText(/closing finished forms after saving them/u),
+      screen.getByText(/with no waiting tabs: every form closes once saved/u),
     ).toBeTruthy();
     expect(
       screen.getByText(/share the browser's 16 active tab limit/u),

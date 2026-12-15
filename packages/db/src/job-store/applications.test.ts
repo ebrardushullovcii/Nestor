@@ -3759,7 +3759,7 @@ it("keeps the current ledger revision across review edits, rollback, Undo and co
   }
   jobs
     .sql(
-      `UPDATE applications SET state='stopped', submission_outcome_json=? WHERE id=?`,
+      `UPDATE applications SET state='uncertain', submission_outcome_json=? WHERE id=?`,
     )
     .run(JSON.stringify(receipts[0]), row.id);
   const point = (index: number) => {

@@ -691,6 +691,8 @@ describe("SettingsAiProviderSection", () => {
       testConnection,
       getUsageSummary: vi.fn(() => Promise.resolve(usage)),
       getSearchUsage: vi.fn(),
+      // Per-site yields double count jobs listed on several sites; they are
+      // not the cost-per-application denominator.
       getSiteYieldMetrics: vi.fn(() =>
         Promise.resolve({
           windowDays: 30,
@@ -704,21 +706,9 @@ describe("SettingsAiProviderSection", () => {
               jobsFound: 100,
               fit65Found: 30,
               costPerFit65Usd: 0.33,
-              applicationsStarted: 30,
-              applicationsSubmitted: 25,
-              submitRate: 0.83,
-            },
-            "2": {
-              siteId: 2,
-              windowDays: 30,
-              spendUsd: 4.95,
-              aiCalls: 200,
-              jobsFound: 40,
-              fit65Found: 15,
-              costPerFit65Usd: 0.33,
-              applicationsStarted: 28,
-              applicationsSubmitted: 25,
-              submitRate: 0.89,
+              applicationsStarted: 70,
+              applicationsSubmitted: 60,
+              submitRate: 0.86,
             },
           },
         }),
@@ -726,23 +716,56 @@ describe("SettingsAiProviderSection", () => {
     };
     Object.defineProperty(window, "nestor", {
       configurable: true,
-      value: { ai: bridge },
+      // Home's 30-day sent count: 40 applied + 5 replied + 5 rejected = 50
+      // (the 3 still applying and 2 not sent are not sends).
+      value: {
+        ai: bridge,
+        home: {
+          summary: vi.fn(() =>
+            Promise.resolve({
+              recent: {
+                applying: 3,
+                not_sent: 2,
+                applied: 40,
+                replied: 5,
+                assessment: 0,
+                interview: 0,
+                offer: 0,
+                rejected: 5,
+                withdrawn: 0,
+                no_reply: 0,
+              },
+            }),
+          ),
+        },
+      },
     });
 
     render(<SettingsAiProviderSection />);
 
-    // Cost per application ($14.95 / 50 submitted = $0.30) and model breakdown render.
+    // Cost per application ($14.95 / Home's 50 sent = $0.30) and model breakdown render.
     await waitFor(() =>
       expect(screen.getByTestId("ai-cost-per-application").textContent).toBe(
         "$0.30",
       ),
     );
+    expect(
+      screen.getByTestId("ai-cost-per-application").parentElement?.textContent,
+    ).toContain("50 sent in 30 days");
     expect(screen.getByTestId("ai-model-breakdown").textContent).toContain(
       "muse-ember-1.1",
     );
 
     // Optional informational monthly budget target shows progress & remaining dollars.
+    // Clear keeps its place while hidden, so the presets never shift.
+    const clear = screen
+      .getAllByRole("button", { hidden: true })
+      .find((button) => button.textContent === "Clear")!;
+    expect(clear.className).toContain("invisible");
+    expect(clear.getAttribute("aria-hidden")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "$25" }));
+    expect(screen.getByRole("button", { name: "Clear" })).toBe(clear);
+    expect(clear.className).not.toContain("invisible");
     expect(screen.getByTestId("ai-budget-remaining").textContent).toBe(
       "$10.05 left of $25.00",
     );

@@ -43,6 +43,7 @@ import { useReplyCheck } from "@renderer/features/applications/use-reply-check";
 import { RecentUpdates } from "./recent-updates";
 import { ActivityChart, StandingBar } from "./home-charts";
 import { formatHomePercent } from "./home-percent";
+import { answeredInLastThirtyDays, sentInLastThirtyDays } from "./home-sent";
 import { markFirstScreenShown } from "@renderer/features/job-finder/lib/after-first-screen";
 import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
 
@@ -686,14 +687,8 @@ export function HomeScreen() {
   const lastWeek = summary.days
     .slice(-14, -7)
     .reduce((sum, day) => sum + day.sent, 0);
-  const sentRecently = Object.entries(summary.recent)
-    .filter(([status]) => status !== "applying" && status !== "not_sent")
-    .reduce((sum, [, count]) => sum + count, 0);
-  const heardBack =
-    sentRecently -
-    summary.recent.applied -
-    summary.recent.no_reply -
-    summary.recent.withdrawn;
+  const sentRecently = sentInLastThirtyDays(summary.recent);
+  const heardBack = answeredInLastThirtyDays(summary.recent);
   const matches = replyCheck.state.possibleMatches?.length ?? 0;
   if (matches)
     steps.unshift({
@@ -895,12 +890,16 @@ function HomeDashboard(props: {
               ) : null}
               <span className="w-full">
                 {sentRecently ? (
+                  // Any answer counts here, rejections included; the
+                  // pipeline's Heard back row is only the open replies.
+                  // Named apart so the two never read as one number.
                   <>
                     <strong className="text-foreground">
                       {formatHomePercent(heardBack, sentRecently)}
                     </strong>{" "}
-                    heard back · {heardBack.toLocaleString()} of{" "}
-                    {sentRecently.toLocaleString()} sent in 30 days
+                    response rate · {heardBack.toLocaleString()} of{" "}
+                    {sentRecently.toLocaleString()} sent in 30 days got an
+                    answer, rejections included
                   </>
                 ) : (
                   "No applications recorded as sent in 30 days"
@@ -1348,8 +1347,8 @@ function FirstRunHome(props: {
             value="–"
           />
           <StatTile
-            detail="Replies within 30 days"
-            label="Heard back"
+            detail="Any answer within 30 days, rejections included"
+            label="Response rate"
             value="–"
           />
           <StatTile

@@ -84,8 +84,8 @@ export function SettingsAiSpendSummary(props: {
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
-  applicationsSubmitted30d?: number | undefined;
-  applicationsStarted30d?: number | undefined;
+  /** Home's 30-day sent count: null while it is not read. */
+  applicationsSent30d?: number | null | undefined;
   providerQuota?: AiProviderQuotaSnapshot | null | undefined;
   testingConnection?: boolean | undefined;
   onCheckLiveQuota?: (() => void) | undefined;
@@ -97,8 +97,7 @@ export function SettingsAiSpendSummary(props: {
     loading,
     error,
     onRefresh,
-    applicationsSubmitted30d = 0,
-    applicationsStarted30d = 0,
+    applicationsSent30d = null,
     providerQuota = null,
     testingConnection = false,
     onCheckLiveQuota,
@@ -158,18 +157,15 @@ export function SettingsAiSpendSummary(props: {
       ? Math.floor(budgetRemainingUsd / dailyPace7d)
       : null;
 
-  const applicationCount =
-    applicationsSubmitted30d > 0
-      ? applicationsSubmitted30d
-      : applicationsStarted30d;
+  // The same number as Home's "sent in the last 30 days".
   const applicationCountLabel =
-    applicationsSubmitted30d > 0
-      ? `${applicationsSubmitted30d.toLocaleString()} submitted (30d)`
-      : applicationsStarted30d > 0
-        ? `${applicationsStarted30d.toLocaleString()} started (30d)`
-        : "No applications in 30d";
+    applicationsSent30d === null
+      ? "Sent count unavailable"
+      : applicationsSent30d > 0
+        ? `${applicationsSent30d.toLocaleString()} sent in 30 days`
+        : "Nothing sent in 30 days";
   const costPerApplicationUsd =
-    usage && applicationCount > 0 ? spent30d / applicationCount : null;
+    usage && applicationsSent30d ? spent30d / applicationsSent30d : null;
 
   const providerRemaining = providerQuota
     ? resolveProviderRemaining(providerQuota)
@@ -290,7 +286,9 @@ export function SettingsAiSpendSummary(props: {
             className="grid min-w-0 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-3"
             data-testid="ai-budget-tracker"
           >
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            {/* Top-aligned, so a target's taller line never moves the
+                presets down. */}
+            <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
               <div className="grid min-w-0 gap-0.5">
                 <span className="text-xs font-medium text-foreground">
                   Monthly budget target (optional)
@@ -349,15 +347,19 @@ export function SettingsAiSpendSummary(props: {
                 <Button size="sm" variant="outline" onClick={handleBudgetSubmit}>
                   Set
                 </Button>
-                {monthlyBudgetUsd !== null ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => applyBudgetTarget(null)}
-                  >
-                    Clear
-                  </Button>
-                ) : null}
+                {/* Always in the row and only hidden with no target, so
+                    choosing one never shifts the presets beside it. */}
+                <Button
+                  aria-hidden={monthlyBudgetUsd === null || undefined}
+                  className={monthlyBudgetUsd === null ? "invisible" : undefined}
+                  disabled={monthlyBudgetUsd === null}
+                  size="sm"
+                  tabIndex={monthlyBudgetUsd === null ? -1 : undefined}
+                  variant="ghost"
+                  onClick={() => applyBudgetTarget(null)}
+                >
+                  Clear
+                </Button>
               </div>
             </div>
 

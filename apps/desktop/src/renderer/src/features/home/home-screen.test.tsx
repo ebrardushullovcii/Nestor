@@ -181,6 +181,12 @@ describe("Home", () => {
       expect(
         within(stats).getByText(heardPercent, { exact: true }),
       ).toBeTruthy();
+      // Any answer, rejections included: named apart from the pipeline's
+      // Heard back row, which is only open replies.
+      expect(stats.textContent).toContain(
+        `response rate · ${heard} of ${(waiting + heard).toLocaleString()} sent in 30 days got an answer, rejections included`,
+      );
+      expect(stats.textContent).not.toMatch(/heard back/iu);
       expect(
         screen.getByRole("row", {
           name: `Applied ${waiting.toLocaleString()} ${waitingPercent}`,

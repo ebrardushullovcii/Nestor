@@ -63,14 +63,16 @@ function memoryText(megabytes: number): string {
 
 function waitingPagesPhrase(waitingPages: number): string {
   if (waitingPages === 0) {
-    return "closing finished forms after saving them (reopens on click).";
+    return "with no waiting tabs: every form closes once saved and reopens from its saved state when you open it or answer its questions.";
   }
-  // Only Ready forms and forms paused on a step on the site hold a slot; a
-  // form waiting only on Needs you answers closes once saved.
-  if (waitingPages === 1) {
-    return "with the most recent form that is Ready or waiting on a site step (like a CAPTCHA or sign-in) kept open.";
-  }
-  return `with the ${waitingPages} most recent forms that are Ready or waiting on a site step (like a CAPTCHA or sign-in) kept open.`;
+  // Only Ready forms and forms paused on a step in the browser hold a slot;
+  // a form waiting only on Needs you answers closes once saved and refills
+  // when answered.
+  const kept =
+    waitingPages === 1
+      ? "the most recent form that is Ready or waiting on a browser step (like a CAPTCHA or sign-in)"
+      : `the ${waitingPages} most recent forms that are Ready or waiting on a browser step (like a CAPTCHA or sign-in)`;
+  return `keeping ${kept} open. Forms waiting only on your answers close once saved, then reopen and refill when you answer.`;
 }
 
 /** What a speed setting does, in the person's terms. */
@@ -478,9 +480,12 @@ export function SettingsSpeedControl({
                   Changes apply right away: raising a limit starts queued work
                   immediately, lowering lets active pages and applications
                   finish first, and lowering waiting tabs closes the oldest
-                  saved forms. A form waiting only on your Needs you answers
-                  doesn&apos;t keep a tab: it closes once saved and reopens
-                  from its saved state when you answer or open it.
+                  saved forms. A form waiting on a step in the browser (like a
+                  CAPTCHA or sign-in) stays open in its tab until you finish
+                  it. A form waiting only on your Needs you answers
+                  doesn&apos;t keep a tab: it closes once saved, then reopens
+                  and refills from its saved state when you answer, or when
+                  you open it.
                 </p>
                 {exceedsSharedActiveCeiling ? (
                   <p>
