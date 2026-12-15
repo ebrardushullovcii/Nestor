@@ -133,6 +133,8 @@ export const NeedsYouAnswerGroupSchema = z.object({
   rechecking: z.literal(true).optional(),
   closed: z.boolean(),
   oldestOpenedAt: IsoDateTimeSchema,
+  /** The newest open member: the card is older backlog only when this is old too. */
+  newestOpenedAt: IsoDateTimeSchema.optional(),
 });
 export type NeedsYouAnswerGroup = z.infer<typeof NeedsYouAnswerGroupSchema>;
 
@@ -313,6 +315,30 @@ export const NEEDS_YOU_TRIAGE_COMMANDS = {
        * waits for its proof, or the posting closed (Archive closed settles it).
        */
       kept: z.number().int().nonnegative(),
+    }),
+  },
+  decline_needs_you: {
+    effect: "local_write",
+    description:
+      "The person chose not to answer these questions and asked not to be asked again. Their applications keep going: the choice is kept in Profile as a standing fact every later form reads, and the waiting forms continue without this answer.",
+    input: z.object({ taskIds: TaskIdsSchema }).strict(),
+    output: UndoSchema.extend({
+      /** Questions closed, linked same-fact questions included. */
+      declined: z.number().int().nonnegative(),
+      queued: z.number().int().nonnegative(),
+    }),
+  },
+  recheck_needs_you: {
+    effect: "local_write",
+    description:
+      "Check these waiting items again with the person's current Profile and saved answers: a saved answer for the same question answers it now, and every other waiting form reads its facts again so its model can decide whether they already cover it.",
+    input: z.object({ taskIds: TaskIdsSchema }).strict(),
+    output: UndoSchema.extend({
+      /** Questions a saved answer settled now. */
+      resolved: z.number().int().nonnegative(),
+      queued: z.number().int().nonnegative(),
+      /** Waiting applications that will read their facts again. */
+      rechecking: z.number().int().nonnegative(),
     }),
   },
   park_needs_you: {

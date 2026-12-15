@@ -10,6 +10,7 @@ import {
 import type {
   NeedsYouAnswerGroup,
   NeedsYouAnswerScope,
+  NeedsYouPageGroup,
   NeedsYouTriage,
   NeedsYouTriageItem,
   NeedsYouTriageCommandOutput,
@@ -31,24 +32,57 @@ import {
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
 import { cn } from "@renderer/lib/cn";
-import { runTriage, useUndoableAction } from "./use-triage";
+import { runTriage, useRunUndo, useUndoableAction } from "./use-triage";
 import { AnswerCard, Bucket, WriteCard } from "./triage-cards";
+import { plainText } from "./handoff-text";
+import {
+  OlderWaiting,
+  type OlderAction,
+  type OlderResult,
+} from "./older-waiting";
+import { SettledCard, useSettledCards } from "./settled-cards";
 import { AnswerProgress, type AnswerFollowUp } from "./answer-progress";
 import { AnswerTogether } from "./answer-together";
 import { PageGroup, useOpenPageTasks } from "./page-steps";
 import {
-  DAY_MS,
   EMPLOYER_ANSWER_SCOPE,
-  STALE_DAYS,
   STEP_TITLE,
   companiesLine,
   eligibilityAlwaysToast,
+  isOlderItem,
   plural,
   shortItem,
 } from "./triage-format";
 
 // An Undo can resurface after several later saves. Only report what this
 // edit did. The cards and AnswerProgress show what still needs attention.
+/** What "Re-check with current profile" did, in one line. */
+function recheckLine(
+  r: NeedsYouTriageCommandOutput<"recheck_needs_you">,
+): string {
+  if (!r.resolved && !r.rechecking)
+    return "Nothing new to check: no saved answer covers these yet.";
+  return [
+    r.resolved
+      ? `${plural(r.resolved, "question", "questions")} answered from your saved answers.`
+      : "",
+    r.rechecking
+      ? `${plural(r.rechecking, "application", "applications")} will read your Profile again.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** What "Stop older applications" did, in one line. Nothing is ever sent. */
+function stopLine(r: NeedsYouTriageCommandOutput<"skip_needs_you">): string {
+  if (r.skipped)
+    return `Stopped ${plural(r.skipped, "older application", "older applications")}. Nothing was sent.`;
+  if (r.closedItems)
+    return `Closed ${plural(r.closedItems, "older item", "older items")}.`;
+  return "Nothing stopped: these applications are running or waiting for a sent form’s proof.";
+}
+
 function answerReceipt(
   result: NeedsYouTriageCommandOutput<"answer_needs_you_group">,
   task: NeedsYouTriageItem["task"],
@@ -75,33 +109,38 @@ function answerReceipt(
   };
 }
 
-function stale(openedAt: string, now: number): boolean {
-  return now - Date.parse(openedAt) > STALE_DAYS * DAY_MS;
-}
+/** A shared card is older backlog only once its newest member is old. */
+const olderGroup = (group: NeedsYouAnswerGroup, now: number) =>
+  isOlderItem(group.newestOpenedAt ?? group.oldestOpenedAt, now);
+const olderItem = (item: NeedsYouTriageItem, now: number) =>
+  isOlderItem(item.task.openedAt, now);
 
 /** Every unit on the workbench, as the bulk bar and quick chips see them. */
-function units(triage: NeedsYouTriage) {
-  const now = Date.now();
+function units(triage: NeedsYouTriage, now: number) {
   const answer = triage.answerOnce.map((group) => ({
     ids: group.taskIds,
+    roles: group.applications.map((role) => role.id),
     waiting: group.waiting,
     closed: group.closed,
     antiBot: false,
     roleSpecific: group.suggestedScope === "employer",
-    stale: stale(group.oldestOpenedAt, now),
+    question: true,
+    older: olderGroup(group, now),
   }));
   const items = [
     ...triage.onPage.flatMap((group) => group.items),
     ...triage.writeUpload,
   ].map((item) => ({
     ids: [item.task.id],
+    roles: item.applications.map((role) => role.id),
     waiting: item.waiting,
     closed: item.closed,
     antiBot: item.antiBot,
     // An eligibility decision is a choice about applying, not an answer.
     roleSpecific:
       item.bucket === "write_upload" && !isEligibilityChoice(item),
-    stale: stale(item.task.openedAt, now),
+    question: item.task.kind === "question",
+    older: olderItem(item, now),
   }));
   return [...answer, ...items];
 }
@@ -147,7 +186,6 @@ const QUICK = [
   { key: "antiBot", label: "Site checks" },
   { key: "closed", label: "Closed" },
   { key: "roleSpecific", label: "For one employer" },
-  { key: "stale", label: `Older than ${STALE_DAYS} days` },
 ] as const;
 
 /**
@@ -165,20 +203,35 @@ export function TriageWorkbench(props: {
   const { triage, setTriage, refresh } = props;
   const openPages = useOpenPageTasks(triage.onPage.length > 0);
   const undoable = useUndoableAction(refresh, props.followUp.onUndo);
+  const runUndo = useRunUndo(refresh, props.followUp.onUndo);
+  const settled = useSettledCards();
   const { recipients, setRecipients } = props.followUp;
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [together, setTogether] = useState<{ taskIds: number[]; formText?: string }>();
   const [busy, setBusy] = useState(false);
   const inputs = useRef(new Map<string, HTMLElement>());
+  const [olderResult, setOlderResult] = useState<OlderResult | null>(null);
   // Where focus goes once the answered card (`from`) has left the screen.
   const [focusNext, setFocusNext] = useState<{
     from: string;
     to: string | null;
   } | null>(null);
-  const all = useMemo(() => units(triage), [triage]);
-  const employerChoices = triage.writeUpload.filter(isEmployerChoice);
-  const eligibilityChoices = triage.writeUpload.filter(isEligibilityChoice);
-  const writeItems = triage.writeUpload.filter(isWritingOrUpload);
+  // Read once per inbox: a card never jumps between sections while open.
+  const now = useMemo(() => Date.now(), [triage]);
+  const all = useMemo(() => units(triage, now), [triage, now]);
+  const recentGroups = triage.answerOnce.filter((g) => !olderGroup(g, now));
+  const olderGroups = triage.answerOnce.filter((g) => olderGroup(g, now));
+  const recentWrites = triage.writeUpload.filter((i) => !olderItem(i, now));
+  const olderWrites = triage.writeUpload.filter((i) => olderItem(i, now));
+  const recentPages = triage.onPage.filter(
+    (group) => !group.items.every((item) => olderItem(item, now)),
+  );
+  const olderPages = triage.onPage.filter((group) =>
+    group.items.every((item) => olderItem(item, now)),
+  );
+  const employerChoices = recentWrites.filter(isEmployerChoice);
+  const eligibilityChoices = recentWrites.filter(isEligibilityChoice);
+  const writeItems = recentWrites.filter(isWritingOrUpload);
   // Cards in the order they are shown, for moving focus to the next one.
   const order = cardOrder(triage);
   const nextAfter = (key: string) => {
@@ -262,7 +315,7 @@ export function TriageWorkbench(props: {
       setBusy(false);
     }
   };
-  const skip = (ids: readonly number[]) =>
+  const skip = (ids: readonly number[], card?: string) =>
     act(async () => {
       const result = await undoable(
         () => runTriage("skip_needs_you", { taskIds: [...ids] }),
@@ -284,9 +337,75 @@ export function TriageWorkbench(props: {
       );
       // A partial skip can leave a shared question, a site sign-in or a
       // running application behind. Only the refreshed store knows which.
-      if (result && (result.skipped || result.closedItems)) toggle(ids, false);
+      if (result && (result.skipped || result.closedItems)) {
+        toggle(ids, false);
+        if (card)
+          settled.settle(card, {
+            label: result.skipped
+              ? `Skipped ${plural(result.skipped, "job", "jobs")}`
+              : "Closed",
+            undoId: result.undoId,
+          });
+      }
       return result !== null;
     });
+  const decline = (ids: readonly number[], card: string) =>
+    act(async () => {
+      const done = await undoable(
+        () => runTriage("decline_needs_you", { taskIds: [...ids] }),
+        (result) => ({
+          title: [
+            "Won’t ask again.",
+            result.queued
+              ? `${plural(result.queued, "application continues", "applications continue")} without it.`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+          description:
+            "Kept in your Profile’s standing facts, where you can change it.",
+        }),
+      );
+      if (done) {
+        toggle(ids, false);
+        settled.settle(card, {
+          label: "Won’t be asked again",
+          undoId: done.undoId,
+        });
+        drop(ids);
+      }
+      return done !== null;
+    });
+  // Older backlog, in bulk: check it again with what is saved now, or stop
+  // the applications waiting on it. Both keep their Undo in place.
+  const olderBulk = async (action: OlderAction, ids: readonly number[]) => {
+    setBusy(true);
+    try {
+      if (action === "recheck") {
+        const result = await undoable(
+          () => runTriage("recheck_needs_you", { taskIds: [...ids] }),
+          (r) =>
+            r.resolved || r.rechecking
+              ? `Re-checked. ${recheckLine(r)}`
+              : { title: recheckLine(r), tone: "warning" },
+        );
+        return result
+          ? { label: recheckLine(result), undoId: result.undoId }
+          : null;
+      }
+      const result = await undoable(
+        () => runTriage("skip_needs_you", { taskIds: [...ids] }),
+        (r) =>
+          r.skipped || r.closedItems
+            ? stopLine(r)
+            : { title: stopLine(r), tone: "warning" },
+      );
+      if (result && (result.skipped || result.closedItems)) toggle(ids, false);
+      return result ? { label: stopLine(result), undoId: result.undoId } : null;
+    } finally {
+      setBusy(false);
+    }
+  };
   const park = (ids: readonly number[], parked: boolean) =>
     act(async () => {
       const done = await undoable(
@@ -339,6 +458,12 @@ export function TriageWorkbench(props: {
       );
       if (done) setRecipients(done.recipients ?? roles, done.undoId);
       if (done && scope === "global" && !done.leftOpen.length) {
+        settled.settle(group.key, {
+          label: done.queued
+            ? `Saved · ${plural(done.queued, "application continues", "applications continue")}`
+            : "Saved",
+          undoId: done.undoId,
+        });
         drop(group.taskIds);
         setFocusNext({ from: group.key, to: next });
       } else if (done) {
@@ -411,6 +536,12 @@ export function TriageWorkbench(props: {
     ...all.filter((unit) => unit.closed).flatMap((u) => u.ids),
     ...triage.parked.filter((item) => item.closed).map((item) => item.task.id),
   ];
+  const olderUnits = all.filter((unit) => unit.older);
+  const olderIds = olderUnits.flatMap((unit) => unit.ids);
+  const olderQuestionIds = olderUnits
+    .filter((unit) => unit.question)
+    .flatMap((unit) => unit.ids);
+  const olderRoles = new Set(olderUnits.flatMap((unit) => unit.roles)).size;
   const quickGroups = QUICK.map(({ key, label }) => ({
     key,
     label,
@@ -470,16 +601,73 @@ export function TriageWorkbench(props: {
       onAnswer={(answer, applicationIds, revision) =>
         answerItem(item, answer, applicationIds, revision)
       }
+      onDecline={() => void decline([item.task.id], writeKey(item))}
       onSelect={(on) => toggle([item.task.id], on)}
-      onSkip={() => void skip([item.task.id])}
+      onSkip={() => void skip([item.task.id], writeKey(item))}
       selected={isOn([item.task.id])}
       settling={settling}
+    />
+  );
+  const answerCard = (group: NeedsYouAnswerGroup) => (
+    <AnswerCard
+      busy={busy}
+      group={group}
+      relatedReview={relatedReview(group.lead.id)}
+      inputRef={(element) => {
+        if (element) inputs.current.set(group.key, element);
+        else inputs.current.delete(group.key);
+      }}
+      key={group.key}
+      onDecline={() => void decline(group.taskIds, group.key)}
+      onSave={(answer, scope, target, applicationIds, revision) =>
+        answerGroup(group, answer, scope, target, applicationIds, revision)
+      }
+      onSelect={(on) => toggle(group.taskIds, on)}
+      onSkip={() => void skip(group.taskIds, group.key)}
+      selected={isOn(group.taskIds)}
+      settling={settling}
+    />
+  );
+  /** Cards in place, with a settled card where one just left. */
+  const withSettled = <T,>(
+    bucket: string,
+    rows: readonly T[],
+    keyOf: (row: T) => string,
+    render: (row: T) => ReactNode,
+  ) =>
+    settled.arrange(bucket, rows.map(keyOf)).map((entry, index) => {
+      if (entry.kind === "settled")
+        return (
+          <SettledCard
+            key={`settled:${entry.key}`}
+            onUndo={(undoId) => {
+              settled.forget(entry.key);
+              void runUndo(undoId);
+            }}
+            settled={entry.settled}
+          />
+        );
+      return render(rows[entry.index] ?? rows[index]!);
+    });
+  const pageGroup = (group: NeedsYouPageGroup) => (
+    <PageGroup
+      openPages={openPages}
+      busy={busy}
+      group={group}
+      isOn={isOn}
+      key={group.key}
+      onPark={(ids) => void park(ids, true)}
+      onResolved={(id) => drop([id])}
+      onSelect={toggle}
+      onSkip={(ids) => void skip(ids)}
     />
   );
   const empty =
     triage.answerOnce.length === 0 &&
     triage.onPage.length === 0 &&
     triage.writeUpload.length === 0;
+  const recentEmpty =
+    !recentGroups.length && !recentWrites.length && !recentPages.length;
 
   return (
     <div className="grid gap-6 pb-16" data-needs-workbench>
@@ -616,38 +804,13 @@ export function TriageWorkbench(props: {
         </div>
       ) : null}
 
-      {triage.answerOnce.length ? (
+      {recentGroups.length ? (
         <Bucket
-          count={triage.answerOnce.length}
+          count={recentGroups.length}
           description="Save a reusable answer or choose which company or role gets it."
           title="Answer once"
         >
-          {triage.answerOnce.map((group) => (
-            <AnswerCard
-              busy={busy}
-              group={group}
-              relatedReview={relatedReview(group.lead.id)}
-              inputRef={(element) => {
-                if (element) inputs.current.set(group.key, element);
-                else inputs.current.delete(group.key);
-              }}
-              key={group.key}
-              onSave={(answer, scope, target, applicationIds, revision) =>
-                answerGroup(
-                  group,
-                  answer,
-                  scope,
-                  target,
-                  applicationIds,
-                  revision,
-                )
-              }
-              onSelect={(on) => toggle(group.taskIds, on)}
-              onSkip={() => void skip(group.taskIds)}
-              selected={isOn(group.taskIds)}
-              settling={settling}
-            />
-          ))}
+          {withSettled("answer", recentGroups, (g) => g.key, answerCard)}
         </Bucket>
       ) : null}
 
@@ -657,7 +820,7 @@ export function TriageWorkbench(props: {
           description={EMPLOYER_ANSWER_SCOPE}
           title="Answer for one employer"
         >
-          {employerChoices.map(writeCard)}
+          {withSettled("employer", employerChoices, writeKey, writeCard)}
         </Bucket>
       ) : null}
 
@@ -671,25 +834,13 @@ export function TriageWorkbench(props: {
         </Bucket>
       ) : null}
 
-      {triage.onPage.length ? (
+      {recentPages.length ? (
         <Bucket
-          count={triage.onPage.reduce((sum, g) => sum + g.items.length, 0)}
+          count={recentPages.reduce((sum, g) => sum + g.items.length, 0)}
           description={`After finishing the step in Nestor, select “${CONFIRM_STEP_DONE_ACTION}”. If you finish in your own browser, check the employer’s confirmation and record the result here.`}
           title="Browser steps"
         >
-          {triage.onPage.map((group) => (
-            <PageGroup
-              openPages={openPages}
-              busy={busy}
-              group={group}
-              isOn={isOn}
-              key={group.key}
-              onPark={(ids) => void park(ids, true)}
-              onResolved={(id) => drop([id])}
-              onSelect={toggle}
-              onSkip={(ids) => void skip(ids)}
-            />
-          ))}
+          {recentPages.map(pageGroup)}
         </Bucket>
       ) : null}
 
@@ -699,8 +850,28 @@ export function TriageWorkbench(props: {
           description="Answers and files for one employer."
           title="Write or upload"
         >
-          {writeItems.map(writeCard)}
+          {withSettled("write", writeItems, writeKey, writeCard)}
         </Bucket>
+      ) : null}
+
+      {olderIds.length || olderResult ? (
+        <OlderWaiting
+          busy={busy}
+          count={olderUnits.length}
+          onlyOlder={recentEmpty}
+          questionCards={olderUnits.filter((unit) => unit.question).length}
+          questionIds={olderQuestionIds}
+          result={olderResult}
+          roles={olderRoles}
+          setResult={setOlderResult}
+          taskIds={olderIds}
+          onAction={olderBulk}
+          onUndo={(undoId) => runUndo(undoId)}
+        >
+          {withSettled("older-answer", olderGroups, (g) => g.key, answerCard)}
+          {withSettled("older-write", olderWrites, writeKey, writeCard)}
+          {olderPages.map(pageGroup)}
+        </OlderWaiting>
       ) : null}
 
       {triage.parked.length ? (
@@ -715,7 +886,7 @@ export function TriageWorkbench(props: {
             >
               <div className="grid min-w-0 gap-0.5">
                 <span className="break-words text-sm">
-                  {item.task.prompt.trim() || STEP_TITLE[item.task.kind]}
+                  {plainText(item.task.prompt).trim() || STEP_TITLE[item.task.kind]}
                 </span>
                 {item.companies.length ? (
                   <span className="text-(length:--text-small) text-foreground-muted">

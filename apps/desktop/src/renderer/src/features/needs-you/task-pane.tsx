@@ -730,7 +730,7 @@ export function TaskPane(props: {
         </div>
       ) : openedForAnotherRole ? (
         <div className="grid gap-3 text-sm">
-          <h2 className="font-medium">{task.prompt}</h2>
+          <h2 className="font-medium">{handoffText(task.prompt, null)}</h2>
           <p>
             This request is shared. You have an unfinished{" "}
             {task.input === "file" ? "file selection" : "answer"} for another
@@ -793,7 +793,7 @@ export function TaskPane(props: {
                   task.askReason.check !== "pay_permission" ? (
                     <Disclosure summary="What Nestor saw">
                       <p className="max-w-prose break-words px-2 pb-1 text-foreground-soft">
-                        {task.askReason.detail}
+                        {handoffText(task.askReason.detail, record)}
                       </p>
                     </Disclosure>
                   ) : null}

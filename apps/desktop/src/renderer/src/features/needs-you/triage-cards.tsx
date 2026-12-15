@@ -1,5 +1,5 @@
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, Check } from "lucide-react";
 import {
   isEligibilityConflictConfirmKey,
@@ -22,17 +22,21 @@ import { Checkbox } from "@renderer/components/ui/checkbox";
 import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { describeError } from "./task-pane";
+import { plainText } from "./handoff-text";
 import { InlineAnswer } from "./inline-answer";
 import { PriorDecisions } from "./prior-decisions";
 import { QuestionVersions } from "./question-versions";
 import { useWorkbenchDraft } from "./use-workbench-draft";
 import {
+  applicationStepsRoute,
   companiesLine,
   distinctRoleLabels,
   eligibilityScopeLine,
   itemDetailsRoute,
   plural,
   stillNeedsLines,
+  waitingBadge,
+  type StillNeedsLine,
 } from "./triage-format";
 
 /** The waiting roles at the employer of the first (asking) role. */
@@ -46,31 +50,128 @@ function askingEmployerRoles(
     .map((role) => role.id);
 }
 
-/** What else the chosen waiting roles need after this answer. */
-function StillNeeds(props: { lines: readonly string[] }) {
+/** Where the person finishes every question one role still waits on. */
+const BY_APPLICATION_PATH = "/job-finder/actions?view=application";
+
+/**
+ * What else the chosen waiting roles need after this answer, each with a
+ * one-click way to finish that role in one place, so a card that continues
+ * nothing by itself never leaves the person wondering why.
+ */
+function StillNeeds(props: { lines: readonly StillNeedsLine[] }) {
   if (!props.lines.length) return null;
   const shown = props.lines.slice(0, 3);
+  const linkClass =
+    "shrink-0 rounded-sm font-medium text-foreground underline underline-offset-4 outline-none focus-ring";
   return (
-    <ul
-      className="grid gap-0.5 text-(length:--text-small) text-foreground-soft"
+    <div
+      className="grid gap-1.5 rounded-(--radius-field) bg-(--surface-panel-shell) px-3 py-2 text-(length:--text-small)"
       data-still-needs
     >
-      {shown.map((line) => (
-        <li className="break-words [overflow-wrap:anywhere]" key={line}>
-          {line}
-        </li>
-      ))}
+      <ul className="grid gap-1 text-foreground-soft">
+        {shown.map((line) => (
+          <li
+            className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4"
+            key={line.applicationId}
+          >
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+              {line.text}
+            </span>
+            <Link
+              aria-label={`Finish every step for ${line.who}`}
+              className={linkClass}
+              data-finish-role={line.applicationId}
+              to={applicationStepsRoute(line.applicationId)}
+            >
+              Finish this role
+            </Link>
+          </li>
+        ))}
+      </ul>
       {props.lines.length > shown.length ? (
-        <li>
-          {plural(
-            props.lines.length - shown.length,
-            "more application needs",
-            "more applications need",
-          )}{" "}
-          other steps too
-        </li>
+        <Link className={cn(linkClass, "justify-self-start")} to={BY_APPLICATION_PATH}>
+          Finish remaining questions ({plural(props.lines.length, "role", "roles")})
+        </Link>
       ) : null}
-    </ul>
+    </div>
+  );
+}
+
+/**
+ * The two ways to not answer, side by side and labelled by what they do:
+ * keep applying without this answer (and never ask it again), or stop the
+ * waiting jobs. Both are one click with Undo in the notification.
+ */
+function CardExits(props: {
+  waiting: number;
+  disabled: boolean;
+  onSkip: () => void;
+  onDecline?: (() => void) | undefined;
+}) {
+  return (
+    <div
+      aria-label="Not answering"
+      className="ml-auto flex flex-wrap items-center justify-end gap-1"
+      role="group"
+    >
+      {props.onDecline ? (
+        <Button
+          data-decline
+          disabled={props.disabled}
+          onClick={props.onDecline}
+          size="sm"
+          title="Keep applying without this answer. Nestor won’t ask it again; it’s kept in Profile, where you can change it."
+          variant="ghost"
+        >
+          Don’t ask again
+        </Button>
+      ) : null}
+      <Button
+        disabled={props.disabled}
+        onClick={props.onSkip}
+        size="sm"
+        title="Stop the waiting applications. Nothing is sent."
+        variant="ghost"
+      >
+        {props.waiting > 1
+          ? `Skip ${props.waiting.toLocaleString()} jobs`
+          : "Skip job"}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * The Profile field a shared answer also fills, as one quiet line with a
+ * one-click opt-out. Never a picker of Profile fields: the asking model
+ * already named the field, or the answer stays in saved answers.
+ */
+function ProfileTargetNote(props: {
+  suggested: ProfileAnswerTarget;
+  target: ProfileAnswerTarget | null;
+  disabled: boolean;
+  onChange: (target: ProfileAnswerTarget | null) => void;
+}) {
+  const label = PROFILE_ANSWER_TARGETS[props.suggested].label;
+  return (
+    <p
+      className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-(length:--text-small) text-foreground-soft"
+      data-profile-target={props.target ?? "off"}
+    >
+      <span>
+        {props.target
+          ? `Also updates ${label} in Profile.`
+          : `${label} in Profile stays as it is.`}
+      </span>
+      <button
+        className="rounded-sm underline underline-offset-4 outline-none focus-ring disabled:opacity-50"
+        disabled={props.disabled}
+        onClick={() => props.onChange(props.target ? null : props.suggested)}
+        type="button"
+      >
+        {props.target ? "Don’t update Profile" : `Update ${label} too`}
+      </button>
+    </p>
   );
 }
 
@@ -234,6 +335,8 @@ export function AnswerCard(props: {
     draftRevision: number,
   ) => Promise<boolean>;
   onSkip: () => void;
+  /** Keep applying without this answer and never ask it again. */
+  onDecline?: () => void;
   /** True for a pointer click that arrived while the cards were moving. */
   settling?: (event: MouseEvent) => boolean;
 }) {
@@ -259,22 +362,18 @@ export function AnswerCard(props: {
       ),
     [lead.input],
   );
-  const [target, setTarget] = useState<ProfileAnswerTarget | null>(() => {
-    if (group.draft) {
-      const prior = group.draft.workbench?.profileTarget;
-      return prior &&
-        !lead.askReason?.eligibilityContext &&
-        targets.includes(prior)
-        ? prior
-        : null;
-    }
-    // A field that cannot hold this answer is never preselected.
-    return !lead.askReason?.eligibilityContext &&
-      group.profileTarget &&
-      targets.includes(group.profileTarget)
-      ? group.profileTarget
+  // The one Profile field this answer can also fill: the field named by
+  // the asking model (or chosen on an earlier draft). A field that cannot
+  // hold this answer, or a dated eligibility answer, is never suggested.
+  const fits = (candidate: ProfileAnswerTarget | null | undefined) =>
+    candidate && !lead.askReason?.eligibilityContext && targets.includes(candidate)
+      ? candidate
       : null;
-  });
+  const priorTarget = fits(group.draft?.workbench?.profileTarget);
+  const suggestedTarget = priorTarget ?? fits(group.profileTarget);
+  const [target, setTarget] = useState<ProfileAnswerTarget | null>(() =>
+    group.draft ? priorTarget : suggestedTarget,
+  );
   const instant = savesOnClick(lead);
   // An earlier answer the person chose to fill in waits for their own Save,
   // even on a card whose choices otherwise save on click.
@@ -317,11 +416,18 @@ export function AnswerCard(props: {
       });
   };
   const companyText = companiesLine(group.companies);
+  const prompt = plainText(lead.prompt);
+  const stillNeeds = stillNeedsLines(
+    group.alsoWaiting,
+    group.applications,
+    scope === "employer" ? roles.ids : undefined,
+  );
   return (
     <article
-      aria-label={lead.prompt}
+      aria-label={prompt}
       className={CARD_CLASS}
       data-answer-group={group.key}
+      data-card-key={group.key}
       onBlur={draft.persist}
       onClickCapture={holdWhileSettling(props.settling)}
       // A one-click choice takes focus on its card, never on a chip: a
@@ -349,12 +455,12 @@ export function AnswerCard(props: {
       <div className="flex min-w-0 items-start gap-3">
         <SelectBox
           checked={props.selected}
-          label={lead.prompt}
+          label={prompt}
           onChange={props.onSelect}
         />
         <div className="grid min-w-0 flex-1 gap-2">
           <h3 className="break-words font-medium [overflow-wrap:anywhere]">
-            {lead.prompt}
+            {prompt}
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-(length:--text-small) text-foreground-soft">
             <span
@@ -368,11 +474,7 @@ export function AnswerCard(props: {
             >
               {scope === "employer"
                 ? `${group.waiting} waiting`
-                : group.unlocks
-                  ? `Continues ${plural(group.unlocks, "application", "applications")}`
-                  : group.waiting
-                    ? `${group.waiting} waiting · More steps after this`
-                    : "No application waiting now"}
+                : waitingBadge(group.waiting, group.unlocks, stillNeeds)}
               {companyText ? ` · ${companyText}` : ""}
             </span>
             {group.closed ? <span>Posting closed</span> : null}
@@ -398,13 +500,7 @@ export function AnswerCard(props: {
             recipients={scope === "employer" ? roles.ids : undefined}
             answer={value}
           />
-          <StillNeeds
-            lines={stillNeedsLines(
-              group.alsoWaiting,
-              group.applications,
-              scope === "employer" ? roles.ids : undefined,
-            )}
-          />
+          <StillNeeds lines={stillNeeds} />
         </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -476,41 +572,24 @@ export function AnswerCard(props: {
             </button>
           ))}
         </div>
-        {scope === "global" &&
-        !lead.askReason?.eligibilityContext &&
-        targets.length ? (
-          <label className="inline-flex items-center gap-1.5 text-foreground-soft">
-            Also add to Profile
-            <select
-              className="h-7 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-2"
-              disabled={busy}
-              onChange={(event) => {
-                const next = (event.target.value ||
-                  null) as ProfileAnswerTarget | null;
-                setTarget(next);
-                draft.change(value, true, roles.ids, next);
-              }}
-              value={target ?? ""}
-            >
-              <option value="">No</option>
-              {targets.map((option) => (
-                <option key={option} value={option}>
-                  {PROFILE_ANSWER_TARGETS[option].label}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        <Button
-          className="ml-auto"
+        <CardExits
           disabled={busy}
-          onClick={props.onSkip}
-          size="sm"
-          variant="ghost"
-        >
-          {group.waiting > 1 ? "Skip all waiting" : "Skip"}
-        </Button>
+          onDecline={props.onDecline}
+          onSkip={props.onSkip}
+          waiting={group.waiting}
+        />
       </div>
+      {scope === "global" && suggestedTarget ? (
+        <ProfileTargetNote
+          disabled={busy}
+          onChange={(next) => {
+            setTarget(next);
+            draft.change(value, true, roles.ids, next);
+          }}
+          suggested={suggestedTarget}
+          target={target}
+        />
+      ) : null}
       {scope === "employer" ? roles.picker : null}
       {scope === "employer" && keptWithEmployer && roles.ids.length ? (
         <p
@@ -541,6 +620,8 @@ export function WriteCard(props: {
     draftRevision?: number,
   ) => Promise<boolean>;
   onSkip: () => void;
+  /** Keep applying without this answer and never ask it again. */
+  onDecline?: () => void;
   /** Takes the card for a one-click answer, else its answer field. */
   inputRef?: (element: HTMLElement | null) => void;
   /** True for a pointer click that arrived while the cards were moving. */
@@ -636,10 +717,17 @@ export function WriteCard(props: {
       setWorking(null);
     }
   };
+  const prompt = plainText(task.prompt);
+  const stillNeeds = stillNeedsLines(
+    props.item.alsoWaiting,
+    props.item.applications,
+    roles.ids.length ? roles.ids : undefined,
+  );
   return (
     <article
-      aria-label={task.prompt}
+      aria-label={prompt}
       className={CARD_CLASS}
+      data-card-key={`write:${task.id}`}
       data-write-item={task.id}
       onBlur={draft.persist}
       onClickCapture={holdWhileSettling(props.settling)}
@@ -662,12 +750,12 @@ export function WriteCard(props: {
       <div className="flex min-w-0 items-start gap-3">
         <SelectBox
           checked={props.selected}
-          label={task.prompt}
+          label={prompt}
           onChange={props.onSelect}
         />
         <div className="grid min-w-0 flex-1 gap-1">
           <h3 className="whitespace-pre-wrap break-words font-medium [overflow-wrap:anywhere]">
-            {onlyRole ? [onlyRole.company, onlyRole.title].filter(Boolean).join(" · ") : task.prompt}
+            {onlyRole ? [onlyRole.company, onlyRole.title].filter(Boolean).join(" · ") : prompt}
           </h3>
           {onlyRole && conflict ? (
             <div className="grid gap-1 break-words [overflow-wrap:anywhere]">
@@ -677,7 +765,7 @@ export function WriteCard(props: {
               ) : null}
             </div>
           ) : onlyRole ? (
-            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{task.prompt}</p>
+            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{prompt}</p>
           ) : null}
           {confirmation ? (
             <p className="text-(length:--text-small) text-foreground-soft">
@@ -716,13 +804,7 @@ export function WriteCard(props: {
             recipients={roles.ids.length ? roles.ids : undefined}
             answer={value}
           />
-          <StillNeeds
-            lines={stillNeedsLines(
-              props.item.alsoWaiting,
-              props.item.applications,
-              roles.ids.length ? roles.ids : undefined,
-            )}
-          />
+          <StillNeeds lines={stillNeeds} />
         </div>
       </div>
       {onlyRole && roles.ids.length === 1 ? null : roles.picker}
@@ -825,16 +907,6 @@ export function WriteCard(props: {
       )}
       {draft.status}
       <div className="flex flex-wrap items-center gap-2">
-        {!confirmation ? (
-          <Button
-            disabled={props.busy || !!working || draft.saving}
-            onClick={props.onSkip}
-            size="sm"
-            variant="ghost"
-          >
-            {props.item.waiting > 1 ? "Skip all waiting" : "Skip"}
-          </Button>
-        ) : null}
         <Button
           onClick={() =>
             void navigate(
@@ -847,6 +919,16 @@ export function WriteCard(props: {
           Details
           <ArrowRight />
         </Button>
+        {!confirmation ? (
+          <CardExits
+            disabled={props.busy || !!working || draft.saving}
+            onDecline={
+              !onPage && task.kind === "question" ? props.onDecline : undefined
+            }
+            onSkip={props.onSkip}
+            waiting={props.item.waiting}
+          />
+        ) : null}
       </div>
     </article>
   );

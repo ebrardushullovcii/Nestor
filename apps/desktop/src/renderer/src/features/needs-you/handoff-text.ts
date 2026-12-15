@@ -29,19 +29,45 @@ function documentName(
 }
 
 /**
+ * Apply's handle for one control on the page (`c3`, `c12`), quoted in its
+ * narration: "The prior-employment question (c3) is required". The person
+ * never sees those handles, so a quoted one is dropped with its brackets,
+ * and "control c3" / "field c3" reads as "this field".
+ */
+// Handles are lowercase: "(C1)" is a language level, never a control.
+const QUOTED_CONTROL =
+  /\s*[([]\s*(?:(?:[Cc]ontrol|[Ff]ield|[Rr]ef|[Ii][Dd])\s*[:#]?\s*)?c\d{1,4}\s*[)\]]/gu;
+const NAMED_CONTROL =
+  /\b(?:[Tt]he\s+)?(?:[Cc]ontrol|[Ff]ield|[Rr]ef)\s+[:#]?c\d{1,4}\b/gu;
+
+/** Text without Apply's control handles, with spacing and punctuation intact. */
+export function withoutControlRefs(text: string): string {
+  return text
+    .replace(QUOTED_CONTROL, "")
+    .replace(NAMED_CONTROL, "this field")
+    .replace(/[ \t]+([,.;:!?])/gu, "$1")
+    .replace(/[ \t]{2,}/gu, " ");
+}
+
+/**
  * What Apply handed over, in words for the person: each internal file handle
  * becomes the file's name (or what it is, when the name is not known), and
- * internal saved-answer keys never leak raw.
+ * internal saved-answer keys and control handles never leak raw.
  */
 export function handoffText(
   text: string,
   record: ApplicationDetails | null | undefined,
 ): string {
   return sanitizeReviewUserLabel(
-    text.replace(DOCUMENT_ID, (id) => documentName(id, record)),
+    withoutControlRefs(text).replace(DOCUMENT_ID, (id) =>
+      documentName(id, record),
+    ),
     { resolveDocumentName: (id) => documentName(id, record) },
   );
 }
+
+/** A question or step as the person reads it on a card. */
+export const plainText = (text: string): string => handoffText(text, null);
 
 /** Format answer/letter `groundedIn` notes for the person without raw internal keys. */
 export function formatReviewGrounding(

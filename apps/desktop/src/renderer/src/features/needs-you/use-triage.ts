@@ -123,6 +123,44 @@ function undoMessage({
 }
 
 /**
+ * Undoes one workbench action and says what happened, for the toast's Undo
+ * and for an Undo shown in place of a settled card.
+ */
+export function useRunUndo(
+  refresh: () => Promise<void>,
+  onUndo?: (undoId: number) => void,
+  announce?: ReturnType<typeof useToast>["showToast"],
+) {
+  const { showToast } = useToast();
+  const report = announce ?? showToast;
+  return useCallback(
+    (undoId: number, onUndone?: (refreshed: Promise<void>) => void) =>
+      runTriage("undo_needs_you_bulk", { undoId })
+        .then((result) => {
+          const { changed, skipped, applyStartError } = result;
+          const refreshed = refresh();
+          if (changed) {
+            onUndo?.(undoId);
+            onUndone?.(refreshed);
+          }
+          report({
+            ...(!skipped && !applyStartError
+              ? { id: "needs-you-undo-success" }
+              : {}),
+            title: undoMessage(result),
+            tone: skipped || applyStartError ? "warning" : "success",
+          });
+          return changed > 0;
+        })
+        .catch((reason: unknown) => {
+          showToast({ title: describeError(reason), tone: "warning" });
+          return false;
+        }),
+    [refresh, onUndo, report, showToast],
+  );
+}
+
+/**
  * Runs one workbench action and offers its Undo for ten seconds. The undo
  * restores only what no later change has touched, and says so. Resolves
  * with the action's result, or null when it failed.
@@ -134,6 +172,7 @@ export function useUndoableAction(
 ) {
   const { showToast, dismissToast } = useToast();
   const report = announce ?? showToast;
+  const runUndo = useRunUndo(refresh, onUndo, announce);
   return useCallback(
     async <
       T extends { undoId: number | null; applyStartError?: string | undefined },
@@ -168,28 +207,7 @@ export function useUndoableAction(
                 keepWhileQueued: true,
                 action: {
                   label: "Undo",
-                  onClick: () =>
-                    void runTriage("undo_needs_you_bulk", { undoId })
-                      .then((result) => {
-                        const { changed, skipped, applyStartError } = result;
-                        const refreshed = refresh();
-                        if (changed) {
-                          onUndo?.(undoId);
-                          onUndone?.(refreshed);
-                        }
-                        report({
-                          ...(!skipped && !applyStartError ? { id: "needs-you-undo-success" } : {}),
-                          title: undoMessage(result),
-                          tone:
-                            skipped || applyStartError ? "warning" : "success",
-                        });
-                      })
-                      .catch((reason: unknown) =>
-                        showToast({
-                          title: describeError(reason),
-                          tone: "warning",
-                        }),
-                      ),
+                  onClick: () => void runUndo(undoId, onUndone),
                 },
               }
             : {}),
@@ -200,6 +218,6 @@ export function useUndoableAction(
         return null;
       }
     },
-    [refresh, showToast, dismissToast, onUndo, report],
+    [refresh, showToast, dismissToast, report, runUndo],
   );
 }

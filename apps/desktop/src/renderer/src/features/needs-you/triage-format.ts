@@ -3,9 +3,17 @@ import {
   type NeedsYouAlsoWaiting,
   type NeedsYouTask,
 } from "@nestor/contracts";
+import { plainText } from "./handoff-text";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
-export const STALE_DAYS = 14;
+/** Waiting this long, an item moves to "Older waiting" below the fresh ones. */
+export const OLDER_DAYS = 4;
+
+/** Every item behind a card opened at least OLDER_DAYS ago. */
+export function isOlderItem(newestOpenedAt: string, now: number): boolean {
+  const opened = Date.parse(newestOpenedAt);
+  return Number.isFinite(opened) && now - opened >= OLDER_DAYS * DAY_MS;
+}
 export const EMPLOYER_ANSWER_SCOPE =
   "Nestor can reuse facts about this employer for later jobs there. Choices about a specific role stay with that role.";
 export const plural = (count: number, one: string, many: string) =>
@@ -132,13 +140,37 @@ const STEP_NAMES: Record<NeedsYouAlsoWaiting["items"][number]["kind"], string> =
     other: "a step on the site",
   };
 
+/**
+ * A long step description (Apply's narration of what it saw) cut to its
+ * first sentence for a list row; the full text stays in its details.
+ */
+export function briefText(text: string, max = 140): string {
+  const plain = plainText(text).replace(/\s+/gu, " ").trim();
+  if (plain.length <= max) return plain;
+  const sentence = /^(.{20,}?[.!?])\s/u.exec(plain)?.[1];
+  if (sentence && sentence.length <= max) return sentence;
+  return `${plain.slice(0, max - 1).trimEnd()}…`;
+}
+
 /** One item another card holds, short enough to read beside this one. */
 export function shortItem(item: NeedsYouAlsoWaiting["items"][number]): string {
   const name = STEP_NAMES[item.kind];
   if (name) return name;
-  const text = item.prompt.replace(/\s+/gu, " ").trim();
+  const text = plainText(item.prompt).replace(/\s+/gu, " ").trim();
   return text.length > 70 ? `“${text.slice(0, 67).trimEnd()}…”` : `“${text}”`;
 }
+
+/** One waiting role and what it still needs once this card is answered. */
+export type StillNeedsLine = {
+  applicationId: number;
+  /** "Acme · Engineer" */
+  who: string;
+  text: string;
+  /** Open items left for the role after this answer. */
+  remaining: number;
+  /** Every item left is a question (not a sign-in, upload or page step). */
+  questionsOnly: boolean;
+};
 
 /**
  * What each waiting role still needs after this answer, by role:
@@ -149,7 +181,7 @@ export function stillNeedsLines(
   alsoWaiting: readonly NeedsYouAlsoWaiting[] | undefined,
   roles: readonly { id: number; company: string; title: string }[],
   only?: readonly number[],
-): string[] {
+): StillNeedsLine[] {
   if (!alsoWaiting?.length) return [];
   const shown = only?.length ? new Set(only) : null;
   return alsoWaiting
@@ -162,6 +194,42 @@ export function stillNeedsLines(
       const items = entry.items.slice(0, 2).map(shortItem).join(" and ");
       const more =
         entry.items.length > 2 ? ` +${entry.items.length - 2} more` : "";
-      return `${who} also needs ${items}${more}`;
+      return {
+        applicationId: entry.applicationId,
+        who,
+        text: `${who} also needs ${items}${more}`,
+        remaining: entry.items.length,
+        questionsOnly: entry.items.every((item) => item.kind === "question"),
+      };
     });
+}
+
+/**
+ * The waiting badge on a shared card. With roles still waiting on other
+ * items, it says how close they are instead of a bare "0 continue".
+ */
+export function waitingBadge(
+  waiting: number,
+  unlocks: number,
+  lines: readonly StillNeedsLine[],
+): string {
+  if (!waiting) return "No application waiting now";
+  if (unlocks >= waiting || !lines.length)
+    return `Continues ${plural(unlocks || waiting, "application", "applications")}`;
+  const blocked = Math.max(1, waiting - unlocks);
+  const most = Math.max(1, ...lines.map((line) => line.remaining));
+  const noun = lines.every((line) => line.questionsOnly) ? "answer" : "step";
+  const rest =
+    blocked === 1
+      ? `${most} more ${noun}${most === 1 ? "" : "s"}`
+      : most === 1
+        ? `1 more ${noun} each`
+        : most === 2
+          ? `1–2 more ${noun}s each`
+          : "a few more steps each";
+  if (!unlocks)
+    return `${plural(waiting, "application waits", "applications wait")} · ${rest} after this`;
+  return blocked === 1
+    ? `Continues ${unlocks.toLocaleString()} of ${waiting.toLocaleString()} · 1 other needs ${rest}`
+    : `Continues ${unlocks.toLocaleString()} of ${waiting.toLocaleString()} · others need ${rest}`;
 }

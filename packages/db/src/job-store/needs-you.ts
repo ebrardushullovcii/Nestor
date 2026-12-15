@@ -2825,6 +2825,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     answerGroup: bulk.answerGroup,
     skip: bulk.skip,
     park: bulk.park,
+    decline: bulk.decline,
+    recheckItems: bulk.recheckItems,
     archiveClosed: bulk.archiveClosed,
     promoteAnswers: bulk.promoteAnswers,
     employerAnswers: bulk.employerAnswers,

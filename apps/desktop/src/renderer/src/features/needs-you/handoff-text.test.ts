@@ -4,6 +4,8 @@ import {
   formatReviewGrounding,
   formatReviewLabel,
   handoffText,
+  plainText,
+  withoutControlRefs,
 } from "./handoff-text";
 
 const record = {
@@ -70,5 +72,29 @@ describe("handoffText", () => {
         record,
       ),
     ).toBe('your saved answer "Salary expectation"');
+  });
+});
+
+describe("control handles", () => {
+  it("drops Apply's quoted control handles from what the person reads", () => {
+    expect(
+      plainText("The prior-employment question (c3) is required."),
+    ).toBe("The prior-employment question is required.");
+    expect(withoutControlRefs("Pick a city [c12], then Save (ref: c4).")).toBe(
+      "Pick a city, then Save.",
+    );
+    expect(withoutControlRefs("Fill control c7 with your city.")).toBe(
+      "Fill this field with your city.",
+    );
+  });
+  it("leaves ordinary bracketed words and numbers alone", () => {
+    for (const text of [
+      "Engineer (2)",
+      "Work permit (US)",
+      "Rate C1 or C2 (CEFR)",
+      "English level (C1)",
+      "Upload (portfolio.pdf)",
+    ])
+      expect(withoutControlRefs(text)).toBe(text);
   });
 });
