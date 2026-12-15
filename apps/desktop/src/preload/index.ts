@@ -6,6 +6,7 @@ import { createNeedsYouBridge } from "./needs-you";
 import { createTrackerBridge } from "./tracker";
 import { createDailyRunBridge } from "./daily-run";
 import { createAiBridge } from "./ai-settings";
+import { createLiveAssistantBridge } from "./live-assistant";
 import type {
   AnswerNeedsYouInput,
   AnswerNeedsYouResult,
@@ -53,25 +54,6 @@ import type {
   DesktopWindowCloseResolution,
   DesktopWindowCloseRequest,
   DesktopWindowControlsState,
-  InterviewExportFormat,
-  InterviewExportResult,
-  JobFinderInterviewFollowUpInput,
-  InterviewHotkeyAction,
-  InterviewOverlayMoveInput,
-  InterviewAudioTranscriptionInput,
-  InterviewCaptionFileReadInput,
-  InterviewCaptionFileTextResult,
-  InterviewChatTurn,
-  InterviewClipboardTextResult,
-  InterviewClipboardWriteInput,
-  InterviewPrepArtifactFromCueInput,
-  InterviewTranscriptAnnotationInput,
-  InterviewTranscriptSegmentInput,
-  InterviewWorkspaceView,
-  InterviewLiveSession,
-  SaveInterviewSetupInput,
-  SendInterviewChatMessageInput,
-  UpdateInterviewOverlayPreferenceInput,
   JobFinderDiagnosticExportResult,
   ResumeImportBenchmarkReport,
   ResumeImportBenchmarkCase,
@@ -172,20 +154,6 @@ function applySystemThemeOverride(theme: "dark" | "light" | null) {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(SYSTEM_THEME_CHANGE_EVENT));
   }
-}
-
-function isInterviewWorkspaceView(
-  value: unknown,
-): value is InterviewWorkspaceView {
-  if (typeof value !== "object" || value === null) return false;
-  const candidate = value as Record<string, unknown>;
-  return (
-    candidate.module === "live-assistant" &&
-    typeof candidate.generatedAt === "string" &&
-    typeof candidate.setup === "object" &&
-    typeof candidate.answerOverlay === "object" &&
-    typeof candidate.transcriptOverlay === "object"
-  );
 }
 
 const assistantBridge = createAssistantBridge({
@@ -306,135 +274,16 @@ const desktopApi = {
       };
     },
   },
-  liveAssistant: {
-    getSession: (sessionId: string) =>
-      ipcRenderer.invoke("live-assistant:get-session", {
-        sessionId,
-      }) as Promise<InterviewLiveSession | null>,
-    getWorkspace: () =>
-      ipcRenderer.invoke(
-        "live-assistant:get-workspace",
-      ) as Promise<InterviewWorkspaceView>,
-    onWorkspaceChange: (
-      listener: (workspace: InterviewWorkspaceView) => void,
-    ) => {
-      const handler = (
-        _event: Electron.IpcRendererEvent,
-        workspace: unknown,
-      ) => {
-        if (isInterviewWorkspaceView(workspace)) listener(workspace);
-      };
-
-      ipcRenderer.on("live-assistant:workspace-changed", handler);
-
-      return () => {
-        ipcRenderer.off("live-assistant:workspace-changed", handler);
-      };
+  liveAssistant: createLiveAssistantBridge({
+    invoke: (channel, ...args) =>
+      ipcRenderer.invoke(channel, ...args) as Promise<unknown>,
+    on: (channel, listener) => {
+      nativeIpcRenderer.on(channel, listener);
     },
-    saveSetup: (input: SaveInterviewSetupInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:save-setup",
-        input,
-      ) as Promise<InterviewWorkspaceView>,
-    runRehearsal: () =>
-      ipcRenderer.invoke(
-        "live-assistant:run-rehearsal",
-      ) as Promise<InterviewWorkspaceView>,
-    startSession: () =>
-      ipcRenderer.invoke(
-        "live-assistant:start-session",
-      ) as Promise<InterviewWorkspaceView>,
-    beginReconfiguration: () =>
-      ipcRenderer.invoke(
-        "live-assistant:begin-reconfiguration",
-      ) as Promise<InterviewWorkspaceView>,
-    finishReconfiguration: () =>
-      ipcRenderer.invoke(
-        "live-assistant:finish-reconfiguration",
-      ) as Promise<InterviewWorkspaceView>,
-    performAction: (action: InterviewHotkeyAction) =>
-      ipcRenderer.invoke("live-assistant:perform-action", {
-        action,
-      }) as Promise<InterviewWorkspaceView>,
-    moveOverlayWindow: (input: InterviewOverlayMoveInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:move-overlay-window",
-        input,
-      ) as Promise<{ moved: boolean }>,
-    updateOverlayPreference: (input: UpdateInterviewOverlayPreferenceInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:update-overlay-preference",
-        input,
-      ) as Promise<InterviewWorkspaceView>,
-    deleteSession: (sessionId: string) =>
-      ipcRenderer.invoke("live-assistant:delete-session", {
-        sessionId,
-      }) as Promise<InterviewWorkspaceView>,
-    saveCueAsPrepArtifact: (input: InterviewPrepArtifactFromCueInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:save-cue-as-prep-artifact",
-        input,
-      ) as Promise<InterviewWorkspaceView>,
-    addTranscriptAnnotation: (input: InterviewTranscriptAnnotationInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:add-transcript-annotation",
-        input,
-      ) as Promise<InterviewWorkspaceView>,
-    addTranscriptSegment: (input: InterviewTranscriptSegmentInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:add-transcript-segment",
-        input,
-      ) as Promise<InterviewWorkspaceView>,
-    sendChatMessage: (input: SendInterviewChatMessageInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:send-chat-message",
-        input,
-      ) as Promise<InterviewChatTurn>,
-    transcribeAudioChunk: (input: InterviewAudioTranscriptionInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:transcribe-audio-chunk",
-        input,
-      ) as Promise<InterviewWorkspaceView>,
-    verifyOverlayProtection: () =>
-      ipcRenderer.invoke(
-        "live-assistant:verify-overlay-protection",
-      ) as Promise<InterviewWorkspaceView>,
-    resetOverlayPreferences: () =>
-      ipcRenderer.invoke(
-        "live-assistant:reset-overlay-preferences",
-      ) as Promise<InterviewWorkspaceView>,
-    readClipboardText: () =>
-      ipcRenderer.invoke(
-        "live-assistant:read-clipboard-text",
-      ) as Promise<InterviewClipboardTextResult>,
-    writeClipboardText: (input: InterviewClipboardWriteInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:write-clipboard-text",
-        input,
-      ) as Promise<{ written: true }>,
-    selectCaptionFile: () =>
-      ipcRenderer.invoke(
-        "live-assistant:select-caption-file",
-      ) as Promise<InterviewCaptionFileTextResult>,
-    readCaptionFile: (input: InterviewCaptionFileReadInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:read-caption-file",
-        input,
-      ) as Promise<InterviewCaptionFileTextResult>,
-    exportSession: (
-      sessionId: string,
-      format: InterviewExportFormat = "markdown",
-    ) =>
-      ipcRenderer.invoke("live-assistant:export-session", {
-        sessionId,
-        format,
-      }) as Promise<InterviewExportResult>,
-    recordJobFinderFollowUp: (input: JobFinderInterviewFollowUpInput) =>
-      ipcRenderer.invoke(
-        "live-assistant:record-job-finder-follow-up",
-        input,
-      ) as Promise<unknown>,
-  },
+    removeListener: (channel, listener) => {
+      nativeIpcRenderer.removeListener(channel, listener);
+    },
+  }),
   jobFinder: {
     applyJobs: (input: ApplyJobsInput) =>
       ipcRenderer.invoke(

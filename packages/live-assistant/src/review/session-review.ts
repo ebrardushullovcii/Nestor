@@ -1,0 +1,81 @@
+import {
+  LiveAddNoteInputSchema,
+  LiveExportInputSchema,
+  type LiveAddNoteInput,
+  type LiveExportInput,
+  type LiveExportResult,
+  type LiveNote,
+  type LiveLinkJob,
+  LiveLinkJobSchema,
+  type LiveSession,
+  type LiveSessionRecord,
+} from "@nestor/contracts";
+import { isoAt, type LiveServices } from "../live-services";
+import type { createMeetingSummaries } from "./meeting-summaries";
+import { exportSession } from "./session-export";
+
+/** Past calls: list, read, annotate, export and delete. */
+export interface SessionReview {
+  readonly linkJob: (input: LiveLinkJob) => void;
+  readonly summarize: (sessionId: string) => void;
+  readonly listSessions: () => LiveSession[];
+  readonly getSession: (sessionId: string) => LiveSessionRecord | null;
+  readonly addNote: (input: LiveAddNoteInput) => LiveNote;
+  readonly exportSession: (input: LiveExportInput) => LiveExportResult;
+  readonly deleteSession: (sessionId: string) => void;
+}
+
+export function createSessionReview(
+  services: LiveServices,
+  deps: {
+    openSessionId: () => string | null;
+    resolveJob:
+      | ((
+          id: number,
+          resume: boolean,
+        ) => { job: NonNullable<LiveSession["job"]> })
+      | undefined;
+  },
+  summaries: ReturnType<typeof createMeetingSummaries>,
+): SessionReview {
+  const record = (sessionId: string) => {
+    const found = services.store.readRecord(sessionId);
+    if (!found) throw new Error("That call no longer exists.");
+    return found;
+  };
+  return {
+    listSessions: () => services.store.listSessions(),
+    getSession: summaries.read,
+    summarize: summaries.start,
+    linkJob(input) {
+      const { sessionId, jobId } = LiveLinkJobSchema.parse(input);
+      const session = services.store.getSession(sessionId);
+      if (!session?.endedAt) throw new Error("Select a finished call.");
+      const job = jobId ? deps.resolveJob?.(jobId, false).job : undefined;
+      if (jobId && !job) throw new Error("Job Finder is unavailable.");
+      services.store.linkJob(sessionId, job);
+      services.emit({ type: "history" });
+    },
+    addNote(input) {
+      const parsed = LiveAddNoteInputSchema.parse(input);
+      const note: LiveNote = {
+        id: services.newId(),
+        ...parsed,
+        createdAt: isoAt(services.clock()),
+      };
+      services.store.appendNote(note);
+      return note;
+    },
+    exportSession(input) {
+      const parsed = LiveExportInputSchema.parse(input);
+      return exportSession(record(parsed.sessionId), parsed.format);
+    },
+    deleteSession(sessionId) {
+      if (sessionId === deps.openSessionId())
+        throw new Error("End the call before deleting it.");
+      summaries.cancel(sessionId);
+      services.store.deleteSession(sessionId);
+      services.emit({ type: "history" });
+    },
+  };
+}

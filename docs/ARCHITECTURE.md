@@ -12,10 +12,10 @@
 - `packages/browser-agent`: browser workflow policy, prompts, tool use, structured outputs
 - `packages/job-finder`: discovery, source-debug, resume, apply orchestration
 - `packages/job-list-policy`: shared listing identity, activity and ordering rules; no repository or workflow orchestration
-- `packages/live-assistant`: prep, live session, transcript, cues
+- `packages/live-assistant`: live call sessions, transcription queue, streamed answers, hotkey plan, review
 - `packages/agent-runtime`: product-neutral agent and conversation loops
 - `packages/ai-providers`: provider interfaces and adapters for chat, vision, STT, and embeddings
-- `packages/os-integration`: tray, hotkeys, windows, capture-policy adapters
+- `packages/os-integration`: native helpers Electron cannot provide (today: Windows DPAPI)
 - `packages/testing`: fixtures, fakes, harness helpers
 
 ## Boundary Rules
@@ -28,7 +28,7 @@
 - source-specific code is acceptable only for reusable provider adapters or contained `browser-agent` extraction/navigation quirks
 - reusable provider adapters currently include public Greenhouse, Lever and Ashby board ingestion and Workday candidate-experience ingestion; they normalize provider payloads into shared discovery contracts without adding board-specific workflow policy
 - `pnpm source-generic:check` guards the browser/discovery boundary
-- interview conversation/session state belongs to `live-assistant`; Electron media permissions and optional overlay windows stay in desktop adapters, while reusable OS capture/hotkey policy belongs to `os-integration`
+- Live Assistant call state belongs to `live-assistant`; Electron media permissions, the popup window, session hotkeys and screen capture live in `apps/desktop/src/main/live-assistant/`. Module-scoped lint and structure rules (`eslint.live-assistant.mjs`, `scripts/check-live-assistant-structure.mjs`) enforce its boundaries
 - native helpers are a last resort and must stay behind `packages/os-integration`
 
 See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-generic browser decision.
@@ -65,8 +65,8 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
 - job sites: `job_sites` in the indexed job store owns enabled state, label, URL, provider/lane, health, last-searched and sign-in state. Typed site commands serve fixed-size pages to Profile, setup and the Find jobs picker; row-level edits never save Profile. The runner reads enabled site rows, and source-debug writes its guidance metadata to one site row.
 - source-debug: `job-finder` orchestrates phases and artifacts, `browser-agent` returns structured attempts, and `db` saves site instructions; runs, attempts and evidence refs remain in memory for the app session
 - browser visual evidence: `browser-runtime` owns screenshot capture and cleanup; `browser-agent` owns generic trigger policy and interpretation; `job-finder` handles typed evidence refs and schema-validated summaries
-- interview live session: visible chat/audio UI -> typed preload -> Electron main-hosted `live-assistant` service -> typed AI/audio/screenshot adapters -> visible responses, source-labeled transcript, and post-session review
-- generative AI: domain services -> a small product-specific agent harness -> `packages/ai-providers` -> OpenCode Go. Muse Ember 1.1 Free (`muse-ember-1.1-free`) is the default for text, tools, assistant, resume/browser vision, aggressive resume tailoring, and Live Assistant through the Responses API at `high` reasoning effort (1,048,576 context window, 270,000 OpenCode published output ceiling; explicit role or per-task env vars and Settings > AI routes still override code defaults, Ember runs every task at `high`; the `low`/`medium` bulk task defaults apply only to DeepSeek models per ADR 0079's 2026-12-11 note). Image-input support is not feature-quality acceptance. The harness gives the model narrow typed read/write/validate tools over a temporary task transaction, records every call, and separates direct work, correction, validation, fallback, and final product output. Domain code still owns canonical state and user-review rules. Local Codex bridges remain replaceable loopback development transports. Audio transcription stays a separate local Whisper or explicit audio-model role.
+- Live Assistant call: renderer capture and ask box -> typed preload `liveAssistant` bridge -> `live-assistant:*` IPC -> the main-process host around `packages/live-assistant` -> local speech worker (`packages/os-integration`) or command transcription, answers and optional summaries (`packages/ai-providers`) -> `live-assistant.sqlite` (`packages/db`) -> typed events back to the main window and popup
+- generative AI: domain services -> a small product-specific agent harness -> `packages/ai-providers` -> OpenCode Go. Muse Ember 1.1 Free (`muse-ember-1.1-free`) is the default for text, tools, assistant, resume/browser vision, and aggressive resume tailoring through the Responses API at `high` reasoning effort (1,048,576 context window, 270,000 OpenCode published output ceiling; explicit role or per-task env vars and Settings > AI routes still override code defaults, Ember runs every task at `high`; the `low`/`medium` bulk task defaults apply only to DeepSeek models per ADR 0079's 2026-12-11 note). Live Assistant answers use the same model through Live Assistant's own settings route at `low` effort and do not read these defaults. Image-input support is not feature-quality acceptance. The harness gives the model narrow typed read/write/validate tools over a temporary task transaction, records every call, and separates direct work, correction, validation, fallback, and final product output. Domain code still owns canonical state and user-review rules. Local Codex bridges remain replaceable loopback development transports. Live Assistant supports local English streaming or a local transcription command such as Hex.
 
 ### Persistence safety
 
@@ -146,9 +146,9 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
 - authentication remains owned by the browser session. The default desktop browser uses sandboxed Electron tabs and a persistent session; main may bring sign-ins over from a browser profile the user picks from a discovered list, but cookie values, profile paths and credentials must never enter renderer state, prompts or logs. The browser also owns an OS-encrypted password vault through a db repository, explicit save/update offers, password CSV import and supported profile import. Only non-secret metadata reaches the app renderer. Exact-origin/frame/form binding is checked before autofill. Emailed verification codes may be read from the signed-in mailbox in a second tab for the current step without entering saved answers, the profile or retained evidence; non-email MFA and creating a new Google account stay with the person. The person's settings guide CAPTCHAs, sign-ins, account creation and sending as instructions, handing off to Needs you on the open page only after a real attempt when a step still fails or requires a secret or fact the person alone has. See [ADR 0017](adr/0017-embedded-job-finder-browser.md) and [ADR 0079](adr/0079-job-finder-is-a-harness.md) for browser ownership, secrets and harness boundaries
 - resume invalidation lives in `packages/db/src/job-store/profile-effects.ts`; edits and level changes clear approval in `packages/db/src/job-store/resumes.ts`
 
-## Interview Capture Protection
+## Live Assistant Capture Protection
 
-Live Assistant (parked) defaults to the ordinary visible main window. Advanced overlay windows and global/tray controls initialize only when `NESTOR_INTERVIEW_ADVANCED_SURFACES=1`. When enabled, overlay capture exclusion remains adapter-owned capability state: Electron `BrowserWindow.setContentProtection(true)` is a request, while real platform-specific verification and any future authorized stronger capture-exclusion path must stay behind `packages/os-integration`.
+Live Assistant has one popup window. Its "Hide from screen sharing" setting calls Electron's `BrowserWindow.setContentProtection(true)`, which is a request, not proof. Real per-platform verification, if added, belongs behind `packages/os-integration`. The plan in `docs/plans/live-assistant-rebuild.md` lists where the module now departs from ADR 0003 and ADR 0008.
 
 See [ADR 0003](adr/0003-live-assistant-live-session-architecture.md) and [ADR 0008](adr/0008-visible-first-live-assistant.md).
 

@@ -52,8 +52,8 @@ function createHarness(overrides: Partial<QuitLifecycleControllerDeps> = {}) {
     getMainWindowCloseGuard: () => closeGuard,
     countOpenAppWindows: () => openAppWindows,
     destroyRemainingWindows: vi.fn(),
-    closeInterviewOverlayWindows: vi.fn(),
-    disposeInterviewSessionControls: vi.fn(),
+    closeLiveAssistantPopup: vi.fn(),
+    releaseLiveAssistantHotkeys: vi.fn(),
     stopRegisteredServices: vi.fn(),
     closeJobStore: vi.fn(),
     runAsyncShutdown: vi.fn(() => Promise.resolve()),
@@ -105,7 +105,7 @@ describe("createQuitLifecycleController", () => {
     expect(deferredBackgroundInit.cancelScheduled).toHaveBeenCalledTimes(1);
     expect(deferredBackgroundInit.beginQuitTeardown).toHaveBeenCalledTimes(1);
     expect(deps.stopRegisteredServices).toHaveBeenCalledTimes(1);
-    expect(deps.closeInterviewOverlayWindows).toHaveBeenCalled();
+    expect(deps.closeLiveAssistantPopup).toHaveBeenCalled();
     expect(deps.destroyRemainingWindows).toHaveBeenCalledTimes(1);
     expect(deps.requestQuit).toHaveBeenCalledTimes(1);
 
@@ -134,7 +134,7 @@ describe("createQuitLifecycleController", () => {
     // will-quit finalizes store/tray once and arms the post-will-quit fallback exit timer.
     controller.handleWillQuit();
     expect(deps.closeJobStore).toHaveBeenCalledTimes(1);
-    expect(deps.disposeInterviewSessionControls).toHaveBeenCalledTimes(1);
+    expect(deps.releaseLiveAssistantHotkeys).toHaveBeenCalledTimes(1);
     expect(deps.forceExit).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(2_000);
@@ -152,7 +152,7 @@ describe("createQuitLifecycleController", () => {
     win.emitClosed();
     controller.handleWindowAllClosed();
 
-    expect(deps.closeInterviewOverlayWindows).toHaveBeenCalled();
+    expect(deps.closeLiveAssistantPopup).toHaveBeenCalled();
     expect(deps.requestQuit).not.toHaveBeenCalled();
     expect(deps.destroyRemainingWindows).not.toHaveBeenCalled();
     controller.disposeTimersForTests();
@@ -174,7 +174,7 @@ describe("createQuitLifecycleController", () => {
 
     expect(deps.onShutdownTimeout).toHaveBeenCalledTimes(1);
     expect(deps.closeJobStore).toHaveBeenCalledTimes(1);
-    expect(deps.disposeInterviewSessionControls).toHaveBeenCalledTimes(1);
+    expect(deps.releaseLiveAssistantHotkeys).toHaveBeenCalledTimes(1);
     expect(deps.destroyRemainingWindows).toHaveBeenCalledTimes(1);
     expect(deps.forceExit).toHaveBeenCalledWith(0);
     controller.disposeTimersForTests();

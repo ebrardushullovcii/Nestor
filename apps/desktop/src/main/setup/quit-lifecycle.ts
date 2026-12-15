@@ -30,8 +30,8 @@ export interface QuitLifecycleControllerDeps {
   getMainWindowCloseGuard: () => QuitLifecycleCloseGuard;
   countOpenAppWindows: () => number;
   destroyRemainingWindows: () => void;
-  closeInterviewOverlayWindows: () => void;
-  disposeInterviewSessionControls: () => void;
+  closeLiveAssistantPopup: () => void;
+  releaseLiveAssistantHotkeys: () => void;
   stopRegisteredServices: () => void;
   closeJobStore: () => void;
   runAsyncShutdown: () => Promise<void>;
@@ -67,16 +67,16 @@ export function createQuitLifecycleController(
     finalized = true;
     clearFallbackTimers();
     deps.stopRegisteredServices();
-    deps.closeInterviewOverlayWindows();
+    deps.closeLiveAssistantPopup();
     deps.destroyRemainingWindows();
     deps.closeJobStore();
-    deps.disposeInterviewSessionControls();
+    deps.releaseLiveAssistantHotkeys();
   };
 
   const beginNonMacLastWindowQuit = () => {
     deps.deferredBackgroundInit.beginQuitTeardown();
     deps.stopRegisteredServices();
-    deps.closeInterviewOverlayWindows();
+    deps.closeLiveAssistantPopup();
     deps.destroyRemainingWindows();
     deps.requestQuit();
   };
@@ -101,7 +101,7 @@ export function createQuitLifecycleController(
           fallbackTimer = null;
         }
         deps.deferredBackgroundInit.cancelScheduled();
-        deps.closeInterviewOverlayWindows();
+        deps.closeLiveAssistantPopup();
         if (deps.platform !== "darwin" && deps.countOpenAppWindows() === 0) {
           beginNonMacLastWindowQuit();
         }
@@ -110,7 +110,7 @@ export function createQuitLifecycleController(
 
     handleWindowAllClosed(): void {
       clearFallbackTimers();
-      deps.closeInterviewOverlayWindows();
+      deps.closeLiveAssistantPopup();
       if (deps.platform !== "darwin") {
         beginNonMacLastWindowQuit();
       }

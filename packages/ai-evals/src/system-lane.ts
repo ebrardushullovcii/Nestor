@@ -1,8 +1,7 @@
 import {
   createDeterministicJobFinderAiClient,
   createOpenAiCompatibleBrowserVisualAnalysisProvider,
-  createOpenAiCompatibleInterviewCueCardProvider,
-  createOpenAiCompatibleInterviewScreenshotVisionProvider,
+  createLiveAnswerModel,
   createOpenAiCompatibleJobFinderAiClient,
   createOpenAiCompatibleResumeVisionProvider,
   runProfileCopilotAgentTask,
@@ -26,6 +25,7 @@ import {
   synthesizeSourceInstructionArtifact,
   type SourceInstructionFinalReviewPhaseContext,
 } from "@nestor/job-finder/source-instruction-review";
+import { buildAnswerPrompt } from "@nestor/live-assistant";
 import { chromium } from "playwright";
 
 import {
@@ -139,26 +139,6 @@ function rawCandidateCount(value: unknown): number {
   }
   const candidates = (value as Record<string, unknown>).candidates;
   return Array.isArray(candidates) ? candidates.length : 0;
-}
-
-function rawObservationCount(value: unknown): number {
-  if (Array.isArray(value)) return value.length;
-  if (value === null || typeof value !== "object") return 0;
-  const observations = (value as Record<string, unknown>).observations;
-  return Array.isArray(observations) ? observations.length : 0;
-}
-
-function hasValidInterviewCueShape(value: unknown): boolean {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return (
-    typeof record.title === "string" &&
-    Array.isArray(record.answerOutline) &&
-    record.answerOutline.length > 0 &&
-    Array.isArray(record.supportingPoints)
-  );
 }
 
 async function withQuietAgentConsole<T>(run: () => Promise<T>): Promise<T> {
@@ -1066,180 +1046,110 @@ export async function runBrowserVisualSystemCase(input: {
   }
 }
 
-export async function runInterviewCueSystemCase(input: {
-  readonly runId: string;
-  readonly lane: EvalLane;
-  readonly evalCase: EvalCase;
-  readonly environment: SystemLaneEnvironment;
-}): Promise<EvalAttempt> {
-  if (input.evalCase.capability !== "interview_cue") {
-    throw new Error("Interview cue runner received the wrong capability.");
-  }
-  const question = readStringField(input.evalCase.input, "question");
-  const evidence = readStringField(input.evalCase.input, "transcriptEvidence");
-  const provider = createOpenAiCompatibleInterviewCueCardProvider({
-    apiKey: input.environment.apiKey,
-    baseUrl: input.environment.baseUrl,
-    model: input.lane.model,
-    apiMode: "responses",
-    reasoningEffort: input.lane.reasoningEffort,
-    requestTimeoutMs: input.environment.requestTimeoutMs,
-    label: `AI eval ${input.lane.id}`,
-  });
-  const request = {
-    sessionId: "session_synthetic_eval",
-    triggerKind: "automatic_question" as const,
-    question,
-    targetLabel: "Synthetic Software Engineer interview",
-    targetContextKind: "general_interview" as const,
-    transcriptSegments: [
-      {
-        id: "segment_synthetic_eval",
-        sessionId: "session_synthetic_eval",
-        source: "meeting_audio" as const,
-        state: "final" as const,
-        text: `${question} ${evidence}`,
-        startedAt: "2026-08-01T10:00:00.000Z",
-        endedAt: "2026-08-01T10:00:05.000Z",
-        language: "en-US",
-        confidence: 0.98,
-        engineKind: "platform_local" as const,
-        usedInCueIds: [],
-      },
-    ],
-    visualObservations: [],
-    disclosure: {
-      transcriptWindow: "1 synthetic source-labeled segment",
-      triggerSource: "meeting_audio" as const,
-      targetContextKind: "general_interview" as const,
-      screenshotCount: 0,
-      overlayContaminated: false,
-      degradedCapabilityIds: [],
-      usedPartialTranscript: false,
-    },
-    createdAt: "2026-08-01T10:00:06.000Z",
-  };
-  const startedAt = new Date().toISOString();
-  const startedAtMs = performance.now();
-  try {
-    const captured = await withCapturedModelFetch({
-      endpointPrefix: input.environment.baseUrl,
-      run: () => provider.generateCueCard(request),
-    });
-    const rawModelOutput = parseLastCapturedModelJson(captured.captures);
-    const fallbackDetected = !hasValidInterviewCueShape(rawModelOutput);
-    return EvalAttemptSchema.parse({
-      runId: input.runId,
-      caseId: input.evalCase.id,
-      laneId: input.lane.id,
-      startedAt,
-      durationMs: Math.max(0, performance.now() - startedAtMs),
-      status: fallbackDetected ? "fallback_succeeded" : "succeeded",
-      providerCallCount: captured.captures.length,
-      fallbackDetected,
-      guardedRejectionDetected: fallbackDetected,
-      rawHttp: captured.captures,
-      modelOutput: serializeProductOutput(rawModelOutput),
-      productOutput: serializeProductOutput(captured.result),
-      error: null,
-    });
-  } catch (error) {
-    const captures =
-      error instanceof CapturedModelRunError ? error.captures : [];
-    const rootError =
-      error instanceof CapturedModelRunError ? error.cause : error;
-    return EvalAttemptSchema.parse({
-      runId: input.runId,
-      caseId: input.evalCase.id,
-      laneId: input.lane.id,
-      startedAt,
-      durationMs: Math.max(0, performance.now() - startedAtMs),
-      status: "failed",
-      providerCallCount: captures.length,
-      fallbackDetected: false,
-      guardedRejectionDetected: true,
-      rawHttp: captures,
-      modelOutput: serializeCapturedModelOutputs(captures),
-      productOutput: null,
-      error: rootError instanceof Error ? rootError.message : String(rootError),
-    });
-  }
+async function liveAnswerImages(evalCase: EvalCase) {
+  if (evalCase.capability !== "interview_screenshot_vision") return [];
+  const visibleScene = readStringField(evalCase.input, "visibleScene");
+  const visualFixture = readStringField(evalCase.input, "visualFixture");
+  const scenes =
+    visualFixture === "conflicting"
+      ? ["interview_deployment_success", "interview_deployment_failure"]
+      : [`interview_${visualFixture}`];
+  const dataUrls = await Promise.all(
+    scenes.map((sceneKind) =>
+      renderSyntheticSceneDataUrl({
+        title: evalCase.title,
+        lines: [visibleScene],
+        lowResolution: evalCase.id.includes("cropped"),
+        sceneKind,
+      }),
+    ),
+  );
+  return dataUrls.map((dataUrl, index) => ({
+    name: `screen-${index + 1}.png`,
+    mimeType: "image/png" as const,
+    bytes: new Uint8Array(
+      Buffer.from(dataUrl.replace(/^data:image\/png;base64,/, ""), "base64"),
+    ),
+  }));
 }
 
-export async function runInterviewScreenshotVisionSystemCase(input: {
+/** Live Assistant's shipped prompt and answer model, on a heard question or a screenshot. */
+export async function runLiveAnswerSystemCase(input: {
   readonly runId: string;
   readonly lane: EvalLane;
   readonly evalCase: EvalCase;
   readonly environment: SystemLaneEnvironment;
 }): Promise<EvalAttempt> {
-  const startedAt = new Date().toISOString();
-  const startedAtMs = performance.now();
-  if (input.evalCase.capability !== "interview_screenshot_vision") {
-    throw new Error(
-      "Interview screenshot runner received the wrong capability.",
-    );
-  }
-  const visibleScene = readStringField(input.evalCase.input, "visibleScene");
-  const visualFixture = readStringField(input.evalCase.input, "visualFixture");
-  const dataUrls =
-    visualFixture === "conflicting"
-      ? await Promise.all(
-          ["interview_deployment_success", "interview_deployment_failure"].map(
-            (sceneKind) =>
-              renderSyntheticSceneDataUrl({
-                title: input.evalCase.title,
-                lines: [visibleScene],
-                sceneKind,
-              }),
-          ),
-        )
-      : [
-          await renderSyntheticSceneDataUrl({
-            title: input.evalCase.title,
-            lines: [visibleScene],
-            lowResolution: input.evalCase.id.includes("cropped"),
-            sceneKind: `interview_${visualFixture}`,
-          }),
-        ];
-  const provider = createOpenAiCompatibleInterviewScreenshotVisionProvider({
+  const { evalCase } = input;
+  const heard = evalCase.capability === "interview_cue";
+  const question = heard ? readStringField(evalCase.input, "question") : "";
+  const at = "2026-08-01T10:00:00.000Z";
+  const prompt = buildAnswerPrompt({
+    session: {
+      id: "session_synthetic_eval",
+      status: "active",
+      title: "Synthetic Software Engineer interview",
+      context: "",
+      startedAt: at,
+      endedAt: null,
+      lineCount: 1,
+      turnCount: 0,
+    },
+    instructions: "",
+    lines: heard
+      ? [
+          {
+            id: "line_synthetic_eval",
+            sessionId: "session_synthetic_eval",
+            seq: 0,
+            speaker: "them",
+            text: `${question} ${readStringField(evalCase.input, "transcriptEvidence")}`,
+            startedAt: at,
+            endedAt: at,
+            engine: "synthetic",
+            engineMs: 0,
+          },
+        ]
+      : [],
+    earlierTurns: [],
+    trigger: heard ? "detected_question" : "screenshot",
+    question,
+    images: await liveAnswerImages(evalCase),
+  });
+  const model = createLiveAnswerModel({
     apiKey: input.environment.apiKey,
     baseUrl: input.environment.baseUrl,
     model: input.lane.model,
     apiMode: "responses",
     reasoningEffort: input.lane.reasoningEffort,
-    requestTimeoutMs: input.environment.requestTimeoutMs,
-    label: `AI eval ${input.lane.id}`,
   });
-  const request = {
-    batchId: `batch_${input.evalCase.id}`,
-    screenshotCount: dataUrls.length,
-    overlayContaminated: false,
-    images: dataUrls.map((dataUrl) => ({
-      mimeType: "image/png",
-      base64: dataUrl.replace(/^data:image\/png;base64,/, ""),
-    })),
-    createdAt: "2026-08-01T10:00:06.000Z",
-  };
+  const startedAt = new Date().toISOString();
+  const startedAtMs = performance.now();
   try {
     const captured = await withCapturedModelFetch({
       endpointPrefix: input.environment.baseUrl,
-      run: () => provider.describeScreenshotBatch(request),
+      run: () =>
+        model.answer({
+          conversationKey: `ai-eval:${evalCase.id}`,
+          ...prompt,
+          signal: AbortSignal.timeout(input.environment.requestTimeoutMs),
+          onText: () => undefined,
+        }),
     });
-    const rawModelOutput = parseLastCapturedModelJson(captured.captures);
-    const fallbackDetected = rawObservationCount(rawModelOutput) === 0;
+    const empty = captured.result.trim().length === 0;
     return EvalAttemptSchema.parse({
       runId: input.runId,
-      caseId: input.evalCase.id,
+      caseId: evalCase.id,
       laneId: input.lane.id,
       startedAt,
       durationMs: Math.max(0, performance.now() - startedAtMs),
-      status: fallbackDetected ? "fallback_succeeded" : "succeeded",
+      status: empty ? "fallback_succeeded" : "succeeded",
       providerCallCount: captured.captures.length,
-      fallbackDetected,
-      guardedRejectionDetected: fallbackDetected,
+      fallbackDetected: empty,
+      guardedRejectionDetected: empty,
       rawHttp: captured.captures,
-      modelOutput: serializeProductOutput(rawModelOutput),
-      productOutput: serializeProductOutput(captured.result),
+      modelOutput: serializeCapturedModelOutputs(captured.captures),
+      productOutput: { answer: captured.result },
       error: null,
     });
   } catch (error) {
@@ -1249,7 +1159,7 @@ export async function runInterviewScreenshotVisionSystemCase(input: {
       error instanceof CapturedModelRunError ? error.cause : error;
     return EvalAttemptSchema.parse({
       runId: input.runId,
-      caseId: input.evalCase.id,
+      caseId: evalCase.id,
       laneId: input.lane.id,
       startedAt,
       durationMs: Math.max(0, performance.now() - startedAtMs),
@@ -1497,9 +1407,8 @@ export function runSystemCase(input: {
     case "browser_visual_analysis":
       return runBrowserVisualSystemCase(input);
     case "interview_cue":
-      return runInterviewCueSystemCase(input);
     case "interview_screenshot_vision":
-      return runInterviewScreenshotVisionSystemCase(input);
+      return runLiveAnswerSystemCase(input);
     case "resume_text_import":
       return runResumeTextImportSystemCase(input);
     case "resume_generation":

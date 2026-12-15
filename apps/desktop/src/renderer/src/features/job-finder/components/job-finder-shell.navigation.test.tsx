@@ -201,7 +201,7 @@ describe("JobFinderShell one navigation model", () => {
       name: "Job Finder sidebar",
     });
     expect(sidebar.className).toContain("sm:block");
-    expect(sidebar.className).toContain("w-(--job-finder-side-width)");
+    expect(sidebar.className).toContain("w-(--workspace-side-width)");
     expect(sidebar.textContent).not.toContain("Needs you");
 
     const destinations = within(
@@ -237,15 +237,15 @@ describe("JobFinderShell one navigation model", () => {
     const content = document.querySelector<HTMLElement>(
       "[data-job-finder-shell-content]",
     );
-    expect(content?.className).toContain("sm:pl-(--job-finder-side-width)");
+    expect(content?.className).toContain("pl-(--workspace-side-width)");
     expect(content?.className).toContain("sm:pt-12");
-    expect(shell?.style.getPropertyValue("--job-finder-side-width")).toBe(
+    expect(shell?.style.getPropertyValue("--workspace-side-width")).toBe(
       "15rem",
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
     expect(shell?.dataset.sidebarCollapsed).toBe("true");
-    expect(shell?.style.getPropertyValue("--job-finder-side-width")).toBe(
+    expect(shell?.style.getPropertyValue("--workspace-side-width")).toBe(
       "3.75rem",
     );
     // On the rail the label leaves the layout but keeps the accessible name.
@@ -260,7 +260,7 @@ describe("JobFinderShell one navigation model", () => {
       "[data-job-finder-shell]",
     );
     expect(shell?.dataset.sidebarCollapsed).toBe("true");
-    expect(shell?.style.getPropertyValue("--job-finder-side-width")).toBe(
+    expect(shell?.style.getPropertyValue("--workspace-side-width")).toBe(
       "3.75rem",
     );
     expect(
@@ -358,7 +358,7 @@ describe("JobFinderShell one navigation model", () => {
     expect(shortcutText).toContain("Search your workspace");
     expect(shortcutText).toContain("Show or hide the sidebar");
     expect(within(dialog).queryByText("⌘K")).toBeNull();
-    const rows = dialog.querySelectorAll("[data-job-finder-shortcut-row]");
+    const rows = dialog.querySelectorAll("[data-workspace-shortcut-row]");
     expect(rows.length).toBeGreaterThanOrEqual(3);
   });
 });

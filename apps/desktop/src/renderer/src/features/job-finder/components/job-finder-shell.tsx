@@ -1,3 +1,13 @@
+import { WorkspaceHeader } from "@renderer/components/workspace/workspace-header";
+import {
+  WorkspaceFrame,
+  SHELL_CONTENT_CLASS,
+} from "@renderer/components/workspace/workspace-frame";
+import {
+  WorkspaceSidebar,
+  SidebarDestination,
+} from "@renderer/components/workspace/workspace-sidebar";
+import { useWorkspaceSidebar } from "@renderer/components/workspace/use-workspace-sidebar";
 import { lazy, Suspense, type CSSProperties, type ReactNode } from "react";
 import { animateIn, ENTER_FROM_BELOW } from "@renderer/lib/motion";
 import { BrowserPeek } from "./browser-peek";
@@ -20,31 +30,19 @@ import {
   Compass,
   FileText,
   House,
-  Keyboard,
-  Minus,
-  PanelLeft,
   Search,
   Settings,
-  Square,
   UserRound,
-  X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type {
-  DesktopWindowControlsState,
   JobStageCounts,
   LaunchContext,
   SuiteModule,
 } from "@nestor/contracts";
 import { collapsesSideMenuWithAssistant } from "@nestor/contracts";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Button } from "@renderer/components/ui/button";
 import { Count } from "@renderer/components/ui/count";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import type { JobFinderScreen } from "../lib/job-finder-types";
 import { JOB_FINDER_GLOBAL_SEARCH_LABEL } from "../lib/job-finder-global-search";
@@ -73,8 +71,6 @@ import {
 import { useJobFinderShellShortcuts } from "../lib/use-job-finder-shell-shortcuts";
 import { useHistoryNavigationShortcuts } from "../lib/use-history-navigation-shortcuts";
 import { getDefaultProfileRoute } from "../lib/job-finder-utils";
-import { JobFinderShellBrand } from "./job-finder-shell-brand";
-import { installScrollActivity } from "@renderer/lib/scroll-activity";
 import {
   HEADER_TOOL_ACTIVE_CLASS,
   HEADER_TOOL_CLASS,
@@ -82,10 +78,7 @@ import {
   HEADER_TOOL_LABEL_CLASS,
 } from "./header-tool";
 import { HeaderToolCount } from "./header-tool-count";
-import {
-  JOB_FINDER_SHORTCUTS_DIALOG_LABEL,
-  JobFinderShortcutsDialog,
-} from "./job-finder-shortcuts-dialog";
+import { JobFinderShortcutsDialog } from "./job-finder-shortcuts-dialog";
 
 // The reset notice reads its state after the first screen, so its code (and
 // the schema it checks that state with) loads then too.
@@ -136,48 +129,6 @@ export const LOCKED_LAYOUT_SCREENS: readonly JobFinderScreen[] = [
   "actions",
 ];
 
-// The main window is frameless on Windows (`frame: !(isMac || isWindows)` in
-// main/setup/window-shell.ts) and this header paints its own caption buttons,
-// so there is no Window Controls Overlay and no `env(titlebar-area-*)` to read.
-// The reserved width is therefore the exact width of the buttons rendered
-// below: minimize (w-11) + maximize (w-11) + close (w-12) = 8.5rem.
-const WINDOWS_CAPTION_CONTROLS_INSET = "8.5rem";
-// macOS uses `titleBarStyle: "hiddenInset"`, so the native traffic lights are
-// painted over the left edge of this header outside native fullscreen.
-const MACOS_TRAFFIC_LIGHT_INSET = "5.5rem";
-/**
- * Below this window width the sidebar is always the icon rail: one navigation
- * model at every width, never a strip of top tabs.
- */
-export const SIDEBAR_RAIL_MAX_WIDTH_PX = 1199;
-/**
- * 240px: the longest label in its selected (medium) weight beside the widest
- * scoped count, "Shortlisted" with "9,999 to review", fits on one line, so a
- * destination's name is never cut to "Shortlist…" by its count.
- */
-export const SIDEBAR_EXPANDED_WIDTH = "15rem";
-const SIDEBAR_RAIL_WIDTH = "3.75rem";
-
-function useIsNarrowWindow(): boolean {
-  const query = `(max-width: ${SIDEBAR_RAIL_MAX_WIDTH_PX}px)`;
-  const [narrow, setNarrow] = useState(() => {
-    try {
-      return window.matchMedia?.(query).matches ?? false;
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    const list = window.matchMedia?.(query);
-    if (!list) return undefined;
-    const update = () => setNarrow(list.matches);
-    update();
-    list.addEventListener?.("change", update);
-    return () => list.removeEventListener?.("change", update);
-  }, [query]);
-  return narrow;
-}
-
 export const SIDEBAR_COLLAPSED_STORAGE_KEY =
   "nestor.job-finder.sidebar-collapsed.v1";
 
@@ -221,71 +172,6 @@ export const DESTINATION_COUNT_ATTENTION_CLASS =
  */
 export const DESTINATION_COUNT_RAIL_MARKER_LAYOUT_CLASS = "shrink-0";
 
-/* ------------------------------------------------------------------------ *
- * Shell chrome.
- *
- * One navigation model at every width: a 48px header row and a left sidebar
- * that is a 240px list of one-line destinations, or a 60px icon rail below
- * 1200px and while the assistant is docked. There is no top-tab strip.
- * ------------------------------------------------------------------------ */
-
-export const SHELL_HEADER_CLASS =
-  "@container/shell-header relative z-50 h-12 shrink-0 overflow-visible border-b border-(--border-subtle) bg-(--shell-header-bg) sm:fixed sm:inset-x-0 sm:top-0";
-export const SHELL_HEADER_GRID_CLASS =
-  "job-finder-shell-grid grid h-12 grid-rows-[3rem] items-center overflow-visible pl-2 pr-2 sm:pl-3 sm:pr-3";
-export const SHELL_BRAND_ROW_CLASS =
-  "col-start-1 row-start-1 flex h-12 min-w-0 items-center";
-export const SHELL_SIDEBAR_CLASS =
-  "fixed bottom-0 left-0 top-12 z-40 hidden w-(--job-finder-side-width) overflow-hidden border-r border-(--border-subtle) bg-(--sidebar-bg) transition-[width] duration-(--duration-base) ease-(--ease-standard) sm:block";
-/** One-line 36px destination: icon, label, right-aligned count. */
-export const SHELL_SIDEBAR_ROW_CLASS =
-  "job-finder-sidebar-row relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring";
-/**
- * A rail item: the icon at a fixed height and a line under it for a count,
- * so every icon on the rail sits at the same place whether or not its
- * destination has a count.
- */
-export const SHELL_SIDEBAR_ROW_COLLAPSED_CLASS =
-  "h-11 flex-col justify-start gap-0.5 px-0 pt-2 text-center";
-// The keyboard-shortcuts reference is one small square beside Settings at the
-// foot of the sidebar: it opens a dialog, so it is not a destination row.
-export const SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS =
-  "inline-flex size-9 shrink-0 items-center justify-center rounded-(--radius-button) text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring";
-export const SHELL_SIDEBAR_ROW_INACTIVE_CLASS =
-  "hover:bg-accent hover:text-foreground active:bg-pressed";
-// The selected destination: accent tint, a 2px accent bar on the leading
-// edge (drawn inside the box, so nothing moves), medium weight, accent icon.
-// Identical in both themes.
-export const SHELL_SIDEBAR_ROW_ACTIVE_CLASS =
-  "selected-bar bg-(--nav-active-surface) font-medium text-(--nav-active-foreground) [&>svg]:text-primary [&>span>svg]:text-primary";
-
-/**
- * A destination's name keeps its whole width: it never shrinks for the count
- * beside it, so it is never cut short ("Shortlist…"). The sidebar is sized so
- * every name fits beside its count.
- */
-export const SIDEBAR_DESTINATION_LABEL_CLASS = "shrink-0 whitespace-nowrap";
-
-export function SidebarDestinationLabel({
-  label,
-  collapsed,
-}: {
-  label: string;
-  collapsed: boolean;
-}) {
-  return (
-    <span
-      className={cn(SIDEBAR_DESTINATION_LABEL_CLASS, collapsed && "sr-only")}
-      data-sidebar-destination-label
-    >
-      {label}
-    </span>
-  );
-}
-export const SHELL_ROOT_CLASS =
-  "flex h-dvh min-h-0 flex-col overflow-hidden text-foreground";
-export const SHELL_CONTENT_CLASS =
-  "flex min-h-0 min-w-0 flex-1 flex-col transition-[padding] duration-(--duration-base) ease-(--ease-standard) sm:pt-12 sm:pl-(--job-finder-side-width)";
 export const SHELL_MAIN_SCROLLING_CLASS = cn(
   "relative min-h-0 min-w-0 flex-1 overflow-x-hidden outline-none",
   "screen-scroll-area overflow-y-auto px-4 [scrollbar-gutter:stable]",
@@ -374,16 +260,6 @@ function describeScreenCount(screen: {
   return `${screen.count.toLocaleString()} ${screen.countNoun ?? ""}`.trimEnd();
 }
 
-export function getInitialSidebarCollapsedState(): boolean {
-  try {
-    return (
-      window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true"
-    );
-  } catch {
-    return false;
-  }
-}
-
 function getActiveScreen(pathname: string): JobFinderScreen {
   if (pathname === "/job-finder" || pathname === "/job-finder/") {
     return "home";
@@ -435,8 +311,6 @@ export function JobFinderShell({
 }: JobFinderShellProps) {
   const settings = startupContext?.settings ?? {};
   const profileSetupState = startupContext?.profileSetupState ?? null;
-  const isMac = platform === "darwin";
-  const isWindows = platform === "win32";
   const location = useLocation();
   const navigate = useNavigate();
   const stepHistory = useCallback(
@@ -452,21 +326,11 @@ export function JobFinderShell({
   const isMainScrolledRef = useRef(false);
   const routeContainerRef = useRef<HTMLDivElement | null>(null);
   const enteredPathRef = useRef(location.pathname);
-  const dragRegionStyle = { WebkitAppRegion: "drag" } as CSSProperties;
-  const noDragRegionStyle = { WebkitAppRegion: "no-drag" } as CSSProperties;
-  const [windowControlsState, setWindowControlsState] =
-    useState<DesktopWindowControlsState>({
-      isClosable: true,
-      isFullScreen: false,
-      isMaximized: false,
-      isMinimizable: true,
-    });
   // The live region is written directly: as state, the announcement re-rendered
   // the whole shell twice on every navigation.
   const routeAnnouncementRef = useRef<HTMLSpanElement | null>(null);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
-    getInitialSidebarCollapsedState,
-  );
+  const sidebar = useWorkspaceSidebar(SIDEBAR_COLLAPSED_STORAGE_KEY);
+  const isRail = sidebar.rail;
   const assistant = useAssistant();
   // Fold the side menu while the assistant is docked beside the page; the
   // person's own toggle (button or shortcut) always wins and is what is saved.
@@ -474,16 +338,12 @@ export function JobFinderShell({
     assistantOpen: assistant?.open ?? false,
     assistantWidth: assistant?.width ?? 0,
     enabled: collapsesSideMenuWithAssistant(settings),
-    isSideMenuCollapsed: isSidebarCollapsed,
-    setSideMenuCollapsed: setIsSidebarCollapsed,
+    isSideMenuCollapsed: sidebar.collapsed,
+    setSideMenuCollapsed: sidebar.setCollapsed,
   });
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
   const [globalSearchFocusRequest, setGlobalSearchFocusRequest] = useState(0);
   const [isShortcutsDialogOpen, setIsShortcutsDialogOpen] = useState(false);
-  // Below 1200px the sidebar is always the rail; the person's own saved
-  // preference applies again once the window is wide enough.
-  const isNarrowWindow = useIsNarrowWindow();
-  const isRail = isSidebarCollapsed || isNarrowWindow;
   const activeScreen = useMemo(
     () => getActiveScreen(location.pathname),
     [location.pathname],
@@ -596,13 +456,6 @@ export function JobFinderShell({
   const settingsScreen = screenDefinitions.find(
     (screen) => screen.id === "settings",
   );
-  const sidebarGroups = [
-    {
-      label: "Your job search",
-      screens: primaryScreens,
-    },
-  ];
-
   useLayoutEffect(() => {
     const main = mainRef.current;
     // A destination section owns its focus and scroll position. Resetting the
@@ -645,57 +498,6 @@ export function JobFinderShell({
       window.cancelAnimationFrame(frame);
     };
   }, [activeScreenLabel, location.hash, location.pathname]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const unsubscribe = window.nestor.window.onControlsStateChange(
-      (controlsState) => {
-        if (!cancelled) {
-          setWindowControlsState(controlsState);
-        }
-      },
-    );
-
-    void window.nestor.window
-      .getControlsState()
-      .then((controlsState) => {
-        if (!cancelled) {
-          setWindowControlsState(controlsState);
-        }
-      })
-      .catch(() => {
-        // Keep the initial fallback state when the window bridge is unavailable.
-      });
-
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, []);
-
-  async function runWindowAction(
-    action: () => Promise<DesktopWindowControlsState>,
-  ): Promise<void> {
-    try {
-      const nextControlsState = await action();
-      setWindowControlsState(nextControlsState);
-    } catch {
-      // Keep the current controls state if the desktop action fails.
-    }
-  }
-
-  function minimizeWindow() {
-    void runWindowAction(() => window.nestor.window.minimize());
-  }
-
-  function toggleWindowExpand() {
-    void runWindowAction(() => window.nestor.window.toggleMaximize());
-  }
-
-  function closeWindow() {
-    void window.nestor.window.close();
-  }
 
   function handleScreenChange(nextScreen: string) {
     const nextPath =
@@ -741,18 +543,7 @@ export function JobFinderShell({
 
   function toggleSidebar() {
     notePersonToggledSideMenu();
-    setIsSidebarCollapsed((current) => {
-      const next = !current;
-      try {
-        window.localStorage.setItem(
-          SIDEBAR_COLLAPSED_STORAGE_KEY,
-          String(next),
-        );
-      } catch {
-        // The layout still works when persistence is unavailable.
-      }
-      return next;
-    });
+    sidebar.toggle();
   }
 
   function openGlobalSearch() {
@@ -772,62 +563,24 @@ export function JobFinderShell({
     void navigate(entry.href);
   }
 
-  // One row treatment for every sidebar destination, so Settings at the foot
-  // cannot drift from the journey rows. On the rail the label moves into a
-  // tooltip and the count into a corner pill off the glyph.
   function renderSidebarDestination(screen: ShellScreenDefinition) {
-    const isActive = activeScreen === screen.id;
-    const row = (
-      <button
-        aria-current={isActive ? "page" : undefined}
-        aria-label={getScreenAccessibleName(
+    return (
+      <SidebarDestination
+        key={screen.id}
+        rail={isRail}
+        active={activeScreen === screen.id}
+        label={screen.label}
+        icon={screen.icon}
+        accessibleName={getScreenAccessibleName(
           screen.label,
           screen.count,
           screen.countKind,
           screen.countNoun,
         )}
-        className={cn(
-          SHELL_SIDEBAR_ROW_CLASS,
-          isRail && SHELL_SIDEBAR_ROW_COLLAPSED_CLASS,
-          isActive
-            ? SHELL_SIDEBAR_ROW_ACTIVE_CLASS
-            : SHELL_SIDEBAR_ROW_INACTIVE_CLASS,
-        )}
-        key={isRail ? undefined : screen.id}
-        onClick={() => handleScreenChange(screen.id)}
-        // Inventory counts say what they count; attention counts already
-        // do in their name.
-        aria-description={
-          screen.countKind === "inventory"
-            ? describeScreenCount(screen)
-            : undefined
-        }
-        // The rail's tooltip says it; the full sidebar names the count's
-        // scope on hover.
-        title={
-          !isRail && describeScreenCount(screen)
-            ? `${screen.label} · ${describeScreenCount(screen)}`
-            : undefined
-        }
-        type="button"
+        description={describeScreenCount(screen)}
+        onSelect={() => handleScreenChange(screen.id)}
       >
-        <screen.icon aria-hidden="true" className="size-4 shrink-0" />
-        {isRail ? (
-          // The count's line under the icon; kept empty without a count.
-          <span className="flex h-4 w-full justify-center" data-rail-count>
-            {screen.count !== null ? (
-              <ScreenCountBadge
-                count={screen.count}
-                kind={screen.countKind}
-                markerOnly
-                noun={screen.countNoun}
-              />
-            ) : null}
-          </span>
-        ) : null}
-        <SidebarDestinationLabel collapsed={isRail} label={screen.label} />
-        {!isRail && screen.count !== null && screen.countScoped ? (
-          // The scope in words at rest: "2 to review", "1 sent".
+        {screen.count === null ? null : !isRail && screen.countScoped ? (
           <span
             aria-hidden="true"
             className={DESTINATION_COUNT_SCOPED_CLASS}
@@ -836,26 +589,15 @@ export function JobFinderShell({
             {screen.count.toLocaleString("en-US")}{" "}
             <span className="text-foreground-soft">{screen.countNoun}</span>
           </span>
-        ) : !isRail && screen.count !== null ? (
+        ) : (
           <ScreenCountBadge
             count={screen.count}
             kind={screen.countKind}
-            markerOnly={false}
+            markerOnly={isRail}
             noun={screen.countNoun}
           />
-        ) : null}
-      </button>
-    );
-    if (!isRail) return row;
-    return (
-      <Tooltip delayDuration={0} key={screen.id}>
-        <TooltipTrigger asChild>{row}</TooltipTrigger>
-        <TooltipContent side="right">
-          {describeScreenCount(screen)
-            ? `${screen.label} · ${describeScreenCount(screen)}`
-            : screen.label}
-        </TooltipContent>
-      </Tooltip>
+        )}
+      </SidebarDestination>
     );
   }
 
@@ -868,8 +610,6 @@ export function JobFinderShell({
     onToggleSidebar: toggleSidebar,
   });
   useHistoryNavigationShortcuts(stepHistory);
-  // Scroll areas show their thumb while they scroll (styles/globals.css).
-  useEffect(() => installScrollActivity(), []);
   useEffect(
     // A clicked "Search finished" notice opens the screen it is about.
     () =>
@@ -877,88 +617,22 @@ export function JobFinderShell({
     [navigate],
   );
 
-  const sideWidth = isRail ? SIDEBAR_RAIL_WIDTH : SIDEBAR_EXPANDED_WIDTH;
   const needsYouBadge = actionScreen?.count ?? 0;
   const needsYouActive = activeScreen === "actions";
 
   return (
-    <div
-      data-job-finder-shell
-      data-sidebar-collapsed={isRail ? "true" : "false"}
-      className={cn(SHELL_ROOT_CLASS, `platform-${platform}`)}
-      style={
-        {
-          "--job-finder-side-width": sideWidth,
-        } as CSSProperties
-      }
+    <WorkspaceFrame
+      activeModule="job-finder"
+      platform={platform}
+      rail={isRail}
+      mainRef={mainRef}
     >
-      {/* The first thing Tab reaches, and the only way past the chrome
-          without walking it. Visible only while focused. */}
-      <button
-        className="sr-only z-[100] rounded-(--radius-button) bg-popover px-4 py-2 text-(length:--text-small) font-medium text-foreground shadow-lg outline-none focus-ring focus-visible:not-sr-only focus-visible:fixed focus-visible:left-3 focus-visible:top-3"
-        data-job-finder-skip-to-content
-        onClick={() => {
-          const main = mainRef.current;
-          if (!main) return;
-          main.focus();
-          main.scrollTo?.({ top: 0 });
-        }}
-        type="button"
-      >
-        Skip to the page
-      </button>
-      <header
-        data-job-finder-shell-header
-        className={SHELL_HEADER_CLASS}
-        style={dragRegionStyle}
-      >
-        <div className={SHELL_HEADER_GRID_CLASS}>
-          <div
-            className={SHELL_BRAND_ROW_CLASS}
-            data-desktop-brand
-            style={{
-              ...dragRegionStyle,
-              // Keep clear of the macOS traffic lights in normal and
-              // maximized windows, then reclaim the space in native fullscreen.
-              paddingInlineStart:
-                isMac && !windowControlsState.isFullScreen
-                  ? MACOS_TRAFFIC_LIGHT_INSET
-                  : undefined,
-            }}
-          >
-            <div
-              className="flex min-w-0 items-center"
-              data-desktop-brand-region
-            >
-              <JobFinderShellBrand
-                moduleSwitch={{
-                  onSelectModule: handleModuleSelect,
-                  style: noDragRegionStyle,
-                }}
-              />
-            </div>
-          </div>
-
-          {/* The header tools: quiet ghost buttons of fixed width, icons only
-              below 75rem of header (1200px at default text) with the name
-              in a tooltip. Activity's and Needs you's counts follow their
-              label (header-tool.ts). */}
-          <div
-            aria-label="Notifications and actions"
-            // Above the brand row: in a window narrower than the app's
-            // own minimum (zoomed text), the brand's words can run under
-            // the tools, and the tools must still take the click.
-            className="relative z-10 col-start-2 row-start-1 flex h-12 min-w-0 items-center justify-end gap-1"
-            data-header-tools
-            role="group"
-            style={{
-              ...noDragRegionStyle,
-              // 8px between the last tool and the window's edge.
-              marginInlineEnd: isWindows
-                ? WINDOWS_CAPTION_CONTROLS_INSET
-                : "0.5rem",
-            }}
-          >
+      <WorkspaceHeader
+        platform={platform}
+        activeModule="job-finder"
+        onSelectModule={handleModuleSelect}
+        renderTools={(chromeInsetStart) => (
+          <>
             <button
               aria-keyshortcuts={getJobFinderAriaKeyshortcuts(
                 "mod+k",
@@ -1013,11 +687,7 @@ export function JobFinderShell({
               onOpenApplication={(jobId) => {
                 void navigate(`/job-finder/applications?jobId=${jobId}`);
               }}
-              chromeInsetStart={
-                isMac && !windowControlsState.isFullScreen
-                  ? MACOS_TRAFFIC_LIGHT_INSET
-                  : undefined
-              }
+              chromeInsetStart={chromeInsetStart}
               hasUnresolvedAttention={needsYouCount > 0}
             />
             {actionScreen ? (
@@ -1041,177 +711,23 @@ export function JobFinderShell({
                 <HeaderToolCount count={needsYouBadge} tone="attention" />
               </button>
             ) : null}
-          </div>
-
-          {isWindows ? (
-            <div
-              className="absolute right-0 top-0 z-40 flex h-12 items-stretch"
-              role="group"
-              aria-label="Window controls"
-              style={noDragRegionStyle}
-            >
-              <Button
-                aria-label="Minimize window"
-                className="h-full w-11 rounded-none border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-accent hover:text-foreground"
-                disabled={!windowControlsState.isMinimizable}
-                onClick={minimizeWindow}
-                size="icon-xs"
-                type="button"
-                variant="ghost"
-              >
-                <Minus className="size-3.5" />
-              </Button>
-              <Button
-                aria-label={
-                  windowControlsState.isMaximized
-                    ? "Restore window"
-                    : "Maximize window"
-                }
-                className="h-full w-11 rounded-none border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-accent hover:text-foreground"
-                onClick={toggleWindowExpand}
-                size="icon-xs"
-                type="button"
-                variant="ghost"
-              >
-                <Square className="size-3.5" />
-              </Button>
-              <Button
-                aria-label="Close window"
-                className="h-full w-12 rounded-none border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-(--button-close-hover) hover:text-primary-fill-foreground"
-                disabled={!windowControlsState.isClosable}
-                onClick={closeWindow}
-                size="icon-xs"
-                type="button"
-                variant="ghost"
-              >
-                <X className="size-3.5" />
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      </header>
-
-      <aside
-        aria-label="Job Finder sidebar"
-        // The sidebar owns its own vertical scrolling: at short window heights
-        // the journey is taller than the column, and a clipped list hides
-        // real destinations. The pinned foot stays out of that scroller.
-        className={SHELL_SIDEBAR_CLASS}
-        data-job-finder-sidebar
+          </>
+        )}
+      />
+      <WorkspaceSidebar
+        activeModule="job-finder"
+        platform={platform}
+        rail={isRail}
+        narrow={sidebar.narrow}
+        group="Your job search"
+        settings={
+          settingsScreen ? renderSidebarDestination(settingsScreen) : null
+        }
+        onOpenShortcuts={openShortcutsDialog}
+        onToggle={toggleSidebar}
       >
-        <div
-          className="flex h-full min-h-0 flex-col px-2 py-2"
-          // Expanded, the menu is laid out at its full width from the first
-          // frame and the sidebar's growing edge uncovers it, as a drawer
-          // opens: labels never show cut short ("Fin…") while it widens.
-          style={
-            isRail
-              ? undefined
-              : { width: `calc(${SIDEBAR_EXPANDED_WIDTH} - 1px)` }
-          }
-        >
-          <nav
-            aria-label="Job Finder sidebar destinations"
-            data-scroll-gutter="none"
-            className="grid min-h-0 min-w-0 flex-1 content-start gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
-            data-job-finder-sidebar-scroll-region
-          >
-            {sidebarGroups.map((group) => (
-              <section
-                key={group.label}
-                aria-label={group.label}
-                className={cn(
-                  "grid min-w-0 gap-0.5",
-                  isRail && "overflow-visible",
-                )}
-                role="group"
-              >
-                {group.screens.map((screen) =>
-                  renderSidebarDestination(screen),
-                )}
-              </section>
-            ))}
-          </nav>
-          <div
-            aria-label="Workspace"
-            className={cn(
-              "mt-2 flex min-w-0 shrink-0 border-t border-(--border-subtle) pt-2",
-              isRail ? "flex-col gap-0.5" : "items-center gap-0.5",
-            )}
-            data-job-finder-sidebar-footer
-            role="group"
-          >
-            <div className={cn("min-w-0", !isRail && "flex-1")}>
-              {settingsScreen ? renderSidebarDestination(settingsScreen) : null}
-            </div>
-            <Tooltip delayDuration={0}>
-              <TooltipTrigger asChild>
-                <button
-                  aria-keyshortcuts={getJobFinderAriaKeyshortcuts(
-                    "?",
-                    platform,
-                  )}
-                  aria-label={JOB_FINDER_SHORTCUTS_DIALOG_LABEL}
-                  className={cn(
-                    isRail
-                      ? cn(
-                          SHELL_SIDEBAR_ROW_CLASS,
-                          SHELL_SIDEBAR_ROW_COLLAPSED_CLASS,
-                        )
-                      : SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS,
-                    SHELL_SIDEBAR_ROW_INACTIVE_CLASS,
-                  )}
-                  data-job-finder-sidebar-shortcuts-entry
-                  onClick={openShortcutsDialog}
-                  type="button"
-                >
-                  <Keyboard aria-hidden="true" className="size-4 shrink-0" />
-                  <span className="sr-only">
-                    {JOB_FINDER_SHORTCUTS_DIALOG_LABEL}
-                  </span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side={isRail ? "right" : "top"}>
-                {`${JOB_FINDER_SHORTCUTS_DIALOG_LABEL} · ?`}
-              </TooltipContent>
-            </Tooltip>
-            {/* The fold control. Below 1200px the rail is the only layout, so
-                the control is not offered there. */}
-            {isNarrowWindow ? null : (
-              <Tooltip delayDuration={0}>
-                <TooltipTrigger asChild>
-                  <button
-                    aria-keyshortcuts={getJobFinderAriaKeyshortcuts(
-                      "mod+b",
-                      platform,
-                    )}
-                    aria-label={
-                      isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"
-                    }
-                    className={cn(
-                      isRail
-                        ? cn(
-                            SHELL_SIDEBAR_ROW_CLASS,
-                            SHELL_SIDEBAR_ROW_COLLAPSED_CLASS,
-                          )
-                        : SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS,
-                      SHELL_SIDEBAR_ROW_INACTIVE_CLASS,
-                    )}
-                    data-job-finder-sidebar-toggle
-                    onClick={toggleSidebar}
-                    type="button"
-                  >
-                    <PanelLeft aria-hidden="true" className="size-4 shrink-0" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side={isRail ? "right" : "top"}>
-                  {`${isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} · ${formatJobFinderShortcutCombo("mod+b", platform)}`}
-                </TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-        </div>
-      </aside>
+        {primaryScreens.map(renderSidebarDestination)}
+      </WorkspaceSidebar>
 
       {isGlobalSearchOpen ? (
         <Suspense fallback={null}>
@@ -1244,7 +760,7 @@ export function JobFinderShell({
       <div
         aria-hidden="true"
         className={cn(
-          "pointer-events-none fixed right-0 top-12 left-(--job-finder-side-width) z-30 hidden sm:block",
+          "pointer-events-none fixed right-0 top-12 left-(--workspace-side-width) z-30 hidden sm:block",
           SHELL_HEADER_MASK_HEIGHT_CLASS,
           "bg-(--background)",
         )}
@@ -1296,6 +812,6 @@ export function JobFinderShell({
           </div>
         </main>
       </div>
-    </div>
+    </WorkspaceFrame>
   );
 }

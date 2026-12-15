@@ -94,6 +94,10 @@ export default defineConfig({
         currentDir,
         "packages/job-finder/src/applications/index.ts",
       ),
+      "@nestor/job-finder/company-openings": path.resolve(
+        currentDir,
+        "packages/job-finder/src/company-openings.ts",
+      ),
       "@nestor/job-finder/discovery-cpu": path.resolve(
         currentDir,
         "packages/job-finder/src/discovery-cpu.ts",

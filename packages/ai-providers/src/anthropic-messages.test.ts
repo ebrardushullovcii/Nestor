@@ -21,7 +21,6 @@ import {
   parseModelApiMode,
 } from "./openai-compatible-transport";
 import { createOpenAiCompatibleJobFinderAiClient } from "./openai-compatible";
-import { createOpenAiCompatibleInterviewScreenshotVisionProvider } from "./live-assistant";
 import type { AgentLoopToolDefinition } from "@nestor/agent-runtime";
 import type { AgentMessage } from "./shared";
 import { runResumeGenerationAgentTask } from "./agent-capabilities";
@@ -1129,53 +1128,6 @@ describe("Messages outcomes and failures", () => {
         (block) => block.type,
       ),
     ).toEqual(["text", "fallback", "thinking", "tool_use"]);
-  });
-});
-
-describe("Messages vision", () => {
-  test("screenshots go as base64 image blocks and the JSON answer comes back", async () => {
-    const script = scriptFetch([
-      sse({
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify([
-              {
-                summary: "A system-design prompt is visible.",
-                confidence: 0.98,
-              },
-            ]),
-          },
-        ],
-        stop_reason: "end_turn",
-      }),
-    ]);
-    restoreFetch = script.restore;
-    const provider = createOpenAiCompatibleInterviewScreenshotVisionProvider({
-      apiKey: "sk-ant-test",
-      baseUrl: "https://api.anthropic.com/v1",
-      model: "claude-opus-5-5",
-      apiMode: "messages",
-      reasoningEffort: "low",
-    });
-    const observations = await provider.describeScreenshotBatch({
-      batchId: "batch_1",
-      screenshotCount: 1,
-      overlayContaminated: false,
-      images: [{ mimeType: "image/png", base64: "aW1hZ2U=" }],
-      createdAt: "2026-05-13T10:00:05.000Z",
-    });
-    expect(observations).toMatchObject([
-      { summary: "A system-design prompt is visible.", confidence: "high" },
-    ]);
-    const body = script.captured[0]!.body;
-    expect(body.output_config).toEqual({ effort: "low" });
-    expect(
-      (body.messages as Array<{ content: unknown[] }>)[0]!.content,
-    ).toContainEqual({
-      type: "image",
-      source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" },
-    });
   });
 });
 

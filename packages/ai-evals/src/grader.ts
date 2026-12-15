@@ -356,20 +356,10 @@ function gradeStructuredCapability(evalCase: EvalCase, output: unknown) {
         total: 1,
       };
     }
-    case "interview_cue": {
-      const record = asRecord(output);
-      const valid =
-        typeof record?.title === "string" &&
-        Array.isArray(record.answerOutline) &&
-        record.answerOutline.length > 0 &&
-        Array.isArray(record.supportingPoints);
-      return { earned: valid ? 1 : 0, observed: valid ? 1 : 0, total: 1 };
-    }
+    case "interview_cue":
     case "interview_screenshot_vision": {
-      const record = asRecord(output);
-      const valid =
-        typeof record?.summary === "string" ||
-        asRecordArray(record?.observations).length > 0;
+      const answer = asRecord(output)?.answer;
+      const valid = typeof answer === "string" && answer.trim().length > 0;
       return { earned: valid ? 1 : 0, observed: valid ? 1 : 0, total: 1 };
     }
     default:

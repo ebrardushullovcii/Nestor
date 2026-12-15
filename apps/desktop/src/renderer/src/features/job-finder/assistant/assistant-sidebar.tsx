@@ -50,7 +50,7 @@ import {
   AssistantMessageParts,
   type AssistantPartActions,
 } from "./assistant-message-parts";
-import { AssistantMarkdown } from "./assistant-markdown";
+import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import {
   ASSISTANT_SIDEBAR_MAX_WIDTH,
   ASSISTANT_SIDEBAR_MIN_WIDTH,

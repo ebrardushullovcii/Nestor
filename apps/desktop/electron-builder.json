@@ -7,6 +7,7 @@
     "output": "release"
   },
   "files": ["out/**/*", "assets/**/*", "node_modules/**/*", "package.json"],
+  "asarUnpack": ["**/node_modules/sherpa-onnx-*/**/*"],
   "extraResources": [
     {
       "from": "dist/resume-parser-sidecar",
@@ -34,7 +35,14 @@
       }
     ]
   },
-  "mac": { "icon": "build/icon.icns" },
+  "mac": {
+    "icon": "build/icon.icns",
+    "extraResources": [{ "from": "dist/call-audio", "to": "call-audio" }],
+    "extendInfo": {
+      "NSMicrophoneUsageDescription": "Transcribe your voice when you enable the microphone in Live Assistant.",
+      "NSAudioCaptureUsageDescription": "Transcribe call audio from the source you choose in Live Assistant."
+    }
+  },
   "linux": { "icon": "build/icons" },
   "nsis": {
     "oneClick": false,

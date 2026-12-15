@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "exports": {
+    "./company-openings": "./src/company-openings.ts",
     "./discovery-cpu": "./src/discovery-cpu.ts",
     "./resume-computation": "./src/resume-computation.ts",
     ".": "./src/index.ts",

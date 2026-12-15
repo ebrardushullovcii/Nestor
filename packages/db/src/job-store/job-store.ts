@@ -91,6 +91,7 @@ export {
 export { createJobSitesStore, type JobSitesStore } from "./job-sites";
 export { createSourceAccessStore } from "./source-access";
 export { createSearchSourcesStore } from "./search-sources";
+export { readInterviews } from "./interviews";
 export { createTrackerStore, type TrackerStore } from "./tracker";
 export {
   createDailyRunStore,
@@ -846,3 +847,16 @@ export {
   readOpenEmployerNeedsYouRows,
   summarizeEmployerNeedsYouRows,
 } from "./employer-needs-you";
+
+/** Read submission evidence without initializing the application workflow. */
+export function readJobSubmissionDate(
+  store: JobStore,
+  jobId: number,
+): string | null {
+  const row = store
+    .sql("SELECT submitted_at FROM applications WHERE job_id=?")
+    .get(jobId);
+  return typeof row?.submitted_at === "number"
+    ? new Date(row.submitted_at).toISOString()
+    : null;
+}

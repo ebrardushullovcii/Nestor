@@ -48,6 +48,7 @@ import type {
   DesktopAssistantBridge,
   DesktopBrowserBridge,
   DesktopContextMenuInput,
+  DesktopLiveAssistantBridge,
   DesktopContextMenuResult,
   DesktopPlatformPing,
   LaunchContext,
@@ -55,24 +56,8 @@ import type {
   DesktopWindowCloseRequest,
   DesktopWindowCloseResolution,
   DesktopWindowControlsState,
-  InterviewAudioTranscriptionInput,
-  InterviewCaptionFileReadInput,
-  InterviewCaptionFileTextResult,
-  InterviewChatTurn,
-  InterviewClipboardTextResult,
-  InterviewClipboardWriteInput,
-  InterviewExportFormat,
-  InterviewExportResult,
-  InterviewHotkeyAction,
-  InterviewLiveSession,
-  InterviewOverlayMoveInput,
-  InterviewPrepArtifactFromCueInput,
-  InterviewTranscriptAnnotationInput,
-  InterviewTranscriptSegmentInput,
-  InterviewWorkspaceView,
   JobChange,
   JobFinderDiagnosticExportResult,
-  JobFinderInterviewFollowUpInput,
   JobFinderStartupResetRecoveryFact,
   ResumeImportBenchmarkCase,
   ResumeImportBenchmarkReport,
@@ -80,9 +65,6 @@ import type {
   ResumeImportRun,
   ApplicationResumeActionResult,
   RevealSavedFileResult,
-  SaveInterviewSetupInput,
-  SendInterviewChatMessageInput,
-  UpdateInterviewOverlayPreferenceInput,
   WriteClipboardTextResult,
 } from "@nestor/contracts";
 
@@ -126,62 +108,7 @@ declare global {
           listener: (request: DesktopWindowCloseRequest) => void,
         ) => () => void;
       };
-      liveAssistant: {
-        getWorkspace: () => Promise<InterviewWorkspaceView>;
-        getSession: (sessionId: string) => Promise<InterviewLiveSession | null>;
-        onWorkspaceChange: (
-          listener: (workspace: InterviewWorkspaceView) => void,
-        ) => () => void;
-        saveSetup: (
-          input: SaveInterviewSetupInput,
-        ) => Promise<InterviewWorkspaceView>;
-        runRehearsal: () => Promise<InterviewWorkspaceView>;
-        startSession: () => Promise<InterviewWorkspaceView>;
-        beginReconfiguration: () => Promise<InterviewWorkspaceView>;
-        finishReconfiguration: () => Promise<InterviewWorkspaceView>;
-        performAction: (
-          action: InterviewHotkeyAction,
-        ) => Promise<InterviewWorkspaceView>;
-        moveOverlayWindow: (
-          input: InterviewOverlayMoveInput,
-        ) => Promise<{ moved: boolean }>;
-        updateOverlayPreference: (
-          input: UpdateInterviewOverlayPreferenceInput,
-        ) => Promise<InterviewWorkspaceView>;
-        deleteSession: (sessionId: string) => Promise<InterviewWorkspaceView>;
-        saveCueAsPrepArtifact: (
-          input: InterviewPrepArtifactFromCueInput,
-        ) => Promise<InterviewWorkspaceView>;
-        addTranscriptAnnotation: (
-          input: InterviewTranscriptAnnotationInput,
-        ) => Promise<InterviewWorkspaceView>;
-        addTranscriptSegment: (
-          input: InterviewTranscriptSegmentInput,
-        ) => Promise<InterviewWorkspaceView>;
-        sendChatMessage: (
-          input: SendInterviewChatMessageInput,
-        ) => Promise<InterviewChatTurn>;
-        transcribeAudioChunk: (
-          input: InterviewAudioTranscriptionInput,
-        ) => Promise<InterviewWorkspaceView>;
-        verifyOverlayProtection: () => Promise<InterviewWorkspaceView>;
-        resetOverlayPreferences: () => Promise<InterviewWorkspaceView>;
-        readClipboardText: () => Promise<InterviewClipboardTextResult>;
-        writeClipboardText: (
-          input: InterviewClipboardWriteInput,
-        ) => Promise<{ written: true }>;
-        selectCaptionFile: () => Promise<InterviewCaptionFileTextResult>;
-        readCaptionFile: (
-          input: InterviewCaptionFileReadInput,
-        ) => Promise<InterviewCaptionFileTextResult>;
-        exportSession: (
-          sessionId: string,
-          format?: InterviewExportFormat,
-        ) => Promise<InterviewExportResult>;
-        recordJobFinderFollowUp: (
-          input: JobFinderInterviewFollowUpInput,
-        ) => Promise<unknown>;
-      };
+      liveAssistant: DesktopLiveAssistantBridge;
       jobFinder: {
         applyJobs: (input: ApplyJobsInput) => Promise<ApplyJobsQueueResult>;
         listApplications: (

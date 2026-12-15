@@ -3,8 +3,10 @@ import { app, BaseWindow, BrowserWindow, Menu, ipcMain } from "electron";
 import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { configureInterviewMediaPermissions } from "./setup/interview-media-permissions";
-import { areAdvancedInterviewSurfacesEnabled } from "./setup/interview-surface-mode";
+import {
+  configureMediaPermissions,
+  enableSystemAudioLoopback,
+} from "./live-assistant/media-permissions";
 import { registerCoreDesktopRoutes } from "./setup/register-core-routes";
 import {
   attachEmbeddedBrowserWhenLoaded,
@@ -40,12 +42,10 @@ import { LAUNCH_CONTEXT_CHANNEL } from "@nestor/contracts";
 import { readLaunchContext } from "@nestor/db/launch-context";
 import { registerTrackerRoutes } from "./routes/tracker";
 import { stopRegisteredServices } from "./services/service-stoppers";
-import type * as InterviewOverlayApi from "./setup/interview-overlay-windows";
-import type * as InterviewSessionControlsApi from "./setup/interview-session-controls";
 import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-asset-library-instance";
 import type * as JobFinderServicesApi from "./services/job-finder";
-import type * as LiveAssistantApi from "./services/live-assistant";
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
+import type * as LiveAssistantHost from "./live-assistant/live-assistant-host";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 registerDesktopProcessTrace(
@@ -80,21 +80,13 @@ function recordStartupDiagnostic(message: string, error?: unknown) {
 }
 
 const jobFinderShutdownTimeoutMs = 15_000;
-const advancedInterviewSurfacesEnabled = areAdvancedInterviewSurfacesEnabled();
+enableSystemAudioLoopback();
 
 type JobFinderServices = typeof JobFinderServicesApi;
 type CandidateAssetLibraryModule = typeof CandidateAssetLibraryApi;
-type LiveAssistantModule = typeof LiveAssistantApi;
-type InterviewOverlayModule = typeof InterviewOverlayApi;
-type InterviewSessionControlsModule = typeof InterviewSessionControlsApi;
 
 let jobFinderServicesPromise: Promise<JobFinderServices> | null = null;
 let candidateAssetLibraryModulePromise: Promise<CandidateAssetLibraryModule> | null =
-  null;
-let liveAssistantModulePromise: Promise<LiveAssistantModule> | null = null;
-let interviewOverlayModulePromise: Promise<InterviewOverlayModule> | null =
-  null;
-let interviewSessionControlsModulePromise: Promise<InterviewSessionControlsModule> | null =
   null;
 
 function loadJobFinderServices() {
@@ -108,24 +100,8 @@ function loadCandidateAssetLibraryModule() {
   return candidateAssetLibraryModulePromise;
 }
 
-function loadLiveAssistantModule() {
-  liveAssistantModulePromise ??= import("./services/live-assistant");
-  return liveAssistantModulePromise;
-}
-
-function loadInterviewOverlayModule() {
-  interviewOverlayModulePromise ??= import("./setup/interview-overlay-windows");
-  return interviewOverlayModulePromise;
-}
-
-function loadInterviewSessionControlsModule() {
-  interviewSessionControlsModulePromise ??=
-    import("./setup/interview-session-controls");
-  return interviewSessionControlsModulePromise;
-}
-
-let closeInterviewOverlayWindows = () => {};
-let disposeInterviewSessionControls = () => {};
+/** Set once Live Assistant's routes load; the host itself opens on first use. */
+let liveAssistantHost: typeof LiveAssistantHost | null = null;
 
 // The 500ms deferred service initialization owns the background eager loads.
 // It is gated on quit: `beginQuitTeardown()` latches before any confirmation
@@ -150,19 +126,8 @@ function destroyRemainingWindows(): void {
 const deferredBackgroundInit = createDeferredBackgroundInitController({
   // Counted from the window's page load, not its creation; see below.
   scheduleDelayMs: 150,
-  advancedInterviewSurfacesEnabled,
   loadJobFinderServices,
   loadCandidateAssetLibraryModule,
-  loadLiveAssistantModule,
-  loadInterviewOverlayModule,
-  loadInterviewSessionControlsModule,
-  initializeInterviewSurfaces: (overlay, sessionControls) => {
-    closeInterviewOverlayWindows = overlay.closeInterviewOverlayWindows;
-    disposeInterviewSessionControls =
-      sessionControls.disposeInterviewSessionControls;
-    overlay.initializeInterviewOverlayWindows(currentDir);
-    sessionControls.initializeInterviewSessionControls();
-  },
   onDiagnostic: recordStartupDiagnostic,
   onError: (message, error) => console.error(message, error),
 });
@@ -181,13 +146,9 @@ async function shutdownJobFinderServicesIfLoaded(): Promise<void> {
   await shutdownJobFinderRuntime();
 }
 
-async function shutdownLiveAssistantIfLoaded(): Promise<void> {
-  if (!liveAssistantModulePromise) {
-    return;
-  }
-
-  const { shutdownLiveAssistantService } = await liveAssistantModulePromise;
-  await shutdownLiveAssistantService();
+function shutdownLiveAssistantIfLoaded(): Promise<void> {
+  liveAssistantHost?.shutdownLiveAssistantHost();
+  return Promise.resolve();
 }
 
 const quitLifecycle = createQuitLifecycleController({
@@ -204,8 +165,9 @@ const quitLifecycle = createQuitLifecycleController({
     return open;
   },
   destroyRemainingWindows,
-  closeInterviewOverlayWindows: () => closeInterviewOverlayWindows(),
-  disposeInterviewSessionControls: () => disposeInterviewSessionControls(),
+  closeLiveAssistantPopup: () => liveAssistantHost?.closeLiveAssistantPopup(),
+  releaseLiveAssistantHotkeys: () =>
+    liveAssistantHost?.releaseLiveAssistantHotkeys(),
   stopRegisteredServices,
   closeJobStore,
   runAsyncShutdown: async () => {
@@ -279,12 +241,14 @@ function loadJobFinderAssetRoutes(): Promise<void> {
 }
 
 function loadLiveAssistantRoutes(): Promise<void> {
-  return import("./setup/register-live-assistant-routes").then(
-    ({ registerLiveAssistantDesktopRoutes }) => {
-      registerLiveAssistantDesktopRoutes(ipcMain);
-      recordStartupDiagnostic("Live Assistant routes registered");
-    },
-  );
+  return Promise.all([
+    import("./live-assistant/ipc-routes"),
+    import("./live-assistant/live-assistant-host"),
+  ]).then(([{ registerLiveAssistantRoutes }, hostModule]) => {
+    liveAssistantHost = hostModule;
+    registerLiveAssistantRoutes(ipcMain, currentDir);
+    recordStartupDiagnostic("Live Assistant routes registered");
+  });
 }
 
 function createMainWindowSafely(): BrowserWindow | null {
@@ -364,7 +328,7 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on("second-instance", () => {
-  const existingWindow = BrowserWindow.getAllWindows()[0];
+  const existingWindow = mainWindows.values().next().value;
   if (!existingWindow) {
     return;
   }
@@ -404,7 +368,7 @@ void app
     // exists (only reads 1 row and arms a timer unless a catch-up run is due).
     scheduleDailyRunStartup(250);
 
-    configureInterviewMediaPermissions();
+    configureMediaPermissions();
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {

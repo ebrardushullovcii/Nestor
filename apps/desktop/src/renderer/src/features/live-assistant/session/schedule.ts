@@ -1,0 +1,68 @@
+import type { LiveInterviewEntry } from "@nestor/contracts";
+
+export function dayKey(date: Date) {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+}
+
+export const entryKey = (entry: LiveInterviewEntry) =>
+  entry.job.id + ":" + (entry.eventId ?? "waiting");
+
+export function resolveRound(
+  choice: LiveInterviewEntry | undefined,
+  entries: LiveInterviewEntry[],
+) {
+  if (!choice) return undefined;
+  const sameJob = entries.filter((row) => row.job.id === choice.job.id);
+  return (
+    sameJob.find((row) => row.eventId === choice.eventId) ??
+    (choice.eventId === null ? sameJob[0] : undefined)
+  );
+}
+
+export function dateLabel(iso: string | null) {
+  return iso
+    ? new Date(iso).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      })
+    : "No date";
+}
+
+export function scheduleFor(
+  entries: LiveInterviewEntry[],
+  text: string,
+  today: number,
+) {
+  const words = text.toLowerCase().trim().split(/\s+/);
+  const days = new Map<number, LiveInterviewEntry[]>();
+  const waiting: LiveInterviewEntry[] = [];
+  const jobs = new Map<number, LiveInterviewEntry>();
+  const matched = entries.filter(({ job, round }) => {
+    const label = [job.company, job.title, round].join(" ").toLowerCase();
+    return words.every((word) => label.includes(word));
+  });
+  // The repository returns rounds in chronological order, followed by undated entries.
+  for (const entry of matched) {
+    if (!entry.dueAt) {
+      waiting.push(entry);
+      continue;
+    }
+    const day = dayKey(new Date(entry.dueAt));
+    const list = days.get(day) ?? [];
+    list.push(entry);
+    days.set(day, list);
+  }
+  const upcoming = [...days.keys()].filter((day) => day >= today);
+  const past = [...days.keys()].filter((day) => day < today).reverse();
+  const add = (entry: LiveInterviewEntry) => {
+    if (!jobs.has(entry.job.id)) jobs.set(entry.job.id, entry);
+  };
+  for (const day of upcoming) days.get(day)?.forEach(add);
+  waiting.forEach(add);
+  for (const day of past) days.get(day)?.slice().reverse().forEach(add);
+  return { days, waiting, upcoming, past, jobs: [...jobs.values()], today };
+}

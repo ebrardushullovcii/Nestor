@@ -1,0 +1,78 @@
+import type {
+  LiveAssistantSettings,
+  LiveHotkeyAction,
+  LiveHotkeyConflict,
+} from "@nestor/contracts";
+
+const MODIFIERS = new Set([
+  "command",
+  "cmd",
+  "control",
+  "ctrl",
+  "commandorcontrol",
+  "cmdorctrl",
+  "alt",
+  "option",
+  "altgr",
+  "shift",
+  "super",
+  "meta",
+]);
+const NAMED_KEY =
+  /^([a-z0-9]|f([1-9]|1[0-9]|2[0-4])|space|tab|enter|return|escape|esc|backspace|delete|up|down|left|right|home|end|pageup|pagedown|plus)$/u;
+const SYMBOL_KEYS = new Set([
+  "`",
+  "-",
+  "=",
+  "[",
+  "]",
+  "\\",
+  ";",
+  "'",
+  ",",
+  ".",
+  "/",
+]);
+
+export interface HotkeyBinding {
+  readonly action: LiveHotkeyAction;
+  readonly accelerator: string;
+}
+
+/** True for an Electron accelerator with at least one modifier and one key. */
+function isValidAccelerator(accelerator: string): boolean {
+  const parts = accelerator.toLowerCase().split("+");
+  const key = parts.pop() ?? "";
+  return (
+    parts.length > 0 &&
+    parts.every((part) => MODIFIERS.has(part)) &&
+    (NAMED_KEY.test(key) || SYMBOL_KEYS.has(key))
+  );
+}
+
+const normalize = (accelerator: string) =>
+  accelerator.toLowerCase().split("+").sort().join("+");
+
+/** Which hotkeys to register, and which settings can't be used as written. */
+export function planHotkeys(hotkeys: LiveAssistantSettings["hotkeys"]): {
+  bindings: HotkeyBinding[];
+  conflicts: LiveHotkeyConflict[];
+} {
+  const bindings: HotkeyBinding[] = [];
+  const conflicts: LiveHotkeyConflict[] = [];
+  const taken = new Set<string>();
+  for (const [action, accelerator] of Object.entries(hotkeys) as Array<
+    [LiveHotkeyAction, string | null]
+  >) {
+    if (accelerator === null) continue;
+    if (!isValidAccelerator(accelerator))
+      conflicts.push({ action, accelerator, reason: "invalid" });
+    else if (taken.has(normalize(accelerator)))
+      conflicts.push({ action, accelerator, reason: "duplicate" });
+    else {
+      taken.add(normalize(accelerator));
+      bindings.push({ action, accelerator });
+    }
+  }
+  return { bindings, conflicts };
+}

@@ -1,0 +1,63 @@
+import { app, desktopCapturer, session, type WebContents } from "electron";
+
+/**
+ * Microphone and call-audio access for the app's own pages only. System
+ * audio comes from `getDisplayMedia` loopback: native on Windows, and on
+ * macOS 14.2+ through Chromium's ScreenCaptureKit loopback features.
+ */
+
+function isAppUrl(value: string): boolean {
+  if (value.startsWith("file://")) return true;
+  const rendererUrl = process.env.ELECTRON_RENDERER_URL;
+  if (!rendererUrl) return false;
+  try {
+    return new URL(value).origin === new URL(rendererUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+const isAppContents = (contents: WebContents | null) =>
+  contents !== null && !contents.isDestroyed() && isAppUrl(contents.getURL());
+
+/** Call before `app.whenReady()`: Chromium reads features at startup. */
+export function enableSystemAudioLoopback(): void {
+  if (process.platform !== "darwin") return;
+  app.commandLine.appendSwitch(
+    "enable-features",
+    "MacLoopbackAudioForScreenShare,MacSckSystemAudioLoopbackOverride",
+  );
+}
+
+export function configureMediaPermissions(): void {
+  const { defaultSession } = session;
+  defaultSession.setPermissionCheckHandler(
+    (contents, permission, origin) =>
+      permission === "media" &&
+      (isAppContents(contents) || origin === "file://" || isAppUrl(origin)),
+  );
+  defaultSession.setPermissionRequestHandler((contents, permission, callback) =>
+    callback(
+      (permission === "media" || permission === "display-capture") &&
+        isAppContents(contents),
+    ),
+  );
+  defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    if (
+      !isAppUrl(request.securityOrigin) &&
+      request.securityOrigin !== "file://"
+    ) {
+      callback({});
+      return;
+    }
+    void desktopCapturer
+      .getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } })
+      .then(([screen]) =>
+        callback({
+          ...(request.videoRequested && screen ? { video: screen } : {}),
+          ...(request.audioRequested ? { audio: "loopback" as const } : {}),
+        }),
+      )
+      .catch(() => callback({}));
+  });
+}

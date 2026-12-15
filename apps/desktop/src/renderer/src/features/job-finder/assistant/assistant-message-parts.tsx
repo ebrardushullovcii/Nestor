@@ -13,7 +13,7 @@ import type { AssistantMessage, AssistantMessagePart } from "@nestor/contracts";
 
 import { cn } from "@renderer/lib/cn";
 import { AddedSourcesCard } from "./added-sources-card";
-import { AssistantMarkdown } from "./assistant-markdown";
+import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 
 /**
  * Compact results: a change summary with Undo, a small diff, rows that open

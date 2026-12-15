@@ -13,6 +13,7 @@
     "format:check": "prettier . --check --ignore-unknown",
     "lint": "node scripts/run-turbo.mjs lint",
     "structure:check": "node scripts/check-structure.mjs",
+    "live-assistant:check": "node scripts/check-live-assistant-structure.mjs && eslint --max-warnings 0 packages/live-assistant/src packages/contracts/src/live-assistant packages/ai-providers/src/live-assistant packages/db/src/live-assistant apps/desktop/src/main/live-assistant \"apps/desktop/src/preload/{live-assistant,pin,popup*}.ts\" \"apps/desktop/src/renderer/src/{pin,popup}.tsx\" apps/desktop/src/renderer/src/features/live-assistant",
     "source-generic:check": "node scripts/check-source-generic-discovery.mjs",
     "hotspots": "node scripts/repo-hotspots.mjs",
     "ai:benchmark": "node packages/ai-evals/scripts/run.mjs",

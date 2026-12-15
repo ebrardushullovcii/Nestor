@@ -23,6 +23,7 @@ export {
   isActiveOpeningsListingUrl,
   listsOnlyActiveOpeningsForUrl,
   readStructuredAtsPosting,
+  employerOpeningsFeed,
 } from "./search/public-board-feed";
 export type { StructuredAtsPosting } from "./search/ats-public-feed";
 export {

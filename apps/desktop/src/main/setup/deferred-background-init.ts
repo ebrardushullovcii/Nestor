@@ -1,6 +1,3 @@
-import type * as InterviewOverlayApi from "./interview-overlay-windows";
-import type * as InterviewSessionControlsApi from "./interview-session-controls";
-
 /**
  * How long startup waits after the main window exists before background
  * feature services initialize off Electron's critical path.
@@ -9,7 +6,6 @@ export const DEFERRED_BACKGROUND_INIT_DELAY_MS = 500;
 
 export interface DeferredBackgroundInitOptions {
   scheduleDelayMs?: number;
-  advancedInterviewSurfacesEnabled: boolean;
   loadJobFinderServices: () => Promise<{
     /** The resume writer, Apply and profile work, on one runtime. */
     startJobFinderRuntime: () => PromiseLike<unknown>;
@@ -19,17 +15,6 @@ export interface DeferredBackgroundInitOptions {
       enforceLifecycle(): PromiseLike<unknown>;
     };
   }>;
-  loadLiveAssistantModule: () => Promise<{
-    getLiveAssistantService: () => PromiseLike<unknown>;
-  }>;
-  loadInterviewOverlayModule: () => Promise<typeof InterviewOverlayApi>;
-  loadInterviewSessionControlsModule: () => Promise<
-    typeof InterviewSessionControlsApi
-  >;
-  initializeInterviewSurfaces: (
-    overlay: typeof InterviewOverlayApi,
-    sessionControls: typeof InterviewSessionControlsApi,
-  ) => void;
   onDiagnostic: (message: string) => void;
   onError: (message: string, error: unknown) => void;
 }
@@ -131,51 +116,10 @@ export function createDeferredBackgroundInitController(
       });
   };
 
-  const initializeLiveAssistant = () => {
-    void options
-      .loadLiveAssistantModule()
-      .then(({ getLiveAssistantService }) => {
-        if (quitHasBegun()) {
-          return undefined;
-        }
-        return getLiveAssistantService();
-      })
-      .catch((error) => {
-        options.onError(
-          "[Desktop] Failed to initialize Live Assistant service.",
-          error,
-        );
-      });
-  };
-
-  const initializeAdvancedInterviewSurfaces = () => {
-    if (!options.advancedInterviewSurfacesEnabled) {
-      return;
-    }
-    void Promise.all([
-      options.loadInterviewOverlayModule(),
-      options.loadInterviewSessionControlsModule(),
-    ])
-      .then(([overlay, sessionControls]) => {
-        if (quitHasBegun()) {
-          return;
-        }
-        options.initializeInterviewSurfaces(overlay, sessionControls);
-      })
-      .catch((error) => {
-        options.onError(
-          "[Desktop] Failed to initialize advanced interview surfaces.",
-          error,
-        );
-      });
-  };
-
   const runDeferredInitialization = () => {
     options.onDiagnostic("starting background services");
     startJobFinder();
     enforceCandidateAssetLifecycle();
-    initializeLiveAssistant();
-    initializeAdvancedInterviewSurfaces();
   };
 
   const scheduleRun = () => {

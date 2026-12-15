@@ -1,0 +1,127 @@
+import {
+  ChevronRight,
+  Mic,
+  AudioLines,
+  MessagesSquare,
+  NotebookPen,
+  type LucideIcon,
+} from "lucide-react";
+import { Card, CardHeader, CardContent } from "@renderer/components/ui/card";
+import { cn } from "@renderer/lib/cn";
+import type { SetupProps, Step } from "./call-setup";
+
+export function audioLabel({
+  settings,
+  status,
+}: Pick<SetupProps, "settings" | "status">) {
+  const { microphone, systemAudio } = settings.capture;
+  if (!status.transcription.ready) return "Audio off";
+  if (systemAudio && settings.capture.application)
+    return (
+      (microphone ? "Microphone and " : "") + settings.capture.application.label
+    );
+  if (microphone && systemAudio) return "Microphone and system audio";
+  if (microphone) return "Microphone only";
+  return systemAudio ? "System audio only" : "Audio off";
+}
+
+function OverviewRow(props: {
+  icon: LucideIcon;
+  label: string;
+  detail: string;
+  warning?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="flex w-full min-w-0 items-center gap-3 rounded-(--radius-button) px-3 py-3 text-left hover:bg-accent focus-ring"
+      onClick={props.onClick}
+    >
+      <props.icon
+        className={cn(
+          "size-4 shrink-0",
+          props.warning ? "text-(--warning-text)" : "text-foreground-soft",
+        )}
+      />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <span className="text-sm font-medium">{props.label}</span>
+        <span
+          className={cn(
+            "text-(length:--text-small) break-words",
+            props.warning ? "text-(--warning-text)" : "text-foreground-soft",
+          )}
+        >
+          {props.detail}
+        </span>
+      </span>
+      <ChevronRight className="size-4 shrink-0 text-foreground-muted" />
+    </button>
+  );
+}
+
+const modes = {
+  suggest: "Suggest questions",
+  automatic: "Answer automatically",
+  manual: "Answer on request",
+};
+export function CallOverview({
+  settings,
+  status,
+  select,
+  configure,
+}: SetupProps & { select: (step: Step) => void }) {
+  return (
+    <Card className="min-w-0 bg-(--surface-panel)">
+      <CardHeader className="gap-0 border-b border-(--surface-panel-border)">
+        <h2 className="text-base font-semibold">Call overview</h2>
+      </CardHeader>
+      <CardContent className="grid gap-0.5 p-2">
+        <OverviewRow
+          icon={Mic}
+          label="Audio sources"
+          detail={audioLabel({ settings, status })}
+          onClick={() => select("Audio")}
+        />
+        <OverviewRow
+          icon={AudioLines}
+          label="Transcription"
+          warning={!status.transcription.ready}
+          detail={
+            status.transcription.ready
+              ? status.transcription.label
+              : "Set up transcription"
+          }
+          onClick={() => select("Audio")}
+        />
+        <OverviewRow
+          icon={MessagesSquare}
+          label={modes[settings.questions.mode]}
+          warning={!status.answer.ready}
+          detail={
+            status.answer.ready ? status.answer.label : "Set up an AI provider"
+          }
+          onClick={() =>
+            status.answer.ready ? select("Answers") : configure("model")
+          }
+        />
+        <OverviewRow
+          icon={NotebookPen}
+          label="Meeting summary"
+          detail={
+            status.overrides?.summary?.detail ??
+            (settings.autoSummary
+              ? "Generate after each call"
+              : "Generate on request")
+          }
+          warning={!!status.overrides?.summary?.detail}
+          onClick={() =>
+            status.overrides?.summary?.detail
+              ? configure("model")
+              : select("Answers")
+          }
+        />
+      </CardContent>
+    </Card>
+  );
+}

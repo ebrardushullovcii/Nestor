@@ -1032,6 +1032,42 @@ function formatFeedCardText(input: {
   return lines.join("\n");
 }
 
+function openingFields(job: Record<string, unknown>) {
+  return {
+    title: string(job.title) || string(job.text),
+    url:
+      string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl),
+    locationHint: extractPostingLocations(job).locationHint,
+    salaryText: feedSalary(job),
+    postedAt: extractPostingDate(job),
+  };
+}
+
+/** Read a sample of other advertised roles from the same public board as a posting. */
+export function employerOpeningsFeed(url: string) {
+  const match = matchPublicPosting(url);
+  if (!match) return null;
+  const { adapter, board, postingId } = match;
+  return {
+    provider: adapter.provider,
+    endpoint: adapter.endpoint.replace("{board}", encodeURIComponent(board)),
+    parse(payload: unknown) {
+      const rows = adapter.items ? object(payload)[adapter.items] : payload;
+      if (!Array.isArray(rows))
+        throw new Error("Unexpected public board response.");
+      const openings = rows
+        .map(object)
+        .filter((job) => job.isListed !== false && String(job.id) !== postingId)
+        .map(openingFields)
+        .filter((role) => role.title && role.url && role.url !== url);
+      return {
+        openings,
+        partial: adapter.pageSize > 0 && rows.length >= adapter.pageSize,
+      };
+    },
+  };
+}
+
 function feedCards(
   rows: readonly unknown[],
   source: { id: string; label: string },
@@ -1043,13 +1079,9 @@ function feedCards(
     .map((row) => {
       const job = object(row),
         categories = object(job.categories);
-      const title = string(job.title) || string(job.text);
-      const url =
-        string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
-      const { locationHint } = extractPostingLocations(job);
-      const salaryText = feedSalary(job);
+      const { title, url, locationHint, salaryText, postedAt } =
+        openingFields(job);
       const stablePublishedAt = extractStablePublishDate(job);
-      const postedAt = extractPostingDate(job);
       const workModes = feedWorkModes(job);
       const department =
         string(job.department).trim() ||

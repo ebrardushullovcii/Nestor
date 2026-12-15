@@ -1,0 +1,109 @@
+import {
+  LIVE_ASSISTANT_CHANNELS as CHANNEL,
+  type DesktopLiveAssistantBridge,
+  type LiveAssistantEvent,
+  type LivePopupView,
+  type LiveApplicationPacket,
+} from "@nestor/contracts";
+
+type Listener = (event: unknown, payload: unknown) => void;
+
+interface LiveIpc {
+  invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+  on: (channel: string, listener: Listener) => void;
+  removeListener: (channel: string, listener: Listener) => void;
+}
+
+function listenForFinish(
+  ipc: LiveIpc,
+  listener: (id: string) => Promise<void>,
+) {
+  const finish: Listener = (_event, id) => {
+    if (typeof id !== "string") return;
+    void listener(id)
+      .finally(() => ipc.invoke(CHANNEL.finishCapture, id))
+      .catch(() => undefined);
+  };
+  ipc.on(CHANNEL.finishCapture, finish);
+  return () => ipc.removeListener(CHANNEL.finishCapture, finish);
+}
+
+/** `window.nestor.liveAssistant`: typed calls plus one shared event listener. */
+export function createLiveAssistantBridge(
+  ipc: LiveIpc,
+): DesktopLiveAssistantBridge {
+  const listeners = new Set<(event: LiveAssistantEvent) => void>();
+  const relay: Listener = (_event, payload) => {
+    for (const listener of [...listeners])
+      listener(payload as LiveAssistantEvent);
+  };
+  let subscribed: Promise<unknown> | null = null;
+  const call = <T>(channel: string, input?: unknown) =>
+    ipc.invoke(channel, input) as Promise<T>;
+
+  return {
+    testModel: (task) => call(CHANNEL.testModel, task),
+    cancelAudioTest: () => call(CHANNEL.cancelAudioTest),
+    testAudio: (input) => call(CHANNEL.testAudio, input),
+    listAudioApplications: () => call(CHANNEL.listAudioApplications),
+    captureApplication(input, listener) {
+      const { token } = input;
+      const receive: Listener = (_event, value) => {
+        const packet = value as LiveApplicationPacket;
+        if (packet.token === token) listener(packet);
+      };
+      ipc.on(CHANNEL.captureApplication, receive);
+      void call(CHANNEL.captureApplication, input).catch((reason: unknown) => {
+        listener({
+          token,
+          error: reason instanceof Error ? reason.message : String(reason),
+        });
+      });
+      return () => {
+        ipc.removeListener(CHANNEL.captureApplication, receive);
+        void call(CHANNEL.stopApplication, token).catch(() => undefined);
+      };
+    },
+    setPopupView: (command) => call(CHANNEL.popupView, command),
+    onPopupView(listener) {
+      const receive: Listener = (_event, value) =>
+        listener(value as LivePopupView);
+      ipc.on(CHANNEL.popupView, receive);
+      return () => ipc.removeListener(CHANNEL.popupView, receive);
+    },
+    pauseForSwitch: (id) => call(CHANNEL.pauseForSwitch, id),
+    pin: (input) => call(CHANNEL.pin, input),
+    readPin: () => call(CHANNEL.readPin),
+    prepare: (input) => call(CHANNEL.prepare, input),
+    openPosting: (url) => call(CHANNEL.openPosting, url),
+    enableStreaming: () => call(CHANNEL.enableStreaming),
+    linkJob: (input) => call(CHANNEL.linkJob, input),
+    listInterviews: () => call(CHANNEL.listInterviews),
+    searchJobs: (input) => call(CHANNEL.searchJobs, input),
+    summarize: (id) => call(CHANNEL.summarize, id),
+    getState: () => call(CHANNEL.getState),
+    onEvent(listener) {
+      subscribed ??= call(CHANNEL.subscribe).catch(() => (subscribed = null));
+      if (listeners.size === 0) ipc.on(CHANNEL.event, relay);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) ipc.removeListener(CHANNEL.event, relay);
+      };
+    },
+    updateSettings: (patch) => call(CHANNEL.updateSettings, patch),
+    startSession: (input) => call(CHANNEL.startSession, input),
+    onFinishCapture: (listener) => listenForFinish(ipc, listener),
+    endSession: (input) => call(CHANNEL.endSession, input),
+    runAction: (action) => call(CHANNEL.runAction, action),
+    ask: (input) => call(CHANNEL.ask, input),
+    sendAudio: (input) => call(CHANNEL.sendAudio, input),
+    sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
+    dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),
+    listSessions: () => call(CHANNEL.listSessions),
+    getSession: (sessionId) => call(CHANNEL.getSession, sessionId),
+    addNote: (input) => call(CHANNEL.addNote, input),
+    deleteSession: (sessionId) => call(CHANNEL.deleteSession, sessionId),
+    exportSession: (input) => call(CHANNEL.exportSession, input),
+  };
+}

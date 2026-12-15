@@ -1,0 +1,111 @@
+import type { LiveAssistantSettings, LiveSpeaker } from "@nestor/contracts";
+import { captureSource } from "./capture-source";
+import { pcmWav } from "./pcm-wav";
+
+export type AudioTestProgress = {
+  message: string;
+  level?: number;
+  done?: boolean;
+  error?: boolean;
+};
+
+function inputLevel(frame: Int16Array) {
+  let peak = 0;
+  for (const value of frame) peak = Math.max(peak, Math.abs(value));
+  return Math.min(1, peak / 8192);
+}
+
+function sampleResult(text: string, latencyMs: number): AudioTestProgress {
+  return {
+    done: true,
+    error: !text,
+    message: text
+      ? "“" + text + "” · Transcribed in " + latencyMs + " ms"
+      : "No speech recognized. Check the source and try again.",
+  };
+}
+
+function countdown(speaker: LiveSpeaker, remaining: number, frame: Int16Array) {
+  const instruction =
+    speaker === "me" ? "Speak now" : "Play speech in the call app";
+  return {
+    message: instruction + " · " + Math.ceil(remaining / 16000) + " s",
+    level: inputLevel(frame),
+  };
+}
+
+/** Use the same capture source as a call, but collect just 42 complete packets (~4 seconds). */
+export function sampleAudio(
+  settings: LiveAssistantSettings,
+  speaker: LiveSpeaker,
+  update: (state: AudioTestProgress) => void,
+) {
+  const { capture, transcription } = settings;
+  const samples = new Int16Array(1536 * 42);
+  let size = 0;
+  let stopped = false;
+  let processing = false;
+  const timer = setTimeout(
+    () => fail("No audio received. Check permission and the selected source."),
+    12000,
+  );
+  function fail(message: string) {
+    if (stopped) return;
+    stop();
+    update({ message, error: true, done: true });
+  }
+  async function recognize() {
+    release();
+    clearTimeout(timer);
+    processing = true;
+    update({ message: "Transcribing…" });
+    const { text, latencyMs } = await window.nestor.liveAssistant.testAudio({
+      speaker,
+      mimeType: transcription.streaming ? "audio/pcm" : "audio/wav",
+      bytes: transcription.streaming
+        ? new Uint8Array(samples.buffer)
+        : pcmWav(samples, 16000),
+    });
+    processing = false;
+    if (stopped) return;
+    update(sampleResult(text, latencyMs));
+  }
+  const { release } = captureSource({
+    speaker,
+    sessionId: null,
+    streaming: true,
+    microphoneId: capture.microphoneId,
+    applicationId: capture.application?.id ?? null,
+    chunkSeconds: capture.chunkSeconds,
+    waitForPauseMs: settings.questions.waitForPauseMs,
+    report: (_speaker, message) => fail(message),
+    async send(chunk) {
+      if (stopped || size >= samples.length) return;
+      const frame = new Int16Array(
+        chunk.bytes.buffer,
+        chunk.bytes.byteOffset,
+        chunk.bytes.byteLength / 2,
+      );
+      samples.set(frame, size);
+      size += frame.length;
+      update(countdown(speaker, samples.length - size, frame));
+      if (size === samples.length) {
+        try {
+          await recognize();
+        } catch (error) {
+          processing = false;
+          fail(error instanceof Error ? error.message : String(error));
+        }
+      }
+    },
+  });
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    if (processing)
+      void window.nestor.liveAssistant.cancelAudioTest().catch(() => undefined);
+    clearTimeout(timer);
+    release();
+  }
+  return stop;
+}

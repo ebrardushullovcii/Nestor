@@ -1,0 +1,98 @@
+import { chmodSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/** Bump with a new step in MIGRATIONS; never edit a shipped step. */
+const MIGRATIONS: readonly string[] = [
+  `CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL);
+   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+   CREATE TABLE sessions (
+     id TEXT PRIMARY KEY, status TEXT NOT NULL, title TEXT NOT NULL,
+     context TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT
+   );
+   CREATE TABLE transcript_lines (
+     id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+     seq INTEGER NOT NULL, speaker TEXT NOT NULL, text TEXT NOT NULL,
+     started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
+     engine TEXT NOT NULL, engine_ms INTEGER NOT NULL,
+     UNIQUE (session_id, seq)
+   );
+   CREATE TABLE turns (
+     id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+     seq INTEGER NOT NULL, trigger TEXT NOT NULL, question TEXT NOT NULL,
+     attachments TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL,
+     error TEXT, model TEXT NOT NULL, reasoning_effort TEXT NOT NULL,
+     created_at TEXT NOT NULL, first_token_ms INTEGER, total_ms INTEGER,
+     UNIQUE (session_id, seq)
+   );
+   CREATE TABLE notes (
+     id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+     line_id TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL
+   );
+   CREATE INDEX notes_session ON notes (session_id, created_at);
+   CREATE INDEX sessions_started ON sessions (started_at);`,
+  `ALTER TABLE turns ADD COLUMN heard TEXT;
+   ALTER TABLE turns ADD COLUMN sent_as TEXT;`,
+  `ALTER TABLE sessions ADD COLUMN job TEXT;
+   CREATE TABLE summaries (
+     session_id TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+     body TEXT NOT NULL, error TEXT
+   );`,
+  `ALTER TABLE sessions ADD COLUMN interview TEXT;`,
+  `CREATE TABLE prep_turns (
+     id INTEGER PRIMARY KEY, job_key TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL
+   );
+   CREATE INDEX prep_turns_job ON prep_turns(job_key, id);`,
+];
+
+function migrate(database: DatabaseSync): void {
+  const row = database.prepare("PRAGMA user_version").get();
+  const version = Number(row?.user_version ?? 0);
+  for (let step = version; step < MIGRATIONS.length; step += 1) {
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      database.exec(MIGRATIONS[step] as string);
+      database.exec(`PRAGMA user_version = ${step + 1}`);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+/** Opens (and creates or migrates) the private Live Assistant database. */
+export function openLiveAssistantDatabase(filePath: string): DatabaseSync {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const database = new DatabaseSync(filePath);
+  try {
+    if (process.platform !== "win32") chmodSync(filePath, 0o600);
+    database.exec(
+      "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+    );
+    migrate(database);
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+/** Runs `operation` in one write transaction. */
+export function inTransaction<T>(
+  database: DatabaseSync,
+  operation: () => T,
+): T {
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const result = operation();
+    database.exec("COMMIT");
+    return result;
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
+}

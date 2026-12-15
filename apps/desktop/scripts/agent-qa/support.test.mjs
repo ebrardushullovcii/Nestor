@@ -154,7 +154,6 @@ test("deterministic mode strips credentials and conflicting Electron launch vari
     NODE_OPTIONS: "--require some-hook",
     NESTOR_TEST_RESUME_PREVIEW: "fail_once",
     NESTOR_TEST_API_USE_LIVE_AI: "1",
-    NESTOR_INTERVIEW_TEST_USE_LIVE_AI: "1",
   });
   assert.equal(env.NESTOR_AI_API_KEY, "");
   assert.equal(env.OPENAI_API_KEY, "");
@@ -163,7 +162,6 @@ test("deterministic mode strips credentials and conflicting Electron launch vari
   assert.equal(env.NODE_OPTIONS, undefined);
   assert.equal(env.NESTOR_TEST_RESUME_PREVIEW, "fail_once");
   assert.equal(env.NESTOR_TEST_API_USE_LIVE_AI, "0");
-  assert.equal(env.NESTOR_INTERVIEW_TEST_USE_LIVE_AI, "0");
   await assert.rejects(sessionEnvironment("typo"), /provider must/);
 });
 
@@ -171,11 +169,9 @@ test("configured mode enables both real providers despite ambient test-mode flag
   const env = await sessionEnvironment("configured", {
     NESTOR_AI_API_KEY: "synthetic-test-key",
     NESTOR_TEST_API_USE_LIVE_AI: "0",
-    NESTOR_INTERVIEW_TEST_USE_LIVE_AI: "0",
   });
   assert.equal(env.NESTOR_AI_API_KEY, "synthetic-test-key");
   assert.equal(env.NESTOR_TEST_API_USE_LIVE_AI, "1");
-  assert.equal(env.NESTOR_INTERVIEW_TEST_USE_LIVE_AI, "1");
 });
 
 test("both provider modes default to the embedded browser and preserve explicit host overrides", async () => {

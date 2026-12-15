@@ -9,6 +9,12 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SHELL_HEADER_CLASS } from "@renderer/components/workspace/workspace-header";
+import {
+  SHELL_SIDEBAR_CLASS,
+  SIDEBAR_DESTINATION_LABEL_CLASS,
+} from "@renderer/components/workspace/workspace-sidebar";
+import { SIDEBAR_EXPANDED_WIDTH } from "@renderer/components/workspace/use-workspace-sidebar";
 import { COUNT_VARIANT_CLASS } from "@renderer/components/ui/count";
 import { cn } from "@renderer/lib/utils";
 
@@ -16,10 +22,6 @@ import {
   DESTINATION_COUNT_INLINE_LAYOUT_CLASS,
   DESTINATION_COUNT_SCOPED_CLASS,
   JobFinderShell,
-  SHELL_HEADER_CLASS,
-  SHELL_SIDEBAR_CLASS,
-  SIDEBAR_DESTINATION_LABEL_CLASS,
-  SIDEBAR_EXPANDED_WIDTH,
 } from "./job-finder-shell";
 import {
   HEADER_TOOL_COUNT_ATTENTION_CLASS,
@@ -276,7 +278,12 @@ describe("shell chrome ownership", () => {
     expect(SHELL_SIDEBAR_CLASS).toContain("border-(--border-subtle)");
     // Class usage only: a docblock may still name the retired dilution to
     // explain why it was retired.
-    for (const source of [SHELL_SOURCE, PAGE_SOURCE]) {
+    for (const source of [
+      SHELL_SOURCE,
+      PAGE_SOURCE,
+      readSource("components/workspace/workspace-header.tsx"),
+      readSource("components/workspace/workspace-sidebar.tsx"),
+    ]) {
       expect(source).not.toMatch(/border-[a-z]+ border-border\/15/);
     }
 

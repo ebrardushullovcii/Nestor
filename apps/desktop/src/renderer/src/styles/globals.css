@@ -217,9 +217,9 @@
   /* Shell geometry. One navigation model at every width: the sidebar is a
      240 px list when there is room and a 60 px icon rail below 1200 px or
      while the assistant is docked. The header is one 48 px row. */
-  --job-finder-side-width: 15rem;
-  --job-finder-side-width-expanded: 15rem;
-  --job-finder-side-width-rail: 3.75rem;
+  --workspace-side-width: 15rem;
+  --workspace-side-width-expanded: 15rem;
+  --workspace-side-width-rail: 3.75rem;
   --job-finder-header-height: 3rem;
 
   /* Component tokens - Radius (the four-step scale) */
@@ -1282,7 +1282,7 @@
   min-height: 1.25rem;
 }
 
-[data-job-finder-sidebar] {
+[data-workspace-sidebar] {
   background: var(--sidebar-bg);
 }
 
@@ -1439,11 +1439,11 @@
 
 /*
  * Shell layout: one navigation model at every width. The header is one
- * 48 px row; the sidebar is fixed at the left from the `sm` breakpoint up and
- * its width comes from --job-finder-side-width (240 px list or 60 px rail),
+ * 48 px row; the sidebar is fixed at the left and
+ * its width comes from --workspace-side-width (240 px list or 60 px rail),
  * which the shell sets. Pinned by styles/globals.test.ts.
  */
-.job-finder-shell-grid {
+.workspace-shell-grid {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 

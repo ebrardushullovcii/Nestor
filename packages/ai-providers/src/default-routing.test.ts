@@ -2,7 +2,6 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createJobFinderAiClientFromEnvironment } from "./openai-compatible";
 import { createResumeVisionProviderFromEnvironment } from "./resume-vision";
 import { createBrowserVisualAnalysisProviderFromEnvironment } from "./browser-visual-analysis";
-import { createLiveAssistantProvidersFromEnvironment } from "./live-assistant";
 import { resolveAssistantModelCapabilities } from "./assistant-model";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -55,13 +54,6 @@ test("key-only product routes select Muse Ember 1.1 Free with high effort on eve
   expect(
     createBrowserVisualAnalysisProviderFromEnvironment(env).getStatus().model,
   ).toBe("muse-ember-1.1-free");
-  const live = createLiveAssistantProvidersFromEnvironment(env);
-  expect(live.cueCardProvider.getStatus().detail).toContain(
-    "muse-ember-1.1-free",
-  );
-  expect(live.screenshotVisionProvider.getStatus().detail).toContain(
-    "muse-ember-1.1-free",
-  );
   expect(
     resolveAssistantModelCapabilities({ model: "muse-ember-1.1-free" }),
   ).toMatchObject({
