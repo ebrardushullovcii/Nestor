@@ -170,6 +170,76 @@ it.each([1, 2])("answers only the open role from Shortlisted with %i waiting que
   }else expect(params.get("view")).toBe("application");
 });
 
+it("counts To review as the sidebar does and names the jobs Apply already handles", async () => {
+  const jobId = ids[0]!;
+  const resumes = createResumeStore(store);
+  resumes.startWriting(jobId, "original");
+  resumes.finishWriting(jobId, null);
+  store
+    .sql("INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at) VALUES (394,?,'confirm_before_submit','needs_you',1,1,1)")
+    .run(jobId);
+  // The sidebar reads shortlistedToReview: 2 of the 3 shortlisted jobs.
+  expect(store.stageCounts()).toMatchObject({ shortlisted: 3, shortlistedToReview: 2 });
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const tab = await screen.findByRole("button", {
+    name: "To review 2, plus 1 Apply is handling",
+  });
+  expect(tab.textContent).toContain("+1 with Apply");
+  // The list still shows every shortlisted job: 2 + 1.
+  await screen.findByText("3 jobs");
+});
+
+it("never says eligibility is unclear beside a posting check's restriction", () => {
+  const [unclear] = ids as [number];
+  store.setFit([
+    {
+      id: unclear,
+      score: 88,
+      summary: "Remote, hiring countries not stated.",
+      reasons: [],
+      gaps: [],
+      limit: { kind: "eligibility_unconfirmed", countries: [] },
+    },
+  ]);
+  const saved = store.getJob(unclear)!;
+  expect(saved.fit?.limit?.kind).toBe("eligibility_unconfirmed");
+  const { rerender } = render(
+    <ShortlistJobDetails
+      job={saved}
+      postingResult={{
+        category: "place",
+        reason: "Hires only in the United States, Spain, Brazil, Egypt and Argentina.",
+      }}
+    />,
+  );
+  expect(screen.getByRole("heading", { name: "Location restriction" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Eligibility unclear" })).toBeNull();
+  expect(screen.queryByText(/Location not stated/u)).toBeNull();
+  rerender(
+    <ShortlistJobDetails
+      job={saved}
+      postingResult={{ category: "person_exclusion", reason: "Residents of Northland only." }}
+    />,
+  );
+  expect(screen.queryByRole("heading", { name: "Eligibility unclear" })).toBeNull();
+  // A closed or different posting says nothing about where it hires.
+  rerender(
+    <ShortlistJobDetails
+      job={saved}
+      postingResult={{ category: "closed", reason: "The posting closed." }}
+    />,
+  );
+  expect(screen.getByRole("heading", { name: "Eligibility unclear" })).toBeTruthy();
+  rerender(<ShortlistJobDetails job={saved} />);
+  expect(screen.getByRole("heading", { name: "Eligibility unclear" })).toBeTruthy();
+});
+
 it("shows a shared posting age once and separates observations from different days", () => {
   const saved = store.getJob(ids[0]!)!;
   const card = { text: "2 days ago", observedAt: "2026-12-10T12:30:00.000Z" };

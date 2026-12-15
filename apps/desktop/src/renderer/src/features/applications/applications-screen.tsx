@@ -736,6 +736,7 @@ export function ApplicationsScreen() {
             countKnown={list.countsKnown}
             key={group.id}
             label={group.label}
+            {...(group.hint ? { title: group.hint } : {})}
             onClick={() =>
               setFilter((f) => ({
                 ...f,

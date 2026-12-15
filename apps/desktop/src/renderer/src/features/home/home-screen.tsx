@@ -897,9 +897,10 @@ function HomeDashboard(props: {
                     <strong className="text-foreground">
                       {formatHomePercent(heardBack, sentRecently)}
                     </strong>{" "}
-                    response rate · {heardBack.toLocaleString()} of{" "}
-                    {sentRecently.toLocaleString()} sent in 30 days got an
-                    answer, rejections included
+                    response rate · {heardBack.toLocaleString()} of the{" "}
+                    {sentRecently.toLocaleString()}{" "}
+                    {sentRecently === 1 ? "application" : "applications"} sent
+                    in 30 days got an answer, rejections included
                   </>
                 ) : (
                   "No applications recorded as sent in 30 days"

@@ -42,6 +42,8 @@ export const STAGE_GROUPS: readonly {
   statuses: readonly TrackerFilterStatus[];
   /** Shown only while it has applications (a chip, an option, a column). */
   onlyWhenAny?: boolean;
+  /** What its count counts, where a nearby number could read as the same. */
+  hint?: string;
 }[] = [
   { id: "applying", label: "Applying", statuses: ["applying"] },
   {
@@ -55,6 +57,7 @@ export const STAGE_GROUPS: readonly {
     label: "Needs you",
     statuses: ["needs_you"],
     onlyWhenAny: true,
+    hint: "Applications waiting on your answer or step in Needs you, and sends to check on the employer’s site",
   },
   // Terminal attempts have their own place, separate from active work.
   {
@@ -63,7 +66,12 @@ export const STAGE_GROUPS: readonly {
     statuses: ["not_sent"],
     onlyWhenAny: true,
   },
-  { id: "applied", label: "Applied", statuses: ["applied"] },
+  {
+    id: "applied",
+    label: "Applied",
+    statuses: ["applied"],
+    hint: "Still at Applied: sent, with no reply, interview or rejection yet. All counts every send.",
+  },
   { id: "replied", label: "Heard back", statuses: ["replied"] },
   { id: "assessment", label: "Assessment", statuses: ["assessment"] },
   { id: "interview", label: "Interview", statuses: ["interview"] },

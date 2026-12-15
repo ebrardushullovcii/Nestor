@@ -11,6 +11,7 @@ import {
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
 import { cn } from "@renderer/lib/cn";
+import { plainText } from "./handoff-text";
 import { eligibilityOption } from "./triage-format";
 
 /** Above this many options a choice is a menu, not a row of chips. */
@@ -57,7 +58,7 @@ export const InlineAnswer = forwardRef<
   { question, value, onChange, disabled, long, review },
   ref,
 ) {
-  const label = question.prompt;
+  const label = plainText(question.prompt);
   const hintId = useId();
   if (question.input === "boolean" || question.input === "choice") {
     const options =

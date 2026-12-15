@@ -8,9 +8,10 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { ChoiceCards } from "@renderer/features/job-finder/components/choice-cards";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { plainText } from "./handoff-text";
 import { eligibilityOption } from "./triage-format";
 
-export function AnswerField(props: {
+export function AnswerField(given: {
   question: Pick<NeedsYouTask, "prompt" | "input" | "options" | "eligibilityContinuation">;
   value: string;
   onChange: (value: string) => void;
@@ -18,6 +19,11 @@ export function AnswerField(props: {
   /** The question is already the pane's title; keep it for assistive tech. */
   labelHidden?: boolean;
 }) {
+  // A stored prompt reads in the person's words, as on the card above it.
+  const props = {
+    ...given,
+    question: { ...given.question, prompt: plainText(given.question.prompt) },
+  };
   const id = useId();
   const { question, value, onChange, disabled } = props;
   const labelClass = props.labelHidden ? "sr-only" : "mb-3 font-medium";

@@ -50,17 +50,68 @@ export function withoutControlRefs(text: string): string {
 }
 
 /**
+ * Profile and posting field names older Apply runs quoted in what they stored
+ * for the person ("willing to relocate to Poland (preferredRelocationRegions
+ * includes Poland)"). Apply is now told to write plain words, but rows saved
+ * before that still hold the raw names, so they are read in words here.
+ */
+const SCHEMA_FIELD_WORDS: Readonly<Record<string, string>> = {
+  authorizedWorkCountries: "your authorized work countries",
+  preferredRelocationRegions: "your preferred relocation regions",
+  limitedWorkPermissions: "your limited work permissions",
+  requiresVisaSponsorship: "your visa sponsorship answer",
+  willingToRelocate: "your relocation answer",
+  willingToTravel: "your travel answer",
+  remoteEligible: "your remote work answer",
+  noticePeriodDays: "your notice period",
+  availableStartDate: "your available start date",
+  securityClearance: "your security clearance",
+  workAuthorizationInOwnWords: "your work permission in your own words",
+  workEligibility: "your work eligibility",
+  applicantLocationRequirements: "location requirements",
+  jobLocationType: "job location type",
+};
+
+// An optional possessive before the name ("their preferredRelocationRegions")
+// is folded into the phrase, and so is a dotted parent
+// ("workEligibility.authorizedWorkCountries"). A plural phrase takes
+// "include", not the singular verb written after the one-word name.
+const SCHEMA_FIELD = new RegExp(
+  `(?:\\b(?:your|their|his|her|the (?:person|applicant|candidate)['’]s)\\s+)?` +
+    `\\b(?:workEligibility\\.)?(${Object.keys(SCHEMA_FIELD_WORDS).join("|")})\\b` +
+    `(\\s+includes\\b)?`,
+  "gu",
+);
+
+/** Text with stored profile and posting field names in the person's words. */
+export function withoutSchemaFieldNames(text: string): string {
+  return text.replace(
+    SCHEMA_FIELD,
+    (match, key: string, includes: string | undefined, offset: number) => {
+      let words = SCHEMA_FIELD_WORDS[key] ?? match;
+      if (includes) words += words.endsWith("s") ? " include" : " includes";
+      const before = text.slice(0, offset);
+      return before.trim() === "" || /[.!?]\s+$/u.test(before)
+        ? words.charAt(0).toUpperCase() + words.slice(1)
+        : words;
+    },
+  );
+}
+
+/**
  * What Apply handed over, in words for the person: each internal file handle
  * becomes the file's name (or what it is, when the name is not known), and
- * internal saved-answer keys and control handles never leak raw.
+ * internal saved-answer keys, profile field names and control handles never
+ * leak raw.
  */
 export function handoffText(
   text: string,
   record: ApplicationDetails | null | undefined,
 ): string {
   return sanitizeReviewUserLabel(
-    withoutControlRefs(text).replace(DOCUMENT_ID, (id) =>
-      documentName(id, record),
+    withoutSchemaFieldNames(withoutControlRefs(text)).replace(
+      DOCUMENT_ID,
+      (id) => documentName(id, record),
     ),
     { resolveDocumentName: (id) => documentName(id, record) },
   );
