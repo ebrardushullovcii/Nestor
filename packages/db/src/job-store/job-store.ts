@@ -11,6 +11,7 @@ import {
   type JobFilterInput,
   type JobFitUpdate,
   type JobFitSummary,
+  type JobHideOwner,
   type JobListPage,
   type JobListQueryInput,
   type JobSelection,
@@ -61,6 +62,7 @@ import {
   JOB_STORE_ADDED_COLUMNS,
   JOB_STORE_KEPT_FROM_VERSION,
   JOB_STORE_SCHEMA,
+  migrateJobHideOwners,
   migrateTrackerStatuses,
   reconcileLegacyJobStore,
   type AddedColumn,
@@ -374,6 +376,22 @@ export function addMissingColumns(
 }
 
 /**
+ * Builds the human-readable Hidden explanation for a Fit-confirmed blocked job
+ * directly from the Fit model's eligibility judgment. Guaranteed never to start
+ * with `Closed:` so closure terminal checks stay distinct from eligibility.
+ */
+function ineligibleStageNote(fit: Omit<JobFit, "scoredAt">): string {
+  const reason =
+    fit.eligibility?.explanation?.trim() ||
+    fit.eligibility?.quote?.trim() ||
+    fit.summary?.trim();
+  if (!reason) {
+    return "Not eligible: this listing's location or work authorization requirements do not match your profile.";
+  }
+  return /^not eligible\s*:/iu.test(reason) ? reason : `Not eligible: ${reason}`;
+}
+
+/**
  * Opens the store at `filePath` (or `":memory:"`), adding what is missing and
  * keeping every row. An unsupported development layout is retained under a
  * separate filename before creating the current layout.
@@ -407,6 +425,7 @@ export function openJobStore(
     const addedColumns = addMissingColumns(db, JOB_STORE_ADDED_COLUMNS);
     migrateNeedsYouKinds(db);
     migrateTrackerStatuses(db);
+    migrateJobHideOwners(db);
     migrateSiteQuotaCooldowns(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
@@ -643,14 +662,14 @@ export function openJobStore(
         // closure at the saved listing or application address retires the job.
         const rows =
           sql(`SELECT DISTINCT j.id FROM jobs j JOIN job_sightings s ON s.job_id = j.id
-          WHERE (j.stage = 'found' OR (j.stage='hidden' AND j.hide_owner='age_retention')) AND s.url IN (SELECT value FROM json_each(?))
+          WHERE (j.stage = 'found' OR (j.stage='hidden' AND j.hide_owner IN ('age_retention','ineligible_listing'))) AND s.url IN (SELECT value FROM json_each(?))
             AND (s.url = j.url OR s.url = j.apply_url)`).all(
             JSON.stringify(urls),
           ) as { id: number }[];
         const ids = rows.map((row) => row.id);
         if (ids.length) {
           sql(`UPDATE jobs SET closed_from_stage = 'found', stage = 'hidden', hide_owner='closed_listing', stage_at = ?, stage_note = 'Closed: this vacancy is no longer accepting applications.'
-            WHERE id IN (SELECT value FROM json_each(?)) AND (stage = 'found' OR hide_owner='age_retention')`).run(
+            WHERE id IN (SELECT value FROM json_each(?)) AND (stage = 'found' OR hide_owner IN ('age_retention','ineligible_listing'))`).run(
             Date.now(),
             JSON.stringify(ids),
           );
@@ -690,7 +709,7 @@ export function openJobStore(
       transaction(() => {
         const now = new Date().toISOString();
         const stageOf = sql(
-          "SELECT stage, fit_json FROM jobs JOIN job_details ON job_id=id WHERE id = ?",
+          "SELECT stage, hide_owner, fit_json FROM jobs JOIN job_details ON job_id=id WHERE id = ?",
         );
         const setRow = sql(
           "UPDATE jobs SET fit_score = ?, fit_summary = ?, fit_short = ?, fit_stale=0, location_fit_pending=0 WHERE id = ?",
@@ -704,15 +723,43 @@ export function openJobStore(
         const retireClosed = sql(
           `UPDATE jobs SET closed_from_stage = 'found', stage = 'hidden', hide_owner = 'closed_listing', stage_at = ?, stage_note = 'Closed: this vacancy is no longer accepting applications.'
            WHERE id = ?
+             AND (stage = 'found' OR (stage = 'hidden' AND hide_owner IN ('age_retention', 'ineligible_listing')))
+             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = jobs.id AND ${ACTIVE_OR_OPEN_APPLICATION})`,
+        );
+        // The Fit model concluded eligibility is blocked: retire unlocked Found
+        // (or age_retention) jobs into Hidden under `ineligible_listing`, and
+        // restore them cleanly back to Found if a later rescore clears the block.
+        const retireIneligible = sql(
+          `UPDATE jobs SET stage = 'hidden', hide_owner = 'ineligible_listing', stage_at = ?, stage_note = ?
+           WHERE id = ?
              AND (stage = 'found' OR (stage = 'hidden' AND hide_owner = 'age_retention'))
+             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = jobs.id AND ${ACTIVE_OR_OPEN_APPLICATION})`,
+        );
+        const refreshIneligibleNote = sql(
+          `UPDATE jobs SET stage_note = ?
+           WHERE id = ?
+             AND stage = 'hidden'
+             AND hide_owner = 'ineligible_listing'
+             AND stage_note IS NOT ?
+             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = jobs.id AND ${ACTIVE_OR_OPEN_APPLICATION})`,
+        );
+        const restoreIneligible = sql(
+          `UPDATE jobs SET stage = 'found', hide_owner = NULL, stage_at = ?, stage_note = NULL
+           WHERE id = ?
+             AND stage = 'hidden'
+             AND hide_owner = 'ineligible_listing'
              AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = jobs.id AND ${ACTIVE_OR_OPEN_APPLICATION})`,
         );
         const stages = new Set<JobStage>();
         const ids: number[] = [];
-        const closedIds: number[] = [];
+        const stageChangedIds: number[] = [];
         for (const { id, scoredAt, ...fit } of updates) {
           const row = stageOf.get(id) as
-            | { stage: JobStage; fit_json: string | null }
+            | {
+                stage: JobStage;
+                hide_owner: JobHideOwner | null;
+                fit_json: string | null;
+              }
             | undefined;
           if (!row) continue;
           const serialized = JSON.stringify({
@@ -735,8 +782,23 @@ export function openJobStore(
           setDetail.run(serialized, id);
           stages.add(row.stage);
           ids.push(id);
-          if (fit.closed && retireClosed.run(Date.now(), id).changes)
-            closedIds.push(id);
+          const nowMs = Date.now();
+          if (fit.closed) {
+            if (retireClosed.run(nowMs, id).changes) stageChangedIds.push(id);
+          } else if (fit.eligibility?.assessment === "blocked") {
+            const note = ineligibleStageNote(fit);
+            if (retireIneligible.run(nowMs, note, id).changes) {
+              stageChangedIds.push(id);
+            } else {
+              refreshIneligibleNote.run(note, id, note);
+            }
+          } else if (
+            row.stage === "hidden" &&
+            row.hide_owner === "ineligible_listing" &&
+            restoreIneligible.run(nowMs, id).changes
+          ) {
+            stageChangedIds.push(id);
+          }
         }
         notify({
           cause: "fit",
@@ -744,11 +806,12 @@ export function openJobStore(
           ids: ids.length > CHANGE_ID_LIMIT ? null : ids,
           searchId: null,
         });
-        if (closedIds.length)
+        if (stageChangedIds.length)
           notify({
             cause: "stage",
             stages: ["found", "hidden"],
-            ids: closedIds.length > CHANGE_ID_LIMIT ? null : closedIds,
+            ids:
+              stageChangedIds.length > CHANGE_ID_LIMIT ? null : stageChangedIds,
             searchId: null,
           });
       });

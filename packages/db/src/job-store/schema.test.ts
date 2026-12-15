@@ -2980,4 +2980,177 @@ describe("legacy state startup reconciliation", () => {
       }
     });
   });
+
+  it("widens legacy jobs.hide_owner CHECK constraint to allow ineligible_listing while preserving rows, FTS, stage counts, and foreign keys", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const [foundId, personHiddenId, shortlistedId] = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          {
+            title: "Staff Rust Engineer",
+            company: "Northstar Labs",
+            location: "Remote, US",
+            workModes: ["remote"],
+            url: "https://jobs.example.test/rust-us",
+            applyUrl: null,
+            sourceId: "board",
+            sourceLabel: "Board",
+            sourceJobId: "rust-us",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Rust systems engineering role, US work authorization required.",
+          },
+          {
+            title: "Frontend Architect",
+            company: "Aurora",
+            location: "Remote",
+            workModes: ["remote"],
+            url: "https://jobs.example.test/fe-arch",
+            applyUrl: null,
+            sourceId: "board",
+            sourceLabel: "Board",
+            sourceJobId: "fe-arch",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Frontend architecture.",
+          },
+          {
+            title: "Platform Engineer",
+            company: "Vega",
+            location: "Berlin",
+            workModes: ["hybrid"],
+            url: "https://jobs.example.test/platform-de",
+            applyUrl: null,
+            sourceId: "board",
+            sourceLabel: "Board",
+            sourceJobId: "platform-de",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Platform engineering in Berlin.",
+          },
+        ],
+      }).added as [number, number, number];
+      store.setStage([personHiddenId], "hidden");
+      store.setStage([shortlistedId], "shortlisted");
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
+           VALUES (?, 'autonomous_submit', 'queued', 100, 100)`,
+        )
+        .run(shortlistedId);
+
+      // Simulate a pre-migration database whose jobs.hide_owner CHECK omits 'ineligible_listing'.
+      store.db.exec(`
+        PRAGMA foreign_keys = OFF;
+        CREATE TABLE jobs_legacy (
+          id INTEGER PRIMARY KEY,
+          stage TEXT NOT NULL CHECK (stage IN ('found', 'hidden', 'shortlisted', 'resume', 'applied')),
+          stage_at INTEGER NOT NULL,
+          stage_note TEXT,
+          hide_owner TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing')),
+          closed_from_stage TEXT CHECK (closed_from_stage IN ('found','shortlisted','resume')),
+          verified_open_at INTEGER,
+          title TEXT NOT NULL,
+          company TEXT NOT NULL,
+          location TEXT NOT NULL,
+          work_modes INTEGER NOT NULL DEFAULT 0,
+          salary_text TEXT,
+          fit_score INTEGER NOT NULL DEFAULT -1,
+          fit_summary TEXT,
+          fit_short TEXT,
+          fit_stale INTEGER NOT NULL DEFAULT 0,
+          posted_at INTEGER NOT NULL DEFAULT 0,
+          found_at INTEGER NOT NULL,
+          seen_at INTEGER NOT NULL,
+          found_by TEXT,
+          last_seen_by TEXT,
+          location_fit_pending INTEGER NOT NULL DEFAULT 0,
+          source_label TEXT NOT NULL,
+          source_count INTEGER NOT NULL DEFAULT 1,
+          url TEXT NOT NULL,
+          apply_url TEXT
+        );
+        INSERT INTO jobs_legacy SELECT * FROM jobs;
+        PRAGMA legacy_alter_table = ON;
+        DROP TABLE jobs;
+        ALTER TABLE jobs_legacy RENAME TO jobs;
+        PRAGMA legacy_alter_table = OFF;
+        PRAGMA foreign_keys = ON;
+      `);
+      expect(() =>
+        store.db
+          .prepare("UPDATE jobs SET hide_owner = 'ineligible_listing' WHERE id = ?")
+          .run(foundId),
+      ).toThrow(/CHECK constraint failed/u);
+      store.close();
+
+      // Reopen runs migrateJobHideOwners, recreates indexes/triggers, and accepts 'ineligible_listing'.
+      for (const pass of [1, 2]) {
+        const reopened = openJobStore(file);
+        try {
+          if (pass === 1) {
+            reopened.setFit([
+              {
+                id: foundId,
+                score: 10,
+                summary: "US work authorization required.",
+                reasons: [],
+                gaps: ["US work authorization"],
+                eligibility: {
+                  assessment: "blocked",
+                  explanation: "Requires US work authorization without sponsorship.",
+                  quote: "US work authorization required",
+                  kind: "country_remote",
+                  countries: ["US"],
+                },
+              },
+            ]);
+          }
+          expect(reopened.getJob(foundId)).toMatchObject({
+            stage: "hidden",
+            hideOwner: "ineligible_listing",
+            stageNote:
+              "Not eligible: Requires US work authorization without sponsorship.",
+          });
+          expect(
+            reopened
+              .listJobs({ stage: "hidden", text: "Northstar" })
+              .rows.map((row) => row.id),
+          ).toEqual([foundId]);
+          expect(reopened.getJob(personHiddenId)).toMatchObject({
+            stage: "hidden",
+            hideOwner: "person",
+          });
+          expect(reopened.getJob(shortlistedId)?.stage).toBe("shortlisted");
+          expect(reopened.stageCounts()).toMatchObject({
+            found: 0,
+            hidden: 2,
+            shortlisted: 1,
+          });
+          expect(reopened.sql("PRAGMA foreign_key_check").all()).toEqual([]);
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  });
 });

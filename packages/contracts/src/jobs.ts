@@ -11,8 +11,10 @@ export const FIT_SHORT_MAX = 32;
  * in one indexed column, so each screen lists and counts its own stage:
  *
  * - `found`: a search found it and nobody has decided yet (Find jobs)
- * - `hidden`: the person hid it, or retention/closure did; only age-owned
- *   hides can return automatically when the date range includes them
+ * - `hidden`: the person hid it, or retention/closure/eligibility did;
+ *   age-owned hides return automatically when the date range includes them,
+ *   and eligibility-owned hides return automatically when a later rescore
+ *   clears the block
  * - `shortlisted`: picked; its resume is being written or reviewed
  * - `resume`: its resume is approved and Apply can take it
  * - `applied`: the application went out (Applications)
@@ -31,6 +33,16 @@ export type JobStage = z.infer<typeof JobStageSchema>;
 export const triageStageValues = ["found", "hidden", "shortlisted"] as const;
 export const TriageStageSchema = z.enum(triageStageValues);
 export type TriageStage = z.infer<typeof TriageStageSchema>;
+
+/** Who placed a job in `hidden`. */
+export const jobHideOwnerValues = [
+  "person",
+  "age_retention",
+  "closed_listing",
+  "ineligible_listing",
+] as const;
+export const JobHideOwnerSchema = z.enum(jobHideOwnerValues);
+export type JobHideOwner = z.infer<typeof JobHideOwnerSchema>;
 
 export const JobStageCountsSchema = z.object({
   found: z.number().int().nonnegative(),
@@ -129,6 +141,8 @@ export const JobRowSchema = z.object({
   stageChangedAt: z.string(),
   /** Why the app put it in this stage, e.g. why a search hid it. */
   stageNote: z.string().nullable(),
+  /** Who hid the job when it is in `hidden`; omitted when not hidden. */
+  hideOwner: JobHideOwnerSchema.nullable().optional(),
   title: z.string(),
   company: z.string(),
   location: z.string(),
@@ -216,7 +230,12 @@ export const JobFitSchema = z.object({
   coverage: z
     .object({ assessment: z.string(), explanation: z.string() })
     .optional(),
-  /** The model's interpretation. Keep its citation distinct from observed fields. */
+  /**
+   * The model's interpretation. Keep its citation distinct from observed fields.
+   * Saving `assessment: "blocked"` retires an unlocked `found` job into `hidden`
+   * under `hideOwner: "ineligible_listing"`, and a later non-blocked rescore
+   * restores it back to `found`.
+   */
   eligibility: z
     .object({
       assessment: z.enum(["compatible", "review", "blocked"]),
@@ -522,7 +541,7 @@ export interface FoundJob {
   facts?: JobListingFactsInput;
   /** Set when the search decided not to keep it: saved hidden, with this reason. */
   hiddenReason?: string;
-  hideOwner?: "person" | "age_retention" | "closed_listing";
+  hideOwner?: JobHideOwner;
 }
 
 export interface SaveFoundJobsResult {

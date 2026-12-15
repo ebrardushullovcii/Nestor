@@ -497,3 +497,31 @@ it("pre-moves focus and roving tabindex before row removal, skips off-screen mot
       ?.getAttribute("tabindex"),
   ).toBe("0");
 });
+
+it("renders a distinct auto-hidden explanation for ineligible_listing rows in Hidden", () => {
+  const ineligibleRow: JobRow = {
+    ...row(1),
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: Requires US work authorization without sponsorship.",
+    fitScore: 15,
+  };
+  const closedRow: JobRow = {
+    ...row(2),
+    stage: "hidden",
+    hideOwner: "closed_listing",
+    stageNote: "Closed: this vacancy is no longer accepting applications.",
+    fitScore: 0,
+  };
+  render(<FoundJobs rows={[ineligibleRow, closedRow]} />);
+  expect(
+    rowNamed("Designer 1").textContent,
+  ).toContain(
+    "Hidden automatically · Not eligible: Requires US work authorization without sponsorship.",
+  );
+  expect(
+    rowNamed("Designer 2").textContent,
+  ).toContain(
+    "Hidden by the search: Closed: this vacancy is no longer accepting applications.",
+  );
+});

@@ -95,7 +95,9 @@ export const FindJobsRow = memo(function FindJobsRow(
     const withNotice = (text: string) =>
       notice && text ? `${notice} · ${text}` : notice || text;
     const reason = row.stageNote
-      ? `Hidden by the search: ${row.stageNote}`
+      ? row.hideOwner === "ineligible_listing"
+        ? `Hidden automatically · ${row.stageNote}`
+        : `Hidden by the search: ${row.stageNote}`
       : (row.fitSummary ?? row.salaryText ?? "");
     return {
       // The title line is the title and its fit, nothing else: the age

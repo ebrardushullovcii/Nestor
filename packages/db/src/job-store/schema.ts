@@ -106,7 +106,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     table: "jobs",
     column: "hide_owner",
     definition:
-      "TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing'))",
+      "TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing','ineligible_listing'))",
   },
   {
     table: "jobs",
@@ -498,14 +498,14 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
 ];
 
-const JOBS = `
+const JOBS_TABLE = `
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY,
   stage TEXT NOT NULL CHECK (stage IN ('found', 'hidden', 'shortlisted', 'resume', 'applied')),
   stage_at INTEGER NOT NULL,
   -- why it is in its stage when the app put it there (a search hid it)
   stage_note TEXT,
-  hide_owner TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing')),
+  hide_owner TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing','ineligible_listing')),
   closed_from_stage TEXT CHECK (closed_from_stage IN ('found','shortlisted','resume')),
   verified_open_at INTEGER,
   title TEXT NOT NULL,
@@ -530,7 +530,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   source_count INTEGER NOT NULL DEFAULT 1,
   url TEXT NOT NULL,
   apply_url TEXT
-);
+);`;
+
+const JOBS = `${JOBS_TABLE}
 CREATE INDEX IF NOT EXISTS jobs_by_fit ON jobs (stage, fit_score DESC, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_found ON jobs (stage, found_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_by_posted ON jobs (stage, posted_at DESC, found_at DESC, id DESC);
@@ -1766,6 +1768,59 @@ export function migrateTrackerStatuses(db: DatabaseSync): void {
       PRAGMA legacy_alter_table = ON;
       DROP TABLE tracker;
       ALTER TABLE tracker_expanded RENAME TO tracker;
+      PRAGMA legacy_alter_table = OFF;
+    `);
+    if (ownTransaction) {
+      db.exec("COMMIT; PRAGMA foreign_keys = ON");
+    }
+  } catch (error) {
+    if (ownTransaction) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+    throw error;
+  }
+}
+
+/**
+ * Idempotently widens `jobs.hide_owner` CHECK constraint on existing databases
+ * to include `'ineligible_listing'`, preserving all rows, rowids and child
+ * foreign keys inside a transaction. Indexes and triggers on `jobs` are
+ * recreated by `JOB_STORE_SCHEMA`.
+ */
+export function migrateJobHideOwners(db: DatabaseSync): void {
+  const table = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'",
+    )
+    .get() as { sql: string } | undefined;
+  if (!table || table.sql.includes("'ineligible_listing'")) return;
+  const ownTransaction = !db.isTransaction;
+  if (ownTransaction) {
+    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+  }
+  try {
+    db.exec(JOBS_TABLE.replace("IF NOT EXISTS jobs", "jobs_expanded"));
+    const targetColumns = new Set(
+      (
+        db
+          .prepare("SELECT name FROM pragma_table_info('jobs_expanded')")
+          .all() as { name: string }[]
+      ).map((col) => col.name),
+    );
+    const sharedColumns = (
+      db.prepare("SELECT name FROM pragma_table_info('jobs')").all() as {
+        name: string;
+      }[]
+    )
+      .map((col) => col.name)
+      .filter((name) => targetColumns.has(name));
+    const columnList = sharedColumns.join(", ");
+    db.exec(`
+      INSERT INTO jobs_expanded (${columnList}) SELECT ${columnList} FROM jobs;
+      PRAGMA legacy_alter_table = ON;
+      DROP TABLE jobs;
+      ALTER TABLE jobs_expanded RENAME TO jobs;
       PRAGMA legacy_alter_table = OFF;
     `);
     if (ownTransaction) {

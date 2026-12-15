@@ -3130,3 +3130,172 @@ test("readInBrowser pre-read dedup skips already-applied, shortlisted/active-app
   expect(source.row.related).toBe(1);
   expect(alreadySavedCount).toBe(5);
 });
+
+test("search pipeline auto-hides Fit-blocked newly discovered jobs into Hidden while keeping stage counts and search counters consistent", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "board-eligibility",
+    label: "Board",
+    startingUrl: "https://board.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Taylor",
+      fullName: "Robin Taylor",
+      headline: "Senior Full-Stack Engineer",
+      summary: "TypeScript and React engineer.",
+      currentLocation: "Berlin, Germany",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Senior Full-Stack Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+  const blockedCard: ListingCard = {
+    url: "https://board.example.test/jobs/us-only",
+    title: "US-Only Staff Engineer",
+    text: "US-Only Staff Engineer at Stateside Co (Remote, US)",
+    cardFingerprint: "fp-us-only",
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId: "us-only",
+  };
+  const eligibleCard: ListingCard = {
+    url: "https://board.example.test/jobs/eu-remote",
+    title: "EU Remote Engineer",
+    text: "EU Remote Engineer at EuroLabs (Remote, Europe)",
+    cardFingerprint: "fp-eu-remote",
+    sourceId: target.id,
+    sourceLabel: target.label,
+    sourceJobId: "eu-remote",
+  };
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          const cards = [blockedCard, eligibleCard];
+          await onCards?.(cards);
+          return { cards, pagesRead: 1, complete: true, notes: [] };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+        Promise.resolve({
+          jobs: cards.map((card) => ({
+            title: card.title,
+            company: card.url === blockedCard.url ? "Stateside Co" : "EuroLabs",
+            location: card.url === blockedCard.url ? "Remote, US" : "Remote, Europe",
+            workModes: ["remote"],
+            url: card.url,
+            applyUrl: null,
+            sourceId: card.sourceId,
+            sourceLabel: card.sourceLabel,
+            sourceJobId: card.sourceJobId ?? null,
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: `${card.title} description.`,
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        }),
+      ),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(async ({ jobs, onBatch }) => {
+        const fits = jobs.map((job) =>
+          job.url === blockedCard.url
+            ? {
+                id: job.id,
+                score: 12,
+                summary: "US work authorization required.",
+                short: "US authorization required",
+                reasons: ["Stack match"],
+                gaps: ["US work authorization"],
+                limit: { kind: "eligibility" as const, countries: ["US"] },
+                eligibility: {
+                  assessment: "blocked" as const,
+                  explanation: "Requires US work authorization without sponsorship.",
+                  quote: "US work authorization required",
+                  kind: "country_remote",
+                  countries: ["US"],
+                },
+              }
+            : {
+                id: job.id,
+                score: 86,
+                summary: "Strong match across Europe.",
+                short: "Strong EU match",
+                reasons: ["Stack match"],
+                gaps: [],
+                eligibility: {
+                  assessment: "compatible" as const,
+                  explanation: "Remote in Europe matches your authorization.",
+                  quote: "Remote, Europe",
+                  kind: "broader_remote",
+                  countries: ["EU"],
+                },
+              },
+        );
+        await onBatch?.(fits);
+        return fits;
+      }),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(
+    () => {
+      const latest = store.searches.get(started.id);
+      expect(latest?.finishedAt).not.toBeNull();
+    },
+    { timeout: 5_000 },
+  );
+
+  const foundRows = store.listJobs({ stage: "found" }).rows;
+  const hiddenRows = store.listJobs({ stage: "hidden" }).rows;
+  expect(foundRows.map((r) => r.title)).toEqual(["EU Remote Engineer"]);
+  expect(hiddenRows).toHaveLength(1);
+  expect(hiddenRows[0]).toMatchObject({
+    title: "US-Only Staff Engineer",
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: Requires US work authorization without sponsorship.",
+  });
+  expect(store.stageCounts()).toMatchObject({ found: 1, hidden: 1 });
+  expect(store.searches.get(started.id)).toMatchObject({
+    found: 2,
+    added: 2,
+    scored: 2,
+  });
+  const actualCounts = store
+    .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+    .all();
+  const storedCounts = store
+    .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+    .all();
+  expect(storedCounts).toEqual(actualCounts);
+});

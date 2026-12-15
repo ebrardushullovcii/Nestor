@@ -1709,3 +1709,71 @@ it("matches exact punctuated titles, standalone punctuation, and >8-word titles 
     exactId,
   ]);
 });
+
+it("exposes hideOwner on hidden ineligible jobs in listJobs/getJob and clears it cleanly on manual unhide", () => {
+  const store = open();
+  const [blockedId, openId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      found(1, { title: "US-Only React Engineer", company: "Atlas", location: "Remote, US" }),
+      found(2, { title: "EU React Engineer", company: "Nordic", location: "Remote, EU" }),
+    ],
+  }).added as [number, number];
+
+  store.setFit([
+    {
+      id: blockedId,
+      score: 18,
+      summary: "Strong React fit, US-only authorization.",
+      reasons: ["React"],
+      gaps: ["US work authorization"],
+      eligibility: {
+        assessment: "blocked",
+        explanation: "US residency and work authorization required.",
+        quote: "Must reside in the US",
+        kind: "country_remote",
+        countries: ["US"],
+      },
+    },
+    {
+      id: openId,
+      score: 85,
+      summary: "Strong EU match.",
+      reasons: ["React"],
+      gaps: [],
+      eligibility: {
+        assessment: "compatible",
+        explanation: "Remote across Europe.",
+        quote: "Remote EU",
+        kind: "broader_remote",
+        countries: ["EU"],
+      },
+    },
+  ]);
+
+  const foundPage = store.listJobs({ stage: "found" });
+  expect(foundPage.rows.map((r) => r.id)).toEqual([openId]);
+  expect(foundPage.rows[0]?.hideOwner).toBeUndefined();
+  expect(foundPage.counts).toMatchObject({ found: 1, hidden: 1 });
+
+  const hiddenPage = store.listJobs({ stage: "hidden" });
+  expect(hiddenPage.rows).toHaveLength(1);
+  expect(hiddenPage.rows[0]).toMatchObject({
+    id: blockedId,
+    stage: "hidden",
+    hideOwner: "ineligible_listing",
+    stageNote: "Not eligible: US residency and work authorization required.",
+  });
+
+  const unhidden = store.moveJobs({
+    selection: { ids: [blockedId] },
+    to: "found",
+  });
+  expect(unhidden.moved).toBe(1);
+  expect(unhidden.counts).toMatchObject({ found: 2, hidden: 0 });
+  expect(store.getJob(blockedId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+  });
+  expect(store.getJob(blockedId)?.hideOwner).toBeUndefined();
+});

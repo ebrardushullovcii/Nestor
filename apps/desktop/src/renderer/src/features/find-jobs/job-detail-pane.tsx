@@ -278,8 +278,13 @@ export const JobDetailPane = memo(function JobDetailPane(props: {
         data-locked-pane-scroll-region
       >
         {job.stageNote ? (
-          <p className="rounded-(--radius-field) border border-(--surface-panel-border) bg-secondary px-3 py-2 text-(length:--text-small) text-foreground-soft">
-            Hidden by the search: {job.stageNote}
+          <p
+            className="rounded-(--radius-field) border border-(--surface-panel-border) bg-secondary px-3 py-2 text-(length:--text-small) text-foreground-soft"
+            data-hidden-owner={job.hideOwner ?? undefined}
+          >
+            {job.hideOwner === "ineligible_listing"
+              ? `Hidden automatically: ${job.stageNote}`
+              : `Hidden by the search: ${job.stageNote}`}
           </p>
         ) : null}
         {loaded && <JobEligibilityNotice job={loaded} />}

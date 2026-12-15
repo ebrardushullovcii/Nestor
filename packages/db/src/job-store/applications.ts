@@ -2663,7 +2663,7 @@ export function createApplicationStore(store: JobStore) {
                  stage_note = 'Closed: this vacancy is no longer accepting applications.'
              WHERE id = ?
                AND (stage IN ('found', 'shortlisted', 'resume')
-                 OR (stage = 'hidden' AND hide_owner = 'age_retention'))`,
+                 OR (stage = 'hidden' AND hide_owner IN ('age_retention', 'ineligible_listing')))`,
           ).run(Date.now(), row.job_id);
           if (retired.changes && existingJob) {
             store.notify({

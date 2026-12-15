@@ -1696,3 +1696,51 @@ it("reopens Newly Good without a viewport request and previews a single job with
     screen.queryByRole("button", { name: "Re-score saved jobs" }),
   ).toBeNull();
 });
+
+it("shows an auto-hidden ineligible job clearly in Hidden and moves it back to Found on Show again", async () => {
+  const [blockedId] = ids as [number];
+  const initialFound = store.stageCounts().found;
+  store.setFit([
+    {
+      id: blockedId,
+      score: 14,
+      summary: "Strong match, but requires US work authorization.",
+      reasons: ["Role fit"],
+      gaps: ["US work authorization"],
+      limit: { kind: "eligibility", countries: ["US"] },
+      eligibility: {
+        assessment: "blocked",
+        explanation: "Requires US work authorization without sponsorship.",
+        quote: "US work authorization required",
+        kind: "country_remote",
+        countries: ["US"],
+      },
+    },
+  ]);
+  expect(store.stageCounts()).toMatchObject({
+    found: initialFound - 1,
+    hidden: 1,
+  });
+  pastSearch();
+  renderScreen();
+
+  fireEvent.click(await screen.findByRole("button", { name: /^Hidden,/u }));
+  expect(
+    await screen.findByText(
+      "Hidden automatically: Not eligible: Requires US work authorization without sponsorship.",
+    ),
+  ).toBeTruthy();
+
+  fireEvent.click(await screen.findByRole("button", { name: /Show again/u }));
+  await waitFor(() =>
+    expect(store.stageCounts()).toMatchObject({
+      found: initialFound,
+      hidden: 0,
+    }),
+  );
+  expect(store.getJob(blockedId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+  });
+  expect(store.getJob(blockedId)?.hideOwner).toBeUndefined();
+});

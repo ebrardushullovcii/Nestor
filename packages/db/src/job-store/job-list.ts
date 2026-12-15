@@ -4,6 +4,7 @@ import {
   type JobDetail,
   type JobFilter,
   type JobFit,
+  type JobHideOwner,
   type JobListPage,
   type JobListQuery,
   type JobRow,
@@ -287,7 +288,7 @@ const SORT_COLUMNS: Record<JobSort, readonly string[]> = {
   recent: ["stage_at", "id"],
 };
 
-const ROW_COLUMNS = `j.id, j.stage, j.stage_at, j.stage_note, j.title, j.company, j.location,
+const ROW_COLUMNS = `j.id, j.stage, j.stage_at, j.stage_note, j.hide_owner, j.title, j.company, j.location,
   j.work_modes, j.salary_text, j.fit_score, j.fit_summary, j.fit_short, j.fit_stale, j.posted_at,
   j.found_at, j.found_by, j.source_label, j.source_count`;
 
@@ -296,6 +297,7 @@ type RowRecord = {
   stage: JobStage;
   stage_at: number;
   stage_note: string | null;
+  hide_owner: JobHideOwner | null;
   title: string;
   company: string;
   location: string;
@@ -319,6 +321,7 @@ function toRow(record: RowRecord, hideDeferred = false): JobRow {
     stage: record.stage,
     stageChangedAt: toIso(record.stage_at),
     stageNote: record.stage_note,
+    ...(record.hide_owner ? { hideOwner: record.hide_owner } : {}),
     title: record.title,
     company: record.company,
     location: record.location,
