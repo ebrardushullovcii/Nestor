@@ -79,6 +79,7 @@ import {
   syncListingCardRecordFingerprint,
 } from "./listing-card-evidence";
 import {
+  ACTIVE_OR_OPEN_APPLICATION,
   backgroundFitJobIds,
   deferredFitCount,
   syncFitContext,
@@ -697,8 +698,18 @@ export function openJobStore(
         const setDetail = sql(
           "UPDATE job_details SET fit_json = ? WHERE job_id = ?",
         );
+        // The Fit model concluded the vacancy is closed: carry that out the
+        // way closeFoundUrls does. Never move a job the person placed, a job
+        // past found, or one with an active or submitted application.
+        const retireClosed = sql(
+          `UPDATE jobs SET closed_from_stage = 'found', stage = 'hidden', hide_owner = 'closed_listing', stage_at = ?, stage_note = 'Closed: this vacancy is no longer accepting applications.'
+           WHERE id = ?
+             AND (stage = 'found' OR (stage = 'hidden' AND hide_owner = 'age_retention'))
+             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = jobs.id AND ${ACTIVE_OR_OPEN_APPLICATION})`,
+        );
         const stages = new Set<JobStage>();
         const ids: number[] = [];
+        const closedIds: number[] = [];
         for (const { id, scoredAt, ...fit } of updates) {
           const row = stageOf.get(id) as
             | { stage: JobStage; fit_json: string | null }
@@ -724,6 +735,8 @@ export function openJobStore(
           setDetail.run(serialized, id);
           stages.add(row.stage);
           ids.push(id);
+          if (fit.closed && retireClosed.run(Date.now(), id).changes)
+            closedIds.push(id);
         }
         notify({
           cause: "fit",
@@ -731,6 +744,13 @@ export function openJobStore(
           ids: ids.length > CHANGE_ID_LIMIT ? null : ids,
           searchId: null,
         });
+        if (closedIds.length)
+          notify({
+            cause: "stage",
+            stages: ["found", "hidden"],
+            ids: closedIds.length > CHANGE_ID_LIMIT ? null : closedIds,
+            searchId: null,
+          });
       });
     },
 

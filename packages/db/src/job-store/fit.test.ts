@@ -875,3 +875,89 @@ test("syncFitContext, listing triggers, and invalidateEmployerFits lock all shor
   expect(store.syncFitContext("ctx-v22-edit-2", "inputsC:22")).toBe(true);
   expect(staleOf(shortlistedRow)).toBe(4);
 });
+
+test("a Fit judgment that confirms the vacancy closed retires only an unlocked Found job", () => {
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2, 3, 4, 5, 6, 7].map(job),
+  }).added as [number, number, number, number, number, number, number];
+  const [found, open, shortlisted, personHidden, queued, submitted, aged] =
+    saved;
+  store.setStage([shortlisted], "shortlisted");
+  store.setStage([personHidden], "hidden");
+  store
+    .sql(
+      `UPDATE jobs SET stage='hidden', hide_owner='age_retention', stage_note='Posted more than 30 days ago; this search kept newer listings. You can show it again.' WHERE id=?`,
+    )
+    .run(aged);
+  const insertApplication = store.sql(
+    `INSERT INTO applications (job_id,mode,state,queued_at,updated_at,submitted_at)
+     VALUES (?, 'autonomous_submit', ?, 1, 1, ?)`,
+  );
+  insertApplication.run(queued, "queued", null);
+  insertApplication.run(submitted, "submitted", 1);
+  const changes: { cause: string; stages: readonly string[] }[] = [];
+  const stop = store.onChange((change) => changes.push(change));
+  const closedFit = (id: number) => ({
+    id,
+    score: 0,
+    closed: true,
+    summary:
+      "React match, but the employer ATS returned 404 for this posting.",
+    short: "React match; ATS gone",
+    reasons: [],
+    gaps: [],
+  });
+  store.setFit([
+    closedFit(found),
+    { ...closedFit(open), score: 72, closed: false },
+    closedFit(shortlisted),
+    closedFit(personHidden),
+    closedFit(queued),
+    closedFit(submitted),
+    closedFit(aged),
+  ]);
+  stop();
+  const row = (id: number) =>
+    store
+      .sql(
+        "SELECT stage, hide_owner, closed_from_stage, stage_note, fit_score FROM jobs WHERE id = ?",
+      )
+      .get(id) as {
+      stage: string;
+      hide_owner: string | null;
+      closed_from_stage: string | null;
+      stage_note: string | null;
+      fit_score: number;
+    };
+  expect(row(found)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "closed_listing",
+    closed_from_stage: "found",
+    stage_note: "Closed: this vacancy is no longer accepting applications.",
+    fit_score: 0,
+  });
+  expect(store.getJob(found)?.fit?.closed).toBe(true);
+  expect(row(aged)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "closed_listing",
+    closed_from_stage: "found",
+  });
+  expect(row(open)).toMatchObject({ stage: "found", hide_owner: null });
+  expect(store.getJob(open)?.fit?.closed).toBe(false);
+  expect(row(shortlisted)).toMatchObject({
+    stage: "shortlisted",
+    hide_owner: null,
+  });
+  expect(row(personHidden)).toMatchObject({
+    stage: "hidden",
+    hide_owner: "person",
+  });
+  expect(row(queued).stage).toBe("found");
+  expect(row(submitted).stage).toBe("found");
+  // A retired job leaves the queue and is never scored again in the background.
+  expect(store.unscoredJobIds(10)).not.toContain(found);
+  expect(changes).toContainEqual(
+    expect.objectContaining({ cause: "stage", stages: ["found", "hidden"] }),
+  );
+});

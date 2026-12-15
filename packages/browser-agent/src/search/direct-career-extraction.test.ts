@@ -1,6 +1,7 @@
 import {
   CandidateProfileSchema,
   DiscoveryPageReadError,
+  JobDetailSchema,
   type CandidateProfile,
   type JobDetail,
   type ReadDiscoveryPostingPage,
@@ -8,6 +9,7 @@ import {
 import { describe, expect, test, vi } from "vitest";
 import { PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS, collectAtsFeed } from "./ats-public-feed";
 import { collectSource, fitJobs } from "./listing-engine";
+import { fitResponseSchema, fitSchema } from "./listing-fit-response";
 import { readInventoryHtml } from "./listing-html";
 import {
   collectPublicFeed,
@@ -373,7 +375,8 @@ describe("fit model facts and structured verifier past-deadline closure (Items 7
                   kind: "broader_remote",
                   countries: "",
                 },
-                s: 20,
+                s: 0,
+                closed: true,
                 why: "Employer ATS returned 404 and feed no longer lists this opening.",
                 w: "Likely closed; ATS 404",
                 r: { status: "strong", reason: "Matches role." },
@@ -523,6 +526,101 @@ describe("fit model facts and structured verifier past-deadline closure (Items 7
     expect(payload).toContain("applyLinkRedirectEvidence");
     expect(payload).toContain("activeFeedEvidence");
     expect(payload).toContain("absentFromLatestCompleteRead");
+    // The model's own closed conclusion is carried out, not re-derived.
+    expect(updates[0]).toMatchObject({ id: 42, score: 0, closed: true });
+    expect(payload).toContain(
+      "Set closed true only when you conclude this vacancy itself no longer accepts applications",
+    );
+    expect(payload).toContain(
+      "Set closed false for an open posting, including one that excludes the person.",
+    );
+  });
+
+  test("fit response schema asks for the closed conclusion and an open answer carries no closed flag", async () => {
+    const { items: item } = fitResponseSchema().schema.properties.fits as {
+      items: { required: string[]; properties: Record<string, unknown> };
+    };
+    expect(item.required).toContain("closed");
+    expect(item.properties.closed).toMatchObject({ type: "boolean" });
+    // Older scripted replies without the flag still parse as open.
+    expect(fitSchema.parse({
+      id: 1,
+      s: 60,
+      why: "Open.",
+      r: ["related", "Related."],
+      p: ["aligned", "Aligned."],
+      c: ["partial", "Partial."],
+    }).closed).toBeUndefined();
+    const client = {
+      chatWithTools: vi.fn(() =>
+        Promise.resolve({
+          content: JSON.stringify({
+            fits: [
+              {
+                id: 7,
+                s: 61,
+                closed: false,
+                why: "Open posting outside your options.",
+                r: ["related", "Related."],
+                p: ["conflict", "Location conflict."],
+                c: ["partial", "Partial."],
+              },
+            ],
+          }),
+        }),
+      ),
+    };
+    const profile = CandidateProfileSchema.parse({
+      id: "p2",
+      fullName: "Robin Ashford",
+      headline: "Engineer",
+      yearsExperience: 5,
+      skills: ["TypeScript"],
+      baseResume: {
+        id: "r2",
+        fileName: "resume.pdf",
+        uploadedAt: "2026-12-01T00:00:00.000Z",
+      },
+    });
+    const [update] = await fitJobs({
+      client,
+      profile,
+      goals: { targetRoles: ["Engineer"], locations: [] },
+      jobs: [
+        JobDetailSchema.parse({
+          id: 7,
+          stage: "found",
+          stageChangedAt: "2026-12-14T10:00:00.000Z",
+          stageNote: null,
+          title: "Engineer",
+          company: "Acme",
+          location: "Remote",
+          workModes: ["remote"],
+          salaryText: null,
+          postedAt: null,
+          foundAt: "2026-12-10T00:00:00.000Z",
+          seenAt: "2026-12-14T00:00:00.000Z",
+          sourceCount: 1,
+          sourceLabel: "Board",
+          searchId: null,
+          fitScore: null,
+          fitSummary: null,
+          url: "https://board.test/jobs/7",
+          applyUrl: null,
+          description: "Build things.",
+          summary: null,
+          seniority: null,
+          employmentType: null,
+          salary: null,
+          fit: null,
+          sightings: [],
+          facts: {},
+        }),
+      ],
+      assessmentDate: "2026-12-14",
+    });
+    expect(update).toMatchObject({ id: 7, score: 61 });
+    expect(update).not.toHaveProperty("closed");
   });
 
   test("verifyStructuredAtsPosting allows past applicationDeadline / validThrough as closed evidence", async () => {

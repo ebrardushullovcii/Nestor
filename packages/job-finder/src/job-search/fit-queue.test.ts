@@ -602,3 +602,70 @@ test("enqueue ignores already-scored (fit_stale=0) and view-deferred (fit_stale=
   ).toEqual({ fit_stale: 4 });
   controller.abort();
 });
+
+test("a Fit answer that confirms the vacancy closed retires the Found job; an open answer leaves it in Found", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const closedId = seedJob(store, 90);
+  const openId = seedJob(store, 91);
+  // The fit_batch call carries the model's own `closed` conclusion through
+  // onBatch exactly as the engine returns it.
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(async ({ jobs, onBatch }) => {
+    const fits = jobs.map((job) =>
+      job.id === closedId
+        ? {
+            id: job.id,
+            score: 0,
+            closed: true,
+            summary:
+              "React match, but the employer ATS returned 404 for this posting.",
+            short: "React match; ATS gone",
+            reasons: [],
+            gaps: [],
+          }
+        : {
+            id: job.id,
+            score: 70,
+            closed: false,
+            summary: "Strong match",
+            reasons: [],
+            gaps: [],
+          },
+    );
+    await onBatch?.(fits);
+    return fits;
+  });
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    createFitRequests(controller.signal),
+  );
+  queue.enqueue([closedId, openId], { fresh: true });
+  await queue.drain();
+  expect(fitJobs).toHaveBeenCalled();
+  expect(store.getJob(closedId)).toMatchObject({
+    stage: "hidden",
+    stageNote: "Closed: this vacancy is no longer accepting applications.",
+    fitScore: 0,
+  });
+  expect(
+    store
+      .sql("SELECT hide_owner, closed_from_stage FROM jobs WHERE id = ?")
+      .get(closedId),
+  ).toEqual({ hide_owner: "closed_listing", closed_from_stage: "found" });
+  expect(store.getJob(openId)).toMatchObject({
+    stage: "found",
+    stageNote: null,
+    fitScore: 70,
+  });
+  controller.abort();
+});

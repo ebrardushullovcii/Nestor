@@ -38,6 +38,8 @@ function judgment<T extends readonly [string, ...string[]]>(states: T) {
 export const fitSchema = z.object({
   id: z.number().int().positive(),
   s: z.number().int().min(0).max(100),
+  // Older recordings and scripted clients omit it: an absent flag is open.
+  closed: z.boolean().optional(),
   why: z.string(),
   w: z.string().default(""),
   r: judgment(roleStates),
@@ -126,6 +128,11 @@ export function fitResponseSchema() {
             countries: string,
           }),
           s: { type: "integer", minimum: 0, maximum: 100 },
+          closed: {
+            type: "boolean",
+            description:
+              "True only when you conclude this vacancy itself no longer accepts applications.",
+          },
           why: string,
           w: string,
           r: judgmentSchema(roleStates),

@@ -1,9 +1,14 @@
 import { expect, test, vi } from "vitest";
-import { DiscoveryPageReadError, type ListingCard } from "@nestor/contracts";
+import {
+  CandidateProfileSchema,
+  DiscoveryPageReadError,
+  type ListingCard,
+} from "@nestor/contracts";
 import type { LLMClient } from "../agent/contracts";
 import { screenCards } from "./listing-engine";
 import { fingerprint } from "./listing-html";
 import {
+  buildRoleScreenWorkPlaces,
   professionEvidence,
   encodeScreeningEvidence,
 } from "./listing-screening";
@@ -494,4 +499,81 @@ test("screenCards attributes known employer ATS cards separately from unknown-pr
   );
   expect(captured[0].user).toContain("Employer ATS: ashby");
   expect(captured[0].user).toContain("Employer ATS location: Europe");
+});
+
+test("direct-ATS in-office and hybrid cards outside home and accepted moves are unreachable even with work authorization there", async () => {
+  // Synthetic person: lives in Kosovo, is authorized in the US, and would
+  // move only within Europe.
+  const profile = CandidateProfileSchema.parse({
+    id: "synthetic-screen",
+    fullName: "Synthetic Applicant",
+    headline: "Frontend Engineer",
+    currentLocation: "Pristina, Kosovo",
+    currentCity: "Pristina",
+    currentCountry: "Kosovo",
+    yearsExperience: 6,
+    skills: ["TypeScript", "React"],
+    workEligibility: {
+      authorizedWorkCountries: ["Kosovo", "United States"],
+      willingToRelocate: true,
+      preferredRelocationRegions: ["Germany", "Netherlands"],
+      remoteEligible: true,
+    },
+    baseResume: {
+      id: "synthetic",
+      fileName: "synthetic.txt",
+      uploadedAt: "2026-10-27T00:00:00Z",
+    },
+  });
+  const atsCard = (title: string, id: string, location: string) => ({
+    ...card(title, id),
+    url: `https://job-boards.greenhouse.io/synthetic/jobs/${id}`,
+    text: `${title}\nLocation: ${location}`,
+  });
+  const inOffice = atsCard(
+    "Frontend Engineer",
+    "101",
+    "In-Office / Austin, TX, United States / New York, NY",
+  );
+  const hybrid = atsCard(
+    "Frontend Engineer II",
+    "102",
+    "Hybrid / Austin, TX, United States",
+  );
+  const calls: Parameters<LLMClient["chatWithTools"]>[0][] = [];
+  const result = await screenCards({
+    cards: [inOffice, hybrid],
+    goals: {
+      ...goals,
+      workPlaces: buildRoleScreenWorkPlaces({ profile }),
+    },
+    client: {
+      chatWithTools: (messages) => {
+        calls.push(messages);
+        return Promise.resolve({
+          content: '{"keep":[{"index":0,"verdict":0},{"index":1,"verdict":0}]}',
+        });
+      },
+    },
+  });
+  const [system, user] = calls[0];
+  expect(system.content).toContain(
+    "An employer-published in-office, onsite or hybrid location requires presence there: return 0 when every listed place lies outside home and outside every accepted move (only preferredRelocationRegions when that list is non-empty; none when willingToRelocate is false), even when authorizedWorkCountries includes that country, because work authorization never makes a place reachable.",
+  );
+  // Ambiguous and board-only scope still goes to the full read.
+  expect(system.content).toContain(
+    "Keep ambiguous, board-only, or unknown-provenance scope for the full read",
+  );
+  const input = JSON.parse(user.content) as {
+    goals: { workPlaces: { workEligibility: Record<string, unknown> } };
+    evidenceBlocks: string[];
+  };
+  expect(input.goals.workPlaces.workEligibility).toMatchObject({
+    authorizedWorkCountries: ["Kosovo", "United States"],
+    preferredRelocationRegions: ["Germany", "Netherlands"],
+    willingToRelocate: true,
+  });
+  expect(input.evidenceBlocks).toContain("Employer ATS: greenhouse");
+  // The model's verdict is carried out as given.
+  expect(result.related).toEqual([]);
 });

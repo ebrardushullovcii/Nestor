@@ -198,6 +198,11 @@ export const JobFitSchema = z.object({
     })
     .optional(),
   score: z.number().int().min(0).max(100),
+  /**
+   * The Fit model's own conclusion that this vacancy no longer accepts
+   * applications. Saving it retires a `found` job as a closed listing.
+   */
+  closed: z.boolean().optional(),
   summary: z.string(),
   reasons: z.array(z.string()),
   gaps: z.array(z.string()),

@@ -486,6 +486,15 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
   expect(messages[0].content).toContain(
     "A board-only country outside home and accepted destinations plus generic remote prose or travel remains review, below Good (Stretch or Low), never compatible.",
   );
+  // A board-only outside-options country never outranks a reachable role.
+  expect(messages[0].content).toContain(
+    "Where a board alone places a generic remote job in a country outside home and every accepted relocation destination, explain the conflict and score Lower Stretch (40–48) until resolved, or Poor with a core stack or role gap too; never above a comparable reachable role.",
+  );
+  expect(messages[0].content).toContain(
+    "generic remote that only a board places in a country outside home and accepted moves (40–48)",
+  );
+  expect(messages[0].content).not.toContain("score in Stretch until resolved");
+  expect(messages[0].content).toContain("Keep genuinely broad openings competitive.");
   expect(messages[0].content).toContain(
     "A move cannot satisfy residence required now or grant work permission.",
   );
@@ -932,7 +941,7 @@ test.each(["advertised window", "provider rejection"])(
       profile,
       jobs,
       // Leave room for the prompt and either listing, but not both together.
-      contextWindowTokens: limit === "advertised window" ? 10_000 : 64_000,
+      contextWindowTokens: limit === "advertised window" ? 10_500 : 64_000,
       goals: { targetRoles: [], locations: [] },
       client: {
         chatWithTools: (messages) => {
