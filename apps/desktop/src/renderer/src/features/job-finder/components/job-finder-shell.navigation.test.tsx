@@ -465,6 +465,63 @@ describe("JobFinderShell one navigation model", () => {
     ).toContain("sr-only");
   });
 
+  it("gives icon-only rail items a compact centred pill and keeps the count slot for counted ones", () => {
+    stubNarrowWindow(true);
+    render(
+      <MemoryRouter initialEntries={["/job-finder/home"]}>
+        <JobFinderShell
+          platform="win32"
+          stageCounts={{
+            found: 8821,
+            hidden: 0,
+            shortlisted: 0,
+            resume: 0,
+            applied: 353,
+          }}
+        >
+          <div>Current screen</div>
+        </JobFinderShell>
+      </MemoryRouter>,
+    );
+    const sidebar = screen.getByRole("complementary", {
+      name: "Job Finder sidebar",
+    });
+    const rail = (name: string) =>
+      within(sidebar).getByRole("button", { name });
+
+    // Home was a 44px item with its icon pinned to the top over an empty
+    // count line: the selected tint showed dead space under the glyph.
+    for (const name of ["Home", "Profile", "Settings", "Keyboard shortcuts"]) {
+      const row = rail(name);
+      expect(row.className).toContain("h-9");
+      expect(row.className).toContain("justify-center");
+      expect(row.className).not.toContain("h-11");
+      expect(row.className).not.toContain("flex-col");
+      expect(row.querySelector("[data-rail-count]")).toBeNull();
+    }
+    expect(rail("Home").getAttribute("aria-current")).toBe("page");
+
+    // Counted destinations stack icon and figure, centred in a 44px slot.
+    const findJobs = rail("Find jobs");
+    expect(findJobs.className).toContain("h-11");
+    expect(findJobs.className).toContain("flex-col");
+    expect(findJobs.className).toContain("justify-center");
+    // The figure's line has room under its digits: the stack sits 1px low.
+    expect(findJobs.className).toContain("pt-0.5");
+    expect(
+      findJobs.querySelector("[data-rail-count] [data-slot='count']")
+        ?.textContent,
+    ).toBe("8,821");
+
+    // A zero count keeps the slot (nothing below moves when it arrives or
+    // clears) but draws no empty line: the icon centres alone.
+    const shortlisted = rail("Shortlisted");
+    expect(shortlisted.className).toContain("h-11");
+    expect(shortlisted.className).toContain("justify-center");
+    expect(shortlisted.className).not.toContain("pt-0.5");
+    expect(shortlisted.querySelector("[data-rail-count]")).toBeNull();
+  });
+
   it("hides zero counts and keeps inventory and attention apart", () => {
     render(
       <MemoryRouter initialEntries={["/job-finder/home"]}>

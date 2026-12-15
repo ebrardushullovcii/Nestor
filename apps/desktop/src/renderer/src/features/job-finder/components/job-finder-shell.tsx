@@ -222,7 +222,7 @@ export const DESTINATION_COUNT_ATTENTION_CLASS =
   "ml-auto inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-(--warning-surface) px-1.5 text-xs font-medium text-(--warning-text) tabular-nums";
 /**
  * On the icon rail every count moves to its own line under the icon, inside
- * the 44px item: two and three digits and "999+" fit without touching the
+ * the 44px item: up to "9,999" (then "12.3k") fits without touching the
  * glyph or being cut by the rail's edge.
  */
 export const DESTINATION_COUNT_RAIL_MARKER_LAYOUT_CLASS = "shrink-0";
@@ -251,12 +251,26 @@ export const SHELL_SIDEBAR_CLASS =
 export const SHELL_SIDEBAR_ROW_CLASS =
   "job-finder-sidebar-row relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none focus-ring";
 /**
- * A rail item: the icon at a fixed height and a line under it for a count,
- * so every icon on the rail sits at the same place whether or not its
- * destination has a count.
+ * An icon-only rail item (Home, Profile, Settings, the shortcuts and fold
+ * controls): the expanded row's 36px height with the icon centred, so its
+ * tint is a compact pill with no empty line under the glyph.
  */
-export const SHELL_SIDEBAR_ROW_COLLAPSED_CLASS =
-  "h-11 flex-col justify-start gap-0.5 px-0 pt-2 text-center";
+export const SHELL_SIDEBAR_ROW_COLLAPSED_CLASS = "h-9 justify-center px-0";
+/**
+ * A rail item for a destination that carries a count: a 44px slot holding the
+ * icon and its count stacked and centred. The slot keeps its height when the
+ * count is zero or not yet loaded (the icon alone centres in it), so a count
+ * arriving or clearing never moves the rows beneath.
+ */
+export const SHELL_SIDEBAR_ROW_COLLAPSED_COUNTED_CLASS =
+  "h-11 flex-col justify-center gap-0.5 px-0 text-center";
+/**
+ * With a figure under the icon the stack sits 1px low: the figure's 16px line
+ * leaves room under its digits that the glyph above does not, so centring the
+ * boxes left the digits closer to the tint's foot than the icon to its top.
+ * Inked, this is about 7px clear at both ends.
+ */
+export const SHELL_SIDEBAR_ROW_COLLAPSED_WITH_FIGURE_CLASS = "pt-0.5";
 // The keyboard-shortcuts reference is one small square beside Settings at the
 // foot of the sidebar: it opens a dialog, so it is not a destination row.
 export const SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS =
@@ -559,6 +573,11 @@ export function JobFinderShell({
      * ("2 to review"), so it never reads as the screen's whole total.
      */
     countScoped?: boolean;
+    /**
+     * The destination carries a count, even while it is zero or loading:
+     * its rail item keeps the taller slot with room for the figure.
+     */
+    carriesCount?: boolean;
     icon: LucideIcon;
   }
 
@@ -586,6 +605,7 @@ export function JobFinderShell({
         count: toDestinationBadgeCount(stageCounts?.found ?? 0),
         countKind: "inventory",
         countNoun: "found",
+        carriesCount: true,
         icon: Compass,
       },
       {
@@ -598,6 +618,7 @@ export function JobFinderShell({
         ),
         countKind: "inventory",
         countNoun: "to review",
+        carriesCount: true,
         countScoped: true,
         icon: ClipboardCheck,
       },
@@ -609,6 +630,7 @@ export function JobFinderShell({
         count: toDestinationBadgeCount(stageCounts?.applied ?? 0),
         countKind: "inventory",
         countNoun: "applied",
+        carriesCount: true,
         countScoped: true,
         icon: FileText,
       },
@@ -618,6 +640,7 @@ export function JobFinderShell({
         count: toDestinationBadgeCount(needsYouCount),
         countKind: "attention",
         countNoun: "unresolved",
+        carriesCount: true,
         icon: BellRing,
       },
       {
@@ -874,7 +897,7 @@ export function JobFinderShell({
 
   // One row treatment for every sidebar destination, so Settings at the foot
   // cannot drift from the journey rows. On the rail the label moves into a
-  // tooltip and the count into a corner pill off the glyph.
+  // tooltip and the count onto its own line under the glyph.
   function renderSidebarDestination(screen: ShellScreenDefinition) {
     const isActive = activeScreen === screen.id;
     const countDescription = describeScreenCount(screen);
@@ -889,7 +912,13 @@ export function JobFinderShell({
         )}
         className={cn(
           SHELL_SIDEBAR_ROW_CLASS,
-          isRail && SHELL_SIDEBAR_ROW_COLLAPSED_CLASS,
+          isRail &&
+            (screen.carriesCount
+              ? SHELL_SIDEBAR_ROW_COLLAPSED_COUNTED_CLASS
+              : SHELL_SIDEBAR_ROW_COLLAPSED_CLASS),
+          isRail &&
+            screen.count !== null &&
+            SHELL_SIDEBAR_ROW_COLLAPSED_WITH_FIGURE_CLASS,
           isActive
             ? SHELL_SIDEBAR_ROW_ACTIVE_CLASS
             : SHELL_SIDEBAR_ROW_INACTIVE_CLASS,
@@ -918,17 +947,16 @@ export function JobFinderShell({
           />
         ) : null}
         <screen.icon aria-hidden="true" className="size-4 shrink-0" />
-        {isRail ? (
-          // The count's line under the icon; kept empty without a count.
+        {isRail && screen.count !== null ? (
+          // The count's line under the icon. Without a count there is no
+          // line, and the icon centres in its item.
           <span className="flex h-4 w-full justify-center" data-rail-count>
-            {screen.count !== null ? (
-              <ScreenCountBadge
-                count={screen.count}
-                kind={screen.countKind}
-                markerOnly
-                noun={screen.countNoun}
-              />
-            ) : null}
+            <ScreenCountBadge
+              count={screen.count}
+              kind={screen.countKind}
+              markerOnly
+              noun={screen.countNoun}
+            />
           </span>
         ) : null}
         <SidebarDestinationLabel collapsed={isRail} label={screen.label} />
