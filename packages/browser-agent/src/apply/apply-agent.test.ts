@@ -1471,7 +1471,8 @@ test("the apply model gets the pay range's tax basis and estimates the other bas
   );
   // The model is never handed an estimated net-to-gross multiplier.
   expect(system).not.toContain("net-to-gross");
-  expect(system).toContain("never convert net↔gross");
+  expect(system).toContain("net↔gross per saved rule, else ask once");
+  expect(system).not.toContain("never convert net↔gross");
   expect(system).toContain("conversion math in groundedIn");
   expect(system).not.toContain("otherwise ask for it under Needs you");
   const client = model([done]);
@@ -21138,4 +21139,335 @@ test("preserves receiptOnly investigation evidence via startingUrl fallback when
       { channel: "mailbox", result: "no_receipt_observed" },
     ]),
   );
+});
+
+// Batch 10 (WeTravel #707, Blackwall #710, Talk360 #715): the person's saved
+// answer said how to handle a gross field, yet the prompt told the model never
+// to convert net to gross, so it paused on a question the person had answered.
+test("follows the person's saved net/gross rule for a gross pay field, and asks once only when no rule is saved", async () => {
+  const salaryField = (): RawApplyControl => ({
+    ...nameControl(),
+    index: 1,
+    id: "salary",
+    name: "salary",
+    label: "Expected annual gross salary (EUR)",
+    value: "",
+  });
+  const savedRule = CandidateReusableAnswerSchema.parse({
+    id: "form_answer_31",
+    label: "Salary expectation",
+    question: "What are your salary expectations?",
+    answer:
+      "Net (after tax): EUR 2,000 to 4,000 per month. If a form asks for gross, convert it as a careful person would or state that the figures are net.",
+  });
+  const netOnly = CandidateReusableAnswerSchema.parse({
+    id: "form_answer_32",
+    label: "Salary expectation",
+    question: "What are your salary expectations?",
+    answer: "Net (after tax): EUR 2,000 to 4,000 per month.",
+  });
+
+  // A saved rule for the other tax basis: the model follows it, no question.
+  {
+    const source = page({ controls: [nameControl(), salaryField()] });
+    const input = config(source);
+    input.authority.salaryDisclosure = "answer_from_profile";
+    input.sources.reusableAnswers = [savedRule];
+    const scripted = model([
+      {
+        name: "type",
+        args: {
+          ref: "c1",
+          text: "54000",
+          storedFactId: "answerLibrary.form_answer_31",
+          groundedIn: [
+            "Saved net EUR 2,000-4,000/month, midpoint 3,000 x 12 = 36,000 net; converted to about 54,000 gross as the saved rule asks",
+            "answerLibrary.form_answer_31",
+          ],
+        },
+      },
+      done,
+    ]);
+    const result = await runApplyAgent(input, scripted);
+    const opening = vi.mocked(scripted.chatWithTools).mock.calls[0][0];
+    const system = String(opening[0]?.content).replace(/\s+/gu, " ");
+    const sent = JSON.stringify(opening);
+    expect(system).toContain("net↔gross per saved rule, else ask once");
+    expect(system).not.toContain("never convert net↔gross");
+    expect(sent).toContain(
+      "When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again",
+    );
+    expect(sent).toContain(
+      "If a form asks for gross, convert it as a careful person would or state that the figures are net.",
+    );
+    expect(result.pauses).toEqual([]);
+    expect(result.outcome).not.toBe("paused");
+    expect(
+      result.reviewFilled?.find(
+        ({ label }) => label === "Expected annual gross salary (EUR)",
+      )?.answer.value,
+    ).toBe("54000");
+  }
+
+  // No saved figure or rule on the field's basis: the model asks once.
+  {
+    const source = page({ controls: [nameControl(), salaryField()] });
+    const input = config(source);
+    input.authority.salaryDisclosure = "answer_from_profile";
+    input.sources.reusableAnswers = [netOnly];
+    const scripted = model([
+      {
+        name: "finish",
+        args: {
+          reason: "The form asks for gross pay and only a net range is saved.",
+          needsPerson: true,
+          forPerson: [
+            {
+              ref: "c1",
+              question:
+                "What gross annual salary should I enter? Your saved range is net.",
+            },
+          ],
+        },
+      },
+    ]);
+    const result = await runApplyAgent(input, scripted);
+    const sent = JSON.stringify(
+      vi.mocked(scripted.chatWithTools).mock.calls[0][0],
+    );
+    expect(sent).toContain(
+      "Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier.",
+    );
+    expect(result.outcome).toBe("paused");
+    expect(result.pauses).toHaveLength(1);
+    expect(result.pauses[0]?.code).toBe("question_needs_you");
+    expect(result.pauses[0]?.questions?.[0]?.prompt).toContain(
+      "gross annual salary",
+    );
+  }
+});
+
+// Batch 10 (Crosslake #708, Lever): Submit opened an hCaptcha, nothing reached
+// the employer, and the run settled uncertain with no Needs you card because
+// the press was never recorded as held behind the challenge.
+test.each(["held by the challenge", "reached the employer"] as const)(
+  "a Send press that opened a CAPTCHA and %s is recorded by the model and handed off on the open form",
+  async (scenario) => {
+    const formUrl = "https://jobs.lever.example.test/acme/123/apply";
+    const source = page({ url: formUrl });
+    const input = config(source);
+    input.authority.mode = "autonomous_submit";
+    input.authority.submitAuthorized = true;
+    const requestsAfterClick =
+      scenario === "held by the challenge"
+        ? [
+            {
+              method: "POST",
+              host: "api.hcaptcha.example.test",
+              path: "/getcaptcha/site",
+              status: 200,
+              failure: null,
+              finalSubmit: false,
+            },
+          ]
+        : [
+            {
+              method: "POST",
+              host: "jobs.lever.example.test",
+              path: "/acme/123/apply",
+              status: 502,
+              failure: null,
+              finalSubmit: true,
+            },
+          ];
+    input.submitApplication = () => {
+      source.bodyText = "Please complete the security check to continue.";
+      return Promise.resolve({
+        outcome: "outcome_uncertain",
+        sendCallId: "send-1",
+        requestsAfterClick,
+        content: `Send ledger: sendCallId=send-1, outcome_uncertain. Network requests the harness observed during the press: ${JSON.stringify(requestsAfterClick)}.`,
+      });
+    };
+    const recorded: Array<{ sendCallId: string; outcome: string }> = [];
+    input.recordSendOutcome = (decision) => {
+      recorded.push({
+        sendCallId: decision.sendCallId,
+        outcome: decision.outcome,
+      });
+      return Promise.resolve({ recorded: true, content: "Recorded outcome" });
+    };
+    const held = scenario === "held by the challenge";
+    const scripted = model([
+      { name: "submit_application", id: "send-1", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-1",
+          outcome: held ? "failed" : "uncertain",
+          evidence: held
+            ? "Submit opened an hCaptcha on the still-open form; no request reached the employer."
+            : "The employer's apply POST returned 502 while a challenge appeared; delivery unclear.",
+        },
+      },
+      {
+        name: "finish",
+        args: {
+          reason: "The hCaptcha on the open form needs the person.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "captcha",
+              instructions:
+                "Solve the security check on the open application, then press Check again.",
+            },
+          ],
+        },
+      },
+    ]);
+    const tools = new Map<string, string>();
+    const result = await runApplyAgent(input, {
+      async chatWithTools(messages, offered, options) {
+        for (const tool of offered)
+          tools.set(tool.function.name, tool.function.description ?? "");
+        return scripted.chatWithTools(messages, offered, options);
+      },
+    });
+
+    // The model is told what a challenge-held press means and that an
+    // employer request with an unclear answer stays uncertain.
+    expect(tools.get("submit_application")).toContain(
+      "A press that only opened a CAPTCHA or other challenge on the still-open form, with no request reaching the employer's site, has not sent the application: record it failed, then solve the challenge or hand it off with onPage: captcha.",
+    );
+    expect(tools.get("record_send_outcome")).toContain(
+      "the application is held behind the challenge and was not sent: record failed with that evidence",
+    );
+    expect(tools.get("record_send_outcome")).toContain(
+      "A request that reached the employer with an unclear result stays uncertain.",
+    );
+    const system = String(
+      vi.mocked(scripted.chatWithTools).mock.calls[0]?.[0][0]?.content,
+    ).replace(/\s+/gu, " ");
+    expect(system).toContain("failed (unsent/challenge-held)");
+    expect(system).not.toContain("challenge alone stays uncertain");
+
+    // The harness records exactly what the model decided and keeps the
+    // captcha handoff on the open form.
+    expect(recorded).toEqual([
+      { sendCallId: "send-1", outcome: held ? "failed" : "uncertain" },
+    ]);
+    expect(result.outcome).toBe("paused");
+    expect(result.finalUrl).toBe(formUrl);
+    expect(result.pauses).toHaveLength(1);
+    expect(result.pauses[0]?.blocker).toMatchObject({
+      code: "security_challenge",
+      requiresPerson: true,
+    });
+  },
+);
+
+// Batch 10 (Chainguard #709, Greenhouse): 21 switch_tab calls while waiting
+// for the emailed code. Waiting belongs on the mailbox tab.
+test("waits for an emailed code on the mailbox tab and switches back to the form once", async () => {
+  const code = "731905";
+  const formUrl = "https://boards.greenhouse.example.test/acme/jobs/9/verify";
+  const mailUrl = "https://mail.google.com/mail/u/0/";
+  const employer = page({
+    url: formUrl,
+    bodyText: "We sent a security code to your email.",
+    controls: [
+      {
+        ...nameControl(),
+        autocomplete: "one-time-code",
+        label: "Security code",
+        value: "",
+      },
+    ],
+  });
+  const source = { ...employer };
+  const formTab = {
+    id: "form",
+    url: formUrl,
+    title: "Verify your email",
+    active: true,
+    primary: true,
+  };
+  source.tabs = [formTab];
+  const input = config(source);
+  const mailTabs = [
+    { ...formTab, active: false },
+    { id: "mail", url: mailUrl, title: "Inbox", active: true, primary: false },
+  ];
+  input.hands.openTab = (url: string) => {
+    Object.assign(source, {
+      url,
+      title: "Inbox",
+      bodyText: "Inbox. No new messages.",
+      controls: [],
+      tabs: mailTabs,
+    });
+    return Promise.resolve({ ok: true as const, url });
+  };
+  const waits: Array<{ ms: number; url: string | null | undefined }> = [];
+  input.hands.wait = (ms: number) => {
+    waits.push({ ms, url: source.url });
+    if (source.url === mailUrl)
+      source.bodyText = `Inbox. Greenhouse: your security code is ${code}.`;
+    return Promise.resolve();
+  };
+  const switchTab = vi.fn(() => {
+    Object.assign(source, employer, { tabs: [formTab] });
+    return Promise.resolve({ ok: true as const, url: formUrl });
+  });
+  input.hands.switchTab = switchTab;
+  input.hands.closeTab = () => Promise.resolve({ ok: true as const, url: formUrl });
+  input.hands.closeAuxiliaryTabs = () => Promise.resolve();
+  const scripted = model([
+    { name: "open_tab", args: { url: mailUrl } },
+    { name: "record_verification_code_lookup", args: { status: "not_found" } },
+    { name: "wait", args: { milliseconds: 8000 } },
+    { name: "record_verification_code_lookup", args: { status: "matched" } },
+    { name: "switch_tab", args: { tabId: "form" } },
+    { name: "type", args: { ref: "c0", text: code } },
+    done,
+  ]);
+  const tools = new Map<string, string>();
+  await runApplyAgent(input, {
+    async chatWithTools(messages, offered, options) {
+      for (const tool of offered)
+        tools.set(tool.function.name, tool.function.description ?? "");
+      return scripted.chatWithTools(messages, offered, options);
+    },
+  });
+
+  const calls = vi.mocked(scripted.chatWithTools).mock.calls;
+  const system = String(calls[0]?.[0][0]?.content).replace(/\s+/gu, " ");
+  expect(system).toContain(
+    "For emailed codes, open_tab to signed-in Gmail, stay there (wait 5–10s, recheck) until it arrives, call record_verification_code_lookup, switch_tab back once to type it, close_tab.",
+  );
+  expect(tools.get("wait")).toContain(
+    "While an emailed verification code has not arrived yet, stay on the mailbox tab and wait 5000 to 10000 between inbox checks instead of switching back and forth between tabs.",
+  );
+  expect(tools.get("record_verification_code_lookup")).toContain(
+    "When the email has not arrived yet, stay on this mailbox tab: wait 5000 to 10000 and check the inbox again",
+  );
+  const toolResults = (calls.at(-1)?.[0] ?? [])
+    .filter((message) => message.role === "tool")
+    .map((message) => String(message.content));
+  expect(toolResults[1]).toContain(
+    "The code has not arrived in this mailbox yet: stay on this tab, wait 5000 to 10000 and check the inbox again; switch back to the form only to type the code.",
+  );
+  expect(toolResults[3]).toContain(
+    "switch_tab to the form to type the code, then close_tab this mailbox.",
+  );
+  // The open_tab result names every task tab with its id and title.
+  const opened = (calls[1]?.[0] ?? [])
+    .filter((message) => message.role === "tool")
+    .map((message) => String(message.content));
+  expect(opened[0]).toContain('"id":"mail"');
+  expect(opened[0]).toContain('"title":"Inbox"');
+  expect(opened[0]).toContain('"title":"Verify your email"');
+  // The wait ran on the mailbox, and the form was reached with one switch.
+  expect(waits).toEqual([{ ms: 8000, url: mailUrl }]);
+  expect(switchTab).toHaveBeenCalledOnce();
 });

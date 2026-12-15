@@ -166,7 +166,7 @@ export function createVerificationLookupTrace(
         function: {
           name: "record_verification_code_lookup",
           description:
-            "After attempting to find an emailed verification code, record matched, not_found, or error while still on the mailbox tab. Pass only the status.",
+            "After attempting to find an emailed verification code, record matched, not_found, or error while still on the mailbox tab. Pass only the status. When the email has not arrived yet, stay on this mailbox tab: wait 5000 to 10000 and check the inbox again (use the mailbox's own refresh control if the list did not update) rather than switching back to the form between checks. switch_tab to the form once you have the code, then close_tab the mailbox.",
           parameters: {
             type: "object",
             properties: {
@@ -195,7 +195,12 @@ export function createVerificationLookupTrace(
         attempt.startedAt = performance.now();
         return Promise.resolve({
           kind: "ok",
-          content: "Recorded the lookup status.",
+          content:
+            parsed.data.status === "not_found"
+              ? "Recorded the lookup status. The code has not arrived in this mailbox yet: stay on this tab, wait 5000 to 10000 and check the inbox again; switch back to the form only to type the code."
+              : parsed.data.status === "matched"
+                ? "Recorded the lookup status. switch_tab to the form to type the code, then close_tab this mailbox."
+                : "Recorded the lookup status.",
         });
       },
     } satisfies AgentLoopTool,

@@ -426,16 +426,16 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("preferences.compensation.taxBasis");
       // No invented net-to-gross multiplier: a missing basis is asked once.
       expect(prompt).not.toMatch(/1\.35|1\.55|net-to-gross/u);
-      expect(prompt).toContain(
-        "never convert net↔gross (none saved on that basis -> ask once)",
-      );
+      expect(prompt).toContain("net↔gross per saved rule, else ask once");
+      expect(prompt).not.toContain("never convert net↔gross");
       expect(prompt).toContain(
         "Ask required current/past pay and equity unless saved.",
       );
       const task = createApplyUserPrompt(taskConfig(mode));
       expect(task).toContain(
-        "Pay: never convert net to gross or gross to net with an estimated multiplier. When no saved figure matches the field's tax basis, ask once. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
+        "Pay: the person's saved answers, standing facts and task guidance come first. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
       );
+      expect(task).not.toContain("never convert net to gross");
       expect(prompt).toContain("midpoint");
     });
 
@@ -608,12 +608,14 @@ describe("createApplySystemPrompt", () => {
 
     it("checks uncertain sends, reuses the same intent for email verification and respects the saved send choice", () => {
       expect(prompt).toContain(
-        "Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox/challenge alone stays uncertain)",
+        "Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox alone stays uncertain)",
       );
+      expect(prompt).toContain("failed (unsent/challenge-held)");
+      expect(prompt).not.toContain("challenge alone stays uncertain");
       expect(prompt).toContain("for this posting");
       expect(prompt).toContain("record_send_outcome by sendCallId");
       expect(prompt).toContain(
-        "For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done",
+        "For emailed codes, open_tab to signed-in Gmail, stay there (wait 5–10s, recheck) until it arrives, call record_verification_code_lookup, switch_tab back once to type it, close_tab.",
       );
       expect(prompt).toContain(
         "clicking/submitting that code form continues that sendCallId",
