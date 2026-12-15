@@ -981,7 +981,15 @@ export function applicationModelFactsMessages(
     unrelatedHistorySummary: history.unrelatedHistorySummary,
     savedAnswers: applicationSavedAnswers(applicationAnswers),
   };
+  const relevantFingerprint = serializeApplicationData({
+    alreadySentToEmployer: history.alreadySentToEmployer,
+    unresolvedPriorSends: history.unresolvedPriorSends,
+    currentApplication: history.currentApplication,
+    sameEmployerHistory: history.sameEmployerHistory,
+    openNeedsYouQuestions: openNeedsYouQuestions ?? null,
+  });
   return {
+    relevantFingerprint,
     owner:
       'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer). Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence, including an explicit rule in standingFacts that covers this case. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. label says what each fact is; scope, when present, says where it holds, so use the fact only within that scope. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection. Within a passage focused on one employer, name it once naturally rather than repeating it on every sentence; whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
       serializeApplicationData(ownerFacts),

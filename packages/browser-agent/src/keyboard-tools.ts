@@ -76,6 +76,7 @@ export function createKeyboardTools(
     before: ApplyFormObservation,
     typedNonEmpty: boolean | undefined,
   ) => void,
+  currentObservation?: () => ApplyFormObservation | null,
 ): AgentLoopTool[] {
   return KEYBOARD_TOOL_DEFINITIONS.map((definition) => ({
     definition,
@@ -113,7 +114,7 @@ export function createKeyboardTools(
         targetRef = ref;
         typedQuery = text;
         typedReplace = replace !== false;
-        beforeObs = await observe();
+        beforeObs = currentObservation?.() ?? (await observe());
         const role = beforeObs.controls.find(
           (c) => c.ref === ref,
         )?.credentialRole;
@@ -138,7 +139,7 @@ export function createKeyboardTools(
         if (!hands.pressKey)
           throw new Error("This browser has no key-press mechanic.");
         const { ref, key } = parsed.data;
-        beforeObs = await observe();
+        beforeObs = currentObservation?.() ?? (await observe());
         const focused = beforeObs.controls.filter(
           (c) => c.interaction?.focused,
         );

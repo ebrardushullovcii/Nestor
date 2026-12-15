@@ -514,6 +514,18 @@ describe("createApplySystemPrompt", () => {
       expect(task).toContain(
         "The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier.",
       );
+      // Opus R2 P2 #2 (Atlas Technica #734): keep period, tax basis (gross > net),
+      // and currency conversion consistent without prescribing a hardcoded multiplier.
+      expect(task).toContain(
+        "When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency (convert between currencies like EUR and USD rather than keeping the same number under a different currency symbol) consistent, and explain the conversion clearly in groundedIn.",
+      );
+      // Dense-form efficiency guidance lives in the task message (0 bytes added to system prompt).
+      expect(task).toContain(
+        "The page view already lists every visible control across the full length of the document, including fields below the current viewport (inViewport: false)",
+      );
+      expect(task).toContain(
+        "do not call observe immediately after a tool that already returned the fresh page view.",
+      );
       expect(task).toContain(
         "Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
       );

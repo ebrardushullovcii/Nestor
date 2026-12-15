@@ -354,7 +354,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "scroll",
         description:
-          "Move the page, for content that only loads or appears when you scroll.",
+          "Move the page only for content that genuinely lazy-loads on scroll, or to bring a visual challenge or unreadable area into view for screenshot or pointer. Observed fields below the viewport are already listed and directly reachable by fill_fields and inspect_pickers without scrolling.",
         parameters: {
           type: "object",
           properties: {

@@ -45,9 +45,11 @@ import { watchPageSelfLimits } from "./self-limit-page";
 const IDLE_MS = 5_000;
 /** A list unchanged this long, and not loading, has finished drawing. */
 const STABLE_MS = 700;
+/** Static local pickers with visible choices and zero network traffic settle faster. */
+const STATIC_PICKER_STABLE_MS = 250;
 /** An empty picker may still be waiting to start its initial lookup. */
 const EMPTY_PICKER_GRACE_MS = 1_200;
-const POLL_MS = 150;
+const POLL_MS = 60;
 /** Names a list found beside its control, so later reads find the same one. */
 const LIST_MARK = "data-nestor-option-list";
 
@@ -598,6 +600,7 @@ export async function inspectPagePicker(
       }
       signal?.throwIfAborted();
       openContext = await capturePickerOpenContext(scope);
+      const openedAt = Date.now();
       await openCustomList(scope, locator, before, signal);
       signal?.throwIfAborted();
       const initialList = await boundList(scope, locator, before, true);
@@ -626,6 +629,7 @@ export async function inspectPagePicker(
         requests,
         undefined,
         signal,
+        openedAt,
       );
       const failure = requests.lookupFailure();
       if (failure) throw new Error(`The picker lookup failed: ${failure}`);
@@ -2768,6 +2772,7 @@ async function settle(
   requests: ControlRequests,
   report: ListReport = () => undefined,
   signal?: AbortSignal,
+  openedAt?: number,
 ): Promise<
   | { kind: "found"; list: Locator; text: string }
   | { kind: "settled"; list: Locator; state: ListState }
@@ -2807,7 +2812,15 @@ async function settle(
         (option) => normalizeOptionLabel(option) === wanted,
       );
       if (text && state.visible) return { kind: "found", list, text };
-      if (state.visible && !busy && stableFor >= STABLE_MS) {
+      const activity = requests.activity();
+      const staticListReady =
+        wanted === null &&
+        !searched &&
+        state.options.length > 0 &&
+        !activity.pending &&
+        (openedAt === undefined || activity.lastAt < openedAt) &&
+        stableFor >= STATIC_PICKER_STABLE_MS;
+      if (state.visible && !busy && (stableFor >= STABLE_MS || staticListReady)) {
         if (wanted === null && !searched) {
           // Visible choices can settle while unrelated requests in the same
           // frame are still active. Give empty lists time to populate.
@@ -3435,7 +3448,12 @@ async function chooseFromList(
           report,
           signal,
         );
-      } else if (first.kind === "unsettled" || first.kind === "unbound") {
+      } else if (
+        first.kind === "unsettled" ||
+        (first.kind === "unbound" &&
+          (requests.activity().pending ||
+            requests.activity().lastAt >= searchStartedAt))
+      ) {
         first = await settle(
           scope,
           locator,

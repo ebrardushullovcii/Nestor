@@ -63,6 +63,8 @@ export interface ApplyExecutorDeps {
   seenObservation?: ApplyFormObservation;
   /** True only when `seenObservation` came from an immediately preceding `observe()` with no intervening browser work. */
   reuseSeenObservation?: boolean;
+  /** When true (inside a multi-field fill_fields batch), skip the post-write full-page observe() for succeeded non-lookup field writes; caller flushes one observe() after the batch. */
+  deferObserve?: boolean;
   config: ApplyAgentConfig;
   now: () => Date;
   guardState: ApplyGuardState;
@@ -86,6 +88,8 @@ export type ApplyExecutionOutcome =
       stateNote?: string;
       valueReadability?: ApplyControlValueReadability;
       observation: ApplyFormObservation;
+      /** True when the post-write full-page observe() was deferred for batch flushing. */
+      observationDeferred?: boolean;
     }
   | {
       kind: "attached";
@@ -932,7 +936,40 @@ export async function executeApplyProposal(
               )
             : await config.hands.chooseOption(proposal.ref, value)
           : await config.hands.setToggle(proposal.ref, proposal.checked);
-    const after = await config.hands.observe();
+    const selectConfirmedFromState = (res: ApplyWriteResult): boolean => {
+      if (!res.ok) return false;
+      const cs = res.controlState;
+      if (!cs) return true;
+      if (cs.present === false) return false;
+      if (
+        cs.valueReadability === "opaque" ||
+        cs.valueReadability === "unreadable"
+      )
+        return true;
+      return Boolean(
+        cs.selectedOptions?.some((option) => option.trim()) ||
+          cs.selectedItems?.some((item) => item.trim()) ||
+          (cs.value !== undefined && cs.value.trim().length > 0),
+      );
+    };
+    const canDeferObserve = Boolean(
+      deps.deferObserve &&
+        result.ok &&
+        !isVerificationInput &&
+        result.controlState?.present !== false &&
+        control.nativePhoneCountry === undefined &&
+        !(
+          proposal.tool === "type" &&
+          (control.kind === "combobox" ||
+            control.selectedItems !== undefined ||
+            result.optionList !== undefined ||
+            result.controlState?.selectedItems !== undefined)
+        ) &&
+        !(proposal.tool === "select" && !selectConfirmedFromState(result)),
+    );
+    const after = canDeferObserve
+      ? observation
+      : await config.hands.observe();
     const factOptions = {
       query:
         proposal.tool === "type" || proposal.tool === "select"
@@ -959,9 +996,9 @@ export async function executeApplyProposal(
         ),
         observation: after,
       };
-    const observedControl = after.controls.find(
-      (entry) => entry.ref === proposal.ref,
-    );
+    const observedControl = canDeferObserve
+      ? undefined
+      : after.controls.find((entry) => entry.ref === proposal.ref);
     const valueReadability = observedControl
       ? observedControl.valueReadability
       : result.controlState?.valueReadability;
@@ -1004,6 +1041,7 @@ export async function executeApplyProposal(
     if (
       proposal.tool === "type" &&
       proposal.text.trim() &&
+      !canDeferObserve &&
       !observedControl &&
       (control.selectedItems !== undefined ||
         result.controlState?.selectedItems !== undefined) &&
@@ -1026,13 +1064,16 @@ export async function executeApplyProposal(
     const source = citedId ? citedStoredSource(config, citedId) : null;
     const sourceId = proposal.storedFactId ??
       (source && reference ? reference : `chosen.${control.ref}`);
-    if (proposal.tool === "set_checkbox" && observedControl) {
+    const checkedNow = observedControl
+      ? observedControl.checked
+      : result.controlState?.checked;
+    if (proposal.tool === "set_checkbox" && checkedNow !== undefined) {
       value =
         control.kind === "radio"
-          ? observedControl.checked
+          ? checkedNow
             ? control.label || control.value
             : ""
-          : observedControl.checked
+          : checkedNow
             ? "Yes"
             : "No";
     }
@@ -1064,7 +1105,13 @@ export async function executeApplyProposal(
     };
     return {
       kind: "filled",
-      stateNote: writeFacts(result, after, proposal.ref, false, factOptions),
+      stateNote: writeFacts(
+        result,
+        canDeferObserve ? undefined : after,
+        proposal.ref,
+        false,
+        factOptions,
+      ),
       ...(valueReadability === "opaque" || valueReadability === "unreadable"
         ? { valueReadability }
         : {}),
@@ -1077,6 +1124,7 @@ export async function executeApplyProposal(
         at,
       },
       observation: after,
+      ...(canDeferObserve ? { observationDeferred: true } : {}),
     };
   }
   let pressNote = "";

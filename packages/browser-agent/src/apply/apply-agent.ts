@@ -584,6 +584,40 @@ async function runApplyAgentPrivate(
         : []),
     ];
   };
+  const observationIdentityCache = new WeakMap<
+    ApplyFormObservation,
+    {
+      byControl: Map<ApplyFormControl, string[]>;
+      ownersByIdentity: Map<string, Set<string>>;
+    }
+  >();
+  const getObservationIdentities = (observation: ApplyFormObservation) => {
+    let cached = observationIdentityCache.get(observation);
+    if (cached) return cached;
+    const byControl = new Map<ApplyFormControl, string[]>();
+    const ownersByIdentity = new Map<string, Set<string>>();
+    for (const [index, candidate] of observation.controls.entries()) {
+      const ids = identitiesFor(candidate);
+      byControl.set(candidate, ids);
+      const bucket =
+        candidate.choiceGroupKey &&
+        (candidate.kind === "radio" ||
+          candidate.answerControlType === "multi_choice")
+          ? `group:${candidate.kind}:${candidate.choiceGroupKey}`
+          : `ctrl:${index}`;
+      for (const identity of ids) {
+        let owners = ownersByIdentity.get(identity);
+        if (!owners) {
+          owners = new Set<string>();
+          ownersByIdentity.set(identity, owners);
+        }
+        owners.add(bucket);
+      }
+    }
+    cached = { byControl, ownersByIdentity };
+    observationIdentityCache.set(observation, cached);
+    return cached;
+  };
   const fieldKeyFor = (
     observation: ApplyFormObservation,
     control: ApplyFormControl,
@@ -593,22 +627,11 @@ async function runApplyAgentPrivate(
       !!reviewLabel(control) && !missingChoiceQuestion(control);
     const prior = refFieldKeys.get(refKey);
     if (!hasQuestion && prior) return prior;
-    const sameChoiceGroup = (peer: ApplyFormControl) =>
-      !!control.choiceGroupKey &&
-      peer.kind === control.kind &&
-      peer.choiceGroupKey === control.choiceGroupKey &&
-      (control.kind === "radio" ||
-        control.answerControlType === "multi_choice");
-    const identities = identitiesFor(control)
-      .filter(
-        (identity) =>
-          !observation.controls.some(
-            (peer) =>
-              peer !== control &&
-              !sameChoiceGroup(peer) &&
-              identitiesFor(peer).includes(identity),
-          ),
-      )
+    const { byControl, ownersByIdentity } =
+      getObservationIdentities(observation);
+    const rawIdentities = byControl.get(control) ?? identitiesFor(control);
+    const identities = rawIdentities
+      .filter((identity) => (ownersByIdentity.get(identity)?.size ?? 0) <= 1)
       .map((identity) => `${screenKey(observation)}|${identity}`);
     const matched = identities
       .map((identity) => fieldKeys.get(identity))
@@ -2899,6 +2922,19 @@ async function runApplyAgentPrivate(
     note(result.content);
     return null;
   };
+  type DeferredFillRecord = {
+    before: ApplyFormObservation;
+    proposal: Extract<
+      ApplyProposal,
+      { tool: "type" | "select" | "set_checkbox" }
+    >;
+    ref: string;
+    entry: ApplyAgentResult["filled"][number];
+    control?: ApplyFormControl | undefined;
+    valueReadability?: ApplyFormControl["valueReadability"] | undefined;
+    stateNote?: string | undefined;
+    activeAuxId?: string | undefined;
+  };
   const runProposal = async (
     proposal: ApplyProposal,
     callId: string = randomUUID(),
@@ -2906,6 +2942,7 @@ async function runApplyAgentPrivate(
     onUploadAttempt?: (attempt: UploadAttemptRecord) => void,
     toolContext?: { signal?: AbortSignal; onProgress?: () => void },
     reuseSeenObservation = false,
+    onDeferredFill?: (record: DeferredFillRecord) => void,
   ): Promise<AgentLoopToolOutcome> => {
     const proposalSignal = toolContext?.signal
       ? AbortSignal.any([signal, toolContext.signal])
@@ -3195,6 +3232,7 @@ async function runApplyAgentPrivate(
       storeContextPart,
       seenObservation: before,
       ...(reuseSeenObservation ? { reuseSeenObservation: true } : {}),
+      ...(onDeferredFill ? { deferObserve: true } : {}),
       ...(toolContext?.onProgress
         ? { onProgress: toolContext.onProgress }
         : {}),
@@ -3265,6 +3303,7 @@ async function runApplyAgentPrivate(
       const { sendCallId, requests } = outcome.openSendPress;
       saveAfterPress(sendCallId, "click", requests, outcome.observation);
     }
+    let deferredFill = false;
     let content: string;
     switch (outcome.kind) {
       case "filled": {
@@ -3282,9 +3321,12 @@ async function runApplyAgentPrivate(
           ? fieldKeyFor(before, control)
           : outcome.filled.ref;
         const entry = { ...outcome.filled, fieldKey };
-        const afterControl = outcome.observation.controls.find(
-          (c) => c.ref === entry.ref,
+        const isDeferred = Boolean(
+          outcome.observationDeferred && onDeferredFill,
         );
+        const afterControl = isDeferred
+          ? undefined
+          : outcome.observation.controls.find((c) => c.ref === entry.ref);
         const searchQueryOnly =
           proposal.tool === "type" &&
           !!proposal.text.trim() &&
@@ -3304,9 +3346,28 @@ async function runApplyAgentPrivate(
               outcome.valueReadability === "unreadable",
           });
         }
-        // The write supplies provenance. The ensuing observation can still
-        // reflect a different value if the site changed or cleared the field.
-        observe(outcome.observation);
+        if (
+          isDeferred &&
+          (proposal.tool === "type" ||
+            proposal.tool === "select" ||
+            proposal.tool === "set_checkbox")
+        ) {
+          deferredFill = true;
+          onDeferredFill!({
+            before,
+            proposal,
+            ref: entry.ref,
+            entry,
+            control,
+            valueReadability: outcome.valueReadability,
+            stateNote: outcome.stateNote,
+            activeAuxId: activeAux?.id,
+          });
+        } else {
+          // The write supplies provenance. The ensuing observation can still
+          // reflect a different value if the site changed or cleared the field.
+          observe(outcome.observation);
+        }
         const requestedValue =
           proposal.tool === "type"
             ? proposal.text
@@ -4392,6 +4453,7 @@ async function runApplyAgentPrivate(
       }
     }
     if (
+      !deferredFill &&
       (proposal.tool === "type" ||
         proposal.tool === "select" ||
         proposal.tool === "set_checkbox") &&
@@ -4456,6 +4518,7 @@ async function runApplyAgentPrivate(
       );
     }
     if (
+      !deferredFill &&
       (proposal.tool === "type" ||
         proposal.tool === "select" ||
         proposal.tool === "set_checkbox" ||
@@ -4472,7 +4535,7 @@ async function runApplyAgentPrivate(
         });
       }
     }
-    saveProgress(page ?? outcome.observation);
+    if (!deferredFill) saveProgress(page ?? outcome.observation);
     const selectResult = readLatestSelectResult();
     const nonStructuralOptionMiss =
       proposal.tool === "select" &&
@@ -4561,6 +4624,7 @@ async function runApplyAgentPrivate(
     (after, ref, before, typedNonEmpty) => {
       recordInteractionWrites(before, after, ref, typedNonEmpty);
     },
+    () => page,
   );
   const domainTools: AgentLoopTool[] = getApplyToolDefinitions().map(
     (definition) => ({
@@ -4750,9 +4814,134 @@ async function runApplyAgentPrivate(
           return skipped;
         };
         let pageFresh = false;
+        type PendingDeferredEntry = DeferredFillRecord & {
+          entryNumber: number;
+          lineIndex: number;
+          plannedRef?: string;
+        };
+        const deferredFills: PendingDeferredEntry[] = [];
+        const deferredRefs = new Set<string>();
+        const flushDeferredFills = async (
+          alreadyObserved?: ApplyFormObservation | null,
+        ): Promise<void> => {
+          if (deferredFills.length === 0) return;
+          const batch = deferredFills.splice(0, deferredFills.length);
+          deferredRefs.clear();
+          const fresh = alreadyObserved ?? (await readPage());
+          pageFresh = Boolean(page);
+          for (const item of batch) {
+            recordAgentControlWrite(item.before, fresh, item.ref, {
+              requireChange: false,
+              fromClick: false,
+            });
+            const afterControl = fresh.controls.find(
+              (c) => c.ref === item.ref,
+            );
+            const finalReadability = afterControl
+              ? afterControl.valueReadability
+              : item.valueReadability;
+            const redrawnNote =
+              item.plannedRef && item.plannedRef !== item.ref
+                ? ` (planned as ${item.plannedRef}; the page redrew that field)`
+                : "";
+            const selectReverted =
+              item.proposal.tool === "select" &&
+              Boolean(afterControl) &&
+              !afterControl!.answered &&
+              finalReadability !== "opaque" &&
+              finalReadability !== "unreadable";
+            const selectRevertedReason =
+              selectReverted && item.proposal.tool === "select"
+                ? `The picker did not keep "${item.proposal.option}" selected.`
+                : undefined;
+            if (isTrackedFormPage(item.before)) {
+              interactionLoops.recordControlAttempt({
+                beforeScreen: tabScreenKey(item.before),
+                afterScreen: tabScreenKey(fresh),
+                tool: item.proposal.tool,
+                before: item.before,
+                after: isTrackedFormPage(fresh) ? fresh : null,
+                ref: item.ref,
+                label: item.control?.label,
+                refused: selectReverted,
+                ...(selectRevertedReason
+                  ? { reason: selectRevertedReason }
+                  : {}),
+              });
+            }
+            if (selectReverted && selectRevertedReason) {
+              markFailed(item.entryNumber);
+              lines[item.lineIndex] =
+                `${item.entryNumber}. select ${item.ref}${redrawnNote}: ${selectRevertedReason}`;
+              continue;
+            }
+            if (!afterControl) continue;
+            const requestedValue =
+              item.proposal.tool === "type"
+                ? item.proposal.text
+                : item.proposal.tool === "select"
+                  ? item.proposal.option
+                  : undefined;
+            const observedValue =
+              item.proposal.tool === "type"
+                ? afterControl.value
+                : item.proposal.tool === "select"
+                  ? afterControl.selectedOptionLabel.trim() ||
+                    afterControl.value
+                  : undefined;
+            const valueChanged =
+              observedValue !== undefined &&
+              finalReadability !== "opaque" &&
+              finalReadability !== "unreadable" &&
+              observedValue !== item.entry.answer.value;
+            const unchangedFp = controlValueFingerprint(afterControl);
+            const unchanged =
+              requestedValue !== undefined &&
+              unchangedFp !== "" &&
+              item.control !== undefined &&
+              controlValueFingerprint(item.control) === unchangedFp;
+            if (valueChanged || unchanged) {
+              const displayValue = observedValue ?? item.entry.answer.value;
+              const requested =
+                requestedValue !== undefined && requestedValue !== displayValue
+                  ? ` (requested ${JSON.stringify(requestedValue)})`
+                  : "";
+              const unchangedNote = unchanged
+                ? " The field showed this same value before the write; the write did not change it."
+                : "";
+              const sourceSuffix =
+                item.entry.answer.sourceKind === "answer_library" ||
+                item.entry.answer.sourceKind === "profile"
+                  ? ` Source recorded: ${item.entry.answer.sourceId}.`
+                  : "";
+              const body =
+                item.activeAuxId &&
+                !isTrackedEmployerAuxTab(item.before, item.activeAuxId)
+                  ? !displayValue.trim() && requestedValue?.trim()
+                    ? "Updated the auxiliary tab field; the field is now empty."
+                    : unchanged
+                      ? "Updated the auxiliary tab field; the field value did not change."
+                      : "Updated the auxiliary tab field."
+                  : !displayValue.trim() && requestedValue?.trim()
+                    ? `${item.entry.label} is now empty (requested ${JSON.stringify(requestedValue)}).${item.stateNote ?? ""}${sourceSuffix}`
+                    : `${item.entry.label} now holds ${JSON.stringify(displayValue)}${requested}.${unchangedNote}${item.stateNote ?? ""}${sourceSuffix}`;
+              lines[item.lineIndex] =
+                `${item.entryNumber}. ${item.proposal.tool} ${item.ref}${redrawnNote}: ${body}`;
+            }
+          }
+          saveProgress(fresh);
+        };
         for (const [index, entry] of steps.entries()) {
           let step = entry;
           context.signal?.throwIfAborted();
+          const stepRef = "ref" in step ? step.ref : undefined;
+          const needsFreshBeforeStep =
+            step.tool === "upload" ||
+            step.tool === "click" ||
+            (stepRef !== undefined && deferredRefs.has(stepRef));
+          if (needsFreshBeforeStep && deferredFills.length > 0) {
+            await flushDeferredFills();
+          }
           // Continue/Next only follows a batch whose every entry went through,
           // the same rule a failed upload already applies.
           if (
@@ -4778,6 +4967,7 @@ async function runApplyAgentPrivate(
             planned.has(step.ref) &&
             !refs(page).has(step.ref)
           ) {
+            await flushDeferredFills();
             const reason = `planned ref ${step.ref} is stale or missing; observe again`;
             lines.push(
               ...notAttempted(index, reason),
@@ -4801,6 +4991,22 @@ async function runApplyAgentPrivate(
                     stepUploadAttempt = attempt;
                   }
                 : undefined;
+            const isPrivateTab = Boolean(
+              page &&
+                auxiliaryTab(page) &&
+                isPrivateAuxTab(page, auxiliaryTab(page)!.id),
+            );
+            const canDeferStep =
+              !isPrivateTab &&
+              (step.tool === "type" ||
+                step.tool === "select" ||
+                step.tool === "set_checkbox");
+            let deferredRecord: DeferredFillRecord | null = null;
+            const captureDeferred = canDeferStep
+              ? (record: DeferredFillRecord) => {
+                  deferredRecord = record;
+                }
+              : undefined;
             let result = await runProposal(
               step,
               `${batchCallId}:${index}`,
@@ -4808,8 +5014,12 @@ async function runApplyAgentPrivate(
               captureUpload,
               context,
               pageFresh,
+              captureDeferred,
             );
             pageFresh = Boolean(page);
+            if (!deferredRecord && deferredFills.length > 0) {
+              await flushDeferredFills(page);
+            }
             let uploadSiteRejected =
               step.tool === "upload" &&
               isObservedUploadRejection(stepUploadAttempt);
@@ -4828,6 +5038,7 @@ async function runApplyAgentPrivate(
             if (after) {
               step = { ...step, ref: after } as ApplyProposal;
               stepUploadAttempt = null;
+              deferredRecord = null;
               result = await runProposal(
                 step,
                 `${batchCallId}:${index}`,
@@ -4835,13 +5046,18 @@ async function runApplyAgentPrivate(
                 captureUpload,
                 context,
                 pageFresh,
+                captureDeferred,
               );
               pageFresh = Boolean(page);
+              if (!deferredRecord && deferredFills.length > 0) {
+                await flushDeferredFills(page);
+              }
               uploadSiteRejected =
                 step.tool === "upload" &&
                 isObservedUploadRejection(stepUploadAttempt);
             }
             if (result.kind !== "ok") {
+              await flushDeferredFills();
               const remaining = notAttempted(
                 index + 1,
                 `the ${step.tool} operation ended the run`,
@@ -4859,10 +5075,43 @@ async function runApplyAgentPrivate(
               return result;
             }
             const ref = "ref" in step ? step.ref : undefined;
+            if (
+              result.status === "failed" &&
+              ref &&
+              planned.has(ref) &&
+              !refs(page).has(ref) &&
+              step.tool !== "upload"
+            ) {
+              const reason = `planned ref ${ref} is stale or missing; observe again`;
+              lines.push(
+                ...notAttempted(index, reason),
+                ...finishNotHonored(
+                  `entry ${index + 1}'s field is no longer on the page.`,
+                ),
+              );
+              traceOurs("browser-agent/fill_fields", "blocked", reason);
+              return {
+                kind: "ok",
+                status: "failed",
+                content: `${lines.join("\n")}\n\n${page ? describeView(page) : "Page unavailable."}`,
+                progress: index > 0,
+              };
+            }
             if (result.status === "failed") markFailed(index + 1);
+            const lineIndex = lines.length;
             lines.push(
               `${index + 1}. ${step.tool}${ref ? ` ${ref}` : ""}${plannedRef && ref && plannedRef !== ref ? ` (planned as ${plannedRef}; the page redrew that field)` : ""}: ${result.content}`,
             );
+            if (deferredRecord) {
+              const recorded: DeferredFillRecord = deferredRecord;
+              deferredFills.push({
+                ...recorded,
+                entryNumber: index + 1,
+                lineIndex,
+                ...(plannedRef ? { plannedRef } : {}),
+              });
+              deferredRefs.add(recorded.ref);
+            }
             if (
               step.tool === "upload" &&
               (uploadSiteRejected || result.status === "failed")
@@ -4896,6 +5145,7 @@ async function runApplyAgentPrivate(
             try {
               await readPage();
               pageFresh = Boolean(page);
+              await flushDeferredFills(page);
             } catch (readError) {
               pageFresh = false;
               const reason = describeBrowserError(
@@ -4923,6 +5173,7 @@ async function runApplyAgentPrivate(
             }
           }
         }
+        await flushDeferredFills();
         const newValidationErrors = [
           ...(page?.validationErrors.filter(
             (error) => !plannedPage?.validationErrors.includes(error),
@@ -5451,24 +5702,37 @@ async function runApplyAgentPrivate(
     priorOriginFailedSends = countPriorOriginFailedSends(
       snapshot?.priorSiteSendOutcomes ?? openingSends,
     );
-    const applicationFactsForTurn = () => {
-      const outcomes = snapshot?.priorSiteSendOutcomes;
-      // Link validation must see exactly the questions shown on this turn.
-      // An empty list means the other forms no longer need those answers.
-      runConfig.openNeedsYouQuestions =
-        snapshot?.openNeedsYouQuestions ?? input.openNeedsYouQuestions;
+    const applicationFactsForTurn = (
+      currentSnapshot = snapshot,
+      currentFormUrl = formUrl,
+    ) => {
+      const outcomes = currentSnapshot?.priorSiteSendOutcomes;
+      const openQuestions =
+        currentSnapshot?.openNeedsYouQuestions ?? input.openNeedsYouQuestions;
       const facts = applicationModelFactsMessages(
-        snapshot
-          ? { ...openingSources, history: snapshot.history }
+        currentSnapshot
+          ? { ...openingSources, history: currentSnapshot.history }
           : openingSources,
         payDisclosed,
         runConfig.application.applicationRecordId,
-        runConfig.openNeedsYouQuestions,
+        openQuestions,
         runConfig.application.startingUrl,
-        formUrl,
+        currentFormUrl,
+      );
+      const priorSiteSends = priorSiteSendMessages(
+        outcomes?.length ? { origin, outcomes } : undefined,
       );
       const completeHistoryEnd = facts.completeHistory.at(-1);
       return {
+        openQuestions,
+        // Ignore unrelated-employer updates from concurrent workers so the
+        // provider KV prefix cache stays intact when nothing relevant to this
+        // employer, posting, origin, form URL, or open questions changed.
+        relevantFingerprint: JSON.stringify([
+          facts.relevantFingerprint,
+          priorSiteSends,
+          currentFormUrl ?? null,
+        ]),
         stableLeadBreakpoints: [
           facts.owner,
           ...(completeHistoryEnd ? [completeHistoryEnd] : []),
@@ -5480,13 +5744,12 @@ async function runApplyAgentPrivate(
           ...(facts.savedAnswers ? [facts.savedAnswers] : []),
           ...(facts.partialHistory ? [facts.partialHistory] : []),
           facts.job,
-          ...priorSiteSendMessages(
-            outcomes?.length ? { origin, outcomes } : undefined,
-          ),
+          ...priorSiteSends,
         ].map((content) => ({ role: "user" as const, content })),
       };
     };
     const openingFacts = applicationFactsForTurn();
+    runConfig.openNeedsYouQuestions = openingFacts.openQuestions;
     let turnFacts = openingFacts;
     const answerSnapshot = () =>
       applicationSavedAnswers(runConfig.sources.reusableAnswers);
@@ -5570,13 +5833,17 @@ async function runApplyAgentPrivate(
           if (next !== snapshot || formUrl !== url) {
             snapshot = next;
             formUrl = url;
-            const fresh = applicationFactsForTurn();
-            // Answer deltas use message offsets. Rebase them if history grew
-            // a block or a site gained its first receipt.
-            const shift = fresh.messages.length - turnFacts.messages.length;
-            for (const update of answerUpdates) update.after += shift;
-            historyLength += shift;
-            turnFacts = fresh;
+            const fresh = applicationFactsForTurn(next, url);
+            if (fresh.relevantFingerprint !== turnFacts.relevantFingerprint) {
+              // Link validation must see exactly the questions shown on this turn.
+              runConfig.openNeedsYouQuestions = fresh.openQuestions;
+              // Answer deltas use message offsets. Rebase them if history grew
+              // a block or a site gained its first receipt.
+              const shift = fresh.messages.length - turnFacts.messages.length;
+              for (const update of answerUpdates) update.after += shift;
+              historyLength += shift;
+              turnFacts = fresh;
+            }
           }
         }
         return null;

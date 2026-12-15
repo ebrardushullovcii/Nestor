@@ -64,7 +64,10 @@ import {
   setPresentToggle,
 } from "./present-control";
 import { controlResultState } from "./control-result-state";
-import { replaceFieldText } from "./replace-field-text";
+import {
+  inspectAndReplacePlainFieldText,
+  replaceFieldText,
+} from "./replace-field-text";
 import { typeFieldKeys } from "./type-field-keys";
 import type {
   ApplyBlockedAttempt,
@@ -3659,41 +3662,15 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
       try {
-        const metadata = await evaluatePresent(
-          locator,
-          (element) => {
-            const input = element instanceof HTMLInputElement ? element : null;
-            return {
-              autocomplete: input?.autocomplete ?? "",
-              name: input?.name ?? "",
-              id: element.id,
-              label:
-                input?.labels?.[0]?.textContent ??
-                element.getAttribute("aria-label") ??
-                "",
-              placeholder: input?.placeholder ?? "",
-              lookup:
-                element.getAttribute("role") === "combobox" ||
-                ["list", "both", "inline"].includes(
-                  element.getAttribute("aria-autocomplete") ?? "",
-                ) ||
-                ["listbox", "true"].includes(
-                  element.getAttribute("aria-haspopup") ?? "",
-                ) ||
-                element.hasAttribute("aria-controls") ||
-                element.hasAttribute("aria-owns"),
-            };
-          },
-          undefined,
-        );
+        const prepared = await inspectAndReplacePlainFieldText(locator, value);
         if (
-          isVerificationCodeControl(metadata) ||
+          isVerificationCodeControl(prepared.metadata) ||
           wasObservedInPrivateMailbox(value)
         ) {
           rememberVerificationSecret(value, ref);
           setVerificationTracePage(page, true);
         }
-        if (!metadata.lookup) return await replaceFieldText(locator, value);
+        if (!prepared.lookup) return await prepared.write();
         // A field that presents a list answers what was typed with choices.
         const before = await openListsBefore(locator);
         const requests = watchControlRequests(page, locator);
