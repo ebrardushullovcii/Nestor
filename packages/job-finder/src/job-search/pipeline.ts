@@ -194,6 +194,49 @@ export function createSearchPipeline(input: {
         .filter((job) => job.hiddenReason?.startsWith("Closed:"))
         .map((job) => job.url),
     );
+    if (
+      saved.ids &&
+      saved.ids.length === kept.length &&
+      typeof deps.store.sql === "function"
+    ) {
+      const verifiedOpenIds: number[] = [];
+      for (const [index, id] of saved.ids.entries()) {
+        const item = kept[index]!;
+        if (
+          item.facts?.employerPosting &&
+          !item.hiddenReason &&
+          !item.facts.atsAvailabilityEvidence &&
+          !item.facts.applyLinkRedirectEvidence?.genericOrNonPosting
+        ) {
+          verifiedOpenIds.push(id);
+        }
+      }
+      if (verifiedOpenIds.length) {
+        const observedAt = Date.now();
+        const markVerifiedOpen = deps.store.sql(
+          `UPDATE jobs
+           SET verified_open_at = ?
+           WHERE id = ?
+             AND stage = 'found'
+             AND hide_owner IS NULL
+             AND (stage_note IS NULL OR stage_note NOT LIKE 'Closed:%')
+             AND NOT EXISTS (
+               SELECT 1 FROM applications a
+               WHERE a.job_id = jobs.id
+                 AND (a.posting_closed = 1 OR a.error LIKE 'The posting is closed:%')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM resumes r
+               WHERE r.job_id = jobs.id
+                 AND r.state = 'failed'
+                 AND r.error LIKE '%The posting is closed:%'
+             )`,
+        );
+        for (const id of new Set(verifiedOpenIds)) {
+          markVerifiedOpen.run(observedAt, id);
+        }
+      }
+    }
 
     // Only where each job was seen and its stage note: reading whole
     // listings back here cost a 900-site search half a second of main.

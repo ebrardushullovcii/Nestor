@@ -1449,8 +1449,13 @@ const PAGE_NOISE_IGNORED_TAGS = new Set([
 const COOKIE_CONSENT_ATTR_PATTERN =
   /(?:^|[\s_-])(?:onetrust|cookiebot|cookie-?(?:banner|consent|modal|overlay)|consent-?(?:banner|modal|overlay))(?:$|[\s_-])/iu;
 
-function isHiddenOrNoiseNode(node: Element): boolean {
+function isHiddenOrNoiseNode(
+  node: Element,
+  stripNavAndFooter = false,
+): boolean {
   if (PAGE_NOISE_IGNORED_TAGS.has(node.tagName)) return true;
+  if (stripNavAndFooter && (node.tagName === "nav" || node.tagName === "footer"))
+    return true;
   // A closed <dialog> is hidden by default in HTML; preserve <dialog open>.
   if (node.tagName === "dialog" && !node.attrs.some((a) => a.name === "open")) {
     return true;
@@ -1492,12 +1497,17 @@ function isHiddenOrNoiseNode(node: Element): boolean {
   return false;
 }
 
-function pageTextWithoutNoiseOf(node: Node): string {
+function pageTextWithoutNoiseOf(
+  node: Node,
+  stripNavAndFooter = false,
+): string {
   if (node.nodeName === "#text") return (node as Tree.TextNode).value;
   if (!element(node) && !("childNodes" in node)) return "";
-  if (element(node) && isHiddenOrNoiseNode(node)) return "";
+  if (element(node) && isHiddenOrNoiseNode(node, stripNavAndFooter)) return "";
   if (element(node) && node.tagName === "img") return attr(node, "alt");
-  const content = node.childNodes.map(pageTextWithoutNoiseOf).join("");
+  const content = node.childNodes
+    .map((child) => pageTextWithoutNoiseOf(child, stripNavAndFooter))
+    .join("");
   const inner = (element(node) && tooltipText(node, content)) || content;
   if (element(node) && node.tagName === "li") return `\n• ${inner}\n`;
   if (element(node) && node.tagName === "br") return "\n";
@@ -1515,8 +1525,12 @@ function pageTextWithoutNoiseOf(node: Node): string {
  * inline SVGs/media, and unambiguous cookie-consent overlays without deleting
  * containers that hold apply controls, forms, or job text.
  */
-export function readCleanPageText(html: string): string {
+export function readCleanPageText(
+  html: string,
+  options?: { stripNavAndFooter?: boolean },
+): string {
   if (!html) return "";
+  const stripNavAndFooter = options?.stripNavAndFooter === true;
   // Strip comments and self-closing script/style/noscript/template tags first;
   // parse5 handles <svg/>, <svg>...</svg>, <canvas>, and <dialog open> cleanly.
   const preStripped = html
@@ -1560,7 +1574,7 @@ export function readCleanPageText(html: string): string {
     ? attr(siteNameMeta, "content").replace(/\s+/gu, " ").trim()
     : "";
   const body = allNodes.find((node) => node.tagName === "body") ?? doc;
-  const bodyText = clean(pageTextWithoutNoiseOf(body));
+  const bodyText = clean(pageTextWithoutNoiseOf(body, stripNavAndFooter));
   return [
     title ? `Page title: ${title}` : null,
     siteName ? `Site name: ${siteName}` : null,

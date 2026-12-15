@@ -21,11 +21,15 @@ export {
   type PaginationProgressFact,
 } from "./search/pagination-exhaustion";
 export {
+  EMPLOYER_DESTINATION_HTML_TIMEOUT_MS,
   hasStructuredAtsPostingAdapter,
   isActiveOpeningsListingUrl,
   listsOnlyActiveOpeningsForUrl,
+  probeEmployerDestinationHtml,
   probeStructuredAtsPosting,
   readStructuredAtsPosting,
+  type EmployerDestinationHtmlPosting,
+  type EmployerDestinationHtmlProbeResult,
   type StructuredAtsPostingProbeResult,
   type StructuredAtsPostingUnavailableEvidence,
 } from "./search/public-board-feed";
