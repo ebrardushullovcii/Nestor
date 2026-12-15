@@ -260,6 +260,14 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
           return preferences;
         })(sources.preferences)
       : undefined,
+    // EverAI #726: the model read taxBasis here, found no conversion rule
+    // beside it, and asked for a gross band the person's saved answer covered.
+    ...(sources.preferences?.compensation
+      ? {
+          compensationGuidance:
+            "preferences.compensation holds the person's pay figures and their tax basis only. How to answer a field on another tax basis, in bands or in another currency is in savedAnswers, standingFacts or taskGuidance when the person gave it; read those before deciding there is no rule.",
+        }
+      : {}),
     yearsExperience: profile.yearsExperience,
     workEligibility: workEligibilityForModel(profile.workEligibility),
     savedAnswerGuidance:

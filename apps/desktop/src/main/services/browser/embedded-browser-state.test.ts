@@ -3294,6 +3294,94 @@ test("long active waves cap excess waiting forms at liveWaitingLimit + burst hea
   }
 });
 
+// Live Batch 3: EverAI #726 (questions only) settled at 03:17:44 but kept
+// its tab until 03:20:21, and Netguru #728 for about a minute, because the
+// Maximum level keeps ten waiting pages open. Question-only forms hold
+// nothing for the person on the page; Ready forms keep their slots.
+test("question-only waiting forms close as soon as they settle, even beside active work, while Ready forms keep the Speed level's slots", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [ready, everAi, netguru, alsoReady] = addWaitingForms(state, 4);
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((owner, canDiscard) => {
+      if (!canDiscard()) return Promise.resolve(false);
+      reclaimed.push(owner);
+      browser.releaseOwnedTabs(owner);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(10);
+
+    const activeGate = deferred();
+    const running = browser.runAutomation(
+      "Preparing other applications",
+      undefined,
+      async () => {
+        browser.markPreparedForm(ready!);
+        browser.markPreparedForm(everAi!, { questionOnly: true });
+        await vi.advanceTimersByTimeAsync(0);
+        browser.markPreparedForm(netguru!, { questionOnly: true });
+        browser.markPreparedForm(alsoReady!);
+        await activeGate.promise;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reclaimed).toEqual([everAi, netguru]);
+    expect([...state.ownedTabs.keys()]).toEqual([ready, alsoReady]);
+
+    activeGate.resolve();
+    await running;
+    await vi.advanceTimersByTimeAsync(300);
+    // The Ready forms stay within the Speed level's ten kept-open pages.
+    expect(reclaimed).toEqual([everAi, netguru]);
+    expect([...state.ownedTabs.keys()]).toEqual([ready, alsoReady]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a question-only form that cannot close yet is retried and never makes a Ready form close", async () => {
+  const { browser, state } = makeBrowser();
+  const [ready, question] = addWaitingForms(state, 2);
+  let durable = false;
+  const attempts: string[] = [];
+  browser.setPreparedFormReclaimer((owner, canDiscard) => {
+    attempts.push(owner);
+    if (!canDiscard() || !durable) return Promise.resolve(false);
+    browser.releaseOwnedTabs(owner);
+    return Promise.resolve(true);
+  });
+  browser.setLiveWaitingPageLimit(1);
+  browser.markPreparedForm(ready!);
+  browser.markPreparedForm(question!, { questionOnly: true });
+  await vi.waitFor(() => expect(attempts).toContain(question));
+  expect(attempts).not.toContain(ready);
+  // The saved work commits moments later; the fresh-form retry closes it.
+  durable = true;
+  await vi.waitFor(() => expect(state.ownedTabs.has(question!)).toBe(false));
+  expect([...state.ownedTabs.keys()]).toEqual([ready]);
+});
+
+test("opening a question-only form keeps it live under the Speed level's count", async () => {
+  const { browser, state } = makeBrowser();
+  const [question] = addWaitingForms(state, 1);
+  const reclaim = vi.fn<(owner: string) => Promise<boolean>>(() =>
+    Promise.resolve(true),
+  );
+  browser.setLiveWaitingPageLimit(3);
+  // The person opens it before it could be closed, then moves on.
+  browser.markPreparedForm(question!, { questionOnly: true });
+  browser.showTab(`tab-${question}`);
+  browser.showTab("search");
+  browser.setPreparedFormReclaimer(reclaim);
+  await browser.reduceWaitingFormMemory();
+  expect(reclaim).not.toHaveBeenCalled();
+  // A later settle without questions follows the count as before.
+  browser.markPreparedForm(question!);
+  await browser.reduceWaitingFormMemory();
+  expect(reclaim).not.toHaveBeenCalled();
+});
+
 test("real memory pressure reclaims newly settled forms without waiting ten seconds after an earlier pass", async () => {
   vi.useFakeTimers();
   try {

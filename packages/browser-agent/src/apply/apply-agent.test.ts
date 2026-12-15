@@ -1467,7 +1467,7 @@ test("the apply model gets the pay range's tax basis and estimates the other bas
   });
   const system = createApplySystemPrompt(input).replace(/\s+/gu, " ");
   expect(system).toContain(
-    "Read preferences.compensation.taxBasis or saved pay answers for gross/net",
+    "Read preferences.compensation and saved pay answers/rules for gross/net",
   );
   // The model is never handed an estimated net-to-gross multiplier.
   expect(system).not.toContain("net-to-gross");
@@ -21245,6 +21245,133 @@ test("follows the person's saved net/gross rule for a gross pay field, and asks 
       "gross annual salary",
     );
   }
+});
+
+// Batch 3 (EverAI #726 / Needs you #333): a gross EUR band choice paused with
+// "no gross conversion rule" while the person's saved global answer gave one
+// and the profile range said after_tax. The model reads both, beside each
+// other, and picks the band from the person's rule without a question.
+test("a gross EUR band choice follows the saved net/gross rule beside an after-tax profile range", async () => {
+  const bands = [
+    "Up to 70,000€",
+    "70,000€ - 80,000€",
+    "80,000€ - 90,000€",
+    "90,000€ - 100,000€",
+    "100,000€ - 110,000€",
+    "110,000€ - 120,000€",
+    "120,000€ - 130,000€",
+    "More than 130,000€",
+  ];
+  const source = page({
+    controls: [
+      nameControl(),
+      {
+        ...nameControl(),
+        index: 1,
+        id: "comp",
+        name: "comp",
+        tagName: "select",
+        inputType: "",
+        label: "What is your expected annual compensation (gross, in EUR)?",
+        hint: "If you prefer to be paid in another currency, simply convert to EUR and pick the closest range.",
+        value: "",
+        options: bands,
+      },
+    ],
+  });
+  const input = config(source);
+  input.hands.chooseOption = (ref, option) => {
+    const control = source.controls.find(
+      (entry) => (entry.ref ?? `c${entry.index}`) === ref,
+    );
+    if (control) {
+      control.value = option;
+      control.selectedOptionLabel = option;
+    }
+    return Promise.resolve({ ok: true, observedValue: option });
+  };
+  input.authority.salaryDisclosure = "answer_from_profile";
+  input.sources.preferences = JobSearchPreferencesSchema.parse({
+    minimumSalaryUsd: null,
+    approvalMode: "review_before_submit",
+    tailoringMode: "balanced",
+    compensation: {
+      minimum: 2000,
+      maximum: 4000,
+      interval: "month",
+      currency: "EUR",
+      currencyStatus: "explicit",
+      taxBasis: "after_tax",
+    },
+  });
+  input.sources.reusableAnswers = [
+    CandidateReusableAnswerSchema.parse({
+      id: "form_answer_31",
+      kind: "other",
+      label:
+        "Salary expectation: is the pay range gross or net (before or after tax)?",
+      question:
+        "Salary expectation: is the pay range gross or net (before or after tax)?",
+      answer:
+        "Net (after tax): EUR 2,000 to 4,000 per month after tax, which is also the range in my profile. If a form asks for gross, convert it as a careful person would or state that the figures are net.",
+      context: {
+        options: [],
+        siteOrigin: "",
+        scope: "global",
+        savedAt: 1797000000000,
+        givenBy: "person",
+        country: "",
+      },
+    }),
+  ];
+  const scripted = model([
+    {
+      name: "select",
+      args: {
+        ref: "c1",
+        option: "Up to 70,000€",
+        storedFactId: "answerLibrary.form_answer_31",
+        groundedIn: [
+          "Saved net EUR 2,000-4,000/month, midpoint 3,000 x 12 = 36,000 net a year; as gross under ordinary European income tax it stays well under 70,000, so the saved rule picks Up to 70,000€",
+          "answerLibrary.form_answer_31",
+        ],
+      },
+    },
+    done,
+  ]);
+  const result = await runApplyAgent(input, scripted);
+  const opening = vi.mocked(scripted.chatWithTools).mock.calls[0][0];
+  const system = String(opening[0]?.content).replace(/\s+/gu, " ");
+  const sent = JSON.stringify(opening);
+  // What the model is told to read together.
+  expect(system).toContain(
+    "Read preferences.compensation and saved pay answers/rules for gross/net",
+  );
+  expect(system).toContain("net↔gross per saved rule, else ask once");
+  expect(sent).toContain(
+    "The rule covers a typed amount and a banded or range choice alike",
+  );
+  expect(sent).toContain(
+    "read every saved pay answer before concluding there is none",
+  );
+  // What the model reads: the after-tax profile range with its pointer, and
+  // the saved rule itself, both unaltered.
+  expect(sent).toContain('\\"taxBasis\\":\\"after_tax\\"');
+  expect(sent).toContain(
+    "preferences.compensation holds the person's pay figures and their tax basis only.",
+  );
+  expect(sent).toContain(
+    "If a form asks for gross, convert it as a careful person would or state that the figures are net.",
+  );
+  expect(sent).toContain("answerLibrary.form_answer_31");
+  // No multiplier of ours anywhere in what the model reads.
+  expect(sent).not.toMatch(/1\.35|1\.55|net-to-gross/u);
+  expect(result.pauses).toEqual([]);
+  expect(result.outcome).not.toBe("paused");
+  expect(
+    result.reviewFilled?.find(({ label }) => label.includes("gross, in EUR"))
+      ?.answer.value,
+  ).toBe("Up to 70,000€");
 });
 
 // Batch 10 (Crosslake #708, Lever): Submit opened an hCaptcha, nothing reached

@@ -250,6 +250,52 @@ describe("createApplySystemPrompt", () => {
     expect(12_288 - largest).toBeGreaterThanOrEqual(400);
   });
 
+  // Batch 3 (EverAI #726, Ensono #729): the task message carries the detail
+  // the 12 KiB system prompt has no room for.
+  it("tells the task to apply a saved pay rule to gross bands, retry location spellings and keep onPage for the person's own step", () => {
+    for (const mode of [
+      "prepare_only",
+      "confirm_before_submit",
+      "autonomous_submit",
+    ] as const) {
+      const system = createApplySystemPrompt(promptConfig(mode)).replace(
+        /\s+/gu,
+        " ",
+      );
+      expect(system).toContain(
+        "Read preferences.compensation and saved pay answers/rules for gross/net",
+      );
+      const task = createApplyUserPrompt(taskConfig(mode));
+      // A banded gross choice such as "Up to 70,000€" … "More than 130,000€"
+      // with a saved "convert net to gross as a careful person would" rule
+      // and an after_tax profile range is answered from the rule.
+      expect(task).toContain(
+        "preferences.compensation holds figures and their tax basis only.",
+      );
+      expect(task).toContain(
+        "choose the band that contains the estimate (its midpoint for a range)",
+      );
+      expect(task).toContain(
+        "Following the person's rule is not inventing a multiplier.",
+      );
+      expect(task).toContain(
+        "try the common English or ASCII spelling without diacritics and the city with its country name before asking",
+      );
+      expect(task).toContain(
+        "forPerson onPage is only for an action the person must take on the web page themselves",
+      );
+      expect(task).toContain(
+        "Never use it to keep the tab open or to describe what Nestor will do after the person answers",
+      );
+    }
+    const receipt = createApplyUserPrompt({
+      ...taskConfig("autonomous_submit"),
+      receiptOnly: true,
+    });
+    expect(receipt).not.toContain("forPerson onPage is only");
+    expect(receipt).not.toContain("searchable location or city picker");
+  });
+
   describe.each([
     "prepare_only",
     "confirm_before_submit",
@@ -423,7 +469,10 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("clean number/range");
       expect(prompt).toContain("conversion math in groundedIn");
       expect(prompt).toContain("Annualize monthly × 12");
-      expect(prompt).toContain("preferences.compensation.taxBasis");
+      // Both sources together: the profile range and any saved rule.
+      expect(prompt).toContain(
+        "Read preferences.compensation and saved pay answers/rules for gross/net",
+      );
       // No invented net-to-gross multiplier: a missing basis is asked once.
       expect(prompt).not.toMatch(/1\.35|1\.55|net-to-gross/u);
       expect(prompt).toContain("net↔gross per saved rule, else ask once");
@@ -433,8 +482,17 @@ describe("createApplySystemPrompt", () => {
       );
       const task = createApplyUserPrompt(taskConfig(mode));
       expect(task).toContain(
-        "Pay: the person's saved answers, standing facts and task guidance come first. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
+        "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn.",
       );
+      // EverAI #726: a gross band the form cannot take as net is still
+      // covered by the person's rule, with no multiplier from us.
+      expect(task).toContain(
+        "The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier.",
+      );
+      expect(task).toContain(
+        "Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
+      );
+      expect(task).not.toMatch(/1\.35|1\.55|net-to-gross/u);
       expect(task).not.toContain("never convert net to gross");
       expect(prompt).toContain("midpoint");
     });

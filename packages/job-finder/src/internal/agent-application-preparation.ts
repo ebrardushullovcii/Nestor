@@ -414,7 +414,9 @@ function toBlocker(
       // the agent's explanation with a generic wrapper.
       summary: result.reason,
       detail: blocked.blocker.detail,
-      questionIds: [],
+      // An on-page step beside open questions still waits on those answers
+      // (Ensono #729 lost its question links to a self-note step).
+      questionIds: questions.map((question) => question.id),
       sourceDebugEvidenceRefIds: [],
       // The page it actually happened on, so opening it lands where the person
       // has to act rather than back on the listing. When the next action is
@@ -1051,7 +1053,10 @@ export async function runAgentApplicationPreparation(
     summary: result.alreadyApplied
       ? "Already applied"
       : confirmingEligibility
-        ? "Confirm applying despite eligibility requirement"
+        ? // The run's own account of what it filled and what still waits
+          // stays the summary; the checkpoint and next action name the choice.
+          result.reason.trim() ||
+          "Confirm applying despite eligibility requirement"
         : quotaStopped
           ? "Paused by application quota"
           : declined && result.outcome !== "skipped"

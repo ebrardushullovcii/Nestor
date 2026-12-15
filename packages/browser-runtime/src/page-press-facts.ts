@@ -20,6 +20,7 @@ import { rememberApplicationSubmitRequest } from "./attachment-upload-ledger";
 import { hasUnboundedOrNoBody } from "./network-response-shape";
 import { PAGE_CONNECTION_IDLE_MS } from "./browser-navigation";
 import {
+  isAnalyticsEventBody,
   isGraphQlReadBody,
   isTelemetryRequestUrl,
 } from "./application-read-request-policy";
@@ -85,12 +86,19 @@ function requestFacts(request: Request, url: URL): SubmissionActionRequest {
   };
 }
 
+function requestBodyText(request: Request): string | null {
+  try {
+    return request.postData?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function isFormMutation(request: Request, url: URL): boolean {
-  return (
-    ["POST", "PUT", "PATCH"].includes(request.method()) &&
-    !isTelemetryRequestUrl(url.href) &&
-    !isGraphQlReadBody(request.postData?.())
-  );
+  if (!["POST", "PUT", "PATCH"].includes(request.method())) return false;
+  if (isTelemetryRequestUrl(url.href)) return false;
+  const body = requestBodyText(request);
+  return !isGraphQlReadBody(body) && !isAnalyticsEventBody(body);
 }
 
 async function readResponseText(page: Page, response: Response) {
