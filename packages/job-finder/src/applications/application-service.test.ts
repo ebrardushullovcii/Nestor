@@ -4129,6 +4129,69 @@ it.each([false, true])(
   },
 );
 
+it("gives Apply another role's one-role answer at this employer with its original scope, not as a reusable answer", async () => {
+  const f = await setup(2, 1, { sameSite: true });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+  );
+  const first = f.applications.listApplications().rows[0]!;
+  const prompt =
+    "This role is hired as an independent contractor. Which option matches how you want to proceed?";
+  const options = [
+    "I'd like to work as an independent contractor.",
+    "I'd like to learn more about the contractor conditions.",
+    "I'd only proceed under an employment contract.",
+  ];
+  const requested = f.applications.needsYou.request({
+    applicationId: first.id,
+    attempt: first.attempt,
+    fieldKey: "contract",
+    kind: "question",
+    key: "contract",
+    scope: { siteOrigin: "https://replica.test" },
+    prompt,
+    input: "choice",
+    options,
+  });
+  if (requested.status !== "needs_you") throw new Error(requested.status);
+  // Answered for that role alone: nothing saved for reuse.
+  f.applications.needsYou.answer({
+    id: requested.task.id,
+    answer: options[1]!,
+    remember: false,
+  });
+  expect(f.applications.needsYou.listAnswers({}).total).toBe(0);
+
+  f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
+  // The answer first continues its own role, then the next role runs.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  f.releases.shift()!();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const given = preparation.earlierQuestionAnswers ?? [];
+  expect(given).toEqual([
+    {
+      scope: "one_role_only",
+      priorRole: { company: "Replica", title: "Engineer 0" },
+      prompt,
+      answer: options[1],
+      options,
+      country: "",
+      siteOrigin: "https://replica.test",
+      savedAt: expect.any(Number) as unknown,
+    },
+  ]);
+  // No source to cite as an employer answer, and no reusable saved answer.
+  expect(given[0]).not.toHaveProperty("storedFactId");
+  expect(
+    preparation.givenAnswers.at(-1)?.some((answer) => answer.answer === options[1]),
+  ).toBe(false);
+  f.releases.shift()!();
+});
+
 it("keeps the prior field and linked site distinct from a shared question on retry", async () => {
   const f = await setup(1);
   const field = {

@@ -3714,6 +3714,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             openNeedsYouQuestions: applications.needsYou.openQuestions(),
             earlierQuestionAnswers: [
               ...applications.needsYou.earlierEmployerAnswers(row.id, origin),
+              ...applications.needsYou.priorOneRoleAnswers(row.id, origin),
               ...earlierQuestionAnswers,
             ],
             pendingQuestions: openQuestions.map(({ fieldKey, task }) => {

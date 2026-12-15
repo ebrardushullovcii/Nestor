@@ -51,6 +51,7 @@ import {
   withdrawFactsRecheck,
 } from "./answer-recheck";
 import { invalidateEmployerFits } from "./confirmed-submission-details";
+import { createPriorRoleDecisions } from "./prior-role-decisions";
 import {
   EFFECTIVE_EMPLOYER_SCOPE,
   EMPLOYER_ANSWER_EDIT_JOIN,
@@ -688,6 +689,7 @@ export function readNeedsYouDraft(row: Record<string, unknown>) {
 export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
   const { sql } = store;
   const journal = createJournal(store);
+  const priorDecisions = createPriorRoleDecisions(store);
 
   const openTasks = () =>
     sql(`SELECT t.*, s.id AS source_id, s.label AS source_label, s.url AS source_url,
@@ -950,6 +952,26 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     const liveLinks = (ids: Iterable<number>) =>
       [...ids].flatMap((id) => (linksByTask.get(id) ?? []).filter(isLive));
     const taskById = new Map(tasks.map((task) => [task.id, task]));
+    // Earlier one-role answers to each question, shown with their own scope.
+    const prior = priorDecisions.forQuestions(
+      tasks
+        .filter((task) => task.kind === "question" && task.source_id == null)
+        .map((task) => ({
+          ...task,
+          fields: (linksByTask.get(task.id) ?? []).map((link) => ({
+            company: link.company,
+            options_json: link.field_options,
+          })),
+        })),
+    );
+    const priorFor = (ids: readonly number[]) => {
+      const seen = new Set<number>();
+      const list = ids
+        .flatMap((id) => prior.get(id) ?? [])
+        .filter((entry) => !seen.has(entry.taskId) && !!seen.add(entry.taskId))
+        .sort((a, b) => b.resolvedAt.localeCompare(a.resolvedAt));
+      return list.length ? { priorDecisions: list } : {};
+    };
     // A shared answer can have different wording and options on each form.
     // Keep the actual question with its roles, without judging equivalence.
     const questionVersions = (lead: Task, fields: Link[]) => {
@@ -1047,6 +1069,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       return {
         task: withEligibilityChoice(deps.toTask(task), choices),
         ...questionVersions(task, live),
+        ...priorFor([task.id]),
         ...(drafts.has(task.id) ? { draft: drafts.get(task.id) } : {}),
         ...(accessCheck ? { accessCheck } : {}),
         ...(rechecking ? { rechecking: true as const } : {}),
@@ -1133,6 +1156,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         taskIds: active.map((m) => m.id),
         lead: deps.toTask(head),
         ...questionVersions(head, live),
+        ...priorFor(active.map((m) => m.id)),
         ...(drafts.has(head.id) ? { draft: drafts.get(head.id) } : {}),
         unlocks,
         waiting: waiting.size,

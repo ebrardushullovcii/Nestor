@@ -3056,6 +3056,65 @@ function request(
   return result.task;
 }
 
+it("shows an earlier one-role answer from the same employer and fills it in only for the person to save", async () => {
+  useWorkbench();
+  const [first, second] = claimed;
+  jobs.sql("UPDATE jobs SET company=? WHERE id=?").run("Larkspur, Inc.", first!.jobId);
+  jobs.sql("UPDATE jobs SET company=? WHERE id=?").run("Larkspur Inc", second!.jobId);
+  const choices = [
+    "I'd like to work as an independent contractor. That's what I'm looking for!",
+    "I'd like to learn more about the contractor conditions, I might consider it.",
+    "I'd only proceed for roles under an employment contract.",
+  ];
+  const scope = { siteOrigin: "https://jobs.example.test" };
+  const memory = applications.needsYou;
+  const earlier = request(0, {
+    key: "contract-first",
+    prompt: "How do you feel about joining Larkspur as an independent contractor?",
+    input: "choice",
+    options: choices,
+    scope,
+  });
+  memory.answer({ id: earlier.id, answer: choices[1]!, remember: false });
+  const later = request(1, {
+    key: "contract-again",
+    prompt: "This job is hired as an independent contractor. Which option matches how you want to proceed?",
+    input: "choice",
+    options: choices,
+    scope,
+  });
+  show("/job-finder/actions");
+  const line = await screen.findByText(
+    /^Previously answered for Larkspur, Inc\. — Engineer 0 on .+ \(one role only\):$/u,
+  );
+  const entry = within(line.closest("li")!);
+  expect(entry.getByText(choices[1]!)).toBeTruthy();
+  expect(entry.getByText(`Asked: ${earlier.prompt}`)).toBeTruthy();
+  fireEvent.click(entry.getByRole("button", { name: "Use this answer" }));
+  // Filled in, not sent: the question stays open until the person saves.
+  const card = within(screen.getByRole("article", { name: later.prompt }));
+  await waitFor(() =>
+    expect(
+      card.getByRole("button", { name: choices[1]! }).getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(memory.triage().total).toBe(1);
+  expect(jobs.sql("SELECT resolved_at FROM needs_you WHERE id=?").get(later.id)).toEqual({
+    resolved_at: null,
+  });
+  fireEvent.click(card.getByRole("button", { name: "Save answer" }));
+  await waitFor(() => expect(memory.triage().total).toBe(0));
+  expect(jobs.sql("SELECT answer FROM needs_you WHERE id=?").get(later.id)).toEqual({
+    answer: choices[1],
+  });
+  // The earlier role's answer itself was never widened or saved for reuse.
+  expect(memory.listAnswers({}).total).toBe(0);
+  expect(jobs.sql("SELECT answer_scope FROM needs_you WHERE id=?").get(earlier.id)).toEqual({
+    answer_scope: null,
+  });
+});
+
 it("offers review from either paraphrase of the same employer field without widening the answer", async () => {
   useWorkbench();
   const formText = "Can you work four days at our main office each week?";

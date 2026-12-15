@@ -72,6 +72,7 @@ import {
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
+import { createPriorRoleDecisions } from "./prior-role-decisions";
 import {
   createNeedsYouBulk,
   readNeedsYouDraft,
@@ -439,6 +440,7 @@ function splitLegacyApplicationAccess(store: JobStore): void {
 export function createNeedsYouStore(store: JobStore, changed: () => void) {
   const { sql } = store;
   splitLegacyApplicationAccess(store);
+  const priorDecisions = createPriorRoleDecisions(store);
   /** The application's own earlier answer as the person now wants it reused:
    * corrected, or none when withdrawn. The stored row is left as it was. */
   const asCorrected = (task: Task | undefined): Task | undefined => {
@@ -1354,12 +1356,33 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       const draft = sql(
         "SELECT answer, remember, revision, workbench_json FROM needs_you_drafts WHERE task_id = ?",
       ).get(id);
+      const prior =
+        task.kind === "question"
+          ? priorDecisions
+              .forQuestions([
+                {
+                  ...task,
+                  fields: (
+                    sql(`SELECT DISTINCT j.company,
+                        json_extract(n.question_context_json, '$.options') AS options_json
+                      FROM application_needs_you n JOIN applications a ON a.id = n.application_id
+                      JOIN jobs j ON j.id = a.job_id
+                      WHERE n.task_id = ? AND n.attempt = a.attempt`).all(id) as Array<{
+                      company: string;
+                      options_json: string | null;
+                    }>
+                  ),
+                },
+              ])
+              .get(id)
+          : undefined;
       return {
         task: bulk.withEligibilityChoice(toTask(task)),
         applications,
         ...(applications.some((application) => application.checkPending)
           ? { checkPending: true }
           : {}),
+        ...(prior?.length ? { priorDecisions: prior } : {}),
         draft: draft ? readNeedsYouDraft(draft) : null,
       };
     },
@@ -2703,6 +2726,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             : {}),
         }];
       });
+    },
+
+    /** Answers the person gave for one other role at this employer, with
+     * that original scope. History for the model, never a reusable answer. */
+    priorOneRoleAnswers(applicationId: number, siteOrigin: string) {
+      return priorDecisions.forApplication(applicationId, siteOrigin);
     },
 
     /** The words of the open item this application waits on for a field. */

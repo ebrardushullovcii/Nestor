@@ -720,9 +720,40 @@ export const SaveNeedsYouDraftResultSchema = z.object({
 export type SaveNeedsYouDraftResult = z.infer<
   typeof SaveNeedsYouDraftResultSchema
 >;
+/**
+ * An answer the person gave earlier for one role only, shown with its
+ * original scope next to a question that asks it again. It is context for
+ * the person's decision: it never answers this item or widens its scope.
+ * - `same_question`: the same question key or wording.
+ * - `same_fact`: the same fact the asking model named.
+ * - `same_employer_choices`: the same employer's form offered the identical
+ *   list of choices.
+ */
+export const NeedsYouPriorDecisionSchema = z.object({
+  taskId: z.number().int().positive(),
+  scope: z.literal("one_role_only"),
+  match: z.enum(["same_question", "same_fact", "same_employer_choices"]),
+  /** The roles it was given for. */
+  roles: z
+    .array(
+      z.object({
+        applicationId: z.number().int().positive(),
+        company: z.string(),
+        title: z.string(),
+      }),
+    )
+    .min(1),
+  prompt: z.string(),
+  answer: z.string(),
+  options: z.array(z.string()),
+  resolvedAt: IsoDateTimeSchema,
+});
+export type NeedsYouPriorDecision = z.infer<typeof NeedsYouPriorDecisionSchema>;
 export const NeedsYouDetailsSchema = z.object({
   /** A handback has been requested but the worker has yet to claim it. */
   checkPending: z.boolean().optional(),
+  /** Answers given earlier for one role only to this question, newest first. */
+  priorDecisions: z.array(NeedsYouPriorDecisionSchema).optional(),
   task: NeedsYouTaskSchema,
   applications: z.array(
     ApplicationRowSchema.pick({
