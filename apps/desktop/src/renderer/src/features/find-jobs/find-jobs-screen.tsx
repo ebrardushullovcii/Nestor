@@ -12,6 +12,7 @@ import {
 } from "@nestor/contracts";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { readListView, useListContinuity } from "../job-lists/use-list-continuity";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
 
 import { Button } from "@renderer/components/ui/button";
@@ -98,21 +99,43 @@ function describe(error: unknown): string {
     : "Something went wrong.";
 }
 
-/**
- * What the person was looking at. The screen is drawn once before the rest
- * of Job Finder loads and again inside it; this carries their place across.
- */
-let remembered: {
-  stage: TriageStage;
-  sortByStage: Record<TriageStage, JobSort>;
-  text: string;
-  activeId: number | null;
-} = {
-  stage: "found",
-  sortByStage: { found: "best_fit", shortlisted: "recent", hidden: "recent" },
-  text: "",
-  activeId: null,
-};
+function readFindView() {
+  const initial = readListView("discovery");
+  const view = initial?.view;
+  const sorts = view?.sortByStage as
+    | Partial<Record<TriageStage, JobSort>>
+    | undefined;
+  const sort = (stage: TriageStage, fallback: JobSort) => {
+    const choice = sorts?.[stage];
+    return choice && SORTS[stage].includes(choice) ? choice : fallback;
+  };
+  const date = view?.date;
+  const choice: PostingDateChoice =
+    date === "week" ||
+    date === "month" ||
+    date === "older" ||
+    date === "undated"
+      ? date
+      : "all";
+  const stage: TriageStage =
+    view?.stage === "shortlisted" || view?.stage === "hidden"
+      ? view.stage
+      : "found";
+  return {
+    initial,
+    stage,
+    choice,
+    sortByStage: {
+      found: sort("found", "best_fit"),
+      shortlisted: sort("shortlisted", "recent"),
+      hidden: sort("hidden", "recent"),
+    },
+    text: typeof view?.text === "string" ? view.text.slice(0, 200) : "",
+    reviewText:
+      typeof view?.reviewText === "string" ? view.reviewText.slice(0, 200) : "",
+    latestOnly: view?.latestOnly === true,
+  };
+}
 
 /**
  * The fit floor the person chose ("Any fit" is null), kept across restarts.
@@ -126,8 +149,8 @@ interface FloorChoice {
 const FLOOR_KEY = "nestor.find-jobs.fit-floor";
 const REVIEW_KEY = "nestor.find-jobs.saved-review";
 
-function readReview() {
-  if (remembered.stage !== "found") return undefined;
+function readReview(stage: TriageStage) {
+  if (stage !== "found") return undefined;
   try {
     return SavedJobReviewSchema.safeParse(
       window.localStorage.getItem(REVIEW_KEY),
@@ -178,21 +201,22 @@ export function FindJobsScreen() {
   const status = useSearchStatus();
   const [searchParams] = useSearchParams();
   const navigationKey = useLocation().key;
+  const [remembered] = useState(readFindView);
   const [normalStage, setStage] = useState<TriageStage>(remembered.stage);
   const [normalReview, setReview] = useState<SavedJobReview | undefined>(
-    readReview,
+    () => readReview(remembered.stage),
   );
   const previewSelected = useRef<RescoreSelection>(null);
   const [sortByStage, setSortByStage] = useState(remembered.sortByStage);
   const [normalText, setNormalText] = useState(remembered.text);
   // A match in an old explanation or a description can disappear under
   // Found's title/company/location filter. Keep that filter intact for Back.
-  const [reviewText, setReviewText] = useState("");
+  const [reviewText, setReviewText] = useState(remembered.reviewText);
   const [postingDate, setPostingDate] = useState<{
     choice: PostingDateChoice;
     filter: JobFilterInput["posted"];
-  }>({ choice: "all", filter: undefined });
-  const [latestOnly, setLatestOnly] = useState(false);
+  }>(() => ({ choice: remembered.choice, filter: postingWindow(remembered.choice) }));
+  const [latestOnly, setLatestOnly] = useState(remembered.latestOnly);
   const clearDates = useCallback(() => {
     setLatestOnly(false);
     setPostingDate({ choice: "all", filter: undefined });
@@ -268,7 +292,7 @@ export function FindJobsScreen() {
   const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
   // Restored review scopes can exclude the job last open in normal Found.
   // Resolve the first matching job before offering a single-job re-score.
-  const [activeId, setActiveId] = useState(review ? null : remembered.activeId);
+  const [activeId, setActiveId] = useState<number | null>(null);
   // Another filter in the same tab keeps the open job drawn beside the rows
   // still shown; the new list's first job opens once its rows arrive.
   const [openFirst, setOpenFirst] = useState(false);
@@ -288,8 +312,11 @@ export function FindJobsScreen() {
   // card under its choices (narrow), or beside the tabs (from the card's
   // one-row width, 48rem).
   const [statusBesideTabs, setStatusBesideTabs] = useState(false);
+  const screen = useRef<HTMLDivElement | null>(null);
+  const getScroller = useCallback(() => screen.current?.querySelector<HTMLElement>("[data-list-scroll-region]"), []);
   const screenObserver = useRef<ResizeObserver | null>(null);
   const screenRef = useCallback((node: HTMLDivElement | null) => {
+    screen.current = node;
     screenObserver.current?.disconnect();
     screenObserver.current = null;
     if (!node) return;
@@ -326,8 +353,7 @@ export function FindJobsScreen() {
     {
       waitingForFilter:
         stage === "found" &&
-        !review &&
-        !floorTouched &&
+        (latestOnly || (!review && !floorTouched)) &&
         !status.loaded &&
         !status.readFailed,
     },
@@ -460,8 +486,6 @@ export function FindJobsScreen() {
   }, [reportFitView]);
   const actions = TRIAGE_ACTIONS[stage];
 
-  const rememberedId = useRef<number | null>(activeId);
-
   // A new list starts with nothing ticked (still in select mode, if it was)
   // and its first job open. Another filter, date or text in the same tab
   // keeps the open job drawn while the rows still shown are replaced, so
@@ -469,11 +493,10 @@ export function FindJobsScreen() {
   const listScope = useRef<string | null>(null);
   useEffect(() => {
     setSelection(clearSelected);
-    const pinned = review ? null : firstJobId ?? rememberedId.current;
+    const pinned = review ? null : firstJobId;
     const scope = JSON.stringify([stage, review ?? null, sourceKey, firstJobId]);
     const sameList = listScope.current === scope;
     listScope.current = scope;
-    rememberedId.current = null;
     if (firstJobId === null) setLinkedRow(null);
     setSheetOpen(pinned !== null);
     if (sameList && !review && pinned === null) {
@@ -616,12 +639,27 @@ export function FindJobsScreen() {
     };
   }, [linkedJob, navigationKey, clearDates, navigate, showToast]);
 
+  useListContinuity({
+    name: "discovery",
+    initial: searchParams.size ? null : remembered.initial,
+    disabled: scoped,
+    view: {
+      stage,
+      sortByStage,
+      text: normalText,
+      reviewText,
+      review: normalReview,
+      date: postingDate.choice,
+      latestOnly,
+    },
+    sheet: sheetOpen,
+    openSheet: () => setSheetOpen(true),
+    getScroller,
+    activeId,
+    activate: setActiveId,
+    list,
+  });
   useEffect(() => {
-    if (!scoped)
-      remembered = { stage, sortByStage, text: normalText, activeId };
-  }, [activeId, sortByStage, stage, normalText, scoped]);
-  useEffect(() => {
-    // Keep the chosen view across sessions, never the query or selection.
     if (normalReview) window.localStorage.setItem(REVIEW_KEY, normalReview);
     else window.localStorage.removeItem(REVIEW_KEY);
   }, [normalReview]);

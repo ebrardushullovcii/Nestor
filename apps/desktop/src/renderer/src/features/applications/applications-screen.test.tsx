@@ -350,6 +350,67 @@ function recordConfirmedReceipt(jobId: number) {
 }
 
 describe("Applications", () => {
+  it("filters the full tracker by send state and reply events even after another stage change", async () => {
+    const tracker = createTrackerStore(store);
+    applyWrites(ids[1]!, "state = 'uncertain'");
+    tracker.addEvent({ jobId: ids[0]!, kind: "reply", title: "Next steps" });
+    tracker.setStatus([ids[0]!], "rejected");
+    const list = renderScreen(
+      applicationsViewHref({ activity: "unconfirmed" }),
+    );
+    const filters = within(
+      screen.getByRole("group", { name: "Quick filters" }),
+    );
+    await waitFor(() => {
+      expect(within(list).getByText("Product Designer 2")).toBeTruthy();
+      expect(within(list).queryByText("Product Designer 1")).toBeNull();
+    });
+    for (const name of [/^Recent replies/, /^Rejected/]) {
+      fireEvent.click(filters.getByRole("button", { name }));
+      await waitFor(() => {
+        expect(within(list).getByText("Product Designer 1")).toBeTruthy();
+        expect(within(list).queryByText("Product Designer 2")).toBeNull();
+      });
+    }
+    fireEvent.click(filters.getByRole("button", { name: /^All/ }));
+    expect(await within(list).findByText("Product Designer 2")).toBeTruthy();
+    expect(within(list).getByText("Product Designer 1")).toBeTruthy();
+  });
+
+  it("opens the verified file alongside the posting and recorded answers on demand", async () => {
+    const [application] = createApplicationStore(store).forJobs([ids[0]!]);
+    sentResume = {
+      provenance: "verified_sent_pdf",
+      fileName: "Portfolio.pdf",
+      level: "tailored",
+      available: true,
+      textContent: "Synthetic resume",
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const open = await screen.findByRole("button", {
+      name: "Review side by side",
+    });
+    expect(
+      window.nestor.jobFinder.previewApplicationResume,
+    ).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText("Tailored PDF · verified attachment")).toBeTruthy();
+    expect(dialog.getByText("No receipt on file")).toBeTruthy();
+    expect(dialog.getByText("Original listing")).toBeTruthy();
+    expect(
+      dialog.getByText("I build design systems for clinics."),
+    ).toBeTruthy();
+    expect(await dialog.findByRole("img", { name: "PDF page 1" })).toBeTruthy();
+    expect(
+      window.nestor.jobFinder.previewApplicationResume,
+    ).toHaveBeenCalledWith({ id: application!.id });
+    fireEvent.click(
+      dialog.getByRole("button", { name: "Close application review" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("returns from a role to the same source and leaves its last Undo empty", async () => {
     const tracker = createTrackerStore(store);
     const jobId = ids[0]!;

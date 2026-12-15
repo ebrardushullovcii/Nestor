@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import type { JobStageCounts, ShortlistStatus } from "./jobs";
 import type { ResumePostingExclusionKind } from "./resumes";
-import type { TrackerStatus, TrackerStatusCounts } from "./tracker";
+import type { TrackerReplyChange, TrackerStatus, TrackerStatusCounts } from "./tracker";
 
 /** How many days Home's activity chart covers, today included. */
 export const HOME_ACTIVITY_DAYS = 28;
@@ -103,6 +103,10 @@ export interface HomeSummary {
    * Applications' "Follow-ups due" filter (archived ones excluded).
    */
   followUpsDue: number;
+  /** Active applications whose Send has no settled outcome. */
+  unconfirmed?: number;
+  /** Latest reversible updates, newest first. */
+  recentChanges?: TrackerReplyChange[];
   /**
    * Applied applications with no news for `TRACKER_QUIET_DAYS` and nothing
    * scheduled: the same rows as Applications' "Quiet" filter.

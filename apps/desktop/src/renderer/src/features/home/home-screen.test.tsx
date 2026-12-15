@@ -34,6 +34,7 @@ import {
   formatDateTime,
   formatTime,
 } from "@renderer/features/job-finder/lib/format-date";
+import { createTrackerCommandRunner } from "../../../../main/services/tracker-commands";
 import { describeApply, HomeScreen } from "./home-screen";
 import { countNeedsYouActions, countOpenNeedsYouTasks } from "../needs-you/use-needs-you-count";
 
@@ -126,6 +127,42 @@ function renderHome() {
 }
 
 describe("Home", () => {
+  it("undoes only the chosen role from an automatic batch and refreshes the pipeline", async () => {
+    const tracker = createTrackerStore(store);
+    Object.assign(window.nestor, {
+      tracker: { run: createTrackerCommandRunner(store) },
+    });
+    const affected = ids.slice(0, 2);
+    const undo = tracker.setStatus(affected, "rejected").undoId!;
+    for (const id of affected) {
+      store
+        .sql(
+          `INSERT INTO tracker_reply_changes
+        (undo_id, job_id, status_before, status_after, outcome, automatic, source)
+        VALUES (?, ?, 'applied', 'rejected', 'rejected', 1, 'board')`,
+        )
+        .run(undo, id);
+    }
+    renderHome();
+    const updates = within(
+      await screen.findByRole("region", { name: "Recent updates" }),
+    );
+    fireEvent.click(
+      updates.getByRole("button", { name: /Undo update for Northfield 1/ }),
+    );
+    await waitFor(() => {
+      expect(
+        updates.queryByRole("button", { name: /Undo update for Northfield 1/ }),
+      ).toBeNull();
+    });
+    expect(tracker.getRow(affected[0]!)?.status).toBe("applied");
+    expect(tracker.getRow(affected[1]!)?.status).toBe("rejected");
+    expect(
+      updates.getByRole("button", { name: /Undo update for Northfield 2/ }),
+    ).toBeTruthy();
+  });
+
+
   it.each([
     [199, 1, "99.5%", "0.5%"],
     [19_999, 1, ">99.9%", "<0.1%"],
@@ -292,10 +329,12 @@ describe("Home", () => {
       .sql("UPDATE applications SET state = 'uncertain', submitted_at = NULL")
       .run();
     renderHome();
-    expect(await screen.findByText(/Check the send result for 2 approved jobs|Check 2 uncertain applications/)).toBeTruthy();
+    expect(await screen.findByText("Check 2 unconfirmed sends")).toBeTruthy();
     expect(screen.getByText(/No applications recorded as sent in 30 days/)).toBeTruthy();
     expect(screen.queryByText(/Nothing sent|pressed Send/)).toBeNull();
     expect(screen.queryByRole("figure", { name: /Sent per day/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText("Applications opened")).toBeTruthy();
   });
 
   it("shows charts only once something was sent", async () => {

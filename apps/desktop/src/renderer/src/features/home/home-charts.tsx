@@ -35,11 +35,11 @@ export function ActivityChart(props: { days: readonly HomeActivityDay[] }) {
   const repliesMax = niceMax(Math.max(...days.map((day) => day.replies)));
   const totalSent = days.reduce((sum, day) => sum + day.sent, 0);
   const totalReplies = days.reduce((sum, day) => sum + day.replies, 0);
-  const active = hovered === null ? null : days[hovered];
+  const active = hovered === null ? days.at(-1) : days[hovered];
 
   const step = (by: number) =>
     setHovered((index) =>
-      Math.min(days.length - 1, Math.max(0, (index ?? days.length) + by)),
+      Math.min(days.length - 1, Math.max(0, (index ?? days.length - 1) + by)),
     );
 
   return (
@@ -68,11 +68,11 @@ export function ActivityChart(props: { days: readonly HomeActivityDay[] }) {
 
       <div
         aria-hidden
-        className="grid min-w-0 gap-2 xl:grid-rows-[minmax(4rem,1fr)_auto_auto_auto]"
+        className="grid min-w-0 gap-2"
       >
         <Columns
           days={days}
-          height="h-40 xl:h-auto"
+          height="h-16"
           hovered={hovered}
           max={sentMax}
           onHover={setHovered}
@@ -83,7 +83,7 @@ export function ActivityChart(props: { days: readonly HomeActivityDay[] }) {
         </div>
         <Columns
           days={days}
-          height="h-12"
+          height="h-8"
           hovered={hovered}
           max={repliesMax}
           onHover={setHovered}
@@ -238,8 +238,14 @@ const STANDING: readonly {
   },
   { label: "Offer", statuses: ["offer"], fill: "var(--chart-offer)" },
   {
-    label: "Closed",
-    statuses: ["rejected", "withdrawn", "no_reply"],
+    label: "Rejected",
+    statuses: ["rejected"],
+    fill: "var(--chart-closed)",
+    edge: "var(--chart-closed-edge)",
+  },
+  {
+    label: "Withdrawn or no reply",
+    statuses: ["withdrawn", "no_reply"],
     fill: "var(--chart-closed)",
     edge: "var(--chart-closed-edge)",
   },
@@ -275,7 +281,7 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
     <figure className="grid min-w-0 content-start gap-3">
       <figcaption className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <span className="text-sm font-semibold text-(--text-headline)">
-          Where they stand
+          Application pipeline
         </span>
         <span className="text-xs text-foreground-soft">
           {total.toLocaleString()} sent in the last 30 days
@@ -295,7 +301,7 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
               total={total}
             />
           ) : (
-            <div aria-hidden className="flex h-6 min-w-0 gap-0.5">
+            <div aria-hidden className="flex h-3 min-w-0 gap-0.5">
               {groups
                 .filter((group) => group.count > 0)
                 .map((group, index, shown) => (
@@ -329,7 +335,7 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
                   key={group.label}
                 >
                   <th
-                    className="py-1.5 text-left font-normal text-(--text-headline)"
+                    className="py-1 text-left font-normal text-(--text-headline)"
                     scope="row"
                   >
                     <span className="flex items-center gap-2">
@@ -346,10 +352,10 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
                       {group.label}
                     </span>
                   </th>
-                  <td className="py-1.5 text-right font-semibold tabular-nums text-(--text-headline)">
+                  <td className="py-1 text-right font-semibold tabular-nums text-(--text-headline)">
                     {group.count.toLocaleString()}
                   </td>
-                  <td className="w-14 py-1.5 text-right tabular-nums text-foreground-muted">
+                  <td className="w-14 py-1 text-right tabular-nums text-foreground-muted">
                     {formatHomePercent(group.count, total)}
                   </td>
                 </tr>
@@ -374,7 +380,7 @@ function SingleStandingBar(props: {
     : group.fill;
   return (
     <div
-      className="flex h-6 min-w-0 items-center gap-2 rounded-xs px-2 text-xs text-(--text-headline)"
+      className="flex h-3 min-w-0 items-center gap-2 rounded-xs px-2 text-xs text-(--text-headline)"
       data-standing-single
       style={{
         background: `color-mix(in srgb, ${solid} 16%, transparent)`,

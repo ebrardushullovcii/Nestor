@@ -20,7 +20,7 @@ import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { readSiteProfileSteps } from "./job-sites";
 import { createResumeStore } from "./resumes";
 import { APPLICATION_AWAITS_APPROVAL, SHORTLIST_STATUS } from "./shortlist-status";
-import { createTrackerStore } from "./tracker";
+import { createTrackerStore, UNCONFIRMED_SEND } from "./tracker";
 
 const DAY_MS = 86_400_000;
 /** Interviews and reminders this far ahead show on Home. */
@@ -266,6 +266,11 @@ export function createHomeStore(store: JobStore) {
           now + UPCOMING_MS,
         ),
         // The rows Applications' "Follow-ups due" and "Quiet" filters list.
+        unconfirmed: count(
+          `SELECT COUNT(*) AS n FROM tracker t JOIN applications a ON a.job_id = t.job_id
+           WHERE t.archived_at IS NULL AND ${UNCONFIRMED_SEND}`,
+        ),
+        recentChanges: tracker.replyChanges(3),
         followUpsDue: count(
           `SELECT COUNT(*) AS n FROM tracker
            WHERE next_at IS NOT NULL AND next_at <= ? AND archived_at IS NULL`,

@@ -71,7 +71,7 @@ import {
 } from "./application-work";
 import { applyFailureLine, describeStructuredFailure } from "./apply-failure";
 import { isRecordedEmployerForm, JobPosting } from "./job-posting";
-import { describeRecord } from "./sent-review";
+import { describeRecord, EvidenceReview } from "./sent-review";
 import { describeError, useApplication } from "./use-application";
 
 /** The one detail-pane frame, shared with Find jobs' job details. */
@@ -939,6 +939,9 @@ export function ApplicationDetail(props: {
         )}
         data-locked-pane-scroll-region={framed ? true : undefined}
       >
+        {work && (record?.sent || hideFormLinks) ? (
+          <EvidenceReview key={work.application.id} details={work} job={job} hideFormLinks={hideFormLinks} />
+        ) : null}
         {record?.sent ? (
           <RecordJumps
             answers={record.card?.answers.length ?? 0}

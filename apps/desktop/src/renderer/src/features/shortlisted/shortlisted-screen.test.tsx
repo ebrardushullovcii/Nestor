@@ -137,6 +137,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem("nestor.list.reviewQueue.v1");
   store.close();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -613,6 +614,25 @@ const selectShown = () =>
   fireEvent.keyDown(window, { key: "a", ctrlKey: true });
 const scroller = () =>
   document.querySelector<HTMLElement>("[data-list-scroll-region]")!;
+
+it("restores the Approved list, filter, open job and scroll without restoring bulk selections", async () => {
+  approveOriginalResumesForTests(store, ids);
+  showTabs();
+  switchTab(/^Approved/);
+  const filter = await screen.findByRole("searchbox", { name: "Find a shortlisted job" });
+  fireEvent.change(filter, { target: { value: "Designer" } });
+  fireEvent.click(await screen.findByRole("button", { name: /^Instructional Designer 2,/ }));
+  await screen.findByRole("heading", { name: "Instructional Designer 2" });
+  selectShown();
+  scroller().scrollTop = 128;
+  fireEvent.scroll(scroller());
+  cleanup();
+  showTabs();
+  await screen.findByRole("heading", { name: "Instructional Designer 2" });
+  expect(screen.getByDisplayValue("Designer")).toBeTruthy();
+  expect(scroller().scrollTop).toBe(128);
+  expect(screen.queryByText(/3 selected/)).toBeNull();
+});
 
 it("returns to 200 chosen Approved jobs, their open row and an independent scroll position without rereading pages", async () => {
   const more = store.saveFoundJobs({

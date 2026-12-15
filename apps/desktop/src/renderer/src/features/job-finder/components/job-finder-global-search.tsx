@@ -1,5 +1,6 @@
 import { Input } from "@renderer/components/ui/input";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -135,6 +136,7 @@ export function JobFinderGlobalSearch(props: {
   };
   const latest = useRef<Request | null>(null);
   const inFlight = useRef(false);
+  const previousEntries = useRef<readonly JobFinderGlobalSearchEntry[]>([]);
 
   const dispatchSearch = useCallback(
     (raw: string) => {
@@ -153,10 +155,25 @@ export function JobFinderGlobalSearch(props: {
             found = { entries: [], incomplete: true, failed: true };
           }
           if (latest.current === request) {
+            const previous = previousEntries.current;
+            const entries = found.entries.map((entry, index) => {
+              const old = previous[index];
+              return old &&
+                old.id === entry.id &&
+                old.kind === entry.kind &&
+                old.title === entry.title &&
+                old.subtitle === entry.subtitle &&
+                old.href === entry.href &&
+                !old.metadata.length &&
+                !entry.metadata.length
+                ? old
+                : entry;
+            });
+            previousEntries.current = entries;
             setLanded({
               raw: request.raw,
               searchMore: request.searchMore,
-              found,
+              found: { ...found, entries },
             });
             setPending(false);
             break;
@@ -218,7 +235,15 @@ export function JobFinderGlobalSearch(props: {
     () => groups.flatMap((group) => [...group.entries]),
     [groups],
   );
-  const optionElementsRef = useRef<Array<HTMLElement | null>>([]);
+  // The store can return the same forty rows on every prefix. Keep the
+  // handlers stable, but always activate the latest committed result.
+  const activateRef = useRef(activateEntry);
+  useLayoutEffect(() => {
+    activateRef.current = activateEntry;
+  });
+  const choose = useCallback((entry: JobFinderGlobalSearchEntry) => {
+    activateRef.current(entry);
+  }, []);
   const groupOffsets = useMemo(() => {
     let offset = 0;
     return groups.map((group) => {
@@ -233,6 +258,9 @@ export function JobFinderGlobalSearch(props: {
   const limited = useMemo(() => {
     if (!isQueryLongEnough) return false;
     if (fresh?.limited) return true;
+    // Only a full list can have clipped local commands. In particular,
+    // avoid filtering the same commands twice on each pending store read.
+    if (resultCount < 40) return false;
     const local = searchJobFinderEntries(props.entries, query, {
       limit: 200,
     }).reduce((sum, group) => sum + group.entries.length, 0);
@@ -266,11 +294,13 @@ export function JobFinderGlobalSearch(props: {
   }, [activeIndex, isPopupOpen, searching, selected]);
 
   useLayoutEffect(() => {
-    if (!isPopupOpen || highlighted < 0) return;
-    optionElementsRef.current[highlighted]?.scrollIntoView?.({
-      block: "nearest",
-    });
-  }, [highlighted, isPopupOpen, query]);
+    // Input already resets the list to its top. Reading geometry again
+    // after each character synchronously lays out all the new results.
+    if (highlighted > 0 && activeOptionId)
+      document
+        .getElementById(activeOptionId)
+        ?.scrollIntoView?.({ block: "nearest" });
+  }, [highlighted, activeOptionId]);
 
   // "Searching" only once a read is actually slow. Until then the status
   // line keeps its last settled words, so it never flashes between counts.
@@ -600,47 +630,14 @@ export function JobFinderGlobalSearch(props: {
                     const optionIndex =
                       (groupOffsets[groupIndex] ?? 0) + entryIndex;
                     return (
-                      <button
-                        aria-selected={optionIndex === highlighted}
-                        className={`grid w-full min-w-0 rounded-(--radius-field) px-3 py-2 text-left focus-visible:outline-none focus-ring ${
-                          optionIndex === highlighted
-                            ? "bg-accent-tint selected-bar"
-                            : ""
-                        }`}
-                        data-highlighted={
-                          optionIndex === highlighted ? "true" : undefined
-                        }
-                        onMouseDown={(event) => event.preventDefault()}
-                        onMouseMove={() => {
-                          if (optionIndex !== highlighted)
-                            setActiveKey(entryKey(entry));
-                        }}
-                        id={`${inputId}-option-${optionIndex}`}
+                      <SearchOption
                         key={entryKey(entry)}
-                        onClick={() => activateEntry(entry)}
-                        // Options stay pointer-selectable but out of the Tab
-                        // order; the combobox input owns keyboard traversal
-                        // through aria-activedescendant.
-                        tabIndex={-1}
-                        role="option"
-                        type="button"
-                        ref={(element) => {
-                          optionElementsRef.current[optionIndex] = element;
-                        }}
-                      >
-                        <strong
-                          className="min-w-0 break-words text-sm text-(--text-headline)"
-                          title={entry.title}
-                        >
-                          {entry.title}
-                        </strong>
-                        <span
-                          className="min-w-0 break-words text-xs text-foreground-muted"
-                          title={entry.subtitle}
-                        >
-                          {entry.subtitle}
-                        </span>
-                      </button>
+                        entry={entry}
+                        active={optionIndex === highlighted}
+                        id={`${inputId}-option-${optionIndex}`}
+                        choose={choose}
+                        highlight={setActiveKey}
+                      />
                     );
                   })}
                 </div>
@@ -652,6 +649,50 @@ export function JobFinderGlobalSearch(props: {
     </section>
   );
 }
+
+const SearchOption = memo(function SearchOption({
+  active,
+  entry,
+  id,
+  choose,
+  highlight,
+}: {
+  active: boolean;
+  entry: JobFinderGlobalSearchEntry;
+  id: string;
+  choose: (entry: JobFinderGlobalSearchEntry) => void;
+  highlight: (key: string) => void;
+}) {
+  return (
+    <button
+      aria-selected={active}
+      className={`grid w-full min-w-0 rounded-(--radius-field) px-3 py-2 text-left focus-visible:outline-none focus-ring ${active ? "bg-accent-tint selected-bar" : ""}`}
+      data-highlighted={active ? "true" : undefined}
+      onMouseDown={(event) => event.preventDefault()}
+      onMouseMove={() => {
+        if (!active) highlight(entryKey(entry));
+      }}
+      id={id}
+      onClick={() => choose(entry)}
+      tabIndex={-1}
+      role="option"
+      type="button"
+    >
+      <strong
+        className="min-w-0 break-words text-sm text-(--text-headline)"
+        title={entry.title}
+      >
+        {entry.title}
+      </strong>
+      <span
+        className="min-w-0 break-words text-xs text-foreground-muted"
+        title={entry.subtitle}
+      >
+        {entry.subtitle}
+      </span>
+    </button>
+  );
+});
 
 function getDialogFocusableElements(root: HTMLElement): HTMLElement[] {
   return Array.from(
@@ -681,7 +722,7 @@ export function JobFinderGlobalSearchDialog(props: {
 
   const focusSearchInput = useCallback(() => {
     const input = panelRef.current?.querySelector<HTMLInputElement>("input");
-    input?.focus();
+    input?.focus({ preventScroll: true });
     input?.select();
   }, []);
 
@@ -715,10 +756,12 @@ export function JobFinderGlobalSearchDialog(props: {
     };
   }, []);
 
+  const focusedRequest = useRef(props.focusRequest);
   useLayoutEffect(() => {
-    if (props.focusRequest === 0) {
+    if (props.focusRequest === focusedRequest.current) {
       return;
     }
+    focusedRequest.current = props.focusRequest;
     focusSearchInput();
   }, [focusSearchInput, props.focusRequest]);
 
@@ -785,7 +828,10 @@ export function JobFinderGlobalSearchDialog(props: {
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[70]" role="presentation">
+    <div
+      className="fixed inset-0 z-[70] [contain:layout_paint]"
+      role="presentation"
+    >
       <div
         aria-hidden="true"
         className="workspace-search-scrim absolute inset-0 bg-(--modal-scrim)"
