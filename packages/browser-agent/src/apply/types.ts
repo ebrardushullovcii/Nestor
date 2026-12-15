@@ -915,6 +915,7 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   readApplicationHistory?:
     | ((origin: string) => Promise<{
         history: CandidateApplicationHistory;
+        openNeedsYouQuestions?: ApplyAgentConfig["openNeedsYouQuestions"];
         priorSiteSendOutcomes: Awaited<
           ReturnType<NonNullable<ApplyAgentConfig["readPriorSiteSendOutcomes"]>>
         >;

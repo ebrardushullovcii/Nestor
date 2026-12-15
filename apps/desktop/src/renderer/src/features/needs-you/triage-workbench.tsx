@@ -167,7 +167,7 @@ export function TriageWorkbench(props: {
   const undoable = useUndoableAction(refresh, props.followUp.onUndo);
   const { recipients, setRecipients } = props.followUp;
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
-  const [together, setTogether] = useState<number[]>();
+  const [together, setTogether] = useState<{ taskIds: number[]; formText?: string }>();
   const [busy, setBusy] = useState(false);
   const inputs = useRef(new Map<string, HTMLElement>());
   // Where focus goes once the answered card (`from`) has left the screen.
@@ -440,6 +440,23 @@ export function TriageWorkbench(props: {
     questions.length > 1 ||
     (firstQuestion !== undefined &&
       all.some((item) => item.waiting > 1 && item.ids.includes(firstQuestion)));
+  const relatedReview = (id: number) => {
+    if (chosen.length) return null;
+    const match = triage.relatedChoices?.find((group) => group.taskIds.includes(id));
+    if (!match || !questions.includes(id)) return null;
+    const taskIds = match.taskIds.filter((taskId) => questions.includes(taskId));
+    if (taskIds.length < 2) return null;
+    return (
+      <button
+        type="button"
+        className="w-fit text-left text-sm font-medium text-primary underline underline-offset-4"
+        disabled={busy}
+        onClick={() => setTogether({ taskIds, formText: match.formText })}
+      >
+        Review {taskIds.length} questions together
+      </button>
+    );
+  };
   const writeCard = (item: NeedsYouTriageItem) => (
     <WriteCard
       busy={busy}
@@ -449,6 +466,7 @@ export function TriageWorkbench(props: {
       }}
       item={item}
       key={item.task.id}
+      relatedReview={relatedReview(item.task.id)}
       onAnswer={(answer, applicationIds, revision) =>
         answerItem(item, answer, applicationIds, revision)
       }
@@ -467,13 +485,14 @@ export function TriageWorkbench(props: {
     <div className="grid gap-6 pb-16" data-needs-workbench>
       {together && (
         <AnswerTogether
-          taskIds={together}
+          taskIds={together.taskIds}
+          formText={together.formText}
           refresh={refresh}
           onClose={() => setTogether(undefined)}
           onUndo={props.followUp.onUndo}
           onSaved={(roles, undoId) => {
             setRecipients(roles, undoId);
-            toggle(together, false);
+            toggle(together.taskIds, false);
           }}
         />
       )}
@@ -550,7 +569,7 @@ export function TriageWorkbench(props: {
                     <Button
                       disabled={busy}
                       size="sm"
-                      onClick={() => setTogether(questions)}
+                      onClick={() => setTogether({ taskIds: questions })}
                     >
                       Answer together
                     </Button>
@@ -607,6 +626,7 @@ export function TriageWorkbench(props: {
             <AnswerCard
               busy={busy}
               group={group}
+              relatedReview={relatedReview(group.lead.id)}
               inputRef={(element) => {
                 if (element) inputs.current.set(group.key, element);
                 else inputs.current.delete(group.key);

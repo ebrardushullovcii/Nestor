@@ -5453,6 +5453,10 @@ async function runApplyAgentPrivate(
     );
     const applicationFactsForTurn = () => {
       const outcomes = snapshot?.priorSiteSendOutcomes;
+      // Link validation must see exactly the questions shown on this turn.
+      // An empty list means the other forms no longer need those answers.
+      runConfig.openNeedsYouQuestions =
+        snapshot?.openNeedsYouQuestions ?? input.openNeedsYouQuestions;
       const facts = applicationModelFactsMessages(
         snapshot
           ? { ...openingSources, history: snapshot.history }

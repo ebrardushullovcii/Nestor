@@ -220,6 +220,7 @@ function useRolePicker(
 
 export function AnswerCard(props: {
   group: NeedsYouAnswerGroup;
+  relatedReview?: ReactNode;
   busy: boolean;
   selected: boolean;
   inputRef: (element: HTMLElement | null) => void;
@@ -377,6 +378,7 @@ export function AnswerCard(props: {
               </span>
             ) : null}
           </div>
+          {!value.trim() && props.relatedReview}
           <QuestionVersions
             item={group}
             task={lead}
@@ -516,6 +518,7 @@ export function AnswerCard(props: {
 /** An employer-specific answer, a step to press, or a file to attach. */
 export function WriteCard(props: {
   item: NeedsYouTriageItem;
+  relatedReview?: ReactNode;
   busy: boolean;
   selected: boolean;
   onSelect: (on: boolean) => void;
@@ -680,6 +683,7 @@ export function WriteCard(props: {
               Rechecking with your saved answers before asking you
             </p>
           ) : null}
+          {!value.trim() && props.relatedReview}
           <QuestionVersions
             item={props.item}
             task={task}

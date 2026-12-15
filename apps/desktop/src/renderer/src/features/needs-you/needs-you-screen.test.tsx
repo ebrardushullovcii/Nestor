@@ -3056,6 +3056,45 @@ function request(
   return result.task;
 }
 
+it("offers review from either paraphrase of the same employer field without widening the answer", async () => {
+  useWorkbench();
+  const formText = "Can you work four days at our main office each week?";
+  const [first, second, other] = claimed;
+  jobs.sql("UPDATE jobs SET company='One Office' WHERE id IN (?,?)").run(first!.jobId, second!.jobId);
+  const tasks = [first!, second!, other!].map((row, i) => {
+    const key = `office-${i}`;
+    const task = ask(i, key, ["Four days at the office?", "Work on site four days?", "Could you commute?"][i], "boolean");
+    jobs.sql(`INSERT INTO application_details
+      (application_id,attempt,resume_artifact_json,profile_digest,execution_json)
+      VALUES (?,?,'{}','test',?)`).run(row.id, row.attempt, JSON.stringify({
+        questions: [{ id: key, description: formText }],
+      }));
+    return task;
+  });
+  const memory = applications.needsYou;
+  const match = [{ formText, taskIds: [tasks[0]!.id, tasks[1]!.id] }];
+  expect(memory.triage().relatedChoices).toEqual(match);
+  const changeAttempt = jobs.sql("UPDATE application_details SET attempt=? WHERE application_id=?");
+  changeAttempt.run(second!.attempt + 1, second!.id);
+  expect(memory.triage().relatedChoices).toBeUndefined();
+  changeAttempt.run(second!.attempt, second!.id);
+  show("/job-finder/actions");
+  const links = await screen.findAllByRole("button", { name: "Review 2 questions together" });
+  expect(links).toHaveLength(2);
+  fireEvent.click(links[1]!);
+  const modal = within(await screen.findByRole("dialog"));
+  expect(await modal.findByText(formText)).toBeTruthy();
+  expect(modal.queryByText("Could you commute?")).toBeNull();
+  expect(memory.triage().total).toBe(3);
+  fireEvent.click(modal.getByRole("button", { name: "Yes" }));
+  fireEvent.click(modal.getByRole("button", { name: "Save and continue (2)" }));
+  await waitFor(() => expect(memory.triage().total).toBe(1));
+  expect(applications.getApplication(other!.id)?.state).toBe("needs_you");
+  expect(memory.findAnswer("office-0")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(memory.triage().relatedChoices).toEqual(match));
+});
+
 it("answers differently worded cards together for just the checked roles with one Undo", async () => {
   const start = useWorkbench();
   ask(0, "office", "Can you be onsite four days?", "boolean");

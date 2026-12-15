@@ -629,24 +629,31 @@ export async function readPriorSiteSendOutcomes(
 export function createApplyHistoryReader(
   applications: ApplicationStore,
   company: string,
+  { includeOpenQuestions = true } = {},
 ) {
   let cached:
     | {
         origin: string;
         history: CandidateApplicationHistory;
         priorSiteSendOutcomes: PriorSiteSendOutcome[];
+        openNeedsYouQuestions?: ReturnType<ApplicationStore["needsYou"]["openQuestions"]>;
       }
     | undefined;
   return async (origin: string) => {
     const { history, outcomes, preflightOrigins } = applications.applyHistory();
     if (cached?.history === history && origin === cached.origin) return cached;
+    // The history revision also tracks question edits and application links.
+    // Read them before yielding so a turn never combines different revisions.
+    const questions = includeOpenQuestions
+      ? { openNeedsYouQuestions: applications.needsYou.openQuestions() }
+      : {};
     const priorSiteSendOutcomes = await priorSiteSendFacts(
       origin,
       outcomes,
       (id) => Promise.resolve(preflightOrigins.get(id) ?? null),
       { applications: history.applications, company },
     );
-    cached = { origin, history, priorSiteSendOutcomes };
+    cached = { origin, history, priorSiteSendOutcomes, ...questions };
     return cached;
   };
 }
@@ -7299,6 +7306,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     readApplicationHistory: createApplyHistoryReader(
                       applications,
                       job.company,
+                      { includeOpenQuestions: false },
                     ),
                     relatedPostings: job.relatedPostings,
                     executionInput: facts,

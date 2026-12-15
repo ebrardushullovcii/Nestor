@@ -315,6 +315,34 @@ function setup() {
   return { jobs, apps, a, b, inspect, record };
 }
 
+test("a concurrent form sees a newly opened question and stops seeing it after the answer", async () => {
+  const { apps, a, inspect } = setup();
+  const turns = await inspect([
+    () => {
+      apps.needsYou.request({
+        applicationId: a.id, attempt: a.attempt, fieldKey: "events",
+        kind: "question", key: "events", scope: {},
+        prompt: "Can you travel for two company meetings each year?",
+        input: "boolean", options: ["Yes", "No"], answerScope: "employer",
+      });
+    },
+    () => {
+      const task = apps.needsYou.list().rows[0]!;
+      apps.needsYou.answer({ id: task.id, answer: "Yes", remember: false });
+    },
+  ]);
+  const open = turns.map(({ text }) => {
+    const line = text.split("Open Needs you questions (openNeedsYouQuestions,")[1];
+    return line ? JSON.parse(line.split("\n")[1]!) as unknown[] : [];
+  });
+  expect(open[0]).toEqual([]);
+  expect(open[1]).toMatchObject([{
+    prompt: "Can you travel for two company meetings each year?",
+    answerScope: "employer", applications: [{ id: a.id }],
+  }]);
+  expect(open[2]).toEqual([]);
+});
+
 test("two forms resumed from one question retain their own listing and selection", async () => {
   const { apps, a, b, inspect } = setup();
   for (const row of [a, b])

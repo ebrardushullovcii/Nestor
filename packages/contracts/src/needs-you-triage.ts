@@ -150,6 +150,11 @@ const AnswerProgressSchema = z.array(
 );
 
 export const NeedsYouTriageSchema = z.object({
+  /** Shared form text for navigation to manual review. No answer scope is implied. */
+  relatedChoices: z.array(z.object({
+    formText: z.string().min(1),
+    taskIds: z.array(z.number().int().positive()).min(2),
+  })).optional(),
   answerProgress: AnswerProgressSchema.optional(),
   answerOnce: z.array(NeedsYouAnswerGroupSchema),
   onPage: z.array(NeedsYouPageGroupSchema),

@@ -870,6 +870,52 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     };
   }
 
+  // Surface identical source text on separate choice cards. The Workbench
+  // still asks the person to review each role. No answer or fact is linked.
+  function relatedChoices(cards: NeedsYouTask[], links: Map<number, Link[]>) {
+    const byForm = new Map<string, Link[][]>();
+    for (const task of cards) {
+      if (task.input !== "boolean" && task.input !== "choice") continue;
+      const fields = links.get(task.id)?.filter(isLive);
+      const first = fields?.[0];
+      if (!fields || !first || !strictEmployerKey(first.company)) continue;
+      if (fields.some((f) => f.company !== first.company || f.field_origin !== first.field_origin))
+        continue;
+      const key = JSON.stringify([first.company, first.field_origin, task.input]);
+      const group = byForm.get(key) ?? [];
+      group.push(fields);
+      byForm.set(key, group);
+    }
+    const groups = [...byForm.values()].filter((group) => group.length > 1);
+    if (!groups.length) return [];
+    // Read only the current attempts with more than one candidate card.
+    // Older attempts may have no description for some of their controls.
+    const ids = new Set(groups.flat(2).map((field) => field.application_id));
+    const descriptions = new Map<string, string>();
+    for (const row of sql(`SELECT d.application_id, q.value ->> '$.id' AS field,
+          q.value ->> '$.description' AS description
+        FROM application_details d JOIN applications a ON a.id=d.application_id AND a.attempt=d.attempt,
+          json_each(d.execution_json, '$.questions') q
+        WHERE d.application_id IN (SELECT value FROM json_each(?))
+          AND json_valid(d.execution_json) AND q.type='object'`).all(JSON.stringify([...ids]))) {
+      if (typeof row.application_id === "number" && typeof row.field === "string" &&
+          typeof row.description === "string" && row.description.trim())
+        descriptions.set(`${row.application_id}:${row.field}`, row.description.trim());
+    }
+    return groups.flatMap((group) => {
+      const byText = new Map<string, number[]>();
+      for (const fields of group) {
+        const texts = new Set(fields.map((f) => descriptions.get(`${f.application_id}:${f.field_key}`)));
+        texts.delete(undefined);
+        const [text] = texts;
+        if (!text || texts.size !== 1) continue;
+        byText.set(text, [...(byText.get(text) ?? []), fields[0]!.task_id]);
+      }
+      return [...byText].flatMap(([formText, taskIds]) =>
+        taskIds.length > 1 ? [{ formText, taskIds }] : []);
+    });
+  }
+
   function triage(): NeedsYouTriage {
     const tasks = openTasks();
     const choices = tasks.some((task) => isEligibilityConflictConfirmKey(task.answer_key))
@@ -1166,7 +1212,12 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     writeUpload.sort((a, b) => b.waiting - a.waiting || a.task.id - b.task.id);
     parked.sort((a, b) => a.task.id - b.task.id);
     const progress = answerProgress();
+    const related = relatedChoices([
+      ...answerOnce.filter((group) => group.taskIds.length === 1).map((group) => group.lead),
+      ...writeUpload.map((item) => item.task),
+    ], linksByTask);
     return NEEDS_YOU_TRIAGE_COMMANDS.needs_you_triage.output.parse({
+      ...(related.length ? { relatedChoices: related } : {}),
       ...(progress.length ? { answerProgress: progress } : {}),
       answerOnce,
       onPage,

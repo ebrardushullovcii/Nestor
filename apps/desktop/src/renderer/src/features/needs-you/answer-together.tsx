@@ -13,6 +13,7 @@ import { runTriage, useUndoableAction } from "./use-triage";
 
 type Props = {
   taskIds: number[];
+  formText?: string | undefined;
   refresh: () => Promise<void>;
   onClose: () => void;
   onSaved: (recipients: AnswerRecipient[], undoId: number | null) => void;
@@ -21,7 +22,7 @@ type Props = {
 
 /** The person chooses which differently worded questions share a reply.
  * Commit only the task and application pairs displayed in this review. */
-export function AnswerTogether({ taskIds, refresh, onClose, onSaved, onUndo }: Props) {
+export function AnswerTogether({ taskIds, formText, refresh, onClose, onSaved, onUndo }: Props) {
   const [rows, setRows] = useState<WaitingQuestion[]>();
   const [excluded, setExcluded] = useState(new Set<string>());
   const [answer, setAnswer] = useState("");
@@ -198,7 +199,13 @@ export function AnswerTogether({ taskIds, refresh, onClose, onSaved, onUndo }: P
       )}
       {rows && rows.length > 0 && (
         <div className="grid gap-3">
-          {commonPrompt && <p className="break-words">{commonPrompt}</p>}
+          {formText && (
+            <div className="grid gap-1">
+              <p className="text-sm text-foreground-soft">Matching text from the forms</p>
+              <p className="whitespace-pre-wrap break-words">{formText}</p>
+            </div>
+          )}
+          {commonPrompt && commonPrompt !== formText && <p className="break-words">{commonPrompt}</p>}
           {lead && (
             <>
               <h3 className="font-medium">
