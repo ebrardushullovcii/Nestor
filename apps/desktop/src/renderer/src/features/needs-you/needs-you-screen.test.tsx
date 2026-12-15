@@ -4414,9 +4414,20 @@ it("explains why an answer is useful when the role still has more steps", async 
   request(0, { key: "city", factKey: "city", prompt: "Current city" });
   show("/job-finder/actions");
   const region = await screen.findByRole("region", { name: "Answer once" });
+  // Each card says how close its role is, and offers to finish the role.
   expect(
-    within(region).getAllByText(/1 waiting · More steps after this/),
+    within(region).getAllByText(
+      /1 application waits · 1 more answer after this/,
+    ),
   ).toHaveLength(2);
+  expect(
+    within(region)
+      .getAllByRole("link", { name: /^Finish every step for / })
+      .map((link) => link.getAttribute("href")),
+  ).toEqual([
+    `/job-finder/actions?view=application&applicationId=${claimed[0]!.id}`,
+    `/job-finder/actions?view=application&applicationId=${claimed[0]!.id}`,
+  ]);
   expect(region.textContent).not.toContain("Unlocks 0");
 });
 
@@ -4837,7 +4848,7 @@ it("Profile › Answers applies a site-only saved answer everywhere, with Undo",
   );
 });
 
-it("keeps a global answer to saved answers when the person picks no Profile field, and Enter on the picker never saves", async () => {
+it("names the one Profile field a global answer fills, with a one-click opt-out instead of a field picker", async () => {
   useWorkbench();
   request(0, {
     key: "github",
@@ -4846,13 +4857,23 @@ it("keeps a global answer to saved answers when the person picks no Profile fiel
   });
   show("/job-finder/actions");
   const card = await screen.findByRole("article", { name: "GitHub profile" });
-  const picker = within(card).getByRole("combobox");
-  expect((picker as HTMLSelectElement).value).toBe("githubUrl");
+  // No Profile field picker on the card: just the field the model named.
+  expect(within(card).queryByRole("combobox")).toBeNull();
+  const note = card.querySelector("[data-profile-target]");
+  expect(note?.textContent).toContain("Also updates GitHub in Profile.");
   fireEvent.change(within(card).getByRole("textbox"), {
     target: { value: "https://github.com/someone" },
   });
-  fireEvent.change(picker, { target: { value: "" } });
-  fireEvent.keyDown(picker, { key: "Enter" });
+  const optOut = within(card).getByRole("button", {
+    name: "Don’t update Profile",
+  });
+  fireEvent.click(optOut);
+  expect(note?.textContent).toContain("GitHub in Profile stays as it is.");
+  // The opt-out never saves by itself, even from the keyboard.
+  fireEvent.keyDown(
+    within(card).getByRole("button", { name: "Update GitHub too" }),
+    { key: "Enter" },
+  );
   expect(applications.needsYou.findAnswer("github")).toBeFalsy();
   fireEvent.keyDown(within(card).getByRole("textbox"), { key: "Enter" });
   await screen.findByText(/^Saved\. /u);
@@ -4860,6 +4881,31 @@ it("keeps a global answer to saved answers when the person picks no Profile fiel
     "https://github.com/someone",
   );
   expect(createProfileStore(jobs).read().githubUrl).toBeNull();
+});
+
+it("Don’t ask again keeps the choice in Profile, continues the form, wakes Apply, and undoes in one click", async () => {
+  const start = useWorkbench();
+  ask(0, "retention", "Do you consent to 720-day data retention?", "boolean");
+  show("/job-finder/actions");
+  const card = await screen.findByRole("article", {
+    name: "Do you consent to 720-day data retention?",
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Don’t ask again" }));
+  await screen.findByText(/^Won’t ask again\. 1 application continues without it\./u);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("queued");
+  const facts = () =>
+    createProfileStore(jobs).read().applicationFacts?.standingFacts ?? [];
+  expect(facts()).toEqual([
+    expect.stringMatching(
+      /^I chose not to answer "Do you consent to 720-day data retention\?"\. Don't ask me again\./u,
+    ),
+  ]);
+  expect(applications.needsYou.counts().saved).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone.");
+  expect(applications.getApplication(claimed[0]!.id)?.state).toBe("needs_you");
+  expect(facts()).toEqual([]);
 });
 
 it("says nothing was skipped when every waiting application is running, and keeps the card", async () => {
@@ -4870,7 +4916,7 @@ it("says nothing was skipped when every waiting application is running, and keep
     .run(claimed[0]!.id);
   show("/job-finder/actions");
   const card = await screen.findByRole("article", { name: "Can you travel?" });
-  fireEvent.click(within(card).getByRole("button", { name: "Skip" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Skip job" }));
   await screen.findByText(
     /Nothing skipped\. 1 application is left as they are/u,
   );

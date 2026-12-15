@@ -28,11 +28,13 @@ import {
   type AnswerFollowUp,
   type AnswerRecipient,
 } from "./answer-progress";
+import { plainText } from "./handoff-text";
 import { InlineAnswer } from "./inline-answer";
 import { OtherRecipients } from "./other-recipients";
 import { describeError } from "./task-pane";
 import {
   applicationStepsRoute,
+  briefText,
   distinctRoleLabels,
   itemDetailsRoute,
   plural,
@@ -366,7 +368,7 @@ function AnswerField({
   return (
     <div className="grid min-w-0 gap-1.5 scroll-mb-20" onBlur={draft.persist}>
       <div className="flex items-start justify-between gap-2">
-        <p className="break-words text-sm font-medium">{q.prompt}</p>
+        <p className="break-words text-sm font-medium">{plainText(q.prompt)}</p>
         {draft.saved ? (
           <span
             className="ml-auto whitespace-nowrap text-xs text-foreground-soft"
@@ -391,7 +393,7 @@ function AnswerField({
         .filter((text) => text !== q.prompt)
         .map((text) => (
           <p className="break-words text-sm text-foreground-soft" key={text}>
-            {text}
+            {plainText(text)}
           </p>
         ))}
       {q.scope.country ? (
@@ -401,7 +403,9 @@ function AnswerField({
       q.askReason.detail !== q.prompt &&
       !q.fieldPrompts.includes(q.askReason.detail) ? (
         <Disclosure summary="Why Nestor asked" summaryClassName="-ml-2">
-          <p className="break-words text-sm text-foreground-soft">{q.askReason.detail}</p>
+          <p className="break-words text-sm text-foreground-soft">
+            {plainText(q.askReason.detail)}
+          </p>
         </Disclosure>
       ) : null}
       {!draft.value.trim() && others.length ? (
@@ -601,7 +605,7 @@ function RoleAnswers({
       {shown.fields.map((field) =>
         field.held ? (
           <div key={field.question.taskId} className="grid gap-1 text-sm">
-            <p className="font-medium">{field.question.prompt}</p>
+            <p className="font-medium">{plainText(field.question.prompt)}</p>
             <p>
               There’s a draft for another selection.{" "}
               <Link
@@ -651,9 +655,10 @@ function RoleAnswers({
               className="break-words underline"
               to={itemDetailsRoute(task.id, shown.id)}
               key={task.id}
+              title={plainText(task.prompt) || undefined}
             >
               {task.parkedAt ? "Parked · " : ""}
-              {task.prompt || STEP_TITLE[task.kind]}
+              {briefText(task.prompt) || STEP_TITLE[task.kind]}
             </Link>
           ))}
         </div>

@@ -42,6 +42,12 @@ const handlers: Handlers = {
     ),
   skip_needs_you: (store, input) =>
     store.skip(NEEDS_YOU_TRIAGE_COMMANDS.skip_needs_you.input.parse(input)),
+  decline_needs_you: (store, input) =>
+    store.decline(NEEDS_YOU_TRIAGE_COMMANDS.decline_needs_you.input.parse(input)),
+  recheck_needs_you: (store, input) =>
+    store.recheckItems(
+      NEEDS_YOU_TRIAGE_COMMANDS.recheck_needs_you.input.parse(input),
+    ),
   park_needs_you: (store, input) =>
     store.park(NEEDS_YOU_TRIAGE_COMMANDS.park_needs_you.input.parse(input)),
   archive_closed_needs_you: (store, input) =>

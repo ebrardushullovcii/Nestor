@@ -71,6 +71,10 @@ import {
 import { createProfileStore } from "./profile-store";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
+/** A standing fact line for a question the person chose not to answer. */
+export const DECLINED_FACT_PREFIX = "I chose not to answer";
+const DECLINED_FACT_RULE =
+  "Don't ask me again. Leave it blank where it is optional; where a form requires it, use a \"prefer not to say\" choice if there is one, otherwise decide from my other facts without asking me.";
 // A Workbench editor stores one draft for all of the questions it covers.
 // All items can store just a "save for next time" preference. That is not
 // text to overwrite when the person explicitly reviews a role-only answer.
@@ -1177,6 +1181,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
           : {}),
         closed: closedItem([...ids]),
         oldestOpenedAt: toIso(Math.min(...active.map((m) => m.opened_at))),
+        newestOpenedAt: toIso(Math.max(...active.map((m) => m.opened_at))),
       });
     }
     // A card every waiting form is about to re-read with newer answers comes
@@ -2299,6 +2304,165 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     });
   }
 
+  /**
+   * Keeps "don't ask me this again" as the person's standing instruction in
+   * Profile, one line per question, so every later form's model reads it.
+   * How a later form handles the field stays that model's decision.
+   */
+  function saveDeclined(entry: Journal, tasks: readonly Task[]) {
+    entry.capture("profile", { id: 1 });
+    entry.captureWhere(
+      "profile_items",
+      "scope = 'profile' AND owner = '1' AND field = ?",
+      [STANDING_FACTS],
+    );
+    const lines = new Map<string, string>();
+    for (const task of tasks) {
+      const question = cleanFormQuestionPrompt(task.prompt) || task.prompt;
+      const head = `${DECLINED_FACT_PREFIX} "${question}"`;
+      lines.set(head, `${head}. ${DECLINED_FACT_RULE}`);
+    }
+    const profile = createProfileStore(store);
+    const facts = profile.read().applicationFacts?.standingFacts ?? [];
+    const heads = [...lines.keys()];
+    // One line per question: declining again replaces the older line.
+    profile.patch({
+      lists: {
+        [STANDING_FACTS]: [
+          ...facts.filter((line) => !heads.some((head) => line.startsWith(head))),
+          ...lines.values(),
+        ],
+      },
+    });
+  }
+
+  /**
+   * The person chose not to answer: the question closes for every waiting
+   * form (and the questions the model linked to the same fact), the choice
+   * is kept in Profile for later forms, and forms with nothing else open
+   * continue. Nothing is sent by this; one Undo restores all of it.
+   */
+  function decline(
+    input: NeedsYouTriageCommandInput<"decline_needs_you">,
+  ): NeedsYouTriageCommandOutput<"decline_needs_you"> {
+    const { taskIds } =
+      NEEDS_YOU_TRIAGE_COMMANDS.decline_needs_you.input.parse(input);
+    return store.transaction(() => {
+      const chosen = [...new Set(taskIds)]
+        .map((id) => deps.get(id))
+        .filter(
+          (task): task is Task =>
+            !!task &&
+            task.kind === "question" &&
+            task.resolved_at === null &&
+            task.input !== "file" &&
+            !perApplicationTask(task),
+        );
+      if (!chosen.length)
+        throw new Error("These questions were already answered or closed.");
+      const all = [
+        ...chosen,
+        ...linkedQuestions(
+          chosen.map((task) => task.id),
+          "answer",
+        ),
+      ];
+      // The facts waiting forms hold before this choice, for their review.
+      ensureFactsSnapshot(store);
+      const entry = journal.begin();
+      captureTasks(
+        entry,
+        all.map((task) => task.id),
+      );
+      entry.capture("application_facts_revision", { id: 1 });
+      saveDeclined(entry, all);
+      let declined = 0;
+      let queued = 0;
+      for (const task of all) {
+        if (deps.get(task.id)?.resolved_at !== null) continue;
+        queued += deps.resolve(task, null);
+        declined++;
+      }
+      // Other waiting forms read the new instruction once the edits settle.
+      advanceApplicationFacts(store);
+      deps.changed();
+      return { declined, queued, undoId: entry.finish("decline") };
+    });
+  }
+
+  /**
+   * Checks waiting items again with what the person has saved since they
+   * opened: a saved answer for the same question settles it now, and every
+   * other waiting form reads its facts again, so its model decides whether
+   * Profile and saved answers already cover what it asked.
+   */
+  function recheckItems(
+    input: NeedsYouTriageCommandInput<"recheck_needs_you">,
+  ): NeedsYouTriageCommandOutput<"recheck_needs_you"> {
+    const { taskIds } =
+      NEEDS_YOU_TRIAGE_COMMANDS.recheck_needs_you.input.parse(input);
+    return store.transaction(() => {
+      const drafted = new Set(
+        sql(DRAFTED_QUESTION_IDS)
+          .all()
+          .map((row) => Number(row.id)),
+      );
+      const questions = [...new Set(taskIds)]
+        .map((id) => deps.get(id))
+        .filter(
+          (task): task is Task =>
+            !!task &&
+            task.kind === "question" &&
+            task.resolved_at === null &&
+            task.input !== "file" &&
+            !perApplicationTask(task),
+        );
+      const entry = journal.begin();
+      let resolved = 0;
+      let queued = 0;
+      for (const task of questions) {
+        // The person's own draft or set-aside item stays theirs to settle.
+        if (task.parked_at || drafted.has(task.id)) continue;
+        if (task.answer_scope === "employer") continue;
+        const country = reusableAnswerCountry(deps.toTask(task));
+        if (country === null) continue;
+        const saved = sql(`SELECT answer FROM form_answers
+            WHERE answer_key = ? AND country = ? AND site_origin IN ('', ?)
+              AND needs_confirmation = 0
+            ORDER BY (site_origin = ?) DESC, updated_at DESC, id DESC LIMIT 1`).get(
+          task.answer_key,
+          country,
+          task.site_origin,
+          task.site_origin,
+        ) as { answer: string } | undefined;
+        if (!saved) continue;
+        let fitted: string;
+        try {
+          fitted = deps.validateAnswer(task, saved.answer);
+        } catch {
+          // Another form's choices: its model reads the answer below.
+          continue;
+        }
+        captureTasks(entry, [task.id]);
+        queued += deps.resolve(task, fitted, "reuse");
+        resolved++;
+      }
+      const waiting = new Set(
+        openLinks(questions.map((task) => task.id))
+          .filter((link) => link.kind === "question" && isLive(link))
+          .map((link) => link.application_id),
+      );
+      const rechecking = recheck(entry, waiting);
+      if (resolved || rechecking) deps.changed();
+      return {
+        resolved,
+        queued,
+        rechecking,
+        undoId: entry.finish("recheck"),
+      };
+    });
+  }
+
   function archiveClosed(
     input: NeedsYouTriageCommandInput<"archive_closed_needs_you">,
   ): NeedsYouTriageCommandOutput<"archive_closed_needs_you"> {
@@ -2729,6 +2893,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     answerGroup,
     skip,
     park,
+    decline,
+    recheckItems,
     archiveClosed,
     promoteAnswers,
     employerAnswers,
