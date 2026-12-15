@@ -986,15 +986,38 @@ export const eligibilityConflictConfirmKey = (applicationId: number): string =>
   `${ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX}${applicationId}`;
 export const isEligibilityConflictConfirmKey = (key: string): boolean =>
   key.startsWith(ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX);
+function finishEligibilitySentence(text: string): string {
+  const collapsed = text.replace(/\s+/gu, " ").trim();
+  if (!collapsed) return "";
+  const capitalized = /^[a-z]/u.test(collapsed)
+    ? `${collapsed[0]!.toUpperCase()}${collapsed.slice(1)}`
+    : collapsed;
+  return /[.!?]$/u.test(capitalized) ? capitalized : `${capitalized}.`;
+}
+
+function formatEligibilityApplicantFact(applicantFact: string): string {
+  const collapsed = applicantFact.replace(/\s+/gu, " ").trim();
+  if (!collapsed) return "";
+  if (/^you(?:\s|'re|'ve|’re|’ve)\b/iu.test(collapsed)) {
+    const rest = `${collapsed[0]!.toLowerCase()}${collapsed.slice(1)}`;
+    return finishEligibilitySentence(`Your profile shows ${rest}`);
+  }
+  return finishEligibilitySentence(collapsed);
+}
+
 export function formatEligibilityConflictConfirmPrompt(conflict: {
   requirement: string;
   applicantFact?: string | null;
 }): string {
-  const requirement = conflict.requirement.trim();
-  const applicantFact = conflict.applicantFact?.trim();
+  const requirement = finishEligibilitySentence(conflict.requirement);
+  const applicantFact = conflict.applicantFact
+    ? formatEligibilityApplicantFact(conflict.applicantFact)
+    : "";
   return [
     requirement,
     ...(applicantFact ? [applicantFact] : []),
     "Apply anyway? Nestor will still answer the employer accurately.",
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join(" ");
 }

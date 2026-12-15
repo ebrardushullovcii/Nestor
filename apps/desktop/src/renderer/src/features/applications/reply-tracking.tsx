@@ -7,7 +7,7 @@ import {
   type TrackerReplySource,
   type TrackerStatus,
 } from "@nestor/contracts";
-import { ChevronDown, MailCheck, Undo2, X } from "lucide-react";
+import { Check, ChevronDown, MailCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
@@ -40,6 +40,27 @@ type SettledMatch = {
 type PossibleMatchEntry =
   | { kind: "active"; match: ReplyCheckPossibleMatch }
   | ({ kind: "settled" } & SettledMatch);
+
+type SettledChange = {
+  change: TrackerReplyChange;
+  outcome: "undone" | "kept_later" | "already_undone";
+  skipped: number;
+  minHeight?: number;
+};
+
+type ChangeEntry =
+  | { kind: "active"; change: TrackerReplyChange }
+  | ({ kind: "settled" } & SettledChange);
+
+function changeKey(change: Pick<TrackerReplyChange, "undoId" | "jobId">): string {
+  return `${change.undoId}-${change.jobId}`;
+}
+
+function measureRowHeight(node: HTMLLIElement | undefined): number {
+  if (!node) return 0;
+  const rectHeight = node.getBoundingClientRect().height;
+  return rectHeight > 0 ? rectHeight : node.offsetHeight;
+}
 
 function describe(change: TrackerReplyChange) {
   if (change.statusBefore !== change.statusAfter)
@@ -87,10 +108,16 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   const [notice, setNotice] = useState("");
   const [matchError, setMatchError] = useState("");
   // Settled replies stay as inert confirmation rows in place for this dialog
-  // session so lower cards and Assign buttons never snap upward under the cursor.
+  // session so lower cards and Assign/Dismiss buttons never snap upward under
+  // the cursor.
   const [settled, setSettled] = useState<Record<number, SettledMatch>>({});
   const [sessionOrder, setSessionOrder] = useState<number[]>([]);
   const cardRefs = useRef(new Map<number, HTMLLIElement>());
+  // Undone changes stay as inert confirmation rows in place for this dialog
+  // session so lower rows and Undo buttons never slide under the cursor.
+  const [settledChanges, setSettledChanges] = useState<Record<string, SettledChange>>({});
+  const [changeOrder, setChangeOrder] = useState<string[]>([]);
+  const changeRefs = useRef(new Map<string, HTMLLIElement>());
   const revision = useRef(0);
   const session = useRef(0);
   const refresh = useCallback(async () => {
@@ -114,6 +141,9 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       setSettled({});
       setSessionOrder([]);
       cardRefs.current.clear();
+      setSettledChanges({});
+      setChangeOrder([]);
+      changeRefs.current.clear();
       setBusy(false);
       setShowLoading(false);
       return;
@@ -168,8 +198,21 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
     });
   }, [open, possibleMatches]);
 
+  useEffect(() => {
+    if (!open || !items) return;
+    const liveKeys = items.map(changeKey);
+    setChangeOrder((prev) => {
+      if (!prev.length) return liveKeys;
+      const seen = new Set(prev);
+      const added = liveKeys.filter((key) => !seen.has(key));
+      return added.length ? [...added, ...prev] : prev;
+    });
+  }, [open, items]);
+
   async function undo(change: TrackerReplyChange) {
     const started = session.current;
+    const key = changeKey(change);
+    const minHeight = measureRowHeight(changeRefs.current.get(key));
     setBusy(true);
     setNotice("");
     try {
@@ -178,8 +221,23 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
         { undoId: change.undoId, jobId: change.jobId },
       );
       if (started !== session.current) return;
-      // Publish the successful Undo and remove its button in the same
-      // render, even if the subscription's list read is still in flight.
+      // Publish the successful Undo and replace its row with an inert settled
+      // confirmation in place in the same render, even if the subscription's
+      // list read is still in flight.
+      const outcome: SettledChange["outcome"] = changed
+        ? "undone"
+        : skipped
+          ? "kept_later"
+          : "already_undone";
+      setSettledChanges((current) => ({
+        ...current,
+        [key]: {
+          change,
+          outcome,
+          skipped,
+          ...(minHeight > 0 ? { minHeight } : {}),
+        },
+      }));
       if (changed) {
         revision.current++;
         setItems((rows) =>
@@ -190,12 +248,12 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
         setSettled((current) => {
           let removed = false;
           const next: Record<number, SettledMatch> = {};
-          for (const [key, entry] of Object.entries(current)) {
+          for (const [entryKey, entry] of Object.entries(current)) {
             if (entry.undoId === change.undoId) {
               removed = true;
               continue;
             }
-            next[Number(key)] = entry;
+            next[Number(entryKey)] = entry;
           }
           return removed ? next : current;
         });
@@ -218,7 +276,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   async function settle(match: ReplyCheckPossibleMatch, jobId: number | null) {
     const started = session.current;
     const role = match.roles.find((entry) => entry.jobId === jobId);
-    const minHeight = cardRefs.current.get(match.id)?.offsetHeight;
+    const minHeight = measureRowHeight(cardRefs.current.get(match.id));
     setBusy(true);
     setNotice("");
     setMatchError("");
@@ -240,7 +298,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
           ...(role ? { role } : {}),
           ...(role && result.resolved && !result.update ? { alreadyMatched: true } : {}),
           undoId: result.undoId,
-          ...(minHeight ? { minHeight } : {}),
+          ...(minHeight > 0 ? { minHeight } : {}),
         },
       }));
       setNotice(
@@ -285,6 +343,10 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
     if (node) cardRefs.current.set(id, node);
     else cardRefs.current.delete(id);
   }, []);
+  const registerChangeRow = useCallback((key: string, node: HTMLLIElement | null) => {
+    if (node) changeRefs.current.set(key, node);
+    else changeRefs.current.delete(key);
+  }, []);
   const matchList = (
     <PossibleMatches
       entries={matchEntries}
@@ -295,9 +357,33 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
     />
   );
 
-  const shown = items?.filter(
-    (row) => scope === "all" || (row.source ?? "mailbox") === scope,
-  );
+  const liveChangesByKey = new Map((items ?? []).map((row) => [changeKey(row), row]));
+  const orderedChangeKeys: string[] = [];
+  const seenChangeKeys = new Set<string>();
+  for (const key of changeOrder) {
+    if (key in settledChanges || liveChangesByKey.has(key)) {
+      orderedChangeKeys.push(key);
+      seenChangeKeys.add(key);
+    }
+  }
+  for (const row of items ?? []) {
+    const key = changeKey(row);
+    if (!seenChangeKeys.has(key)) {
+      orderedChangeKeys.push(key);
+      seenChangeKeys.add(key);
+    }
+  }
+  const changeEntries: ChangeEntry[] = orderedChangeKeys.map((key) => {
+    const settledEntry = settledChanges[key];
+    if (settledEntry) return { kind: "settled", ...settledEntry };
+    return { kind: "active", change: liveChangesByKey.get(key)! };
+  });
+  const shownEntries = items === null
+    ? null
+    : changeEntries.filter(
+        (entry) => scope === "all" || (entry.change.source ?? "mailbox") === scope,
+      );
+  const activeShownCount = shownEntries?.filter((entry) => entry.kind === "active").length ?? 0;
   const loading = !items && !error;
   // Read all three panels in parallel. A fast local read paints a single
   // complete dialog. A slow read still gets an accessible, closable dialog.
@@ -336,11 +422,99 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
           </button>
         </p>
       ) : null}
-      <p role="status" className="text-foreground-soft empty:hidden">
-        {notice}
-      </p>
       {loading ? <p role="status">Loading changes…</p> : null}
-      {!error && shown?.length === 0 ? (
+      <ul className="divide-y divide-(--surface-panel-border) empty:hidden">
+        {shownEntries?.map((entry) => {
+          const { change } = entry;
+          const key = changeKey(change);
+          if (entry.kind === "settled") {
+            return (
+              <li
+                key={key}
+                className="flex items-center py-3 first:pt-1"
+                data-settled-change={entry.outcome}
+                style={entry.minHeight ? { minHeight: `${entry.minHeight}px` } : undefined}
+              >
+                <div className="flex w-full items-center gap-2.5 rounded-(--radius-field) border border-dashed border-(--surface-panel-border) bg-(--surface-panel) px-3 py-2 text-foreground-soft break-words">
+                  <span
+                    aria-hidden
+                    className="flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-foreground-muted"
+                  >
+                    {entry.outcome === "undone" ? (
+                      <Undo2 className="size-3.5" />
+                    ) : (
+                      <Check className="size-3.5" />
+                    )}
+                  </span>
+                  <div className="grid min-w-0 gap-0.5">
+                    <p className="font-medium text-foreground">
+                      {entry.outcome === "undone"
+                        ? `Undone · ${change.company} · ${change.title}`
+                        : entry.outcome === "kept_later"
+                          ? `No changes reverted · ${change.company} · ${change.title}`
+                          : `Already undone · ${change.company} · ${change.title}`}
+                    </p>
+                    <p className="text-xs text-foreground-muted">
+                      {entry.outcome === "undone"
+                        ? `${describe(change)} reverted${entry.skipped ? " · Newer tracker updates kept" : ""}`
+                        : entry.outcome === "kept_later"
+                          ? "Newer tracker updates stayed in place."
+                          : "This update was already reverted."}
+                    </p>
+                  </div>
+                </div>
+              </li>
+            );
+          }
+          return (
+            <li
+              key={key}
+              ref={(node) => registerChangeRow(key, node)}
+              className="flex items-center justify-between gap-3 py-3 first:pt-1"
+            >
+              <div className="grid min-w-0 gap-0.5 break-words">
+                {onView ? (
+                  <button
+                    type="button"
+                    aria-label={`Open application for ${change.company}, ${change.title}`}
+                    className="focus-ring w-fit max-w-full rounded-(--radius-small) text-left font-medium hover:text-(--link) hover:underline"
+                    onClick={() => onView(change.jobId)}
+                  >
+                    {change.company} · {change.title}
+                  </button>
+                ) : (
+                  <p className="font-medium">{change.company} · {change.title}</p>
+                )}
+                <p>{describe(change)}</p>
+                <p className="font-medium empty:hidden" id={`current-${change.undoId}-${change.jobId}`}>
+                  {currentStatus(change)}
+                </p>
+                <p className="text-xs text-foreground-muted">
+                  {change.source === "board" ? "Job board" : "Mailbox"} ·{" "}
+                  {change.assigned
+                    ? "Assigned by you"
+                    : change.automatic
+                      ? "Automatic check"
+                      : "Manual check"}{" "}
+                  · {time.format(Date.parse(change.at))}
+                </p>
+              </div>
+              <Button
+                aria-label={`Undo ${describe(change)} for ${change.company}, ${change.title}`}
+                aria-describedby={`current-${change.undoId}-${change.jobId}`}
+                disabled={busy}
+                size="compact"
+                variant="outline"
+                onClick={() => void undo(change)}
+              >
+                <Undo2 aria-hidden />
+                Undo
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {!error && items !== null && activeShownCount === 0 ? (
         <p className="text-foreground-muted">
           {scope === "board"
             ? "No job board changes to undo."
@@ -349,53 +523,9 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
               : "No changes to undo. Updates from email and job boards will appear here."}
         </p>
       ) : null}
-      <ul className="divide-y divide-(--surface-panel-border) empty:hidden">
-        {shown?.map((change) => (
-          <li
-            key={`${change.undoId}-${change.jobId}`}
-            className="flex items-center justify-between gap-3 py-3 first:pt-1"
-          >
-            <div className="grid min-w-0 gap-0.5 break-words">
-              {onView ? (
-                <button
-                  type="button"
-                  aria-label={`Open application for ${change.company}, ${change.title}`}
-                  className="focus-ring w-fit max-w-full rounded-(--radius-small) text-left font-medium hover:text-(--link) hover:underline"
-                  onClick={() => onView(change.jobId)}
-                >
-                  {change.company} · {change.title}
-                </button>
-              ) : (
-                <p className="font-medium">{change.company} · {change.title}</p>
-              )}
-              <p>{describe(change)}</p>
-              <p className="font-medium empty:hidden" id={`current-${change.undoId}-${change.jobId}`}>
-                {currentStatus(change)}
-              </p>
-              <p className="text-xs text-foreground-muted">
-                {change.source === "board" ? "Job board" : "Mailbox"} ·{" "}
-                {change.assigned
-                  ? "Assigned by you"
-                  : change.automatic
-                    ? "Automatic check"
-                    : "Manual check"}{" "}
-                · {time.format(Date.parse(change.at))}
-              </p>
-            </div>
-            <Button
-              aria-label={`Undo ${describe(change)} for ${change.company}, ${change.title}`}
-              aria-describedby={`current-${change.undoId}-${change.jobId}`}
-              disabled={busy}
-              size="compact"
-              variant="outline"
-              onClick={() => void undo(change)}
-            >
-              <Undo2 aria-hidden />
-              Undo
-            </Button>
-          </li>
-        ))}
-      </ul>
+      <p role="status" className="text-foreground-soft empty:hidden">
+        {notice}
+      </p>
     </section>
   );
   return (
@@ -501,31 +631,62 @@ function PossibleMatches({ entries, busy, error, onRegisterCard, onSettle }: {
       <ol className="grid gap-3 empty:hidden">
         {entries.map((entry, index) => {
           if (entry.kind === "settled") {
+            const matchLabel =
+              entry.match.title ??
+              (entry.match.outcome ? OUTCOME_LABEL[entry.match.outcome] : null);
             return (
               <li
                 key={entry.match.id}
-                className="flex flex-col justify-center gap-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-secondary/40 px-3 py-2.5 text-foreground-soft break-words"
+                className="flex flex-col items-center justify-center gap-2 rounded-(--radius-field) border border-dashed border-(--surface-panel-border) bg-(--surface-panel) px-4 py-4 text-center text-foreground-soft break-words"
                 data-settled-match={entry.action}
                 style={entry.minHeight ? { minHeight: `${entry.minHeight}px` } : undefined}
               >
-                <p className="font-medium text-foreground">
-                  {entry.action === "assigned" && entry.role
-                    ? entry.alreadyMatched
-                      ? `Settled · ${entry.role.company} · ${entry.role.title} already showed it`
-                      : `Assigned to ${entry.role.company} · ${entry.role.title}`
-                    : entry.action === "dismissed"
-                      ? "Dismissed"
-                      : "Already settled"}
-                </p>
-                {entry.action === "assigned" && !entry.alreadyMatched ? (
-                  <p className="text-xs text-foreground-muted">
-                    You can undo this under Application changes.
+                <span
+                  aria-hidden
+                  className={
+                    entry.action === "assigned"
+                      ? "flex size-7 items-center justify-center rounded-full bg-(--success-surface) text-(--success-text)"
+                      : "flex size-7 items-center justify-center rounded-full bg-secondary text-foreground-muted"
+                  }
+                >
+                  {entry.action === "dismissed" ? (
+                    <X className="size-3.5" />
+                  ) : (
+                    <Check className="size-3.5" />
+                  )}
+                </span>
+                <div className="grid max-w-md gap-1">
+                  <p className="font-medium text-foreground">
+                    {entry.action === "assigned" && entry.role
+                      ? entry.alreadyMatched
+                        ? `Settled · ${entry.role.company} · ${entry.role.title} already showed it`
+                        : `Assigned to ${entry.role.company} · ${entry.role.title}`
+                      : entry.action === "dismissed"
+                        ? matchLabel
+                          ? `Dismissed · ${matchLabel}`
+                          : "Dismissed"
+                        : "Already settled"}
                   </p>
-                ) : entry.action === "dismissed" ? (
-                  <p className="text-xs text-foreground-muted">
-                    Later checks won’t list this reply again.
-                  </p>
-                ) : null}
+                  {entry.action === "assigned" && entry.match.outcome && !entry.alreadyMatched ? (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <StatusBadge tone={OUTCOME_BADGE_TONE[entry.match.outcome]}>
+                        {OUTCOME_LABEL[entry.match.outcome]}
+                      </StatusBadge>
+                      <span className="text-xs text-foreground-muted">
+                        → {TRACKER_STATUS_LABEL[OUTCOME_TARGET_STATUS[entry.match.outcome]]}
+                      </span>
+                    </div>
+                  ) : null}
+                  {entry.action === "assigned" && !entry.alreadyMatched ? (
+                    <p className="text-xs text-foreground-muted">
+                      You can undo this under Application changes.
+                    </p>
+                  ) : entry.action === "dismissed" ? (
+                    <p className="text-xs text-foreground-muted">
+                      Later checks won’t list this reply again.
+                    </p>
+                  ) : null}
+                </div>
               </li>
             );
           }

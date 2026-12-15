@@ -1234,3 +1234,14 @@ it("lets a confirmed personal fact saved on one site hold on every site, while e
   expect(savedAnswers).not.toContain("Site answers retain their recorded siteOrigin.");
   expect(savedAnswers).toContain('"siteOrigin":"https://jobs.board-one.example.test"');
 });
+
+it("forbids raw JSON-LD/schema keys in user-facing text and accurately describes question-only tab closure on settle", () => {
+  const sources = makeSources([]);
+  const { job } = applicationModelFactsMessages(sources, false);
+  expect(job).toContain(
+    "never expose raw schema, API, or internal property names such as applicantLocationRequirements",
+  );
+  expect(job).toContain(
+    "When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab.",
+  );
+});
