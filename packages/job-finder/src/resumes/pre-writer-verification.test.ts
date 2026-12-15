@@ -789,6 +789,102 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     );
   });
 
+  // Overnight: the shortlist writer settled "ask_once" as "skip", so some
+  // selected Poland/UK remote roles stopped on work-auth grounds before
+  // Apply could ask, while others went on to Apply under the same setting.
+  it("keeps a selected job's place or language conflict for Apply under ask_once and always_apply on the shortlist writer, while skip still reports it", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+      readsByUrl: {
+        "https://replica.test/jobs/71": {
+          description:
+            "Remote in Poland. Candidates need the right to work in Poland. Build TypeScript services.",
+        },
+        "https://replica.test/jobs/72": {
+          description:
+            "Remote in the United Kingdom. UK right to work required. Build TypeScript services.",
+        },
+        "https://replica.test/jobs/73": {
+          description: "Remote in Germany. German work permit required.",
+          searchRejection: {
+            category: "place",
+            reason: "German work permit required.",
+          },
+        },
+      },
+    });
+    const [askOnceId, alwaysApplyId, skipId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [71, 72, 73].map((n) => makeJob(n)),
+    }).added as [number, number, number];
+    const readFor = (n: number) =>
+      env.discoveryCalls
+        .filter((call) => call.url === `https://replica.test/jobs/${n}`)
+        .at(-1)
+        ?.siteInstructions.join("\n") ?? "";
+    const reportsConflict =
+      "category 'place' if the live/open posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction";
+    const keepsConflict =
+      "Do NOT reject with category 'place' or for required spoken/written language under 'person_exclusion'";
+    env.resumeService.start();
+
+    // Default setting: ask once during Apply.
+    expect(
+      env.preferences.settings.read().aiBehavior?.applying
+        ?.eligibilityConflictBehavior ?? "ask_once",
+    ).toBe("ask_once");
+    env.store.moveJobs({ selection: { ids: [askOnceId] }, to: "shortlisted" });
+    await vi.waitFor(
+      () => expect(env.resumes.get(askOnceId)?.state).toBe("ready"),
+      { timeout: 10_000 },
+    );
+    expect(readFor(71)).toContain(
+      "chose to be asked once, during Apply, about any location, residence, work-permit/authorization, or spoken/written language requirement",
+    );
+    expect(readFor(71)).toContain(keepsConflict);
+    expect(readFor(71)).not.toContain(reportsConflict);
+    // Closed postings, waitlists, duplicates and cooldowns still stop.
+    expect(readFor(71)).toContain(
+      "category 'closed' ONLY if the posting itself is proven closed",
+    );
+    expect(readFor(71)).toContain("exclusionKind: 'cooldown'");
+
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "always_apply" },
+    });
+    env.seed.settings = env.preferences.settings.read();
+    env.store.moveJobs({
+      selection: { ids: [alwaysApplyId] },
+      to: "shortlisted",
+    });
+    await vi.waitFor(
+      () => expect(env.resumes.get(alwaysApplyId)?.state).toBe("ready"),
+      { timeout: 10_000 },
+    );
+    expect(readFor(72)).toContain(
+      "authorized applying with their real, accurate details",
+    );
+    expect(readFor(72)).toContain(keepsConflict);
+
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+    });
+    env.seed.settings = env.preferences.settings.read();
+    env.store.moveJobs({ selection: { ids: [skipId] }, to: "shortlisted" });
+    await vi.waitFor(
+      () => expect(env.resumes.get(skipId)?.state).toBe("failed"),
+      { timeout: 10_000 },
+    );
+    expect(readFor(73)).toContain(reportsConflict);
+    expect(readFor(73)).not.toContain(keepsConflict);
+    expect(env.resumes.get(skipId)?.postingResult).toEqual({
+      category: "place",
+      reason: "German work permit required.",
+    });
+    expect(env.createResumeDraft).toHaveBeenCalledTimes(2);
+  });
+
   it("rechecks a restricted role on request and preserves Fit when a later live read is open", async () => {
     let open = false;
     const env = await setupApplyEnv({
@@ -1248,6 +1344,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     );
     expect(read52?.siteInstructions.join("\n")).toContain(
       '"kind":"eligibility"',
+    );
+    // Apply asks the one question itself, so its pre-writer read under
+    // ask_once still reports the conflict instead of keeping it.
+    expect(read52?.siteInstructions.join("\n")).toContain(
+      "category 'place' if the live/open posting or employer page states an explicit country",
     );
 
     // Eligible live page wrote 1 resume; ineligible live page made 0 resume_writer calls.
@@ -2824,6 +2925,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
         capturedOptions.push(opts);
       },
     });
+    // "skip" reports the restriction; "ask_once" keeps it for Apply.
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+    });
+    env.seed.settings = env.preferences.settings.read();
     const [jobId] = env.store.saveFoundJobs({
       searchId: null,
       jobs: [
@@ -3430,6 +3536,12 @@ describe("pre-writer posting verification and on-demand resumes", () => {
         };
       },
     });
+
+    // "skip" reports a required-language conflict; "ask_once" keeps it for Apply.
+    env.preferences.settings.patch({
+      fields: { "aiBehavior.applying.eligibilityConflictBehavior": "skip" },
+    });
+    env.seed.settings = env.preferences.settings.read();
 
     // Seed a confirmed prior submission on a distinct board/job row that shares the
     // same employer ATS URL under a slightly different employer display name.

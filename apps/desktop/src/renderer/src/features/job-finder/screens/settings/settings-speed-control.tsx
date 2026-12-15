@@ -65,10 +65,12 @@ function waitingPagesPhrase(waitingPages: number): string {
   if (waitingPages === 0) {
     return "closing finished forms after saving them (reopens on click).";
   }
+  // Only Ready forms and forms paused on a step on the site hold a slot; a
+  // form waiting only on Needs you answers closes once saved.
   if (waitingPages === 1) {
-    return "with the most recent form waiting for you kept open.";
+    return "with the most recent form that is Ready or waiting on a site step (like a CAPTCHA or sign-in) kept open.";
   }
-  return `with the ${waitingPages} most recent forms waiting for you kept open.`;
+  return `with the ${waitingPages} most recent forms that are Ready or waiting on a site step (like a CAPTCHA or sign-in) kept open.`;
 }
 
 /** What a speed setting does, in the person's terms. */
@@ -476,7 +478,9 @@ export function SettingsSpeedControl({
                   Changes apply right away: raising a limit starts queued work
                   immediately, lowering lets active pages and applications
                   finish first, and lowering waiting tabs closes the oldest
-                  saved forms.
+                  saved forms. A form waiting only on your Needs you answers
+                  doesn&apos;t keep a tab: it closes once saved and reopens
+                  from its saved state when you answer or open it.
                 </p>
                 {exceedsSharedActiveCeiling ? (
                   <p>

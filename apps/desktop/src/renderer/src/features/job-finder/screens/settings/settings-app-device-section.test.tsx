@@ -211,6 +211,26 @@ describe("App & device: Speed", () => {
     const applyInput = screen.getByLabelText("Applications at once");
     const waitingInput = screen.getByLabelText("Waiting tabs kept open");
 
+    // Waiting tabs hold Ready forms and site steps, never question-only forms.
+    fireEvent.change(waitingInput, { target: { value: "3" } });
+    expect(
+      screen.getByText(
+        /with the 3 most recent forms that are Ready or waiting on a site step \(like a CAPTCHA or sign-in\) kept open\./u,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /A form waiting only on your Needs you answers doesn't keep a tab: it closes once saved and reopens from its saved state when you answer or open it\./u,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/forms waiting for you kept open/u)).toBeNull();
+    fireEvent.change(waitingInput, { target: { value: "1" } });
+    expect(
+      screen.getByText(
+        /with the most recent form that is Ready or waiting on a site step \(like a CAPTCHA or sign-in\) kept open\./u,
+      ),
+    ).toBeTruthy();
+
     // Invalid input shows alert and disables Apply counts.
     fireEvent.change(applyInput, { target: { value: "99" } });
     expect(screen.getByRole("alert").textContent).toMatch(/1 to 16/u);

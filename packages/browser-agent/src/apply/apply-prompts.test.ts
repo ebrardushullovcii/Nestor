@@ -296,6 +296,31 @@ describe("createApplySystemPrompt", () => {
     expect(receipt).not.toContain("searchable location or city picker");
   });
 
+  // An optional post-submit upsell (e.g. a video intro offering "Maybe
+  // later") covered the confirmation and left the send uncertain until a
+  // deferred receipt check. The guidance lives in the task message only.
+  it("lets the task dismiss a clearly optional post-submit prompt once to read the result, never re-submitting", () => {
+    const rule =
+      "After submit_application, if a clearly optional prompt or upsell (such as a video intro, survey or profile nudge offering Skip, Maybe later or No thanks) covers the result without showing the application form again, you may dismiss it once with that option to read the confirmation or status behind it. Never press submit again.";
+    for (const mode of [
+      "prepare_only",
+      "confirm_before_submit",
+      "autonomous_submit",
+    ] as const) {
+      expect(createApplyUserPrompt(taskConfig(mode))).toContain(rule);
+      expect(
+        createApplySystemPrompt(promptConfig(mode)).replace(/\s+/gu, " "),
+      ).not.toContain("Maybe later");
+    }
+    // A deferred receipt check can land on the same prompt.
+    expect(
+      createApplyUserPrompt({
+        ...taskConfig("autonomous_submit"),
+        receiptOnly: true,
+      }),
+    ).toContain(rule);
+  });
+
   describe.each([
     "prepare_only",
     "confirm_before_submit",

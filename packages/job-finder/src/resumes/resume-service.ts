@@ -250,12 +250,11 @@ export function createResumeService(deps: ResumeServiceDeps) {
                   .get(job.id),
               );
               if (confirmed) return "always_apply";
-              const applying = AiBehaviorPreferenceSchema.parse(
-                settings.aiBehavior ?? {},
-              ).applying;
-              return applying.eligibilityConflictBehavior === "always_apply"
-                ? "always_apply"
-                : "skip";
+              // A shortlisted job is the person's own selection. Under
+              // "ask_once" Apply asks about a conflict on the form, so the
+              // writer must not settle it as a skip first.
+              return AiBehaviorPreferenceSchema.parse(settings.aiBehavior ?? {})
+                .applying.eligibilityConflictBehavior;
             },
             readPriorApplication: (jobId) => {
               const prior = store

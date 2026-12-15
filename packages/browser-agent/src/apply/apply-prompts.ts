@@ -65,6 +65,10 @@ const LOCATION_PICKER_RULE =
 const ON_PAGE_RULE =
   "forPerson onPage is only for an action the person must take on the web page themselves: a CAPTCHA, sign-in, MFA, passkey, or a site control that still fails after real attempts. Never use it to keep the tab open or to describe what Nestor will do after the person answers; Nestor keeps or restores the form and continues by itself once questions and eligibility choices are answered.";
 
+// Lives in the task message so the cached system prompt keeps its headroom.
+const POST_SUBMIT_PROMPT_RULE =
+  "After submit_application, if a clearly optional prompt or upsell (such as a video intro, survey or profile nudge offering Skip, Maybe later or No thanks) covers the result without showing the application form again, you may dismiss it once with that option to read the confirmation or status behind it. Never press submit again.";
+
 /** Prompts and observation formatting for the apply agent (plain language, no step quota). */
 
 const DECLARATION_LABELS = {
@@ -217,6 +221,7 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
     !config.receiptOnly ? RESUME_SCOPE_RULE : null,
     !config.receiptOnly ? LOCATION_PICKER_RULE : null,
     !config.receiptOnly ? ON_PAGE_RULE : null,
+    POST_SUBMIT_PROMPT_RULE,
     !config.receiptOnly
       ? "For Easy Apply, verify the signed-in identity, listing, required answers and document. Preserve manual edits. If the application shows an existing board resume will be sent, give its visible filename or label as savedResume in submit_application. Omit it for a new application upload or unclear reuse. Correct stale answers on this application. If sign-in expires mid-form, re-authenticate when permitted and re-verify answers and uploads before advancing or sending."
       : null,

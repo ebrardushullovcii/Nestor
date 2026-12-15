@@ -297,7 +297,11 @@ export function createBrowserPostingReader(
     readCountryOptionFallbacks?: (
       currentCountry: string | null,
     ) => readonly SavedOptionFallback[];
-    /** Effective eligibility-conflict policy for this job read; omitted defaults to "skip". */
+    /**
+     * Effective eligibility-conflict policy for this job read; omitted
+     * defaults to "skip". "skip" reports a hard conflict as a rejection;
+     * "ask_once" and "always_apply" retain the posting for Apply.
+     */
     resolveEligibilityConflictPolicy?: (
       job: JobDetail,
       settings: JobFinderSettings,
@@ -388,9 +392,16 @@ export function createBrowserPostingReader(
     const countryOptionFallbacks = deps.readCountryOptionFallbacks?.(
       profile.currentCountry ?? null,
     );
+    // Under "ask_once" and "always_apply" Apply settles a conflict on the
+    // form for a job the person selected, so the read retains the posting.
+    const conflictSettledAtApply = eligibilityConflictPolicy !== "skip";
     const extraInstructions: string[] = [
-      eligibilityConflictPolicy === "always_apply"
-        ? "The person explicitly selected this job and authorized applying with their real, accurate details even when the posting states a location, residence, work-permit/authorization, or spoken/written language requirement that conflicts with their profile. Do NOT reject with category 'place' or for required spoken/written language under 'person_exclusion' — retain the posting (still record employerPageLocation if observed) so Apply can open the form and answer honestly. Report a rejection (via extract_jobs rejected or save_jobs_from_data rejection) ONLY for: category 'closed' ONLY if the posting itself is proven closed, expired, filled, or removed; category 'not_a_listing' if it is a waitlist, closed intake, or talent pool; category 'person_exclusion' ONLY for (1) recorded prior sends or send-ledger history confirming this exact posting or requisition was already submitted (exclusionKind: 'duplicate') or (2) an active employer cooldown, re-application waiting period, or exhausted application cap (exclusionKind: 'cooldown'); category 'unreadable' if the live posting cannot be loaded or verified. Never reject for a low fit score, location ambiguity, ordinary role fit, skill gaps, salary, or preferences."
+      conflictSettledAtApply
+        ? `${
+            eligibilityConflictPolicy === "always_apply"
+              ? "The person explicitly selected this job and authorized applying with their real, accurate details even when the posting states a location, residence, work-permit/authorization, or spoken/written language requirement that conflicts with their profile."
+              : "The person explicitly selected this job and chose to be asked once, during Apply, about any location, residence, work-permit/authorization, or spoken/written language requirement that conflicts with their profile."
+          } Do NOT reject with category 'place' or for required spoken/written language under 'person_exclusion' — retain the posting (still record employerPageLocation if observed) so Apply can open the form and answer honestly. Report a rejection (via extract_jobs rejected or save_jobs_from_data rejection) ONLY for: category 'closed' ONLY if the posting itself is proven closed, expired, filled, or removed; category 'not_a_listing' if it is a waitlist, closed intake, or talent pool; category 'person_exclusion' ONLY for (1) recorded prior sends or send-ledger history confirming this exact posting or requisition was already submitted (exclusionKind: 'duplicate') or (2) an active employer cooldown, re-application waiting period, or exhausted application cap (exclusionKind: 'cooldown'); category 'unreadable' if the live posting cannot be loaded or verified. Never reject for a low fit score, location ambiguity, ordinary role fit, skill gaps, salary, or preferences.`
         : "Report a rejection (via extract_jobs rejected or save_jobs_from_data rejection) ONLY for hard unavailability or ineligibility: category 'closed' ONLY if the posting itself is proven closed, expired, filled, or removed (never for a live/open posting that only excludes the candidate by location, residence, or work authorization); category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the live/open posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location, citizenship, work eligibility, relocation regions, country fallbacks, and saved answers; category 'person_exclusion' if (1) recorded prior sends or send-ledger history confirm this exact posting or requisition was already submitted (set exclusionKind: 'duplicate'; matching posting/apply/authoritative submission URL or requisition ID; if only employer and a generic title match on different URLs, confirm on the live posting whether it is actually the same requisition rather than a distinct open vacancy), (2) an active employer cooldown, re-application waiting period, or exhausted application cap applies given recorded company history and today's UTC date (set exclusionKind: 'cooldown'), or (3) the posting states an explicit required spoken/written language (such as fluent/C1 German or native French) that the candidate lacks according to their recorded spokenLanguages or savedAnswers (set exclusionKind: 'language'; never merely because the posting is written in another language when no language requirement excludes them or spokenLanguages is unstated); category 'unreadable' if the live posting cannot be loaded or verified. A low fit score, location ambiguity (such as 'Remote' without an explicit exclusion), ordinary role fit, skill gaps, salary, or preferences is NEVER an eligibility conflict — do not reject for those.",
     ];
     const extraHostnames: string[] = [];
@@ -423,7 +434,7 @@ export function createBrowserPostingReader(
         }
       }
     }
-    if (profile.spokenLanguages.length > 0 && eligibilityConflictPolicy !== "always_apply") {
+    if (profile.spokenLanguages.length > 0 && !conflictSettledAtApply) {
       extraInstructions.push(
         `Candidate recorded spoken languages from Profile (compare against any explicit required spoken/written language on the posting; reject with category 'person_exclusion' and exclusionKind 'language' when an explicit required language is missing from this list and not established in savedAnswers): ${JSON.stringify(
           profile.spokenLanguages.map(({ language, proficiency, notes }) => ({
@@ -494,8 +505,8 @@ export function createBrowserPostingReader(
         job.fit?.limit?.kind === "eligibility_unconfirmed";
       extraInstructions.push(
         flaggedEligibility
-          ? eligibilityConflictPolicy === "always_apply"
-            ? `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — the person explicitly selected this job under always-apply; verify live open status and record employerPageLocation if observed, without rejecting for location/permit/language): ${fitParts.join("; ")}.`
+          ? conflictSettledAtApply
+            ? `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — the person explicitly selected this job under ${eligibilityConflictPolicy === "always_apply" ? "always-apply" : "ask-once, so Apply asks them about any conflict"}; verify live open status and record employerPageLocation if observed, without rejecting for location/permit/language): ${fitParts.join("; ")}.`
             : `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — a low fit score alone is never an eligibility conflict; verify directly on the live employer posting's header, location metadata, full body, and apply page; if the live employer posting confirms an explicit restriction excluding this candidate, report rejection category 'place' — never 'closed'; if live evidence shows the candidate is eligible or location is ambiguous, retain the posting): ${fitParts.join("; ")}.`
           : `Stored prior fit assessment for this posting (prior assessment only — a low fit score is never itself an eligibility conflict; verify eligibility directly on the live employer page before deciding whether to reject): ${fitParts.join("; ")}.`,
       );

@@ -686,6 +686,66 @@ describe("verifyStructuredAtsPosting", () => {
     expect(result?.listingDetailFetch?.outcome).toBe("enriched");
   });
 
+  // Overnight: Stage 3A stopped some selected remote roles on work-auth
+  // grounds that Apply would have asked about once under the same setting.
+  test("tells the verifier that ask_once and always_apply selections keep a place or language conflict for Apply, while skip still rejects", async () => {
+    const seen: Array<{ system: string; user: string }> = [];
+    const client: LLMClient = {
+      chatWithTools: (messages, _tools, options) => {
+        seen.push({
+          system: String(options?.stableSystem ?? ""),
+          user: String(messages[1]?.content ?? ""),
+        });
+        return Promise.resolve({
+          content: JSON.stringify({
+            same: true,
+            sameReason: "Exact posting ID and title match.",
+            needsBrowserVerification: false,
+            employerPageLocation: {
+              quote: "Candidates must reside in the US or Canada.",
+            },
+            rejection: null,
+          }),
+        });
+      },
+    };
+    for (const eligibilityConflictPolicy of [
+      "ask_once",
+      "always_apply",
+      "skip",
+    ] as const) {
+      await verifyStructuredAtsPosting({
+        client,
+        profile: syntheticProfile,
+        eligibilityConflictPolicy,
+        requestedListing: baseRequestedListing,
+        livePosting: baseLivePosting,
+      });
+    }
+    const [askOnce, alwaysApply, skip] = seen;
+    for (const call of [askOnce, alwaysApply, skip]) {
+      expect(call?.system).toContain(
+        "UNLESS requestedListing.eligibilityConflictPolicy is 'always_apply' or 'ask_once' (the person explicitly selected this job and Apply settles the conflict on the form with their real, accurate details, asking them once first under 'ask_once'",
+      );
+      expect(call?.system).toContain(
+        "set exclusionKind='language' — UNLESS requestedListing.eligibilityConflictPolicy is 'always_apply' or 'ask_once'",
+      );
+      // Closed, waitlist, duplicate and cooldown verdicts stay for every policy.
+      expect(call?.system).toContain("set exclusionKind='cooldown'");
+    }
+    // The system prompt is shared and cached; the policy rides in the facts.
+    expect(askOnce?.system).toBe(skip?.system);
+    expect(askOnce?.user).toContain('"eligibilityConflictPolicy":"ask_once"');
+    expect(alwaysApply?.user).toContain(
+      '"eligibilityConflictPolicy":"always_apply"',
+    );
+    expect(skip?.user).toContain('"eligibilityConflictPolicy":"skip"');
+    // Relocation regions reach the verifier with the rest of the eligibility facts.
+    expect(askOnce?.user).toContain(
+      '"preferredRelocationRegions":["United Kingdom","Germany"]',
+    );
+  });
+
   test("returns null cleanly to trigger browser fallback on needsBrowserVerification, unreadable, or malformed JSON", async () => {
     const runWithReply = (replyContent: string) =>
       verifyStructuredAtsPosting({

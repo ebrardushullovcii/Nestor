@@ -2037,8 +2037,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   readSavedAnswers: () => readSavedFitAnswers(jobs),
                   readCountryOptionFallbacks: (currentCountry) =>
                     readSavedCountryOptionFallbacks(jobs, currentCountry),
+                  // Under "ask_once" this service turns a reported
+                  // conflict into the one question, before any writing.
                   resolveEligibilityConflictPolicy: () =>
-                    eligibilityConflictPolicy,
+                    eligibilityConflictPolicy === "ask_once"
+                      ? "skip"
+                      : eligibilityConflictPolicy,
                   readPriorApplication: (jobId) => {
                     const prior = jobs
                       .sql(
