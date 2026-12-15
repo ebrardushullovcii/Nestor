@@ -759,9 +759,9 @@ export function WriteCard(props: {
           </h3>
           {onlyRole && conflict ? (
             <div className="grid gap-1 break-words [overflow-wrap:anywhere]">
-              <p>{conflict.requirement}</p>
+              <p>{plainText(conflict.requirement)}</p>
               {conflict.applicantFact ? (
-                <p className="text-foreground-soft">Your profile · {conflict.applicantFact}</p>
+                <p className="text-foreground-soft">Your profile · {plainText(conflict.applicantFact)}</p>
               ) : null}
             </div>
           ) : onlyRole ? (

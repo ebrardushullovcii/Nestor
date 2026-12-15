@@ -59,10 +59,13 @@ export function ActivityChart(props: { days: readonly HomeActivityDay[] }) {
         <span className="text-sm font-semibold text-(--text-headline)">
           Sent per day
         </span>
-        <span className="text-xs text-foreground-soft">
+        <span
+          className="text-xs text-foreground-soft"
+          title="Each reply counts on the day it arrived, whenever its application was sent. One application can get more than one."
+        >
           Last 4 weeks · {totalSent.toLocaleString()} sent ·{" "}
           {totalReplies.toLocaleString()}{" "}
-          {totalReplies === 1 ? "reply" : "replies"}
+          {totalReplies === 1 ? "reply" : "replies"} received
         </span>
       </figcaption>
 
@@ -225,7 +228,13 @@ const STANDING: readonly {
   /** A quiet fill below 3:1 on the card keeps a visible shape by its edge. */
   edge?: string;
 }[] = [
-  { label: "Applied", statuses: ["applied"], fill: "var(--chart-waiting)" },
+  // Every row counts sends from the last 30 days, so this one is named
+  // apart from the all-time Applied counts beside it.
+  {
+    label: "Applied, no answer yet",
+    statuses: ["applied"],
+    fill: "var(--chart-waiting)",
+  },
   {
     label: "Heard back",
     statuses: ["replied"],

@@ -5,6 +5,7 @@ import {
   type ApplyJobSkip,
   type ApplicationWorkState,
   type JobSelectionInput,
+  type JobStageCounts,
   type ShortlistedPage,
   type ShortlistedRow,
   type ShortlistStatus,
@@ -89,6 +90,19 @@ function retryGroup(row: ShortlistedRow): RetryGroup | null {
 }
 
 const FILTER_ID = "shortlisted-filter";
+
+/**
+ * The sidebar's "to review" count leaves out the jobs Apply already handles.
+ * The To review tab counts the same, and names the ones it still lists.
+ */
+function shortlistTabCounts(counts: ShortlistedPage["counts"]) {
+  const toReview =
+    (counts as JobStageCounts).shortlistedToReview ?? counts.shortlisted;
+  return {
+    toReview,
+    withApply: Math.max(0, counts.shortlisted - toReview),
+  };
+}
 
 const existingApplication: Record<ApplicationWorkState, string> = {
   queued: "This application is already queued.",
@@ -476,7 +490,7 @@ export function ShortlistedScreen() {
         filterSummary: JSON.stringify({
           stage: tab,
           tab: tab === "shortlisted" ? "To review" : "Approved",
-          toReview: list.counts.shortlisted,
+          ...shortlistTabCounts(list.counts),
           approved: list.counts.resume,
           shortlistStatus: latest.current.filter.shortlistStatus,
           text,
@@ -1120,7 +1134,7 @@ export function ShortlistedScreen() {
       ),
     [setSelection],
   );
-  const toReview = list.counts.shortlisted;
+  const { toReview, withApply } = shortlistTabCounts(list.counts);
   const approved = list.counts.resume;
   const findJobs = {
     label: "Find jobs",
@@ -1220,9 +1234,16 @@ export function ShortlistedScreen() {
         : `Apply to all ${jobsText(bulkReadyTotal)}`;
   const openJob = view.job?.id === activeId ? view.job : null;
   const eligibility = openJob?.fit?.eligibility;
+  // A posting check's verdict supersedes the earlier fit's eligibility read,
+  // the same way the row marks that fit an "Earlier score".
+  const postingVerdict =
+    activeRow?.id === openJob?.id ? activeRow?.resume?.postingResult : undefined;
   const eligibilityNote =
     openJob?.facts.employerPageLocation?.eligibilityNote ??
-    (eligibility && eligibility.assessment !== "compatible" && !openJob?.fitStale
+    (eligibility &&
+    eligibility.assessment !== "compatible" &&
+    !openJob?.fitStale &&
+    !postingVerdict
       ? eligibility.explanation
       : null);
   const showsOnlyReadyJob =
@@ -1336,9 +1357,21 @@ export function ShortlistedScreen() {
                         known={list.countsKnown}
                         slot="shortlisted:to-review"
                       />
+                      {list.countsKnown && withApply > 0 ? (
+                        <span
+                          className="text-xs font-normal text-foreground-muted"
+                          data-shortlisted-with-apply
+                        >
+                          {`+${withApply.toLocaleString()} with Apply`}
+                        </span>
+                      ) : null}
                     </span>
                   ),
-                  ariaLabel: `To review ${countText(toReview, list.countsKnown)}`,
+                  ariaLabel: `To review ${countText(toReview, list.countsKnown)}${
+                    list.countsKnown && withApply > 0
+                      ? `, plus ${withApply.toLocaleString()} Apply is handling`
+                      : ""
+                  }`,
                 },
                 {
                   value: "resume",

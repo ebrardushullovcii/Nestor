@@ -16,6 +16,7 @@ import {
   openJobStore,
   type JobStore,
 } from "./job-store";
+import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { createResumeStore } from "./resumes";
 import { createTrackerStore } from "./tracker";
 
@@ -120,6 +121,57 @@ describe("Home summary", () => {
     });
     store.sql("UPDATE applications SET state='needs_you', attempt=1 WHERE job_id=?").run(id);
     expect(home().applyWaiting).toEqual({ needsYou: 1, ready: 0 });
+  });
+
+  it("counts a failed application an open question holds up as waiting on you everywhere", () => {
+    // The live snapshot had Home 182, Needs you 183 and Applications 185:
+    // Needs you counted a failed application whose questions were still
+    // open (answering requeues it), Home and Applications did not.
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2, 3].map(job),
+    });
+    approveOriginalResumesForTests(store, added);
+    const applications = createApplicationStore(store);
+    applications.applyJobs({ selection: { ids: added } });
+    const claimed = added.map(() => applications.claimNext()!);
+    for (const [i, app] of claimed.slice(0, 2).entries()) {
+      const asked = applications.needsYou.request({
+        applicationId: app.id,
+        attempt: app.attempt,
+        fieldKey: `degree_${i}`,
+        kind: "question",
+        key: `degree_${i}`,
+        scope: {},
+        prompt: `What was your degree result? (${i})`,
+        input: "text",
+        options: [],
+      });
+      expect(asked.status).toBe("needs_you");
+    }
+    const [held] = claimed;
+    store.sql("UPDATE applications SET state='failed' WHERE id=?").run(held!.id);
+
+    const heldUp = readNeedsYouWorkload(store).blocked;
+    expect(heldUp).toBe(2);
+    const home = createHomeStore(store).summary({ utcOffsetMinutes: 0 });
+    expect(home.applyWaiting.needsYou - (home.applyWaiting.parked ?? 0)).toBe(
+      heldUp,
+    );
+    // The third application is still running: Home's "Apply is working on".
+    expect(
+      home.applyWorking - home.applyWaiting.needsYou - home.applyWaiting.ready,
+    ).toBe(1);
+
+    const tracker = createTrackerStore(store);
+    expect(tracker.counts()).toMatchObject({ needs_you: heldUp, not_sent: 0 });
+    expect(tracker.list({ statuses: ["needs_you"] }).total).toBe(heldUp);
+    expect(tracker.getRow(held!.jobId)).toMatchObject({
+      status: "applying",
+      work: "needs_you",
+    });
   });
 
   it("repairs next dates retained from dated notes on older builds", () => {

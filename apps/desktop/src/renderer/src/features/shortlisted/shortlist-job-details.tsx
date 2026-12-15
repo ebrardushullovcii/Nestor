@@ -53,7 +53,12 @@ export function ShortlistJobDetails({
           </p>
         </section>
       ) : null}
-      <JobEligibilityNotice job={job} {...(onAsk ? { onAsk } : {})} />
+      {/* The posting check read where this employer hires and who it takes.
+          Its restriction replaces the earlier fit's "Eligibility unclear". */}
+      {postingResult?.category === "place" ||
+      postingResult?.category === "person_exclusion" ? null : (
+        <JobEligibilityNotice job={job} {...(onAsk ? { onAsk } : {})} />
+      )}
       <PostingDates job={job} showPublished />
       <RelatedPostings
         job={job}

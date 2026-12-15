@@ -89,11 +89,33 @@ type RowRecord = {
   receipt_check_at: number | null;
 };
 
+/**
+ * The applications an open Needs you item holds up, as Needs you counts them
+ * ("holding up N applications"): an unresolved, unparked item linked to the
+ * application's current attempt, for a live posting it has not sent to.
+ * Answering continues each one, a failed one included, so Home's "waiting on
+ * you" and Applications' Needs you read this same set.
+ */
+export const HELD_UP_BY_NEEDS_YOU = `SELECT hn.application_id FROM application_needs_you hn
+  JOIN needs_you ht ON ht.id = hn.task_id
+  JOIN applications ha ON ha.id = hn.application_id AND ha.attempt = hn.attempt
+  JOIN jobs hj ON hj.id = ha.job_id
+  WHERE ht.resolved_at IS NULL AND ht.parked_at IS NULL
+    AND (ha.state IN ('needs_you', 'failed')
+      OR (ht.kind <> 'question' AND ha.state IN ('queued', 'running')))
+    AND ha.posting_closed = 0 AND hj.hide_owner IS NOT 'closed_listing'
+    AND (ha.disposition IS NULL OR ha.disposition = 'blocked')
+    AND ha.submitted_at IS NULL`;
+
+/** Held up by Needs you while its stored state still reads failed or in flight. */
+const HELD_UP_ELSEWHERE = `(a.disposition IS NULL AND a.state IN ('failed', 'queued', 'running')
+  AND a.id IN (${HELD_UP_BY_NEEDS_YOU}))`;
+
 const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, a.submission_outcome_id, t.job_id, j.title, j.company, j.location,
-  CASE WHEN t.status = 'not_sent' AND ${APPLICATION_AWAITS_AI} THEN 'applying' ELSE t.status END AS status,
+  CASE WHEN t.status = 'not_sent' AND (${APPLICATION_AWAITS_AI} OR ${HELD_UP_ELSEWHERE}) THEN 'applying' ELSE t.status END AS status,
   t.status_at, t.status_source, t.status_reply_source, ${TRACKER_STATUS_PRECISION},
   t.applied_at, t.next_at, t.next_title, t.archived_at,
-  CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
+  CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' WHEN ${HELD_UP_ELSEWHERE} THEN 'needs_you' ELSE COALESCE(a.disposition,a.state) END END AS work,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error,
   ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
   ${RECEIPT_CHECK_AT} AS receipt_check_at,
@@ -122,9 +144,12 @@ export function trackerPageSql(sort: TrackerSort, where: string): string {
 const parseTime = (value: string | null | undefined) =>
   value ? Date.parse(value) : null;
 
-/** The same read-only bucket drives every page, selection and counter. */
+/**
+ * The same read-only bucket drives every page, selection and counter. Needs
+ * you holds the sends to check and every application Needs you holds up.
+ */
 const APPLY_BUCKET = `CASE
-  WHEN a.id IN (SELECT value FROM json_each(?)) THEN 'needs_you'
+  WHEN a.id IN (SELECT value FROM json_each(?)) OR ${HELD_UP_ELSEWHERE} THEN 'needs_you'
   WHEN ${RECEIPT_CHECK_PENDING} OR ${APPLICATION_AWAITS_AI} THEN 'applying'
   WHEN t.status = 'not_sent' OR a.state IN ('stopped', 'uncertain')
     OR (a.state = 'failed' AND a.disposition IS NULL)

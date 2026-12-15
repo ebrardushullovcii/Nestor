@@ -20,12 +20,24 @@ import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { readSiteProfileSteps } from "./job-sites";
 import { createResumeStore } from "./resumes";
 import { APPLICATION_AWAITS_APPROVAL, SHORTLIST_STATUS } from "./shortlist-status";
-import { createTrackerStore, UNCONFIRMED_SEND } from "./tracker";
+import {
+  createTrackerStore,
+  HELD_UP_BY_NEEDS_YOU,
+  UNCONFIRMED_SEND,
+} from "./tracker";
 
 const DAY_MS = 86_400_000;
 /** Interviews and reminders this far ahead show on Home. */
 const UPCOMING_MS = 7 * DAY_MS;
 const UPCOMING_LIMIT = 6;
+/** Apply's own work, as Home's "Apply is working on" line starts from. */
+const APPLY_WORKING_STATES: readonly string[] = [
+  "queued",
+  "running",
+  "needs_you",
+  "ready",
+  "submitting",
+];
 
 /** A site as Needs you names it: its host, without "www.". */
 function siteHost(url: string): string {
@@ -149,6 +161,20 @@ export function createHomeStore(store: JobStore) {
         `SELECT COUNT(*) AS n FROM applications a JOIN jobs j ON j.id=a.job_id
          WHERE a.state='queued' AND ${APPLICATION_AWAITS_APPROVAL}`,
       );
+      // Waiting on you is what Needs you says it holds up, a failed
+      // application that answering continues included, as Applications'
+      // Needs you lists them. Those outside Apply's working states join both
+      // sides of Home's "Apply is working on" subtraction, so it stays exact.
+      let waitingOnYou = 0;
+      let heldUpIdle = 0;
+      for (const row of sql(
+        `SELECT state, COUNT(*) AS n FROM applications
+         WHERE state = 'needs_you' OR id IN (${HELD_UP_BY_NEEDS_YOU})
+         GROUP BY state`,
+      ).all() as { state: string; n: number }[]) {
+        waitingOnYou += row.n;
+        if (!APPLY_WORKING_STATES.includes(row.state)) heldUpIdle += row.n;
+      }
       const parked = count(
         `SELECT COUNT(*) AS n FROM (
            SELECT a.id FROM applications a
@@ -230,16 +256,16 @@ export function createHomeStore(store: JobStore) {
         resumes,
         shortlisted,
         readyToApply: approvedStatusCounts.approved_ready ?? 0,
-        applyWorking: count(
-          `SELECT COUNT(*) AS n FROM applications
-           WHERE state IN ('queued', 'running', 'needs_you', 'ready', 'submitting')`,
-        ),
+        applyWorking:
+          count(
+            `SELECT COUNT(*) AS n FROM applications
+             WHERE state IN (${APPLY_WORKING_STATES.map((state) => `'${state}'`).join(", ")})`,
+          ) + heldUpIdle,
         applyWaiting: {
           ...(resumeApproval ? { resumeApproval } : {}),
           ...(parked ? { parked } : {}),
-          needsYou: count(
-            `SELECT COUNT(*) AS n FROM applications WHERE state = 'needs_you'`,
-          ),
+          // Parked applications are in it; Home names them apart.
+          needsYou: waitingOnYou,
           ready: count(
             `SELECT COUNT(*) AS n FROM applications WHERE state = 'ready'`,
           ),
