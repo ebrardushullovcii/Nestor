@@ -659,6 +659,8 @@ function AssistantSidebarPanel() {
   const running =
     state.activeTurn !== null ||
     state.activity?.toolName === "generate_resumes";
+  const backgroundWatching =
+    !running && state.activity?.toolName === "watch_run";
 
   // Reserve the sidebar's width so the page (and the browser beside it)
   // shrinks instead of being covered. Before paint, in the same frame the
@@ -1476,10 +1478,11 @@ function AssistantSidebarPanel() {
             </button>
           ) : null}
         </div>
-        {running ? (
+        {running || backgroundWatching ? (
           <div
             className="flex shrink-0 items-center gap-2 border-t border-(--surface-panel-shell-border) px-3 py-2 text-(length:--text-small) text-muted-foreground"
             data-assistant-activity
+            {...(backgroundWatching ? { "data-assistant-background-watch": "" } : {})}
           >
             <LoaderCircle
               aria-hidden="true"

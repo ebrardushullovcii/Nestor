@@ -1196,20 +1196,34 @@ export const undoChangeTool = defineTool({
   name: "undo_change",
   group: "profile",
   description:
-    "Undoes one earlier assistant change by its receipt id (from a change you made, or 'undo that'). Later edits by the person or by you are kept; fields changed again since are named and left alone.",
-  parameters: json.object({ receiptId: json.string() }, ["receiptId"]),
-  input: z.object({ receiptId: Id }),
+    "Undoes one earlier assistant change (profile, preferences, job sites, job moves, settings, tracker, resume or saved answers) directly without loading other tools. Pass receiptId, or omit receiptId to undo the latest undoable change in this conversation. Later edits are kept; fields changed again since are named and left alone.",
+  parameters: json.object({
+    receiptId: json.string(
+      "Receipt id from context or an earlier change; omit to undo the latest reversible change in this conversation.",
+    ),
+  }),
+  input: z.object({ receiptId: Id.optional() }),
   label: () => "Undoing a change",
   effect: "local_write",
   async execute(input, context) {
-    const receipt = await context.session.getReceipt(input.receiptId);
-    if (!receipt) {
-      const recentReceipts = (await context.session.listReceipts())
+    const reversibleReceipts = async () =>
+      (await context.session.listReceipts())
         .filter(
           (entry) =>
             entry.status === "applied" || entry.status === "partially_undone",
         )
-        .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const receipt = input.receiptId
+      ? await context.session.getReceipt(input.receiptId)
+      : (await reversibleReceipts())[0] ?? null;
+    if (!receipt) {
+      if (!input.receiptId) {
+        throw new AssistantToolError(
+          "not_found",
+          "There is no earlier undoable change in this conversation.",
+        );
+      }
+      const recentReceipts = (await reversibleReceipts())
         .slice(0, 8)
         .map((entry) => ({
           receiptId: entry.id,
@@ -1230,7 +1244,7 @@ export const undoChangeTool = defineTool({
     return {
       canFinish: outcome.receipt.status === "undone",
       summary: outcome.message,
-      data: { status: outcome.receipt.status },
+      data: { receiptId: receipt.id, status: outcome.receipt.status },
     };
   },
 });

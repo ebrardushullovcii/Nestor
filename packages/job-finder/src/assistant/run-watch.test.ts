@@ -190,3 +190,148 @@ it("follows the search and the picked applications the chat started, so their re
   );
   expect(watchRun).toHaveBeenCalledTimes(3);
 });
+
+it("tracks multi-job apply_batch progress with non-spammy milestones and a complete summary", async () => {
+  const { followApplicationBatch } = await import("./run-watch");
+  const watchRun = vi.fn(() => Promise.resolve());
+  const createResultSet = vi.fn((input: { itemIds: readonly string[] }) =>
+    Promise.resolve({
+      id: "result_set_batch_1",
+      conversationId: "c1",
+      kind: "jobs" as const,
+      label: "Apply batch",
+      itemIds: [...input.itemIds],
+      source: "tool_query" as const,
+      coverage: null,
+      pageItems: [],
+      pageUrl: null,
+      createdAt: "2026-12-15T10:00:00.000Z",
+    }),
+  );
+  const tracked = await followApplicationBatch({
+    jobIds: [101, 102, 103, 104],
+    session: { watchRun, createResultSet },
+    what: "The filtered Apply batch",
+  });
+  expect(tracked).toEqual({ batchId: "result_set_batch_1", trackedJobCount: 4 });
+  expect(watchRun).toHaveBeenCalledWith(
+    {
+      kind: "apply_batch",
+      id: "result_set_batch_1",
+      jobIds: ["101", "102", "103", "104"],
+    },
+    "The filtered Apply batch",
+    undefined,
+  );
+
+  const states: Record<number, string> = {
+    101: "submitted",
+    102: "running",
+    103: "queued",
+    104: "queued",
+  };
+  const ports = {
+    readCommand: vi.fn((name: string, input: { jobIds?: number[] }) => {
+      if (name !== "applications_for_jobs") throw new Error(name);
+      return Promise.resolve(
+        (input.jobIds ?? []).map((jobId, index) => ({
+          id: index + 1,
+          jobId,
+          title: `Engineer ${jobId}`,
+          company: `Co ${jobId}`,
+          location: "Remote",
+          state: states[jobId],
+          receiptCheckPending: false,
+          attempt: 1,
+          mode: "autonomous_submit",
+          queuedAt: "2026-12-15T10:00:00.000Z",
+          updatedAt: "2026-12-15T10:01:00.000Z",
+          submittedAt: null,
+          error: states[jobId] === "failed" ? "Site 500" : null,
+        })),
+      );
+    }),
+  } as unknown as AssistantHostPorts;
+
+  const run = {
+    kind: "apply_batch" as const,
+    id: "result_set_batch_1",
+    jobIds: ["101", "102", "103", "104"],
+  };
+
+  // 1 of 4 settled -> liveActivity only, no premature milestone spam.
+  const early = await readRunStatus(ports, run);
+  expect(early.done).toBe(false);
+  expect(early.liveActivity).toContain("1/4 settled");
+  expect(early.milestone).toBeUndefined();
+
+  // 2 of 4 settled -> halfway milestone fires once.
+  states[102] = "ready";
+  const halfway = await readRunStatus(ports, run);
+  expect(halfway.done).toBe(false);
+  expect(halfway.milestone).toMatchObject({ key: "batch_half" });
+  expect(halfway.milestone?.text).toContain("2/4 settled");
+
+  // A needs_you arrives while 104 is still running -> surfaces immediately.
+  states[103] = "needs_you";
+  const blocker = await readRunStatus(ports, run);
+  expect(blocker.done).toBe(false);
+  expect(blocker.milestone).toMatchObject({ key: "batch_needs_you:first" });
+  expect(blocker.milestone?.text).toContain("waiting on you");
+
+  // Final job fails -> batch completes with crisp breakdown and attention rows.
+  states[104] = "failed";
+  const finished = await readRunStatus(ports, run);
+  expect(finished.done).toBe(true);
+  expect(finished.summary).toBe(
+    "Apply batch finished (4 jobs): 1 sent, 1 ready to send, 1 waiting on you, 1 failed.",
+  );
+  expect(finished.details).toMatchObject({
+    batchId: "result_set_batch_1",
+    counts: { total: 4, active: 0, submitted: 1, ready: 1, needsYou: 1, failed: 1 },
+  });
+});
+
+it("tracks apply_queue resume prep until resumes finish writing for Apply", async () => {
+  const resumes: Record<
+    number,
+    { state: string; level: string; approvedAt: string | null; error: string | null }
+  > = {
+    201: { state: "writing", level: "tailored", approvedAt: null, error: null },
+    202: { state: "ready", level: "tailored", approvedAt: null, error: null },
+    203: { state: "ready", level: "aggressive", approvedAt: null, error: null },
+    204: { state: "failed", level: "light", approvedAt: null, error: "Parse failed" },
+  };
+  const ports = {
+    readCommand: vi.fn((name: string, input: { jobId: number }) => {
+      if (name !== "get_resume") throw new Error(name);
+      return Promise.resolve({
+        job: { id: input.jobId, title: `Role ${input.jobId}`, company: "Co" },
+        resume: resumes[input.jobId],
+      });
+    }),
+  } as unknown as AssistantHostPorts;
+
+  const run = {
+    kind: "apply_queue" as const,
+    id: "rs_prep_1",
+    jobIds: ["201", "202", "203", "204"],
+  };
+
+  const waiting = await readRunStatus(ports, run);
+  expect(waiting.done).toBe(false);
+  expect(waiting.liveActivity).toContain("3/4 ready; 1 writing");
+  expect(waiting.milestone).toMatchObject({ key: "resume_half" });
+
+  resumes[201]!.state = "ready";
+  const done = await readRunStatus(ports, run);
+  expect(done.done).toBe(true);
+  expect(done.summary).toContain("2 ready for Apply");
+  expect(done.summary).toContain("1 Aggressive awaiting your approval");
+  expect(done.summary).toContain("1 failed");
+  expect(done.details).toMatchObject({
+    kind: "resume_prep",
+    readyToApplyJobIds: [201, 202],
+    needsApprovalJobIds: [203],
+  });
+});

@@ -38,7 +38,12 @@ export {
 } from "./action-registry";
 export { diffValues, undoChangeEntries } from "./change-diff";
 export { assistantCommandTools } from "./command-tools";
-export { followApplications, followStartedSearch } from "./run-watch";
+export {
+  followApplications,
+  followApplicationBatch,
+  followResumePrepBatch,
+  followStartedSearch,
+} from "./run-watch";
 export { trackerReadReceipts } from "./tracker-read-receipts";
 export { guardProfileCommand } from "./profile-command-guard";
 export { AssistantToolError } from "./tool-kit";

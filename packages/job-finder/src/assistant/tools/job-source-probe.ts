@@ -36,6 +36,7 @@ interface SourceJob {
   url: string | null;
   company: string | null;
   postedAt?: string | null;
+  validThrough?: string | null;
   department?: string | null;
   employmentType?: string | null;
   /** Visible row accompanying a published record at the same address. */
@@ -61,6 +62,8 @@ interface SourcePageLink {
 export interface ProbeEvidence {
   reusedThisTurn?: boolean;
   evidence: "feed" | "page" | null;
+  /** True when evidence came from a public ATS feed that only serves active openings. */
+  activeFeedVerified?: boolean;
   feed?: {
     url: string | null;
     statusCode: number | null;
@@ -437,6 +440,9 @@ function collectJsonLdJobPostings(
         company: typeof company === "string" ? company : null,
         url: address?.trim() ?? null,
         postedAt: typeof node.datePosted === "string" ? node.datePosted : null,
+        ...(typeof node.validThrough === "string" && node.validThrough.trim()
+          ? { validThrough: node.validThrough.trim() }
+          : {}),
       };
       publishedRecords.set(job, node);
       out.push(job);
@@ -678,6 +684,8 @@ async function probePublicAtsFeed(
       url: input.rawUrl,
       canonicalUrl: input.canonicalUrl,
       evidence: "feed",
+      activeFeedVerified:
+        !failed && listsOnlyActiveOpeningsForUrl(input.canonicalUrl),
       feed,
       reachable: !failed,
       statusCode: feed.statusCode,

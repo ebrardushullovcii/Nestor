@@ -176,6 +176,48 @@ const previews = new WeakMap<
   Map<string | null, ReturnType<typeof sourcePreview>>
 >();
 
+const FRESH_WINDOW_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+/** Parses an ISO date/timestamp or relative posting age ("3 days ago", "2mo") into epoch ms. */
+export function parseObservedPostedAtMs(
+  raw: string | null | undefined,
+  nowMs: number,
+): number | null {
+  const text = raw?.trim();
+  if (!text) return null;
+  const direct = Date.parse(text);
+  if (Number.isFinite(direct)) return direct;
+  const lower = text.toLowerCase();
+  if (lower === "today" || lower === "just now") return nowMs;
+  if (lower === "yesterday") return nowMs - DAY_MS;
+  const relative = lower.match(
+    /(?:^|\b)(\d+)\s*\+?\s*(h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\b/u,
+  );
+  if (!relative) return null;
+  const count = Number(relative[1]);
+  if (!Number.isFinite(count) || count < 0) return null;
+  const unit = relative[2]!;
+  if (unit.startsWith("h")) return nowMs - count * 3_600_000;
+  if (unit.startsWith("d")) return nowMs - count * DAY_MS;
+  if (unit.startsWith("w")) return nowMs - count * 7 * DAY_MS;
+  if (unit.startsWith("mo")) return nowMs - count * 30 * DAY_MS;
+  if (unit.startsWith("y")) return nowMs - count * 365 * DAY_MS;
+  return null;
+}
+
+export interface SourceFreshnessSummary {
+  windowDays: number;
+  recent7d: number;
+  recent30d: number;
+  olderThan30d: number;
+  expired: number;
+  undated: number;
+  unsavedRecent30d: number;
+  newestPostedAt: string | null;
+  oldestPostedAt: string | null;
+}
+
 function sourcePreview(
   {
     sampleJobs,
@@ -186,6 +228,7 @@ function sourcePreview(
   }: JobSourceProbeResult,
   handles: AssistantHandleStore,
   savedIds: (number | null)[],
+  nowMs: number,
 ) {
   function preview<T>(label: string, items: T[]) {
     const first = items.slice(0, 8);
@@ -230,6 +273,94 @@ function sourcePreview(
         limit: 20,
       }
     : undefined;
+  let recent7d = 0;
+  let recent30d = 0;
+  let olderThan30d = 0;
+  let expired = 0;
+  let undated = 0;
+  let newestMs: number | null = null;
+  let newestPostedAt: string | null = null;
+  let oldestMs: number | null = null;
+  let oldestPostedAt: string | null = null;
+  const freshUnsavedScored: {
+    postedMs: number;
+    entry: {
+      title: string;
+      company: string | null;
+      location: string | null;
+      postedAt: string | null | undefined;
+      url: string;
+      readPosting?: { handle: string; cursor: number; limit: number };
+    };
+  }[] = [];
+  for (const listing of listings) {
+    const validThroughMs = listing.validThrough
+      ? Date.parse(listing.validThrough)
+      : Number.NaN;
+    if (Number.isFinite(validThroughMs) && validThroughMs < nowMs) {
+      expired += 1;
+      continue;
+    }
+    const postedMs = parseObservedPostedAtMs(listing.postedAt, nowMs);
+    if (postedMs === null) {
+      undated += 1;
+      continue;
+    }
+    const ageMs = nowMs - postedMs;
+    if (ageMs <= 7 * DAY_MS) recent7d += 1;
+    if (ageMs <= FRESH_WINDOW_DAYS * DAY_MS) {
+      recent30d += 1;
+      if (listing.url && listing.savedJobId === null) {
+        freshUnsavedScored.push({
+          postedMs,
+          entry: {
+            title: listing.title,
+            company: listing.company,
+            location: listing.location,
+            postedAt: listing.postedAt,
+            url: listing.url,
+            ...(listing.readPosting ? { readPosting: listing.readPosting } : {}),
+          },
+        });
+      }
+    } else {
+      olderThan30d += 1;
+    }
+    const label = listing.postedAt ?? new Date(postedMs).toISOString();
+    if (newestMs === null || postedMs > newestMs) {
+      newestMs = postedMs;
+      newestPostedAt = label;
+    }
+    if (oldestMs === null || postedMs < oldestMs) {
+      oldestMs = postedMs;
+      oldestPostedAt = label;
+    }
+  }
+  freshUnsavedScored.sort((left, right) => right.postedMs - left.postedMs);
+  const readFreshUnsaved = freshUnsavedScored.length
+    ? {
+        handle: handles.put(
+          `Fresh unsaved postings (<=${FRESH_WINDOW_DAYS}d) from ${canonicalUrl}`,
+          freshUnsavedScored.map((item) => item.entry),
+        ).handle,
+        cursor: 0,
+        limit: 20,
+      }
+    : undefined;
+  const freshness: SourceFreshnessSummary | null =
+    sampleJobCount === null
+      ? null
+      : {
+          windowDays: FRESH_WINDOW_DAYS,
+          recent7d,
+          recent30d,
+          olderThan30d,
+          expired,
+          undated,
+          unsavedRecent30d: freshUnsavedScored.length,
+          newestPostedAt,
+          oldestPostedAt,
+        };
   const saved = savedIds.filter((id) => id !== null).length;
   const coverage =
     sampleJobCount === null
@@ -248,7 +379,16 @@ function sourcePreview(
     pageControls ?? [],
   );
 
-  return { jobs, links, controls, savedIds, coverage, readUnsaved };
+  return {
+    jobs,
+    links,
+    controls,
+    savedIds,
+    coverage,
+    freshness,
+    readUnsaved,
+    readFreshUnsaved,
+  };
 }
 
 const ProbeJobSourcesInputSchema = z
@@ -270,7 +410,7 @@ export const probeJobSourcesTool = defineTool({
   name: "probe_job_sources",
   group: "jobs",
   description:
-    "Read public feeds and HTML for candidate or explicitly named job-board URLs (not as a fallback when a job search has no enabled sites). A failed, timed-out, 403/429/5xx, or challenged HTTP probe is not proof that an existing saved site is permanently broken. The boards index separates saved sites (including disabled) from coverage across saved jobs. For observed records, coverage counts rows by posting URL match (saved, unsaved, withoutUrl). A null count means unknown. Zero means none observed. The sampleJobCount is never a board total. Use read_result with readUnsaved for titles, locations, dates and links without saved matches, readJobs for every row in source order with savedJobId, and readPosting for full evidence. Inspect feed warnings. Feeds may ignore filters. readLinks and readControls expose unverified page links, cards, frames and controls. Check vacancies and hiring scope. Successful public reads are reused this turn unless refresh is true. Saved matches are checked each call.",
+    "Read public feeds and HTML for candidate or explicitly named job-board URLs (not as a fallback when a job search has no enabled sites). A failed, timed-out, 403/429/5xx, or challenged HTTP probe is not proof that an existing saved site is permanently broken. Each board entry reports evidence ('feed' vs 'page'), activeFeedVerified (whether the ATS feed only serves open reqs), coverage (saved, unsaved, withoutUrl) and freshness (recent7d, recent30d, olderThan30d, expired, undated, unsavedRecent30d, newestPostedAt) so fresh open roles stay distinct from total raw listings. A null count means unknown; zero means none observed; sampleJobCount is never a board total. Use read_result with readFreshUnsaved for newest-first unsaved openings posted within 30 days, readUnsaved for all unsaved rows, readJobs for every row in source order with savedJobId, and readPosting for full evidence. Inspect feed warnings. readLinks and readControls expose unverified page links, cards, frames and controls. Successful public reads are reused this turn unless refresh is true.",
   parameters: assistantToolParameters(ProbeJobSourcesInputSchema),
   input: ProbeJobSourcesInputSchema,
   label: (args) => {
@@ -314,6 +454,10 @@ export const probeJobSourcesTool = defineTool({
     session.assertCurrent();
     const saved = new Map(matches.map(({ url, id }) => [url, id]));
     rememberProbedJobSources(session.handles, results);
+    const nowMs = (() => {
+      const parsed = Date.parse(session.now?.() ?? "");
+      return Number.isFinite(parsed) ? parsed : Date.now();
+    })();
     const reachableCount = results.filter((item) => item.reachable).length;
     const alreadyAddedCount = results.filter(
       (item) => item.alreadyAdded,
@@ -331,16 +475,33 @@ export const probeJobSourcesTool = defineTool({
         url ? (saved.get(url) ?? null) : null,
       );
       if (prior && ids.every((id, i) => prior.savedIds[i] === id)) return prior;
-      const view = sourcePreview(item, session.handles, ids);
+      const view = sourcePreview(item, session.handles, ids, nowMs);
       boards.set(item.canonicalUrl, view);
       previews.set(item.sampleJobs, boards);
       return view;
     });
     const reused = results.filter((item) => item.reusedThisTurn).length;
+    const totalRecent30d = views.reduce(
+      (sum, view) => sum + (view.freshness?.recent30d ?? 0),
+      0,
+    );
+    const totalOlderThan30d = views.reduce(
+      (sum, view) => sum + (view.freshness?.olderThan30d ?? 0),
+      0,
+    );
+    const totalExpired = views.reduce(
+      (sum, view) => sum + (view.freshness?.expired ?? 0),
+      0,
+    );
     const summaryParts = [
       `Probed ${plural(results.length, "candidate URL")}: ${reachableCount} successful responses`,
       ...(reused ? [`${reused} reused this turn`] : []),
       ...(alreadyAddedCount > 0 ? [`${alreadyAddedCount} already added`] : []),
+      ...(totalRecent30d > 0 || totalOlderThan30d > 0 || totalExpired > 0
+        ? [
+            `${totalRecent30d} posted <=30d${totalOlderThan30d > 0 ? `, ${totalOlderThan30d} older >30d` : ""}${totalExpired > 0 ? `, ${totalExpired} expired` : ""}`,
+          ]
+        : []),
       ...(failedCount > 0 ? [`${failedCount} unsuccessful`] : []),
       ...(challengedCount > 0
         ? [`${challengedCount} with challenge markers`]
@@ -352,7 +513,15 @@ export const probeJobSourcesTool = defineTool({
         // Keep the board index before the previews so even a paged response
         // exposes direct reads for boards beyond the first chunk of JSON.
         boards: results.map((item, i) => {
-          const { jobs, links, controls, coverage, readUnsaved } = views[i]!;
+          const {
+            jobs,
+            links,
+            controls,
+            coverage,
+            freshness,
+            readUnsaved,
+            readFreshUnsaved,
+          } = views[i]!;
           return {
             url: item.url,
             ...(item.canonicalUrl && item.canonicalUrl !== item.url
@@ -363,8 +532,15 @@ export const probeJobSourcesTool = defineTool({
             ...(item.alreadyAdded
               ? { existing: item.existingUrls.map((url) => byUrl.get(url)) }
               : {}),
+            ...(item.evidence ? { evidence: item.evidence } : {}),
+            ...(item.detectedProvider
+              ? { detectedProvider: item.detectedProvider }
+              : {}),
+            ...(item.activeFeedVerified ? { activeFeedVerified: true } : {}),
             sampleJobCount: item.sampleJobCount,
             coverage,
+            ...(freshness ? { freshness } : {}),
+            ...(readFreshUnsaved ? { readFreshUnsaved } : {}),
             readUnsaved,
             readJobs: jobs.read,
             readLinks: links.read,
@@ -383,10 +559,13 @@ export const probeJobSourcesTool = defineTool({
             },
             i,
           ) => {
-            const { jobs, links, controls, coverage } = views[i]!;
+            const { jobs, links, controls, coverage, freshness, readFreshUnsaved } =
+              views[i]!;
             return {
               ...result,
               coverage,
+              freshness,
+              ...(readFreshUnsaved ? { readFreshUnsaved } : {}),
               distinctSampleTitles: sampleTitles.length,
               distinctSampleLocations: sampleLocations.length,
               existing: existingUrls.map((url) => byUrl.get(url)),

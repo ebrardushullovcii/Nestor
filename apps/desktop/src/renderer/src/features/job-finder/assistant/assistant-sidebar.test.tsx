@@ -710,4 +710,56 @@ describe("following the latest", () => {
     resized();
     expect(scrolls).toEqual([]);
   });
+
+  it("shows live background batch watch progress without locking the composer into active-turn mode", async () => {
+    const bridge = fakeBridge(() => Promise.reject(new Error("unused")));
+    bridge.readConversation = vi.fn().mockResolvedValue({
+      conversation: {
+        id: "c1",
+        title: "Bulk hunt",
+        status: "active",
+        source: "assistant",
+        jobId: null,
+        createdAt: "2026-12-15T10:00:00.000Z",
+        updatedAt: "2026-12-15T10:00:00.000Z",
+        lastMessageAt: "2026-12-15T10:00:00.000Z",
+        messageCount: 1,
+      },
+      messages: [
+        {
+          id: "m1",
+          conversationId: "c1",
+          clientMessageId: null,
+          role: "assistant",
+          origin: "host",
+          parts: [{ type: "text", text: "Queued 10 applications." }],
+          turnId: "t1",
+          context: null,
+          contextResultSetIds: [],
+          migratedFrom: null,
+          createdAt: "2026-12-15T10:00:00.000Z",
+          updatedAt: null,
+        },
+      ],
+      hasOlderMessages: false,
+      activeTurn: null,
+      activity: {
+        label: "Applying (5/10 settled: 3 sent, 2 ready to send; 5 running)",
+        toolName: "watch_run",
+        startedAt: "2026-12-15T10:00:00.000Z",
+      },
+      draftText: null,
+      plans: [],
+      lastSequence: 2,
+      pendingMessageIds: [],
+    });
+    await renderSidebar(bridge);
+    await screen.findByText(
+      "Applying (5/10 settled: 3 sent, 2 ready to send; 5 running)",
+    );
+    expect(
+      document.querySelector("[data-assistant-background-watch]"),
+    ).not.toBeNull();
+    expect(document.querySelector("[data-assistant-stop]")).toBeNull();
+  });
 });

@@ -39,6 +39,31 @@ type Batch = Pick<Added, "added" | "undoId">;
 
 type Board = { url: string; label: string };
 
+const EXAMPLE_STALE_MS = 30 * 86_400_000;
+
+/** Flags observed example dates that fall outside the default 30-day search window. */
+export function isObservedExampleStale(
+  posted: string | undefined,
+  nowMs = Date.now(),
+): boolean {
+  const text = posted?.trim();
+  if (!text) return false;
+  const direct = Date.parse(text);
+  if (Number.isFinite(direct)) return nowMs - direct > EXAMPLE_STALE_MS;
+  const match = text
+    .toLowerCase()
+    .match(
+      /(?:^|\b)(\d+)\s*\+?\s*(d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\b/u,
+    );
+  if (!match) return false;
+  const count = Number(match[1]);
+  const unit = match[2]!;
+  if (unit.startsWith("d")) return count > 30;
+  if (unit.startsWith("w")) return count * 7 > 30;
+  if (unit.startsWith("mo") || unit.startsWith("y")) return count >= 1;
+  return false;
+}
+
 function createDraft(address: ReviewAddress, part: Card) {
   const value = restoredReview(part);
   const saved = value?.type === "recommended_sources" ? value : undefined;
@@ -467,21 +492,31 @@ export function RecommendedSourcesCard({
                 {site.reason && <p>{site.reason}</p>}
                 {example && (
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
-                    <button
-                      type="button"
-                      title={example.url}
-                      className="text-left text-(--link) underline-offset-4 hover:underline"
-                      onClick={() => openUrlInJobFinderBrowser(example.url)}
-                    >
-                      {[
-                        example.title,
-                        example.location,
-                        example.posted && `posted ${example.posted}`,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}{" "}
-                      <ExternalLink aria-hidden className="inline size-3" />
-                    </button>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        title={example.url}
+                        className="text-left text-(--link) underline-offset-4 hover:underline"
+                        onClick={() => openUrlInJobFinderBrowser(example.url)}
+                      >
+                        {[
+                          example.title,
+                          example.location,
+                          example.posted && `posted ${example.posted}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}{" "}
+                        <ExternalLink aria-hidden className="inline size-3" />
+                      </button>
+                      {isObservedExampleStale(example.posted) && (
+                        <span
+                          className="inline-flex shrink-0 items-center rounded-full border border-(--control-border) bg-(--surface-panel) px-1.5 py-0.5 text-[11px] font-medium text-foreground-muted"
+                          data-example-stale
+                        >
+                          Older than 30d
+                        </span>
+                      )}
+                    </span>
                     <OpeningAction
                       name={
                         sameLabel
