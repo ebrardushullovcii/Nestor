@@ -126,20 +126,36 @@ export function useReplyCheck(enabled: boolean) {
 
   const isRunning = checking || state.status === "running";
   const noticeKey = state.finishedAt ?? state.startedAt ?? state.status;
+  // Replies still waiting for a role and changes not yet reviewed outlast
+  // later checks that find nothing new.
   const showNotice =
     !isRunning &&
     dismissedAt !== noticeKey &&
     (state.status === "unavailable" ||
       state.status === "failed" ||
       state.ambiguousCount > 0 ||
+      Boolean(state.possibleMatches?.length) ||
+      Boolean(state.changesToReview?.count) ||
       (state.updatedApplications > 0 && state.undoId !== null));
+
+  const reviewedThrough = state.changesToReview?.through ?? 0;
+  const dismissNotice = useCallback(() => {
+    setDismissedAt(noticeKey);
+    // Dismissing acknowledges the changes it offered; they keep their Undo
+    // in Reply tracking. Replies still waiting return with the next check.
+    if (reviewedThrough > 0) {
+      void window.nestor.tracker
+        .replySchedule({ reviewedThrough })
+        .catch(() => undefined);
+    }
+  }, [noticeKey, reviewedThrough]);
 
   return {
     state,
     isRunning,
     ambiguous,
     showNotice,
-    dismissNotice: () => setDismissedAt(noticeKey),
+    dismissNotice,
     checkReplies,
   };
 }

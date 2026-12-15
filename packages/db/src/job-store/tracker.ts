@@ -9,6 +9,7 @@ import {
   normalizeEmployerKey,
   trackerFilterStatusValues,
   type AddTrackerEventInput,
+  type ReplyCheckAmbiguous,
   type ReplyCheckFinding,
   type ReplyCheckState,
   type TrackerEvent,
@@ -47,6 +48,9 @@ import {
   isReplyMessageProcessed,
   readReplyCheckMemory,
   readReplyCheckState,
+  recordAmbiguousReplies,
+  resolvePossibleMatch,
+  reviewReplyChanges,
   saveReplyCheckMemory,
   saveReplyCheckState,
   TRACKER_EVENT_COLUMNS,
@@ -797,6 +801,28 @@ export function createTrackerStore(store: JobStore) {
       source: TrackerReplySource = "mailbox",
     ) {
       return isReplyMessageProcessed(store, finding, timeZone, source);
+    },
+
+    recordAmbiguousReplies(input: {
+      items: readonly ReplyCheckAmbiguous[];
+      timeZone?: string;
+      now?: number;
+    }) {
+      return recordAmbiguousReplies(store, input);
+    },
+
+    /** Assigns an unattributed reply to one of its roles (with Undo), or dismisses it (jobId null). */
+    resolvePossibleMatch(id: number, jobId: number | null, now?: number) {
+      return resolvePossibleMatch(
+        store,
+        undo,
+        { invalidateEmployerFitsForJobs, changed },
+        { id, jobId, ...(now === undefined ? {} : { now }) },
+      );
+    },
+
+    reviewReplyChanges(through: number): ReplyCheckState {
+      return reviewReplyChanges(store, through);
     },
 
     applyReplyFindings(input: {

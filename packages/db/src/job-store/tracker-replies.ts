@@ -1,7 +1,9 @@
 import {
   TRACKER_STATUS_LABEL,
+  type ReplyCheckAmbiguous,
   type ReplyCheckFinding,
   type ReplyCheckOutcome,
+  type ReplyCheckPossibleMatch,
   type ReplyCheckState,
   type ReplyCheckUpdateSummary,
   type TrackerEvent,
@@ -418,29 +420,60 @@ export function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
   };
 }
 
-function possibleMatches(store: JobStore) {
+function possibleMatches(store: JobStore): ReplyCheckPossibleMatch[] {
   const rows = store.sql(
-    `SELECT c.message_index, j.id AS jobId, j.title, j.company
-     FROM tracker_reply_candidates c JOIN jobs j ON j.id = c.job_id
-     ORDER BY c.message_index, j.id`,
-  ).all() as Array<{ message_index: number; jobId: number; title: string; company: string }>;
-  const groups = new Map<number, NonNullable<ReplyCheckState["possibleMatches"]>[number]>();
-  for (const { message_index, ...role } of rows) {
-    const roles = groups.get(message_index) ?? [];
-    roles.push(role);
-    groups.set(message_index, roles);
+    `SELECT a.id, a.outcome, a.title AS reply_title, a.recorded_at,
+            j.id AS jobId, j.title, j.company
+     FROM tracker_reply_ambiguous a
+     JOIN tracker_reply_candidates c ON c.message_index = a.id
+     JOIN jobs j ON j.id = c.job_id
+     ORDER BY a.id, j.id`,
+  ).all() as Array<{
+    id: number;
+    outcome: ReplyCheckOutcome | null;
+    reply_title: string | null;
+    recorded_at: number;
+    jobId: number;
+    title: string;
+    company: string;
+  }>;
+  const groups = new Map<number, ReplyCheckPossibleMatch>();
+  for (const { id, outcome, reply_title, recorded_at, ...role } of rows) {
+    const group = groups.get(id) ?? {
+      id,
+      outcome,
+      title: reply_title,
+      foundAt: toIso(recorded_at),
+      roles: [],
+    };
+    group.roles.push(role);
+    groups.set(id, group);
   }
   return [...groups.values()];
+}
+
+function changesToReview(store: JobStore) {
+  return store.sql(
+    `SELECT COUNT(*) AS count, COALESCE(MAX(undo_id), 0) AS through
+     FROM tracker_reply_changes
+     WHERE source = 'mailbox' AND undo_id > COALESCE(
+       (SELECT reviewed_through FROM tracker_reply_checks WHERE id = 1), 0)`,
+  ).get() as { count: number; through: number };
 }
 
 export function readReplyCheckState(store: JobStore): ReplyCheckState {
   const row = store
     .sql("SELECT * FROM tracker_reply_checks WHERE id = 1")
     .get() as StoredReplyCheckRow | undefined;
-  if (!row) return { ...DEFAULT_REPLY_CHECK_STATE };
-  // Counts belong to this attempt. The review list belongs to the last
-  // completed check, even while a new one is running or needs sign-in.
+  // Counts belong to this attempt. Unattributed replies and unreviewed
+  // changes stay until the person settles them, whatever later checks find.
   const matches = possibleMatches(store);
+  const review = changesToReview(store);
+  const kept = {
+    ...(matches.length ? { possibleMatches: matches } : {}),
+    ...(review.count ? { changesToReview: review } : {}),
+  };
+  if (!row) return { ...DEFAULT_REPLY_CHECK_STATE, ...kept };
   return {
     status: row.status,
     startedAt: row.started_at === null ? null : toIso(row.started_at),
@@ -450,7 +483,7 @@ export function readReplyCheckState(store: JobStore): ReplyCheckState {
     addedEvents: row.added_events,
     updatedEvents: row.updated_events,
     ambiguousCount: row.ambiguous_count,
-    ...(matches.length ? { possibleMatches: matches } : {}),
+    ...kept,
     undoId: row.undo_id !== null && store.sql(
       "SELECT 1 FROM tracker_reply_changes WHERE undo_id = ? LIMIT 1",
     ).get(row.undo_id) ? row.undo_id : null,
@@ -500,17 +533,6 @@ export function saveReplyCheckState(
         state.summary,
         state.error,
       );
-    if (state.status === "completed")
-      store.sql("DELETE FROM tracker_reply_candidates").run();
-    if (state.status === "completed" && state.ambiguousCount && state.possibleMatches) {
-      const insert = store.sql(
-        `INSERT OR IGNORE INTO tracker_reply_candidates (message_index, job_id)
-         SELECT ?, id FROM jobs WHERE id = ?`,
-      );
-      state.possibleMatches.forEach((roles, index) => {
-        for (const { jobId } of roles) insert.run(index, jobId);
-      });
-    }
     store.notify({
       cause: "tracker",
       stages: ["applied"],
@@ -644,15 +666,43 @@ export function eligibleApplicationsForReplyCheck(
   }));
 }
 
+type ReplyEventTime = ReturnType<typeof replyEventTime>;
+
+/**
+ * A finding the person attributed to a role: its fingerprint and arrival
+ * were computed when the check found it, and the person's choice applies
+ * even when the message was earlier dismissed for that role.
+ */
+type AssignedFinding = Omit<ReplyCheckFinding, "messageRef"> & {
+  messageRef?: undefined;
+  assigned: { fingerprint: string; arrival: ReplyEventTime };
+};
+
+type AppliedFinding = (ReplyCheckFinding & { assigned?: undefined }) | AssignedFinding;
+
+type ReplyStoreDeps = {
+  invalidateEmployerFitsForJobs: (jobIds: readonly number[]) => void;
+  changed: (ids: number[] | null) => void;
+};
+
+/** Removes unattributed replies a later recording or the person settled. */
+function forgetPossibleMatches(store: JobStore, ids: readonly number[]): void {
+  if (!ids.length) return;
+  const list = JSON.stringify([...new Set(ids)]);
+  store.sql(
+    "DELETE FROM tracker_reply_candidates WHERE message_index IN (SELECT value FROM json_each(?))",
+  ).run(list);
+  store.sql(
+    "DELETE FROM tracker_reply_ambiguous WHERE id IN (SELECT value FROM json_each(?))",
+  ).run(list);
+}
+
 export function applyReplyFindings(
   store: JobStore,
   undo: ReturnType<typeof createRowUndo>,
-  deps: {
-    invalidateEmployerFitsForJobs: (jobIds: readonly number[]) => void;
-    changed: (ids: number[] | null) => void;
-  },
+  deps: ReplyStoreDeps,
   input: {
-    findings: readonly ReplyCheckFinding[];
+    findings: readonly AppliedFinding[];
     automatic?: boolean;
     now?: number;
     /** The person's time zone, for the day a message arrived. */
@@ -682,10 +732,21 @@ export function applyReplyFindings(
     ) => {
       // Undo reverts the tracker, not the fact that this message has been
       // processed. A later automatic check must not reapply a dismissed update.
+      // A role the person chose replaces an earlier dismissal for it.
       sql(
         `INSERT INTO tracker_reply_dedupe (fingerprint, job_id, event_id, kind, recorded_at)
-         VALUES (?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (fingerprint) DO UPDATE SET
+           job_id = excluded.job_id, event_id = excluded.event_id,
+           kind = excluded.kind, recorded_at = excluded.recorded_at`,
       ).run(fingerprint, jobId, eventId, kind, now);
+      // Once a message is recorded for a role, it no longer awaits one.
+      forgetPossibleMatches(
+        store,
+        (sql(
+          "SELECT message_index FROM tracker_reply_candidates WHERE fingerprint = ?",
+        ).all(fingerprint) as { message_index: number }[]).map((row) => row.message_index),
+      );
     };
 
     const insertEvent = (params: {
@@ -736,13 +797,16 @@ export function applyReplyFindings(
       const entry = key ? interviewByFindingKey.get(key.trim()) : undefined;
       return entry && entry.jobId === jobId ? entry.eventId : null;
     };
-    const rememberKey = (finding: ReplyCheckFinding, eventId: number | null) => {
+    const rememberKey = (
+      finding: AppliedFinding,
+      eventId: number | null,
+    ) => {
       if (finding.key && eventId !== null) {
         interviewByFindingKey.set(finding.key.trim(), { jobId: finding.jobId, eventId });
       }
     };
     const insertMailboxEvent = (
-      finding: ReplyCheckFinding,
+      finding: AppliedFinding,
       fingerprint: string,
       params: {
         kind: "reply" | "interview";
@@ -791,8 +855,12 @@ export function applyReplyFindings(
         continue;
       }
 
-      const fingerprint = replyFindingFingerprint(finding, input.timeZone, source);
-      const processed = processedReplyRecord(store, finding, input.timeZone, source);
+      const fingerprint = finding.assigned
+        ? finding.assigned.fingerprint
+        : replyFindingFingerprint(finding, input.timeZone, source);
+      const processed = finding.assigned
+        ? undefined
+        : processedReplyRecord(store, finding, input.timeZone, source);
       if (processed) {
         // This transaction can already see earlier inserts in this batch.
         // Keep each reference to the same invite available to later moves
@@ -806,7 +874,9 @@ export function applyReplyFindings(
       const dueAtMs = parseTimestamp(finding.dueAt);
       // A message whose time the mailbox did not show keeps only what is
       // known about it, never the moment this check ran as its arrival.
-      const arrival = replyEventTime(finding, input.timeZone, now);
+      const arrival = finding.assigned
+        ? finding.assigned.arrival
+        : replyEventTime(finding, input.timeZone, now);
       const eventAtMs = arrival.at;
       const atPrecision = arrival.precision;
 
@@ -1058,4 +1128,232 @@ export function applyReplyFindings(
       ...receipt,
     };
   });
+}
+
+const ASSIGNED_TITLE: Record<ReplyCheckOutcome, string> = {
+  replied: "Employer reply",
+  assessment: "Assessment invitation",
+  interview: "Interview invitation",
+  interview_rescheduled: "Interview rescheduled",
+  offer: "Offer received",
+  rejected: "Application rejected",
+};
+
+type StoredAmbiguousRow = {
+  id: number;
+  outcome: ReplyCheckOutcome | null;
+  title: string | null;
+  summary: string | null;
+  at: number | null;
+  at_precision: TrackerEventAtPrecision | null;
+  at_day: string | null;
+  due_at: number | null;
+  place: string | null;
+};
+
+/**
+ * Keeps replies a check could not attribute to one role until the person
+ * assigns or dismisses them. A reply already recorded, assigned or dismissed
+ * for any of its roles is not kept again, and one already waiting is kept
+ * once. Returns the reported replies that still await a role.
+ */
+export function recordAmbiguousReplies(
+  store: JobStore,
+  input: {
+    items: readonly ReplyCheckAmbiguous[];
+    timeZone?: string;
+    now?: number;
+  },
+): ReplyCheckAmbiguous[] {
+  const { sql } = store;
+  const now = input.now ?? Date.now();
+  return store.transaction(() => {
+    const waiting: ReplyCheckAmbiguous[] = [];
+    const groups = () => {
+      const rows = sql(
+        `SELECT a.id, a.outcome, c.job_id, c.fingerprint
+         FROM tracker_reply_ambiguous a
+         JOIN tracker_reply_candidates c ON c.message_index = a.id`,
+      ).all() as { id: number; outcome: string | null; job_id: number; fingerprint: string | null }[];
+      const byId = new Map<number, { known: boolean; jobIds: number[]; fingerprints: string[] }>();
+      for (const row of rows) {
+        const group = byId.get(row.id) ?? { known: row.outcome !== null, jobIds: [], fingerprints: [] };
+        group.jobIds.push(row.job_id);
+        if (row.fingerprint) group.fingerprints.push(row.fingerprint);
+        byId.set(row.id, group);
+      }
+      return byId;
+    };
+    const roleKey = (ids: readonly number[]) => [...ids].sort((a, b) => a - b).join(",");
+    for (const item of input.items) {
+      const jobIds = [...new Set(item.candidateJobIds)].filter((jobId) =>
+        sql("SELECT 1 FROM tracker WHERE job_id = ?").get(jobId),
+      );
+      if (!jobIds.length) continue;
+      const pending = groups();
+      const key = roleKey(jobIds);
+      const facts = item.outcome && item.messageRef
+        ? { outcome: item.outcome, messageRef: item.messageRef }
+        : null;
+      if (!facts) {
+        // Without what it reported, the same roles name the same reply.
+        if ([...pending.values()].some((group) => !group.known && roleKey(group.jobIds) === key)) {
+          waiting.push(item);
+          continue;
+        }
+      } else {
+        const lookups = jobIds.map((jobId) => ({
+          jobId,
+          outcome: facts.outcome,
+          receivedAt: item.receivedAt ?? null,
+          dueAt: item.dueAt ?? null,
+          messageRef: facts.messageRef,
+        }));
+        if (lookups.some((lookup) => processedReplyRecord(store, lookup, input.timeZone, "mailbox"))) {
+          continue;
+        }
+        const fingerprints = lookups.map((lookup) => computeReplyFingerprint(lookup, input.timeZone));
+        if ([...pending.values()].some((group) =>
+          group.fingerprints.some((fingerprint) => fingerprints.includes(fingerprint)),
+        )) {
+          waiting.push(item);
+          continue;
+        }
+        // A reply kept before its content was stored is this one, now known.
+        forgetPossibleMatches(
+          store,
+          [...pending].filter(([, group]) => !group.known && roleKey(group.jobIds) === key)
+            .map(([id]) => id),
+        );
+        const arrival = replyEventTime(
+          { receivedAt: item.receivedAt ?? null, messageRef: facts.messageRef },
+          input.timeZone,
+          now,
+        );
+        const id = Number(sql(
+          `INSERT INTO tracker_reply_ambiguous
+             (recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          now,
+          facts.outcome,
+          item.title ?? null,
+          item.summary ?? null,
+          arrival.at,
+          arrival.precision,
+          arrival.day,
+          parseTimestamp(item.dueAt),
+          item.place ?? null,
+        ).lastInsertRowid);
+        const insert = sql(
+          "INSERT INTO tracker_reply_candidates (message_index, job_id, fingerprint) VALUES (?, ?, ?)",
+        );
+        jobIds.forEach((jobId, index) => insert.run(id, jobId, fingerprints[index]!));
+        waiting.push(item);
+        continue;
+      }
+      const id = Number(
+        sql("INSERT INTO tracker_reply_ambiguous (recorded_at) VALUES (?)").run(now).lastInsertRowid,
+      );
+      const insert = sql(
+        "INSERT INTO tracker_reply_candidates (message_index, job_id) VALUES (?, ?)",
+      );
+      for (const jobId of jobIds) insert.run(id, jobId);
+      waiting.push(item);
+    }
+    sql(
+      "DELETE FROM tracker_reply_ambiguous WHERE id NOT IN (SELECT message_index FROM tracker_reply_candidates)",
+    ).run();
+    return waiting;
+  });
+}
+
+/**
+ * Settles one unattributed reply. With a jobId, records it on that role like
+ * any reply update (with Undo); with null, dismisses it. Either way every
+ * candidate role's fingerprint is kept, so later checks never list it again.
+ */
+export function resolvePossibleMatch(
+  store: JobStore,
+  undo: ReturnType<typeof createRowUndo>,
+  deps: ReplyStoreDeps,
+  input: { id: number; jobId: number | null; now?: number },
+): { resolved: boolean; update: ReplyCheckUpdateSummary | null; undoId: number | null; undoCount: number } {
+  const { sql } = store;
+  const now = input.now ?? Date.now();
+  return store.transaction(() => {
+    const item = sql("SELECT * FROM tracker_reply_ambiguous WHERE id = ?")
+      .get(input.id) as StoredAmbiguousRow | undefined;
+    const candidates = sql(
+      "SELECT job_id, fingerprint FROM tracker_reply_candidates WHERE message_index = ?",
+    ).all(input.id) as { job_id: number; fingerprint: string | null }[];
+    if (!item || !candidates.length) {
+      return { resolved: false, update: null, undoId: null, undoCount: 0 };
+    }
+    let applied: ApplyReplyFindingsResult | null = null;
+    if (input.jobId !== null) {
+      const chosen = candidates.find((candidate) => candidate.job_id === input.jobId);
+      if (!chosen) {
+        throw new Error("That role isn't one of this reply's possible matches.");
+      }
+      if (!item.outcome || !chosen.fingerprint) {
+        throw new Error(
+          "Nestor didn't keep what this older reply said. Dismiss it, then log the reply on the right application.",
+        );
+      }
+      applied = applyReplyFindings(store, undo, deps, {
+        now,
+        findings: [{
+          jobId: input.jobId,
+          outcome: item.outcome,
+          title: item.title ?? ASSIGNED_TITLE[item.outcome],
+          summary: item.summary,
+          receivedAt: null,
+          dueAt: item.due_at === null ? null : toIso(item.due_at),
+          place: item.place,
+          rescheduleEventId: null,
+          cancelEventIds: [],
+          assigned: {
+            fingerprint: chosen.fingerprint,
+            arrival: item.at === null
+              ? { at: now, precision: "unknown", day: null }
+              : { at: item.at, precision: item.at_precision, day: item.at_day },
+          },
+        }],
+      });
+    }
+    // The person settled it, so the other roles must not receive it later.
+    const dismiss = sql(
+      `INSERT OR IGNORE INTO tracker_reply_dedupe (fingerprint, job_id, event_id, kind, recorded_at)
+       VALUES (?, ?, NULL, 'dismissed', ?)`,
+    );
+    for (const candidate of candidates) {
+      if (candidate.fingerprint && candidate.job_id !== input.jobId) {
+        dismiss.run(candidate.fingerprint, candidate.job_id, now);
+      }
+    }
+    forgetPossibleMatches(store, [input.id]);
+    if (!applied?.updates.length) deps.changed(candidates.map((candidate) => candidate.job_id));
+    return {
+      resolved: true,
+      update: applied?.updates[0] ?? null,
+      undoId: applied?.undoId ?? null,
+      undoCount: applied?.undoCount ?? 0,
+    };
+  });
+}
+
+/** Marks mailbox changes through an undo id reviewed; Undo stays available. */
+export function reviewReplyChanges(store: JobStore, through: number): ReplyCheckState {
+  store.transaction(() => {
+    store.sql(
+      `INSERT INTO tracker_reply_checks (id, status) VALUES (1, 'idle')
+       ON CONFLICT (id) DO NOTHING`,
+    ).run();
+    store.sql(
+      "UPDATE tracker_reply_checks SET reviewed_through = MAX(reviewed_through, ?) WHERE id = 1",
+    ).run(through);
+    store.notify({ cause: "tracker", stages: ["applied"], ids: null, searchId: null });
+  });
+  return readReplyCheckState(store);
 }

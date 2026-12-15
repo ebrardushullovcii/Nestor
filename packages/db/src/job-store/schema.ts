@@ -485,6 +485,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "full_check_started_at",
     definition: "INTEGER",
   },
+  { table: "tracker_reply_candidates", column: "fingerprint", definition: "TEXT" },
+  {
+    table: "tracker_reply_checks",
+    column: "reviewed_through",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
 ];
 
 const JOBS = `

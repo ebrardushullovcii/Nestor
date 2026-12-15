@@ -958,7 +958,7 @@ export function ApplicationsScreen() {
                   adjacent={hasSentApplications}
                   possibleMatches={replyCheck.state.possibleMatches}
                   mailboxAvailability={replyCheck.state.availability}
-                  updates={replyCheck.state.undoId === null ? 0 : replyCheck.state.updatedApplications}
+                  updates={replyCheck.state.changesToReview?.count ?? 0}
                   open={replyTracking !== null}
                   scope={replyScope}
                   onScopeChange={setReplyScope}

@@ -4,6 +4,7 @@ import {
   TRACKER_REPLY_SCHEDULE_CHANNEL,
   type BoardScheduleAction,
   type ReplyCheckSchedule,
+  type ReplyScheduleAction,
   TRACKER_RUN_CHANNEL,
   type TrackerCommandInput,
   type TrackerCommandName,
@@ -18,8 +19,11 @@ export interface DesktopTrackerBridge {
     name: K,
     input: TrackerCommandInput<K>,
   ): Promise<TrackerCommandOutput<K>>;
-  /** Passing an explicit choice changes this workspace's mailbox permission. */
-  replySchedule(choice?: { enabled: boolean }): Promise<ReplyCheckSchedule>;
+  /**
+   * Passing `enabled` changes this workspace's mailbox permission;
+   * `reviewedThrough` stops the notice offering mailbox changes up to it.
+   */
+  replySchedule(choice?: ReplyScheduleAction): Promise<ReplyCheckSchedule>;
   boardSchedule(choice?: BoardScheduleAction): Promise<ReplyCheckSchedule>;
   /** Opens the save dialog and writes the filtered applications as CSV. */
   exportCsv(input: TrackerExportInput): Promise<TrackerExportResult>;

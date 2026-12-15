@@ -32,10 +32,13 @@ it("keeps schedule settings and job-level Undo available after the latest check 
     tracker: { run, replySchedule, boardSchedule },
     jobs: { onChange: () => () => {} },
   });
-  const possibleMatches = [[
-    { jobId: 18, title: "Operations", company: "Cloud Garden" },
-    { jobId: 20, title: "Infrastructure", company: "Cloud Garden" },
-  ]];
+  const possibleMatches = [{
+    id: 1, outcome: null, title: null, foundAt: "2026-12-14T11:30:00Z",
+    roles: [
+      { jobId: 18, title: "Operations", company: "Cloud Garden" },
+      { jobId: 20, title: "Infrastructure", company: "Cloud Garden" },
+    ],
+  }];
   render(<ReplyTracking adjacent={true} updates={0} possibleMatches={possibleMatches} />);
   expect(run).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /Reply tracking/ }));
@@ -199,4 +202,102 @@ it("explains how to resume a signed-out mailbox without attributing that failure
   ui.rerender(<ReplyTracking adjacent open updates={0} mailboxAvailability="ai_unavailable" />);
   expect(screen.queryByText(/Your mailbox was signed out/)).toBeNull();
   expect(screen.getByText(/Check your AI connection in Settings/)).toBeTruthy();
+});
+
+it("assigns a reply to one of its roles or dismisses it from Review changes, with the assigned update undoable", async () => {
+  type Change = { cause: string };
+  const listeners = new Set<(change: Change) => void>();
+  const notify = () => { for (const listener of listeners) listener({ cause: "tracker" }); };
+  const rows: object[] = [];
+  const run = vi.fn((name: string, input: { id?: number; jobId?: number | null; undoId?: number }) => {
+    if (name === "list_reply_changes") return Promise.resolve(rows.slice());
+    if (name === "resolve_possible_match" && input.jobId === 31) {
+      rows.push({
+        undoId: 12, jobId: 31, company: "G2i", title: "Frontend", automatic: false, source: "mailbox",
+        statusBefore: "applied", statusAfter: "interview", outcome: "interview", at: "2026-12-15T12:00:00Z",
+      });
+      notify();
+      return Promise.resolve({
+        resolved: true, undoId: 12, undoCount: 3,
+        update: { jobId: 31, company: "G2i", title: "Frontend", outcome: "interview",
+          statusBefore: "applied", statusAfter: "interview", statusChanged: true, eventTitles: [] },
+      });
+    }
+    if (name === "resolve_possible_match" && input.jobId === null) {
+      notify();
+      return Promise.resolve({ resolved: true, update: null, undoId: null, undoCount: 0 });
+    }
+    if (name === "undo_tracker_change") {
+      expect(input).toEqual({ undoId: 12, jobId: 31 });
+      rows.splice(0);
+      return Promise.resolve({ changed: 3, skipped: 0 });
+    }
+    throw new Error(`Unexpected call ${name}`);
+  });
+  const schedule = vi.fn().mockResolvedValue({ enabled: false });
+  vi.stubGlobal("nestor", {
+    tracker: { run, replySchedule: schedule, boardSchedule: schedule },
+    jobs: { onChange: (cb: (change: Change) => void) => { listeners.add(cb); return () => listeners.delete(cb); } },
+  });
+  const roles = [
+    { jobId: 30, title: "Backend", company: "G2i" },
+    { jobId: 31, title: "Frontend", company: "G2i" },
+  ];
+  const possibleMatches = [
+    { id: 4, outcome: "interview" as const, title: "Interview invitation", foundAt: "2026-12-15T11:00:00Z", roles },
+    { id: 5, outcome: "rejected" as const, title: null, foundAt: "2026-12-15T11:00:00Z", roles },
+  ];
+  const ui = render(<ReplyTracking review adjacent={false} open updates={0} possibleMatches={possibleMatches} />);
+  await screen.findByText("Replies that could match more than one role");
+  expect(screen.getByText("Reply 1 · Interview invitation")).toBeTruthy();
+  expect(screen.getByText("Reply 2 · Rejection")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /^Assign / })).toHaveLength(4);
+
+  fireEvent.click(screen.getByRole("button", { name: "Assign reply 1, Interview invitation to G2i, Frontend" }));
+  await screen.findByText(/Recorded the reply on G2i · Frontend\. You can undo it/);
+  expect(run).toHaveBeenCalledWith("resolve_possible_match", { id: 4, jobId: 31 });
+  // It leaves the list at once; the other reply stays.
+  expect(screen.queryByText(/Interview invitation/)).toBeNull();
+  expect(screen.getAllByRole("button", { name: /^Assign / })).toHaveLength(2);
+  const undo = await screen.findByRole("button", { name: "Undo Applied → Interview for G2i, Frontend" });
+
+  expect(screen.getByText("Reply · Rejection")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss reply, Rejection" }));
+  await screen.findByText(/Dismissed the reply\. Later checks won’t list it again\./);
+  expect(run).toHaveBeenCalledWith("resolve_possible_match", { id: 5, jobId: null });
+  expect(screen.queryByText("Replies that could match more than one role")).toBeNull();
+  // The status read that follows no longer lists either reply.
+  ui.rerender(<ReplyTracking review adjacent={false} open updates={1} possibleMatches={undefined} />);
+
+  fireEvent.click(undo);
+  await screen.findByText(/Undid the update for G2i · Frontend\./);
+  expect(screen.queryByRole("button", { name: /^Undo / })).toBeNull();
+});
+
+it("offers only Dismiss for a reply kept before Nestor stored what it said, and reports a failed assignment", async () => {
+  const run = vi.fn((name: string) => {
+    if (name === "list_reply_changes") return Promise.resolve([]);
+    return Promise.reject(new Error("Error invoking remote method"));
+  });
+  const schedule = vi.fn().mockResolvedValue({ enabled: false });
+  vi.stubGlobal("nestor", {
+    tracker: { run, replySchedule: schedule, boardSchedule: schedule },
+    jobs: { onChange: () => () => {} },
+  });
+  const roles = [
+    { jobId: 40, title: "Platform", company: "Enode" },
+    { jobId: 41, title: "Data", company: "Enode" },
+  ];
+  render(<ReplyTracking review adjacent={false} open updates={0} possibleMatches={[
+    { id: 0, outcome: null, title: null, foundAt: "2026-12-14T11:00:00Z", roles },
+    { id: 7, outcome: "replied", title: "Follow-up questions", foundAt: "2026-12-14T11:00:00Z", roles },
+  ]} />);
+  await screen.findByText(/Found before Nestor kept what replies said/);
+  expect(screen.queryAllByRole("button", { name: /^Assign reply 1/ })).toHaveLength(0);
+  expect(screen.getAllByRole("button", { name: /^Assign reply 2/ })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Assign reply 2, Follow-up questions to Enode, Data" }));
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Couldn’t assign that reply.");
+  // A failed attempt keeps the reply listed to try again.
+  expect(screen.getAllByRole("button", { name: /^Assign reply 2/ })).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Dismiss reply 1" })).toBeTruthy();
 });

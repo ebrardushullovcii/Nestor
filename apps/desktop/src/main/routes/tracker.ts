@@ -5,7 +5,7 @@ import {
   TRACKER_RUN_CHANNEL,
   TRACKER_REPLY_SCHEDULE_CHANNEL,
   ReplyCheckScheduleSchema,
-  SetReplyCheckScheduleSchema,
+  ReplyScheduleActionSchema,
   TrackerExportInputSchema,
   type TrackerCommandName,
 } from "@nestor/contracts";
@@ -70,12 +70,17 @@ export function registerTrackerRoutes(ipcMain: IpcMain): void {
   ] as const) {
     ipcMain.handle(channel, async (event, payload: unknown) => {
       if (!fromMainFrame(event)) throw new Error("Not allowed.");
-      const schema = key === "boardSchedule" ? BoardScheduleActionSchema : SetReplyCheckScheduleSchema;
+      const schema = key === "boardSchedule" ? BoardScheduleActionSchema : ReplyScheduleActionSchema;
       const choice = schema.optional().parse(payload);
       const { startJobFinderRuntime } = await import("../services/job-finder/runtime");
       const schedule = (await startJobFinderRuntime())[key];
       if (choice && "reviewedThrough" in choice) {
-        createReplyScheduleStore(getJobStore(), "board").reviewBoardChanges(choice.reviewedThrough);
+        // Changes stay listed with Undo; only the notice stops offering them.
+        if (key === "boardSchedule") {
+          createReplyScheduleStore(getJobStore(), "board").reviewBoardChanges(choice.reviewedThrough);
+        } else {
+          createTrackerStore(getJobStore()).reviewReplyChanges(choice.reviewedThrough);
+        }
       } else if (choice) schedule.setEnabled(choice.enabled);
       return ReplyCheckScheduleSchema.parse(schedule.state());
     });

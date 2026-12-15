@@ -111,7 +111,7 @@ How to inspect and match mail:
 - Use the inbox list and search results first: sender, subject, date and preview snippets usually tell you which messages matter. Open a thread only when its row looks relevant and you need its details (role title, requisition ID, date/time, meeting platform/location, whether an interview was rescheduled or cancelled). Use was_message_processed to skip messages an earlier check already handled.
 - Employers often write through an applicant tracking system, a recruiting agency, or a legal entity whose name differs from the brand (for example "via Greenhouse", Workday, Lever, Ashby, SmartRecruiters, iCIMS, Teamtailor, a no-reply or do-not-reply address, or "Acme Holdings Ltd" for "Acme"). Automated and no-reply messages count fully when they communicate a real status change: a rejection, an interview or scheduling request, an assessment or take-home, an offer, or a request for more information. Ignore only messages that merely acknowledge submission ("Thank you for applying", "We received your application") with no status change, plus newsletters, job alerts, marketing, verification codes, security alerts, and personal or unrelated emails.
 - Match an email to a specific jobId ONLY when you have clear evidence it is about that tracked role.
-- Two applications to the same employer: if the employer has more than one tracked application in the input data, match a specific jobId only when the email identifies the role (title, team, requisition ID, or thread context). If the email could belong to more than one tracked role at that employer and you cannot tell which one, do NOT emit a finding and do NOT guess — add an entry to ambiguous with all matching candidateJobIds, the company name, and a short reason.
+- Two applications to the same employer: if the employer has more than one tracked application in the input data, match a specific jobId only when the email identifies the role (title, team, requisition ID, or thread context). If the email could belong to more than one tracked role at that employer and you cannot tell which one, do NOT emit a finding and do NOT guess — add an entry to ambiguous with all matching candidateJobIds, the company name, a short reason, and what the message reported (outcome, title, summary, receivedAt, dueAt, place and messageRef, as for a finding) so the person can assign it to the right role. Use was_message_processed with each candidate jobId first: a message already processed for any of them was recorded, assigned or dismissed earlier and is not reported again.
 - trackedApplications lists every role in applicationColumns order. Use read_reply_applications for the matching jobIds together before reporting. It supplies the posting, location, timestamps, manual edits and existingEvents. Check each application's existingEvents before reporting. Do not re-report replies, interviews, or rejections already reflected in existingEvents.
 - Compare each message's time and meaning with the current status, manual edits and existing events. Report multiple changes in chronological order. Set keepCurrentStatus to true to record a historical or informational reply without changing a later or still-current stage. A newer message can change the current stage in either direction, including reopening a role. Only cancel interviews that the employer actually cancelled.
 - Give every finding a short key unique within this check (for example "f1", "f2"). A later finding refers to an interview recorded by an earlier finding in the same check through that key, because the earlier one has no event id yet.
@@ -933,8 +933,26 @@ function createFinishReplyCheckTool(
                   },
                   company: nonBlank,
                   reason: nonBlank,
+                  outcome: {
+                    type: "string",
+                    enum: [...replyCheckOutcomeValues],
+                  },
+                  title: nonBlank,
+                  summary: { type: ["string", "null"] },
+                  receivedAt: { type: ["string", "null"] },
+                  dueAt: { type: ["string", "null"] },
+                  place: { type: ["string", "null"] },
+                  messageRef: {
+                    type: "object",
+                    properties: {
+                      messageDate: nonBlank,
+                      subjectKey: nonBlank,
+                    },
+                    required: ["messageDate", "subjectKey"],
+                    additionalProperties: false,
+                  },
                 },
-                required: ["candidateJobIds", "company", "reason"],
+                required: ["candidateJobIds", "company", "reason", "outcome", "title", "messageRef"],
                 additionalProperties: false,
               },
             },
@@ -985,6 +1003,14 @@ function createFinishReplyCheckTool(
             ...new Set(entry.candidateJobIds.filter((id) => validJobIds.has(id))),
           ];
           if (filteredIds.length === 0) return null;
+          const knownFacts = filteredIds.flatMap((id) => {
+            const app = byJobId.get(id);
+            return app ? [app.company, app.title, app.location] : [];
+          });
+          const title = sanitizeVisibleReplyText(entry.title, mailboxOrigins, knownFacts) ??
+            (entry.outcome ? FALLBACK_TITLE_BY_OUTCOME[entry.outcome] : null);
+          const summary = sanitizeVisibleReplyText(entry.summary, mailboxOrigins, knownFacts);
+          const place = sanitizeMeetingPlace(entry.place, mailboxOrigins);
           return {
             candidateJobIds: filteredIds,
             company:
@@ -992,6 +1018,17 @@ function createFinishReplyCheckTool(
             reason:
               sanitizeReplyText(entry.reason, mailboxOrigins) ??
               "Could match multiple tracked applications at this employer.",
+            ...(entry.outcome && entry.messageRef
+              ? {
+                  outcome: entry.outcome,
+                  ...(title ? { title: title.slice(0, 200) } : {}),
+                  summary: summary ? summary.slice(0, 1000) : null,
+                  receivedAt: entry.receivedAt ?? null,
+                  dueAt: entry.dueAt ?? null,
+                  place: place ? place.slice(0, 500) : null,
+                  messageRef: entry.messageRef,
+                }
+              : {}),
           };
         })
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null);

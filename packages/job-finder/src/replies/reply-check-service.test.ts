@@ -3,7 +3,7 @@ import {
   getModelUsageContext,
 } from "@nestor/ai-providers";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
-import type { ApplyRawPageHands, FoundJob } from "@nestor/contracts";
+import type { ApplyRawPageHands, FoundJob, ReplyCheckOutcome } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
 import {
   approveOriginalResumesForTests,
@@ -18,6 +18,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTrackerCommandRunner } from "../tracker-commands";
 import { checkApplicationBoards } from "./board-check-service";
 import { createReplyCheckService } from "./reply-check-service";
 
@@ -402,7 +403,7 @@ describe("createReplyCheckService", () => {
     expect(repeat.addedEvents).toBe(0);
     expect(repeat.undoId).toBeNull();
     expect(repeat.summary).not.toContain("No new employer replies");
-    expect(service.getStatus().possibleMatches).toEqual([[
+    expect(service.getStatus().possibleMatches?.map((match) => match.roles)).toEqual([[
       { jobId: ids[0], company: "Acme Corp", title: "Role 1" },
       { jobId: ids[1], company: "Beacon Labs", title: "Role 2" },
     ]]);
@@ -413,7 +414,9 @@ describe("createReplyCheckService", () => {
       service.checkReplies({ trigger: "scheduled" }),
     ]);
     expect(one.checkedApplications).toBe(1);
-    expect(one.possibleMatches?.[0]?.map((role) => role.jobId)).toEqual([ids[0]]);
+    // The earlier reply for both roles still waits; this check adds one for the first.
+    expect(one.possibleMatches?.map((match) => match.roles.map((role) => role.jobId)))
+      .toEqual([[ids[0], ids[1]], [ids[0]]]);
     expect(all.checkedApplications).toBe(2);
     expect(calls).toBe(4);
 
@@ -429,6 +432,116 @@ describe("createReplyCheckService", () => {
     const undone = tracker.undoChange(first.undoId!);
     expect(undone.changed).toBeGreaterThan(0);
     expect(tracker.getRow(ids[0]!)?.status).toBe("applied");
+  });
+
+  it("lets the person assign or dismiss a reply that could match two roles, and keeps unsettled ones through quiet checks", async () => {
+    const { store, repository, tracker, ids, now } = createFixture(2);
+    const [first, second] = ids as [number, number];
+    // Two roles at one employer, as with the person's real G2i and Enode replies.
+    store.sql("UPDATE jobs SET company = 'G2i' WHERE id IN (?, ?)").run(first, second);
+    const mailboxUrl = "http://127.0.0.1:47950/reply-mailbox/service/inbox";
+    const reply = (subjectKey: string, outcome: ReplyCheckOutcome) => ({
+      candidateJobIds: [first, second],
+      company: "G2i",
+      reason: "Private explanation quoting the mailbox",
+      outcome,
+      title: outcome === "rejected" ? "Application closed" : "Interview invitation",
+      summary: "Paraphrased update.",
+      receivedAt: new Date(now - 3_600_000).toISOString(),
+      dueAt: null,
+      place: null,
+      messageRef: { messageDate: "2026-12-14", senderHint: "private.example", subjectKey },
+    });
+    const results: unknown[] = [
+      { mailboxStatus: "available", findings: [], ambiguous: [
+        reply("Private subject one", "interview"),
+        reply("Private subject two", "rejected"),
+      ] },
+      { mailboxStatus: "available", findings: [], ambiguous: [
+        reply("Private subject one", "interview"),
+        reply("Private subject two", "rejected"),
+      ] },
+      { mailboxStatus: "available", findings: [], ambiguous: [] },
+    ];
+    const chatWithTools = vi.fn(() => Promise.resolve({
+      content: "",
+      toolCalls: [{
+        id: "finish",
+        type: "function" as const,
+        function: { name: "finish_reply_check", arguments: JSON.stringify(results.shift()) },
+      }],
+    }));
+    const service = createReplyCheckService({
+      store,
+      repository,
+      browser: {
+        withTaskPage: async (options, run) => {
+          const outcome = await run(fakeMechanics(mailboxUrl), options.signal);
+          return { value: outcome.value, tabId: null };
+        },
+      },
+      aiClient: {
+        getStatus: () => ({
+          ...createDeterministicJobFinderAiClient().getStatus(),
+          ready: true,
+          model: "test-model",
+          modelContextWindowTokens: 128_000,
+        }),
+        chatWithTools,
+      },
+      resolveMailboxUrl: () => mailboxUrl,
+      now: () => now,
+    });
+    const run = createTrackerCommandRunner(store);
+
+    const found = await service.checkReplies();
+    expect(found).toMatchObject({ status: "completed", ambiguousCount: 2, updatedApplications: 0 });
+    expect(JSON.stringify(found)).not.toContain("Private subject");
+    expect(JSON.stringify(tracker.replyCheckStatus())).not.toContain("Private");
+    const [interview, closed] = found.possibleMatches!;
+    expect(interview).toMatchObject({ outcome: "interview", title: "Interview invitation" });
+    expect(interview!.roles.map((role) => role.jobId)).toEqual([first, second]);
+
+    const assigned = await run("resolve_possible_match", { id: interview!.id, jobId: second });
+    expect(assigned).toMatchObject({ resolved: true, update: { jobId: second, statusAfter: "interview" } });
+    expect(tracker.getRow(first)?.status).toBe("applied");
+    expect(tracker.getRow(second)?.status).toBe("interview");
+    expect(await run("list_reply_changes", {})).toMatchObject([
+      { undoId: assigned.undoId, jobId: second, automatic: false },
+    ]);
+    expect(await run("resolve_possible_match", { id: closed!.id, jobId: null }))
+      .toEqual({ resolved: true, update: null, undoId: null, undoCount: 0 });
+
+    // The model reports both messages again; neither comes back.
+    const again = await service.checkReplies({ trigger: "scheduled" });
+    expect(again).toMatchObject({ ambiguousCount: 0, updatedApplications: 0, ambiguous: [] });
+    expect(again.possibleMatches).toBeUndefined();
+    expect(again.changesToReview).toEqual({ count: 1, through: assigned.undoId });
+    expect(tracker.getRow(first)?.status).toBe("applied");
+
+    // Undo reverts the assigned role, and the message stays settled.
+    expect((await run("undo_tracker_change", { undoId: assigned.undoId!, jobId: second })).changed)
+      .toBeGreaterThan(0);
+    expect(tracker.getRow(second)?.status).toBe("applied");
+    expect(service.getStatus().changesToReview).toBeUndefined();
+
+    // A later quiet check keeps a reply still waiting and an unreviewed change.
+    tracker.recordAmbiguousReplies({ items: [reply("Private subject three", "replied")], now });
+    const batch = tracker.applyReplyFindings({
+      now,
+      findings: [{
+        jobId: first, outcome: "replied", title: "Reply", summary: null, receivedAt: null, dueAt: null,
+        place: null, rescheduleEventId: null, cancelEventIds: [],
+        messageRef: { messageDate: "2026-12-13", subjectKey: "Another" },
+      }],
+    });
+    const quiet = await service.checkReplies();
+    expect(quiet).toMatchObject({ status: "completed", ambiguousCount: 0, updatedApplications: 0, undoId: null });
+    expect(quiet.summary).toBe("No new employer replies found. 1 earlier reply still needs a role.");
+    expect(quiet.possibleMatches?.map((match) => match.outcome)).toEqual(["replied"]);
+    expect(quiet.changesToReview).toEqual({ count: 1, through: batch.undoId });
+    expect(tracker.reviewReplyChanges(batch.undoId!).changesToReview).toBeUndefined();
+    expect(await run("list_reply_changes", {})).toHaveLength(1);
   });
 
   it("reports unavailable mailbox when signed out and reconciles stale running status on boot", async () => {

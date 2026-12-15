@@ -17,7 +17,12 @@ export function ReplyCheckNotice(props: {
   onReview?: () => void;
 }) {
   const { state, ambiguous, onDismiss } = props;
-  const changed = state.status === "completed" && state.undoId !== null && state.updatedApplications > 0;
+  const toReview = state.changesToReview?.count ?? 0;
+  const changedNow = state.status === "completed" && state.undoId !== null && state.updatedApplications > 0;
+  const changed = changedNow || toReview > 0;
+  const earlier = !changedNow && toReview > 0
+    ? ` ${toReview} earlier ${toReview === 1 ? "update" : "updates"} from email to review.`
+    : "";
   const needsBrowser =
     state.availability === "signed_out" || state.availability === "unavailable";
   const openBrowser = () => {
@@ -30,8 +35,12 @@ export function ReplyCheckNotice(props: {
         ? ambiguous
             .map((entry) => `${entry.company}: ${entry.reason}`)
             .join(" · ")
-        : (state.summary ??
-          `${state.ambiguousCount} ${state.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${state.ambiguousCount === 1 ? "was" : "were"} left unchanged.`);
+        : `${state.summary ??
+          (state.ambiguousCount
+            ? `${state.ambiguousCount} ${state.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${state.ambiguousCount === 1 ? "was" : "were"} left unchanged.`
+            : state.possibleMatches?.length
+              ? "Some replies could match more than one role."
+              : "")}${earlier}`.trim();
 
   return (
     <div
@@ -49,7 +58,7 @@ export function ReplyCheckNotice(props: {
         <ReplyTracking
           review
           adjacent={false}
-          updates={changed ? state.updatedApplications : 0}
+          updates={toReview || (changedNow ? state.updatedApplications : 0)}
           possibleMatches={state.possibleMatches}
           mailboxAvailability={state.availability}
           {...(props.onReview

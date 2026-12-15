@@ -348,10 +348,13 @@ describe("Check replies UI on Applications and Home", () => {
       finishedAt: "2026-12-14T12:00:04.000Z",
       checkedApplications: 2,
       ambiguousCount: 1,
-      possibleMatches: [[
-        { jobId: 1, company: "Acme Corp", title: "Staff Backend Engineer" },
-        { jobId: 2, company: "Acme Corp", title: "Platform Engineer" },
-      ]],
+      possibleMatches: [{
+        id: 1, outcome: "replied", title: "Follow-up", foundAt: "2026-12-14T12:00:04.000Z",
+        roles: [
+          { jobId: 1, company: "Acme Corp", title: "Staff Backend Engineer" },
+          { jobId: 2, company: "Acme Corp", title: "Platform Engineer" },
+        ],
+      }],
       availability: "available",
       summary: "1 email could match multiple roles and was left unchanged.",
     };
@@ -430,6 +433,120 @@ describe("Check replies UI on Applications and Home", () => {
     );
     expect(screen.getByRole("switch", { name: "Check replies automatically" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("Acme Corp · Platform Engineer")).toBeTruthy();
+  });
+
+  it("keeps Review changes, waiting replies and Undo after a later check finds nothing new", async () => {
+    type Change = { cause: string; stages: string[]; ids: number[] | null; searchId: string | null };
+    const listeners = new Set<(change: Change) => void>();
+    const possibleMatches: ReplyCheckState["possibleMatches"] = [{
+      id: 3, outcome: "interview", title: "Interview invitation", foundAt: "2026-12-14T12:00:04.000Z",
+      roles: [
+        { jobId: 1, company: "G2i", title: "Staff Backend Engineer" },
+        { jobId: 2, company: "G2i", title: "Platform Engineer" },
+      ],
+    }];
+    let replyState: ReplyCheckState = {
+      ...IDLE_REPLY_STATE,
+      status: "completed",
+      startedAt: "2026-12-14T12:00:00.000Z",
+      finishedAt: "2026-12-14T12:00:04.000Z",
+      checkedApplications: 2,
+      updatedApplications: 1,
+      ambiguousCount: 1,
+      undoId: 77,
+      possibleMatches,
+      changesToReview: { count: 1, through: 77 },
+      availability: "available",
+      summary: "Updated 1 application. 1 email could match multiple roles and was left unchanged.",
+    };
+    const quiet: CheckRepliesResult = {
+      ...replyState,
+      startedAt: "2026-12-14T18:00:00.000Z",
+      finishedAt: "2026-12-14T18:00:04.000Z",
+      updatedApplications: 0,
+      ambiguousCount: 0,
+      undoId: null,
+      undoCount: 0,
+      summary: "No new employer replies found. 1 earlier reply still needs a role.",
+      updates: [],
+      ambiguous: [],
+    };
+    const row = makeRow();
+    const trackerRun = vi.fn((name: string) => {
+      if (name === "list_applications") {
+        const page: TrackerPage = {
+          rows: [row], nextCursor: null, total: 1, totalCapped: false,
+          counts: { ...EMPTY_COUNTS, applied: 1 }, archivedCount: 0,
+        };
+        return Promise.resolve(page);
+      }
+      if (name === "get_application") return Promise.resolve(makeApplication(row));
+      if (name === "list_views") return Promise.resolve({ views: [] });
+      if (name === "list_tags") return Promise.resolve({ tags: [] });
+      if (name === "list_reply_changes") {
+        return Promise.resolve([{
+          undoId: 77, jobId: 1, company: "Acme Corp", title: "Staff Backend Engineer", automatic: false,
+          source: "mailbox", statusBefore: "applied", statusAfter: "rejected", outcome: "rejected",
+          at: "2026-12-14T12:00:04.000Z",
+        }]);
+      }
+      if (name === "get_reply_check_status") return Promise.resolve(replyState);
+      if (name === "check_replies") {
+        replyState = quiet;
+        return Promise.resolve(quiet);
+      }
+      return Promise.resolve({});
+    });
+    const schedule = { enabled: false, checking: false, paused: false, browserClosed: false,
+      lastCheckedAt: null, lastFailedAt: null, nextCheckAt: null };
+    const replySchedule = vi.fn((choice?: { reviewedThrough?: number }) => {
+      if (choice?.reviewedThrough) {
+        replyState = { ...replyState, changesToReview: undefined };
+        for (const listener of listeners) listener({ cause: "tracker", stages: ["applied"], ids: null, searchId: null });
+      }
+      return Promise.resolve(schedule);
+    });
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: {
+        tracker: { run: trackerRun, exportCsv: vi.fn(), replySchedule, boardSchedule: vi.fn().mockResolvedValue({ enabled: false }) },
+        jobs: {
+          run: vi.fn(() => Promise.resolve({ found: 0, hidden: 0, shortlisted: 0, resume: 0, applied: 1 })),
+          onChange: (cb: (change: Change) => void) => {
+            listeners.add(cb);
+            return () => listeners.delete(cb);
+          },
+        },
+        jobFinder: {
+          applicationsForJobs: vi.fn(() => Promise.resolve([])),
+          getApplicationDetails: vi.fn(() => Promise.resolve(null)),
+          onApplicationsChange: () => () => undefined,
+        },
+        browser: { command: vi.fn(() => Promise.resolve({})) },
+        needsYou: { run: vi.fn(() => Promise.resolve({ items: [] })) },
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <ApplicationsScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    await screen.findByRole("button", { name: "Review changes" });
+    fireEvent.click(screen.getByRole("button", { name: "Check replies" }));
+    await screen.findByText(
+      "No new employer replies found. 1 earlier reply still needs a role. 1 earlier update from email to review.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await screen.findByRole("button", { name: "Assign reply, Interview invitation to G2i, Platform Engineer" });
+    expect(screen.getByRole("button", { name: "Undo Applied → Rejected for Acme Corp, Staff Backend Engineer" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss reply check notice" }));
+    expect(replySchedule).toHaveBeenCalledWith({ reviewedThrough: 77 });
+    await waitFor(() => expect(screen.queryByText(/earlier update from email/)).toBeNull());
   });
 
   it("shows Check replies on Home when sent applications exist and surfaces signed-out mailbox notice", async () => {

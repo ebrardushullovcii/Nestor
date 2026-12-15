@@ -1,4 +1,4 @@
-import type { FoundJob, ReplyCheckFinding } from "@nestor/contracts";
+import type { FoundJob, ReplyCheckAmbiguous, ReplyCheckFinding } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -128,21 +128,54 @@ function finding(
   };
 }
 
+const privateRef = {
+  messageDate: "2026-12-14T11:00:00Z",
+  senderHint: "recruiting.example.test",
+  subjectKey: "Private subject about your application",
+};
+
+function ambiguous(
+  candidateJobIds: number[],
+  outcome: ReplyCheckFinding["outcome"] = "rejected",
+): ReplyCheckAmbiguous {
+  const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+  return {
+    candidateJobIds,
+    company: "Northwind 1",
+    reason: "Private reason naming the subject",
+    outcome,
+    title: "Application update",
+    summary: "A short paraphrase.",
+    receivedAt: iso(now - HOUR),
+    dueAt: outcome === "interview" ? iso(now + 2 * DAY) : null,
+    place: outcome === "interview" ? "Zoom" : null,
+    messageRef: privateRef,
+  };
+}
+
 describe("tracker reply updates", () => {
-  it("keeps possible matches through sign-out and restart until a completed check replaces them", () => {
+  it("keeps possible matches through sign-out, restart and later quiet checks until the person settles them", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "reply-candidates-"));
     dirs.push(dir);
     const filePath = path.join(dir, "jobs.sqlite");
-    const { tracker, ids, store } = seedTrackedApps(
+    const { tracker, ids, store, now } = seedTrackedApps(
       [makeJob(1), makeJob(2, { company: "Northwind 1" })],
       { filePath },
     );
     const empty = tracker.replyCheckStatus();
-    const possibleMatches = [ids.map((jobId, i) => ({
-      jobId, company: "Northwind 1", title: `Software Engineer ${i + 1}`,
-    }))];
+    const kept = tracker.recordAmbiguousReplies({ items: [ambiguous(ids)], now });
+    expect(kept).toHaveLength(1);
+    const possibleMatches = [{
+      id: expect.any(Number) as number,
+      outcome: "rejected",
+      title: "Application update",
+      foundAt: iso(now),
+      roles: ids.map((jobId, i) => ({
+        jobId, company: "Northwind 1", title: `Software Engineer ${i + 1}`,
+      })),
+    }];
     tracker.saveReplyCheckStatus({
-      ...empty, status: "completed", availability: "available", ambiguousCount: 1, possibleMatches,
+      ...empty, status: "completed", availability: "available", ambiguousCount: 1,
     });
     const running = tracker.saveReplyCheckStatus({ ...empty, status: "running" });
     expect(running.ambiguousCount).toBe(0);
@@ -157,9 +190,211 @@ describe("tracker reply updates", () => {
       availability: "signed_out", ambiguousCount: 0, possibleMatches,
     });
     expect(again.saveReplyCheckStatus({ ...empty, status: "failed" }).possibleMatches).toEqual(possibleMatches);
-    const clean = again.saveReplyCheckStatus({ ...empty, status: "completed", availability: "available" });
-    expect(clean.possibleMatches).toBeUndefined();
-    expect(reopened.sql("SELECT * FROM tracker_reply_candidates").all()).toHaveLength(0);
+    // A later check that finds nothing keeps the reply the person has not settled.
+    const quiet = again.saveReplyCheckStatus({ ...empty, status: "completed", availability: "available" });
+    expect(quiet.possibleMatches).toEqual(possibleMatches);
+    // The same message reported again is listed once.
+    expect(again.recordAmbiguousReplies({ items: [ambiguous(ids)], now: now + DAY })).toHaveLength(1);
+    expect(again.replyCheckStatus().possibleMatches).toEqual(possibleMatches);
+    const stored = JSON.stringify(reopened.sql(
+      "SELECT * FROM tracker_reply_ambiguous a JOIN tracker_reply_candidates c ON c.message_index = a.id",
+    ).all());
+    expect(stored).not.toContain("Private subject");
+    expect(stored).not.toContain("recruiting.example.test");
+    expect(stored).not.toContain("Private reason");
+  });
+
+  it("assigns an unattributed reply to the chosen role only, with Undo, and never lists it again", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "reply-assign-"));
+    dirs.push(dir);
+    const filePath = path.join(dir, "jobs.sqlite");
+    const { tracker, ids, store, now } = seedTrackedApps(
+      [makeJob(1, { company: "G2i" }), makeJob(2, { company: "G2i" }), makeJob(3, { company: "G2i" })],
+      { filePath },
+    );
+    const [first, second, third] = ids as [number, number, number];
+    tracker.recordAmbiguousReplies({ items: [ambiguous(ids, "interview")], now });
+    const [match] = tracker.replyCheckStatus().possibleMatches!;
+    expect(match!.roles.map((role) => role.jobId)).toEqual(ids);
+
+    expect(() => tracker.resolvePossibleMatch(match!.id, 999_999)).toThrow(/possible matches/);
+    const assigned = tracker.resolvePossibleMatch(match!.id, second, now);
+    expect(assigned).toMatchObject({
+      resolved: true,
+      update: { jobId: second, statusBefore: "applied", statusAfter: "interview" },
+    });
+    expect(assigned.undoId).not.toBeNull();
+    expect(tracker.getRow(first)?.status).toBe("applied");
+    expect(tracker.getRow(second)?.status).toBe("interview");
+    expect(tracker.getRow(third)?.status).toBe("applied");
+    expect(tracker.events(second).find((event) => event.kind === "interview")).toMatchObject({
+      title: "Application update",
+      body: "A short paraphrase.",
+      dueAt: iso(now + 2 * DAY),
+      place: "Zoom",
+      at: iso(now - HOUR),
+    });
+    expect(tracker.events(first).filter((event) => event.kind !== "status")).toEqual([]);
+    expect(tracker.replyChanges()).toMatchObject([{
+      undoId: assigned.undoId, jobId: second, automatic: false, source: "mailbox",
+    }]);
+    expect(tracker.replyCheckStatus().possibleMatches).toBeUndefined();
+    expect(tracker.replyCheckStatus().changesToReview).toEqual({ count: 1, through: assigned.undoId });
+    // Settling twice changes nothing.
+    expect(tracker.resolvePossibleMatch(match!.id, second)).toMatchObject({ resolved: false });
+
+    stores.splice(stores.indexOf(store), 1);
+    store.close();
+    const reopened = openJobStore(filePath);
+    stores.push(reopened);
+    const again = createTrackerStore(reopened);
+    expect(again.getRow(second)?.status).toBe("interview");
+    expect(again.replyCheckStatus().possibleMatches).toBeUndefined();
+    // A later check reporting the same message, for any role, adds nothing.
+    expect(again.recordAmbiguousReplies({ items: [ambiguous(ids, "interview")], now: now + DAY })).toEqual([]);
+    expect(again.replyCheckStatus().possibleMatches).toBeUndefined();
+    for (const jobId of ids) {
+      expect(again.isReplyMessageProcessed({
+        jobId, outcome: "interview", receivedAt: iso(now - HOUR), dueAt: iso(now + 2 * DAY),
+        messageRef: privateRef,
+      })).toBe(true);
+    }
+    const repeat = again.applyReplyFindings({
+      now: now + DAY,
+      findings: [finding({
+        jobId: first, outcome: "interview", title: "Interview", receivedAt: iso(now - HOUR),
+        dueAt: iso(now + 2 * DAY), messageRef: privateRef,
+      })],
+    });
+    expect(repeat.updatedApplications).toBe(0);
+
+    // Undo reverts the chosen role like any reply update.
+    expect(again.undoChange(assigned.undoId!, second)).toMatchObject({ changed: expect.any(Number) as number, skipped: 0 });
+    expect(again.getRow(second)?.status).toBe("applied");
+    expect(again.events(second)).toEqual([]);
+    expect(again.replyChanges()).toEqual([]);
+    expect(again.replyCheckStatus().changesToReview).toBeUndefined();
+    expect(again.recordAmbiguousReplies({ items: [ambiguous(ids, "interview")], now: now + 2 * DAY })).toEqual([]);
+  });
+
+  it("dismisses an unattributed reply so later checks never list it again", () => {
+    const { tracker, ids, now, store } = seedTrackedApps([
+      makeJob(1, { company: "Enode" }),
+      makeJob(2, { company: "Enode" }),
+    ]);
+    tracker.recordAmbiguousReplies({ items: [ambiguous(ids)], now });
+    const other = { ...ambiguous(ids), messageRef: { ...privateRef, subjectKey: "Another subject" } };
+    tracker.recordAmbiguousReplies({ items: [other], now });
+    const [first, second] = tracker.replyCheckStatus().possibleMatches!;
+    const dismissed = tracker.resolvePossibleMatch(first!.id, null, now);
+    expect(dismissed).toEqual({ resolved: true, update: null, undoId: null, undoCount: 0 });
+    expect(tracker.replyCheckStatus().possibleMatches?.map((match) => match.id)).toEqual([second!.id]);
+    for (const jobId of ids) {
+      expect(tracker.getRow(jobId)?.status).toBe("applied");
+      expect(tracker.events(jobId)).toEqual([]);
+    }
+    expect(tracker.replyChanges()).toEqual([]);
+    expect(tracker.recordAmbiguousReplies({ items: [ambiguous(ids)], now: now + DAY })).toEqual([]);
+    expect(tracker.replyCheckStatus().possibleMatches?.map((match) => match.id)).toEqual([second!.id]);
+    // A later finding for one of its roles is not applied either.
+    expect(tracker.applyReplyFindings({
+      now: now + DAY,
+      findings: [finding({
+        jobId: ids[0]!, outcome: "rejected", title: "Rejected", receivedAt: iso(now - HOUR), messageRef: privateRef,
+      })],
+    }).updatedApplications).toBe(0);
+    // A check that records the other message for a role settles it too.
+    tracker.applyReplyFindings({
+      now: now + DAY,
+      findings: [finding({
+        jobId: ids[1]!, outcome: "rejected", title: "Rejected", receivedAt: iso(now - HOUR),
+        messageRef: { ...privateRef, subjectKey: "Another subject" },
+      })],
+    });
+    expect(tracker.replyCheckStatus().possibleMatches).toBeUndefined();
+    expect(store.sql("SELECT * FROM tracker_reply_ambiguous").all()).toEqual([]);
+  });
+
+  it("replaces a reply kept without its content once a check reports it, and offers it only for dismissal", () => {
+    const { tracker, ids, now, store } = seedTrackedApps([
+      makeJob(1, { company: "Enode" }),
+      makeJob(2, { company: "Enode" }),
+    ]);
+    // A group a previous version kept: job IDs only.
+    store.sql("INSERT INTO tracker_reply_candidates (message_index, job_id) VALUES (0, ?), (0, ?)")
+      .run(ids[0]!, ids[1]!);
+    store.sql("INSERT OR IGNORE INTO tracker_reply_ambiguous (id, recorded_at) VALUES (0, ?)").run(now);
+    const [legacy] = tracker.replyCheckStatus().possibleMatches!;
+    expect(legacy).toMatchObject({ id: 0, outcome: null, title: null });
+    expect(() => tracker.resolvePossibleMatch(0, ids[0]!)).toThrow(/Dismiss it/);
+    tracker.recordAmbiguousReplies({ items: [ambiguous(ids)], now });
+    const [known] = tracker.replyCheckStatus().possibleMatches!;
+    expect(known).toMatchObject({ outcome: "rejected", roles: [{ jobId: ids[0] }, { jobId: ids[1] }] });
+    expect(known!.id).not.toBe(0);
+    expect(tracker.resolvePossibleMatch(known!.id, null).resolved).toBe(true);
+    expect(tracker.replyCheckStatus().possibleMatches).toBeUndefined();
+  });
+
+  it("upgrades a file: keeps waiting replies and offers only the latest check's changes for review", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "reply-upgrade-"));
+    dirs.push(dir);
+    const filePath = path.join(dir, "jobs.sqlite");
+    const { tracker, ids, store, now } = seedTrackedApps([makeJob(1), makeJob(2)], { filePath });
+    const older = tracker.applyReplyFindings({
+      now,
+      findings: [finding({ jobId: ids[0]!, outcome: "replied", title: "Reply", receivedAt: iso(now) })],
+    });
+    const latest = tracker.applyReplyFindings({
+      now,
+      findings: [finding({ jobId: ids[1]!, outcome: "rejected", title: "Rejected", receivedAt: iso(now) })],
+    });
+    tracker.saveReplyCheckStatus({
+      ...tracker.replyCheckStatus(), status: "completed", updatedApplications: 1, undoId: latest.undoId,
+    });
+    stores.splice(stores.indexOf(store), 1);
+    store.close();
+    // The layout before this change: job IDs grouped by message index only.
+    const db = new DatabaseSync(filePath);
+    db.exec(`DROP TABLE tracker_reply_ambiguous;
+      ALTER TABLE tracker_reply_candidates DROP COLUMN fingerprint;
+      ALTER TABLE tracker_reply_checks DROP COLUMN reviewed_through;`);
+    db.prepare("INSERT INTO tracker_reply_candidates (message_index, job_id) VALUES (0, ?), (0, ?), (1, ?)")
+      .run(ids[0]!, ids[1]!, ids[1]!);
+    db.close();
+    const reopened = openJobStore(filePath);
+    stores.push(reopened);
+    const again = createTrackerStore(reopened);
+    const state = again.replyCheckStatus();
+    expect(state.changesToReview).toEqual({ count: 1, through: latest.undoId });
+    expect(older.undoId).toBeLessThan(latest.undoId!);
+    expect(state.possibleMatches?.map(({ id, outcome, roles }) => [id, outcome, roles.map((r) => r.jobId)]))
+      .toEqual([[0, null, ids], [1, null, [ids[1]]]]);
+    // New replies never join an old group.
+    again.recordAmbiguousReplies({ items: [ambiguous([ids[0]!])], now });
+    expect(again.replyCheckStatus().possibleMatches?.map((match) => match.roles.length)).toEqual([2, 1, 1]);
+  });
+
+  it("offers each mailbox change for review until the person marks it reviewed, across quiet checks", () => {
+    const { ids, now, tracker } = seedTrackedApps([makeJob(1), makeJob(2)]);
+    const empty = tracker.replyCheckStatus();
+    const batch = tracker.applyReplyFindings({
+      now,
+      findings: [finding({ jobId: ids[0]!, outcome: "rejected", title: "Rejected", receivedAt: iso(now) })],
+    });
+    tracker.saveReplyCheckStatus({ ...empty, status: "completed", updatedApplications: 1, undoId: batch.undoId });
+    expect(tracker.replyCheckStatus().changesToReview).toEqual({ count: 1, through: batch.undoId });
+    const quiet = tracker.saveReplyCheckStatus({ ...empty, status: "completed", availability: "available" });
+    expect(quiet.undoId).toBeNull();
+    expect(quiet.changesToReview).toEqual({ count: 1, through: batch.undoId });
+    expect(tracker.reviewReplyChanges(batch.undoId!).changesToReview).toBeUndefined();
+    expect(tracker.replyChanges()).toHaveLength(1);
+    const next = tracker.applyReplyFindings({
+      now,
+      findings: [finding({ jobId: ids[1]!, outcome: "replied", title: "Reply", receivedAt: iso(now) })],
+    });
+    expect(tracker.replyCheckStatus().changesToReview).toEqual({ count: 1, through: next.undoId });
+    // An older acknowledgement never hides newer changes.
+    expect(tracker.reviewReplyChanges(batch.undoId!).changesToReview).toEqual({ count: 1, through: next.undoId });
   });
 
   it("includes older applications, undoes each separately, and remembers undone messages", () => {

@@ -111,15 +111,43 @@ CREATE TABLE IF NOT EXISTS tracker_reply_checks (
   summary TEXT,
   error TEXT,
   mailbox_url TEXT,
-  full_check_started_at INTEGER
+  full_check_started_at INTEGER,
+  -- Mailbox changes up to this undo id were reviewed; later ones are offered.
+  reviewed_through INTEGER NOT NULL DEFAULT 0
 );
 
--- Only local job IDs, never the mailbox subject, sender or explanation.
+-- Replies a check could not attribute to one role, kept until the person
+-- assigns or dismisses them. Only the paraphrased update Nestor records on
+-- assignment, as for any reply; never the subject, sender, date text or the
+-- reader's explanation.
+CREATE TABLE IF NOT EXISTS tracker_reply_ambiguous (
+  id INTEGER PRIMARY KEY,
+  recorded_at INTEGER NOT NULL,
+  outcome TEXT CHECK (outcome IN ('replied', 'assessment', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
+  title TEXT,
+  summary TEXT,
+  at INTEGER,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  at_day TEXT,
+  due_at INTEGER,
+  place TEXT
+);
+
+-- Only local job IDs and, per role, the one-way fingerprint the message
+-- would be recorded under; never the mailbox subject, sender or explanation.
+-- message_index is the tracker_reply_ambiguous id.
 CREATE TABLE IF NOT EXISTS tracker_reply_candidates (
   message_index INTEGER NOT NULL,
   job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+  fingerprint TEXT,
   PRIMARY KEY (message_index, job_id)
 ) WITHOUT ROWID;
+-- Candidates kept before replies were stored keep their group as a reply
+-- whose content is unknown.
+INSERT OR IGNORE INTO tracker_reply_ambiguous (id, recorded_at)
+  SELECT DISTINCT message_index,
+    COALESCE((SELECT finished_at FROM tracker_reply_checks WHERE id = 1), 0)
+  FROM tracker_reply_candidates;
 
 -- Opaque SHA-256 fingerprints processed by reply checking so repeats and restarts never duplicate:
 -- mailbox messages, and job-board statuses (keyed apart, on the role and outcome only).

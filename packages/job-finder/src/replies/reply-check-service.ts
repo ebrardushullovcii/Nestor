@@ -59,8 +59,10 @@ function summarizeCheckResult(input: {
   updates: readonly ReplyCheckUpdateSummary[];
   ambiguous: readonly ReplyCheckAmbiguous[];
   statusNote: string | null;
+  /** Replies from earlier checks still waiting for the person to pick a role. */
+  earlierWaiting: number;
 }): string {
-  const { updates, ambiguous, statusNote } = input;
+  const { updates, ambiguous, statusNote, earlierWaiting } = input;
   const parts: string[] = [];
   if (updates.length > 0) {
     parts.push(`Updated ${plural(updates.length, "application")}.`);
@@ -72,8 +74,13 @@ function summarizeCheckResult(input: {
       `${plural(ambiguous.length, "email")} could match multiple roles and ${ambiguous.length === 1 ? "was" : "were"} left unchanged.`,
     );
   }
+  if (earlierWaiting > 0) {
+    parts.push(
+      `${plural(earlierWaiting, "earlier reply", "earlier replies")} still ${earlierWaiting === 1 ? "needs" : "need"} a role.`,
+    );
+  }
   if (updates.length === 0 && ambiguous.length === 0 && statusNote) {
-    return statusNote;
+    return earlierWaiting > 0 ? `${statusNote} ${parts.at(-1)}` : statusNote;
   }
   return parts.join(" ");
 }
@@ -336,18 +343,21 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         fullCheckStartedAt: coveredAll ? startedAt : null,
       });
 
+      // Replies the person already assigned or dismissed are not listed
+      // again; earlier ones still waiting stay until the person settles them.
+      const ambiguous = tracker.recordAmbiguousReplies({
+        items: agentResult.ambiguous,
+        timeZone,
+        now: now(),
+      });
+      const waiting = tracker.replyCheckStatus().possibleMatches?.length ?? 0;
       const summary = summarizeCheckResult({
         updates: applied.updates,
-        ambiguous: agentResult.ambiguous,
+        ambiguous,
         statusNote: agentResult.statusNote,
+        earlierWaiting: Math.max(0, waiting - ambiguous.length),
       });
 
-      const byId = new Map(eligible.map(({ jobId, company, title }) => [
-        jobId, { jobId, company, title },
-      ]));
-      const possibleMatches = agentResult.ambiguous.map(({ candidateJobIds }) =>
-        candidateJobIds.flatMap((id) => byId.get(id) ?? []),
-      );
       const state = persistState({
         status: "completed",
         startedAt,
@@ -356,8 +366,7 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         updatedApplications: applied.updatedApplications,
         addedEvents: applied.addedEvents,
         updatedEvents: applied.updatedEvents,
-        ambiguousCount: agentResult.ambiguous.length,
-        possibleMatches,
+        ambiguousCount: ambiguous.length,
         undoId: applied.undoId,
         availability: "available",
         summary,
@@ -369,7 +378,10 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         undoId: applied.undoId,
         undoCount: applied.undoCount,
         updates: applied.updates,
-        ambiguous: agentResult.ambiguous,
+        // The message identity is hashed, never handed on.
+        ambiguous: ambiguous.map(({ candidateJobIds, company, reason }) => ({
+          candidateJobIds, company, reason,
+        })),
       };
     } catch (error) {
       if (signal.aborted || closing) {

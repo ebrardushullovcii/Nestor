@@ -409,6 +409,21 @@ export function openJobStore(
     migrateSiteQuotaCooldowns(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
+    if (
+      addedColumns.some(
+        (entry) =>
+          entry.table === "tracker_reply_checks" &&
+          entry.column === "reviewed_through",
+      )
+    ) {
+      // Before changes were marked reviewed, only the latest check's own
+      // changes were offered for review. Keep it that way on upgrade.
+      db.exec(`UPDATE tracker_reply_checks SET reviewed_through = COALESCE((
+        SELECT MAX(c.undo_id) FROM tracker_reply_changes c
+        WHERE c.source = 'mailbox' AND (
+          tracker_reply_checks.undo_id IS NULL OR c.undo_id < tracker_reply_checks.undo_id
+        )), 0)`);
+    }
     const proofBankColumnsAdded = addedColumns.some(
       (entry) => entry.table === "profile_proof_bank",
     );

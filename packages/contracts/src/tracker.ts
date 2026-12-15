@@ -333,6 +333,12 @@ export const ReplyCheckScheduleSchema = z.object({
 });
 export type ReplyCheckSchedule = z.infer<typeof ReplyCheckScheduleSchema>;
 export const SetReplyCheckScheduleSchema = z.object({ enabled: z.boolean() }).strict();
+/** Turns mailbox checks on or off, or marks mailbox changes through an undo id reviewed. */
+export const ReplyScheduleActionSchema = z.union([
+  SetReplyCheckScheduleSchema,
+  z.object({ reviewedThrough: z.number().int().positive() }).strict(),
+]);
+export type ReplyScheduleAction = z.infer<typeof ReplyScheduleActionSchema>;
 export const BoardScheduleActionSchema = z.union([
   SetReplyCheckScheduleSchema,
   z.object({ reviewedThrough: z.number().int().positive() }).strict(),
@@ -402,6 +408,18 @@ export const ReplyCheckAmbiguousSchema = z
     candidateJobIds: z.array(JobIdSchema).min(1),
     company: z.string().trim().min(1).max(160),
     reason: z.string().trim().min(1).max(300),
+    /**
+     * What the message reported, as for a finding, so the person can assign
+     * it to one of the candidate roles. messageRef is hashed per candidate
+     * role in memory and never stored; the reason is never stored.
+     */
+    outcome: ReplyCheckOutcomeSchema.optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    summary: z.string().trim().max(1000).nullable().optional(),
+    receivedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    dueAt: z.string().datetime({ offset: true }).nullable().optional(),
+    place: z.string().trim().max(500).nullable().optional(),
+    messageRef: ReplyCheckMessageRefSchema.optional(),
   })
   .strict();
 export type ReplyCheckAmbiguous = z.infer<typeof ReplyCheckAmbiguousSchema>;
@@ -452,6 +470,21 @@ export type ReplyCheckUpdateSummary = z.infer<
   typeof ReplyCheckUpdateSummarySchema
 >;
 
+/** One unattributed reply: what it reported and the roles it could be about. */
+export const ReplyCheckPossibleMatchSchema = z.object({
+  id: z.number().int().nonnegative(),
+  /** Null for a reply recorded before checks kept what it reported. */
+  outcome: ReplyCheckOutcomeSchema.nullable(),
+  title: z.string().nullable(),
+  foundAt: z.string(),
+  roles: z.array(z.object({
+    jobId: JobIdSchema,
+    company: z.string(),
+    title: z.string(),
+  })),
+});
+export type ReplyCheckPossibleMatch = z.infer<typeof ReplyCheckPossibleMatchSchema>;
+
 /** Privacy-safe persisted state of the latest reply check (no raw email data). */
 export const ReplyCheckStateSchema = z.object({
   status: ReplyCheckStatusSchema,
@@ -462,12 +495,16 @@ export const ReplyCheckStateSchema = z.object({
   addedEvents: z.number().int().min(0),
   updatedEvents: z.number().int().min(0),
   ambiguousCount: z.number().int().min(0),
-  /** Each group contains saved applications that could match one message. */
-  possibleMatches: z.array(z.array(z.object({
-    jobId: JobIdSchema,
-    company: z.string(),
-    title: z.string(),
-  }))).optional(),
+  /**
+   * Replies a check could not attribute to one role, kept across later
+   * checks until the person assigns or dismisses them.
+   */
+  possibleMatches: z.array(ReplyCheckPossibleMatchSchema).optional(),
+  /** Mailbox changes still undoable that the person has not marked reviewed. */
+  changesToReview: z.object({
+    count: z.number().int().nonnegative(),
+    through: z.number().int().nonnegative(),
+  }).optional(),
   undoId: z.number().int().positive().nullable(),
   availability: ReplyCheckAvailabilitySchema.nullable(),
   summary: z.string().nullable(),
@@ -512,6 +549,15 @@ export const TRACKER_COMMANDS = {
     effect: "read",
     description: "Mailbox updates by job, newest first. Use undo_tracker_change with both undoId and jobId to undo just that job.",
     input: z.object({}).strict(),
+  },
+  resolve_possible_match: {
+    effect: "local_write",
+    description:
+      "Assigns a get_reply_check_status possibleMatches reply to one of its roles (jobId; undoable) or dismisses it (jobId null).",
+    input: z.object({
+      id: z.number().int().nonnegative(),
+      jobId: JobIdSchema.nullable(),
+    }).strict(),
   },
   list_tracker_agenda: {
     effect: "read",
@@ -645,6 +691,7 @@ export interface TrackerCommandOutputs {
   export_applications: TrackerExportResult;
   list_tracker_agenda: { jobId: number; job: string; event: TrackerEvent }[];
   list_reply_changes: TrackerReplyChange[];
+  resolve_possible_match: { resolved: boolean; update: ReplyCheckUpdateSummary | null } & TrackerChange;
   list_applications: TrackerPage;
   get_application: TrackedApplication | null;
   set_status: { changed: number } & TrackerChange;

@@ -423,6 +423,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "delete_view",
       "export_applications",
       "list_reply_changes",
+      "resolve_possible_match",
       "undo_tracker_change",
       "list_tracker_agenda",
     ),

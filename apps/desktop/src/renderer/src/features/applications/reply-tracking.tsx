@@ -1,5 +1,12 @@
-import { TRACKER_STATUS_LABEL, type ReplyCheckState, type TrackerReplyChange, type TrackerReplySource } from "@nestor/contracts";
-import { ChevronDown, MailCheck, Undo2 } from "lucide-react";
+import {
+  TRACKER_STATUS_LABEL,
+  type ReplyCheckOutcome,
+  type ReplyCheckPossibleMatch,
+  type ReplyCheckState,
+  type TrackerReplyChange,
+  type TrackerReplySource,
+} from "@nestor/contracts";
+import { ChevronDown, MailCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
@@ -57,6 +64,9 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [matchError, setMatchError] = useState("");
+  // Settled replies leave at once, before the status read catches up.
+  const [settled, setSettled] = useState<readonly number[]>([]);
   const revision = useRef(0);
   const session = useRef(0);
   const refresh = useCallback(async () => {
@@ -76,6 +86,8 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       setItems(null);
       setError("");
       setNotice("");
+      setMatchError("");
+      setSettled([]);
       setBusy(false);
       setShowLoading(false);
       return;
@@ -125,6 +137,47 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       if (started === session.current) setBusy(false);
     }
   }
+
+  async function settle(match: ReplyCheckPossibleMatch, jobId: number | null) {
+    const started = session.current;
+    const role = match.roles.find((entry) => entry.jobId === jobId);
+    setBusy(true);
+    setNotice("");
+    setMatchError("");
+    try {
+      const result = await window.nestor.tracker.run("resolve_possible_match", {
+        id: match.id,
+        jobId,
+      });
+      if (started !== session.current) return;
+      setSettled((ids) => [...ids, match.id]);
+      setNotice(
+        !result.resolved
+          ? "That reply was already settled."
+          : !role
+            ? "Dismissed the reply. Later checks won’t list it again."
+            : result.update
+              ? `Recorded the reply on ${role.company} · ${role.title}. You can undo it under Application changes.`
+              : `Settled the reply. ${role.company} · ${role.title} already showed it.`,
+      );
+      await refresh();
+    } catch {
+      if (started === session.current) {
+        setMatchError(jobId === null ? "Couldn’t dismiss that reply." : "Couldn’t assign that reply.");
+      }
+    } finally {
+      if (started === session.current) setBusy(false);
+    }
+  }
+  const matches = possibleMatches?.filter((match) => !settled.includes(match.id));
+  const matchList = (
+    <PossibleMatches
+      groups={matches}
+      busy={busy}
+      error={matchError}
+      onSettle={(match, jobId) => void settle(match, jobId)}
+    />
+  );
 
   const shown = items?.filter(
     (row) => scope === "all" || (row.source ?? "mailbox") === scope,
@@ -226,7 +279,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   return (
     <Dialog className="h-[40rem]" open={open && (ready || showLoading)} onClose={onClose} title="Reply tracking">
     <div className="grid gap-5 text-sm">
-      {review === "mailbox" ? <PossibleMatches groups={possibleMatches} /> : null}
+      {review === "mailbox" ? matchList : null}
       {review ? history : null}
       <div className={review ? "grid gap-5 border-t border-(--surface-panel-border) pt-4" : "grid gap-5"}>
         <AutomaticReplyChecks state={mail} mailboxAvailability={mailboxAvailability} sharedPause={pausedTogether} />
@@ -239,7 +292,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
       </div>
       {review ? null : (
         <>
-          <PossibleMatches groups={possibleMatches} />
+          {matchList}
           <div className="border-t border-(--surface-panel-border) pt-4">{history}</div>
         </>
       )}
@@ -248,24 +301,82 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
   );
 }
 
-function PossibleMatches({ groups }: { groups: ReplyCheckState["possibleMatches"] }) {
-  if (!groups?.length) return null;
+const OUTCOME_LABEL: Record<ReplyCheckOutcome, string> = {
+  replied: "Reply",
+  assessment: "Assessment",
+  interview: "Interview invitation",
+  interview_rescheduled: "Interview rescheduled",
+  offer: "Offer",
+  rejected: "Rejection",
+};
+
+function PossibleMatches({ groups, busy, error, onSettle }: {
+  groups: ReplyCheckState["possibleMatches"];
+  busy: boolean;
+  error: string;
+  onSettle: (match: ReplyCheckPossibleMatch, jobId: number | null) => void;
+}) {
+  if (!groups?.length && !error) return null;
+  const count = groups?.length ?? 0;
   return (
     <section className="grid gap-2 border-t border-(--surface-panel-border) pt-4">
-      <h3 className="font-medium">Replies to check in your inbox</h3>
-      <p className="text-foreground-soft">
-        Nestor couldn’t tell which role {groups.length === 1 ? "this reply was" : "these replies were"} about.
-        {" "}It left these messages out of your updates.
-      </p>
-      <ol className="grid gap-2">
-        {groups.map((roles, index) => (
-          <li key={index} className="grid gap-0.5 break-words">
-            {groups.length > 1 ? <span className="text-xs text-foreground-muted">Reply {index + 1}</span> : null}
-            {roles.map(({ jobId, title, company }) => (
-              <p key={jobId}>{company} · {title}</p>
-            ))}
-          </li>
-        ))}
+      <h3 className="font-medium">Replies that could match more than one role</h3>
+      {count ? (
+        <p className="text-foreground-soft">
+          Nestor couldn’t tell which role {count === 1 ? "this reply was" : "these replies were"} about
+          {" "}and left {count === 1 ? "it" : "them"} out of your updates. Assign each to its role, or dismiss it.
+        </p>
+      ) : null}
+      {error ? <p role="alert" className="text-destructive">{error}</p> : null}
+      <ol className="grid gap-3 empty:hidden">
+        {groups?.map((match, index) => {
+          const label = match.title ?? (match.outcome ? OUTCOME_LABEL[match.outcome] : null);
+          const heading = count > 1 ? `Reply ${index + 1}` : "Reply";
+          const name = `${heading.toLowerCase()}${label ? `, ${label}` : ""}`;
+          return (
+            <li key={match.id} className="grid gap-1.5 break-words">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-medium">
+                  {heading}{label ? ` · ${label}` : ""}
+                </p>
+                <Button
+                  aria-label={`Dismiss ${name}`}
+                  disabled={busy}
+                  size="compact"
+                  variant="ghost"
+                  onClick={() => onSettle(match, null)}
+                >
+                  <X aria-hidden />
+                  Dismiss
+                </Button>
+              </div>
+              {match.outcome ? null : (
+                <p className="text-xs text-foreground-muted">
+                  Found before Nestor kept what replies said. Check your inbox, log it on the right application, then dismiss it here.
+                </p>
+              )}
+              <ul className="grid gap-1">
+                {match.roles.map(({ jobId, title, company }) => (
+                  <li key={jobId} className="flex items-center justify-between gap-3">
+                    <span className="min-w-0">{company} · {title}</span>
+                    {match.outcome ? (
+                      <Button
+                        aria-label={`Assign ${name} to ${company}, ${title}`}
+                        disabled={busy}
+                        size="compact"
+                        variant="outline"
+                        onClick={() => onSettle(match, jobId)}
+                      >
+                        Assign
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-foreground-muted">Found {time.format(Date.parse(match.foundAt))}</p>
+            </li>
+          );
+        })}
       </ol>
     </section>
   );

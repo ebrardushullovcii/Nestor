@@ -125,6 +125,18 @@ export function assistantAppCommands() {
                 : "No reply check has run yet."),
             data: value,
           }),
+          resolve_possible_match: (value, input, context) =>
+            trackerChange(
+              value,
+              !value.resolved
+                ? "That reply was already settled."
+                : value.update
+                  ? `Recorded the reply on ${value.update.company} · ${value.update.title}.`
+                  : input.jobId === null
+                    ? "Dismissed the reply."
+                    : "Settled the reply; it changed nothing on that application.",
+              context,
+            ),
           set_status: (value, input, context) =>
             trackerChange(
               value,

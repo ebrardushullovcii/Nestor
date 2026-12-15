@@ -233,6 +233,13 @@ describe("runReplyCheckAgent", () => {
                   company: "Acme Corp",
                   reason:
                     "Email from alice.recruiter@acme.example did not name which Acme role it refers to.",
+                  outcome: "rejected",
+                  title: "Acme closed an application",
+                  summary: "Rejection sent by alice.recruiter@acme.example, see https://mail.google.com/mail/u/0/#inbox/abc",
+                  receivedAt: "2026-12-13T09:00:00Z",
+                  dueAt: null,
+                  place: null,
+                  messageRef: { messageDate: "2026-12-13T09:00:00Z", subjectKey: "Your application at Acme" },
                 },
               ],
             }),
@@ -326,6 +333,13 @@ describe("runReplyCheckAgent", () => {
     expect(serialized).not.toContain("reply-mailbox/synth");
     expect(result.ambiguous).toHaveLength(1);
     expect(result.ambiguous[0]?.candidateJobIds).toEqual([101, 102]);
+    // What it reported is kept so the person can assign it to the right role.
+    expect(result.ambiguous[0]).toMatchObject({
+      outcome: "rejected",
+      title: "Acme closed an application",
+      receivedAt: "2026-12-13T09:00:00Z",
+      messageRef: { messageDate: "2026-12-13T09:00:00Z", subjectKey: "Your application at Acme" },
+    });
   });
 
   it("reports signed_out cleanly when mailbox redirects to sign-in", async () => {
