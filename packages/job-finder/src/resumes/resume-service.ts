@@ -31,7 +31,7 @@ import {
   hasProfileSetupPlaceholderValue,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   normalizeEmployerKey,
-  speedLevelOf,
+  resolveSpeedLimits,
   writesResumesOnShortlist,
   type CandidateProfile,
   type ReadDiscoveryPostingPage,
@@ -197,7 +197,8 @@ export function createResumeService(deps: ResumeServiceDeps) {
   const resumes: ResumeStore = createResumeStore(store);
   let currentSpeedLevel: SpeedLevel = "standard";
   const verifiers = createAdaptiveConcurrencyLimiter({
-    max: RESUME_PIPELINE_LIMITS[currentSpeedLevel].verify,
+    // Manual writes can arrive before the first settings read has resolved.
+    max: 1,
     min: 2,
   });
   const writers = createAdaptiveConcurrencyLimiter({
@@ -428,11 +429,14 @@ export function createResumeService(deps: ResumeServiceDeps) {
   };
 
   const syncSpeedLevel = (settings: ResumeWriterInputs["settings"]) => {
-    const nextLevel = speedLevelOf(settings);
-    if (nextLevel === currentSpeedLevel) return;
-    currentSpeedLevel = nextLevel;
-    const limits = RESUME_PIPELINE_LIMITS[nextLevel];
-    verifiers.setMax(limits.verify);
+    const { level, searchPages } = resolveSpeedLimits(settings);
+    const limits = RESUME_PIPELINE_LIMITS[level];
+    // Posting reads use browser pages. Apply the exact page setting even
+    // when the preset is unchanged, without throttling the AI writers.
+    const verify = Math.min(searchPages, limits.verify);
+    if (level === currentSpeedLevel && verify === verifiers.max()) return;
+    currentSpeedLevel = level;
+    verifiers.setMax(verify);
     writers.setMax(limits.write);
     wakeStageGates();
   };

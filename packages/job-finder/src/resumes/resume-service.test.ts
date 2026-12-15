@@ -1986,6 +1986,49 @@ it("caps automatic shortlist writes to bounded search overlap if Quick Search st
   }
 });
 
+it.each([
+  { searchPages: null, expected: 6 },
+  { searchPages: 1, expected: 1 },
+])("bounds ten Maximum posting reads by the effective search page setting ($searchPages)", async ({ searchPages, expected }) => {
+  const seed = createSeed();
+  seed.settings.speedLevel = "maximum";
+  seed.settings.speedLimits = { searchPages, applyAtOnce: null, waitingPages: null };
+  const browser = browserReads(...Array.from({ length: 10 }, () => ({})));
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let active = 0;
+  let peak = 0;
+  const runAgentDiscovery = vi.fn(async (source: string, options: AgentDiscoveryOptions) => {
+    peak = Math.max(peak, ++active);
+    try {
+      await barrier;
+      return await browser.runAgentDiscovery(source, options);
+    } finally {
+      active--;
+    }
+  });
+  const { store, service } = setup({
+    browserRuntime: { runAgentDiscovery },
+    readInputs: () => Promise.resolve(seed),
+  });
+  const ids = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 10 }, (_, i) => found(100 + i)),
+  }).added;
+  store.moveJobs({ selection: { ids }, to: "shortlisted" });
+  try {
+    await waitFor(() => expect(active).toBeGreaterThanOrEqual(expected));
+    expect(active).toBe(expected);
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(ids.every((id) => service.get(id).resume?.state === "ready")).toBe(true));
+  expect(peak).toBe(expected);
+  expect(runAgentDiscovery).toHaveBeenCalledTimes(10);
+});
+
 it("pipelines Stage 1 browser verification and Stage 2 pure-AI writing independently, scales with Speed, and overlaps safely with active Apply", async () => {
   const seed = createSeed();
   seed.settings.speedLevel = "maximum";
@@ -2355,7 +2398,7 @@ it("keeps the Stage 1 to Stage 2 handoff buffer strictly bounded at 4 verified j
       }),
   });
 
-  // Shortlist 14 jobs on Standard (write = 6, verify = 4, WRITER_BUFFER_SIZE = 4):
+  // Shortlist 14 jobs on Standard (write = 6, verify = 2, WRITER_BUFFER_SIZE = 4):
   // 6 occupy Stage 2 writers, and Stage 1 must stop at 4 buffered verified jobs
   // (10 total verifications, never 11..14) while all 6 writers remain blocked.
   const ids = store.saveFoundJobs({

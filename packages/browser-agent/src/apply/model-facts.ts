@@ -99,8 +99,9 @@ export function applicationResumeFactsMessage(
     | "pendingQuestions"
     | "earlierQuestionAnswers"
   > & {
+    application?: Pick<ApplyAgentConfig["application"], "applicationRecordId">;
     sources?: Pick<ApplyAnswerSources, "documents"> &
-      Partial<Pick<ApplyAnswerSources, "posting">>;
+      Partial<Pick<ApplyAnswerSources, "posting" | "history">>;
   },
   opening: string,
   priorSiteSends?: {
@@ -163,7 +164,28 @@ export function applicationResumeFactsMessage(
       : undefined,
     pickerAttempts: input.initialPickerAttempts,
     earlierAttemptProgress: compactedAttemptProgress,
-    earlierQuestionAnswers: input.earlierQuestionAnswers,
+    earlierQuestionAnswers: input.earlierQuestionAnswers?.map((entry) => {
+      const role = entry.priorRole;
+      if (!role) return entry;
+      // Older saved answers only identify the employer and title. Do not
+      // choose a country when different postings share both.
+      const matchingRoleLocations = [
+        ...new Set(
+          input.sources?.history?.applications
+            .filter(
+              (app) =>
+                `application_${app.id}` !== input.application?.applicationRecordId &&
+                app.company === role.company &&
+                app.title === role.title,
+            )
+            .map((app) => app.location)
+            .filter(Boolean),
+        ),
+      ];
+      return matchingRoleLocations.length
+        ? { ...entry, matchingRoleLocations }
+        : entry;
+    }),
     pendingQuestions: input.pendingQuestions?.length
       ? input.pendingQuestions
       : undefined,
@@ -185,7 +207,7 @@ export function applicationResumeFactsMessage(
     ...priorSiteSendMessages(priorSiteSends),
     ...(input.earlierQuestionAnswers?.length
       ? [
-          "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. Reuse facts that still apply to that employer (like prior employment there) without asking again, passing the entry's storedFactId. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries with scope \"one_role_only\" were saved by the person for priorRole alone (savedAt). They are dated context of that choice, never consent here: never assume it for this role's offer, contract, commitment or employer terms. Reuse one directly only when it states a confirmed general fact about the person. Otherwise ask, and quote that earlier choice with its role and date in forPerson so the person need not decide blind. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. correctedAt marks the person's correction: answer is the corrected one. withdrawnAt means the person withdrew that answer from later forms; it is history, not an answer to reuse. Missing sites and countries are unknown.",
+          "earlierQuestionAnswers are the person's dated answers. Entries with priorRole came from a different job at the named employer. matchingRoleLocations lists possible posting locations for that employer and title, not the scope of the answer. Never transfer residence or authorization across locations. Reuse facts that still apply to that employer (like prior employment there) without asking again, passing the entry's storedFactId. A role-specific preference, essay, referral or permission belongs to the original role. Never extend an employer answer to another company. Entries with scope \"one_role_only\" were saved by the person for priorRole alone (savedAt). They are dated context of that choice, never consent here: never assume it for this role's offer, contract, commitment or employer terms. Reuse one directly only when it states a confirmed general fact about the person. Otherwise ask, and quote that earlier choice with its role and date in forPerson so the person need not decide blind. Entries without priorRole came from this application. Compare the question, choices, location, date and newer edits. correctedAt marks the person's correction: answer is the corrected one. withdrawnAt means the person withdrew that answer from later forms; it is history, not an answer to reuse. Missing sites and countries are unknown.",
         ]
       : []),
     ...(input.pendingQuestions?.length
@@ -857,6 +879,7 @@ function modelHistory(
       return {
         applicationId: record.id,
         title: record.title,
+        location: record.location,
         submittedAt:
           record.submittedAt ??
           confirmed?.verifiedAt ??
@@ -881,17 +904,20 @@ function modelHistory(
     });
 
   const identity = buildCanonicalProfileIdentity(profile);
-  const formChoices = (choices: SanitizedHistoryApplication["reviewChoices"]) =>
-    choices?.filter(
-      ({ answer }) => !isCanonicalProfileIdentityValue(answer, identity),
-    );
+  const formChoices = (
+    choices: SanitizedHistoryApplication["reviewChoices"],
+    roleLocation: string,
+  ) =>
+    choices
+      ?.filter(({ answer }) => !isCanonicalProfileIdentityValue(answer, identity))
+      .map((choice) => ({ ...choice, roleLocation }));
   const withChoices = (record: SanitizedHistoryApplication) => ({
     ...record,
     ...(matches.has(record.id) ? { matchingUrls: matches.get(record.id) } : {}),
-    reviewChoices: formChoices(record.reviewChoices),
+    reviewChoices: formChoices(record.reviewChoices, record.location),
     sendForms: record.sendForms?.map((form) => ({
       ...form,
-      choices: formChoices(form.choices),
+      choices: formChoices(form.choices, record.location),
     })),
   });
   const sameEmployerHistory = [
@@ -1021,7 +1047,7 @@ export function applicationModelFactsMessages(
       (history.unresolvedPriorSends.length
         ? "unresolvedPriorSends lists earlier applications with uncertain receipt. Compare requisitions, including redirects and recorded form URLs. Different roles may share a form. If the posting may be the same, check the employer's applied list, page or receipt before deciding to send. If it was received, finish without sending and cite the prior application and evidence. Never report an uncertain receipt as confirmed or use another application's sendCallId. "
         : "") +
-      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. alreadySentToEmployer lists confirmed submissions. sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts. Check samePostingUrl, sharedPostingNumber and sameTitle matches and any employer-wide quota or duplicate-role rule. " +
+      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. alreadySentToEmployer lists confirmed submissions. sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Prior review and send choices describe what was entered for roleLocation, never proof of residence or work authorization for this posting. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts. Check samePostingUrl, sharedPostingNumber and sameTitle matches and any employer-wide quota or duplicate-role rule. " +
       (history.sameEmployerHistory.some(record => "openSteps" in record && record.openSteps?.length)
         ? "An openSteps entry describes a prior form, not a submission or a quota. Check the current posting for the same issue. Try the employer’s direct route if a board was blocked. Work independently on distinct roles, leave parked steps and other drafts alone, and link identical missing facts to the existing question. "
         : "") +

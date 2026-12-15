@@ -11855,8 +11855,7 @@ test("multi-step submit across routes retains Step 1 contact answers while exclu
   ).toBe(false);
 });
 
-test("same-URL SPA multi-step submit retains re-edited Step 1 contact answers across unmounted step forms and drops other-origin fields", async () => {
-  const boardUrl = "https://board.other.test/jobs/role-1";
+test.each(["https://ats.example.test/", "https://board.example.test/jobs"])("multi-step submit keeps re-edited answers and excludes browsing controls from %s", async (boardUrl) => {
   const applyUrl = "https://ats.example.test/experts/apply/senior-engineer";
   const source = page({
     url: boardUrl,
@@ -11866,8 +11865,19 @@ test("same-URL SPA multi-step submit retains re-edited Step 1 contact answers ac
         index: 0,
         id: "board_filter",
         name: "board_filter",
-        label: "Board filter",
-        value: "Remote",
+        label: "All departments",
+        tagName: "select",
+        inputType: "",
+        selectedOptionLabel: "All departments",
+        options: ["All departments", "Engineering"],
+        value: "All departments",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        label: "Preferred location",
+        value: "",
         formIndex: 0,
       },
     ],
@@ -11970,6 +11980,7 @@ test("same-URL SPA multi-step submit retains re-edited Step 1 contact answers ac
   const result = await runApplyAgent(
     input,
     model([
+      { name: "type", args: { ref: "c1", text: "Remote" } },
       { name: "follow_link", args: { ref: "l0" } },
       {
         name: "fill_fields",
@@ -12026,6 +12037,8 @@ test("same-URL SPA multi-step submit retains re-edited Step 1 contact answers ac
   expect(
     result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
   ).toEqual(expectedPairs);
+  expect(result.reviewObservedFieldKeys?.some((key) => key.startsWith(boardUrl + "|"))).toBe(false);
+  expect(result.stepReceipts?.some((receipt) => receipt.url === boardUrl)).toBe(false);
 });
 
 test("multi-step submit excludes a persistent sibling widget across step labels and excludes removed cross-origin iframe fields", async () => {

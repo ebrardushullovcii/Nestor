@@ -414,6 +414,16 @@ describe("createApplySystemPrompt", () => {
       );
     });
 
+    it("grounds residence and sponsorship-free authorization in this role's location", () => {
+      expect(prompt).toContain("For each role check country scope");
+      const task = createApplyUserPrompt(taskConfig(mode));
+      expect(task).toContain("Never carry over a Yes from another location at the same employer");
+      expect(task).toContain("Remote - Europe role does not establish eligibility for a United Kingdom role");
+      expect(task).toContain('"Hybrid or remotely" proves neither residence there nor permission');
+      expect(task).toContain("Under always_apply, answer No for a known mismatch");
+      expect(task).toContain("pause in Needs you via forPerson");
+    });
+
     it("uses live eligibility and saved history to decline, and records narrower locations", () => {
       expect(prompt).toContain(
         "Distinguish physical residence from legal work authorization (authorization never satisfies current residence)",

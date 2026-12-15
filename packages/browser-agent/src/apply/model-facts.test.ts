@@ -157,6 +157,58 @@ it("shows all related jobs beside the current, confirmed and uncertain applicati
   });
 });
 
+it("keeps prior employer choices tied to their posting even when another role has the same title", () => {
+  const at = "2026-12-01T10:00:00.000Z";
+  const choice = { question: "Do you live in the stated location?", answer: "Yes" };
+  const sources = makeSources(
+    ["Remote - Europe", "Germany"].map((location, i) => ({
+      source: "applications",
+      id: i + 1,
+      jobId: i + 100,
+      mode: "autonomous_submit",
+      title: "Senior Engineer",
+      company: "Acme Corp",
+      location,
+      state: "submitted",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: at,
+      error: null,
+      url: `https://jobs.example.test/roles/${i}`,
+      applyUrl: null,
+      reviewChoices: [choice],
+      sendForms: [{ sendCallId: `send-${i}`, attempt: 1, choices: [choice] }],
+      submissionOutcome: null,
+    })),
+  );
+  sources.posting.location = "United Kingdom";
+  const { job } = applicationModelFactsMessages(sources, false);
+  const prior = { ...choice, roleLocation: "Remote - Europe" };
+  expect(JSON.parse(job.slice(job.indexOf("{")))).toMatchObject({
+    sameEmployerHistory: [
+      { reviewChoices: [prior], sendForms: [{ choices: [prior] }] },
+      { reviewChoices: [{ ...choice, roleLocation: "Germany" }] },
+    ],
+  });
+  const applications = sources.history!.applications;
+  applications.push({ ...applications[0], id: 3, jobId: 102, location: "United Kingdom" });
+  const message = applicationResumeFactsMessage({
+    sources,
+    application: { applicationRecordId: "application_3" },
+    earlierQuestionAnswers: [{
+      priorRole: { company: "Acme Corp", title: "Senior Engineer" },
+      prompt: choice.question,
+      answer: choice.answer,
+      options: ["Yes", "No"],
+      siteOrigin: "https://jobs.example.test",
+      country: "",
+      savedAt: 1,
+    }],
+  }, "");
+  expect(message).toContain('"matchingRoleLocations":["Remote - Europe","Germany"]');
+});
+
 it("shows Apply a confirmed send to the same board posting under its earlier title", () => {
   const at = "2026-12-10T09:00:00.000Z";
   const record = (
@@ -257,6 +309,7 @@ it("shows Apply a confirmed send to the same board posting under its earlier tit
     {
       applicationId: 692,
       title: "Senior Product Engineer with AI (remote)",
+      location: "Remote (Everywhere)",
       submittedAt: at,
       sameTitle: false,
       sharedPostingNumber: "4420223",
@@ -264,6 +317,7 @@ it("shows Apply a confirmed send to the same board posting under its earlier tit
     {
       applicationId: 693,
       title: "Engineering Manager",
+      location: "Remote (Everywhere)",
       submittedAt: at,
       sameTitle: false,
     },

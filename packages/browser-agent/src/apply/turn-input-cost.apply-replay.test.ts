@@ -375,6 +375,7 @@ test("bounds large unrelated application history on Turn 1 while preserving full
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 5,
+      location: "Remote",
       title: "Backend Engineer",
       submittedAt: "2026-12-01T08:00:00Z",
       sameTitle: false,
@@ -523,12 +524,14 @@ test("surfaces alreadySentToEmployer with sameTitle=true first and excludes non-
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 13,
+      location: "Remote",
       title: "Software Engineer",
       submittedAt: "2026-11-30T12:00:00Z",
       sameTitle: true,
     },
     {
       applicationId: 11,
+      location: "Remote",
       title: "Platform Engineer",
       submittedAt: "2026-11-28T09:00:00Z",
       sameTitle: false,
@@ -673,6 +676,7 @@ test("recognizes already-sent postings missing applyUrl via recordedUrls and tra
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 46,
+      location: "Remote",
       title: "Senior Full-Stack Engineer / Technical Lead",
       submittedAt: at,
       sameTitle: false,
@@ -780,6 +784,7 @@ test("keeps distinct query-param postings and distinct employers apart on shared
   expect(jobData.alreadySentToEmployer).toEqual([
     {
       applicationId: 102,
+      location: "Remote",
       title: "Staff Engineer",
       submittedAt: at,
       sameTitle: false,

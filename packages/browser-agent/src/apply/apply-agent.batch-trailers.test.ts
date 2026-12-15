@@ -317,6 +317,72 @@ test("finishWhenReady names new validation errors when it does not finish", asyn
   );
 });
 
+test.each(["finishWhenReady", "thenContinue"] as const)(
+  "a pending resume parser returns the form before %s and preserves the settled upload",
+  async (trailer) => {
+    const source = form();
+    const resume = { ...field(2, "Resume/CV"), inputType: "file" };
+    source.controls.push(resume);
+    const input = config(source, refusingCity(source), "confirm_before_submit");
+    input.sources.documents = [{
+      id: "resume_test",
+      fileName: "resume.pdf",
+      mimeType: "application/pdf",
+      label: "Your CV",
+      kind: "resume",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    }];
+    input.hands.uploadFile = vi.fn<ApplyPageHands["uploadFile"]>((_ref, file) => {
+      source.uploads = [{ fileName: file.name, network: "pending" }];
+      resume.upload = {
+        fileName: file.name,
+        inputFiles: [{ name: file.name, size: 3 }],
+        described: "",
+        nearby: "resume.pdf Analyzing resume...",
+        shown: false,
+        formSubmits: true,
+        network: "pending",
+      };
+      return Promise.resolve({ ok: true, observedValue: file.name });
+    });
+    input.hands.wait = () => {
+      // A parser can return 200 without an upload receipt. The settled
+      // filename on the page then provides the attachment evidence.
+      const network = trailer === "thenContinue" ? "accepted" : "unconfirmed";
+      source.uploads = [{ fileName: "resume.pdf", network }];
+      resume.upload = { ...resume.upload!, network, nearby: "resume.pdf" };
+      source.controls[1].value = "Manchester";
+      return Promise.resolve();
+    };
+    const name = { tool: "type", ref: "c0", text: "Robin Ashford" };
+    const client = model([
+      {
+        name: "fill_fields",
+        args: {
+          fields: [{ tool: "upload", ref: "c2", documentId: "resume_test" }, name],
+          [trailer]: trailer === "thenContinue" ? "a0" : true,
+        },
+      },
+      { name: "wait", args: { milliseconds: 500 } },
+      { name: "fill_fields", args: { fields: [name], finishWhenReady: true } },
+    ]);
+    const result = await runApplyAgent(input, client);
+    expect(result.outcome).toBe("awaiting_your_review");
+    expect(client.toolResults[0]).toContain("entry 1 (upload) is pending");
+    expect(client.toolResults[0]).toContain("2. type c0: not attempted");
+    expect(input.hands.clickElement).not.toHaveBeenCalled();
+    expect(input.hands.uploadFile).toHaveBeenCalledTimes(1);
+    expect(result.attachmentReceipt).toMatchObject({
+      mode: "file_uploaded",
+      uploadsAttempted: 1,
+    });
+    expect(result.reviewAttachments).toMatchObject([{ fileName: "resume.pdf" }]);
+    expect(result.reviewFilled?.map(({ answer }) => answer.value)).toEqual(
+      expect.arrayContaining(["Robin Ashford", "Manchester"]),
+    );
+  },
+);
+
 test.each([true, false])("a fill_fields batch counts writes and verified attachments (upload confirmed: %s)", async (confirmed) => {
   const source = form();
   source.controls.push({

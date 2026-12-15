@@ -303,7 +303,7 @@ function setup() {
           state: string;
           url: string;
           matchingUrls: unknown[];
-          reviewChoices?: { question: string; answer: string }[];
+          reviewChoices?: { question: string; answer: string; roleLocation: string }[];
           submissionOutcome: { outcome: string };
         }[];
         alreadySentToEmployer?: { samePostingUrl?: boolean }[];
@@ -380,6 +380,7 @@ test("two forms resumed from one question retain their own listing and selection
     state: "running",
   });
   expect(resumed!.facts.sameEmployerHistory[0]!.reviewChoices).toContainEqual({
+    roleLocation: "Remote",
     question: choice.question,
     answer: choice.answer,
   });
