@@ -7,6 +7,8 @@ import type { WebSocket, WebSocketServer } from "ws";
 const SOCKET_OPEN = 1;
 const WAIT_FOR_PAINT =
   "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))";
+/** Coalesce hidden-view compositor frame subscriptions across sequential input steps. */
+const INPUT_PAINT_HOLD_MS = 150;
 
 type Params = Record<string, unknown>;
 interface Request {
@@ -63,6 +65,8 @@ interface AttachedPage {
   focusEmulated?: boolean;
   pointerFrame?: Promise<unknown>;
   paintSubscriptions?: number;
+  inputPaintHeld?: boolean;
+  inputPaintTimer?: ReturnType<typeof setTimeout>;
   dispose: () => void;
 }
 interface SessionBinding {
@@ -404,6 +408,7 @@ export class BrowserCdpBridge {
     };
     const onNavigate = () => {
       delete target.pointerFrame;
+      this.releaseInputPaintHold(target);
       onChange();
     };
     const onClose = () => {
@@ -428,6 +433,11 @@ export class BrowserCdpBridge {
     page.contents.once("destroyed", onClose);
     target.dispose = () => {
       debuggerApi.removeListener("message", onMessage);
+      if (target.inputPaintTimer) {
+        clearTimeout(target.inputPaintTimer);
+        delete target.inputPaintTimer;
+      }
+      target.inputPaintHeld = false;
       if (!page.contents.isDestroyed()) {
         if ((target.paintSubscriptions ?? 0) > 0) {
           target.paintSubscriptions = 0;
@@ -754,6 +764,7 @@ export class BrowserCdpBridge {
       method === "Page.printToPDF";
     let focusTimer: ReturnType<typeof setTimeout> | undefined;
     let focusReady: Promise<void> | undefined;
+    const heldInputPaint = input && this.acquireInputPaintHold(target);
     try {
       if (wakePage)
         await this.host.onAutomationCommand?.(pageId, true, needsFocus);
@@ -809,6 +820,7 @@ export class BrowserCdpBridge {
       return record(result) ? result : {};
     } finally {
       clearTimeout(focusTimer);
+      if (heldInputPaint) this.scheduleInputPaintRelease(target);
       try {
         if (focusReady) {
           try {
@@ -860,6 +872,75 @@ export class BrowserCdpBridge {
     );
   }
 
+  private acquirePaintSubscription(target: AttachedPage): boolean {
+    const contents = target.page.contents;
+    const canSubscribe =
+      !contents.isDestroyed() &&
+      typeof contents.beginFrameSubscription === "function" &&
+      typeof contents.endFrameSubscription === "function";
+    if (!canSubscribe) return false;
+    target.paintSubscriptions = (target.paintSubscriptions ?? 0) + 1;
+    if (target.paintSubscriptions === 1) {
+      try {
+        contents.beginFrameSubscription(true, () => undefined);
+      } catch {
+        target.paintSubscriptions = 0;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private releasePaintSubscription(target: AttachedPage): void {
+    if ((target.paintSubscriptions ?? 0) <= 0) return;
+    target.paintSubscriptions = (target.paintSubscriptions ?? 1) - 1;
+    const contents = target.page.contents;
+    if (target.paintSubscriptions === 0 && !contents.isDestroyed()) {
+      try {
+        contents.endFrameSubscription();
+      } catch {
+        /* A destroyed or detached webContents has no active subscription. */
+      }
+    }
+  }
+
+  /**
+   * Keep the hidden WebContentsView compositor (and any cross-origin OOPIF
+   * subframes) awake for the full duration of a pointer/keyboard burst so
+   * sequential mouseMoved/mousePressed/mouseReleased steps do not fall back to
+   * ~1 Hz background throttling between CDP commands.
+   */
+  private acquireInputPaintHold(target: AttachedPage): boolean {
+    if (target.inputPaintTimer) {
+      clearTimeout(target.inputPaintTimer);
+      delete target.inputPaintTimer;
+    }
+    if (target.inputPaintHeld) return true;
+    if (!this.acquirePaintSubscription(target)) return false;
+    target.inputPaintHeld = true;
+    return true;
+  }
+
+  private releaseInputPaintHold(target: AttachedPage): void {
+    if (target.inputPaintTimer) {
+      clearTimeout(target.inputPaintTimer);
+      delete target.inputPaintTimer;
+    }
+    if (!target.inputPaintHeld) return;
+    target.inputPaintHeld = false;
+    this.releasePaintSubscription(target);
+  }
+
+  private scheduleInputPaintRelease(target: AttachedPage): void {
+    if (!target.inputPaintHeld) return;
+    if (target.inputPaintTimer) clearTimeout(target.inputPaintTimer);
+    target.inputPaintTimer = setTimeout(() => {
+      delete target.inputPaintTimer;
+      this.releaseInputPaintHold(target);
+    }, INPUT_PAINT_HOLD_MS);
+    target.inputPaintTimer.unref?.();
+  }
+
   /**
    * Hidden WebContentsViews throttle requestAnimationFrame to ~1 Hz while no
    * capturer is attached. Subscribing briefly for the paint wait wakes the
@@ -870,37 +951,11 @@ export class BrowserCdpBridge {
     target: AttachedPage,
     wait: () => Promise<unknown>,
   ): Promise<unknown> {
-    const contents = target.page.contents;
-    const canSubscribe =
-      !contents.isDestroyed() &&
-      typeof contents.beginFrameSubscription === "function" &&
-      typeof contents.endFrameSubscription === "function";
-    let subscribed = false;
-    if (canSubscribe) {
-      target.paintSubscriptions = (target.paintSubscriptions ?? 0) + 1;
-      subscribed = true;
-      if (target.paintSubscriptions === 1) {
-        try {
-          contents.beginFrameSubscription(true, () => undefined);
-        } catch {
-          target.paintSubscriptions = 0;
-          subscribed = false;
-        }
-      }
-    }
+    const subscribed = this.acquirePaintSubscription(target);
     try {
       return await wait();
     } finally {
-      if (subscribed && (target.paintSubscriptions ?? 0) > 0) {
-        target.paintSubscriptions = (target.paintSubscriptions ?? 1) - 1;
-        if (target.paintSubscriptions === 0 && !contents.isDestroyed()) {
-          try {
-            contents.endFrameSubscription();
-          } catch {
-            /* A destroyed or detached webContents has no active subscription. */
-          }
-        }
-      }
+      if (subscribed) this.releasePaintSubscription(target);
     }
   }
 

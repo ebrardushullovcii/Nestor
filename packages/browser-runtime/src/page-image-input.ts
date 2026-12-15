@@ -171,7 +171,7 @@ export async function pointerPage(
     await movePointerSmoothly(
       page,
       { x: input.x, y: input.y },
-      { minSteps: 8, maxSteps: 25, pxPerStep: 25 },
+      { minSteps: 8, maxSteps: 14, pxPerStep: 50 },
     );
     if (input.action === "click")
       await withPageConnectionLiveness(page, () =>

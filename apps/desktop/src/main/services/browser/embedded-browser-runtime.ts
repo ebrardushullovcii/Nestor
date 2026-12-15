@@ -43,6 +43,13 @@ const WAITING_PAGE_ENDS = new Set<string>([
   "unsupported",
 ]);
 
+function hasLiveSiteBlocker(result: ApplyExecutionResult): boolean {
+  return (
+    result.blocker !== null &&
+    result.blocker.code !== "missing_candidate_answer"
+  );
+}
+
 // Do not pin the whole execution input (artifacts, tools and callbacks)
 // for the lifetime of a waiting page. Only a live check needs the result.
 function waitingPageReclaimCheck(
@@ -52,7 +59,7 @@ function waitingPageReclaimCheck(
   const eligible = canReclaimWaitingForm({
     state: result.state,
     sendOutcome: result.outcome,
-    hasUnrecoverableBlocker: result.blocker !== null,
+    hasUnrecoverableBlocker: hasLiveSiteBlocker(result),
     hasRecoverableState:
       Boolean(canReclaimWaitingPage) ||
       restorableByRefill === true ||
@@ -887,6 +894,7 @@ export function withEmbeddedBrowserActivity(
               if (
                 (result.state === "failed" && !keptFailure) ||
                 result.state === "submitted" ||
+                result.state === "cancelled" ||
                 result.state === "unsupported"
               )
                 browser.markFinishedTabs(tabs);

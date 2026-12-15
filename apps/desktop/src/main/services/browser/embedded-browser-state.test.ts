@@ -2054,6 +2054,8 @@ test("hidden work releases focus at command completion and preserves overlapping
     await policy.noteAutomationCommand("search", true);
     await policy.noteAutomationCommand("search", true, false);
     await policy.noteAutomationCommand("search", false);
+    // Focus stays steady across rapid sequential steps and releases after the short burst tail.
+    await vi.advanceTimersByTimeAsync(150);
     expect(pages.get("search")?.debugger.sendCommand).toHaveBeenLastCalledWith(
       "Emulation.setFocusEmulationEnabled",
       { enabled: false },
@@ -3367,4 +3369,102 @@ test("freshly prepared form whose durable write commits moments later retries qu
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("idle cleanup firing during fresh-form deferral does not starve deferred reclamation", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, state } = makeBrowser();
+    const [owner] = addWaitingForms(state, 1);
+    let durableCommitted = false;
+    const reclaimed: string[] = [];
+    browser.setPreparedFormReclaimer((key, canDiscard) => {
+      if (!canDiscard() || !durableCommitted) return Promise.resolve(false);
+      reclaimed.push(key);
+      browser.releaseOwnedTabs(key);
+      return Promise.resolve(true);
+    });
+    browser.setLiveWaitingPageLimit(0);
+    // Simulates markPreparedForm running before SQLite commit, followed immediately by
+    // runAutomation's idle cleanup firing at 250ms while the 300ms deferral is still active.
+    browser.markPreparedForm(owner!);
+    (
+      browser as unknown as { scheduleIdleMemoryCleanup(): void }
+    ).scheduleIdleMemoryCleanup();
+
+    await vi.advanceTimersByTimeAsync(260);
+    expect(reclaimed).toEqual([]);
+
+    durableCommitted = true;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(reclaimed).toEqual([owner]);
+    expect(state.ownedTabs.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("sequential focused input commands coalesce focus emulation without per-step blur flapping", async () => {
+  vi.useFakeTimers();
+  try {
+    const { browser, pages } = makeBrowser();
+    const sendCommand = pages.get("search")!.debugger.sendCommand;
+    const policy = browser as unknown as {
+      noteAutomationCommand(
+        id: string,
+        active: boolean,
+        emulateFocus?: boolean,
+      ): Promise<void>;
+    };
+
+    for (let step = 0; step < 10; step += 1) {
+      await policy.noteAutomationCommand("search", true, true);
+      await vi.advanceTimersByTimeAsync(10);
+      await policy.noteAutomationCommand("search", false, true);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+
+    const focusCalls = sendCommand.mock.calls.filter(
+      ([method]) => method === "Emulation.setFocusEmulationEnabled",
+    );
+    expect(focusCalls).toEqual([
+      ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+    ]);
+
+    await vi.advanceTimersByTimeAsync(150);
+    const allFocusCalls = sendCommand.mock.calls.filter(
+      ([method]) => method === "Emulation.setFocusEmulationEnabled",
+    );
+    expect(allFocusCalls).toEqual([
+      ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+      ["Emulation.setFocusEmulationEnabled", { enabled: false }],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closePage detaches WebContentsView from host, detaches debugger, and closes webContents", () => {
+  const { browser, state, pages } = makeBrowser();
+  const removeChildView = vi.fn();
+  const detach = vi.fn();
+  const fakeView = { setVisible: vi.fn(), setBounds: vi.fn() };
+  const pageRecord = state.pageMap.get("failed")! as unknown as {
+    host: { isDestroyed: () => boolean; contentView: { removeChildView: typeof removeChildView } } | null;
+    view: typeof fakeView;
+  };
+  pageRecord.host = {
+    isDestroyed: () => false,
+    contentView: { removeChildView },
+  };
+  pageRecord.view = fakeView;
+  Object.assign(pages.get("failed")!.debugger, { detach });
+
+  browser.markFinishedTabs(["failed"]);
+  expect(removeChildView).toHaveBeenCalledWith(fakeView);
+  expect(pageRecord.host).toBeNull();
+  expect(detach).toHaveBeenCalledOnce();
+  expect(pages.get("failed")?.close).toHaveBeenCalledWith({
+    waitForBeforeUnload: false,
+  });
 });

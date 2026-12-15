@@ -82,6 +82,8 @@ const MEMORY_CLEANUP_INTERVAL_MS = 10_000;
 const MEMORY_SAMPLE_INTERVAL_MS = 1_000;
 const MEMORY_CLEANUP_SLICE_MS = 5_000;
 const MEMORY_CLEANUP_QUIET_MS = 250;
+/** Short burst window to coalesce focus emulation across sequential input steps. */
+const FOCUS_RELEASE_COALESCE_MS = 150;
 /** Short retry for a freshly prepared form whose SQLite commit may still be in flight. */
 const FRESH_PREPARED_WINDOW_MS = 2_000;
 const DEFERRED_FRESH_RECLAIM_MS = 300;
@@ -454,6 +456,13 @@ export class EmbeddedBrowser {
   private readonly operations = new Map<AbortController, string>();
   private readonly automationCommands = new Map<string, number>();
   private readonly focusedAutomationCommands = new Map<string, number>();
+  /** Pages whose focus emulation is currently held on (active command or short burst tail). */
+  private readonly focusEmulationDesired = new Map<string, boolean>();
+  /** Short debounce timers releasing focus emulation after a burst of sequential input commands. */
+  private readonly focusReleaseTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
   /** Per-page in-flight focus-emulation transitions, serialized so pipelined input stays ordered. */
   private readonly focusEmulationSync = new Map<string, Promise<void>>();
   private readonly automationIdleTimers = new Map<
@@ -1729,6 +1738,72 @@ export class EmbeddedBrowser {
     );
   }
 
+  private clearFocusReleaseTimer(id: string): void {
+    const timer = this.focusReleaseTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.focusReleaseTimers.delete(id);
+  }
+
+  private transitionFocusEmulation(
+    page: BrowserPage,
+    enabled: boolean,
+    after?: Promise<void>,
+  ): Promise<void> {
+    const id = page.id;
+    const previous = this.focusEmulationSync.get(id);
+    const ready = after
+      ? previous
+        ? after.then(() => previous.catch(() => undefined))
+        : after
+      : (previous?.catch(() => undefined) ?? Promise.resolve());
+    const run = ready.then(async () => {
+      if (page.contents.isDestroyed()) return;
+      if (!enabled && !page.contents.debugger.isAttached()) return;
+      this.bridge?.noteFocusEmulation?.(id, enabled);
+      try {
+        await page.contents.debugger.sendCommand(
+          "Emulation.setFocusEmulationEnabled",
+          { enabled },
+        );
+      } catch (error) {
+        this.bridge?.noteFocusEmulation?.(id, !enabled);
+        if (this.focusEmulationDesired.get(id) === enabled) {
+          if (enabled) this.focusEmulationDesired.delete(id);
+          else this.focusEmulationDesired.set(id, true);
+        }
+        throw error;
+      }
+    });
+    this.focusEmulationSync.set(id, run);
+    const clear = () => {
+      if (this.focusEmulationSync.get(id) === run) {
+        this.focusEmulationSync.delete(id);
+      }
+    };
+    // The caller receives the original failure. Cleanup must not create
+    // another rejected promise when the tab closes mid-command.
+    void run.then(clear, clear);
+    return run;
+  }
+
+  private flushFocusRelease(id: string): Promise<void> {
+    this.clearFocusReleaseTimer(id);
+    if (
+      this.focusedAutomationCommands.has(id) ||
+      !this.focusEmulationDesired.get(id)
+    )
+      return Promise.resolve();
+    this.focusEmulationDesired.delete(id);
+    const page = this.pageMap.get(id);
+    if (
+      !page ||
+      page.contents.isDestroyed() ||
+      !page.contents.debugger.isAttached()
+    )
+      return Promise.resolve();
+    return this.transitionFocusEmulation(page, false);
+  }
+
   private noteAutomationCommand(
     id: string,
     active: boolean,
@@ -1742,17 +1817,23 @@ export class EmbeddedBrowser {
       if (previousTimer) clearTimeout(previousTimer);
       this.automationIdleTimers.delete(id);
     }
-    const hadFocused = this.focusedAutomationCommands.has(id);
     if (emulateFocus) {
       const focused = Math.max(
         0,
         (this.focusedAutomationCommands.get(id) ?? 0) + (active ? 1 : -1),
       );
-      if (focused) this.focusedAutomationCommands.set(id, focused);
-      else this.focusedAutomationCommands.delete(id);
+      if (focused) {
+        this.focusedAutomationCommands.set(id, focused);
+        this.clearFocusReleaseTimer(id);
+      } else {
+        this.focusedAutomationCommands.delete(id);
+      }
     }
     const hasFocused = this.focusedAutomationCommands.has(id);
-    const focusChanged = emulateFocus && hadFocused !== hasFocused;
+    const wasDesired = this.focusEmulationDesired.get(id) === true;
+    const enableFocusNow = emulateFocus && hasFocused && !wasDesired;
+    const scheduleFocusRelease = emulateFocus && !hasFocused && wasDesired;
+    if (enableFocusNow) this.focusEmulationDesired.set(id, true);
     const hadCount = this.automationCommands.get(id) ?? 0;
     const count = Math.max(0, hadCount + (active ? 1 : -1));
     if (!active && settle) {
@@ -1766,45 +1847,24 @@ export class EmbeddedBrowser {
       this.automationIdleTimers.set(id, timer);
     }
     const syncFocus = (after?: Promise<void>): Promise<void> => {
+      if (enableFocusNow)
+        return this.transitionFocusEmulation(page, true, after);
       const previous = this.focusEmulationSync.get(id);
-      if (!focusChanged) {
-        // Pipelined commands (e.g. mouseMoved -> mousePressed -> mouseReleased)
-        // must await the in-flight focus transition in arrival order rather than
-        // overtaking the command that started it.
-        if (emulateFocus && previous) return previous;
-        return after ?? Promise.resolve();
-      }
-      const enabled = hasFocused;
-      const ready = after
-        ? previous
-          ? after.then(() => previous.catch(() => undefined))
-          : after
-        : (previous?.catch(() => undefined) ?? Promise.resolve());
-      const run = ready.then(async () => {
-        if (page.contents.isDestroyed()) return;
-        if (!enabled && !page.contents.debugger.isAttached()) return;
-        this.bridge?.noteFocusEmulation?.(id, enabled);
-        try {
-          await page.contents.debugger.sendCommand(
-            "Emulation.setFocusEmulationEnabled",
-            { enabled },
-          );
-        } catch (error) {
-          this.bridge?.noteFocusEmulation?.(id, !enabled);
-          throw error;
-        }
-      });
-      this.focusEmulationSync.set(id, run);
-      const clear = () => {
-        if (this.focusEmulationSync.get(id) === run) {
-          this.focusEmulationSync.delete(id);
-        }
-      };
-      // The caller receives the original failure. Cleanup must not create
-      // another rejected promise when the tab closes mid-command.
-      void run.then(clear, clear);
-      return run;
+      // Pipelined commands (e.g. mouseMoved -> mousePressed -> mouseReleased)
+      // must await the in-flight focus transition in arrival order rather than
+      // overtaking the command that started it.
+      if (emulateFocus && previous) return previous;
+      return after ?? Promise.resolve();
     };
+    if (scheduleFocusRelease) {
+      this.clearFocusReleaseTimer(id);
+      const timer = setTimeout(() => {
+        this.focusReleaseTimers.delete(id);
+        void this.flushFocusRelease(id).catch(() => undefined);
+      }, FOCUS_RELEASE_COALESCE_MS);
+      timer.unref();
+      this.focusReleaseTimers.set(id, timer);
+    }
     if (count > 0) {
       this.automationCommands.set(id, count);
       return syncFocus(this.tabLifecycle.setFrozen(page.contents, false));
@@ -1813,8 +1873,6 @@ export class EmbeddedBrowser {
     const syncAfter = () => {
       if (active || !settle || hadCount === 0) this.syncTabLifecycle(page);
     };
-    if (focusChanged && page.contents.debugger.isAttached())
-      return syncFocus().then(syncAfter);
     if (emulateFocus && this.focusEmulationSync.has(id))
       return syncFocus().then(syncAfter);
     syncAfter();
@@ -1846,6 +1904,10 @@ export class EmbeddedBrowser {
       !visible &&
       !page.contents.isLoading() &&
       this.isTabIdle(page.id);
+    if (frozen) {
+      this.clearFocusReleaseTimer(page.id);
+      this.focusEmulationDesired.delete(page.id);
+    }
     void this.tabLifecycle
       .setFrozen(page.contents, frozen)
       .catch(() => undefined);
@@ -1949,11 +2011,22 @@ export class EmbeddedBrowser {
     );
     return measureWaitingFormMemory({
       recordedAt: new Date().toISOString(),
-      tabs: tabs.map((page) => ({
-        tabId: page.id,
-        processId: page.contents.getOSProcessId(),
-        backgroundThrottled: page.contents.getBackgroundThrottling(),
-      })),
+      tabs: tabs.map((page) => {
+        const subframeProcessIds =
+          page.contents.mainFrame?.framesInSubtree
+            ?.map((frame) =>
+              "osProcessId" in frame && typeof frame.osProcessId === "number"
+                ? frame.osProcessId
+                : null,
+            )
+            .filter((pid): pid is number => pid !== null && pid > 0) ?? [];
+        return {
+          tabId: page.id,
+          processId: page.contents.getOSProcessId(),
+          ...(subframeProcessIds.length > 0 ? { subframeProcessIds } : {}),
+          backgroundThrottled: page.contents.getBackgroundThrottling(),
+        };
+      }),
       processes: tabs.length ? (app.getAppMetrics?.() ?? []) : [],
       budgetBytes:
         Math.max(1, this.liveWaitingLimit) * WAITING_FORM_BUDGET_PER_PAGE,
@@ -2032,13 +2105,46 @@ export class EmbeddedBrowser {
         );
       return candidates[0] ?? null;
     };
+    const soonestFreshDeferralDelayMs = (): number | null => {
+      if (!this.reclaimPreparedForm) return null;
+      const effectiveLimit = deferExcess()
+        ? this.liveWaitingLimit + this.activeWaitingHeadroom()
+        : this.liveWaitingLimit;
+      const pressure = memoryPressure();
+      const ordered = this.liveWaitingForms().sort(
+        (a, b) =>
+          (this.preparedForms.get(b) ?? 0) - (this.preparedForms.get(a) ?? 0),
+      );
+      const excess = new Set(ordered.slice(effectiveLimit));
+      const now = Date.now();
+      let soonest: number | null = null;
+      for (const owner of ordered) {
+        if (!pressure && !excess.has(owner)) continue;
+        if (!this.canDiscardPreparedForm(owner)) continue;
+        const markedAt = this.preparedFormMarkedAt.get(owner) ?? 0;
+        if (now - markedAt >= FRESH_PREPARED_WINDOW_MS) continue;
+        const tabs = this.ownedTabs.get(owner);
+        const retryAfter = tabs && this.deferredReclaims.get(tabs);
+        if (retryAfter !== undefined && now <= retryAfter) {
+          const delay = Math.max(1, retryAfter - now + 25);
+          soonest = soonest === null ? delay : Math.min(soonest, delay);
+        }
+      }
+      return soonest;
+    };
     const shouldStartPass = (): boolean => {
       if (this.closing) return false;
       if (!needsReclaim()) return false;
       if (tooManyForms() || nextReclaimCandidate() !== null) return true;
       return Date.now() - this.lastMemoryCleanupAt > MEMORY_CLEANUP_INTERVAL_MS;
     };
-    if (!shouldStartPass()) return memory;
+    if (!shouldStartPass()) {
+      const retryDelay = soonestFreshDeferralDelayMs();
+      if (retryDelay !== null) {
+        this.scheduleDeferredReclaimRetry(retryDelay, deferExcessWhileActive);
+      }
+      return memory;
+    }
     this.memoryCleanupPending = true;
     this.memoryCleanup = (async () => {
       let firstPass = true;
@@ -2115,9 +2221,11 @@ export class EmbeddedBrowser {
             );
           break;
         }
-        if (freshDeferralRetryMs !== null && !this.memoryCleanupPending) {
+        const pendingFreshRetryMs =
+          freshDeferralRetryMs ?? soonestFreshDeferralDelayMs();
+        if (pendingFreshRetryMs !== null && !this.memoryCleanupPending) {
           this.scheduleDeferredReclaimRetry(
-            freshDeferralRetryMs,
+            pendingFreshRetryMs,
             this.memoryCleanupDeferExcess,
           );
         }
@@ -2534,6 +2642,8 @@ export class EmbeddedBrowser {
       const idleTimer = this.automationIdleTimers.get(page.id);
       if (idleTimer) clearTimeout(idleTimer);
       this.automationIdleTimers.delete(page.id);
+      this.clearFocusReleaseTimer(page.id);
+      this.focusEmulationDesired.delete(page.id);
       this.automationCommands.delete(page.id);
       this.focusedAutomationCommands.delete(page.id);
       this.focusEmulationSync.delete(page.id);
@@ -2655,6 +2765,24 @@ export class EmbeddedBrowser {
   private closePage(id: string): void {
     const page = this.pageMap.get(id);
     if (!page || page.contents.isDestroyed()) return;
+    const idleTimer = this.automationIdleTimers.get(id);
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      this.automationIdleTimers.delete(id);
+    }
+    this.clearFocusReleaseTimer(id);
+    this.focusEmulationDesired.delete(id);
+    if (page.host && !page.host.isDestroyed()) {
+      page.host.contentView.removeChildView(page.view);
+      page.host = null;
+    }
+    if (page.contents.debugger?.isAttached?.()) {
+      try {
+        page.contents.debugger.detach();
+      } catch {
+        /* Best-effort detach before close. */
+      }
+    }
     page.contents.close({ waitForBeforeUnload: false });
   }
 
@@ -2898,6 +3026,8 @@ export class EmbeddedBrowser {
       .map(([, claim]) => claim.owner)
       .filter((owner): owner is string => Boolean(owner));
     this.heldTabs.set(tabId, [...(this.heldTabs.get(tabId) ?? []), ...owners]);
+    this.clearFocusReleaseTimer(tabId);
+    this.focusEmulationDesired.delete(tabId);
     // Release before aborting: a stopped run closes its page on the way out,
     // and that close must find the page already gone from automation.
     this.bridge?.releasePage(tabId);
@@ -3222,8 +3352,11 @@ export class EmbeddedBrowser {
         },
         userAgent: () => this.getSession().getUserAgent(),
         emulateFocus: (pageId) =>
-          Boolean(pageId && this.focusedAutomationCommands.has(pageId)) &&
-          !this.automationRefused(),
+          Boolean(
+            pageId &&
+              (this.focusedAutomationCommands.has(pageId) ||
+                this.focusEmulationDesired.get(pageId)),
+          ) && !this.automationRefused(),
         onAutomationInput: (pageId, input) => {
           if (input?.pointerDown) this.agentPresses.notePress(pageId);
           if (input?.keyDown) this.agentPresses.noteKey(pageId, input.keyDown);
@@ -3393,6 +3526,9 @@ export class EmbeddedBrowser {
           this.hasWaitingFormTabs()
         )
           this.scheduleIdleMemoryCleanup();
+        for (const id of [...this.focusReleaseTimers.keys()]) {
+          void this.flushFocusRelease(id).catch(() => undefined);
+        }
         void this.bridge?.syncFocusEmulation().catch(() => undefined);
       }
       this.emit();
@@ -3704,6 +3840,9 @@ export class EmbeddedBrowser {
     else if (reason === "idle") this.disconnectAutomation();
     for (const timer of this.automationIdleTimers.values()) clearTimeout(timer);
     this.automationIdleTimers.clear();
+    for (const timer of this.focusReleaseTimers.values()) clearTimeout(timer);
+    this.focusReleaseTimers.clear();
+    this.focusEmulationDesired.clear();
     this.setPresentation("minimized");
     this.layout();
     this.emit();

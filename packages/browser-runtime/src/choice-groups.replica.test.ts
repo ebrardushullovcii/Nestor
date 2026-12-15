@@ -371,3 +371,48 @@ test.each([
     await page.close();
   }
 });
+
+test("setToggle clicks the visible associated label when a custom hidden radio input ignores synthetic clicks (Workable pill pattern)", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<style>
+      .pill { display: inline-flex; padding: 8px 16px; border: 1px solid #ccc; cursor: pointer; position: relative; }
+      .pill input[type="radio"] { opacity: 0; position: absolute; width: 0; height: 0; pointer-events: none; }
+    </style>
+    <form>
+      <fieldset>
+        <legend>Is your CV in English?</legend>
+        <label class="pill" id="yes-pill"><input id="cv-yes" type="radio" name="cv_english" value="YES"><span>YES</span></label>
+        <label class="pill" id="no-pill"><input id="cv-no" type="radio" name="cv_english" value="NO"><span>NO</span></label>
+      </fieldset>
+    </form>
+    <script>
+      const input = document.getElementById("cv-yes");
+      const pill = document.getElementById("yes-pill");
+      // Emulate a custom controlled React radio where direct untrusted input.click() is cancelled
+      // and only a trusted click on the visible label commits the checked state.
+      input.addEventListener("click", (event) => {
+        if (!event.isTrusted) event.preventDefault();
+      });
+      pill.addEventListener("click", (event) => {
+        if (event.isTrusted) input.checked = true;
+      });
+    </script>`);
+    const mechanics = createPlaywrightApplyPageMechanics(page);
+    const hands = createApplyPageHands(mechanics);
+    const { controls } = await hands.observe();
+    const yesRadio = controls.find(
+      (control) => control.kind === "radio" && control.label === "YES",
+    );
+    expect(yesRadio).toBeDefined();
+    const res = await mechanics.setToggle(yesRadio!.ref, true);
+    expect(res.ok).toBe(true);
+    expect(
+      await page.evaluate(
+        () => (document.getElementById("cv-yes") as HTMLInputElement).checked,
+      ),
+    ).toBe(true);
+  } finally {
+    await page.close();
+  }
+});

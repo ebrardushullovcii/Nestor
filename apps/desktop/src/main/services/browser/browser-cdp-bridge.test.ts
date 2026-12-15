@@ -932,6 +932,56 @@ describe("scoped embedded browser transport", () => {
 
     finishPaint();
     expect((await gesture).every((reply) => !reply.error)).toBe(true);
-    expect(endFrameSubscription).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(endFrameSubscription).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  test("sequential pointer steps coalesce into one continuous compositor frame subscription", async () => {
+    const { transport, page } = await fixture();
+    const beginFrameSubscription = vi.fn();
+    const endFrameSubscription = vi.fn();
+    Object.assign(page.contents, {
+      beginFrameSubscription,
+      endFrameSubscription,
+    });
+    const client = await connect(transport);
+    await client.send("Target.setAutoAttach", { autoAttach: true });
+    const session = String(
+      client.messages.find(
+        (message) => message.method === "Target.attachedToTarget",
+      )?.params?.sessionId,
+    );
+
+    // Send 8 sequential mouseMoved + mousePressed + mouseReleased (as Playwright mouse.move/click does).
+    for (let step = 1; step <= 8; step += 1) {
+      const moved = await client.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseMoved", x: step * 20, y: step * 15 },
+        session,
+      );
+      expect(moved.error).toBeUndefined();
+    }
+    const pressed = await client.send(
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", x: 160, y: 120, button: "left" },
+      session,
+    );
+    const released = await client.send(
+      "Input.dispatchMouseEvent",
+      { type: "mouseReleased", x: 160, y: 120, button: "left" },
+      session,
+    );
+    expect(pressed.error).toBeUndefined();
+    expect(released.error).toBeUndefined();
+
+    // Entire sequential gesture shares a single compositor wake without flapping.
+    expect(beginFrameSubscription).toHaveBeenCalledTimes(1);
+    expect(endFrameSubscription).not.toHaveBeenCalled();
+
+    // Once the burst goes quiet, the compositor subscription releases cleanly.
+    await vi.waitFor(() =>
+      expect(endFrameSubscription).toHaveBeenCalledTimes(1),
+    );
   });
 });

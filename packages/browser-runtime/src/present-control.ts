@@ -1221,6 +1221,68 @@ export async function setPresentToggle(
     await activate();
     after = await read();
   }
+  // Custom-styled radio/checkbox pills (e.g. Workable YES/NO cards) often hide
+  // the native input and bind React handlers on the visible associated label.
+  if (after.checked !== checked && !before.reachable) {
+    const element = await presentControl(locator);
+    let labelHandle: ElementHandle | null = null;
+    try {
+      const handle = await element.evaluateHandle((node) => {
+        const input =
+          node instanceof HTMLInputElement &&
+          (node.type === "checkbox" || node.type === "radio")
+            ? node
+            : null;
+        const candidates = [
+          ...(input?.labels ? Array.from(input.labels) : []),
+          node instanceof Element ? node.closest("label") : null,
+        ].filter((candidate): candidate is HTMLLabelElement =>
+          Boolean(candidate),
+        );
+        for (const label of candidates) {
+          const rect = label.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const style = getComputedStyle(label);
+          if (
+            style.display === "none" ||
+            style.visibility === "hidden" ||
+            style.visibility === "collapse" ||
+            style.opacity === "0"
+          )
+            continue;
+          return label;
+        }
+        return null;
+      });
+      labelHandle = handle.asElement();
+      if (!labelHandle) await handle.dispose();
+    } finally {
+      await element.dispose();
+    }
+    if (labelHandle) {
+      try {
+        await labelHandle.evaluate((node) =>
+          (node as Element).scrollIntoView({
+            block: "center",
+            inline: "center",
+            behavior: "instant",
+          }),
+        );
+        const labelTarget = await inspectClickTarget(labelHandle);
+        if (!("error" in labelTarget)) {
+          await labelHandle.click({
+            timeout: 0,
+            force: true,
+            scroll: "none",
+            position: labelTarget.position,
+          });
+          after = await read();
+        }
+      } finally {
+        await labelHandle.dispose();
+      }
+    }
+  }
   if (after.checked === checked || after.checked === null) return;
   const name = before.label ? ` "${before.label}"` : "";
   throw new Error(

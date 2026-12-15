@@ -1,7 +1,10 @@
 import type { ApplyRawPageHands } from "@nestor/contracts";
 import { chromium, type Page } from "playwright";
 import { expect, test, vi } from "vitest";
-import { withTaskPageTabs } from "./task-page-tabs";
+import {
+  closeTaskAuxiliaryTabs,
+  withTaskPageTabs,
+} from "./task-page-tabs";
 
 test.each([
   [
@@ -426,4 +429,34 @@ test("does not cache transient unknown Gmail probe failures, while caching googl
     ],
   });
   expect(harness.newPage).toHaveBeenCalledTimes(3);
+});
+
+test("closeTaskAuxiliaryTabs closes leftover auxiliary tabs (e.g. Gmail OTP tab) while keeping the primary form tab open", async () => {
+  const auxClosed = vi.fn().mockResolvedValue(undefined);
+  const auxPage = {
+    url: () => "https://mail.google.com/mail/u/0/",
+    goto: vi.fn().mockResolvedValue(undefined),
+    close: auxClosed,
+    isClosed: () => auxClosed.mock.calls.length > 0,
+    on: vi.fn(),
+    off: vi.fn(),
+  };
+  const primaryClosed = vi.fn().mockResolvedValue(undefined);
+  const primary = {
+    url: () => "https://job-boards.greenhouse.io/example/jobs/1",
+    close: primaryClosed,
+    isClosed: () => false,
+    once: vi.fn(),
+    context: () => ({
+      newPage: vi.fn().mockResolvedValue(auxPage),
+    }),
+  } as unknown as Page;
+
+  const hands = withTaskPageTabs(primary, () => ({}) as ApplyRawPageHands);
+  expect(
+    await hands.openTab!("https://mail.google.com/mail/u/0/"),
+  ).toMatchObject({ ok: true });
+  await closeTaskAuxiliaryTabs(primary);
+  expect(auxClosed).toHaveBeenCalledOnce();
+  expect(primaryClosed).not.toHaveBeenCalled();
 });
