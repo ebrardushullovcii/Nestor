@@ -1218,6 +1218,13 @@ export function ShortlistedScreen() {
       : bulkReadyTotal === 1
         ? "Apply to 1 job"
         : `Apply to all ${jobsText(bulkReadyTotal)}`;
+  const openJob = view.job?.id === activeId ? view.job : null;
+  const eligibility = openJob?.fit?.eligibility;
+  const eligibilityNote =
+    openJob?.facts.employerPageLocation?.eligibilityNote ??
+    (eligibility && eligibility.assessment !== "compatible" && !openJob?.fitStale
+      ? eligibility.explanation
+      : null);
   const showsOnlyReadyJob =
     !reading.sheet &&
     list.total === 1 &&
@@ -1505,27 +1512,40 @@ export function ShortlistedScreen() {
           all: selection.all,
         }}
         detail={
-          <ResumePane
-            application={activeRow?.application ?? null}
-            canApply={activeRow ? canApplyToJob(activeRow) : undefined}
-            employerNeedsYou={activeRow?.employerNeedsYou ?? null}
-            applying={busy === "apply"}
-            approving={busy === "approve"}
-            approvingAndApplying={busy === "approve_apply"}
-            list={rechecking ? "rows" : besideList(list)}
-            listLoading={
-              list.loading ||
-              rechecking ||
-              (activeId !== null && view.job === null)
-            }
-            onApply={() => void apply()}
-            onApprove={() => void approve()}
-            onApproveAndApply={() => void approveAndApply()}
-            onBack={sheet.close}
-            onMoveBack={() => void moveBack()}
-            bulkActive={selectedCount > 0}
-            view={view}
-          />
+          <div className="flex h-full min-h-0 min-w-0 flex-col">
+            {eligibilityNote && (
+              <p
+                className="mb-2 max-h-24 shrink-0 overflow-auto rounded-lg border border-(--surface-panel-border) px-4 py-2 text-sm text-foreground-soft"
+                data-shortlist-eligibility
+              >
+                <strong className="font-medium text-foreground">Work eligibility. </strong>
+                {eligibilityNote}
+              </p>
+            )}
+            <div className="min-h-0 flex-1">
+              <ResumePane
+                application={activeRow?.application ?? null}
+                canApply={activeRow ? canApplyToJob(activeRow) : undefined}
+                employerNeedsYou={activeRow?.employerNeedsYou ?? null}
+                applying={busy === "apply"}
+                approving={busy === "approve"}
+                approvingAndApplying={busy === "approve_apply"}
+                list={rechecking ? "rows" : besideList(list)}
+                listLoading={
+                  list.loading ||
+                  rechecking ||
+                  (activeId !== null && view.job === null)
+                }
+                onApply={() => void apply()}
+                onApprove={() => void approve()}
+                onApproveAndApply={() => void approveAndApply()}
+                onBack={sheet.close}
+                onMoveBack={() => void moveBack()}
+                bulkActive={selectedCount > 0}
+                view={view}
+              />
+            </div>
+          </div>
         }
         list={
           <ListPane<ShortlistedRow>

@@ -446,6 +446,13 @@ describe("createApplySystemPrompt", () => {
       );
     });
 
+    it("keeps legal declarations within their proven time and legal scope", () => {
+      const prompt = createApplyUserPrompt(taskConfig(mode));
+      expect(prompt).toContain("time window and legal scope cover the question");
+      expect(prompt).toContain("No unspent/pending convictions");
+      expect(prompt).toContain("pleas in the last 10 years or ever. Ask once");
+    });
+
     it("answers self-identification only from saved answers and declines without one", () => {
       const task = createApplyUserPrompt(taskConfig(mode));
       expect(task).toContain(

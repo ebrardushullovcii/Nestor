@@ -1,6 +1,7 @@
 import type { BrowserAgentPermissions } from "@nestor/contracts";
 import type {
   CandidateProfile,
+  EligibilityConflictBehavior,
   JobDiscoveryTarget,
   JobSearchPreferences,
   JobSearchRecord,
@@ -26,6 +27,7 @@ export interface JobSearchContext {
   sources: readonly JobDiscoveryTarget[];
   sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
   remoteCountsAsAnyLocation?: boolean;
+  eligibilityConflictBehavior?: EligibilityConflictBehavior;
   countryOptionFallbacks?: readonly SavedOptionFallback[];
   /** The person's confirmed saved answers: eligibility facts for fit. */
   savedAnswers?: readonly SavedFitAnswer[];

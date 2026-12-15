@@ -12,7 +12,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createApplySystemPrompt, describeObservation } from "./apply-prompts";
+import {
+  createApplySystemPrompt,
+  createApplyUserPrompt,
+  describeObservation,
+} from "./apply-prompts";
 import type { LLMClient } from "../agent/contracts";
 import { resolveFinishForPerson, runApplyAgent } from "./apply-agent";
 import { buildApplyFormObservation } from "./page-hands";
@@ -4527,6 +4531,82 @@ test("What was sent excludes a search widget in another native form on the same 
   );
   expect(result.reviewFilled?.map((f) => f.label)).toEqual([
     "Application name",
+  ]);
+});
+
+test("an eligibility pause retains a confirmed upload and its byte digest before any send", async () => {
+  const fileName = "resume.pdf";
+  const bytes = new TextEncoder().encode("synthetic resume");
+  const source = page({
+    controls: [
+      { ...nameControl(), inputType: "file", label: "Resume", value: "" },
+    ],
+  });
+  const input = config(source);
+  input.authority.mode = "confirm_before_submit";
+  input.authority.eligibilityConflictPolicy = "ask_once";
+  input.sources.documents = [
+    {
+      id: "resume",
+      fileName,
+      label: "Resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(bytes),
+    },
+  ];
+  const file = source.controls[0];
+  input.hands.uploadFile = () => {
+    source.uploads = [{ fileName, network: "pending" }];
+    file.upload = {
+      described: "",
+      nearby: "",
+      shown: false,
+      inputFiles: [],
+      selectedFileName: fileName,
+      network: "pending",
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const client = model([
+    { name: "upload", args: { ref: "c0", documentId: "resume" } },
+    {
+      name: "finish",
+      args: {
+        reason: "Confirm eligibility",
+        eligibilityConflictConfirmation: {
+          kind: "work_authorization",
+          requirement: "Swedish work permit required.",
+          applicantFact: "No Swedish work permit.",
+        },
+      },
+    },
+  ]);
+  const task = createApplyUserPrompt(input);
+  expect(task).toContain('"eligibilityConflictBehavior":"ask_once"');
+  expect(task).toContain('"residence":{"location":"Manchester"');
+  expect(task).toContain("Kosovo is in Europe and EMEA");
+  const result = await runApplyAgent(input, {
+    chatWithTools: (...args) => {
+      // The upload finishes while the model is preparing the final choice.
+      if (file.upload) {
+        file.upload.network = "accepted";
+        source.uploads = [{ fileName, network: "accepted" }];
+      }
+      return client.chatWithTools(...args);
+    },
+  });
+  expect(result.eligibilityConflictConfirmation?.kind).toBe(
+    "work_authorization",
+  );
+  expect(result.timing?.requests.map((request) => request.uploadsAttached))
+    .toEqual([1, 0]);
+  expect(result.reviewAttachments).toMatchObject([
+    {
+      fileName,
+      documentId: "resume",
+      savedSha256: createHash("sha256").update(bytes).digest("hex"),
+    },
   ]);
 });
 

@@ -324,6 +324,50 @@ export function buildAttemptUploadReceiptsFromReview(input: {
   return receipts;
 }
 
+/**
+ * A pause may return only answers and a choice. The last progress snapshot
+ * contains verified uploads, unlike the browser action log, which also
+ * includes unsuccessful attempts. Never import a receipt from another form.
+ */
+export function reviewWithVerifiedUploads(
+  card: ApplicationReviewCard | null,
+  receipts: readonly ApplicationUploadReceipt[],
+): ApplicationReviewCard | null {
+  const page = sanitizePageUrl(card?.pageUrl);
+  if (!card || !page || !receipts.length) return card;
+  const attachments = [...card.attachments];
+  for (const { pageUrl, ...file } of receipts) {
+    if (
+      !file.documentId ||
+      !file.savedSha256 ||
+      !pageUrl ||
+      file.origin !== originOfUrl(page) ||
+      !postingScopesOverlap(page, pageUrl)
+    )
+      continue;
+    const index = attachments.findIndex(
+      (item) =>
+        item.field === file.field &&
+        item.fileName === file.fileName &&
+        item.documentId === file.documentId,
+    );
+    if (index >= 0) {
+      const current = attachments[index]!;
+      if (!current.savedSha256)
+        attachments[index] = { ...current, savedSha256: file.savedSha256 };
+    } else if (!card.attachments.some((item) => item.field === file.field)) {
+      attachments.push(file);
+    }
+  }
+  if (attachments.every((entry, index) => entry === card.attachments[index]))
+    return card;
+  return {
+    ...card,
+    attachments,
+    attachmentReceipt: { ...card.attachmentReceipt, mode: "file_uploaded" },
+  };
+}
+
 function matchesUploadInvalidation(
   target: {
     origin?: string | undefined;

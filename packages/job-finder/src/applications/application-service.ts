@@ -26,6 +26,7 @@ import {
   filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
   resolveSendResume,
+  reviewWithVerifiedUploads,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
 import { personSendReportSummary } from "./person-send-report";
@@ -2037,12 +2038,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   readSavedAnswers: () => readSavedFitAnswers(jobs),
                   readCountryOptionFallbacks: (currentCountry) =>
                     readSavedCountryOptionFallbacks(jobs, currentCountry),
-                  // Under "ask_once" this service turns a reported
-                  // conflict into the one question, before any writing.
-                  resolveEligibilityConflictPolicy: () =>
-                    eligibilityConflictPolicy === "ask_once"
-                      ? "skip"
-                      : eligibilityConflictPolicy,
+                  resolveEligibilityConflictPolicy: () => eligibilityConflictPolicy,
                   readPriorApplication: (jobId) => {
                     const prior = jobs
                       .sql(
@@ -3088,6 +3084,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let currentReview: ApplicationReviewCard | null = null;
     let attemptProgress: ApplicationAttemptProgress | undefined;
     let attemptUploadReceipts: ApplicationUploadReceipt[] = [];
+    // A partial review can replace attemptUploadReceipts before settlement.
+    let liveUploadReceipts: ApplicationUploadReceipt[] = [];
     const sendSnapshots = new Map<
       string,
       NonNullable<ApplicationAttemptProgress["sends"]>[number]
@@ -3166,6 +3164,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         findResumeArtifact: findResumeArtifactForUpload,
         priorReceipts: verifiedUploadReceipts,
       });
+      liveUploadReceipts = attemptUploadReceipts;
       const committed = jobs.transaction(() => {
         const allowAfterConfirm = hasConfirmedReceipt();
         const wrote = applications.saveAttemptProgress(
@@ -4743,10 +4742,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // A review card resolved from an immutable pre-press send snapshot was
     // already filtered against pre-press invalidations at capture time; post-submit
     // form clears or redirects must never strip its verified attachments.
+    // Only a pre-send pause or review can use live progress. Never modify a
+    // send snapshot or attach a different browser's files to a handoff.
+    const pausedReview =
+      !reviewSend &&
+      !isOwnBrowserHandoff &&
+      (result.state === "paused" || result.state === "ready")
+        ? reviewWithVerifiedUploads(
+            review,
+            filterInvalidatedUploadReceipts(
+              liveUploadReceipts,
+              attemptProgress?.invalidatedUploadReceipts,
+            ),
+          )
+        : review;
     const finalWorkReview = reviewResolvedFromSendSnapshot
       ? review
       : filterInvalidatedReviewAttachments(
-          review,
+          pausedReview,
           attemptProgress?.invalidatedUploadReceipts,
           attemptProgress?.pageUrl,
         );

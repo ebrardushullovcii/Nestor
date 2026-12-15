@@ -401,7 +401,7 @@ test("field counts belong to their decision turn and snapshots do not change lat
   timing.onFieldAttempt();
   timing.onFieldFilled();
   timing.onStepAdvanced();
-  timing.onUploadAttached();
+  timing.trackUpload()();
   const first = timing.snapshot();
   timing.onFieldAttempt(); // refused field
   await model.chatWithTools([], []); // auxiliary check is not a new turn
@@ -513,6 +513,9 @@ test("each operation's outcome counts on the request that decided it", async () 
     },
     observation: first,
   });
+  // A browser selection alone is not an attachment receipt.
+  expect(timing.snapshot().requests.at(-1)?.uploadsAttached).toBe(0);
+  timing.trackUpload()();
   const click = { tool: "click" as const, ref: advance.ref };
   timing.onProposalStart(click);
   timing.onProposalOutcome(click, first, {

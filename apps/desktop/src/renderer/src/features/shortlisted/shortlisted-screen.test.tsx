@@ -210,6 +210,26 @@ it("shows waiting totals for every matching job beyond the first page", async ()
   await screen.findByRole("button", { name: "83 waiting on you" });
 });
 
+it("shows the selected role's eligibility note before Apply", async () => {
+  const id = ids[0]!;
+  const note = "You live in Kosovo and this job requires current UK residence.";
+  store.recordEmployerPageLocation(id, {
+    pageUrl: store.getJob(id)!.url,
+    quote: "Applicants must currently live in the UK.",
+    eligibilityNote: note,
+  });
+  const resumes = createResumeStore(store);
+  resumes.startWriting(id, "original");
+  resumes.finishWriting(id, null);
+  render(
+    <MemoryRouter initialEntries={[`/?jobId=${id}`]}>
+      <ToastProvider><ShortlistedScreen /></ToastProvider>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText(note)).toBeTruthy();
+  expect(createApplicationStore(store).forJobs([id])).toHaveLength(0);
+});
+
 it("separates posting restrictions from available jobs and applies only to matches", async () => {
   const resumes = createResumeStore(store);
   for (const id of ids) {

@@ -40,6 +40,7 @@ import {
   JOB_FIT_BANDS,
 } from "@nestor/contracts";
 import type {
+  EligibilityConflictBehavior,
   FitCompanyApplicationHistory,
   FoundJob,
   IndexPageLog,
@@ -80,6 +81,7 @@ import {
   feedDescribesPage,
   readDeclaredFeed,
 } from "./declared-feed";
+import { candidateEligibility } from "./candidate-eligibility";
 import { buildListingFitPerson } from "./listing-fit-person";
 import { fitSchema, fitResponseSchema } from "./listing-fit-response";
 import { fitCountryCodes } from "./fit-country-codes";
@@ -2542,7 +2544,7 @@ type ListingFitJob = JobDetail & {
 type ListingFitPrefixInput = Pick<
   SearchFitInput,
   "profile" | "goals" | "countryOptionFallbacks" | "savedAnswers"
->;
+> & { eligibilityConflictBehavior?: EligibilityConflictBehavior };
 
 function listingFitPrefix(input: ListingFitPrefixInput) {
   const { resume, workEligibility, ...career } = buildListingFitPerson(
@@ -2569,6 +2571,9 @@ function listingFitPrefix(input: ListingFitPrefixInput) {
       : undefined;
   const stableContext = {
     person: stablePerson,
+    candidateEligibility: canonicalizeStableValue(
+      candidateEligibility(input.profile, input.eligibilityConflictBehavior ?? "ask_once"),
+    ),
     goals: canonicalizeStableValue(input.goals),
     ...(input.countryOptionFallbacks?.length
       ? {
@@ -2598,7 +2603,7 @@ export function listingFitPrefixFingerprint(input: ListingFitPrefixInput) {
 /** Caller passes merged rows with no fit. One complete judgment, reused by shortlist and resume writing. */
 export async function fitJobs(
   input: ListingEngineModel &
-    Omit<SearchFitInput, "jobs"> & {
+    Omit<SearchFitInput, "jobs"> & ListingFitPrefixInput & {
       jobs: readonly ListingFitJob[];
       assessmentDate?: string;
       prefixWarm?: boolean;
@@ -2743,15 +2748,15 @@ export async function fitJobs(
         const fits = rows
           .filter((fit) => counts.get(fit.id) === 1)
           .map((fit) => {
-            const {status: eligibility, quote, kind, explanation} = fit.e;
+            const { status: eligibility, quote, kind, explanation } = fit.e;
             const countries = [...fitCountryCodes(fit.e.countries)].sort();
             return {
               id: fit.id,
-              ...(explanation
+              ...(explanation || eligibility === "blocked"
                 ? {
                     eligibility: {
                       assessment: eligibility,
-                      explanation,
+                      explanation: explanation || fit.why,
                       quote,
                       kind,
                       countries,

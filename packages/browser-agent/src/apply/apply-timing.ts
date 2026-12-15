@@ -120,8 +120,7 @@ export function createApplyTiming(now: () => Date) {
       | "fieldsFilled"
       | "storedFactFills"
       | "answersWaited"
-      | "stepsAdvanced"
-      | "uploadsAttached",
+      | "stepsAdvanced",
   ) => {
     const request = timing.requests.at(-1);
     if (request) request[field] = (request[field] ?? 0) + 1;
@@ -184,7 +183,14 @@ export function createApplyTiming(now: () => Date) {
         request.unattemptedCount = (request.unattemptedCount ?? 0) + count;
     },
     onStepAdvanced: () => count("stepsAdvanced"),
-    onUploadAttached: () => count("uploadsAttached"),
+    // Confirmation can arrive on a later observation. Credit the request
+    // which selected the file, even when the model has since called finish.
+    trackUpload: () => {
+      const request = timing.requests.at(-1);
+      return () => {
+        if (request) request.uploadsAttached = (request.uploadsAttached ?? 0) + 1;
+      };
+    },
     onStoredFactFilled: () => storedFactFilled(),
     onAnswerWaited: () => {
       const counts = answerSources.at(-1);
@@ -220,8 +226,6 @@ export function createApplyTiming(now: () => Date) {
         )
           storedFactFilled();
       }
-      if (proposal.tool === "upload" && outcome.kind === "attached")
-        count("uploadsAttached");
       if (
         proposal.tool === "click" &&
         outcome.kind === "moved" &&

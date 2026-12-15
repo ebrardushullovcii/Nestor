@@ -22,6 +22,7 @@ import {
   candidateZoneOffsets,
 } from "../shared-eligibility";
 import type { StructuredAtsPosting } from "./ats-public-feed";
+import { candidateEligibility, COUNTRY_SCOPE_GUIDANCE } from "./candidate-eligibility";
 import { workEligibilityForModel } from "./listing-fit-person";
 import {
   employerLocationQuoteProperty,
@@ -155,11 +156,16 @@ function canonicalizeStableValue(
 
 function buildPersonFacts(input: {
   profile: CandidateProfile;
+  eligibilityConflictPolicy?: EligibilityConflictBehavior;
   savedAnswers?: readonly SavedFitAnswer[];
   countryOptionFallbacks?: readonly SavedOptionFallback[];
 }) {
   const { profile } = input;
   return canonicalizeStableValue({
+    candidateEligibility: candidateEligibility(
+      profile,
+      input.eligibilityConflictPolicy ?? "skip",
+    ),
     location: profile.currentLocation,
     currentCity: profile.currentCity,
     currentRegion: profile.currentRegion,
@@ -199,8 +205,9 @@ const VERIFICATION_SYSTEM_PROMPT = [
   "priorPostingReads are dated notes to verify against this live requisition and today's applicant facts. Other roles at the same employer can have different restrictions. A posting read is never evidence of a send.",
   "Decide whether the live employer posting is the requested role, whether it is currently open and accepting active applications, and whether any hard eligibility or exclusion rule excludes this candidate before a tailored resume is written.",
   "Inspect EVERY structured location field verbatim: livePosting.location, livePosting.locationDetails (including offices, secondaryLocations, additionalLocations, and country), livePosting.metadata (including customMetadata, offices, workplaceType, state), livePosting.description, and requestedListing.storedLocationFacts.",
-  `employerPageLocation: {quote, location?}. ${employerLocationQuoteProperty.description} Use only livePosting.`,
+  `employerPageLocation: {quote, location?, eligibilityNote?}. ${employerLocationQuoteProperty.description} Use only livePosting.`,
   buildSharedEligibilityGuidance(),
+  COUNTRY_SCOPE_GUIDANCE,
   "Identity check (same / sameReason): set same=true when livePosting is the requested role (even if the title is reworded, translated, or carries a location suffix); set same=false when it is clearly a different vacancy.",
   "Rejection categories (set rejection=null when open and eligible; NEVER reject for a low fit score, ordinary role fit, skill gaps, salary, preferences, or location ambiguity such as 'Remote' without an explicit exclusion):",
   "- 'closed': ONLY when livePosting.providerClosed is true, livePosting.metadata.applicationDeadline or livePosting.metadata.validThrough is strictly in the past relative to today (and the live posting does not state the deadline was extended), or the live posting text explicitly states the vacancy is closed, filled, expired, or no longer accepting applications. NEVER use 'closed' for a live/open posting that excludes the candidate by location, residence, or work authorization.",

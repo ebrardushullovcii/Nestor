@@ -4,13 +4,14 @@ import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 // A rubric-only bump keeps saved scores until an explicit rescore.
-export const LISTING_FIT_SCORER_VERSION = 27;
+export const LISTING_FIT_SCORER_VERSION = 28;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function fitWireContext(context: JobSearchContext) {
   return {
     profile: context.profile,
+    eligibilityConflictBehavior: context.eligibilityConflictBehavior ?? "ask_once",
     goals: toJobSearchGoals({
       ...context.searchPreferences,
       remoteCountsAsAnyLocation: context.remoteCountsAsAnyLocation ?? true,
@@ -21,7 +22,10 @@ export function fitWireContext(context: JobSearchContext) {
 }
 
 export function fitContextInput(context: JobSearchContext, request = "") {
-  const { profile, ...evidence } = fitWireContext(context);
+  // Conflict handling travels to the model, but changing what happens at
+  // Apply does not change eligibility or invalidate a saved Fit judgment.
+  const { profile, eligibilityConflictBehavior, ...evidence } = fitWireContext(context);
+  void eligibilityConflictBehavior;
   return {
     scorerVersion: LISTING_FIT_SCORER_VERSION,
     person: buildListingFitPerson(profile),

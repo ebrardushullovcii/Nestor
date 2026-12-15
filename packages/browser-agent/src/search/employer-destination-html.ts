@@ -104,7 +104,7 @@ function extractFirstHeadingOrTitle(html: string): string {
 }
 
 /**
- * Source-generic plain-HTTP reader for external non-API employer destination
+ * Source-generic HTTP and rendered reader for external non-API employer destination
  * pages discovered via aggregator apply links. Extracts factual employer-page
  * text, schema.org JobPosting JSON-LD metadata, HTTP 404/410 unavailability,
  * and generic careers-index redirects while failing gracefully on 403,
@@ -115,6 +115,20 @@ export async function readEmployerDestinationHtml(
   url: string,
   deps: EmployerDestinationHtmlDeps,
   hints?: EmployerDestinationHtmlHints,
+): Promise<EmployerDestinationHtmlProbeResult> {
+  const result = await readDestinationPage(input, url, deps, hints, false);
+  if (result.status !== "unverified" || result.reason !== "empty_or_shell")
+    return result;
+  input.signal?.throwIfAborted();
+  return readDestinationPage(input, url, deps, hints, true);
+}
+
+async function readDestinationPage(
+  input: ListingSearchReader,
+  url: string,
+  deps: EmployerDestinationHtmlDeps,
+  hints: EmployerDestinationHtmlHints | undefined,
+  rendered: boolean,
 ): Promise<EmployerDestinationHtmlProbeResult> {
   const parsed = URL.parse(url);
   if (
@@ -128,11 +142,17 @@ export async function readEmployerDestinationHtml(
     };
   }
 
-  let page: { html: string; finalUrl: string };
+  let page: Awaited<ReturnType<ListingSearchReader["readPage"]>>;
   try {
     page = await input.readPage(url, {
       ...(input.signal ? { signal: input.signal } : {}),
-      idleTimeoutMs: hints?.timeoutMs ?? EMPLOYER_DESTINATION_HTML_TIMEOUT_MS,
+      ...(rendered
+        ? {
+            rendered: true,
+            ready: (html: string) =>
+              Boolean(readListingHtml(html, hints?.expectedTitle ?? "").text.trim()),
+          }
+        : { idleTimeoutMs: hints?.timeoutMs ?? EMPLOYER_DESTINATION_HTML_TIMEOUT_MS }),
     });
   } catch (error) {
     input.signal?.throwIfAborted();
@@ -213,7 +233,7 @@ export async function readEmployerDestinationHtml(
     url: observedUrl,
     expectedTitle,
   });
-  const body = readListingHtml(rawHtml, expectedTitle ?? "");
+  const body = readListingHtml(rawHtml, expectedTitle ?? "", page.visibleText);
   if (
     !structured &&
     body.text.trim().length < 200 &&

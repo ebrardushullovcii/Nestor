@@ -109,6 +109,7 @@ export function isTelemetryRequestUrl(
     return true;
   }
   return (
+    /(?:^|\/)page[-_]?views?\/?$/u.test(pathname) ||
     pathname === "/cdn-cgi/rum" ||
     pathname === "/cdn-cgi/beacon" ||
     (telemetrySubdomain && (trackingPixel || pageViewSignal)) ||
@@ -151,6 +152,15 @@ export function isAnalyticsEventBody(
     typeof record.schema === "string" &&
     record.schema.startsWith("iglu:") &&
     "data" in record
+  )
+    return true;
+  // First-party page-view events can also use a generic collection URL.
+  // A form carrying a page URL alongside answers is still a mutation.
+  if (
+    (record.event === "pageview" || record.event === "page_view" ||
+      record.type === "pageview") &&
+    (typeof record.url === "string" || typeof record.path === "string") &&
+    !carriesApplicationFormFields(bodyText)
   )
     return true;
   const isSpecCall = (value: unknown): boolean => {

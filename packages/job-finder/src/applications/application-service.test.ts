@@ -15344,6 +15344,7 @@ it("an eligibility choice alone parks in Needs you as a choice card and its wait
   f.deps.authorityRepository = guards;
   await f.service.start();
   preparation.notReadyToSend = true;
+  preparation.attachedField = null;
   preparation.answers = [
     {
       question: "Full name",
@@ -15362,6 +15363,19 @@ it("an eligibility choice alone parks in Needs you as a choice card and its wait
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
   const call = f.execute.mock.calls[0]![1];
   const row = f.applications.forJobs(f.ids)[0]!;
+  const artifact = call.resumeArtifact;
+  preparation.saveProgress!({
+    pageUrl: call.job.canonicalUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [
+      {
+        field: "Resume",
+        fileName: artifact.fileName,
+        documentId: `document_resume_${artifact.id}`,
+      },
+    ],
+  });
   const pausedResult = ApplyExecutionResultSchema.parse({
     ...ready(),
     state: "paused",
@@ -15379,6 +15393,14 @@ it("an eligibility choice alone parks in Needs you as a choice card and its wait
       eligibilityConflictConfirmKey(row.id),
     ),
   ).toBe(true);
+  expect(f.applications.getWork(row.id)?.reviewCard).toMatchObject({
+    attachments: [{
+      fileName: artifact.fileName,
+      documentId: `document_resume_${artifact.id}`,
+      savedSha256: f.pdfSha256,
+    }],
+    attachmentReceipt: { mode: "file_uploaded" },
+  });
   const storedConfirm = f.applications.needsYou
     .list()
     .rows.find(

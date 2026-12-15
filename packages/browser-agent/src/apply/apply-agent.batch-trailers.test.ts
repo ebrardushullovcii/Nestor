@@ -317,7 +317,7 @@ test("finishWhenReady names new validation errors when it does not finish", asyn
   );
 });
 
-test("a fill_fields batch counts its field writes and uploads on its request", async () => {
+test.each([true, false])("a fill_fields batch counts writes and verified attachments (upload confirmed: %s)", async (confirmed) => {
   const source = form();
   source.controls.push({
     ...field(2, "Resume"),
@@ -325,6 +325,10 @@ test("a fill_fields batch counts its field writes and uploads on its request", a
     required: false,
   });
   const input = config(source, refusingCity(source), "prepare_only");
+  input.hands.uploadFile = (_ref, file) => {
+    if (confirmed) source.uploads = [{ fileName: file.name, network: "accepted" }];
+    return Promise.resolve({ ok: true, observedValue: file.name });
+  };
   input.sources.documents = [
     {
       id: "resume_test",
@@ -353,12 +357,13 @@ test("a fill_fields batch counts its field writes and uploads on its request", a
   const result = await runApplyAgent(input, client);
 
   expect(client.toolResults[0]).toContain("2. upload c2");
-  // Both typed entries were attempted, one went through; the upload attached.
+  // Both typed entries were attempted. Only a verified upload counts.
+  expect(result.reviewAttachments).toHaveLength(confirmed ? 1 : 0);
   expect(result.timing?.requests[0]).toMatchObject({
     toolNames: ["fill_fields"],
     fieldsAttempted: 2,
     fieldsFilled: 1,
-    uploadsAttached: 1,
+    uploadsAttached: confirmed ? 1 : 0,
   });
   // A single field tool call counts on its own request, not the batch's.
   expect(result.timing?.requests[1]).toMatchObject({

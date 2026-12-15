@@ -534,6 +534,8 @@ async function createJobFinderRuntime(
             profile.currentCountry,
           ),
           savedAnswers: readSavedFitAnswers(store),
+          eligibilityConflictBehavior:
+            settings.aiBehavior?.applying.eligibilityConflictBehavior ?? "ask_once",
           browserPermissions: browserAgentPermissionsOf(settings),
           readIntendedAccountEmail: async () =>
             intendedAccountEmail(await repository.getProfile()),

@@ -326,7 +326,7 @@ type LandingOutcome =
  *
  * For screened listings with an external employer destination URL, this also
  * enriches factual employer evidence: first via structured ATS public APIs,
- * and when no public API exists, via a bounded plain-HTTP HTML/JSON-LD read of
+ * and when the API cannot supply the posting, via an HTML/JSON-LD read of
  * the employer page so Fit sees employer-only location/travel requirements,
  * dates, 404/410 unavailability, and generic-careers redirects.
  */
@@ -461,8 +461,6 @@ export async function followBoardApplyLinks(
         !destination ||
         !isWebPageUrl(destination) ||
         hostOf(destination) === board ||
-        followed.alternateUrls?.includes(destination) ||
-        !followed.facts?.fullListingRead ||
         Boolean(followed.hiddenReason) ||
         Boolean(followed.facts?.employerPosting) ||
         Boolean(followed.facts?.atsAvailabilityEvidence) ||
@@ -485,7 +483,7 @@ export async function followBoardApplyLinks(
           },
         };
       }
-      if (probe.status === "unsupported") {
+      if (probe.status === "unsupported" || probe.status === "error") {
         const htmlProbe = await linkedHtml(
           destination,
           followed.title,

@@ -617,7 +617,8 @@ it("fails gracefully without false closure on 403, Cloudflare challenge, sign-in
   );
 
   expect(result.closed).toBeUndefined();
-  expect(readPage).toHaveBeenCalledTimes(5);
+  expect(readPage).toHaveBeenCalledTimes(6);
+  expect(readPage).toHaveBeenCalledWith(urlShell, expect.objectContaining({ rendered: true }));
   for (const [index, job] of result.jobs.entries()) {
     expect(job.hiddenReason).toBeUndefined();
     expect(job.facts?.employerPosting).toBeUndefined();
@@ -627,13 +628,20 @@ it("fails gracefully without false closure on 403, Cloudflare challenge, sign-in
   }
 });
 
-it("skips destination HTTP fetches for partial reads, closed listings, generic /careers links, and mailto links", async () => {
-  const readPage = vi.fn<ReadDiscoveryPostingPage>(() => {
-    throw new Error("Should not fetch skipped destinations");
+it("renders a partial mirror’s external posting while skipping hidden, index and mail links", async () => {
+  const destination = "https://employer.test/jobs/1";
+  const restriction = "Only residents of Poland can work remotely. Travel required.";
+  const readPage = vi.fn<ReadDiscoveryPostingPage>((url, options) => {
+    return Promise.resolve({
+      finalUrl: url,
+      html: '<div id="root"></div><script src="/app.js"></script>',
+      ...(options.rendered ? { visibleText: restriction } : {}),
+    });
   });
   const jobs: FoundJob[] = [
     {
       ...listing("https://board.test/jobs/1", "https://employer.test/jobs/1"),
+      alternateUrls: [destination],
       facts: { fullListingRead: false },
     },
     {
@@ -650,6 +658,11 @@ it("skips destination HTTP fetches for partial reads, closed listings, generic /
     undefined,
   );
 
-  expect(readPage).not.toHaveBeenCalled();
-  expect(result.jobs).toEqual(jobs);
+  expect(readPage.mock.calls.map(([url, options]) => [url, !!options.rendered])).toEqual([
+    [destination, false],
+    [destination, true],
+  ]);
+  expect(result.jobs[0]?.description).toContain(restriction);
+  expect(result.jobs[0]?.facts?.employerPosting?.pageUrl).toBe(destination);
+  expect(result.jobs.slice(1)).toEqual(jobs.slice(1));
 });

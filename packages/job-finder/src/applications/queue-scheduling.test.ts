@@ -370,11 +370,11 @@ describe("application queue site scheduling and active/queued status", () => {
     await vi.waitFor(() => expect(h.pending).toHaveLength(3));
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(h.pending.map((p) => p.jobId)).toEqual([
-      h.ids[0]!,
-      h.ids[4]!,
-      h.ids[5]!,
-    ]);
+    // Independent sites can reach the browser in any order. FIFO applies
+    // to Acme's shared slot, which the assertions below exercise.
+    expect(new Set(h.pending.map((p) => p.jobId))).toEqual(
+      new Set([h.ids[0]!, h.ids[4]!, h.ids[5]!]),
+    );
     const rows = h.applications.forJobs(h.ids);
     expect(rows.map((r) => r.state)).toEqual([
       "running",
@@ -493,7 +493,12 @@ describe("application queue site scheduling and active/queued status", () => {
 
     // Once the 120ms cooldown expires, LimitedCo wakes and starts automatically.
     await vi.waitFor(
-      () => expect(h.applications.forJobs([h.ids[0]!])[0]!.state).toBe("running"),
+      () => {
+        expect(h.applications.forJobs([h.ids[0]!])[0]!.state).toBe("running");
+        // Claim precedes browser preparation. Wait for its resolver before
+        // draining the queue, or the newly started run can be left pending.
+        expect(h.pending).toHaveLength(2);
+      },
       { timeout: 2_000 },
     );
 
