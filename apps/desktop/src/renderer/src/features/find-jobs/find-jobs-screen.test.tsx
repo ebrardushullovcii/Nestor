@@ -162,6 +162,25 @@ const openTitle = () =>
   screen.queryByRole("heading", { level: 2, name: /Supply Chain Analyst/ })
     ?.textContent ?? null;
 
+it("restores a filtered job and falls back to the first remaining match after a move", async () => {
+  pastSearch();
+  const view = renderScreen();
+  const input = await screen.findByRole("textbox", { name: "Filter jobs" });
+  fireEvent.change(input, { target: { value: "Analyst" } });
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 3"));
+  fireEvent.click(screen.getByText("Supply Chain Analyst 2"));
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 2"));
+  view.unmount();
+  const reopened = renderScreen();
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 2"));
+  expect(screen.getByDisplayValue("Analyst")).toBeTruthy();
+  reopened.unmount();
+  store.setStage([ids[1]!], "hidden");
+  renderScreen();
+  await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 3"));
+  expect(screen.queryByText("Supply Chain Analyst 2")).toBeNull();
+});
+
 it("commits the first populated list with its first row active and details loading", async () => {
   pastSearch();
   const frames: boolean[] = [];
@@ -1191,9 +1210,9 @@ it.each([false, true])(
       </MemoryRouter>,
     );
     if (hasJobs) {
-      expect(
-        await screen.findByRole("heading", { name: "Supply Chain Analyst 1" }),
-      ).toBeTruthy();
+      // Equal scores sort newest first. A different test's open job
+      // must not be needed to populate a paused search.
+      await waitFor(() => expect(openTitle()).toBe("Supply Chain Analyst 3"));
     } else {
       expect(
         await screen.findByText(

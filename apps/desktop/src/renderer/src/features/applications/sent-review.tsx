@@ -6,6 +6,7 @@ import type {
   ApplicationReviewAnswer,
   ApplicationReviewCard,
   SentResume,
+  JobDetail,
 } from "@nestor/contracts";
 import {
   ExternalLink,
@@ -16,6 +17,9 @@ import {
 } from "lucide-react";
 import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
+import { Dialog } from "@renderer/components/ui/dialog";
+import { useJobFinderOverlayOwnership } from "@renderer/features/job-finder/lib/job-finder-overlay-ownership";
+import { JobPosting } from "./job-posting";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Input } from "@renderer/components/ui/input";
 import { useToast } from "@renderer/components/ui/toast";
@@ -1056,6 +1060,192 @@ function SendHistory({ details }: { details: ApplicationDetails }) {
  * What Apply put on the form, and its receipt once sent. Read-only: it shows
  * what the run recorded, and nothing here can change or send it.
  */
+function deliveryLabel(details: ApplicationDetails): string {
+  const { application, receipt } = details;
+  if (application.receiptCheckPending) {
+    return application.receiptCheckAt &&
+      Date.parse(application.receiptCheckAt) > Date.now()
+      ? `Receipt check scheduled · ${formatWhen(application.receiptCheckAt)}`
+      : "Receipt check pending";
+  }
+  if (receipt?.outcome === "not_submitted") return "Not delivered";
+  if (!receipt && application.state === "submitted")
+    return "No receipt on file";
+  if (!receipt || receipt.outcome !== "submitted") return "Receipt unconfirmed";
+  switch (receiptBasis(receipt)) {
+    case "confirmation_artifact":
+      return "Receipt confirmed";
+    case "person":
+      return "Confirmed by you";
+    case "model":
+      return "Send recorded by AI";
+    case "browser":
+      return "Send recorded by browser";
+    case "page_note":
+      return "Page note only";
+    case "none":
+      return "No receipt evidence";
+  }
+}
+
+function attachmentLabel(details: ApplicationDetails) {
+  const file = details.sentResume;
+  const mode = details.reviewCard?.attachmentReceipt?.mode;
+  if (
+    file?.provenance === "verified_sent_pdf" ||
+    file?.provenance === "verified_sent_docx"
+  ) {
+    const format = file.provenance === "verified_sent_pdf" ? "PDF" : "Word";
+    return [
+      file.level && LEVEL_LABEL[file.level],
+      format,
+      "· verified attachment",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (mode === "stored_profile") return "Board profile CV";
+  if (mode === "no_file_input") return "No upload field observed";
+  if (mode === "file_uploaded") return "Upload recorded · file unverified";
+  return "Upload not observed";
+}
+
+/** Keep the archived page in sight while reading the listing and answers.
+ * The PDF worker starts only on request, never while arrowing through rows. */
+export function EvidenceReview({
+  details,
+  job,
+  hideFormLinks,
+}: {
+  details: ApplicationDetails;
+  job: JobDetail;
+  hideFormLinks: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  useJobFinderOverlayOwnership({
+    active: open,
+    modal: true,
+    close: () => setOpen(false),
+  });
+  const record = describeRecord(details);
+  const file = details.sentResume;
+  const card = record?.card;
+  const answers = card?.answers ?? [];
+  const receipt = details.receipt;
+  const verified = file?.provenance === "verified_sent_pdf";
+  const delivery = deliveryLabel(details);
+  const uncertain =
+    receipt?.outcome === "outcome_uncertain" ||
+    (!receipt && details.application.state === "uncertain");
+  const confirmed =
+    receipt?.outcome === "submitted" &&
+    receiptBasis(receipt) === "confirmation_artifact";
+  const attachment = attachmentLabel(details);
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-2 text-xs"
+      data-send-evidence
+    >
+      <StatusBadge
+        tone={uncertain ? "warning" : confirmed ? "positive" : "neutral"}
+      >
+        {delivery}
+      </StatusBadge>
+      <Badge>{attachment}</Badge>
+      <Button
+        className="ml-auto"
+        variant="outline"
+        size="compact"
+        onClick={() => setOpen(true)}
+      >
+        Review side by side
+      </Button>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        className="max-w-7xl"
+        title={`${job.company} · ${job.title}`}
+        closeLabel="Close application review"
+      >
+        <div className="grid min-w-0 gap-5 text-sm md:h-[min(75vh,52rem)] md:grid-cols-2">
+          <div className="grid min-h-0 min-w-0 content-start gap-2 overflow-y-auto overscroll-contain pr-2">
+            <h3 className="font-semibold">{attachment}</h3>
+            {verified && file ? (
+              <VerifiedPreview
+                key={details.application.id}
+                id={details.application.id}
+                name={file.fileName}
+              />
+            ) : (
+              <ResumeFile
+                id={details.application.id}
+                resume={file}
+                attachment={undefined}
+                reportedWithoutSnapshot={
+                  !card && !!receipt && receiptBasis(receipt) === "person"
+                }
+                attachmentReceipt={card?.attachmentReceipt}
+                earlierPdfUpload={details.earlierPdfUpload}
+              />
+            )}
+          </div>
+          <div className="grid min-h-0 min-w-0 content-start gap-4 overflow-y-auto overscroll-contain pr-3">
+            <div className="grid gap-2">
+              <h3 className="font-semibold">{delivery}</h3>
+              {receipt ? (
+                <SendReceipt
+                  receipt={receipt}
+                  originalSentAt={originalSentAtForReceipt(details, receipt)}
+                />
+              ) : (
+                <p className="text-xs text-foreground-soft">
+                  {record?.sent
+                    ? "Marked as sent without a saved receipt."
+                    : "The site did not confirm delivery. Check before retrying."}
+                </p>
+              )}
+            </div>
+            <JobPosting
+              job={job}
+              formUrl={card?.pageUrl ?? null}
+              hideFormLinks={hideFormLinks}
+            />
+            {answers.length ? (
+              <RecordedAnswers
+                answers={answers}
+                details={details}
+                sent={!!record?.sent}
+              />
+            ) : (
+              <p className="text-foreground-soft">
+                No form answers were recorded.
+              </p>
+            )}
+            {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+function VerifiedPreview({ id, name }: { id: number; name: string | null }) {
+  const [missing, setMissing] = useState(false);
+  const unavailable = useCallback(() => setMissing(true), []);
+  return (
+    <>
+      <p className="break-all text-xs text-foreground-soft">{name}</p>
+      {missing ? (
+        <p role="status">The archived PDF is unavailable on this computer.</p>
+      ) : (
+        <Suspense fallback={<p role="status">Opening the PDF…</p>}>
+          <ArchivedPdfPreview id={id} onUnavailable={unavailable} />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 export function SentReview(props: { details: ApplicationDetails }) {
   const record = describeRecord(props.details);
   if (!record) return null;

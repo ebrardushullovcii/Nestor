@@ -22,6 +22,7 @@ export function useHomeSummary(): {
   const loadedRef = useRef(false);
   const errorRef = useRef<string | null>(null);
   const lastAttemptRef = useRef(-1);
+  const lastRead = useRef(0);
   const dirtyWhileHiddenRef = useRef(false);
   const onShownChangeRef = useRef<(() => void) | null>(null);
 
@@ -55,6 +56,7 @@ export function useHomeSummary(): {
           inFlight = false;
           if (!live) return;
           loadedRef.current = true;
+          lastRead.current = Date.now();
           errorRef.current = null;
           setSummary(next);
           setError(null);
@@ -74,13 +76,20 @@ export function useHomeSummary(): {
     };
     const needsLoad =
       !loadedRef.current ||
+      Date.now() - lastRead.current >= 60_000 ||
       dirtyWhileHiddenRef.current ||
       errorRef.current !== null ||
       lastAttemptRef.current !== attempt;
     dirtyWhileHiddenRef.current = false;
     lastAttemptRef.current = attempt;
     if (needsLoad) load();
+    // A reminder can come due without any store write. Refresh on the
+    // clock while Home is shown, including after sleep or a day rollover.
+    const clock = setInterval(() => {
+      if (!inFlight && !timer) load();
+    }, 60_000);
     return () => {
+      clearInterval(clock);
       live = false;
       if (timer || inFlight) dirtyWhileHiddenRef.current = true;
       onShownChangeRef.current = null;

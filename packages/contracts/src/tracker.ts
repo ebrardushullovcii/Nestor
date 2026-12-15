@@ -99,6 +99,8 @@ export const TrackerFilterSchema = z
     text: z.string().max(200).default(""),
     /** Only applications with a reminder or interview due by now. */
     due: z.boolean().default(false),
+    /** Unresolved sends (including scheduled checks), or replies in the last seven days. */
+    activity: z.enum(["unconfirmed", "recent_replies"]).nullable().optional(),
     /** Only `applied` ones with no news for this many days and no interview or reminder still open. */
     quietForDays: z.number().int().min(1).max(365).nullable().default(null),
     /** When true, lists archived records instead of active ones. */

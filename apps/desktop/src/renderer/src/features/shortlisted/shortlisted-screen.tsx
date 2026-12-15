@@ -66,6 +66,7 @@ import {
   type Tab,
 } from "./use-shortlist-tab";
 import { ListEmpty } from "../job-lists/list-empty";
+import { readListView, useListContinuity } from "../job-lists/use-list-continuity";
 import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
 import { useEffectWhileKeptRouteShown } from "../job-finder/lib/kept-route-visibility";
@@ -167,19 +168,21 @@ export function ShortlistedScreen() {
   const { dismissToast, showToast } = useToast();
   const [searchParams] = useSearchParams();
   const navigationKey = useLocation().key;
+  const [saved] = useState(() => searchParams.size ? null : readListView("reviewQueue"));
+  const stored = saved?.view;
   const requestedTab = searchParams.get("tab");
   const requestedStatus = parseShortlistStatusParam(searchParams.get("status"));
   // `?tab=approved` opens the Approved list (Home's "Apply to approved jobs");
   // `?status=<ShortlistStatus>` targets a specific status filter from Home.
   const [tab, chooseTab] = useState<Tab>(() =>
-    requestedTab === "approved" ? "resume" : "shortlisted",
+    requestedTab === "approved" || stored?.tab === "resume" ? "resume" : "shortlisted",
   );
-  const [text, setText] = useState("");
+  const [text, setText] = useState(typeof stored?.text === "string" ? stored.text.slice(0, 200) : "");
   const [shortlistStatus, setShortlistStatus] = useState<
     ShortlistStatus | undefined
-  >(() => requestedStatus);
+  >(() => requestedStatus ?? ShortlistStatusSchema.safeParse(stored?.shortlistStatus).data);
   const filtered = Boolean(text || shortlistStatus);
-  const [sort, setSort] = useState<ShortlistedSort>("best_fit");
+  const [sort, setSort] = useState<ShortlistedSort>(stored?.sort === "recent" ? "recent" : "best_fit");
   const [linkedRow, setLinkedRow] = useState<{ id: number; stage: Tab } | null>(
     null,
   );
@@ -272,6 +275,11 @@ export function ShortlistedScreen() {
     tabs[destination].setSelection(NO_SELECTION);
     setSheetOpen(false);
   }, [hasTargetedRoute, requestedTab, requestedStatus, navigationKey, setSheetOpen]);
+  useListContinuity({
+    name: "reviewQueue", initial: saved, view: { tab, text, sort, shortlistStatus },
+    sheet: sheet.open, openSheet: () => setSheetOpen(true),
+    getScroller, activeId, activate: setActiveId, list,
+  });
   const view = useResume(activeId);
   const {
     selectedCount,

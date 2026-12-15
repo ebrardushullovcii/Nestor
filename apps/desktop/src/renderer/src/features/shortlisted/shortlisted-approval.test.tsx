@@ -105,6 +105,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem("nestor.list.reviewQueue.v1");
   store.close();
   vi.unstubAllGlobals();
 });

@@ -160,7 +160,7 @@ const NO_FILTER: FilterState = {
 };
 
 /** Stages always shown inline as chips (even at 0) when the filter bar uses chips. */
-const PRIMARY_CHIP_GROUPS = new Set(["applying", "applied"]);
+const PRIMARY_CHIP_GROUPS = new Set(["applying", "applied", "needs_you", "not_sent", "ready"]);
 
 /**
  * Applications: every application from the moment Apply takes it, where it
@@ -346,6 +346,7 @@ export function ApplicationsScreen() {
         tag: view.tag === undefined ? query.tag : view.tag,
         text: view.text ?? query.text,
         due: view.due ?? query.due,
+        activity: view.activity ?? null,
         quietForDays:
           view.quietForDays === undefined
             ? query.quietForDays
@@ -412,6 +413,7 @@ export function ApplicationsScreen() {
         tag: query.tag,
         text: query.text,
         due: query.due,
+        activity: query.activity,
         quietForDays: query.quietForDays,
         archived: query.archived,
       };
@@ -511,18 +513,21 @@ export function ApplicationsScreen() {
     setReplyScope(source);
     setReplyTracking(source);
   };
+  const reviewReplies = searchParams.get("review") === "replies";
+  useEffectWhileKeptRouteShown(() => {
+    if (reviewReplies) {
+      setReplyScope("mailbox");
+      setReplyTracking("mailbox");
+    }
+  }, [reviewReplies, navigationKey]);
   const firstStep = useFirstApplicationStep(list.countsKnown && total === 0);
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
   const visibleGroups = shownGroups(counts);
-  // Keep active/occupied stage chips inline and fold zero-count hiring stages
-  // into a compact menu so the filter bar stays readable at 1440px & 125% zoom
-  // without ever clipping Save view.
+  // Keep work in progress separate from hiring outcomes at every volume.
   const inlineGroups = visibleGroups.filter(
-    (group) =>
-      PRIMARY_CHIP_GROUPS.has(group.id) ||
-      countGroup(counts, group.statuses) > 0 ||
-      groupId === group.id,
+    (group) => PRIMARY_CHIP_GROUPS.has(group.id) ||
+      (group.id === groupId && group.id !== "interview"),
   );
   const foldedGroups = visibleGroups.filter(
     (group) => !inlineGroups.some((item) => item.id === group.id),
@@ -626,17 +631,44 @@ export function ApplicationsScreen() {
     />
   );
   // Saved views can select a single Closed outcome or span several stages.
+  const rejectedOnly = !filter.archived && filter.statuses.length === 1 && filter.statuses[0] === "rejected";
   const customStages =
     !filter.archived && !groupId && filter.statuses.length > 0
       ? filter.statuses.length > 1
         ? plural(filter.statuses.length, "stage")
         : TRACKER_STATUS_LABEL[filter.statuses[0] as TrackerStatus]
       : null;
+  const quickView = (next: Partial<FilterState>) => {
+    setFilter({ ...NO_FILTER, ...next });
+  };
   const filters = (
     <div
       className="@container/filters flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2"
       data-application-filters
     >
+      <div className="flex w-full flex-wrap items-center gap-1" role="group" aria-label="Quick filters">
+        <FilterChip
+          label="All"
+          active={!filter.archived && !filter.statuses.length && !filter.activity && !filter.due && !filter.quietForDays && !filter.tag && !filter.text}
+          count={total}
+          countKnown={list.countsKnown}
+          onClick={() => setFilter(NO_FILTER)}
+        />
+        <FilterChip label="Needs follow-up" active={filter.due}
+          count={dueCount} countKnown={list.countsKnown}
+          onClick={() => quickView({ due: true, sort: "next" })} />
+        <FilterChip label="Interviews" active={groupId === "interview"}
+          count={counts.interview} countKnown={list.countsKnown}
+          onClick={() => quickView({ statuses: ["interview"], sort: "next" })} />
+        <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
+          onClick={() => quickView({ activity: "unconfirmed" })} />
+        <FilterChip label="Rejected" active={rejectedOnly}
+          count={counts.rejected} countKnown={list.countsKnown}
+          onClick={() => quickView({ statuses: ["rejected"] })} />
+        <FilterChip label="Recent replies" active={filter.activity === "recent_replies"}
+          title="Applications with replies in the last 7 days"
+          onClick={() => quickView({ activity: "recent_replies" })} />
+      </div>
       {prefs.layout === "board" ? (
         <div className="min-w-40">{searchInput}</div>
       ) : null}
@@ -654,6 +686,9 @@ export function ApplicationsScreen() {
           setFilter((f) => ({
             ...f,
             archived: false,
+            activity: null,
+            due: false,
+            quietForDays: null,
             statuses: group ? [...group.statuses] : [],
           }));
         }}
@@ -684,16 +719,7 @@ export function ApplicationsScreen() {
         )}
         role="group"
       >
-        <FilterChip
-          active={!filter.archived && filter.statuses.length === 0}
-          count={total}
-          countKnown={list.countsKnown}
-          label="All"
-          onClick={() =>
-            setFilter((f) => ({ ...f, archived: false, statuses: [] }))
-          }
-        />
-        {customStages ? (
+        {customStages && !rejectedOnly ? (
           <FilterChip
             active
             label={customStages}
@@ -711,6 +737,9 @@ export function ApplicationsScreen() {
               setFilter((f) => ({
                 ...f,
                 archived: false,
+                activity: null,
+                due: false,
+                quietForDays: null,
                 statuses:
                   !f.archived && groupId === group.id
                     ? []
@@ -731,6 +760,9 @@ export function ApplicationsScreen() {
               setFilter((f) => ({
                 ...f,
                 archived: false,
+                activity: null,
+                due: false,
+                quietForDays: null,
                 statuses: [...group.statuses],
               }));
             }}
@@ -751,17 +783,15 @@ export function ApplicationsScreen() {
         ) : null}
       </div>
       <FilterChip
-        active={filter.due}
-        label="Follow-ups due"
-        onClick={() => setFilter((f) => ({ ...f, due: !f.due }))}
-      />
-      <FilterChip
         active={filter.quietForDays !== null}
         label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
         onClick={() =>
           setFilter((f) => ({
             ...f,
             archived: false,
+            activity: null,
+            due: false,
+            statuses: [],
             quietForDays: f.quietForDays === null ? QUIET_DAYS : null,
           }))
         }
@@ -779,6 +809,8 @@ export function ApplicationsScreen() {
             setFilter((f) => ({
               ...f,
               archived: !f.archived,
+              activity: null,
+              due: false,
               statuses: !f.archived ? [] : f.statuses,
               quietForDays: !f.archived ? null : f.quietForDays,
             }));
@@ -1200,6 +1232,7 @@ export function ApplicationsScreen() {
               endNote={
                 filter.statuses.length > 0 ||
                 filter.tag ||
+                filter.activity ||
                 filter.text.trim() ||
                 filter.due ||
                 filter.quietForDays !== null ||
@@ -1294,6 +1327,7 @@ function ListShortcuts(props: ListKeys) {
 
 function FilterChip(props: {
   label: string;
+  title?: string;
   count?: number;
   /** False while the count is unread (a failed first read): "–", not 0. */
   countKnown?: boolean;
@@ -1303,6 +1337,7 @@ function FilterChip(props: {
   return (
     <button
       aria-pressed={props.active}
+      title={props.title}
       className={cn(
         FILTER_CHIP_CLASS,
         props.active && FILTER_CHIP_ACTIVE_CLASS,
@@ -1523,6 +1558,7 @@ const ApplicationRow = memo(function ApplicationRow(
           ? { text: next.text, title: next.text }
           : null
       : null;
+  const overdue = row.nextAt && Date.parse(row.nextAt) <= Date.now();
   const hasQuickNoReply = Boolean(props.onQuickMarkNoReply);
   return (
     <li
@@ -1584,7 +1620,7 @@ const ApplicationRow = memo(function ApplicationRow(
             ) : null}
             {narrowNext ? (
               <span
-                className="max-w-full truncate font-medium @2xl/approw:hidden"
+                className={cn("max-w-full truncate font-medium @2xl/approw:hidden", overdue && "text-(--warning-text)")}
                 data-narrow-next
                 title={narrowNext.title}
               >
@@ -1617,6 +1653,7 @@ const ApplicationRow = memo(function ApplicationRow(
                 className={cn(
                   "truncate",
                   next.act ? "font-medium" : "text-foreground-soft",
+                  overdue && "text-(--warning-text)",
                 )}
                 data-next-step={next.act ? "act" : "wait"}
                 title={next.text}

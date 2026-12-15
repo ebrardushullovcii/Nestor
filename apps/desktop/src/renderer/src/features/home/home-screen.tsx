@@ -29,6 +29,7 @@ import {
   JOB_FINDER_ROUTE_PATHS,
   JOB_FINDER_SETTINGS_AI_HREF,
 } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import { takeLaunchList } from "@renderer/features/job-lists/use-list-continuity";
 import { plural } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
 
@@ -39,6 +40,7 @@ import {
 import { ReplyCheckNotice } from "@renderer/features/applications/reply-check-notice";
 import { useReplyCheck } from "@renderer/features/applications/use-reply-check";
 
+import { RecentUpdates } from "./recent-updates";
 import { ActivityChart, StandingBar } from "./home-charts";
 import { formatHomePercent } from "./home-percent";
 import { markFirstScreenShown } from "@renderer/features/job-finder/lib/after-first-screen";
@@ -185,7 +187,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
   const paused = statusCounts.paused ?? 0;
   const inProgress = (statusCounts.writing ?? 0) + (statusCounts.waiting ?? 0);
 
-  if (uncertain > 0)
+  if (uncertain > 0 && !summary.unconfirmed)
     steps.push({
       id: "shortlisted-uncertain",
       text: `Check ${plural(uncertain, "uncertain application")} on the site`,
@@ -195,7 +197,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
       to: shortlistedViewHref({ shortlistStatus: "uncertain" }),
     });
 
-  if (approvedUncertain > 0)
+  if (approvedUncertain > 0 && !summary.unconfirmed)
     steps.push({
       id: "approved-uncertain",
       text: `Check the send result for ${plural(approvedUncertain, "approved job")}`,
@@ -576,6 +578,17 @@ export function nextSteps(
       }),
     });
   appendShortlistedSteps(steps, summary);
+  if (summary.unconfirmed) {
+    // The tracker includes pending automatic checks as well as jobs on
+    // either shortlist tab. Link to one complete queue, once.
+    steps.push({
+      id: "unconfirmed",
+      text: `Check ${plural(summary.unconfirmed, "unconfirmed send")}`,
+      detail: "Review the receipt before retrying.",
+      action: "Check",
+      to: applicationsViewHref({ activity: "unconfirmed", layout: "list", sort: "recent" }),
+    });
+  }
   if (summary.readyToApply > 0)
     steps.push({
       id: "apply",
@@ -609,16 +622,16 @@ export function HomeScreen() {
   const navigate = useNavigate();
   const hasSentApplications = Boolean(
     summary &&
-      ((summary.sentTotal ?? 0) > 0 ||
-        summary.tracker.applied +
-          summary.tracker.replied +
-          summary.tracker.assessment +
-          summary.tracker.interview +
-          summary.tracker.offer +
-          summary.tracker.rejected +
-          summary.tracker.withdrawn +
-          summary.tracker.no_reply >
-          0),
+    ((summary.sentTotal ?? 0) > 0 ||
+      summary.tracker.applied +
+        summary.tracker.replied +
+        summary.tracker.assessment +
+        summary.tracker.interview +
+        summary.tracker.offer +
+        summary.tracker.rejected +
+        summary.tracker.withdrawn +
+        summary.tracker.no_reply >
+        0),
   );
   const replyCheck = useReplyCheck(hasSentApplications);
   const shown = summary !== null;
@@ -630,8 +643,15 @@ export function HomeScreen() {
       performance.mark(HOME_SHOWN_MARK);
       markFirstScreenShown();
       window.nestor.firstScreenShown?.();
+      const lastList = takeLaunchList();
+      if (
+        lastList &&
+        (setupStatus === null || setupStatus === "completed") &&
+        window.location.hash === "#/job-finder/home"
+      )
+        void navigate(lastList, { replace: true });
     }
-  }, [shown]);
+  }, [shown, setupStatus, navigate]);
 
   if (!summary)
     return error ? (
@@ -667,15 +687,21 @@ export function HomeScreen() {
     .slice(-14, -7)
     .reduce((sum, day) => sum + day.sent, 0);
   const sentRecently = Object.entries(summary.recent)
-    .filter(([status]) => status !== "applying")
+    .filter(([status]) => status !== "applying" && status !== "not_sent")
     .reduce((sum, [, count]) => sum + count, 0);
   const heardBack =
     sentRecently -
     summary.recent.applied -
     summary.recent.no_reply -
     summary.recent.withdrawn;
-  const interviewing = summary.tracker.assessment + summary.tracker.interview;
-  const { interviewsThisWeek } = summary;
+  const matches = replyCheck.state.possibleMatches?.length ?? 0;
+  if (matches)
+    steps.unshift({
+      id: "reply-matches",
+      text: `Match ${matches === 1 ? "1 reply" : `${matches} replies`} to the right role`,
+      action: "Match",
+      to: `${JOB_FINDER_ROUTE_PATHS.applications}?review=replies`,
+    });
   // An application in progress needs a next step even before the first
   // recorded send. Only the charts require activity in the displayed period.
   const hasApplications =
@@ -717,10 +743,28 @@ export function HomeScreen() {
             </>
           ) : null
         }
-        description={describeApply(summary)}
+        description={
+          summary.applyWorking ||
+          summary.applyWaiting.parked ||
+          !hasApplications
+            ? describeApply(summary)
+            : [
+                summary.followUpsDue
+                  ? `${plural(summary.followUpsDue, "follow-up")} due`
+                  : null,
+                summary.interviewsThisWeek
+                  ? `${plural(summary.interviewsThisWeek, "interview")} in the next 7 days`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "No follow-ups due"
+        }
         title="Home"
       />
-      {replyCheck.showNotice ? (
+      {replyCheck.showNotice &&
+      (!matches ||
+        replyCheck.state.status === "failed" ||
+        replyCheck.state.status === "unavailable") ? (
         <ReplyCheckNotice
           ambiguous={replyCheck.ambiguous}
           onDismiss={replyCheck.dismissNotice}
@@ -730,8 +774,6 @@ export function HomeScreen() {
 
       {hasApplications ? (
         <HomeDashboard
-          interviewing={interviewing}
-          interviewsThisWeek={interviewsThisWeek}
           heardBack={heardBack}
           lastWeek={lastWeek}
           navigate={(to) => void navigate(to)}
@@ -760,9 +802,17 @@ export function HomeScreen() {
  * are never counted as Apply's work.
  */
 export function describeApply(summary: HomeSummary): string {
-  const { needsYou: waiting, ready, parked = 0, resumeApproval = 0 } = summary.applyWaiting;
+  const {
+    needsYou: waiting,
+    ready,
+    parked = 0,
+    resumeApproval = 0,
+  } = summary.applyWaiting;
   const needsYou = waiting - parked;
-  const working = Math.max(0, summary.applyWorking - waiting - ready - resumeApproval);
+  const working = Math.max(
+    0,
+    summary.applyWorking - waiting - ready - resumeApproval,
+  );
   // A count that leads the line names what it counts ("3 applications
   // waiting on you"): alone under the header's Needs you badge, a bare "3
   // waiting on you" read as a different number from the same thing.
@@ -797,203 +847,213 @@ function HomeDashboard(props: {
   lastWeek: number;
   sentRecently: number;
   heardBack: number;
-  interviewing: number;
-  interviewsThisWeek: number;
 }) {
-  const {
-    steps,
-    summary,
-    navigate,
-    week,
-    lastWeek,
-    sentRecently,
-    heardBack,
-    interviewing,
-    interviewsThisWeek,
-  } = props;
+  const { steps, summary, navigate, week, lastWeek, sentRecently, heardBack } =
+    props;
+  const order = [
+    "ai-account",
+    "setup",
+    "needs-you-questions",
+    "needs-you-sign-ins",
+    "needs-you-site-profiles",
+    "needs-you-checks",
+    "needs-you-application-handoffs",
+    "shortlisted-needs-approval",
+    "reply-matches",
+    "follow-ups",
+    "unconfirmed",
+    "quiet",
+  ];
+  const priority = (step: NextStep) => {
+    const index = order.indexOf(step.id);
+    return index < 0 ? order.length : index;
+  };
+  const queue = [...steps].sort((a, b) => priority(a) - priority(b));
   return (
     <>
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
-        <section aria-labelledby="home-next" className={PANEL}>
-          <h2
-            className="mb-2 text-sm font-semibold text-(--text-headline)"
-            id="home-next"
-          >
-            Next up
-          </h2>
-          {steps.length === 0 ? (
-            <p className="py-2 text-sm text-foreground-soft">
-              Nothing is waiting on you.
-              {summary.resumes.writing > 0
-                ? ` ${plural(summary.resumes.writing, "resume")} being written.`
-                : ""}
-            </p>
-          ) : (
-            <ul className="grid">
-              {steps.map((step, index) => (
-                <li
-                  className="flex min-w-0 items-center justify-between gap-3 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
-                  key={step.id}
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-(--text-headline)">
-                      {step.text}
-                    </p>
-                    {step.detail ? (
-                      <p className="text-xs text-foreground-soft">
-                        {step.detail}
-                      </p>
-                    ) : null}
-                    {step.links && step.links.length > 0 ? (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {step.links.map((link) => (
-                          <Button
-                            key={link.to}
-                            onClick={() => navigate(link.to)}
-                            size="compact"
-                            variant="outline"
-                          >
-                            {link.label}
-                          </Button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                  <Button
-                    onClick={() => navigate(step.to)}
-                    size="compact"
-                    variant={index === 0 ? "primary" : "outline"}
-                  >
-                    {step.action}
-                    <ArrowRight aria-hidden />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {/* With nothing coming up it is one quiet line beside Next up, not
-            a second card of the same weight holding a single sentence. */}
-        <section
-          aria-labelledby="home-upcoming"
-          className={
-            summary.upcoming.length === 0 ? "min-w-0 px-4 py-4" : PANEL
-          }
-        >
-          <h2
-            className="mb-2 text-sm font-semibold text-(--text-headline)"
-            id="home-upcoming"
-          >
-            Coming up
-          </h2>
-          {summary.upcoming.length === 0 ? (
-            <p className="py-2 text-sm text-foreground-soft">
-              No interviews or reminders in the next 7 days.
-            </p>
-          ) : (
-            <ul className="grid">
-              {summary.upcoming.map((item) => (
-                <UpcomingItem
-                  item={item}
-                  key={`${item.jobId}:${item.at}:${item.what}`}
-                  onOpen={() =>
-                    navigate(
-                      `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${item.jobId}`,
-                    )
-                  }
-                />
-              ))}
-            </ul>
-          )}
-          {/* Coming up shows the first few; the rest are one press away, in
-              Applications sorted by what is next, never silently dropped. */}
-          {(summary.upcomingTotal ?? 0) > summary.upcoming.length ? (
-            <Button
-              className="mt-1"
-              onClick={() => navigate(applicationsViewHref({ sort: "next" }))}
-              size="compact"
-              variant="ghost"
+      <div className={cn(PANEL, "@container/home")}>
+        <div className="grid min-w-0 gap-5 @2xl/home:grid-cols-2">
+          <div className="grid min-w-0 content-start gap-3">
+            <div
+              role="group"
+              aria-label="This week"
+              className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-xs text-foreground-soft"
             >
-              {`${((summary.upcomingTotal ?? 0) - summary.upcoming.length).toLocaleString()} more coming up`}
-              <ArrowRight aria-hidden />
-            </Button>
-          ) : null}
-        </section>
-      </div>
-
-      {/* One divided strip, not four cards: the numbers are one reading. */}
-      <div
-        aria-label="This week"
-        className={cn(PANEL, "grid min-w-0 p-0 sm:grid-cols-2 xl:grid-cols-4")}
-        role="group"
-      >
-        <StatTile
-          detail={
-            <>
-              {lastWeek === week
-                ? "Same as the week before"
-                : `${week > lastWeek ? "▲" : "▼"} ${Math.abs(week - lastWeek).toLocaleString()} ${week > lastWeek ? "more" : "fewer"} than the week before`}
+              <div>
+                <strong className="mr-1 text-(length:--text-heading-2) font-semibold tabular-nums text-(--text-headline)">
+                  {week.toLocaleString()}
+                </strong>
+                sent in 7 days
+              </div>
+              <span>
+                {week === lastWeek
+                  ? "Same as last week"
+                  : `${Math.abs(week - lastWeek).toLocaleString()} ${week > lastWeek ? "more" : "fewer"} than last week`}
+              </span>
               {summary.sentTotal ? (
-                <span className="block">
-                  {summary.sentTotal.toLocaleString()} sent in all
-                </span>
+                <span>{summary.sentTotal.toLocaleString()} sent in all</span>
               ) : null}
-            </>
-          }
-          label="Recorded as sent in the last 7 days"
-          value={week.toLocaleString()}
-        />
-        <StatTile
-          detail={
-            sentRecently === 0
-              ? "No applications recorded as sent in 30 days"
-              : `${heardBack.toLocaleString()} of ${sentRecently.toLocaleString()} sent in 30 days`
-          }
-          label="Heard back"
-          value={
-            sentRecently === 0
-              ? "–"
-              : formatHomePercent(heardBack, sentRecently)
-          }
-        />
-        <StatTile
-          detail={
-            interviewsThisWeek > 0
-              ? `${plural(interviewsThisWeek, "interview")} in the next 7 days`
-              : "None scheduled this week"
-          }
-          label="Assessments and interviews"
-          value={interviewing.toLocaleString()}
-        />
-        <StatTile
-          detail={
-            summary.tracker.offer > 0
-              ? `${plural(summary.tracker.offer, "offer")} so far`
-              : "None yet"
-          }
-          label="Offers"
-          value={summary.tracker.offer.toLocaleString()}
-        />
-      </div>
-
-      {/* Side by side (xl) the two cards end on one line: the row is as
-          tall as "Where they stand", and the sent-per-day plot takes what
-          the chart's other parts leave (at least 4rem), instead of a fixed
-          10rem that ran the chart ~96px past its neighbour. */}
-      {sentRecently > 0 || summary.days.some((day) => day.sent || day.replies) ? (
-        <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)] xl:items-stretch">
-          <section
-            aria-label="Activity"
-            className={cn(PANEL, "xl:flex xl:flex-col")}
-          >
-            <ActivityChart days={summary.days} />
-          </section>
-          <section aria-label="Where they stand" className={PANEL}>
-            <StandingBar recent={summary.recent} />
-          </section>
+              <span className="w-full">
+                {sentRecently ? (
+                  <>
+                    <strong className="text-foreground">
+                      {formatHomePercent(heardBack, sentRecently)}
+                    </strong>{" "}
+                    heard back · {heardBack.toLocaleString()} of{" "}
+                    {sentRecently.toLocaleString()} sent in 30 days
+                  </>
+                ) : (
+                  "No applications recorded as sent in 30 days"
+                )}
+              </span>
+            </div>
+            {summary.days.some((day) => day.sent || day.replies) ? (
+              <ActivityChart days={summary.days} />
+            ) : null}
+          </div>
+          {sentRecently ? (
+            <section
+              aria-label="Where they stand"
+              className="min-w-0 @2xl/home:border-l @2xl/home:border-(--surface-panel-border) @2xl/home:pl-5"
+            >
+              <StandingBar recent={summary.recent} />
+            </section>
+          ) : null}
         </div>
-      ) : null}
+      </div>
+      <div className="@container/queues">
+        <div className="grid min-w-0 items-start gap-4 @2xl/queues:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+          <section aria-labelledby="home-next" className={PANEL}>
+            <h2
+              className="mb-2 text-sm font-semibold text-(--text-headline)"
+              id="home-next"
+            >
+              Needs you
+            </h2>
+            {queue.length === 0 ? (
+              <p className="py-2 text-sm text-foreground-soft">
+                Nothing is waiting on you.
+                {summary.resumes.writing > 0
+                  ? ` ${plural(summary.resumes.writing, "resume")} being written.`
+                  : ""}
+              </p>
+            ) : (
+              <ul className="grid">
+                {queue.map((step, index) => (
+                  <li
+                    className="flex min-w-0 items-center justify-between gap-3 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
+                    key={step.id}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-(--text-headline)">
+                        {step.text}
+                        {step.id === "follow-ups" ? (
+                          <span className="ml-2 text-xs text-(--warning-text)">
+                            Due now
+                          </span>
+                        ) : null}
+                      </p>
+                      {step.detail &&
+                      !step.id.startsWith("needs-you-") &&
+                      step.id !== "shortlisted-needs-approval" &&
+                      step.id !== "follow-ups" &&
+                      step.id !== "unconfirmed" ? (
+                        <p className="text-xs text-foreground-soft">
+                          {step.detail}
+                        </p>
+                      ) : null}
+                      {step.links && step.links.length > 0 ? (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {step.links.map((link) => (
+                            <Button
+                              key={link.to}
+                              onClick={() => navigate(link.to)}
+                              size="compact"
+                              variant="outline"
+                            >
+                              {link.label}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                    <Button
+                      onClick={() => navigate(step.to)}
+                      size="compact"
+                      variant={index === 0 ? "primary" : "outline"}
+                    >
+                      {step.action}
+                      <ArrowRight aria-hidden />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <div className="grid min-w-0 gap-4">
+            <RecentUpdates
+              changes={summary.recentChanges ?? []}
+              navigate={navigate}
+            />
+            {/* With nothing coming up it is one quiet line beside Next up, not
+            a second card of the same weight holding a single sentence. */}
+            <section
+              aria-labelledby="home-upcoming"
+              className={
+                summary.upcoming.length === 0 ? "min-w-0 px-4 py-4" : PANEL
+              }
+            >
+              <h2
+                className="mb-2 text-sm font-semibold text-(--text-headline)"
+                id="home-upcoming"
+              >
+                Coming up
+                {summary.interviewsThisWeek > 0 ? (
+                  <span className="ml-2 text-xs font-normal text-foreground-soft">
+                    {plural(summary.interviewsThisWeek, "interview")} in the
+                    next 7 days
+                  </span>
+                ) : null}
+              </h2>
+              {summary.upcoming.length === 0 ? (
+                <p className="py-2 text-sm text-foreground-soft">
+                  No interviews or reminders in the next 7 days.
+                </p>
+              ) : (
+                <ul className="grid">
+                  {summary.upcoming.map((item) => (
+                    <UpcomingItem
+                      item={item}
+                      key={`${item.jobId}:${item.at}:${item.what}`}
+                      onOpen={() =>
+                        navigate(
+                          `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${item.jobId}`,
+                        )
+                      }
+                    />
+                  ))}
+                </ul>
+              )}
+              {/* Coming up shows the first few; the rest are one press away, in
+              Applications sorted by what is next, never silently dropped. */}
+              {(summary.upcomingTotal ?? 0) > summary.upcoming.length ? (
+                <Button
+                  className="mt-1"
+                  onClick={() =>
+                    navigate(applicationsViewHref({ sort: "next" }))
+                  }
+                  size="compact"
+                  variant="ghost"
+                >
+                  {`${((summary.upcomingTotal ?? 0) - summary.upcoming.length).toLocaleString()} more coming up`}
+                  <ArrowRight aria-hidden />
+                </Button>
+              ) : null}
+            </section>
+          </div>
+        </div>
+      </div>
     </>
   );
 }

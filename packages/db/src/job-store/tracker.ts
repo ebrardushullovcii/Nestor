@@ -133,6 +133,8 @@ const APPLY_BUCKET = `CASE
   WHEN a.state = 'ready' THEN 'ready'
   ELSE 'applying' END`;
 
+export const UNCONFIRMED_SEND = "a.state = 'uncertain'";
+
 function toFilterSql(filter: TrackerFilter, now: number, sql: JobStore["sql"]) {
   const clauses: string[] = [
     filter.archived ? "t.archived_at IS NOT NULL" : "t.archived_at IS NULL",
@@ -163,6 +165,17 @@ function toFilterSql(filter: TrackerFilter, now: number, sql: JobStore["sql"]) {
   const textFilter = jobTextFilterSql(filter.text);
   clauses.push(...textFilter.clauses);
   params.push(...textFilter.params);
+  if (filter.activity === "unconfirmed") clauses.push(UNCONFIRMED_SEND);
+  if (filter.activity === "recent_replies") {
+    // Keep replies visible after a later stage change. Use the same event
+    // kinds as Home's reply chart, including mailbox interview invitations.
+    clauses.push(`t.job_id IN (
+      SELECT job_id FROM tracker_events
+      WHERE (kind = 'reply' OR (kind = 'interview' AND source = 'mailbox'))
+        AND at >= ? AND at <= ?
+    )`);
+    params.push(now - 7 * DAY_MS, now);
+  }
   if (filter.due) {
     clauses.push("t.next_at IS NOT NULL AND t.next_at <= ?");
     params.push(now);
@@ -349,7 +362,7 @@ export function createTrackerStore(store: JobStore) {
   return {
     counts,
     getRow,
-    replyChanges(): TrackerReplyChange[] {
+    replyChanges(recentAutomatic?: number): TrackerReplyChange[] {
       return sql(
         `SELECT c.undo_id AS undoId, c.job_id AS jobId, u.at, j.title, j.company,
                 c.status_before AS statusBefore, c.status_after AS statusAfter,
@@ -359,8 +372,9 @@ export function createTrackerStore(store: JobStore) {
          JOIN tracker_undo u ON c.undo_id = u.id
          JOIN jobs j ON c.job_id = j.id
          LEFT JOIN tracker t ON t.job_id = c.job_id
-         ORDER BY c.undo_id DESC, c.job_id DESC`,
-      ).all().map(({ status, status_source, status_reply_source, assigned, ...row }) => ({
+         ${recentAutomatic === undefined ? "" : "WHERE c.automatic = 1 AND c.assigned = 0"}
+         ORDER BY c.undo_id DESC, c.job_id DESC LIMIT ?`,
+      ).all(recentAutomatic ?? -1).map(({ status, status_source, status_reply_source, assigned, ...row }) => ({
         ...row,
         at: toIso(row.at as number),
         automatic: row.automatic === 1,
@@ -443,6 +457,7 @@ export function createTrackerStore(store: JobStore) {
         !query.archived &&
         !query.tag &&
         !query.text.trim() &&
+        !query.activity &&
         !query.due &&
         query.quietForDays === null;
       const total = stageOnly

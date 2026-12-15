@@ -1,6 +1,6 @@
 import { isWebPageUrl, type JobDetail } from "@nestor/contracts";
 import { ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
@@ -73,6 +73,7 @@ export function JobPosting(props: {
   formUrl: string | null;
   hideFormLinks: boolean;
 }) {
+  const headingId = useId();
   const { job, formUrl: recordedFormUrl, hideFormLinks } = props;
   const form = recordedFormUrl ? URL.parse(recordedFormUrl) : null;
   const isHiddenForm = (url: string) =>
@@ -108,14 +109,14 @@ export function JobPosting(props: {
 
   return (
     <section
-      aria-labelledby={`job-posting-${job.id}`}
+      aria-labelledby={headingId}
       className="grid min-w-0 gap-4 text-sm"
       data-job-posting
       data-record-section="job"
     >
       <h3
         className="font-display text-(length:--text-heading-3) font-semibold text-(--text-headline) outline-none"
-        id={`job-posting-${job.id}`}
+        id={headingId}
         tabIndex={-1}
       >
         Job posting
