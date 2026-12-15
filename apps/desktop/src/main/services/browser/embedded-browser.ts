@@ -478,8 +478,10 @@ export class EmbeddedBrowser {
   private bridge: BrowserCdpBridge | null = null;
   private connection: Promise<Browser> | null = null;
   private attention: DesktopBrowserAttention | null = null;
-  /** The parked tab that asked for help, independent of other active work. */
+  /** The tab that asked for help when no per-tab entry applies. */
   private attentionTabId: string | null = null;
+  /** Per-tab attention notices (e.g. kept-open CAPTCHA/sign-in handoffs), independent of other tabs and background automation. */
+  private readonly tabAttentions = new Map<string, DesktopBrowserAttention>();
   private revision = 0;
   private closePromise: Promise<void> | null = null;
   private connectionGeneration = 0;
@@ -614,21 +616,33 @@ export class EmbeddedBrowser {
   ): void {
     if (attention && this.pageMap.has(tabId)) {
       this.applicationHandoffs.set(tabId, attention);
+      this.tabAttentions.delete(tabId);
       if (this.attentionTabId === tabId) {
         this.attention = null;
         this.attentionTabId = null;
       }
-    } else this.applicationHandoffs.delete(tabId);
+    } else {
+      this.applicationHandoffs.delete(tabId);
+      this.tabAttentions.delete(tabId);
+    }
     this.emit();
   }
 
   private visibleAttention(): DesktopBrowserAttention | null {
-    return this.activeTabId ? this.tabAttention(this.activeTabId) : null;
+    if (this.activeTabId) {
+      return (
+        this.tabAttention(this.activeTabId) ??
+        (this.attention && this.attentionTabId === null ? this.attention : null)
+      );
+    }
+    return this.attention;
   }
 
   private tabAttention(id: string): DesktopBrowserAttention | null {
     const handoff = this.applicationHandoffs.get(id);
     if (handoff) return handoff;
+    const tabNotice = this.tabAttentions.get(id);
+    if (tabNotice) return tabNotice;
     if (this.attention && this.attentionTabId === id) return this.attention;
     return this.parkedTabs.get(id) ?? null;
   }
@@ -990,6 +1004,7 @@ export class EmbeddedBrowser {
       held: this.heldTabs.get(id),
       parked: this.parkedTabs.has(id),
       attention: this.parkedTabs.get(id),
+      tabAttention: this.tabAttentions.get(id),
       person: this.personTabs.has(id),
       input: this.personInputTabs.has(id),
       inputAt: this.personInputAt.get(id),
@@ -1010,6 +1025,8 @@ export class EmbeddedBrowser {
           this.heldTabs.set(before.id, before.held);
         if (before.parked && !this.parkedTabs.has(before.id))
           this.parkedTabs.set(before.id, before.attention ?? null);
+        if (before.tabAttention && !this.tabAttentions.has(before.id))
+          this.tabAttentions.set(before.id, before.tabAttention);
         if (before.person) this.personTabs.add(before.id);
         if (before.input) this.personInputTabs.add(before.id);
         if (before.inputAt !== undefined && !this.personInputAt.has(before.id))
@@ -1023,6 +1040,7 @@ export class EmbeddedBrowser {
     for (const id of tabs) {
       this.heldTabs.delete(id);
       this.parkedTabs.delete(id);
+      this.tabAttentions.delete(id);
       this.personTabs.delete(id);
     }
     try {
@@ -1403,9 +1421,15 @@ export class EmbeddedBrowser {
   ): void {
     if (tabId && this.parkedTabs.has(tabId)) {
       this.parkedTabs.set(tabId, attention);
+    } else if (tabId) {
+      this.tabAttentions.set(tabId, attention);
+      if (this.attentionTabId === tabId) {
+        this.attention = null;
+        this.attentionTabId = null;
+      }
     } else {
       this.attention = attention;
-      this.attentionTabId = tabId;
+      this.attentionTabId = null;
     }
     this.emit();
   }
@@ -1616,6 +1640,7 @@ export class EmbeddedBrowser {
       held: this.heldTabs.has(page.id) || this.personTabs.has(page.id),
       bannerOnTab:
         (this.parkedTabs.get(page.id) ?? null) !== null ||
+        this.tabAttentions.has(page.id) ||
         (this.attention !== null && this.attentionTabId === page.id),
       handoverPending: this.handoverPromise !== null,
     });
@@ -1626,6 +1651,11 @@ export class EmbeddedBrowser {
         !this.parkedTabs.get(page.id)?.handoff
       )
         this.parkedTabs.set(page.id, null);
+      if (
+        this.tabAttentions.has(page.id) &&
+        !this.tabAttentions.get(page.id)?.handoff
+      )
+        this.tabAttentions.delete(page.id);
       if (this.attentionTabId === page.id) {
         this.attention = null;
         this.attentionTabId = null;
@@ -1722,6 +1752,14 @@ export class EmbeddedBrowser {
   }
   retainedApplicationTab(owner: string): string | undefined {
     const tabs = this.getApplicationTabIds(owner);
+    const hasAttention = (id: string) =>
+      this.applicationHandoffs.has(id) || this.tabAttentions.has(id);
+    if (this.activeTabId && tabs.includes(this.activeTabId)) {
+      if (hasAttention(this.activeTabId) || !tabs.some(hasAttention))
+        return this.activeTabId;
+    }
+    const attentionTab = tabs.findLast(hasAttention);
+    if (attentionTab) return attentionTab;
     return this.activeTabId && tabs.includes(this.activeTabId)
       ? this.activeTabId
       : tabs.at(-1);
@@ -2677,6 +2715,7 @@ export class EmbeddedBrowser {
       this.tabLifecycle.forget(page.contents.id);
       this.applicationTabLabels.delete(page.id);
       this.applicationHandoffs.delete(page.id);
+      this.tabAttentions.delete(page.id);
       this.removePage(page.id);
       this.finishedTabs.delete(page.id);
       this.releasedOwnedTabs.delete(page.id);
@@ -3484,6 +3523,7 @@ export class EmbeddedBrowser {
               this.ownedTabs.set(claim.owner, tabs);
             }
             this.finishedTabs.delete(tabId);
+            this.tabAttentions.delete(tabId);
             if (claim.checkingSite) this.emit();
             const claimedPage = this.pageMap.get(tabId);
             if (claimedPage)
@@ -3643,6 +3683,8 @@ export class EmbeddedBrowser {
       this.attentionTabId = null;
       for (const [tabId, attention] of this.parkedTabs)
         if (!attention?.handoff) this.parkedTabs.set(tabId, null);
+      for (const [tabId, attention] of [...this.tabAttentions])
+        if (!attention.handoff) this.tabAttentions.delete(tabId);
       this.focusApp();
       const owners = handedBack.flatMap(([, tabOwners]) => tabOwners);
       if (owners.length > 0 && this.activityHooks?.handback)
@@ -3673,6 +3715,12 @@ export class EmbeddedBrowser {
         this.attention = null;
         this.attentionTabId = null;
       }
+      if (
+        this.activeTabId &&
+        this.tabAttentions.has(this.activeTabId) &&
+        !this.tabAttentions.get(this.activeTabId)?.handoff
+      )
+        this.tabAttentions.delete(this.activeTabId);
       if (command.type === "navigate") {
         // Typed input follows browser rules: an address opens, anything else
         // becomes a search. Agent and app navigation ("open") stays strict.
@@ -3821,6 +3869,7 @@ export class EmbeddedBrowser {
     // still waiting. Only the form reclaimer can verify that it can close.
     return (
       this.visibleAttention() !== null ||
+      this.tabAttentions.size > 0 ||
       this.parkedTabs.size > 0 ||
       this.personTabs.size > 0 ||
       this.applicationHandoffs.size > 0 ||
@@ -3906,6 +3955,7 @@ export class EmbeddedBrowser {
       this.attention = null;
       this.attentionTabId = null;
       this.applicationHandoffs.clear();
+      this.tabAttentions.clear();
       this.parkedTabs.clear();
       this.heldTabs.clear();
       this.ownedTabs.clear();

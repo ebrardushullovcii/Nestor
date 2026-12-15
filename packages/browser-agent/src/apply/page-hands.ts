@@ -468,7 +468,10 @@ export function buildApplyFormObservation(
     // select. Otherwise a saved prose answer appears usable until every
     // individual radio is refused, without a question for the person.
     if (control.kind === "checkbox") control.answerControlType = "multi_choice";
-    control.options = group.map(
+    const visibleGroup = group.some((candidate) => candidate.visible)
+      ? group.filter((candidate) => candidate.visible)
+      : group;
+    control.options = visibleGroup.map(
       (candidate) => candidate.label || candidate.value,
     );
   }

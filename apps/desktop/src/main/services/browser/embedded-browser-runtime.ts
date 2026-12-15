@@ -351,11 +351,23 @@ export function withEmbeddedBrowserActivity(
     siteLabel?: string,
   ): ApplyExecutionResult => {
     // Only a page left waiting on the person asks for them. A failed run's
-    // blocker (a stuck form, a dropped model call) is ours to retry, and its
-    // tab is closing; a banner saying the page needs a human misreports it.
+    // blocker (a stuck form, a dropped model call) or an own_browser handoff
+    // is closing its tab; a banner saying the page needs a human misreports it.
     if (WAITING_PAGE_ENDS.has(result.state)) return result;
     const code = result.blocker?.code;
-    if (code === "site_login_required")
+    if (code === "browser_blocked") return result;
+    const userActionKind = result.blocker?.userActionKind ?? null;
+    const detail =
+      result.blocker?.summary?.trim() ||
+      result.blocker?.detail?.trim() ||
+      result.summary?.trim() ||
+      "";
+    if (
+      code === "site_login_required" ||
+      userActionKind === "login" ||
+      userActionKind === "signup" ||
+      userActionKind === "existing_account_choice"
+    )
       browser.requestAttention(
         {
           kind: "sign_in",
@@ -367,12 +379,20 @@ export function withEmbeddedBrowserActivity(
         },
         tabId,
       );
-    else if (code === "requires_manual_review" && result.blocker?.summary)
+    else if (
+      (code === "requires_manual_review" ||
+        userActionKind === "captcha" ||
+        userActionKind === "mfa" ||
+        userActionKind === "email_verification" ||
+        userActionKind === "manual_upload" ||
+        userActionKind === "other") &&
+      detail
+    )
       browser.requestAttention(
         {
           kind: "challenge",
           title: "This page needs a human",
-          detail: result.blocker.summary,
+          detail,
         },
         tabId,
       );
@@ -938,7 +958,11 @@ export function withEmbeddedBrowserActivity(
                   applicationReclaimChecks.delete(key);
                 }
               }
-              return flagResult(result, tabs.at(-1) ?? null, input.job.company);
+              const attentionTabId =
+                (key ? browser.retainedApplicationTab?.(key) : undefined) ??
+                tabs.at(-1) ??
+                null;
+              return flagResult(result, attentionTabId, input.job.company);
             });
         },
         { owner: input.applicationPageBindingKey ?? null },

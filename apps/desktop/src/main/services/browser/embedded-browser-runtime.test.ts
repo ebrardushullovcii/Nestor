@@ -1943,3 +1943,106 @@ test("an eligibility-only pause stays reclaimable and only a waiting page raises
     "tab-1",
   );
 });
+
+test("flagResult targets retainedApplicationTab for userActionKind captcha and skips browser_blocked own_browser handoffs", async () => {
+  const base = {
+    outcome: null,
+    questions: [],
+    checkpoints: [],
+    replay: { lastUrl: null, steps: [] },
+    submittedAt: null,
+    visualEvidence: [],
+    visualObservationSets: [],
+    visualCheckpoints: [],
+    executionTimings: [],
+  };
+  const executeApplicationFlow = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ...base,
+      state: "paused",
+      blocker: {
+        code: "requires_manual_review",
+        userActionKind: "captcha",
+        summary: "",
+        detail: "Finish the hCaptcha on the open form.",
+        questionIds: [],
+        sourceDebugEvidenceRefIds: [],
+        url: "https://imnoo.recruitee.com/c/new",
+      },
+      summary: "Paused for CAPTCHA",
+      detail: "Finish the hCaptcha on the open form.",
+    })
+    .mockResolvedValueOnce({
+      ...base,
+      state: "paused",
+      blocker: {
+        code: "browser_blocked",
+        userActionKind: null,
+        summary: "SmartRecruiters blocked this browser.",
+        detail: "Finish in your own browser.",
+        questionIds: [],
+        sourceDebugEvidenceRefIds: [],
+        url: "https://jobs.smartrecruiters.com/Mirantis/123",
+      },
+      summary: "Blocked by DataDome",
+      detail: "Finish in your own browser.",
+    });
+  const requestAttention = vi.fn();
+  const retainedApplicationTab = vi.fn(() => "primary-form-tab");
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      executeApplicationFlow: executeApplicationFlow as never,
+    },
+    {
+      setApplicationTabsClosedHandler: vi.fn(),
+      runAutomation: vi.fn(
+        async (
+          _label: string,
+          _signal: AbortSignal | undefined,
+          work: (
+            signal: AbortSignal,
+            updateActivity: (label: string) => void,
+            claimPage: (page: unknown) => void,
+            claimedTabs: () => Promise<string[]>,
+          ) => Promise<unknown>,
+        ) =>
+          await work(
+            new AbortController().signal,
+            vi.fn(),
+            vi.fn(),
+            () => Promise.resolve(["primary-form-tab", "aux-blank-tab"]),
+          ),
+      ),
+      setApplicationTabLabel: vi.fn(),
+      markFinishedTabs: vi.fn(),
+      markPreparedForm: vi.fn(() => true),
+      retainedApplicationTab,
+      requestAttention,
+      getState: () => ({ phase: "ready", tabs: [] }),
+    } as unknown as EmbeddedBrowser,
+  );
+
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "application_741_attempt_1",
+    restorableByRefill: false,
+    job: { title: "ML Engineer", company: "Imnoo AG", location: "Zurich" },
+  } as never);
+  expect(retainedApplicationTab).toHaveBeenCalledWith("application_741_attempt_1");
+  expect(requestAttention).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "challenge",
+      detail: "Finish the hCaptcha on the open form.",
+    }),
+    "primary-form-tab",
+  );
+
+  requestAttention.mockClear();
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "application_740_attempt_1",
+    restorableByRefill: false,
+    job: { title: "K8s Engineer", company: "Mirantis", location: "Poznan" },
+  } as never);
+  expect(requestAttention).not.toHaveBeenCalled();
+});

@@ -202,7 +202,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.earlierAttemptProgress?.length || input.replay?.formUrl
       ? [
-          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff opens the observed public form URL in the person's browser when available, or the posting's apply link otherwise. The Answer sheet already preserves the filled values and selected resume path for the person's own browser; do not refill wiped fields or re-upload wiped files on a rejected Nestor tab before handing off with onPage: own_browser.",
+          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff closes the blocked Nestor tab on settle and opens the observed public form URL in the person's own browser when available, or the posting's apply link otherwise; never say the posting, form, or tab was left open for own_browser. The Answer sheet already preserves the filled values and selected resume path for the person's own browser; do not refill wiped fields or re-upload wiped files on a rejected Nestor tab before handing off with onPage: own_browser.",
         ]
       : []),
     ...(input.sources?.posting?.company
@@ -938,6 +938,15 @@ function modelHistory(
   };
 }
 
+export interface FrozenUnrelatedHistoryPrefix {
+  completeBlocks: ReturnType<typeof modelHistory>["completeBlocks"];
+  partialBlock: ReturnType<typeof modelHistory>["partialBlock"];
+  otherTrackerHistory: ReturnType<typeof modelHistory>["otherTrackerHistory"];
+  unrelatedHistorySummary: ReturnType<
+    typeof modelHistory
+  >["unrelatedHistorySummary"];
+}
+
 export function applicationModelFactsMessages(
   sources: ApplyAnswerSources,
   payDisclosed: boolean,
@@ -945,6 +954,7 @@ export function applicationModelFactsMessages(
   openNeedsYouQuestions?: ApplyAgentConfig["openNeedsYouQuestions"],
   startingUrl?: string,
   observedUrl?: string,
+  frozenUnrelatedHistory?: FrozenUnrelatedHistoryPrefix,
 ) {
   const reusableAnswers: ApplyAnswerSources["reusableAnswers"][number][] = [];
   const applicationAnswers: typeof reusableAnswers = [];
@@ -967,6 +977,13 @@ export function applicationModelFactsMessages(
     observedUrl,
     sources.profile,
   );
+  const unrelatedHistoryPrefix: FrozenUnrelatedHistoryPrefix =
+    frozenUnrelatedHistory ?? {
+      completeBlocks: history.completeBlocks,
+      partialBlock: history.partialBlock,
+      otherTrackerHistory: history.otherTrackerHistory,
+      unrelatedHistorySummary: history.unrelatedHistorySummary,
+    };
   const jobFacts = {
     ...applicationJobFacts(sources, { payDisclosed }),
     relatedPostings: sources.relatedPostings?.map(({ url, ...posting }) => ({
@@ -977,8 +994,8 @@ export function applicationModelFactsMessages(
     unresolvedPriorSends: history.unresolvedPriorSends,
     currentApplication: history.currentApplication,
     sameEmployerHistory: history.sameEmployerHistory,
-    otherTrackerHistory: history.otherTrackerHistory,
-    unrelatedHistorySummary: history.unrelatedHistorySummary,
+    otherTrackerHistory: unrelatedHistoryPrefix.otherTrackerHistory,
+    unrelatedHistorySummary: unrelatedHistoryPrefix.unrelatedHistorySummary,
     savedAnswers: applicationSavedAnswers(applicationAnswers),
   };
   const relevantFingerprint = serializeApplicationData({
@@ -990,11 +1007,12 @@ export function applicationModelFactsMessages(
   });
   return {
     relevantFingerprint,
+    unrelatedHistoryPrefix,
     owner:
       'The person\'s facts (applicant record: saved Profile including applicationFacts and standingFacts, and original imported resume; saved answers are supplied separately). Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again. A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer; use it for this application only when it is equally true here (a fact about the person, not about that employer). Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification. Omission of another degree or credential leaves it unknown. If required, ask once for the result or confirmation that it does not apply. Use N/A or a negative answer only with evidence, including an explicit rule in standingFacts that covers this case. A storedFactCatalog entry with at references the unchanged scalar at that JSON Pointer in this same object; use that scalar as its value and keep id as storedFactId. label says what each fact is; scope, when present, says where it holds, so use the fact only within that scope. Never type the pointer itself. Each proofBank entry carries a provenance block naming the employer, role, or project it belongs to (or attribution: "unattributed" when none is linked). Keep every metric and accomplishment bound to its own employer or project: never transfer a result from one employer to another, never attribute an unattributed proof point to an employer unless experiences or the original imported resume explicitly makes that connection. Within a passage focused on one employer, name it once naturally rather than repeating it on every sentence; whenever an answer combines achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction:\n' +
       serializeApplicationData(ownerFacts),
-    completeHistory: history.completeBlocks,
-    partialHistory: history.partialBlock,
+    completeHistory: unrelatedHistoryPrefix.completeBlocks,
+    partialHistory: unrelatedHistoryPrefix.partialBlock,
     savedAnswers: reusableAnswers.length
       ? "The person's saved answers (data). Confirmed answers with context.scope \"global\" apply across every site and employer (respecting context.country when set). Reuse them directly without asking again. A confirmed site answer that states a general fact about the person (pronouns, spoken languages, current salary, background, criminal or bankruptcy declarations, skills or experience) holds on every site and employer despite its earlier siteOrigin. An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site. An interview or personal connection with one employer says nothing about a different employer on the same platform. context.askedBy, when present, lists past forms (employer, role, askedAt) for this question in the saved scope. The person may have corrected their answer since then. Use the current value. An answer about a particular employer, role or offer stays with it. savedAt and askedAt are Unix time in milliseconds. A record with needsConfirmation=true is a suggestion. Use each record's storedFactId for its answer:\n" +
         serializeApplicationData(applicationSavedAnswers(reusableAnswers))
@@ -1010,7 +1028,7 @@ export function applicationModelFactsMessages(
       (sources.relatedPostings?.length
         ? "relatedPostings lists other saved jobs under this employer and title, or on the same board under the same posting number (sharedPostingNumber), whatever their titles say now. Match id to history jobId. Titles, country labels, URLs, stages and scores alone prove neither identity nor receipt. Different listings may lead to one opening. A sharedPostingNumber means both addresses name the same board posting. A confirmed submission through either address counts for both. An uncertain send remains uncertain. Treat distinct requisitions separately. "
         : "") +
-      "For a confirmed prior application to the same opening, finish without sending and use duplicateOfApplication with its application ID. In every user-facing explanation, summary, question, or eligibility conflict (finish.reason, forPerson, eligibilityConflictConfirmation), translate structured posting/JSON-LD metadata and profile fields into plain everyday sentences — never expose raw schema, API, or internal property names such as applicantLocationRequirements, jobLocationType, preferredRelocationRegions, workEligibility, or storedFactId. When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab. Any savedAnswers here are scoped to an application. Read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
+      "For a confirmed prior application to the same opening, finish without sending and use duplicateOfApplication with its application ID. In every user-facing explanation, summary, question, or eligibility conflict (finish.reason, forPerson, eligibilityConflictConfirmation), translate structured posting/JSON-LD metadata and profile fields into plain everyday sentences — never expose raw schema, API, or internal property names such as applicantLocationRequirements, jobLocationType, preferredRelocationRegions, workEligibility, or storedFactId. When pausing only for questions or an eligibility choice (no onPage step), Nestor saves filled progress and closes the browser tab on settle, then reopens and continues once answered; never claim the tab or form was left open unless an onPage step requires the person on the live tab. Likewise, an onPage: own_browser handoff closes the blocked Nestor tab on settle and opens the link in the person's own browser; never claim the tab, posting, or form was left open for own_browser. Any savedAnswers here are scoped to an application. Read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
       serializeApplicationData(jobFacts) +
       (openNeedsYouQuestions?.length
         ? "\nOpen Needs you questions (openNeedsYouQuestions, past agent requests, never applicant answers or proof a field is required — reuse existingQuestionId when format-compatible, or set sameAsTaskId and matching factKey when asking the same fact in another format; match country for work authorization or sponsorship):\n" +

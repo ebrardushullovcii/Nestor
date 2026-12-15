@@ -347,20 +347,22 @@ function readClickTarget(target: Node, offset?: Point): ClickTarget {
     outer: Element,
     inner: Element,
   ): boolean => {
-    if (
-      !isCompositeToggleContainer(outer) ||
-      !inner.matches(toggleInputSelector)
-    ) {
-      return false;
-    }
-    const innerRoot = inner.getRootNode() as Document | ShadowRoot;
+    if (!isCompositeToggleContainer(outer)) return false;
+    const toggle =
+      inner instanceof HTMLLabelElement && inner.control
+        ? inner.control
+        : inner;
+    if (!toggle.matches(toggleInputSelector)) return false;
+    const toggleRoot = toggle.getRootNode() as Document | ShadowRoot;
     const togglesInOuter = Array.from(
-      innerRoot.querySelectorAll(toggleInputSelector),
+      toggleRoot.querySelectorAll(toggleInputSelector),
     ).filter(
       (el) =>
-        el !== outer && composedContains(outer, el) && isVisibleElement(el),
+        el !== outer &&
+        composedContains(outer, el) &&
+        (el === toggle || isVisibleElement(el)),
     );
-    return togglesInOuter.length === 1 && togglesInOuter[0] === inner;
+    return togglesInOuter.length === 1 && togglesInOuter[0] === toggle;
   };
   const isSoleSlottedFace = (outer: Element, inner: Element): boolean => {
     const slot = inner.assignedSlot;
@@ -1154,9 +1156,19 @@ function readToggle(node: Element): ToggleFacts {
           ),
         );
   const drawnBox = inner.length === 1 ? inner[0]! : null;
+  // Custom React radio/checkbox pills (e.g. Workable) sometimes render a
+  // hidden native input inside a visible [role='radio'][aria-checked] wrapper
+  // and update only the wrapper's aria-checked attribute on click.
+  const enclosingAriaToggle =
+    input && !shown
+      ? node.parentElement?.closest(
+          "[role='checkbox'][aria-checked], [role='radio'][aria-checked], [role='switch'][aria-checked]",
+        )
+      : null;
   return {
     checked: input
-      ? input.checked
+      ? input.checked ||
+        enclosingAriaToggle?.getAttribute("aria-checked") === "true"
       : node.hasAttribute("aria-checked")
         ? node.getAttribute("aria-checked") === "true"
         : drawnBox
@@ -1222,8 +1234,9 @@ export async function setPresentToggle(
     after = await read();
   }
   // Custom-styled radio/checkbox pills (e.g. Workable YES/NO cards) often hide
-  // the native input and bind React handlers on the visible associated label.
-  if (after.checked !== checked && !before.reachable) {
+  // the native input or wrap a descendant label inside [role='radio'] and bind
+  // React handlers on that visible label.
+  if (after.checked !== checked) {
     const element = await presentControl(locator);
     let labelHandle: ElementHandle | null = null;
     try {
@@ -1233,9 +1246,15 @@ export async function setPresentToggle(
           (node.type === "checkbox" || node.type === "radio")
             ? node
             : null;
+        const descendantLabels =
+          node instanceof Element &&
+          node.matches("[role='radio'], [role='checkbox'], [role='switch']")
+            ? Array.from(node.querySelectorAll("label"))
+            : [];
         const candidates = [
           ...(input?.labels ? Array.from(input.labels) : []),
           node instanceof Element ? node.closest("label") : null,
+          ...(descendantLabels.length === 1 ? descendantLabels : []),
         ].filter((candidate): candidate is HTMLLabelElement =>
           Boolean(candidate),
         );

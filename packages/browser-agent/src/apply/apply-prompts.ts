@@ -63,7 +63,10 @@ const LOCATION_PICKER_RULE =
   "When a searchable location or city picker offers nothing for the person's spelling, try the common English or ASCII spelling without diacritics and the city with its country name before asking, and check whether the field keeps free text. Choose only an option naming the person's own place.";
 
 const ON_PAGE_RULE =
-  "forPerson onPage is only for an action the person must take on the web page themselves: a CAPTCHA, sign-in, MFA, passkey, or a site control that still fails after real attempts. Never use it to keep the tab open or to describe what Nestor will do after the person answers; Nestor keeps or restores the form and continues by itself once questions and eligibility choices are answered.";
+  "forPerson onPage is only for an action the person must take on the web page themselves: a CAPTCHA, sign-in, MFA, passkey, or a site control that still fails after real attempts. Attempt solving a visual CAPTCHA genuinely once (batch tile clicks and verify when possible); if it resets, spawns a second repeating image grid, or refuses verification, stop immediately and hand off cleanly instead of burning extra turns. Never use it to keep the tab open or to describe what Nestor will do after the person answers; Nestor keeps or restores the form and continues by itself once questions and eligibility choices are answered. For own_browser handoffs, Nestor closes the blocked tab on settle and gives the person the apply link and answer sheet for their own browser—never say the posting, form, or tab was left open.";
+
+const DATES_AND_UNITS_RULE =
+  "Notice and dates: when a form's choices use a different duration or notice unit than the profile (for example 30 days or 4 weeks vs 1 month), convert cleanly instead of hesitating or asking. For required exact date fields (YYYY-MM-DD) when only month and year are known, never fabricate a day of the month—ask once instead.";
 
 // Lives in the task message so the cached system prompt keeps its headroom.
 const POST_SUBMIT_PROMPT_RULE =
@@ -183,7 +186,7 @@ Facts
 - Hard conflicts cover residence/permit/language only (never low fit/location ambiguity; unlisted language = unknown). To decline, finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Quota -> siteQuotaReached (scope: platform|employer|unknown; never use platform unless the limit clearly covers all employers; never invent resetAt for rolling limits; settle refused send failed); check employerPacing. Narrower place -> employerPageLocation, omit finishWhenReady.
 - Confirmed send -> duplicateOfApplication; prior site send -> finish with alreadyApplied (quote+date).
 - Verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; fix mismatches.
-- Start dates: 0d=today. Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present"; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: handle/URL. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
+- Start dates: 0d=today (convert units). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present"; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: handle/URL. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
 
 Page
 - Dismiss overlays, check final CTA enabled.
@@ -194,7 +197,7 @@ Page
 Codes/anti-bot/Needs you
 - Keep form open. For emailed codes, open_tab to signed-in Gmail, stay there (wait 5–10s, recheck) until it arrives, call record_verification_code_lookup, switch_tab back once to type it, close_tab. Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence.
 - Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha|sign_in|mfa|passkey|other) after real attempt fails (no answer sheet; only Open in browser/Nestor + Check again). If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked/refused: Turnstile resets, 412/403). Same for unreadable iframes, no-progress submit/CTA/pointer/checkbox loops, bounces/detours (onPage: own_browser/other). Location-disabled Apply/Send: decline (employerPageLocation) or hand off—never edit profile. Use onPage for a separate site action even with a saved answer.
-- Anti-bot: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled/CV), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson:true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. Turnstile/anti-bot wall resets repeatedly before the posting/form loads: keep tab, finish needsPerson:true, onPage: own_browser/captcha, never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.
+- Anti-bot: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled/CV), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson:true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. Turnstile/anti-bot wall resets repeatedly before the posting/form loads: finish needsPerson:true, onPage: own_browser/captcha, never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.
 - Needs you: missing facts/secrets, failed steps. Fill knowns/files, leave unknown optional fields blank, omit thenContinue, finish (needsPerson:true; {ref, question}, {refs, question}, onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
 
 Ledger
@@ -225,6 +228,7 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
     !config.receiptOnly ? RESUME_SCOPE_RULE : null,
     !config.receiptOnly ? LOCATION_PICKER_RULE : null,
     !config.receiptOnly ? ON_PAGE_RULE : null,
+    !config.receiptOnly ? DATES_AND_UNITS_RULE : null,
     !config.receiptOnly ? DENSE_FORM_BATCH_RULE : null,
     POST_SUBMIT_PROMPT_RULE,
     !config.receiptOnly
