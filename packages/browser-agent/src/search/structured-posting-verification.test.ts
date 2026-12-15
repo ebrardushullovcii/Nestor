@@ -610,6 +610,7 @@ describe("verifyStructuredAtsPosting", () => {
             location: "Remote - US & Canada",
             employerPageLocation: {
               quote: "Candidates must reside in the US or Canada.",
+              eligibilityNote: "This job requires current US or Canadian residence.",
               location: "US or Canada",
             },
             rejection: {
@@ -657,6 +658,7 @@ describe("verifyStructuredAtsPosting", () => {
     });
     expect(result?.employerPageLocation).toEqual({
       quote: "Candidates must reside in the US or Canada.",
+      eligibilityNote: "This job requires current US or Canadian residence.",
       location: "US or Canada",
       pageUrl: baseLivePosting.observedUrl,
     });
@@ -720,6 +722,17 @@ describe("verifyStructuredAtsPosting", () => {
         eligibilityConflictPolicy,
         requestedListing: baseRequestedListing,
         livePosting: baseLivePosting,
+      });
+    }
+    for (const call of seen) {
+      const data = JSON.parse(call.user) as {
+        person: { candidateEligibility: unknown };
+        requestedListing: { eligibilityConflictPolicy: string };
+      };
+      expect(data.person.candidateEligibility).toMatchObject({
+        residence: { country: syntheticProfile.currentCountry },
+        ...syntheticProfile.workEligibility,
+        eligibilityConflictBehavior: data.requestedListing.eligibilityConflictPolicy,
       });
     }
     const [askOnce, alwaysApply, skip] = seen;

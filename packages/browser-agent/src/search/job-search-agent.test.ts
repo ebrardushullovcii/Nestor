@@ -6677,6 +6677,21 @@ test("pre-writer verification mode removes contradictory discovery copy, carries
     startingUrls: [requestedUrl],
   });
 
+  for (const policy of ["skip", "ask_once", "always_apply"] as const) {
+    const { system } = createJobSearchPrompts({
+      ...verifyConfig,
+      requestedListing: {
+        ...verifyConfig.requestedListing!,
+        eligibilityConflictPolicy: policy,
+      },
+    });
+    expect(system).toContain(`"eligibilityConflictBehavior":"${policy}"`);
+    expect(system).toContain('"residence":{');
+    expect(system).toContain("Kosovo is in Europe and EMEA");
+    expect(system).toContain(
+      policy === "skip" ? "Under skip, use 'place'" : "Do NOT reject with category 'place'",
+    );
+  }
   const prompts = createJobSearchPrompts(verifyConfig);
   expect(prompts.system).not.toContain(
     "Read the supplied address without judging fit",

@@ -9,12 +9,13 @@ import type { JobStore } from "@nestor/db/job-store";
 export function recordEmployerPageLocation(
   store: Pick<JobStore, "recordEmployerPageLocation">,
   jobId: number,
-  { pageUrl, quote, location }: EmployerPageLocationEvidence,
+  { pageUrl, quote, location, eligibilityNote }: EmployerPageLocationEvidence,
 ): void {
   const url = new URL(pageUrl);
   store.recordEmployerPageLocation(jobId, {
     pageUrl: url.origin + url.pathname,
     quote,
+    ...(eligibilityNote?.trim() ? { eligibilityNote: eligibilityNote.trim() } : {}),
     ...(location?.trim() ? { location: location.trim() } : {}),
   });
 }

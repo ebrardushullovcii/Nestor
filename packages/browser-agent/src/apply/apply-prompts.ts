@@ -1,3 +1,4 @@
+import { candidateEligibility, COUNTRY_SCOPE_GUIDANCE } from "../search/candidate-eligibility";
 import { BrowserAgentPermissionsSchema } from "@nestor/contracts";
 import {
   buildSharedEligibilityGuidance,
@@ -9,6 +10,7 @@ import {
  * fact. Only the person can say what omissions mean.
  */
 const PERSONAL_CLAIM_RULES = [
+  "Legal, criminal-history, background-check, security-clearance and compliance declarations: reuse a saved answer only if its time window and legal scope cover the question and imply the answer. Check offenses, pleas, jurisdictions and exceptions. Consent to a background check is separate. No unspent/pending convictions says nothing about convictions or pleas in the last 10 years or ever. Ask once if required and unsettled.",
   `Any Yes/No about the person's own history, legal status, obligations, relationships or health is a factual claim, and "No" asserts it as much as "Yes": non-compete or conflict of interest, relatives or friends at the employer, prior termination, criminal record, health or disability. Use Profile (including standingFacts), the original resume or confirmed answers. When the person defines a scope, use their rule for omissions only within that scope. Follow their answer where given, otherwise ask once when required and leave it blank when optional.`,
   `Self-identification (gender, race/ethnicity, veteran, disability) comes only from confirmed saved answers; Profile has no such fields, and "No" (not a veteran, no disability) is a factual claim. Without a saved answer choose the offered decline or prefer-not-to-say option when the question is required, and leave it blank when optional.`,
   "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier. When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency (convert between currencies like EUR and USD rather than keeping the same number under a different currency symbol) consistent, and explain the conversion clearly in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.",
@@ -220,6 +222,9 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
     `Current local time: ${localTime}${timeZone ? ` (${timeZone})` : ""}; UTC: ${now.toISOString()}.`,
     !config.receiptOnly
       ? 'A required personal choice needs an answer from the person, their facts or their enabled permissions. A language missing from spokenLanguages has unknown proficiency: ask, never decline for it. "None" and "No knowledge" assert a level just as "Fluent" does. A required Yes/No about recording an interview, or one checkbox bundling recording or an AI notetaker with privacy consent, needs its own recording decision (a saved answer, else ask once), separate from optional checkboxes, AI screening, privacy terms and authority to submit; privacy and terms settings never cover the recording. Declining is a choice too. Reuse a matching answer within its scope. If unknown, leave the field unselected and ask once via forPerson before submitting.'
+      : null,
+    !config.receiptOnly && config.sources.profile
+      ? `Candidate eligibility: ${JSON.stringify(candidateEligibility(config.sources.profile, config.authority.eligibilityConflictPolicy ?? "skip"))}. ${COUNTRY_SCOPE_GUIDANCE}`
       : null,
     !config.receiptOnly ? PERSONAL_CLAIM_RULES : null,
     !config.receiptOnly ? dataRetentionRule(config) : null,

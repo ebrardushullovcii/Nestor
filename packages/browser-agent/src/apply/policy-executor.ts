@@ -758,11 +758,7 @@ export async function executeApplyProposal(
             "Attachment";
           uploadedAttachment = {
             documentId: document.id,
-            ...(document.kind === "resume"
-              ? {
-                  savedSha256: createHash("sha256").update(bytes).digest("hex"),
-                }
-              : {}),
+            savedSha256: createHash("sha256").update(bytes).digest("hex"),
             fileName: document.fileName,
             label: document.label,
             controlLabel: targetLabel,
@@ -892,9 +888,7 @@ export async function executeApplyProposal(
         kind: "attached",
         attachment: {
           documentId: document.id,
-          ...(document.kind === "resume"
-            ? { savedSha256: createHash("sha256").update(bytes).digest("hex") }
-            : {}),
+          savedSha256: createHash("sha256").update(bytes).digest("hex"),
           fileName: document.fileName,
           label: document.label,
           controlLabel: questionPrompt(control),

@@ -268,6 +268,8 @@ export type JobSighting = z.infer<typeof JobSightingSchema>;
 export const EmployerPageLocationEvidenceSchema = z.object({
   pageUrl: z.string(),
   quote: z.string().min(1),
+  /** Personal comparison kept separate from the employer's exact words. */
+  eligibilityNote: z.string().trim().min(1).optional(),
   /** Optional concise normalized location label (e.g. "Remote, United Kingdom"). */
   location: z.string().min(1).optional(),
 });

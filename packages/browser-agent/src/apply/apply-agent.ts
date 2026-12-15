@@ -422,6 +422,10 @@ async function runApplyAgentPrivate(
     return state;
   };
   const attemptedAttachments = new Map<string, TrackedAttemptedAttachment>();
+  const awaitingConfirmation = new Map<
+    TrackedAttemptedAttachment["entry"],
+    () => void
+  >();
   const fieldOwners = new Map<
     string,
     {
@@ -795,6 +799,19 @@ async function runApplyAgentPrivate(
           }
         : {}),
     });
+    for (const [key, { entry }] of attemptedAttachments) {
+      const confirm = awaitingConfirmation.get(entry);
+      const retained = reviewAttachments.get(key);
+      if (
+        confirm &&
+        retained &&
+        retained.documentId === entry.documentId &&
+        retained.savedSha256 === entry.savedSha256
+      ) {
+        confirm();
+        awaitingConfirmation.delete(entry);
+      }
+    }
   };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
     at: entry.at,
@@ -3467,6 +3484,7 @@ async function runApplyAgentPrivate(
           ...(entryOrigin ? { origin: entryOrigin } : {}),
         };
         attachments.push(entry);
+        awaitingConfirmation.set(entry, timingRecord.trackUpload());
         const screen = screenKey(before);
         const dropzoneTarget =
           !control && "ref" in proposal
@@ -6080,6 +6098,35 @@ async function runApplyAgentPrivate(
     const ownBrowserHandoff = pauses.some(
       (pause) => pause.blocker?.code === "browser_blocked",
     );
+    // A multipart upload can settle while the model writes its final answer.
+    // Refresh the live form once at handoff, including finishWhenReady. This
+    // records evidence only and never changes the model's finish decision.
+    if (
+      !ownBrowserHandoff &&
+      !sendOutcome &&
+      (outcome === "paused" ||
+        outcome === "awaiting_your_review" ||
+        outcome === "prepared" ||
+        outcome === "ready_to_send") &&
+      page &&
+      !auxiliaryTab(page) &&
+      [...attemptedAttachments.values()].some(
+        ({ entry, auxiliaryTabId }) =>
+          !auxiliaryTabId && awaitingConfirmation.has(entry),
+      )
+    ) {
+      try {
+        await readPage();
+      } catch (error) {
+        signal.throwIfAborted();
+        traceEvent("apply_finish_read_failed", {
+          stage: "upload_receipt",
+          error: traceSafe(
+            describeBrowserError(error, "Could not refresh upload evidence."),
+          ),
+        });
+      }
+    }
     const useAuxiliaryHandoff = Boolean(
       ownBrowserHandoff &&
       handoffAuxiliaryTabSnapshot &&

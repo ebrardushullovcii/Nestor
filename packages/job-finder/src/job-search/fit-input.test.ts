@@ -66,7 +66,11 @@ test("location reasoning changes only the scoring suffix, even with dated answer
     ...context,
     savedAnswers: [{ question: "US permit?", answer: "Yes", savedAt: 1234 }],
   });
-  expect(LISTING_FIT_SCORER_VERSION).toBe(27);
+  expect(LISTING_FIT_SCORER_VERSION).toBe(28);
+  expect(fitContextFingerprint({
+    ...context,
+    eligibilityConflictBehavior: "always_apply",
+  })).toBe(fitContextFingerprint(context));
   expect(dated.scoringFingerprint).toBe(`${prefix}:${LISTING_FIT_SCORER_VERSION}`);
   expect(dated.fingerprint).not.toBe(fitContextFingerprint(context));
 });
@@ -91,7 +95,7 @@ test("profile timeZone invalidates fit context when added or changed, and stays 
   ).not.toBe(fitContextFingerprint(withTimeZone));
 });
 
-test.each([21, 23, 24, 25, 26])("v%i keeps cached fits on upgrade", (version) => {
+test.each([21, 23, 24, 25, 26, 27])("v%i keeps cached fits on upgrade", (version) => {
   const withTimeZone: JobSearchContext = {
     ...context,
     profile: { ...profile, timeZone: "CET (UTC+1)" },

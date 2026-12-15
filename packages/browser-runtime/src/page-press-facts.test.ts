@@ -552,6 +552,19 @@ const SNOWPLOW_TP2 = JSON.stringify({
 
 test.each([
   {
+    name: "first-party page views",
+    page: "https://jobs.example.test/openings/41",
+    beacons: [
+      ["https://jobs.example.test/pageview", ""],
+      ["https://jobs.example.test/v1/page-views/", "{}"],
+      ["https://jobs.example.test/events", '{"event":"page_view","path":"/jobs/41"}'],
+    ],
+    submit: [
+      "https://jobs.example.test/pageview/applications",
+      '{"event":"page_view","path":"/jobs/41","answers":["Yes"]}',
+    ],
+  },
+  {
     name: "Wellfound Easy Apply",
     page: "https://wellfound.com/jobs/123-engineer",
     beacons: [

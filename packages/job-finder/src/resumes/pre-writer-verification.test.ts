@@ -798,6 +798,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
       tailoringMode: "balanced",
       readsByUrl: {
         "https://replica.test/jobs/71": {
+          employerPageLocation: {
+            pageUrl: "https://replica.test/jobs/71",
+            quote: "Candidates need the right to work in Poland.",
+            eligibilityNote: "Polish work authorization is required. Your profile lists Kosovo only.",
+          },
           description:
             "Remote in Poland. Candidates need the right to work in Poland. Build TypeScript services.",
         },
@@ -842,6 +847,8 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(readFor(71)).toContain(
       "chose to be asked once, during Apply, about any location, residence, work-permit/authorization, or spoken/written language requirement",
     );
+    expect(env.store.getJob(askOnceId)?.facts.employerPageLocation?.eligibilityNote)
+      .toBe("Polish work authorization is required. Your profile lists Kosovo only.");
     expect(readFor(71)).toContain(keepsConflict);
     expect(readFor(71)).not.toContain(reportsConflict);
     // Closed postings, waitlists, duplicates and cooldowns still stop.
@@ -1345,10 +1352,10 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(read52?.siteInstructions.join("\n")).toContain(
       '"kind":"eligibility"',
     );
-    // Apply asks the one question itself, so its pre-writer read under
-    // ask_once still reports the conflict instead of keeping it.
+    // The verifier gets the actual setting. Even if it reports the conflict
+    // directly, Apply still turns that verdict into the one question.
     expect(read52?.siteInstructions.join("\n")).toContain(
-      "category 'place' if the live/open posting or employer page states an explicit country",
+      "chose to be asked once, during Apply",
     );
 
     // Eligible live page wrote 1 resume; ineligible live page made 0 resume_writer calls.
@@ -3839,7 +3846,11 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const databasePath = path.join(dir, "jobs.sqlite");
     const employer = "https://employer.example.test/live/42";
-    const restricted = { quote: "Philippines", pageUrl: employer };
+    const restricted = {
+      quote: "Philippines",
+      pageUrl: employer,
+      eligibilityNote: "You live outside the Philippines, where this employer hires.",
+    };
     const original = makeJob(42, {
       location: "Anywhere",
       facts: { listingCardText: "Senior TypeScript Engineer — Anywhere" },

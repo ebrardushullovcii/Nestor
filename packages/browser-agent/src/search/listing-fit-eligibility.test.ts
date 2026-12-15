@@ -187,6 +187,12 @@ test.each(["compatible", "review", "blocked"] as const)(
           }),
       },
     });
+    if (status === "blocked") {
+      expect(fit.eligibility).toMatchObject({
+        assessment: "blocked",
+        explanation: "The model's own overall reason.",
+      });
+    }
     expect(fit).toMatchObject({
       score: 92,
       summary: "The model's own overall reason.",
@@ -237,6 +243,7 @@ test("fit gets explicit residence and saved country-list rules, without changing
         description: "Offered country choices: Albania, Serbia and Montenegro.",
       },
     ],
+    eligibilityConflictBehavior: "always_apply",
     countryOptionFallbacks: [rule],
     goals: { targetRoles: [], locations: [] },
   });
@@ -258,6 +265,13 @@ test("fit gets explicit residence and saved country-list rules, without changing
   expect(data.person.workEligibility.authorizedWorkCountries).toEqual([
     "Kosovo",
   ]);
+  expect(data).toMatchObject({
+    candidateEligibility: {
+      residence: { country: "Kosovo", city: "Pristina" },
+      ...profile.workEligibility,
+      eligibilityConflictBehavior: "always_apply",
+    },
+  });
   expect(data.countryOptionFallbacks).toEqual([rule]);
   expect(messages[0].content).toContain("Neither choice offered is a conflict");
   expect(messages[0].content).toContain(
@@ -803,6 +817,7 @@ test("different fit batches retain the exact context prefix and response schema"
   expect(prefixes[0]).toBe(prefixes[1]);
   expect(Object.keys(JSON.parse(requests[0][0][1].content) as object)).toEqual([
     "person",
+    "candidateEligibility",
     "goals",
     "countryOptionFallbacks",
     "request",
@@ -941,7 +956,7 @@ test.each(["advertised window", "provider rejection"])(
       profile,
       jobs,
       // Leave room for the prompt and either listing, but not both together.
-      contextWindowTokens: limit === "advertised window" ? 10_500 : 64_000,
+      contextWindowTokens: limit === "advertised window" ? 11_000 : 64_000,
       goals: { targetRoles: [], locations: [] },
       client: {
         chatWithTools: (messages) => {

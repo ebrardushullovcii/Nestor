@@ -5,6 +5,12 @@ import {
   candidateZoneOffsets,
 } from "../shared-eligibility";
 import type { AgentConfig } from "../types";
+import {
+  candidateEligibility,
+  COUNTRY_SCOPE_GUIDANCE,
+  PRE_WRITER_AVAILABILITY,
+  preWriterConflictRule,
+} from "./candidate-eligibility";
 import { workEligibilityForModel } from "./listing-fit-person";
 
 export const LISTING_INDEX_GUIDANCE =
@@ -80,6 +86,14 @@ function canonicalizeValue(
 export function wherePersonCanWork(config: AgentConfig) {
   const profile = config.userProfile;
   return {
+    ...(config.requestedListing?.verifyEligibility
+      ? {
+          candidateEligibility: candidateEligibility(
+            profile,
+            config.requestedListing.eligibilityConflictPolicy ?? "skip",
+          ),
+        }
+      : {}),
     location: profile.currentLocation,
     currentCity: profile.currentCity,
     currentRegion: profile.currentRegion,
@@ -224,7 +238,10 @@ export function createJobSearchPrompts(
           "Confirm live open status and hard eligibility directly on the employer's own live posting. Keep the requested listing identity separate from the page you land on. Do NOT stop on a third-party job board or aggregator page just because a description is visible there: follow the Apply or employer posting link to the employer's live posting whenever the current page is a job board or leaves hiring-country, physical-residence, or work-authorization scope unconfirmed. Check the posting's header, location metadata (including multi-location lists), URL/country labels, full description, explicit required spoken/written languages, and any visible application-entry eligibility or cooldown notices — not only the prose body. Preserve this vacancy's own full text, live employer location, and any real direct application URL shown (never record a login, account, error, or blog/article URL as applicationUrl or canonicalUrl; leave applicationUrl null when no direct employer apply URL exists). Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone.",
           LISTING_INDEX_GUIDANCE,
           PUBLICATION_DATE_GUIDANCE,
-          "For hard unavailability or ineligibility, report it via save_jobs_from_data with its requested URL (or the followed employer URL together with requestedListingMatch: { same: true, reason: '...' }), the facts known from the card or live page, and rejection: { category, reason } (or via extract_jobs rejected). If following the listing or Apply link opens a different role, record that with requestedListingMatch: { same: false, reason: '...' }. Choose the category truthfully: use 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; use 'place' when the posting is live/open but states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate; use 'not_a_listing' for a waitlist, closed intake, or talent pool not accepting active applications; use 'person_exclusion' when (1) recorded prior sends or send-ledger history confirm this exact posting or requisition was already submitted (matching posting/apply/authoritative submission URL or requisition ID — reject immediately without extra navigation; if only employer and a generic title match on different URLs, verify on the live posting whether it is the same requisition before rejecting, and do not reject a distinct open requisition unless an employer cooldown or application cap excludes it), (2) an active employer cooldown, re-application waiting period, or multi-role application cap applies given recorded company history and today's UTC date, or (3) the posting states an explicit required spoken/written language (such as fluent/C1 German or native French) at a level above the candidate's recorded proficiency in spokenLanguages or savedAnswers (a language they have not listed is unknown, never a rejection; never reject solely because a posting is written in another language when no language requirement excludes them); use 'unreadable' when the live posting cannot be loaded or verified. NEVER use category 'closed' for a live/open posting that only excludes the candidate by location, residence, or work authorization — always use category 'place' so it is preserved truthfully as region-ineligible rather than closed. Do not reject for ordinary role fit, skill gaps, salary, or preferences. If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable or ineligible vacancy.",
+          "Use save_jobs_from_data with the requested URL or the followed employer URL and requestedListingMatch: { same: true, reason: '...' }. For a different vacancy use requestedListingMatch: { same: false, reason: '...' }. Report hard exclusions via rejection: { category, reason } or extract_jobs rejected. Include fullPostingText: false if only card text is available. Finish with needsPerson: false for unavailable vacancies.",
+          PRE_WRITER_AVAILABILITY,
+          COUNTRY_SCOPE_GUIDANCE,
+          preWriterConflictRule(config.requestedListing.eligibilityConflictPolicy),
           `Where the person lives, may work, speaks languages, and would move (including any confirmed saved work-authorization answers and country-list fallbacks): ${JSON.stringify(wherePersonCanWork(config))}.`,
           buildSharedEligibilityGuidance(),
           describeBrowserPermissions(config),

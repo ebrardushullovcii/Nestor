@@ -12,6 +12,7 @@ import {
   filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
   resolveSendResume,
+  reviewWithVerifiedUploads,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
 
@@ -39,6 +40,40 @@ function makeArtifact(
 }
 
 describe("verified-upload-receipts", () => {
+  it("keeps only verified uploads for this posting and never substitutes another version", () => {
+    const origin = "https://careers.replica.test";
+    const pageUrl = origin + "/jobs/319/apply";
+    const card = ApplicationReviewCardSchema.parse({
+      siteLabel: "Replica",
+      pageUrl,
+      answers: [],
+      attachments: [],
+      preparedAt: "2026-12-05T10:00:00.000Z",
+    });
+    const file = {
+      origin,
+      pageUrl,
+      label: "Resume",
+      field: "Resume",
+      fileName: "resume.pdf",
+      documentId: "document_resume_selected",
+      savedSha256: SHA_A,
+    };
+    expect(reviewWithVerifiedUploads(card, [
+      { ...file, pageUrl: origin + "/jobs/320/apply" },
+      { ...file, origin: "https://other.replica.test" },
+      { ...file, savedSha256: undefined },
+    ])).toBe(card);
+    const settled = reviewWithVerifiedUploads(card, [file, file])!;
+    expect(settled.attachments).toHaveLength(1);
+    expect(reviewWithVerifiedUploads(settled, [
+      { ...file, documentId: "document_resume_older", savedSha256: SHA_B },
+    ])).toBe(settled);
+    expect(filterInvalidatedReviewAttachments(settled, [{
+      origin, pageUrl, field: file.field, fileName: file.fileName, reason: "removed",
+    }])?.attachments).toEqual([]);
+  });
+
   it("binds the preflight to the uploaded format and the approval to its version", () => {
     const earlier = makeArtifact("resume_319_1", "resume.pdf", SHA_A);
     const selected = {
