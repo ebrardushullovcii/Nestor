@@ -439,6 +439,12 @@ function toBlocker(
       url: result.finalUrl,
     };
   }
+  // An eligibility choice alone is a Needs-you card built from
+  // `eligibilityConflictConfirmation`, not a step on the open page. Stamping
+  // it as a manual on-page step pinned its tab against waiting-form
+  // reclamation and raised a "needs a human" banner over a page that held
+  // nothing for the person to do there.
+  if (result.eligibilityConflictConfirmation) return null;
   if (result.outcome === "paused") {
     return {
       code: "requires_manual_review",

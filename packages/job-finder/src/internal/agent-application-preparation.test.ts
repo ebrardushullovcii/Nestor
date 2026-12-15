@@ -1009,6 +1009,87 @@ describe("agent application preparation seam", () => {
     expect(result.blocker).toBeNull();
   });
 
+  test("an eligibility choice alone is a Needs-you card, never an on-page manual step", async () => {
+    // Live Batch 2 (#718): the run paused only for the eligibility choice,
+    // with no forPerson. The record carried a manual-review blocker, so the
+    // waiting tab was never reclaimed and the browser said it needed a human.
+    const conflict = {
+      kind: "work_authorization" as const,
+      requirement: "Must hold the right to work in Sweden.",
+      applicantFact: "No Swedish work permit on the profile.",
+    };
+    const result = await runAgentApplicationPreparation({
+      session: session("Apply for the role. Do you have the right to work?"),
+      executionInput: executionInput(),
+      llmClient: {
+        chatWithTools: () =>
+          Promise.resolve({
+            toolCalls: [
+              {
+                id: "ask_eligibility",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason:
+                      "The posting requires Swedish work authorization; the form accepts an honest No.",
+                    eligibilityConflictConfirmation: conflict,
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+      startedAt: "2026-09-14T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-09-14T10:05:00.000Z"),
+    });
+
+    expect(result).toMatchObject({ eligibilityConflictConfirmation: conflict });
+    expect(result.state).toBe("paused");
+    expect(result.questions).toHaveLength(0);
+    expect(result.blocker).toBeNull();
+    expect(result.nextActionLabel).toBe("Confirm in Needs you");
+  });
+
+  test("an eligibility choice beside a missing fact keeps the question blocker", async () => {
+    const result = await runAgentApplicationPreparation({
+      session: session("Apply for the role. Do you have the right to work?"),
+      executionInput: executionInput(),
+      llmClient: {
+        chatWithTools: () =>
+          Promise.resolve({
+            toolCalls: [
+              {
+                id: "ask_both",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason: "Needs the eligibility choice and a notice period.",
+                    eligibilityConflictConfirmation: {
+                      kind: "residence",
+                      requirement: "Must live in Sweden.",
+                      applicantFact: "Lives in Manchester.",
+                    },
+                    needsPerson: true,
+                    forPerson: ["What is your notice period?"],
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+      startedAt: "2026-09-14T10:00:00.000Z",
+      siteLabel: "the careers site",
+      now: () => new Date("2026-09-14T10:05:00.000Z"),
+    });
+
+    expect(result.state).toBe("paused");
+    expect(result.questions).toHaveLength(1);
+    expect(result.blocker?.code).toBe("missing_candidate_answer");
+  });
+
   test("an assistant stall is a failed attempt to retry, not a request for the person", async () => {
     const result = await runAgentApplicationPreparation({
       session: session(),

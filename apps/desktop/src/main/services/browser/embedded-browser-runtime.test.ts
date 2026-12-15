@@ -1727,3 +1727,129 @@ test("question-only missing_candidate_answer pauses remain reclaimable while liv
     expect.any(Function),
   );
 });
+
+test("an eligibility-only pause stays reclaimable and only a waiting page raises the needs-a-human banner", async () => {
+  let registeredReclaimer:
+    | ((owner: string, canDiscard: () => boolean) => Promise<boolean>)
+    | null = null;
+  const hibernate = vi.fn(
+    (_source: string, _owner: string, canDiscard: () => boolean) =>
+      Promise.resolve(canDiscard()),
+  );
+  const base = {
+    outcome: null,
+    questions: [],
+    checkpoints: [],
+    replay: { lastUrl: null, steps: [] },
+    submittedAt: null,
+    visualEvidence: [],
+    visualObservationSets: [],
+    visualCheckpoints: [],
+    executionTimings: [],
+  };
+  const manualReview = {
+    code: "requires_manual_review",
+    summary: "Job Finder could not finish this application.",
+    detail: "The model call dropped.",
+    questionIds: [],
+    sourceDebugEvidenceRefIds: [],
+    url: null,
+  };
+  const executeApplicationFlow = vi
+    .fn()
+    // Live Batch 2 (#718): paused only for the eligibility choice card.
+    .mockResolvedValueOnce({
+      ...base,
+      state: "paused",
+      blocker: null,
+      summary: "Confirm applying despite eligibility requirement",
+      detail: "Requires Swedish work authorization.",
+    })
+    // A failed run is ours to retry; its tab is closing.
+    .mockResolvedValueOnce({
+      ...base,
+      state: "failed",
+      blocker: manualReview,
+      summary: "Job Finder could not finish this application",
+      detail: "The model call dropped.",
+    })
+    // A real on-page step still asks for the person.
+    .mockResolvedValueOnce({
+      ...base,
+      state: "paused",
+      blocker: { ...manualReview, summary: "Solve the hCaptcha" },
+      summary: "Paused for CAPTCHA",
+      detail: "Paused for CAPTCHA",
+    });
+  const requestAttention = vi.fn();
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      executeApplicationFlow: executeApplicationFlow as never,
+      hibernateApplicationPageBinding: hibernate as never,
+    },
+    {
+      setApplicationTabsClosedHandler: vi.fn(),
+      setPreparedFormReclaimer: vi.fn(
+        (fn: (owner: string, canDiscard: () => boolean) => Promise<boolean>) => {
+          registeredReclaimer = fn;
+        },
+      ),
+      runAutomation: vi.fn(
+        async (
+          _label: string,
+          _signal: AbortSignal | undefined,
+          work: (
+            signal: AbortSignal,
+            updateActivity: (label: string) => void,
+            claimPage: (page: unknown) => void,
+            claimedTabs: () => Promise<string[]>,
+          ) => Promise<unknown>,
+        ) =>
+          await work(
+            new AbortController().signal,
+            vi.fn(),
+            vi.fn(),
+            () => Promise.resolve(["tab-1"]),
+          ),
+      ),
+      setApplicationTabLabel: vi.fn(),
+      markFinishedTabs: vi.fn(),
+      markPreparedForm: vi.fn(() => true),
+      requestAttention,
+      getState: () => ({ phase: "ready", tabs: [] }),
+    } as unknown as EmbeddedBrowser,
+  );
+
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "app_eligibility_pause",
+    restorableByRefill: true,
+    job: { title: "Engineer", company: "Viking", location: "Stockholm" },
+  } as never);
+  expect(requestAttention).not.toHaveBeenCalled();
+  expect(registeredReclaimer).not.toBeNull();
+  expect(
+    await registeredReclaimer!("app_eligibility_pause", () => true),
+  ).toBe(true);
+
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "app_failed",
+    restorableByRefill: true,
+    job: { title: "Engineer", company: "Dropped", location: "Remote" },
+  } as never);
+  expect(requestAttention).not.toHaveBeenCalled();
+
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "app_captcha",
+    restorableByRefill: true,
+    job: { title: "Engineer", company: "Crosslake", location: "Remote" },
+  } as never);
+  expect(requestAttention).toHaveBeenCalledOnce();
+  expect(requestAttention).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "challenge",
+      detail: "Solve the hCaptcha",
+    }),
+    "tab-1",
+  );
+});

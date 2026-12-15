@@ -14,6 +14,7 @@ import {
   ApplyExecutionResultSchema,
   CandidateProfileSchema,
   DiscoveryRunResultSchema,
+  eligibilityConflictConfirmKey,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   ResumeDraftSectionSchema,
   serializeApplicationAuthorityDecisionPolicyForDigest,
@@ -106,6 +107,13 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["saveSendObservation"],
   employerPageLocation: undefined as
     | { pageUrl: string; quote: string; location?: string }
+    | undefined,
+  eligibilityConflictConfirmation: undefined as
+    | {
+        kind: "work_authorization" | "residence" | "language" | "other";
+        requirement: string;
+        applicantFact: string;
+      }
     | undefined,
   siteQuotaReached: undefined as
     | {
@@ -255,6 +263,12 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
             : {}),
           ...(preparation.siteQuotaReached
             ? { siteQuotaReached: preparation.siteQuotaReached }
+            : {}),
+          ...(preparation.eligibilityConflictConfirmation
+            ? {
+                eligibilityConflictConfirmation:
+                  preparation.eligibilityConflictConfirmation,
+              }
             : {}),
           settledQuestionIds: preparation.settledQuestionIds,
           ...(preparation.postSendClearedFieldKeys.length
@@ -1693,6 +1707,7 @@ afterEach(async () => {
   preparation.handoffEntryUrl = undefined;
   preparation.employerPageLocation = undefined;
   preparation.siteQuotaReached = undefined;
+  preparation.eligibilityConflictConfirmation = undefined;
   preparation.employerPacings = [];
   preparation.siteQuotaCooldowns = [];
   preparation.blockersByListing.clear();
@@ -15318,6 +15333,54 @@ it("canReclaimWaitingPage blocks reclamation on post-send verification, uncertai
     ),
   ).toBe(true);
   expect(readyCall.canReclaimWaitingPage?.(readyResult)).toBe(false);
+});
+
+it("an eligibility choice alone parks in Needs you as a choice card and its waiting tab stays reclaimable", async () => {
+  // Live Batch 2 (#718): a run paused only for the eligibility choice. Its
+  // tab must count as recoverable waiting work, not a live site step, and
+  // no on-page access task may appear for it.
+  const f = await setup(1);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  preparation.notReadyToSend = true;
+  preparation.answers = [
+    {
+      question: "Full name",
+      answer: "Alex Synthetic",
+      source: "your profile",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  preparation.eligibilityConflictConfirmation = {
+    kind: "work_authorization",
+    requirement: "Must hold the right to work in Sweden.",
+    applicantFact: "No Swedish work permit on the profile.",
+  };
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const call = f.execute.mock.calls[0]![1];
+  const row = f.applications.forJobs(f.ids)[0]!;
+  const pausedResult = ApplyExecutionResultSchema.parse({
+    ...ready(),
+    state: "paused",
+    summary: "Confirm applying despite eligibility requirement",
+    nextActionLabel: "Confirm in Needs you",
+    blocker: null,
+  });
+  f.releases.shift()!(pausedResult);
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
+  );
+  expect(
+    f.applications.needsYou.waitsOn(
+      row.id,
+      eligibilityConflictConfirmKey(row.id),
+    ),
+  ).toBe(true);
+  expect(f.applications.needsYou.accessForApplication(row.id)).toEqual([]);
+  expect(call.canReclaimWaitingPage?.(pausedResult)).toBe(true);
 });
 
 it("allows reclaiming question-only missing_candidate_answer pauses and closes own-browser and settled non-waiting uncertain tabs immediately", async () => {

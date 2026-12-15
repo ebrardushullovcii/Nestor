@@ -336,6 +336,10 @@ export function withEmbeddedBrowserActivity(
     tabId?: string | null,
     siteLabel?: string,
   ): ApplyExecutionResult => {
+    // Only a page left waiting on the person asks for them. A failed run's
+    // blocker (a stuck form, a dropped model call) is ours to retry, and its
+    // tab is closing; a banner saying the page needs a human misreports it.
+    if (WAITING_PAGE_ENDS.has(result.state)) return result;
     const code = result.blocker?.code;
     if (code === "site_login_required")
       browser.requestAttention(
