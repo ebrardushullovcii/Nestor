@@ -336,4 +336,80 @@ describe("undo_change single-step completion and receipt recovery", () => {
       "Old headline",
     );
   });
+
+  it("undoes the latest reversible change in one step when receiptId is omitted", async () => {
+    const { context } = harness();
+    const currentHeadline = (await context.ports.readPersonalState()).profile
+      .headline;
+    const receipts: AssistantChangeReceipt[] = [
+      AssistantChangeReceiptSchema.parse({
+        id: "receipt_older",
+        conversationId: "conversation_1",
+        target: "profile",
+        summary: "Earlier edit.",
+        status: "applied",
+        createdAt: "2026-10-01T09:00:00.000Z",
+        fieldLabels: ["Headline"],
+        entries: [],
+      }),
+      AssistantChangeReceiptSchema.parse({
+        id: "receipt_newest",
+        conversationId: "conversation_1",
+        target: "profile",
+        summary: "Updated headline.",
+        status: "applied",
+        createdAt: "2026-10-01T10:00:00.000Z",
+        fieldLabels: ["Headline"],
+        entries: [
+          {
+            kind: "set",
+            path: ["profile", "headline"],
+            label: "Headline",
+            before: "Original headline",
+            after: currentHeadline,
+          },
+        ],
+      }),
+    ];
+    context.session.getReceipt = (id: string) =>
+      Promise.resolve(receipts.find((entry) => entry.id === id) ?? null);
+    context.session.listReceipts = () => Promise.resolve([...receipts]);
+    context.session.saveReceipt = (next: AssistantChangeReceipt) => {
+      const index = receipts.findIndex((entry) => entry.id === next.id);
+      if (index >= 0) receipts[index] = next;
+      else receipts.push(next);
+      return Promise.resolve();
+    };
+
+    const sink = {
+      parts: [],
+      activity: [],
+      touched: [],
+      endTurn: null as { reason: string } | null,
+    };
+    const conversationTool = toConversationTool(undoChangeTool, context, sink);
+    const done = await conversationTool.execute(
+      JSON.stringify({ complete: true }),
+      { step: 0, signal: context.session.signal },
+    );
+    if (done.kind !== "finish")
+      throw new Error(
+        "Expected undo_change({ complete: true }) without receiptId to finish",
+      );
+    expect(done.finish.reason).toContain('Undid "Updated headline"');
+    expect((await context.ports.readPersonalState()).profile.headline).toBe(
+      "Original headline",
+    );
+
+    // Repeating with no applied receipts left fails cleanly without looping.
+    receipts.splice(0, receipts.length);
+    const none = await conversationTool.execute(JSON.stringify({}), {
+      step: 1,
+      signal: context.session.signal,
+    });
+    expect(none).toMatchObject({ kind: "ok", status: "failed" });
+    if (none.kind === "ok") {
+      expect(none.content).toContain("no earlier undoable change");
+    }
+  });
 });

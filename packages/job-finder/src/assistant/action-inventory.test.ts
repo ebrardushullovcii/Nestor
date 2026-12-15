@@ -620,4 +620,69 @@ describe("assistant action inventory", () => {
     }
     expect(grouped.has("load_tools")).toBe(true);
   });
+
+  it("compacts host-managed profile command schemas so step-2 tool expansion stays lean", () => {
+    const reject = () => Promise.reject(new Error("Catalog only"));
+    const commands = [
+      ...assistantCommandTools(JOB_COMMANDS, reject, {
+        group: (name) =>
+          name === "get_settings" || name === "patch_settings"
+            ? "settings"
+            : name in PROFILE_COMMANDS
+              ? "profile"
+              : "jobs",
+      }),
+      ...assistantCommandTools(RESUME_COMMANDS, reject, { group: "resume" }),
+      ...assistantCommandTools(TRACKER_COMMANDS, reject, { group: "tracking" }),
+      ...assistantCommandTools(APPLICATION_COMMANDS, reject, {
+        group: "applications",
+      }),
+      ...needsCommands,
+    ];
+    const tokenCount = (tools: ReturnType<typeof buildAssistantToolCatalog>) =>
+      Math.ceil(
+        JSON.stringify(
+          tools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          })),
+        ).length / 3.6,
+      );
+    const flat = buildAssistantToolCatalog({
+      commands,
+      mode: "flat",
+      browserAvailable: true,
+    });
+    const byName = new Map(flat.map((tool) => [tool.name, tool]));
+    for (const name of [
+      "patch_profile",
+      "patch_profile_goals",
+      "remove_profile_record",
+      "set_work_permissions",
+    ]) {
+      const props = byName.get(name)!.parameters.properties;
+      expect(props, name).not.toHaveProperty("expected");
+      expect(props, name).not.toHaveProperty("expectedLists");
+    }
+    expect(
+      byName.get("commit_profile_edits")!.parameters.properties,
+    ).not.toHaveProperty("expectedRecords");
+    expect(tokenCount([byName.get("patch_profile")!])).toBeLessThan(1_500);
+    expect(tokenCount([byName.get("remove_profile_record")!])).toBeLessThan(
+      250,
+    );
+    expect(tokenCount([byName.get("commit_profile_edits")!])).toBeLessThan(
+      3_500,
+    );
+    // Home + edit_profile + patch_profile previously spiked to ~9,835 tokens.
+    const stepTwo = buildAssistantToolCatalog({
+      commands,
+      mode: "grouped",
+      browserAvailable: true,
+      screen: "home",
+      loadedToolNames: ["edit_profile", "patch_profile"],
+    });
+    expect(tokenCount(stepTwo)).toBeLessThan(7_600);
+  });
 });

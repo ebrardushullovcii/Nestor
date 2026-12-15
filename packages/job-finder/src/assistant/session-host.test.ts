@@ -154,6 +154,7 @@ describe("assistant session host", () => {
       budgetOverrideTokens?: number;
       seed?: ReturnType<typeof createSeed>;
       modelHandle?: AssistantModelHandle;
+      watchIntervalMs?: number;
     } = {},
   ) {
     const harness = createProfileServiceHarness(
@@ -175,7 +176,7 @@ describe("assistant session host", () => {
       publish: (event) => events.push(event),
       budgetOverrideTokens: options.budgetOverrideTokens ?? null,
       stallAfterMs: 60_000,
-      watchIntervalMs: 50,
+      watchIntervalMs: options.watchIntervalMs ?? 50,
       log: () => undefined,
     });
     hosts.push(host);
@@ -2231,5 +2232,277 @@ describe("assistant session host", () => {
     expect(pinned?.match(/Mentioned in message/gu)).toHaveLength(1);
     expect(pinned).toContain("Recent reversible changes");
     expect(pinned).toContain("Change the headline");
+  });
+
+  it("shows reversible receiptId directly in context so 'Undo that' completes in one model call without load_tools", async () => {
+    let seenContext = "";
+    let calls = 0;
+    let offeredTools: string[] = [];
+    const { host, harness } = setup({
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: (messages, tools) => {
+            calls += 1;
+            const lastUser = messages.filter((m) => m.role === "user").at(-1)!
+              .content;
+            if (calls === 1) {
+              return Promise.resolve({
+                toolCalls: [
+                  {
+                    id: "call_edit",
+                    type: "function" as const,
+                    function: {
+                      name: "edit_profile",
+                      arguments: JSON.stringify({
+                        summary: "Update headline",
+                        mode: "apply",
+                        complete: true,
+                        operations: [
+                          {
+                            operation: "replace_identity_fields",
+                            value: { headline: "Temporary headline" },
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              });
+            }
+            seenContext = lastUser;
+            offeredTools = tools.map((t) => t.function.name);
+            const match =
+              /Reversible changes \(undo_change receiptId, newest first\): ([^\s(]+)/u.exec(
+                lastUser,
+              );
+            return Promise.resolve({
+              toolCalls: [
+                {
+                  id: "call_undo",
+                  type: "function" as const,
+                  function: {
+                    name: "undo_change",
+                    arguments: JSON.stringify({
+                      receiptId: match?.[1],
+                      complete: true,
+                    }),
+                  },
+                },
+              ],
+            });
+          },
+        }),
+      },
+    });
+    const original = (await harness.service.read()).profile.headline;
+    const first = await sendAndWait(
+      host,
+      "Change my headline to Temporary headline",
+      context({ screen: "home" }),
+    );
+    expect((await harness.service.read()).profile.headline).toBe(
+      "Temporary headline",
+    );
+    expect(calls).toBe(1);
+
+    const second = await sendAndWait(
+      host,
+      "Undo that",
+      context({ screen: "home" }),
+      first.conversationId,
+    );
+    expect(calls).toBe(2);
+    expect(offeredTools).toContain("undo_change");
+    expect(offeredTools).not.toContain("edit_profile");
+    expect(seenContext).toContain("Reversible changes (undo_change receiptId");
+    expect((await harness.service.read()).profile.headline).toBe(original);
+    const view = await host.readConversation({
+      conversationId: second.conversationId,
+    });
+    expect(reply(view.messages).parts[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("Undid") as unknown,
+    });
+  });
+
+  it("tracks an apply_batch watch with live activity, deduplicated milestone notice, restart recovery, and one completion summary", async () => {
+    const jobIds = [101, 102, 103, 104];
+    const states: Record<number, string> = {
+      101: "submitted",
+      102: "running",
+      103: "queued",
+      104: "queued",
+    };
+    const stoppedIds: number[] = [];
+    const continuations: string[] = [];
+    const { host, repository, harness, ports } = setup({
+      watchIntervalMs: 60_000,
+      modelHandle: {
+        ...createScriptedAssistantModelHandle(),
+        createModel: () => ({
+          chatWithTools: (messages) => {
+            const last = messages.filter((m) => m.role === "user").at(-1)!
+              .content;
+            if (last.includes("[Job Finder, not the person]")) {
+              continuations.push(last);
+              return Promise.resolve({
+                content: "Batch finished: 2 sent, 2 ready to send.",
+              });
+            }
+            return Promise.resolve({ content: "Started the batch." });
+          },
+        }),
+      },
+    });
+    const baseRead = ports.readCommand;
+    ports.readCommand = ((name: string, input: unknown) => {
+      if (name === "applications_for_jobs") {
+        const requested = (input as { jobIds: number[] }).jobIds;
+        return Promise.resolve(
+          requested.map((jobId, index) => ({
+            id: 500 + index,
+            jobId,
+            title: `Engineer ${jobId}`,
+            company: `Co ${jobId}`,
+            location: "Remote",
+            state: states[jobId],
+            receiptCheckPending: false,
+            attempt: 1,
+            mode: "autonomous_submit",
+            queuedAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:01:00.000Z",
+            submittedAt: null,
+            error: null,
+          })),
+        );
+      }
+      return baseRead(name as never, input as never);
+    }) as typeof ports.readCommand;
+    ports.executeAction = vi.fn((actionId: string, input: unknown) => {
+      if (actionId === "stop-application") {
+        stoppedIds.push((input as { id: number }).id);
+      }
+      return Promise.resolve(true);
+    });
+
+    const sent = await sendAndWait(host, "Apply to top 4");
+    const batchSetId = "result_set_bulk_4";
+    await repository.upsertResultSet({
+      id: batchSetId,
+      conversationId: sent.conversationId,
+      kind: "jobs",
+      label: "Apply batch (4 jobs)",
+      itemIds: jobIds.map(String),
+      source: "tool_query",
+      coverage: null,
+      pageItems: [],
+      pageUrl: null,
+      createdAt: "2026-12-15T10:00:00.000Z",
+    });
+    await (
+      host as unknown as {
+        watch: (input: {
+          conversationId: string;
+          run: { kind: "apply_batch"; id: string; jobIds: string[] };
+          note: string;
+          sourceMessageId: string | null;
+          turnId: string;
+        }) => Promise<void>;
+      }
+    ).watch({
+      conversationId: sent.conversationId,
+      run: {
+        kind: "apply_batch",
+        id: batchSetId,
+        jobIds: jobIds.map(String),
+      },
+      note: "The filtered Apply batch the person started",
+      sourceMessageId: sent.message.id,
+      turnId: sent.turnId ?? "turn_1",
+    });
+
+    // 1/4 settled -> liveActivity visible in readConversation, no milestone spam.
+    await host.checkWatches();
+    const duringEarly = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(duringEarly.activity).toMatchObject({
+      toolName: "watch_run",
+      label: expect.stringContaining("1/4 settled") as unknown,
+    });
+
+    // 2/4 settled -> halfway milestone notice posted once even across repeated polls.
+    states[102] = "ready";
+    await host.checkWatches();
+    await host.checkWatches();
+    const duringHalf = await host.readConversation({
+      conversationId: sent.conversationId,
+    });
+    const milestoneNotices = duringHalf.messages.filter((m) =>
+      m.parts.some(
+        (part) =>
+          part.type === "notice" &&
+          part.kind === "continued" &&
+          part.text.includes("Apply batch progress (2/4 settled)"),
+      ),
+    );
+    expect(milestoneNotices).toHaveLength(1);
+    expect(continuations).toHaveLength(0);
+
+    // Recover after restart restores the batch jobIds from its persisted result set.
+    await host.shutdown();
+    const restarted = new AssistantSessionHost({
+      repository,
+      service: harness.service,
+      ports,
+      watchIntervalMs: 60_000,
+      resolveModel: () => ({
+        kind: "ready",
+        handle: {
+          ...createScriptedAssistantModelHandle(),
+          createModel: () => ({
+            chatWithTools: (messages) => {
+              const last = messages.filter((m) => m.role === "user").at(-1)!
+                .content;
+              continuations.push(last);
+              return Promise.resolve({
+                content: "Batch finished: 2 sent, 2 ready to send.",
+              });
+            },
+          }),
+        },
+      }),
+      publish: () => undefined,
+      log: () => undefined,
+    });
+    hosts.push(restarted);
+    await restarted.recover();
+
+    // Finish remaining 2 jobs -> ONE completion continuation turn, activity cleared.
+    states[103] = "submitted";
+    states[104] = "ready";
+    await restarted.checkWatches();
+    await waitFor(
+      () => restarted.readConversation({ conversationId: sent.conversationId }),
+      (view) =>
+        view.activeTurn === null &&
+        view.messages.some((m) =>
+          m.parts.some(
+            (part) =>
+              part.type === "text" &&
+              part.text.includes("Batch finished: 2 sent, 2 ready to send."),
+          ),
+        ),
+    );
+    expect(continuations).toHaveLength(1);
+    expect(continuations[0]).toContain(
+      "Apply batch finished (4 jobs): 2 sent, 2 ready to send.",
+    );
+    const settledView = await restarted.readConversation({
+      conversationId: sent.conversationId,
+    });
+    expect(settledView.activity).toBeNull();
+    expect(stoppedIds).toEqual([]);
   });
 });

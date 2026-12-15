@@ -2150,5 +2150,164 @@ describe("probe_job_sources and batch_manage_job_sources", () => {
     expect(ASSISTANT_SYSTEM_PROMPT).toContain(
       "do not probe or recommend external public URLs on your own",
     );
+    expect(ASSISTANT_SYSTEM_PROMPT).toContain("readFreshUnsaved");
+  });
+
+  it("distinguishes fresh open unsaved listings from stale and expired postings in probe_job_sources", async () => {
+    const now = "2026-12-15T12:00:00.000Z";
+    const { context } = researchContext();
+    context.session.now = () => now;
+    context.ports.readCommand = vi.fn((name: string) =>
+      Promise.resolve(
+        name === "saved_jobs_by_url"
+          ? [{ url: "https://jobs.lever.co/freshco/already-saved", id: 99 }]
+          : { rows: [], nextCursor: null },
+      ),
+    ) as AssistantHostPorts["readCommand"];
+
+    const leverFeedUrl = "https://jobs.lever.co/freshco";
+    const htmlBoardUrl = "https://careers.mixed.test/jobs";
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const href =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (href.includes("api.lever.co/v0/postings/freshco")) {
+        return Promise.resolve(
+          jsonResponse([
+            {
+              id: "old-1",
+              text: "Legacy Backend Role",
+              hostedUrl: `${leverFeedUrl}/old-1`,
+              categories: { location: "Remote" },
+              createdAt: Date.parse("2026-05-01T00:00:00.000Z"),
+            },
+            {
+              id: "already-saved",
+              text: "Saved Fresh Role",
+              hostedUrl: `${leverFeedUrl}/already-saved`,
+              categories: { location: "Remote" },
+              createdAt: Date.parse("2026-12-13T00:00:00.000Z"),
+            },
+            {
+              id: "fresh-older",
+              text: "Staff TypeScript Engineer",
+              hostedUrl: `${leverFeedUrl}/fresh-older`,
+              categories: { location: "Remote EU" },
+              createdAt: Date.parse("2026-12-01T00:00:00.000Z"),
+            },
+            {
+              id: "fresh-newest",
+              text: "AI Systems Engineer",
+              hostedUrl: `${leverFeedUrl}/fresh-newest`,
+              categories: { location: "Remote EU" },
+              createdAt: Date.parse("2026-12-14T10:00:00.000Z"),
+            },
+            {
+              id: "undated",
+              text: "General Application",
+              hostedUrl: `${leverFeedUrl}/undated`,
+              categories: { location: "Remote" },
+            },
+          ]),
+        );
+      }
+      return Promise.resolve(
+        htmlResponse(
+          `<script type="application/ld+json">${JSON.stringify([
+            {
+              "@type": "JobPosting",
+              title: "Expired Role",
+              url: "https://careers.mixed.test/jobs/expired",
+              datePosted: "2026-12-01",
+              validThrough: "2026-12-10",
+            },
+            {
+              "@type": "JobPosting",
+              title: "Seven Month Old Role",
+              url: "https://careers.mixed.test/jobs/stale",
+              datePosted: "2026-05-10",
+            },
+            {
+              "@type": "JobPosting",
+              title: "Fresh Page Role",
+              url: "https://careers.mixed.test/jobs/fresh",
+              datePosted: "2026-12-12",
+            },
+          ])}</script>`,
+        ),
+      );
+    });
+
+    const probe = await probeJobSourcesTool.execute(
+      { urls: [leverFeedUrl, htmlBoardUrl] },
+      context,
+    );
+    expect(probe.summary).toContain("4 posted <=30d");
+    expect(probe.summary).toContain("2 older >30d");
+    expect(probe.summary).toContain("1 expired");
+
+    const data = probe.data as {
+      boards: {
+        url: string;
+        evidence: string;
+        activeFeedVerified?: boolean;
+        sampleJobCount: number;
+        freshness: {
+          windowDays: number;
+          recent7d: number;
+          recent30d: number;
+          olderThan30d: number;
+          expired: number;
+          undated: number;
+          unsavedRecent30d: number;
+          newestPostedAt: string | null;
+          oldestPostedAt: string | null;
+        };
+        readFreshUnsaved?: { handle: string; cursor: number; limit: number };
+      }[];
+    };
+
+    expect(data.boards[0]).toMatchObject({
+      url: leverFeedUrl,
+      evidence: "feed",
+      activeFeedVerified: true,
+      sampleJobCount: 5,
+      freshness: {
+        windowDays: 30,
+        recent7d: 2,
+        recent30d: 3,
+        olderThan30d: 1,
+        expired: 0,
+        undated: 1,
+        unsavedRecent30d: 2,
+      },
+    });
+    // readFreshUnsaved returns only fresh (<=30d) unsaved rows, newest first.
+    const freshRows = (
+      await readResultTool.execute(data.boards[0]!.readFreshUnsaved!, context)
+    ).data as { items: { url: string; title: string }[] };
+    expect(freshRows.items.map((row) => row.title)).toEqual([
+      "AI Systems Engineer",
+      "Staff TypeScript Engineer",
+    ]);
+
+    expect(data.boards[1]).toMatchObject({
+      url: htmlBoardUrl,
+      evidence: "page",
+      sampleJobCount: 3,
+      freshness: {
+        windowDays: 30,
+        recent7d: 1,
+        recent30d: 1,
+        olderThan30d: 1,
+        expired: 1,
+        undated: 0,
+        unsavedRecent30d: 1,
+      },
+    });
+    expect(data.boards[1]?.activeFeedVerified).toBeUndefined();
   });
 });

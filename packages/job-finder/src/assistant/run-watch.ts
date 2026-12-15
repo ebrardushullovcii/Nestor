@@ -5,6 +5,7 @@ import type {
 } from "@nestor/contracts";
 import type { AssistantHostPorts } from "./ports";
 import type { AssistantToolContext, AssistantToolResult } from "./tool-kit";
+
 export interface RunStatus {
   jobIds?: string[];
   done: boolean;
@@ -12,8 +13,38 @@ export interface RunStatus {
   details: unknown;
   pendingHandoffKey?: string;
   resultKey?: string;
+  /** Compact single-line live status shown while running without posting chat spam. */
+  liveActivity?: string;
+  /** Deduplicated milestone notice posted directly to chat while a large batch runs. */
+  milestone?: { key: string; text: string };
 }
-/** Follow only the store row this conversation started, never all workspace runs. */
+
+function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralWord}`;
+}
+
+function formatBreakdown(parts: readonly (readonly [number, string])[]): string {
+  return parts
+    .filter(([count]) => count > 0)
+    .map(([count, label]) => `${count} ${label}`)
+    .join(", ");
+}
+
+async function readApplicationsByJobIds(
+  ports: AssistantHostPorts,
+  jobIds: readonly number[],
+): Promise<ApplicationRow[]> {
+  const rows: ApplicationRow[] = [];
+  for (let offset = 0; offset < jobIds.length; offset += 200) {
+    const chunk = await ports.readCommand("applications_for_jobs", {
+      jobIds: jobIds.slice(offset, offset + 200),
+    });
+    rows.push(...chunk);
+  }
+  return rows;
+}
+
+/** Follow only the store row(s) this conversation started, never all workspace runs. */
 export async function readRunStatus(
   ports: AssistantHostPorts,
   run: AssistantRunRef,
@@ -21,9 +52,42 @@ export async function readRunStatus(
   if (run.kind === "discovery") {
     const status = await ports.readCommand("search_status", {});
     const search = status.search;
+    const running =
+      Boolean(search) && search!.id === run.id && search!.state === "running";
+    if (running && search) {
+      const doneSites = search.sourcesDone ?? 0;
+      const totalSites = search.sourcesTotal ?? 0;
+      const added = search.added ?? 0;
+      const liveActivity =
+        totalSites > 0
+          ? `Searching job sites: ${doneSites}/${totalSites} checked${added > 0 ? ` · ${added} new found` : ""}`
+          : "Searching job sites…";
+      const milestone =
+        totalSites >= 6 && doneSites >= Math.ceil(totalSites / 2) && doneSites < totalSites
+          ? {
+              key: "search_half",
+              text: `Search progress: ${doneSites} of ${totalSites} sites checked (${plural(added, "new job")} found so far).`,
+            }
+          : undefined;
+      return {
+        done: false,
+        summary: `Search running (${doneSites}/${totalSites} sites).`,
+        details: status,
+        liveActivity,
+        ...(milestone ? { milestone } : {}),
+      };
+    }
+    const doneSites = search?.sourcesDone ?? 0;
+    const totalSites = search?.sourcesTotal ?? 0;
+    const added = search?.added ?? 0;
+    const summary = search
+      ? totalSites > 0
+        ? `Search ${search.state}: ${doneSites} of ${totalSites} sites checked, ${plural(added, "new job")} found.`
+        : `Search ${search.state}.`
+      : "The search ended.";
     return {
-      done: !search || search.id !== run.id || search.state !== "running",
-      summary: search ? `Search ${search.state}.` : "The search ended.",
+      done: true,
+      summary,
       details: status,
     };
   }
@@ -35,6 +99,221 @@ export async function readRunStatus(
         ? `Site check: ${site.health}.`
         : "The site is no longer saved.",
       details: site,
+    };
+  }
+  if (run.kind === "apply_batch") {
+    const numericIds = [
+      ...new Set(
+        run.jobIds
+          .map(Number)
+          .filter((id) => Number.isSafeInteger(id) && id > 0),
+      ),
+    ];
+    if (numericIds.length === 0) {
+      return {
+        done: true,
+        summary: "Apply batch has no tracked applications.",
+        details: null,
+      };
+    }
+    const rows = await readApplicationsByJobIds(ports, numericIds);
+    const total = rows.length;
+    if (total === 0) {
+      return {
+        done: true,
+        summary: "The tracked applications in this batch are no longer recorded.",
+        details: { batchId: run.id, total: 0 },
+      };
+    }
+    let active = 0;
+    let submitted = 0;
+    let ready = 0;
+    let needsYou = 0;
+    let failed = 0;
+    let stopped = 0;
+    let skipped = 0;
+    let uncertain = 0;
+    for (const row of rows) {
+      if (
+        ["queued", "running", "submitting"].includes(row.state) ||
+        awaitingReceipt(row)
+      ) {
+        active += 1;
+      } else if (row.state === "submitted") submitted += 1;
+      else if (row.state === "ready") ready += 1;
+      else if (row.state === "needs_you") needsYou += 1;
+      else if (row.state === "failed") failed += 1;
+      else if (row.state === "stopped") stopped += 1;
+      else if (row.state === "skipped") skipped += 1;
+      else if (row.state === "uncertain") uncertain += 1;
+    }
+    const settled = total - active;
+    const breakdown = formatBreakdown([
+      [submitted, "sent"],
+      [ready, "ready to send"],
+      [needsYou, "waiting on you"],
+      [failed, "failed"],
+      [uncertain, "uncertain"],
+      [skipped, "skipped"],
+      [stopped, "stopped"],
+    ]);
+    const counts = {
+      total,
+      active,
+      settled,
+      submitted,
+      ready,
+      needsYou,
+      failed,
+      stopped,
+      skipped,
+      uncertain,
+    };
+    const attention = rows
+      .filter(
+        (row) =>
+          ["needs_you", "failed", "ready"].includes(row.state) ||
+          (row.state === "uncertain" && !awaitingReceipt(row)),
+      )
+      .slice(0, 25)
+      .map((row) => ({
+        applicationId: row.id,
+        jobId: row.jobId,
+        title: row.title,
+        company: row.company,
+        state: row.state,
+        ...(row.error ? { error: row.error } : {}),
+      }));
+    if (active > 0) {
+      const liveActivity = `Applying (${settled}/${total} settled${breakdown ? `: ${breakdown}` : ""}; ${active} running)`;
+      let milestone: RunStatus["milestone"];
+      if (needsYou > 0) {
+        const bucket = needsYou === 1 ? "first" : needsYou >= 3 ? "3plus" : "2";
+        milestone = {
+          key: `batch_needs_you:${bucket}`,
+          text: `Apply batch update (${settled}/${total} settled): ${breakdown}; ${active} still running. Check Needs you for steps waiting on you.`,
+        };
+      } else if (total >= 20 && settled >= 10) {
+        const stepBucket = Math.floor(settled / 10) * 10;
+        milestone = {
+          key: `batch_step:${stepBucket}`,
+          text: `Apply batch progress (${settled}/${total} settled): ${breakdown}; ${active} still running.`,
+        };
+      } else if (total >= 4 && settled >= Math.ceil(total / 2)) {
+        milestone = {
+          key: "batch_half",
+          text: `Apply batch progress (${settled}/${total} settled): ${breakdown}; ${active} still running.`,
+        };
+      }
+      return {
+        done: false,
+        jobIds: numericIds.map(String),
+        summary: liveActivity,
+        details: { batchId: run.id, counts, attention },
+        liveActivity,
+        ...(milestone ? { milestone } : {}),
+      };
+    }
+    return {
+      done: true,
+      jobIds: numericIds.map(String),
+      summary: `Apply batch finished (${plural(total, "job")}): ${breakdown || "all settled"}.`,
+      details: { batchId: run.id, counts, attention },
+    };
+  }
+  if (run.kind === "apply_queue") {
+    const numericIds = [
+      ...new Set(
+        run.jobIds
+          .map(Number)
+          .filter((id) => Number.isSafeInteger(id) && id > 0),
+      ),
+    ];
+    if (numericIds.length === 0) {
+      return {
+        done: true,
+        summary: "No resumes left waiting in this batch.",
+        details: null,
+      };
+    }
+    const readyToApplyJobIds: number[] = [];
+    const needsApprovalJobIds: number[] = [];
+    const failedJobs: { jobId: number; title: string; company: string; error: string | null }[] = [];
+    let writing = 0;
+    for (let offset = 0; offset < numericIds.length; offset += 20) {
+      const batch = await Promise.all(
+        numericIds.slice(offset, offset + 20).map((jobId) =>
+          ports
+            .readCommand("get_resume", { jobId })
+            .catch(() => null),
+        ),
+      );
+      for (const entry of batch) {
+        if (!entry?.resume) continue;
+        const { job, resume } = entry;
+        if (resume.state === "queued" || resume.state === "writing") {
+          writing += 1;
+        } else if (resume.state === "ready") {
+          if (resume.level === "aggressive" && !resume.approvedAt) {
+            needsApprovalJobIds.push(job.id);
+          } else {
+            readyToApplyJobIds.push(job.id);
+          }
+        } else if (resume.state === "failed") {
+          failedJobs.push({
+            jobId: job.id,
+            title: job.title,
+            company: job.company,
+            error: resume.error ?? null,
+          });
+        }
+      }
+    }
+    const total = numericIds.length;
+    const finished = total - writing;
+    if (writing > 0) {
+      const liveActivity = `Preparing resumes (${finished}/${total} ready; ${writing} writing)`;
+      const milestone =
+        total >= 4 && finished >= Math.ceil(total / 2)
+          ? {
+              key: "resume_half",
+              text: `Resume prep progress (${finished}/${total} finished): ${readyToApplyJobIds.length} ready for Apply${failedJobs.length ? `, ${failedJobs.length} failed` : ""}; ${writing} still writing.`,
+            }
+          : undefined;
+      return {
+        done: false,
+        jobIds: numericIds.map(String),
+        summary: liveActivity,
+        details: {
+          kind: "resume_prep",
+          batchId: run.id,
+          total,
+          writing,
+          readyToApplyCount: readyToApplyJobIds.length,
+          needsApprovalCount: needsApprovalJobIds.length,
+          failedCount: failedJobs.length,
+        },
+        liveActivity,
+        ...(milestone ? { milestone } : {}),
+      };
+    }
+    const breakdown = formatBreakdown([
+      [readyToApplyJobIds.length, "ready for Apply"],
+      [needsApprovalJobIds.length, "Aggressive awaiting your approval in Shortlisted"],
+      [failedJobs.length, "failed"],
+    ]);
+    return {
+      done: true,
+      jobIds: numericIds.map(String),
+      summary: `Resumes finished writing (${plural(total, "job")}): ${breakdown || "none ready"}.`,
+      details: {
+        kind: "resume_prep",
+        batchId: run.id,
+        total,
+        readyToApplyJobIds,
+        needsApprovalJobIds,
+        failedJobs: failedJobs.slice(0, 20),
+      },
     };
   }
   const value = await ports.readCommand("get_application_details", {
@@ -53,6 +332,7 @@ export async function readRunStatus(
     return {
       done: false,
       summary: `${row.title} at ${row.company}: waiting for the automatic receipt check${row.receiptCheckAt ? " at " + row.receiptCheckAt : ""}.`,
+      liveActivity: `${row.title} at ${row.company}: waiting for receipt check`,
       jobIds: [String(row.jobId)],
       details: value,
     };
@@ -75,12 +355,19 @@ export async function readRunStatus(
     return {
       done: false,
       summary: `${row.title} at ${row.company}: Apply has yet to check the page.`,
+      liveActivity: `${row.title} at ${row.company}: checking page`,
       jobIds: [String(row.jobId)],
       details: { ...value, needs },
     };
   const resultKey = `${row.attempt}:${row.state}:${row.updatedAt}`;
+  const activeSingle = ["queued", "running", "submitting"].includes(row.state);
   return {
-    done: !["queued", "running", "submitting"].includes(row.state),
+    done: !activeSingle,
+    ...(activeSingle
+      ? {
+          liveActivity: `${row.title} at ${row.company}: ${row.state.replaceAll("_", " ")}`,
+        }
+      : {}),
     summary: `${row.title} at ${row.company}: ${waiting ? "waiting on the person" : row.state.replaceAll("_", " ")}.${needs.length ? " " + needs.map((need) => need.prompt).join("; ") : ""}${row.state === "uncertain" ? " Check the site; do not send again." : ""}`,
     jobIds: [String(row.jobId)],
     details: { ...value, needs, ...(row.state === "uncertain" ? { recovery: "Check the site and ask the person to record the outcome. Do not send again or change sending settings.", sendPermission: "blocked_until_person_checks_outcome" } : {}) },
@@ -98,6 +385,10 @@ function awaitingReceipt(row: ApplicationRow): boolean {
 }
 
 type WatchingSession = Pick<AssistantToolContext["session"], "watchRun">;
+type BatchWatchingSession = Pick<
+  AssistantToolContext["session"],
+  "watchRun" | "createResultSet"
+>;
 
 /**
  * A search the chat started is followed like any other run it starts
@@ -158,4 +449,76 @@ export async function followApplications(
     followed.push(application.id);
   }
   return followed;
+}
+
+/**
+ * Tracks a multi-job Apply batch (including filtered bulk selections) as ONE
+ * durable watch backed by a persisted result set, emitting concise progress
+ * milestones and one completion summary directly in chat without user polling.
+ */
+export async function followApplicationBatch(input: {
+  jobIds: readonly number[];
+  session: BatchWatchingSession;
+  what: string;
+  label?: string;
+  follow?: boolean;
+}): Promise<{ batchId: string; trackedJobCount: number } | null> {
+  const uniqueIds = [
+    ...new Set(
+      input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0),
+    ),
+  ];
+  if (uniqueIds.length === 0) return null;
+  const itemIds = uniqueIds.map(String);
+  const resultSet = await input.session.createResultSet({
+    kind: "jobs",
+    label: input.label ?? `Apply batch (${plural(uniqueIds.length, "job")})`,
+    itemIds,
+    source: "tool_query",
+  });
+  await input.session.watchRun(
+    {
+      kind: "apply_batch",
+      id: resultSet.id,
+      jobIds: itemIds,
+    },
+    input.what,
+    input.follow ? { follow: true } : undefined,
+  );
+  return { batchId: resultSet.id, trackedJobCount: uniqueIds.length };
+}
+
+/**
+ * Tracks shortlisted jobs whose resumes are currently writing for an authorized
+ * Apply request so the conversation continues automatically once resumes finish.
+ */
+export async function followResumePrepBatch(input: {
+  jobIds: readonly number[];
+  session: BatchWatchingSession;
+  what: string;
+  label?: string;
+}): Promise<{ batchId: string; trackedJobCount: number } | null> {
+  const uniqueIds = [
+    ...new Set(
+      input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0),
+    ),
+  ];
+  if (uniqueIds.length === 0) return null;
+  const itemIds = uniqueIds.map(String);
+  const resultSet = await input.session.createResultSet({
+    kind: "jobs",
+    label:
+      input.label ?? `Resume prep for Apply (${plural(uniqueIds.length, "job")})`,
+    itemIds,
+    source: "tool_query",
+  });
+  await input.session.watchRun(
+    {
+      kind: "apply_queue",
+      id: resultSet.id,
+      jobIds: itemIds,
+    },
+    input.what,
+  );
+  return { batchId: resultSet.id, trackedJobCount: uniqueIds.length };
 }

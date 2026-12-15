@@ -20,7 +20,7 @@ export const recommendJobSourcesTool = defineTool({
   group: "jobs",
   effect: "read",
   description:
-    "Show job sites for the person to compare and select without adding them. Summarize the search, give public HTTP(S) job-page URLs, labels, reasons and regions, and include a linked example only when observed, with its posted date when the page shows one. Prefer fresh, relevant openings outside saved jobs. Explain overlap and uncertainty. Showing the card does not verify sites or openings. The person can check selected boards with Compare openings, ask about specific postings, and save them to Found separately from adding sites.",
+    "Show job sites for the person to compare and select without adding them. Summarize the search, give public HTTP(S) job-page URLs, labels, reasons (stating where the evidence came from — direct ATS feed vs careers page vs browser check — and fresh <=30d open count vs total raw listings when observed) and regions, and include a linked example only when observed, with its posted date when the page shows one. Prefer fresh (<=30d), open, relevant openings outside saved jobs (from probe_job_sources readFreshUnsaved); never cite a >30d or expired posting as active hiring. Explain overlap, staleness and uncertainty plainly. Showing the card does not verify sites or openings. The person can compare openings, save specific postings to Found, or optionally add/undo selected sites.",
   input,
   parameters: assistantToolParameters(input),
   label: () => "Showing recommended job sites",

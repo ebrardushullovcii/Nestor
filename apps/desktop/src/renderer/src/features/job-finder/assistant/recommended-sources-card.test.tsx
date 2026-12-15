@@ -431,3 +431,73 @@ it("keeps board choices, completed checks and pending saves with their own recom
   );
   expect(screen.getByText("View saved")).toBeDefined();
 });
+
+it("flags stale example postings older than 30 days on the recommendation card", async () => {
+  const staleMessage = AssistantMessageSchema.parse({
+    id: "m_stale",
+    conversationId: "c",
+    role: "assistant",
+    origin: "sidebar",
+    createdAt: "2026-12-15T12:00:00.000Z",
+    parts: [
+      {
+        type: "recommended_sources",
+        summary: "Checked candidate boards",
+        sources: [
+          {
+            label: "StaleCo",
+            url: "https://boards.greenhouse.io/staleco",
+            reason: "Direct Greenhouse feed; 0 posted <=30d of 57 total.",
+            example: {
+              title: "Staff Engineer",
+              url: "https://boards.greenhouse.io/staleco/jobs/1",
+              location: "Remote",
+              posted: "7 months ago",
+            },
+          },
+          {
+            label: "FreshCo",
+            url: "https://jobs.ashbyhq.com/freshco",
+            reason: "Direct Ashby feed; 8 posted <=30d of 12 total.",
+            example: {
+              title: "AI Engineer",
+              url: "https://jobs.ashbyhq.com/freshco/2",
+              location: "Remote EU",
+              posted: "2 days ago",
+            },
+          },
+        ],
+      },
+    ],
+  });
+  Object.assign(window, {
+    nestor: {
+      assistant: { saveCardReview: vi.fn().mockResolvedValue(undefined) },
+      jobs: {
+        run: vi.fn((name: string, input: { urls?: string[] }) =>
+          Promise.resolve(
+            name === "match_recommended_sites"
+              ? input.urls!.map((url) => ({ url, identity: url, saved: null }))
+              : [],
+          ),
+        ),
+        onChange: () => () => undefined,
+      },
+    },
+  });
+  render(
+    <AssistantMessageParts
+      actions={{
+        onUndo: vi.fn(),
+        onAnswer: vi.fn(),
+        onResolveProposal: vi.fn(),
+        onOpenRoute: vi.fn(),
+      }}
+      message={staleMessage}
+    />,
+  );
+  await screen.findByText("Add 2 sites");
+  const badges = document.querySelectorAll("[data-example-stale]");
+  expect(badges).toHaveLength(1);
+  expect(badges[0]?.textContent).toBe("Older than 30d");
+});

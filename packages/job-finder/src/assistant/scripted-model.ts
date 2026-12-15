@@ -34,7 +34,7 @@ function shortlist(ids: readonly number[]): AgentLoopToolCall {
 }
 
 function stripContext(text: string): string {
-  return text.replace(/<context>[\s\S]*?<\/context>/gu, "").trim();
+  return text.replace(/<context>[\s\S]*?(?:<\/context>|$)/gu, "").trim();
 }
 
 function lastPersonText(messages: readonly AgentLoopMessage[]): string {

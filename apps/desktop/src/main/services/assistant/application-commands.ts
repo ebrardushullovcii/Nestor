@@ -11,6 +11,8 @@ import {
   assistantCommandTools,
   decideUnderGrants,
   followApplications,
+  followApplicationBatch,
+  followResumePrepBatch,
   AssistantToolError,
   type AssistantToolContext,
 } from "@nestor/job-finder";
@@ -61,7 +63,10 @@ export function assistantApplicationCommands() {
     if (tool.name === "apply_to_jobs")
       return {
         ...tool,
-        async execute(input: unknown, { session }: AssistantToolContext) {
+        async execute(
+          input: unknown,
+          { ports, session }: AssistantToolContext,
+        ) {
           const { selection } = ApplyJobsInputSchema.parse(input);
           // A filter expanded into ids is still a bulk choice: it must not
           // bring back a job Apply left unsent as already applied.
@@ -104,29 +109,111 @@ export function assistantApplicationCommands() {
               result.notReady += next.notReady;
             }
           }
-          // Jobs the person named are followed in this chat: a step only
-          // they can take, and the site's receipt, come back here as they
-          // happen. A filter-wide batch is read with list_application_work.
+          // Track single/pair named jobs individually for immediate per-job
+          // handoffs and receipts; track multi-job and filtered batches as one
+          // durable batch watch that emits concise milestones and a completion
+          // summary directly in chat without polling.
           const followed: number[] = [];
-          if (!bulk && result.queued > 0) {
-            const picked = [...groups.values()].flat();
+          let batchId: string | null = null;
+          let resumePrepBatchId: string | null = null;
+          let writingResumeCount = 0;
+          const picked = [...groups.values()].flat();
+          const activeRows = [];
+          const activeJobIds = new Set<number>();
+          if (result.queued > 0) {
             for (let offset = 0; offset < picked.length; offset += 200) {
               const rows = await runApplicationCommand(
                 "applications_for_jobs",
                 { jobIds: picked.slice(offset, offset + 200) },
               );
+              for (const row of rows) {
+                if (
+                  ["queued", "running", "submitting"].includes(row.state) ||
+                  (row.state === "uncertain" && row.receiptCheckPending)
+                ) {
+                  activeRows.push(row);
+                  activeJobIds.add(row.jobId);
+                }
+              }
+            }
+            if (!bulk && activeRows.length > 0 && activeRows.length <= 2) {
               followed.push(
                 ...(await followApplications(
-                  rows,
+                  activeRows,
                   session,
                   "The application the person asked for",
                 )),
               );
+            } else if (
+              activeRows.length > 0 &&
+              typeof session.createResultSet === "function"
+            ) {
+              const tracked = await followApplicationBatch({
+                jobIds: activeRows.map((row) => row.jobId),
+                session,
+                what: bulk
+                  ? "The filtered Apply batch the person started"
+                  : "The Apply batch the person started",
+              });
+              batchId = tracked?.batchId ?? null;
             }
           }
+          if (
+            result.notReady > 0 &&
+            typeof session.createResultSet === "function" &&
+            typeof ports?.readCommand === "function"
+          ) {
+            const writingJobIds: number[] = [];
+            const candidates = picked
+              .filter((jobId) => !activeJobIds.has(jobId))
+              .slice(0, 200);
+            for (let offset = 0; offset < candidates.length; offset += 20) {
+              const checks = await Promise.all(
+                candidates.slice(offset, offset + 20).map((jobId) =>
+                  ports
+                    .readCommand("get_resume", { jobId })
+                    .catch(() => null),
+                ),
+              );
+              for (const entry of checks) {
+                if (
+                  entry?.resume &&
+                  (entry.resume.state === "queued" ||
+                    entry.resume.state === "writing") &&
+                  entry.resume.level !== "aggressive"
+                ) {
+                  writingJobIds.push(entry.job.id);
+                }
+              }
+            }
+            if (writingJobIds.length > 0) {
+              const prep = await followResumePrepBatch({
+                jobIds: writingJobIds,
+                session,
+                what: "Resumes finishing for the Apply request the person started",
+              });
+              resumePrepBatchId = prep?.batchId ?? null;
+              writingResumeCount = prep?.trackedJobCount ?? 0;
+            }
+          }
+          const trackingNote = followed.length
+            ? " This chat continues when each one is sent, fails or needs the person, so there is nothing to check until then."
+            : batchId
+              ? " This chat tracks the batch automatically and posts concise progress milestones and a completion summary here, even if you switch screens."
+              : "";
+          const resumePrepNote =
+            resumePrepBatchId && writingResumeCount > 0
+              ? ` ${writingResumeCount} ${writingResumeCount === 1 ? "job is" : "jobs are"} still writing resumes; this chat will automatically continue once ${writingResumeCount === 1 ? "it finishes" : "they finish"} so they can be queued for Apply.`
+              : "";
           return {
-            summary: `Queued ${result.queued} applications; ${result.unchanged} already queued, prepared or sent; ${result.notReady} not ready to apply yet (still writing, failed, or Aggressive drafts awaiting your approval).${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""} Apply runs in the background.${followed.length ? " This chat continues when each one is sent, fails or needs the person, so there is nothing to check until then." : ""}`,
-            data: { ...result, refused: refused.length, followed },
+            summary: `Queued ${result.queued} applications; ${result.unchanged} already queued, prepared or sent; ${result.notReady} not ready to apply yet (still writing, failed, or Aggressive drafts awaiting your approval).${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""} Apply runs in the background.${trackingNote}${resumePrepNote}`,
+            data: {
+              ...result,
+              refused: refused.length,
+              followed,
+              ...(batchId ? { batchId } : {}),
+              ...(resumePrepBatchId ? { resumePrepBatchId } : {}),
+            },
           };
         },
       };
