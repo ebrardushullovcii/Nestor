@@ -16,6 +16,7 @@ class SpeechProcessor extends AudioWorkletProcessor {
 
   constructor(options: {
     processorOptions: {
+      speaker: "me" | "them";
       streaming: boolean;
       chunkSeconds: number;
       waitForPauseMs: number;

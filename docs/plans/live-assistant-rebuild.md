@@ -118,7 +118,7 @@ the new model, and they are still in the untouched legacy files.
 
 ## 5. State flow: main ↔ renderer ↔ popup
 
-- A pinned window reads its own fixed copy through `readPin()`, scoped to its sender. It receives its own focus and opacity state separately, never subscribes to live call events and does not save its contents to disk.
+- A pinned window reads its own notes through `readPins()` and receives individual additions and removals through `onPinChange`. Each request is scoped to its sender. It receives its own focus and opacity state separately, never subscribes to live call events and does not save its contents to disk.
 - The workspace and live popup each call `getState()` once: settings, status, the active session with
   its last 200 lines and 50 turns.
 - Each subscribes before reading state and buffers events until the read completes. Main keeps a subscriber set (by `webContents`, removed on
@@ -255,7 +255,7 @@ before the call ends. Disabling streaming restores the saved command settings.
   `waitForPauseMs` (default 850, 200–30,000), `maxSuggestions` (default 3,
   1–10).
 - `hotkeys`: action → accelerator.
-- `popup`: show on session start, always on top, request content protection for Live Assistant and its popups (on by default, best effort), saved live bounds, and the option to keep pins after a call (off by default).
+- `popup`: show on session start, always on top, request content protection for Live Assistant and its popups (on by default, best effort), saved live bounds, grouping new pins in one window (on by default), and the option to keep pins after a call (off by default).
 
 Live Assistant chooses its own model and effort. Main resolves the selected
 provider’s key from the app vault or the matching environment key. Custom

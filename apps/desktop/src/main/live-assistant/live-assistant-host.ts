@@ -75,12 +75,20 @@ function followCore(parts: HostParts): LiveAssistantHost["endSession"] {
     if (!inCall) parts.hotkeys.release();
     parts.core.reportHotkeyConflicts([...plan.conflicts, ...refused]);
   };
+  const applySettings = (next: LiveAssistantSettings) => {
+    const previous = settings;
+    settings = next;
+    parts.popup.apply(settings.popup);
+    if (
+      previous.popup.hideFromScreenShare !== settings.popup.hideFromScreenShare
+    )
+      parts.broadcast.protect(settings.popup.hideFromScreenShare);
+    if (JSON.stringify(previous.hotkeys) !== JSON.stringify(settings.hotkeys))
+      armHotkeys();
+  };
   const react = (event: LiveAssistantEvent) => {
     if (event.type === "settings") {
-      settings = event.settings;
-      parts.popup.apply(settings.popup);
-      parts.broadcast.protect(settings.popup.hideFromScreenShare);
-      armHotkeys();
+      applySettings(event.settings);
     } else if (
       event.type === "turn" &&
       event.turn.trigger === "screenshot" &&

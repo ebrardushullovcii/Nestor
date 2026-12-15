@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { AudioLines, MessagesSquare } from "lucide-react";
 import { callStatus } from "./call-status";
 import { QuestionMode } from "./question-mode";
@@ -12,6 +12,10 @@ import { CallControls } from "./call-controls";
 import { TranscriptList } from "./transcript-list";
 import { TurnCard } from "./turn-card";
 
+const Answer = memo(TurnCard);
+const Transcript = memo(TranscriptList);
+const Composer = memo(AskBox);
+const Suggestions = memo(SuggestionList);
 const SOURCE = { me: "Microphone", them: "Call audio" } as const;
 
 function Problems(props: { view: LiveViewState; capture: CaptureProblems }) {
@@ -35,7 +39,8 @@ function Problems(props: { view: LiveViewState; capture: CaptureProblems }) {
 }
 
 /** The running call: transcript on one side, answers and the ask box on the other. */
-export function LiveCallView(props: {
+function CallView(props: {
+  visible: boolean;
   view: LiveViewState;
   capture: CaptureProblems;
 }) {
@@ -93,7 +98,7 @@ export function LiveCallView(props: {
               </h2>
             ) : null}
             <div className="min-h-0 flex-1 overflow-y-auto p-4 [overflow-wrap:anywhere]">
-              <TranscriptList
+              <Transcript
                 lines={view.lines}
                 captions={view.captions}
                 empty={
@@ -105,13 +110,17 @@ export function LiveCallView(props: {
             </div>
           </CallReference>
         </section>
-        <AnswerPane view={view} />
+        <AnswerPane turns={view.turns} suggestions={view.suggestions} />
       </div>
     </div>
   );
 }
+// Keep the composer mounted while another tab is open, and catch up on return.
+export const LiveCallView = memo(CallView, (_previous, next) => !next.visible);
 
-function AnswerPane({ view }: { view: LiveViewState }) {
+const AnswerPane = memo(function AnswerPane(
+  view: Pick<LiveViewState, "turns" | "suggestions">,
+) {
   const turns = [...view.turns].reverse();
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -130,19 +139,19 @@ function AnswerPane({ view }: { view: LiveViewState }) {
         ref={list}
         className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-4 [overflow-wrap:anywhere]"
       >
-        <SuggestionList suggestions={view.suggestions} />
+        <Suggestions suggestions={view.suggestions} />
         {!turns.length && !view.suggestions.length ? (
           <p className="text-sm text-foreground-soft">
             Ask a question below or use a screenshot to get an answer.
           </p>
         ) : null}
         {turns.map((turn) => (
-          <TurnCard key={turn.id} turn={turn} />
+          <Answer key={turn.id} turn={turn} />
         ))}
       </div>
       <div className="border-t border-(--surface-panel-border) p-4">
-        <AskBox disabled={false} />
+        <Composer disabled={false} />
       </div>
     </section>
   );
-}
+});

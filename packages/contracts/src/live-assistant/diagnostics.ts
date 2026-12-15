@@ -28,7 +28,9 @@ export type LiveApplicationPacket = { token: string } & (
 );
 
 export interface LiveDiagnosticBridge {
-  testModel(task: LiveModelTask): Promise<{ latencyMs: number }>;
+  testModel(
+    task: LiveModelTask,
+  ): Promise<{ latencyMs: number; firstTextMs: number | null }>;
   cancelAudioTest(): Promise<void>;
   testAudio(input: LiveAudioTest): Promise<{ latencyMs: number; text: string }>;
   listAudioApplications(): Promise<LiveAudioApplication[] | null>;

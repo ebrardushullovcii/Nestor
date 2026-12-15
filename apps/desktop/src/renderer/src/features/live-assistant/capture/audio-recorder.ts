@@ -90,6 +90,7 @@ export function recordChunks(stream: MediaStream, options: RecordingOptions) {
       channelCountMode: "explicit",
       numberOfOutputs: 0,
       processorOptions: {
+        speaker: options.speaker,
         chunkSeconds,
         waitForPauseMs,
         streaming: options.streaming,

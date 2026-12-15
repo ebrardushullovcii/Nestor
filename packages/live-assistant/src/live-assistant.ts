@@ -187,9 +187,11 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       if (audioChanged(settings, next)) audio.stop();
       settings = next;
       if (changedMode) suggestions.clear();
-      routes.rebuild(settings);
+      // Saving a drag must not reopen credentials or probe the speech engine.
+      const popupOnly = patch.popup && Object.keys(patch).length === 1;
+      if (!popupOnly) routes.rebuild(settings);
       services.emit({ type: "settings", settings });
-      services.emit({ type: "status", status: status() });
+      if (!popupOnly) services.emit({ type: "status", status: status() });
       return settings;
     },
     reportHotkeyConflicts(conflicts) {

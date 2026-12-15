@@ -110,7 +110,7 @@ export function CaptureSettings(props: {
           <>
             <TextSetting
               label="Command"
-              hint="Leave blank to use the local default or Hex on Mac. Custom commands receive a WAV file at {audio}."
+              hint="Leave blank to use the local default or detect Hex on macOS and Windows. Custom commands receive a WAV file at {audio}."
               placeholder="Automatic"
               value={engine.command}
               onSave={(command) =>

@@ -71,7 +71,7 @@ function call(questions: LiveAssistantSettingsPatch["questions"]) {
       expect(assistant.getState().lines).toHaveLength(lines),
     );
   };
-  return { assistant, say };
+  return { assistant, say, session };
 }
 
 const texts = (assistant: LiveAssistant) =>
@@ -148,6 +148,26 @@ describe("what happens to their speech", () => {
     expect(texts(assistant)).toEqual([]);
     await say("One more thing.", "them", true);
     expect((await assistant.answerNow()).question).toBe("One more thing.");
+  });
+
+  test("a pause marker cannot evict a queued part of the same question", async () => {
+    const { assistant, session } = call({ mode: "automatic" });
+    for (const text of ["How", "would you", "test it?", ""]) {
+      assistant.receiveAudio({
+        sessionId: session.id,
+        speaker: "them",
+        mimeType: "audio/wav",
+        startedAt: session.startedAt,
+        endedAt: session.startedAt,
+        bytes: new TextEncoder().encode(text),
+        endOfUtterance: !text,
+      });
+    }
+    await vi.waitFor(() =>
+      expect(assistant.getState().turns.map((t) => t.question)).toEqual([
+        "How would you test it?",
+      ]),
+    );
   });
 
   test("manual: nothing is offered; answer now takes what they are still saying", async () => {

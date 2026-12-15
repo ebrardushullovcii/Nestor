@@ -1,5 +1,6 @@
 /** One channel of PCM. Worklet frames are reused by Chromium after each callback. */
 interface SegmentOptions {
+  speaker?: "me" | "them";
   sampleRate: number;
   chunkSeconds: number;
   waitForPauseMs: number;
@@ -47,6 +48,12 @@ export function createSpeechSegmenter(options: SegmentOptions) {
   const splitAfter = limit * 0.7;
   const wordGap = sampleRate * 0.064;
   const pause = Math.round((sampleRate * waitForPauseMs) / 1000);
+  // Overlap local recognition with the remaining quiet time. The zero-byte
+  // end marker still waits for the full configured pause, including restarts.
+  const early =
+    options.speaker === "them" && waitForPauseMs >= 650
+      ? sampleRate * 0.45
+      : Infinity;
   const lead = Math.round(sampleRate * 0.16);
   const buffer = new Int16Array(limit + 2048);
   let size = 0;
@@ -82,6 +89,12 @@ export function createSpeechSegmenter(options: SegmentOptions) {
     }
   }
 
+  function trimLead() {
+    if (size > lead) {
+      buffer.copyWithin(0, size - lead, size);
+      size = lead;
+    }
+  }
   function push(frame: Float32Array): Segment | null {
     const voiced = speech(frame);
     if (voiced) {
@@ -93,14 +106,10 @@ export function createSpeechSegmenter(options: SegmentOptions) {
     for (const sample of frame)
       buffer[size++] = Math.max(-32768, Math.min(32767, sample * 32768));
 
-    if (!speaking || !hasVoice) {
-      if (size > lead) {
-        buffer.copyWithin(0, size - lead, size);
-        size = lead;
-      }
-    }
+    if (!hasVoice) trimLead();
     if (!speaking) return null;
     if (quiet >= pause) return emit(true);
+    if (hasVoice && quiet >= early) return emit(false);
     if (size >= splitAfter && quiet >= sampleRate * 0.12) return emit(false);
     if (size < limit) return null;
     return emit(false, boundary());

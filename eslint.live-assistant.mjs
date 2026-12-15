@@ -22,7 +22,7 @@ export const liveAssistantEntries = [
   "apps/desktop/src/preload/popup.ts",
   "apps/desktop/src/preload/popup-events.ts",
   "apps/desktop/src/preload/popup-events.test.ts",
-  "apps/desktop/src/renderer/src/pin.tsx",
+  "apps/desktop/src/renderer/src/pin.ts",
   "apps/desktop/src/renderer/src/popup.tsx",
 ];
 const LIVE_ASSISTANT_FILES = [

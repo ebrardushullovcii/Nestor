@@ -49,6 +49,7 @@ function Workspace({
     view.status.transcription.ready,
   );
   const active = !!view.session;
+  const visible = tab === "call";
   const wasActive = useRef(active);
   useEffect(() => {
     if (wasActive.current && !active && view.settings.autoSummary)
@@ -66,14 +67,14 @@ function Workspace({
       {tab === "interviews" ? (
         <InterviewOverview {...nav} rail={rail} call={() => nav.open()} />
       ) : null}
-      <div hidden={tab !== "call"} className="min-h-0 flex-1 overflow-y-auto">
+      <div hidden={!visible} className="min-h-0 flex-1 overflow-y-auto">
         {active ? (
-          <LiveCallView view={view} capture={capture} />
+          <LiveCallView visible={visible} view={view} capture={capture} />
         ) : (
           <StartCallForm
             key={workspace.key}
             workspace={workspace}
-            visible={tab === "call"}
+            visible={visible}
             brief={view.brief}
             settings={view.settings}
             status={view.status}

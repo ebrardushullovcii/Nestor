@@ -50,13 +50,12 @@ function ModelTest({
     setProblem("");
     setResult("");
     try {
-      const { latencyMs } = await window.nestor.liveAssistant.testModel(task);
-      setResult(
-        (vision ? "Image read correctly" : "Connected") +
-          " · " +
-          latencyMs +
-          " ms",
-      );
+      const { latencyMs, firstTextMs } =
+        await window.nestor.liveAssistant.testModel(task);
+      const label = vision ? "Image read correctly" : "Connected";
+      const first =
+        firstTextMs === null ? "" : ` · First text in ${firstTextMs} ms`;
+      setResult(`${label}${first} · ${latencyMs} ms total`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setProblem(

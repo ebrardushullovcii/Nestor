@@ -105,6 +105,7 @@ const HotkeySettingsSchema = z.object({
 });
 
 const PopupSettingsSchema = z.object({
+  groupPins: z.boolean().default(true),
   keepPinsAfterCall: z.boolean().default(false),
   showOnStart: z.boolean().default(true),
   alwaysOnTop: z.boolean().default(true),

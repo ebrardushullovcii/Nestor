@@ -167,3 +167,28 @@ test("cancelling a pre-call test interrupts a pending command", async () => {
   test.cancel();
   await expect(result).rejects.toThrow("stopped");
 });
+
+test("connection timing counts the first visible text of the successful attempt", async () => {
+  const settings = LiveAssistantSettingsSchema.parse({});
+  route.mockReturnValue({ ok: true, value: { answer } });
+  let now = 100;
+  const timer = vi.spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    answer.mockImplementationOnce(({ onText }) => {
+      onText("discarded", false);
+      onText("", true);
+      onText(" ", false);
+      now += 25;
+      onText("O", false);
+      now += 50;
+      onText("K", false);
+      return Promise.resolve("OK");
+    });
+    expect(await testModel("chat", settings.answer)).toEqual({
+      firstTextMs: 25,
+      latencyMs: 75,
+    });
+  } finally {
+    timer.mockRestore();
+  }
+});

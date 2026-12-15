@@ -24,15 +24,47 @@ function createLiveStore() {
     listeners.forEach((listener) => listener());
   };
 
+  // Keep the state current while hidden without rendering each fragment.
+  // Capture and session controls must still take effect immediately.
+  let dirty = false;
+  let frame: number | undefined;
+  function paint() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    if (!dirty) return;
+    dirty = false;
+    publish(snapshot);
+  }
+  function visibilityChanged() {
+    if (snapshot.status !== "ready") return;
+    if (!document.hidden && !snapshot.view.windowHidden) paint();
+    else if (frame !== undefined) {
+      cancelAnimationFrame(frame);
+      frame = undefined;
+    }
+  }
+  function update(event: LiveAssistantEvent) {
+    if (snapshot.status !== "ready") return;
+    snapshot = { status: "ready", view: applyLiveEvent(snapshot.view, event) };
+    dirty = true;
+    if (["settings", "session", "status", "layer"].includes(event.type))
+      return paint();
+    if (event.type === "window-visibility") return visibilityChanged();
+    if (document.hidden || snapshot.view.windowHidden) return;
+    if (
+      event.type === "turn-delta" &&
+      !window.location.hash.startsWith("#/live-assistant/popup")
+    )
+      frame ??= requestAnimationFrame(paint);
+    else paint();
+  }
+
   function start() {
+    document.addEventListener("visibilitychange", visibilityChanged);
     started = true;
     const pending: LiveAssistantEvent[] = [];
     window.nestor.liveAssistant.onEvent((event) => {
-      if (snapshot.status === "ready")
-        publish({
-          status: "ready",
-          view: applyLiveEvent(snapshot.view, event),
-        });
+      if (snapshot.status === "ready") update(event);
       else if (snapshot.status === "loading") pending.push(event);
     });
     window.nestor.liveAssistant

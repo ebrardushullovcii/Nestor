@@ -5,6 +5,8 @@ import {
   type LiveExportInput,
   type LiveExportResult,
   type LiveNote,
+  type LiveHistoryQuery,
+  type LiveReviewPage,
   type LiveLinkJob,
   LiveLinkJobSchema,
   type LiveSession,
@@ -18,8 +20,11 @@ import { exportSession } from "./session-export";
 export interface SessionReview {
   readonly linkJob: (input: LiveLinkJob) => void;
   readonly summarize: (sessionId: string) => void;
-  readonly listSessions: () => LiveSession[];
-  readonly getSession: (sessionId: string) => LiveSessionRecord | null;
+  readonly listSessions: (query?: LiveHistoryQuery) => LiveSession[];
+  readonly getSession: (
+    sessionId: string,
+    page?: LiveReviewPage,
+  ) => LiveSessionRecord | null;
   readonly addNote: (input: LiveAddNoteInput) => LiveNote;
   readonly exportSession: (input: LiveExportInput) => LiveExportResult;
   readonly deleteSession: (sessionId: string) => void;
@@ -44,7 +49,7 @@ export function createSessionReview(
     return found;
   };
   return {
-    listSessions: () => services.store.listSessions(),
+    listSessions: (query) => services.store.listSessions(query),
     getSession: summaries.read,
     summarize: summaries.start,
     linkJob(input) {

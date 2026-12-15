@@ -56,15 +56,20 @@ export function rememberBounds(
   onBounds: (bounds: Rectangle) => void,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = undefined;
+    if (!window.isDestroyed()) onBounds(window.getBounds());
+  };
   const save = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (!window.isDestroyed()) onBounds(window.getBounds());
-    }, 400);
+    timer = setTimeout(flush, 400);
   };
-  window.on("moved", save);
-  window.on("resized", save);
+  window.on("move", save);
+  window.on("resize", save);
   window.once("closed", () => clearTimeout(timer));
+  return flush;
 }
 
 export function applyTo(

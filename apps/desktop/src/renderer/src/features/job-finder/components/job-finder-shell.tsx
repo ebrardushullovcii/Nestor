@@ -298,7 +298,6 @@ const loadGlobalSearchDialog = createSharedRouteLoader(async () => ({
   default: (await import("./job-finder-global-search"))
     .JobFinderGlobalSearchDialog,
 }));
-preloadWhenIdle([loadGlobalSearchDialog]);
 const GlobalSearchDialog = lazyScreen(loadGlobalSearchDialog);
 
 export function JobFinderShell({
@@ -309,6 +308,7 @@ export function JobFinderShell({
   needsYouCount = 0,
   startupContext = null,
 }: JobFinderShellProps) {
+  useEffect(() => preloadWhenIdle([loadGlobalSearchDialog]), []);
   const settings = startupContext?.settings ?? {};
   const profileSetupState = startupContext?.profileSetupState ?? null;
   const location = useLocation();

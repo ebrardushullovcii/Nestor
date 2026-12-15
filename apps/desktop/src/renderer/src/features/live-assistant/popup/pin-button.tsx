@@ -18,7 +18,7 @@ export function PinButton(props: { label: string; snapshot: () => LivePin }) {
       title={
         failed
           ? "Couldn’t pin. Try again."
-          : "Open a fixed copy in a separate resizable window"
+          : "Keep a resizable copy in pinned notes"
       }
       onClick={() => {
         setFailed(false);

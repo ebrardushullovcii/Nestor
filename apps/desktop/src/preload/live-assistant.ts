@@ -2,7 +2,6 @@ import {
   LIVE_ASSISTANT_CHANNELS as CHANNEL,
   type DesktopLiveAssistantBridge,
   type LiveAssistantEvent,
-  type LivePopupView,
   type LiveApplicationPacket,
 } from "@nestor/contracts";
 
@@ -12,6 +11,16 @@ interface LiveIpc {
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
   on: (channel: string, listener: Listener) => void;
   removeListener: (channel: string, listener: Listener) => void;
+}
+
+function listen<T>(
+  ipc: LiveIpc,
+  channel: string,
+  listener: (value: T) => void,
+) {
+  const receive: Listener = (_event, value) => listener(value as T);
+  ipc.on(channel, receive);
+  return () => ipc.removeListener(channel, receive);
 }
 
 function listenForFinish(
@@ -65,15 +74,11 @@ export function createLiveAssistantBridge(
       };
     },
     setPopupView: (command) => call(CHANNEL.popupView, command),
-    onPopupView(listener) {
-      const receive: Listener = (_event, value) =>
-        listener(value as LivePopupView);
-      ipc.on(CHANNEL.popupView, receive);
-      return () => ipc.removeListener(CHANNEL.popupView, receive);
-    },
+    onPopupView: (listener) => listen(ipc, CHANNEL.popupView, listener),
     pauseForSwitch: (id) => call(CHANNEL.pauseForSwitch, id),
     pin: (input) => call(CHANNEL.pin, input),
-    readPin: () => call(CHANNEL.readPin),
+    onPinChange: (listener) => listen(ipc, CHANNEL.readPins, listener),
+    readPins: () => call(CHANNEL.readPins),
     prepare: (input) => call(CHANNEL.prepare, input),
     openPosting: (url) => call(CHANNEL.openPosting, url),
     enableStreaming: () => call(CHANNEL.enableStreaming),
@@ -100,8 +105,9 @@ export function createLiveAssistantBridge(
     sendAudio: (input) => call(CHANNEL.sendAudio, input),
     sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
     dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),
-    listSessions: () => call(CHANNEL.listSessions),
-    getSession: (sessionId) => call(CHANNEL.getSession, sessionId),
+    listSessions: (query) => call(CHANNEL.listSessions, query),
+    getSession: (sessionId, page) =>
+      call(CHANNEL.getSession, { sessionId, page }),
     addNote: (input) => call(CHANNEL.addNote, input),
     deleteSession: (sessionId) => call(CHANNEL.deleteSession, sessionId),
     exportSession: (input) => call(CHANNEL.exportSession, input),

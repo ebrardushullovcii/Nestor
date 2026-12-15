@@ -1,4 +1,6 @@
 import {
+  type LiveHistoryQuery,
+  type LiveReviewPage,
   LiveAssistantSettingsSchema,
   type LiveAssistantSettings,
   type LiveNote,
@@ -19,6 +21,7 @@ import {
   turnValues,
   type Row,
 } from "./rows";
+import { historyQuery, pageBounds } from "./history";
 import { prepChat } from "./prep-chat";
 import { inTransaction, openLiveAssistantDatabase } from "./schema";
 
@@ -47,13 +50,16 @@ export interface LiveAssistantStore {
   saveSummary(id: string, text: string, error: string | null): void;
   getSession(sessionId: string): LiveSession | null;
   /** Newest first. */
-  listSessions(): LiveSession[];
+  listSessions(query?: LiveHistoryQuery): LiveSession[];
   /** The last `lines` lines and `turns` turns, oldest first. */
   readTail(
     sessionId: string,
     limits: { lines: number; turns: number },
   ): Pick<LiveSessionRecord, "lines" | "turns">;
-  readRecord(sessionId: string): LiveSessionRecord | null;
+  readRecord(
+    sessionId: string,
+    page?: LiveReviewPage,
+  ): LiveSessionRecord | null;
   deleteSession(sessionId: string): void;
   close(): void;
 }
@@ -99,7 +105,7 @@ function prepareStatements(database: DatabaseSync) {
     ),
     appendNote: sql("INSERT INTO notes VALUES (?, ?, ?, ?, ?)"),
     getSession: sql(`${SESSION_SELECT} WHERE s.id = ?`),
-    listSessions: sql(`${SESSION_SELECT} ORDER BY s.started_at DESC`),
+
     tailLines: sql(
       "SELECT * FROM (SELECT * FROM transcript_lines WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq",
     ),
@@ -107,9 +113,11 @@ function prepareStatements(database: DatabaseSync) {
       "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq",
     ),
     allLines: sql(
-      "SELECT * FROM transcript_lines WHERE session_id = ? ORDER BY seq",
+      "SELECT * FROM transcript_lines WHERE session_id = ? ORDER BY seq LIMIT ? OFFSET ?",
     ),
-    allTurns: sql("SELECT * FROM turns WHERE session_id = ? ORDER BY seq"),
+    allTurns: sql(
+      "SELECT * FROM turns WHERE session_id = ? ORDER BY seq LIMIT ? OFFSET ?",
+    ),
     allNotes: sql(
       "SELECT * FROM notes WHERE session_id = ? ORDER BY created_at",
     ),
@@ -187,17 +195,21 @@ export function createLiveAssistantStore(
     appendNote: (n) =>
       void q.appendNote.run(n.id, n.sessionId, n.lineId, n.body, n.createdAt),
     getSession,
-    listSessions: () => rows(q.listSessions).map(toSession),
+    listSessions: historyQuery(database, SESSION_SELECT),
     readTail: (id, limits) => ({
       lines: rows(q.tailLines, id, limits.lines).map(toLine),
       turns: rows(q.tailTurns, id, limits.turns).map(toTurn),
     }),
-    readRecord: (id) => {
+    readRecord: (id, page) => {
       return inTransaction(database, () => {
         const session = getSession(id);
         if (!session) return null;
-        const lines = rows(q.allLines, id).map(toLine);
-        const turns = rows(q.allTurns, id).map(toTurn);
+        const lines = rows(q.allLines, id, ...pageBounds(page, "lines")).map(
+          toLine,
+        );
+        const turns = rows(q.allTurns, id, ...pageBounds(page, "turns")).map(
+          toTurn,
+        );
         const saved = q.summary.get(id);
         return {
           ...readSummary(saved),

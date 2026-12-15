@@ -42,6 +42,7 @@ export async function testModel(
   const image = task === "vision" ? stripes() : null;
   const signal = AbortSignal.timeout(30000);
   const started = performance.now();
+  let firstTextMs: number | null = null;
   const reply = await route.value
     .answer({
       signal,
@@ -56,7 +57,11 @@ export async function testModel(
           images: image?.images,
         },
       ],
-      onText: () => undefined,
+      onText(text, restart) {
+        if (restart) firstTextMs = null;
+        if (text.trim())
+          firstTextMs ??= Math.round(performance.now() - started);
+      },
     })
     .catch((error: unknown) => {
       if (signal.aborted)
@@ -74,5 +79,5 @@ export async function testModel(
     throw new Error(
       "Connected, but the model didn’t read the test image correctly. Retry or choose a model with image support.",
     );
-  return { latencyMs: Math.round(performance.now() - started) };
+  return { firstTextMs, latencyMs: Math.round(performance.now() - started) };
 }

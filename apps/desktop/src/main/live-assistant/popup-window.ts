@@ -1,9 +1,12 @@
 import type {
   LiveAssistantSettings,
   LivePin,
+  LivePinGroup,
   LivePopupCommand,
 } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle } from "electron";
+import { setRendererHidden } from "./event-broadcast";
+import { createPinWindows } from "./pin-windows";
 import { liveBounds, pinBounds } from "./popup-bounds";
 import { createPopupLayer } from "./popup-layer";
 import { applyTo, createWindow, load, rememberBounds } from "./popup-native";
@@ -15,7 +18,7 @@ export interface PopupWindow {
   readonly toggle: () => void;
   readonly apply: (settings: PopupSettings) => void;
   readonly pin: (snapshot: LivePin) => void;
-  readonly readPin: (sender: number) => LivePin | null;
+  readonly readPins: (sender: number) => LivePinGroup | null;
   readonly hidden: () => boolean;
   readonly setHidden: (hidden: boolean) => void;
   readonly command: (sender: number, command: LivePopupCommand) => void;
@@ -32,7 +35,7 @@ interface PopupDeps {
 
 interface Entry {
   window: BrowserWindow;
-  snapshot: LivePin | null;
+  pinned: boolean;
   ready: boolean;
 }
 
@@ -45,17 +48,18 @@ function createRegistry(deps: PopupDeps) {
   let capturing = false;
   let wanted = false;
 
-  function sync({ window, snapshot, ready }: Entry) {
+  function sync({ window, pinned, ready }: Entry) {
     if (!ready || window.isDestroyed()) return;
-    const show = !hidden && !capturing && (snapshot !== null || wanted);
+    const show = !hidden && !capturing && (pinned || wanted);
     if (show === window.isVisible()) return;
+    if (!pinned) setRendererHidden(window.webContents, !show);
     if (show) window.showInactive();
     else window.hide();
   }
-  function open(bounds: Rectangle, snapshot: LivePin | null) {
-    const window = createWindow(deps.currentDir, bounds, !!snapshot);
+  function open(bounds: Rectangle, pinned: boolean) {
+    const window = createWindow(deps.currentDir, bounds, pinned);
     const id = window.webContents.id;
-    const entry = { window, snapshot, ready: false };
+    const entry = { window, pinned, ready: false };
     entries.set(id, entry);
     layer.track(window);
     window.once("closed", () => entries.delete(id));
@@ -64,7 +68,7 @@ function createRegistry(deps: PopupDeps) {
       entry.ready = true;
       sync(entry);
     });
-    load(window, deps.currentDir, !!snapshot);
+    load(window, deps.currentDir, pinned);
     return window;
   }
   return {
@@ -79,7 +83,13 @@ function createRegistry(deps: PopupDeps) {
       entries.forEach(sync);
     },
     apply(next: PopupSettings) {
+      const previous = settings;
       settings = next;
+      if (
+        previous.alwaysOnTop === next.alwaysOnTop &&
+        previous.hideFromScreenShare === next.hideFromScreenShare
+      )
+        return;
       entries.forEach(({ window }) => applyTo(window, next));
     },
     setHidden(next: boolean) {
@@ -109,22 +119,31 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   const registry = createRegistry(deps);
   const { entries, layer } = registry;
   let live: BrowserWindow | null = null;
+  let flushBounds: (() => void) | undefined;
+  const pins = createPinWindows((grouped) => {
+    const bounds = live?.getBounds() ?? liveBounds(settings.bounds);
+    return registry.open(
+      pinBounds(bounds, entries.size - Number(!!live), grouped),
+      true,
+    );
+  });
   function show() {
     if (registry.hidden()) return;
     registry.want(true);
     if (live) return;
-    const window = registry.open(liveBounds(settings.bounds), null);
+    const window = registry.open(liveBounds(settings.bounds), false);
     live = window;
-    rememberBounds(window, deps.onBounds);
+    flushBounds = rememberBounds(window, deps.onBounds);
     window.once("closed", () => {
       if (live !== window) return;
       live = null;
+      flushBounds = undefined;
       registry.want(false);
     });
   }
-  function closeWindows(includeLive: boolean) {
-    for (const { window, snapshot } of entries.values()) {
-      if ((snapshot || includeLive) && !window.isDestroyed()) window.destroy();
+  function closeWindows(closePins: boolean) {
+    for (const { window, pinned } of entries.values()) {
+      if ((!pinned || closePins) && !window.isDestroyed()) window.destroy();
     }
   }
   return {
@@ -134,22 +153,24 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       if (registry.wanted()) registry.want(false);
       else show();
     },
-    command: (sender, command) => layer.command(sender, command),
+    command(sender, command) {
+      if (typeof command === "object" && "pinId" in command)
+        pins.command(sender, command);
+      else layer.command(sender, command);
+    },
     hidden: registry.hidden,
     setHidden: (hidden) => registry.setHidden(hidden),
     suspendForCapture: () => registry.suspendForCapture(),
-    pin(snapshot) {
-      const bounds = live?.getBounds() ?? liveBounds(settings.bounds);
-      registry.open(pinBounds(bounds, entries.size - Number(!!live)), snapshot);
-    },
-    readPin: (id) => entries.get(id)?.snapshot ?? null,
+    pin: (snapshot) => pins.add(snapshot, settings.groupPins),
+    readPins: (id) => pins.read(id),
     apply(next) {
       settings = next;
       registry.apply(next);
     },
     endCall(closePins = !settings.keepPinsAfterCall) {
       registry.want(false);
-      if (closePins) closeWindows(false);
+      flushBounds?.();
+      closeWindows(closePins);
       registry.setHidden(false);
     },
     close() {

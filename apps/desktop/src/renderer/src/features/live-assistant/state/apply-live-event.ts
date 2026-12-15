@@ -9,6 +9,7 @@ import {
 
 /** What a window shows: main's state plus each lane's latest report. */
 export interface LiveViewState extends LiveAssistantState {
+  readonly windowHidden?: boolean;
   readonly screenshotError?: string | null;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
   readonly lanes: Readonly<Partial<Record<LiveSpeaker, LiveLaneState>>>;
@@ -53,6 +54,10 @@ const inCall = (state: LiveViewState, sessionId: string) =>
   sessionId === state.session?.id;
 
 const HANDLERS: Handlers = {
+  "window-visibility": (state, event) => ({
+    ...state,
+    windowHidden: event.hidden,
+  }),
   "screenshot-error": (state, event) => ({
     ...state,
     screenshotError: event.message,

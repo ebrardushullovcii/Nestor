@@ -1,5 +1,5 @@
 import { Navigate, createHashRouter } from "react-router-dom";
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import {
   createSharedRouteLoader,
   lazyScreen,
@@ -12,7 +12,10 @@ import {
   JobFinderRouteErrorBoundary,
   JobFinderSettingsRoute,
 } from "../pages/job-finder-page";
-import { JobFinderHomeRoute } from "../pages/job-finder-page-routes";
+import {
+  JobFinderHomeRoute,
+  profileScreenLoaders,
+} from "../pages/job-finder-page-routes";
 
 // Home is in the startup bundle; the other store screens are their own
 // chunks, fetched once the window is idle or on the first visit.
@@ -32,12 +35,22 @@ const loadApplicationsScreen = createSharedRouteLoader(async () => ({
   default: (await import("../features/applications/applications-screen"))
     .ApplicationsScreen,
 }));
-preloadWhenIdle([
-  loadFindJobsScreen,
-  loadShortlistedScreen,
-  loadApplicationsScreen,
-  loadNeedsYouScreen,
-]);
+
+function JobFinderWorkspace() {
+  useEffect(
+    () =>
+      preloadWhenIdle([
+        loadFindJobsScreen,
+        loadShortlistedScreen,
+        loadApplicationsScreen,
+        loadNeedsYouScreen,
+        ...profileScreenLoaders,
+      ]),
+    [],
+  );
+  return <JobFinderPage />;
+}
+
 const FindJobsScreen = lazyScreen(loadFindJobsScreen);
 const ShortlistedScreen = lazyScreen(loadShortlistedScreen);
 const NeedsYouScreen = lazyScreen(loadNeedsYouScreen);
@@ -78,7 +91,7 @@ export const appRouter = createHashRouter([
   {
     path: "/job-finder",
     errorElement: <JobFinderRouteErrorBoundary scope="app" />,
-    element: <JobFinderPage />,
+    element: <JobFinderWorkspace />,
     children: [
       {
         index: true,

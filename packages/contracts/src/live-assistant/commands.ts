@@ -1,3 +1,4 @@
+import type { LiveHistoryQuery, LiveReviewPage } from "./history";
 import type { LiveDiagnosticBridge } from "./diagnostics";
 import {
   LiveInterviewSchema,
@@ -26,11 +27,24 @@ export const LivePinSchema = z
   .strict();
 export type LivePin = z.infer<typeof LivePinSchema>;
 
-export const LivePopupCommandSchema = z.enum([
-  "focus",
-  "dim",
-  "restore",
-  "read",
+export type LivePinnedNote = { id: number; pin: LivePin };
+export type LivePinGroup = {
+  grouped: boolean;
+  notes: readonly LivePinnedNote[];
+};
+export type LivePinChange = LivePinnedNote | { id: number; pin: null };
+
+const resizeEdge = z.enum(["n", "s", "e", "w", "nw", "ne", "sw", "se"]);
+export type LiveResizeEdge = z.infer<typeof resizeEdge>;
+export const LivePopupCommandSchema = z.union([
+  z
+    .object({
+      pinId: z.number().int().positive(),
+      action: z.enum(["detach", "close"]),
+    })
+    .strict(),
+  z.enum(["focus", "dim", "restore", "read"]),
+  z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
 export type LivePopupView = "normal" | "focused" | "dimmed";
@@ -50,7 +64,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   popupView: "live-assistant:popup-view",
   pauseForSwitch: "live-assistant:pause-for-switch",
   pin: "live-assistant:pin",
-  readPin: "live-assistant:read-pin",
+  readPins: "live-assistant:read-pins",
   prepare: "live-assistant:prepare",
   openPosting: "live-assistant:open-posting",
   enableStreaming: "live-assistant:enable-streaming",
@@ -167,7 +181,8 @@ export interface DesktopLiveAssistantBridge extends LiveDiagnosticBridge {
   onPopupView(listener: (view: LivePopupView) => void): () => void;
   pauseForSwitch(sessionId: string): Promise<void>;
   pin(input: LivePin): Promise<void>;
-  readPin(): Promise<LivePin | null>;
+  readPins(): Promise<LivePinGroup | null>;
+  onPinChange(listener: (change: LivePinChange) => void): () => void;
   prepare(input: LivePrepare): Promise<void>;
   openPosting(url: string): Promise<void>;
   enableStreaming(): Promise<void>;
@@ -190,8 +205,11 @@ export interface DesktopLiveAssistantBridge extends LiveDiagnosticBridge {
   sendAudio(input: LiveAudioChunkInput): Promise<void>;
   sendSuggestion(input: LiveSendSuggestionInput): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;
-  listSessions(): Promise<readonly LiveSession[]>;
-  getSession(sessionId: string): Promise<LiveSessionRecord | null>;
+  listSessions(query?: LiveHistoryQuery): Promise<readonly LiveSession[]>;
+  getSession(
+    sessionId: string,
+    page?: LiveReviewPage,
+  ): Promise<LiveSessionRecord | null>;
   addNote(input: LiveAddNoteInput): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   exportSession(input: LiveExportInput): Promise<LiveExportResult>;

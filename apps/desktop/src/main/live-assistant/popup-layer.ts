@@ -4,6 +4,7 @@ import {
   type LivePopupView,
 } from "@nestor/contracts";
 import type { BrowserWindow } from "electron";
+import { resizePopup } from "./popup-resize";
 
 /** Appearance is transient. Pinned windows receive only their own display state. */
 export function createPopupLayer() {
@@ -37,9 +38,14 @@ export function createPopupLayer() {
       window.once("ready-to-show", () => paint(window));
     },
     reset: () => select(null),
-    command(sender: number, command: LivePopupCommand) {
+    command(
+      sender: number,
+      command: Exclude<LivePopupCommand, { pinId: number }>,
+    ) {
       const window = windows.get(sender);
       if (!window) return;
+      if (typeof command === "object")
+        return resizePopup(window, command.resize);
       if (command === "read") return paint(window);
       if (command === "restore") return select(null);
       if (!window.isVisible()) return;

@@ -63,6 +63,23 @@ function laneReporter(services: LiveServices) {
   ) => services.emit(laneEvent(target, state, detail));
 }
 
+function enqueue(target: Lane, chunk: LiveAudioChunkInput, finishing: boolean) {
+  // A pause marker should never displace queued speech during a cold start.
+  const last = target.queue.at(-1);
+  if (
+    !chunk.bytes.length &&
+    chunk.endOfUtterance &&
+    last?.endOfUtterance === false
+  ) {
+    target.queue[target.queue.length - 1] = {
+      ...last,
+      endOfUtterance: true,
+    };
+  } else target.queue.push(chunk);
+  // A final upload must not evict speech already queued for the archive.
+  if (!finishing && target.queue.length > MAX_BACKLOG) target.queue.shift();
+}
+
 /** The lane whose next chunk is oldest, so both speakers keep pace. */
 function nextLane(lanes: readonly Lane[]): Lane | null {
   const waiting = lanes.filter((lane) => lane.queue.length > 0);
@@ -142,9 +159,7 @@ export function createTranscriptionLanes(
   return {
     push(chunk, finishing) {
       const target = lanes[chunk.speaker];
-      target.queue.push(chunk);
-      // A final upload must not evict speech already queued for the archive.
-      if (!finishing && target.queue.length > MAX_BACKLOG) target.queue.shift();
+      enqueue(target, chunk, finishing);
       pump();
     },
     async drain() {

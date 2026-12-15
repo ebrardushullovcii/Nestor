@@ -36,7 +36,7 @@ export interface LiveRouteFactories {
   readonly answer: (settings: LiveModelSettings) => LiveRoute<LiveAnswerModel>;
 }
 
-/** Rebuilt on every settings change; read on every chunk and question. */
+/** Rebuilt on configuration changes outside popup preferences; read on every chunk and question. */
 export interface LiveRoutes {
   readonly engine: () => LiveTranscriptionEngine | StreamingEngine | null;
   readonly model: (task?: LiveModelTask) => LiveAnswerModel | null;

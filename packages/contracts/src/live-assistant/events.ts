@@ -65,6 +65,7 @@ export const LIVE_STATE_LIMITS = { lines: 200, turns: 50 } as const;
 
 /** Every change main sends to subscribed windows, in emit order. */
 export type LiveAssistantEvent =
+  | { readonly type: "window-visibility"; readonly hidden: boolean }
   | { readonly type: "screenshot-error"; readonly message: string | null }
   | { readonly type: "layer"; readonly hidden: boolean }
   | { readonly type: "brief"; readonly brief: LiveInterviewBrief | null }

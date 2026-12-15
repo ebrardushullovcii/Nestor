@@ -115,7 +115,7 @@ export function SetupAnswers({
       ) : null}
       <ToggleSetting
         label="Show the popup when the call starts"
-        hint="Pin answers or job details in separate windows while live answers update."
+        hint="Pin answers or job details to keep them visible as live answers update."
         checked={settings.popup.showOnStart}
         onChange={(showOnStart) => save({ popup: { showOnStart } })}
       />

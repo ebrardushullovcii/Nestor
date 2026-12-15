@@ -51,6 +51,39 @@ function captureRequests() {
   };
 }
 
+// A native hide notification can arrive after the window has disappeared.
+// Publish explicit requests immediately and coalesce the later OS events.
+const hiddenRenderers = new WeakSet<WebContents>();
+export function setRendererHidden(contents: WebContents, hidden: boolean) {
+  if (hiddenRenderers.has(contents) === hidden) return;
+  if (hidden) hiddenRenderers.add(contents);
+  else hiddenRenderers.delete(contents);
+  const event: LiveAssistantEvent = { type: "window-visibility", hidden };
+  contents.send(LIVE_ASSISTANT_CHANNELS.event, event);
+}
+
+/** On macOS a hidden BrowserWindow can still report a visible document.
+ * Only its own renderer should defer painting. Audio and events continue. */
+function trackVisibility(contents: WebContents) {
+  const window = BrowserWindow.fromWebContents(contents);
+  if (!window || window.isDestroyed()) return;
+  const sync = () => {
+    if (!contents.isDestroyed() && !window.isDestroyed())
+      setRendererHidden(contents, !window.isVisible() || window.isMinimized());
+  };
+  window.on("hide", sync);
+  window.on("minimize", sync);
+  window.on("show", sync);
+  window.on("restore", sync);
+  sync();
+  contents.once("destroyed", () => {
+    window.off("hide", sync);
+    window.off("minimize", sync);
+    window.off("show", sync);
+    window.off("restore", sync);
+  });
+}
+
 /** Only change the main window while it hosts Live Assistant. Popup windows manage their own protection. */
 export function createEventBroadcast(
   initialProtection: boolean,
@@ -102,6 +135,7 @@ export function createEventBroadcast(
     add(contents) {
       if (subscribers.has(contents)) return;
       subscribers.add(contents);
+      trackVisibility(contents);
       sync(contents);
       contents.on("did-navigate-in-page", () => sync(contents));
       contents.on("did-navigate", () => sync(contents));

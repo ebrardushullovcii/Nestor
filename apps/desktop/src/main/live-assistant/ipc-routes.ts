@@ -11,6 +11,8 @@ import {
   LiveEndSessionSchema,
   LiveExportInputSchema,
   LiveHotkeyActionSchema,
+  LiveHistoryQuerySchema,
+  LiveReviewRequestSchema,
   LiveJobSearchSchema,
   LiveLinkJobSchema,
   LivePrepareSchema,
@@ -70,7 +72,7 @@ const HANDLERS: Record<Exclude<keyof typeof CHANNEL, "event">, Handler> = {
     if (session.status === "active") host.core.togglePause();
   },
   pin: (host, input) => host.popup.pin(LivePinSchema.parse(input)),
-  readPin: (host, _input, event) => host.popup.readPin(event.sender.id),
+  readPins: (host, _input, event) => host.popup.readPins(event.sender.id),
   prepare: (host, input) => host.core.prepare(LivePrepareSchema.parse(input)),
   // A popup can follow links from the current brief without receiving browser controls.
   openPosting: async (host, input) => {
@@ -122,9 +124,12 @@ const HANDLERS: Record<Exclude<keyof typeof CHANNEL, "event">, Handler> = {
   },
   dismissSuggestion: (host, input) =>
     host.core.dismissSuggestion(NonEmptyStringSchema.parse(input)),
-  listSessions: (host) => host.core.listSessions(),
-  getSession: (host, input) =>
-    host.core.getSession(NonEmptyStringSchema.parse(input)),
+  listSessions: (host, input) =>
+    host.core.listSessions(LiveHistoryQuerySchema.optional().parse(input)),
+  getSession: (host, input) => {
+    const { sessionId, page } = LiveReviewRequestSchema.parse(input);
+    return host.core.getSession(sessionId, page);
+  },
   addNote: (host, input) => {
     host.core.addNote(LiveAddNoteInputSchema.parse(input));
   },

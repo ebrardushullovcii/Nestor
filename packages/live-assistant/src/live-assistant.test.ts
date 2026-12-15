@@ -311,3 +311,11 @@ test("ending archives both speakers' queued speech before summary without answer
   );
   expect(prompts.at(-1)).toContain("One last question?");
 });
+
+test("popup changes do not rebuild the answer provider", () => {
+  const answer = vi.fn<LiveRouteFactories["answer"]>();
+  answer.mockReturnValue({ ok: true, value: fakeModel, label: "test" });
+  const { assistant } = setup({ answer });
+  assistant.updateSettings({ popup: { alwaysOnTop: false } });
+  expect(answer).toHaveBeenCalledOnce();
+});

@@ -48,7 +48,7 @@ vi.mock("electron", () => {
     },
     screen: {
       getCursorScreenPoint: () => ({ x: 600, y: 400 }),
-      getDisplayNearestPoint: () => display,
+      getDisplayMatching: () => display,
       getPrimaryDisplay: () => display,
       getAllDisplays: () => [display],
     },
@@ -58,7 +58,10 @@ afterEach(() => {
   windows.length = 0;
   vi.useRealTimers();
 });
-const settings = LiveAssistantSettingsSchema.parse({}).popup;
+const settings = {
+  ...LiveAssistantSettingsSchema.parse({}).popup,
+  groupPins: false,
+};
 const pin = LivePinSchema.parse({
   kind: "answer",
   title: "Example question",
@@ -98,17 +101,23 @@ test("pins are independent, resizable and private to each requesting window", ()
     first = windows[1]!,
     second = windows[2]!;
   expect(first.options.x).not.toBe(second.options.x);
-  expect(popup.readPin(live.webContents.id)).toBeNull();
-  expect(popup.readPin(first.webContents.id)).toEqual(pin);
-  expect(popup.readPin(second.webContents.id)?.title).toBe("Brief");
-  first.emit("resized");
+  expect(popup.readPins(live.webContents.id)).toBeNull();
+  expect(popup.readPins(first.webContents.id)?.notes[0]?.pin).toEqual(pin);
+  expect(popup.readPins(second.webContents.id)?.notes[0]?.pin.title).toBe(
+    "Brief",
+  );
+  first.emit("resize");
   vi.advanceTimersByTime(500);
   expect(onBounds).not.toHaveBeenCalled();
-  live.emit("resized");
+  live.emit("resize");
   vi.advanceTimersByTime(500);
   expect(onBounds).toHaveBeenCalledWith(live.getBounds());
   popup.toggle();
   expect(live.visible).toBe(false);
+  expect(live.webContents.send).toHaveBeenLastCalledWith(
+    "live-assistant:event",
+    { type: "window-visibility", hidden: true },
+  );
   expect(first.visible).toBe(true);
   popup.apply({ ...settings, hideFromScreenShare: true, alwaysOnTop: false });
   for (const target of windows) {
@@ -119,11 +128,11 @@ test("pins are independent, resizable and private to each requesting window", ()
     );
   }
   first.destroy();
-  expect(popup.readPin(first.webContents.id)).toBeNull();
+  expect(popup.readPins(first.webContents.id)).toBeNull();
   expect(second.visible).toBe(true);
   popup.endCall();
   expect(second.destroyed).toBe(true);
-  expect(live.destroyed).toBe(false);
+  expect(live.destroyed).toBe(true);
   popup.close();
 });
 
@@ -142,11 +151,14 @@ test("kept references outlast calls, while delayed loads cannot reopen the live 
   live.emit("ready-to-show");
   expect(reference.visible).toBe(true);
   expect(live.visible).toBe(false);
+  expect(live.destroyed).toBe(true);
   popup.show();
-  expect(live.visible).toBe(true);
+  const next = windows[2]!;
+  next.emit("ready-to-show");
+  expect(next.visible).toBe(true);
   popup.close();
   expect(windows.every((target) => target.destroyed)).toBe(true);
-  expect(popup.readPin(reference.webContents.id)).toBeNull();
+  expect(popup.readPins(reference.webContents.id)).toBeNull();
 });
 
 test("hiding the layer survives delayed loads and new answers and preserves individual visibility", () => {
@@ -237,5 +249,54 @@ test("capture respects new, loading, individually closed and hidden windows", ()
   popup.setHidden(true);
   again();
   expect(windows.every((w) => !w.visible)).toBe(true);
+  popup.close();
+});
+
+test("ending immediately after a resize saves the final bounds just once", () => {
+  vi.useFakeTimers();
+  const onBounds = vi.fn();
+  const popup = createPopupWindow({ currentDir: "/test", settings, onBounds });
+  popup.show();
+  const live = windows[0]!;
+  live.emit("resize");
+  popup.endCall();
+  expect(onBounds).toHaveBeenCalledWith(live.getBounds());
+  vi.runAllTimers();
+  expect(onBounds).toHaveBeenCalledTimes(1);
+});
+
+test("grouped pins share one window, detach independently and survive End by choice", () => {
+  const popup = createPopupWindow({
+    currentDir: "/test",
+    settings: { ...settings, groupPins: true },
+    onBounds: vi.fn(),
+  });
+  popup.pin(pin);
+  popup.pin({ ...pin, title: "Second" });
+  expect(windows).toHaveLength(1);
+  const board = windows[0]!;
+  board.emit("ready-to-show");
+  const sender = board.webContents.id;
+  const [first, second] = popup.readPins(sender)!.notes;
+  expect(second?.pin.title).toBe("Second");
+  popup.command(999, { pinId: first!.id, action: "close" });
+  expect(popup.readPins(sender)?.notes).toHaveLength(2);
+  popup.command(sender, { pinId: first!.id, action: "detach" });
+  expect(windows).toHaveLength(2);
+  expect(popup.readPins(sender)?.notes).toHaveLength(2);
+  popup.command(sender, { pinId: first!.id, action: "detach" });
+  expect(windows).toHaveLength(2);
+  const floating = windows[1]!;
+  floating.emit("ready-to-show");
+  expect(popup.readPins(floating.webContents.id)).toMatchObject({
+    grouped: false,
+    notes: [{ pin }],
+  });
+  expect(popup.readPins(sender)?.notes).toEqual([second]);
+  popup.endCall(false);
+  expect(floating.visible && board.visible).toBe(true);
+  popup.command(sender, { pinId: second!.id, action: "close" });
+  expect(board.destroyed).toBe(true);
+  expect(floating.visible).toBe(true);
   popup.close();
 });

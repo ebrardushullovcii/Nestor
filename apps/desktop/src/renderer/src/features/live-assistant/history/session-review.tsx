@@ -1,6 +1,7 @@
 import type { LiveSessionRecord } from "@nestor/contracts";
-import { Download, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { ReviewActions } from "./review-actions";
+import { useReview } from "./use-history";
+import { memo } from "react";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { LIVE_INTERVIEWS } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -8,64 +9,6 @@ import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../session/turn-card";
 import { JobPicker } from "../session/job-picker";
 import { NoteForm } from "./note-form";
-
-function download(file: {
-  fileName: string;
-  mimeType: string;
-  content: string;
-}) {
-  const url = URL.createObjectURL(
-    new Blob([file.content], { type: file.mimeType }),
-  );
-  const link = Object.assign(document.createElement("a"), {
-    href: url,
-    download: file.fileName,
-  });
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-/** Export as a file, or delete after a second click. */
-function ReviewActions(props: {
-  sessionId: string;
-  run: (action: () => Promise<unknown>) => void;
-}) {
-  const { run } = props;
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const exportAs = (format: "markdown" | "json") =>
-    run(() =>
-      window.nestor.liveAssistant
-        .exportSession({ sessionId: props.sessionId, format })
-        .then(download),
-    );
-  return (
-    <div className="flex flex-wrap gap-2">
-      <Button
-        size="sm"
-        variant="secondary"
-        onClick={() => exportAs("markdown")}
-      >
-        <Download /> Markdown
-      </Button>
-      <Button size="sm" variant="secondary" onClick={() => exportAs("json")}>
-        <Download /> JSON
-      </Button>
-      <Button
-        size="sm"
-        variant={confirmDelete ? "destructive" : "ghost"}
-        onClick={() =>
-          confirmDelete
-            ? run(() =>
-                window.nestor.liveAssistant.deleteSession(props.sessionId),
-              )
-            : setConfirmDelete(true)
-        }
-      >
-        <Trash2 /> {confirmDelete ? "Delete for good" : "Delete"}
-      </Button>
-    </div>
-  );
-}
 
 function summaryAction(summary: LiveSessionRecord["summary"]) {
   if (summary?.pending) return "Summarizing…";
@@ -120,6 +63,8 @@ function MeetingSummary({
   );
 }
 
+const Answer = memo(TurnCard);
+const Transcript = memo(TranscriptList);
 function ReviewAnswers({ record }: { record: LiveSessionRecord }) {
   return (
     <section aria-label="Answers" className="grid gap-3">
@@ -129,7 +74,7 @@ function ReviewAnswers({ record }: { record: LiveSessionRecord }) {
         </p>
       ) : null}
       {record.turns.map((turn) => (
-        <TurnCard key={turn.id} turn={turn} />
+        <Answer key={turn.id} turn={turn} />
       ))}
     </section>
   );
@@ -140,15 +85,10 @@ export function SessionReview(props: {
   sessionId: string;
   historyVersion: number;
 }) {
-  const [record, setRecord] = useState<LiveSessionRecord | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const reload = useCallback(() => {
-    void window.nestor.liveAssistant
-      .getSession(props.sessionId)
-      .then(setRecord);
-  }, [props.sessionId]);
-  useEffect(reload, [reload, props.historyVersion]);
-
+  const { record, error, setError, reload, more, busy } = useReview(
+    props.sessionId,
+    props.historyVersion,
+  );
   const run = (action: () => Promise<unknown>) => {
     setError(null);
     action().catch((reason: unknown) =>
@@ -158,7 +98,13 @@ export function SessionReview(props: {
   if (!record)
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        Loading call…
+        {error ? (
+          <Button variant="outline" onClick={reload}>
+            Retry loading call
+          </Button>
+        ) : (
+          "Loading call…"
+        )}
       </p>
     );
   return (
@@ -197,20 +143,7 @@ export function SessionReview(props: {
         />
       ) : null}
       <MeetingSummary record={record} run={run} />
-      <ReviewAnswers record={record} />
-      <section aria-label="Notes" className="grid gap-2">
-        <h3 className="text-sm font-semibold text-foreground">Notes</h3>
-        <ul className="grid gap-1 text-sm">
-          {record.notes.map((note) => (
-            <li key={note.id}>{note.body}</li>
-          ))}
-        </ul>
-        <NoteForm sessionId={props.sessionId} onAdded={reload} />
-      </section>
-      <section aria-label="Transcript" className="grid gap-2">
-        <h3 className="text-sm font-semibold text-foreground">Transcript</h3>
-        <TranscriptList lines={record.lines} empty="Nothing was transcribed." />
-      </section>
+      <ReviewContent record={record} busy={busy} more={more} reload={reload} />
     </article>
   );
 }
@@ -221,4 +154,53 @@ function CallType({ session }: { session: LiveSessionRecord["session"] }) {
       {LIVE_INTERVIEWS[session.interview]}
     </p>
   ) : null;
+}
+
+function ReviewContent({
+  record,
+  busy,
+  more,
+  reload,
+}: { record: LiveSessionRecord } & Pick<
+  ReturnType<typeof useReview>,
+  "busy" | "more" | "reload"
+>) {
+  return (
+    <>
+      <ReviewAnswers record={record} />
+      {record.turns.length < record.session.turnCount ? (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => more("turns")}
+        >
+          Load more answers
+        </Button>
+      ) : null}
+      <section aria-label="Notes" className="grid gap-2">
+        <h3 className="text-sm font-semibold text-foreground">Notes</h3>
+        <ul className="grid gap-1 text-sm">
+          {record.notes.map((note) => (
+            <li key={note.id}>{note.body}</li>
+          ))}
+        </ul>
+        <NoteForm sessionId={record.session.id} onAdded={reload} />
+      </section>
+      <section aria-label="Transcript" className="grid gap-2">
+        <h3 className="text-sm font-semibold text-foreground">Transcript</h3>
+        <Transcript lines={record.lines} empty="Nothing was transcribed." />
+        {record.lines.length < record.session.lineCount ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => more("lines")}
+          >
+            Load more transcript
+          </Button>
+        ) : null}
+      </section>
+    </>
+  );
 }

@@ -3,7 +3,8 @@ import {
   type LiveJobLink,
   type LiveSession,
 } from "@nestor/contracts";
-import { useEffect, useState } from "react";
+import { useHistory } from "./use-history";
+import { useState } from "react";
 import { PageHeader } from "@renderer/components/page-header";
 import { Button } from "@renderer/components/ui/button";
 import { History, Search } from "lucide-react";
@@ -56,58 +57,14 @@ export function HistoryScreen(props: {
 }
 
 type HistoryProps = { historyVersion: number; job: LiveJobLink | null };
-function useHistory(props: HistoryProps) {
-  const [sessions, setSessions] = useState<readonly LiveSession[] | null>(null);
-  const { job } = props;
-  useEffect(() => {
-    let current = true;
-    void window.nestor.liveAssistant.listSessions().then((list) => {
-      if (!current) return;
-      setSessions(
-        job
-          ? list.filter(
-              (item) =>
-                item.job?.id === job.id &&
-                item.job.company === job.company &&
-                item.job.title === job.title,
-            )
-          : list,
-      );
-    });
-    return () => {
-      current = false;
-    };
-  }, [props.historyVersion, job]);
-  return sessions;
-}
 function HistoryList(props: HistoryProps) {
-  const sessions = useHistory(props);
   const [filter, setFilter] = useState("");
+  const history = useHistory(props, filter);
+  const visible = history.sessions ?? [];
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  if (sessions === null)
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        Loading calls…
-      </p>
-    );
-  if (sessions.length === 0)
-    return (
-      <div className="grid justify-items-center gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-6 py-16 text-center">
-        <History className="mb-1 size-6 text-primary" />
-        <h2 className="text-base font-semibold">No calls yet</h2>
-        <p className="text-sm text-foreground-soft">
-          Your transcript, questions and notes will appear here after your first
-          call.
-        </p>
-      </div>
-    );
-  const visible = sessions.filter(({ title, job, interview }) =>
-    [title, job?.company, job?.title, interview && LIVE_INTERVIEWS[interview]]
-      .join(" ")
-      .toLowerCase()
-      .includes(filter.trim().toLowerCase()),
-  );
+  if (!history.failed && !filter && !history.stale && !visible.length)
+    return <EmptyHistory loading={!history.sessions} />;
   const selected =
     visible.find((session) => session.id === selectedId) ?? visible[0];
 
@@ -121,11 +78,16 @@ function HistoryList(props: HistoryProps) {
             className="pl-9"
             aria-label="Search calls"
             placeholder="Call, type, company or role"
+            maxLength={400}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
         </div>
-        {!visible.length ? (
+        {history.failed ? (
+          <Button variant="outline" onClick={() => void history.load(false)}>
+            Retry loading calls
+          </Button>
+        ) : !visible.length ? (
           <p className="text-sm text-muted-foreground">No matching calls.</p>
         ) : null}
         <CallList
@@ -133,6 +95,16 @@ function HistoryList(props: HistoryProps) {
           selected={selected?.id}
           select={setSelectedId}
         />
+        {history.more ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={history.disableMore}
+            onClick={() => void history.load(true)}
+          >
+            Load older calls
+          </Button>
+        ) : null}
       </div>
       {selected ? (
         <SessionReview
@@ -192,5 +164,25 @@ function CallList(props: {
         </li>
       ))}
     </ul>
+  );
+}
+
+function EmptyHistory({ loading }: { loading: boolean }) {
+  if (loading)
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Loading calls…
+      </p>
+    );
+
+  return (
+    <div className="grid justify-items-center gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-6 py-16 text-center">
+      <History className="mb-1 size-6 text-primary" />
+      <h2 className="text-base font-semibold">No calls yet</h2>
+      <p className="text-sm text-foreground-soft">
+        Your transcript, questions and notes will appear here after your first
+        call.
+      </p>
+    </div>
   );
 }

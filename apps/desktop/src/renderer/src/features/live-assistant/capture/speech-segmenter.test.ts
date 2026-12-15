@@ -84,3 +84,22 @@ test("finish emits only unsent speech and pads a partial streaming packet once",
   expect(packet?.samples[128]).toBe(0);
   expect(stream.flush()).toBeNull();
 });
+
+test("call audio transcribes during the pause but only closes after the full wait", () => {
+  const push = createSpeechSegmenter({
+    sampleRate: 16000,
+    chunkSeconds: 4,
+    waitForPauseMs: 850,
+    speaker: "them",
+  });
+  const feed = (count: number, level: number) =>
+    Array.from({ length: count }, () =>
+      push(new Float32Array(128).fill(level)),
+    ).filter(Boolean);
+  feed(140, 0.2);
+  expect(feed(65, 0)).toMatchObject([{ endOfUtterance: false }]);
+  expect(feed(10, 0.2)).toEqual([]);
+  expect(feed(106, 0).some((part) => part?.endOfUtterance)).toBe(false);
+  expect(feed(1, 0)).toMatchObject([{ endOfUtterance: true }]);
+  expect(feed(160, 0)).toEqual([]);
+});

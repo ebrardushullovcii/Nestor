@@ -10,7 +10,7 @@ vi.mock("electron", () => ({
 }));
 
 function subscriber(route: string, minimized = false) {
-  const owner = {
+  const owner = Object.assign(new EventEmitter(), {
     isVisible: () => !minimized,
     isMinimized: () => minimized,
     isDestroyed: () => false,
@@ -21,10 +21,10 @@ function subscriber(route: string, minimized = false) {
     restore: vi.fn(() => {
       minimized = false;
     }),
-  };
+  });
   const contents = Object.assign(new EventEmitter(), {
     owner,
-    send: vi.fn(),
+    send: vi.fn<(channel: string, payload: unknown) => void>(),
     getURL: () => "file:///app.html#" + route,
     isDestroyed: () => false,
   });
@@ -79,4 +79,25 @@ test("ending waits for the recording workspace and the matching call", async () 
   events.captureFinished(main.contents, "session");
   await finishing;
   expect(done).toHaveBeenCalledOnce();
+});
+
+test("hide and restore target only that renderer and do not stop call events", () => {
+  const events = createEventBroadcast(false);
+  const main = subscriber("/live-assistant");
+  const popup = subscriber("/live-assistant/popup");
+  events.add(main.contents);
+  events.add(popup.contents);
+  popup.owner.minimize();
+  popup.owner.emit("hide");
+  popup.owner.emit("minimize");
+  events.send({ type: "history" });
+  popup.owner.restore();
+  popup.owner.emit("restore");
+  popup.owner.emit("show");
+  expect(main.send).toHaveBeenCalledOnce();
+  expect(popup.send.mock.calls.map(([, event]) => event)).toEqual([
+    { type: "window-visibility", hidden: true },
+    { type: "history" },
+    { type: "window-visibility", hidden: false },
+  ]);
 });

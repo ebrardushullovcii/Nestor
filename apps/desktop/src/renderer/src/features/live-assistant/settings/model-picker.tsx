@@ -21,7 +21,7 @@ const modes = [
 ] as const;
 const effort = [
   { value: "none", label: "None" },
-  { value: "low", label: "Low (fastest)" },
+  { value: "low", label: "Low" },
   { value: "medium", label: "Medium" },
   { value: "high", label: "High" },
   { value: "xhigh", label: "Extra high" },
@@ -86,6 +86,17 @@ function providerDefaults(
   };
 }
 
+function liveModels(preset: ReturnType<typeof getAiProviderPreset>) {
+  const models = [...preset.suggestedModels];
+  if (preset.id === "opencode_go")
+    models.push({
+      id: "subq-savant-1.4-free",
+      label: "SubQ Savant 1.4 Free",
+      apiMode: "chat_completions",
+    });
+  return models;
+}
+
 export function ModelPicker({
   model,
   save,
@@ -100,7 +111,8 @@ export function ModelPicker({
     setDraft(null);
     save(value);
   }
-  const options = preset.suggestedModels.map(({ id, label }) => ({
+  const models = liveModels(preset);
+  const options = models.map(({ id, label }) => ({
     value: id,
     label,
   }));
@@ -128,9 +140,7 @@ export function ModelPicker({
           { value: "__manual__", label: "Enter a model ID…" },
         ]}
         onChange={(id) => {
-          const selected = preset.suggestedModels.find(
-            (item) => item.id === id,
-          );
+          const selected = models.find((item) => item.id === id);
           if (!selected)
             return setDraft({ ...current, model: known ? "" : current.model });
           setDraft(null);
@@ -150,7 +160,12 @@ export function ModelPicker({
       ) : (
         <ChoiceSetting
           label="Reasoning effort"
-          hint="Higher settings can make replies slower. Support varies by model."
+          hint={
+            model.providerId === "opencode_go" &&
+            model.model === "muse-ember-1.1-free"
+              ? "Use Low for faster replies. Muse Ember 1.1 Free does not support None."
+              : "Higher settings can make replies slower. Support varies by model."
+          }
           value={model.reasoningEffort}
           options={effort}
           onChange={(reasoningEffort) => save({ ...model, reasoningEffort })}

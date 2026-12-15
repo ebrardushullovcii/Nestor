@@ -1,8 +1,4 @@
-import {
-  createSharedRouteLoader,
-  lazyScreen,
-  preloadWhenIdle,
-} from "@renderer/lib/lazy-screen";
+import { createSharedRouteLoader, lazyScreen } from "@renderer/lib/lazy-screen";
 import { JobFinderRouteErrorBoundary } from "./job-finder-route-error-boundary";
 import { Navigate } from "react-router-dom";
 import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
@@ -30,11 +26,11 @@ const loadSettingsScreen = createSharedRouteLoader(async () => ({
   ).StoredSettingsScreen,
 }));
 
-preloadWhenIdle([
+export const profileScreenLoaders = [
   loadProfileScreen,
   loadSettingsScreen,
   loadProfileSetupScreen,
-]);
+];
 
 const StoredProfileScreen = lazyScreen(loadProfileScreen);
 const ProfileSetupScreen = lazyScreen(loadProfileSetupScreen);

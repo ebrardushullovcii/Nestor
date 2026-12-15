@@ -5,7 +5,10 @@ import {
   getSystemPrefersDark,
   readStoredAppearanceTheme,
 } from "./lib/theme";
+import { installResizeHandles } from "./features/live-assistant/popup/resize-handles";
 import "./styles/globals.css";
+
+installResizeHandles();
 
 applyAppearancePreference(
   readStoredAppearanceTheme() ?? "system",
