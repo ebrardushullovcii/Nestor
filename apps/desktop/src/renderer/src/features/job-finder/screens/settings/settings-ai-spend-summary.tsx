@@ -1,5 +1,15 @@
-import type { AiUsageStageBucket, AiUsageSummary } from "@nestor/contracts";
+import type {
+  AiProviderQuotaSnapshot,
+  AiUsageStageBucket,
+  AiUsageSummary,
+} from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { Input } from "@renderer/components/ui/input";
+import { useEffect, useState } from "react";
+
+const MONTHLY_BUDGET_STORAGE_KEY =
+  "nestor.job-finder.ai-monthly-budget-usd.v1";
+const BUDGET_PRESETS_USD = [10, 25, 50, 100] as const;
 
 const STAGE_LABELS: Record<AiUsageStageBucket, string> = {
   discovery: "Discovery",
@@ -28,13 +38,142 @@ function formatTokens(count: number): string {
   return count.toLocaleString();
 }
 
+function readStoredMonthlyBudget(): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(MONTHLY_BUDGET_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredMonthlyBudget(value: number | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (value === null) {
+      window.localStorage.removeItem(MONTHLY_BUDGET_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(MONTHLY_BUDGET_STORAGE_KEY, String(value));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+function resolveProviderRemaining(quota: AiProviderQuotaSnapshot): {
+  remainingUsd: number | null;
+  limitUsd: number | null;
+} {
+  if (quota.remainingUsd !== null) {
+    return { remainingUsd: quota.remainingUsd, limitUsd: quota.limitUsd };
+  }
+  if (quota.usedUsd !== null && quota.limitUsd !== null) {
+    return {
+      remainingUsd: Math.max(0, quota.limitUsd - quota.usedUsd),
+      limitUsd: quota.limitUsd,
+    };
+  }
+  return { remainingUsd: null, limitUsd: quota.limitUsd };
+}
+
 export function SettingsAiSpendSummary(props: {
   usage: AiUsageSummary | null;
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
+  applicationsSubmitted30d?: number | undefined;
+  applicationsStarted30d?: number | undefined;
+  providerQuota?: AiProviderQuotaSnapshot | null | undefined;
+  testingConnection?: boolean | undefined;
+  onCheckLiveQuota?: (() => void) | undefined;
+  activeProviderLabel?: string | undefined;
+  billingUrl?: string | null | undefined;
 }) {
-  const { usage, loading, error, onRefresh } = props;
+  const {
+    usage,
+    loading,
+    error,
+    onRefresh,
+    applicationsSubmitted30d = 0,
+    applicationsStarted30d = 0,
+    providerQuota = null,
+    testingConnection = false,
+    onCheckLiveQuota,
+    activeProviderLabel,
+    billingUrl,
+  } = props;
+
+  const [monthlyBudgetUsd, setMonthlyBudgetUsd] = useState<number | null>(() =>
+    readStoredMonthlyBudget(),
+  );
+  const [budgetDraft, setBudgetDraft] = useState<string>(() => {
+    const stored = readStoredMonthlyBudget();
+    return stored !== null ? String(stored) : "";
+  });
+
+  useEffect(() => {
+    const stored = readStoredMonthlyBudget();
+    setMonthlyBudgetUsd(stored);
+    setBudgetDraft(stored !== null ? String(stored) : "");
+  }, []);
+
+  const applyBudgetTarget = (nextValue: number | null) => {
+    if (nextValue !== null && (!Number.isFinite(nextValue) || nextValue <= 0)) {
+      return;
+    }
+    const rounded =
+      nextValue !== null ? Math.round(nextValue * 100) / 100 : null;
+    setMonthlyBudgetUsd(rounded);
+    setBudgetDraft(rounded !== null ? String(rounded) : "");
+    writeStoredMonthlyBudget(rounded);
+  };
+
+  const handleBudgetSubmit = () => {
+    const cleaned = budgetDraft.replace(/[^0-9.]/gu, "").trim();
+    if (!cleaned) {
+      applyBudgetTarget(null);
+      return;
+    }
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      applyBudgetTarget(parsed);
+    }
+  };
+
+  const spent30d = usage?.last30d.estimatedCostUsd ?? 0;
+  const dailyPace7d = usage ? usage.last7d.estimatedCostUsd / 7 : 0;
+  const budgetRatio =
+    monthlyBudgetUsd && monthlyBudgetUsd > 0
+      ? spent30d / monthlyBudgetUsd
+      : null;
+  const budgetRemainingUsd =
+    monthlyBudgetUsd !== null ? monthlyBudgetUsd - spent30d : null;
+  const projectedDaysLeft =
+    budgetRemainingUsd !== null &&
+    budgetRemainingUsd > 0 &&
+    dailyPace7d > 0.0001
+      ? Math.floor(budgetRemainingUsd / dailyPace7d)
+      : null;
+
+  const applicationCount =
+    applicationsSubmitted30d > 0
+      ? applicationsSubmitted30d
+      : applicationsStarted30d;
+  const applicationCountLabel =
+    applicationsSubmitted30d > 0
+      ? `${applicationsSubmitted30d.toLocaleString()} submitted (30d)`
+      : applicationsStarted30d > 0
+        ? `${applicationsStarted30d.toLocaleString()} started (30d)`
+        : "No applications in 30d";
+  const costPerApplicationUsd =
+    usage && applicationCount > 0 ? spent30d / applicationCount : null;
+
+  const providerRemaining = providerQuota
+    ? resolveProviderRemaining(providerQuota)
+    : { remainingUsd: null, limitUsd: null };
 
   return (
     <article
@@ -44,7 +183,7 @@ export function SettingsAiSpendSummary(props: {
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
         <div className="grid min-w-0 gap-0.5">
           <h4 className="font-semibold text-(--text-headline)">
-            Spend &amp; usage ledger
+            Spend, remaining budget &amp; quota
           </h4>
           <p className="max-w-[70ch] text-(length:--text-description) leading-5 text-foreground-soft">
             Recorded from every live model request across discovery, fit
@@ -69,7 +208,7 @@ export function SettingsAiSpendSummary(props: {
 
       {usage ? (
         <div className="grid min-w-0 gap-3">
-          <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
             <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
               <span className="text-xs text-muted-foreground">Today</span>
               <strong
@@ -128,6 +267,220 @@ export function SettingsAiSpendSummary(props: {
                 {formatPercent(usage.last30d.reasoningShare)} reasoning out
               </span>
             </div>
+
+            <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+              <span className="text-xs text-muted-foreground">
+                Cost / application
+              </span>
+              <strong
+                className="text-base font-semibold text-foreground"
+                data-testid="ai-cost-per-application"
+              >
+                {costPerApplicationUsd !== null
+                  ? formatUsd(costPerApplicationUsd)
+                  : "—"}
+              </strong>
+              <span className="text-xs text-foreground-soft">
+                {applicationCountLabel}
+              </span>
+            </div>
+          </div>
+
+          <div
+            className="grid min-w-0 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-3"
+            data-testid="ai-budget-tracker"
+          >
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="grid min-w-0 gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  Monthly budget target (optional)
+                </span>
+                {monthlyBudgetUsd !== null && budgetRemainingUsd !== null ? (
+                  <strong
+                    className={
+                      budgetRemainingUsd < 0
+                        ? "text-sm font-semibold text-(--warning-text)"
+                        : "text-sm font-semibold text-foreground"
+                    }
+                    data-testid="ai-budget-remaining"
+                  >
+                    {budgetRemainingUsd >= 0
+                      ? `${formatUsd(budgetRemainingUsd)} left of ${formatUsd(monthlyBudgetUsd)}`
+                      : `${formatUsd(Math.abs(budgetRemainingUsd))} over ${formatUsd(monthlyBudgetUsd)} target`}
+                  </strong>
+                ) : (
+                  <span
+                    className="text-xs text-foreground-soft"
+                    data-testid="ai-budget-remaining"
+                  >
+                    Set an informational target to see how much of your monthly
+                    AI budget is left.
+                  </span>
+                )}
+              </div>
+
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                {BUDGET_PRESETS_USD.map((preset) => (
+                  <Button
+                    key={preset}
+                    size="sm"
+                    variant={
+                      monthlyBudgetUsd === preset ? "secondary" : "outline"
+                    }
+                    onClick={() => applyBudgetTarget(preset)}
+                  >
+                    ${preset}
+                  </Button>
+                ))}
+                <Input
+                  aria-label="Monthly budget target (USD)"
+                  className="h-8 w-24 text-xs"
+                  inputMode="decimal"
+                  placeholder="Custom $"
+                  value={budgetDraft}
+                  onChange={(event) => setBudgetDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      handleBudgetSubmit();
+                    }
+                  }}
+                />
+                <Button size="sm" variant="outline" onClick={handleBudgetSubmit}>
+                  Set
+                </Button>
+                {monthlyBudgetUsd !== null ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => applyBudgetTarget(null)}
+                  >
+                    Clear
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            {monthlyBudgetUsd !== null && budgetRatio !== null ? (
+              <div className="grid min-w-0 gap-1">
+                <div
+                  aria-label="Monthly AI budget usage"
+                  aria-valuemax={monthlyBudgetUsd}
+                  aria-valuemin={0}
+                  aria-valuenow={Math.round(spent30d * 100) / 100}
+                  className="h-2 w-full overflow-hidden rounded-full bg-(--surface-panel-border)"
+                  role="progressbar"
+                >
+                  <div
+                    className={
+                      budgetRatio >= 1
+                        ? "h-full rounded-full bg-(--warning-text) transition-all"
+                        : budgetRatio >= 0.8
+                          ? "h-full rounded-full bg-amber-500 transition-all"
+                          : "h-full rounded-full bg-primary transition-all"
+                    }
+                    style={{
+                      width: `${Math.min(100, Math.max(0, Math.round(budgetRatio * 100)))}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-foreground-soft">
+                  <span>
+                    {Math.round(budgetRatio * 100)}% used (
+                    {formatUsd(spent30d)} in last 30 days)
+                  </span>
+                  <span>
+                    {dailyPace7d > 0.0001
+                      ? projectedDaysLeft !== null
+                        ? `~${formatUsd(dailyPace7d)}/day (7d avg) · ~${projectedDaysLeft}d left in target`
+                        : `~${formatUsd(dailyPace7d)}/day (7d avg)`
+                      : "Pace updates once live calls run"}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
+            <p className="text-xs text-muted-foreground">
+              Informational target only — Nestor never blocks, pauses, or caps
+              AI calls when reached.
+            </p>
+          </div>
+
+          <div
+            className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2.5"
+            data-testid="ai-provider-quota"
+          >
+            <div className="grid min-w-0 gap-0.5">
+              <span className="text-xs font-medium text-foreground">
+                Provider-reported allowance &amp; rate limits
+                {activeProviderLabel ? ` (${activeProviderLabel})` : ""}
+              </span>
+              {providerQuota ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-foreground-soft">
+                  {providerRemaining.remainingUsd !== null ? (
+                    <strong className="font-semibold text-foreground">
+                      {providerRemaining.limitUsd !== null
+                        ? `${formatUsd(providerRemaining.remainingUsd)} remaining of ${formatUsd(providerRemaining.limitUsd)}`
+                        : `${formatUsd(providerRemaining.remainingUsd)} remaining`}
+                    </strong>
+                  ) : null}
+                  {providerQuota.billingSource ? (
+                    <span>Plan: {providerQuota.billingSource}</span>
+                  ) : null}
+                  {providerQuota.requestAllowanceUsd !== null ? (
+                    <span>
+                      Last probe cost:{" "}
+                      {formatUsd(providerQuota.requestAllowanceUsd)}
+                    </span>
+                  ) : null}
+                  {providerQuota.rateLimitRemainingRequests !== null &&
+                  providerQuota.rateLimitLimitRequests !== null ? (
+                    <span>
+                      {providerQuota.rateLimitRemainingRequests.toLocaleString()}
+                      /{providerQuota.rateLimitLimitRequests.toLocaleString()}{" "}
+                      req/min left
+                    </span>
+                  ) : null}
+                  {providerQuota.rateLimitRemainingTokens !== null &&
+                  providerQuota.rateLimitLimitTokens !== null ? (
+                    <span>
+                      {formatTokens(providerQuota.rateLimitRemainingTokens)}/
+                      {formatTokens(providerQuota.rateLimitLimitTokens)} tok/min
+                      left
+                    </span>
+                  ) : null}
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  Not every API returns remaining credit balance on requests.
+                  Run Test connection to read live allowance or rate-limit
+                  headers from your endpoint.
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {onCheckLiveQuota ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={testingConnection}
+                  pending={testingConnection}
+                  onClick={onCheckLiveQuota}
+                >
+                  Check live quota
+                </Button>
+              ) : null}
+              {billingUrl ? (
+                <a
+                  className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                  href={billingUrl}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  Provider billing ↗
+                </a>
+              ) : null}
+            </div>
           </div>
 
           <div
@@ -149,6 +502,34 @@ export function SettingsAiSpendSummary(props: {
               </div>
             ))}
           </div>
+
+          {usage.byModel.length > 0 ? (
+            <div
+              className="grid min-w-0 gap-1.5"
+              data-testid="ai-model-breakdown"
+            >
+              <span className="text-xs font-medium text-muted-foreground">
+                By model (last {usage.windowDays} days)
+              </span>
+              <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {usage.byModel.map((entry) => (
+                  <div
+                    key={`${entry.provider}:${entry.model}`}
+                    className="flex min-w-0 items-baseline justify-between gap-2 rounded-(--radius-small) border border-(--surface-panel-border) px-2.5 py-1.5"
+                  >
+                    <span className="truncate text-xs font-medium text-foreground">
+                      {entry.model}
+                    </span>
+                    <span className="shrink-0 text-xs text-foreground-soft">
+                      {formatUsd(entry.estimatedCostUsd)} ·{" "}
+                      {entry.calls.toLocaleString()}{" "}
+                      {entry.calls === 1 ? "call" : "calls"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {usage.last30d.calls === 0 ? (
             <p className="text-xs text-muted-foreground">

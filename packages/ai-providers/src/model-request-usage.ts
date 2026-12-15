@@ -28,7 +28,19 @@ export function createModelRequestUsage(
 ) {
   let provider = "unknown";
   try {
-    provider = new URL(input.url).origin;
+    const parsed = new URL(input.url);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.toLowerCase();
+    if (
+      (host === "opencode.ai" || host.endsWith(".opencode.ai")) &&
+      (pathname.startsWith("/zen") || pathname.startsWith("/inference")) &&
+      !pathname.includes("/go/") &&
+      !pathname.endsWith("/go")
+    ) {
+      provider = `${parsed.origin}/zen`;
+    } else {
+      provider = parsed.origin;
+    }
   } catch {
     /* No URL text in logs. */
   }

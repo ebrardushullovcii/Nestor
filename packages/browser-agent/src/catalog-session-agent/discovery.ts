@@ -1,11 +1,6 @@
-import { reportSelfLimitHit, selfLimitSlice } from "@nestor/core";
 import type { JobPosting, JobSearchPreferences } from "@nestor/contracts";
 import type { CatalogSessionAgentDiscoveryOptions } from "./session-agent";
-import {
-  matchesAnyPhrase,
-  meetsCompensationMinimum,
-  normalizeText,
-} from "./shared";
+import { meetsCompensationMinimum, normalizeText } from "./shared";
 
 export function buildDiscoveryQuerySummary(
   searchPreferences: JobSearchPreferences,
@@ -23,12 +18,6 @@ export function filterCatalogDiscoveryJobs(
 ): JobPosting[] {
   return jobs.filter((job) => {
     if (job.applyPath !== "easy_apply" || !job.easyApplyEligible) {
-      reportSelfLimitHit({
-        limit: "catalog_apply_path_veto",
-        kind: "veto",
-        value: "easy_apply only",
-        where: "packages/browser-agent/src/catalog-session-agent/discovery.ts",
-      });
       return false;
     }
 
@@ -40,14 +29,6 @@ export function filterCatalogDiscoveryJobs(
       return false;
     }
 
-    const matchesRole = matchesAnyPhrase(
-      job.title,
-      searchPreferences.targetRoles,
-    );
-    const matchesLocation = matchesAnyPhrase(
-      job.location,
-      searchPreferences.locations,
-    );
     const matchesWorkMode =
       searchPreferences.workModes.length === 0 ||
       searchPreferences.workModes.includes("flexible") ||
@@ -59,19 +40,7 @@ export function filterCatalogDiscoveryJobs(
       searchPreferences.compensation,
     );
 
-    if (!matchesRole || !matchesLocation)
-      reportSelfLimitHit({
-        limit: "catalog_keyword_veto",
-        kind: "veto",
-        value: "title/location phrase match",
-        where: "packages/browser-agent/src/catalog-session-agent/discovery.ts",
-      });
-    return (
-      matchesRole &&
-      matchesLocation &&
-      matchesWorkMode &&
-      meetsSalaryExpectation
-    );
+    return matchesWorkMode && meetsSalaryExpectation;
   });
 }
 
@@ -79,47 +48,23 @@ export function filterCatalogAgentDiscoveryJobs(
   jobs: readonly JobPosting[],
   options: CatalogSessionAgentDiscoveryOptions,
 ): JobPosting[] {
-  return selfLimitSlice(
-    jobs.filter((job) => {
-      if (job.applyPath !== "easy_apply" || !job.easyApplyEligible) {
-        reportSelfLimitHit({
-          limit: "catalog_apply_path_veto",
-          kind: "veto",
-          value: "easy_apply only",
-          where:
-            "packages/browser-agent/src/catalog-session-agent/discovery.ts",
-        });
-        return false;
-      }
+  const eligible = jobs.filter((job) => {
+    if (job.applyPath !== "easy_apply" || !job.easyApplyEligible) {
+      return false;
+    }
 
-      if (
-        options.searchPreferences.companyBlacklist.some(
-          (company) => normalizeText(company) === normalizeText(job.company),
-        )
-      ) {
-        return false;
-      }
+    if (
+      options.searchPreferences.companyBlacklist.some(
+        (company) => normalizeText(company) === normalizeText(job.company),
+      )
+    ) {
+      return false;
+    }
 
-      const matchesRole = matchesAnyPhrase(
-        job.title,
-        options.searchPreferences.targetRoles,
-      );
-      const matchesLocation = matchesAnyPhrase(
-        job.location,
-        options.searchPreferences.locations,
-      );
-      if (!matchesRole || !matchesLocation)
-        reportSelfLimitHit({
-          limit: "catalog_keyword_veto",
-          kind: "veto",
-          value: "title/location phrase match",
-          where:
-            "packages/browser-agent/src/catalog-session-agent/discovery.ts",
-        });
-      return matchesRole && matchesLocation;
-    }),
-    0,
-    options.targetJobCount,
-    "packages/browser-agent/src/catalog-session-agent/discovery.ts:82",
-  );
+    return true;
+  });
+
+  return options.targetJobCount > 0
+    ? eligible.slice(0, options.targetJobCount)
+    : eligible;
 }

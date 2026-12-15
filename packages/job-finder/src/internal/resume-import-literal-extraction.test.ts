@@ -138,4 +138,44 @@ describe("literal resume header work-mode extraction", () => {
       )?.value,
     ).toEqual(["remote"]);
   });
+
+  test("extracts header name, location, and work mode beyond block 12 without truncation", () => {
+    const lines = [
+      "Curriculum Vitae — 2026",
+      "Portfolio: https://morgan.example.test",
+      "GitHub: https://github.com/morgan-example",
+      "LinkedIn: https://linkedin.com/in/morgan-example",
+      "Tag 1",
+      "Tag 2",
+      "Tag 3",
+      "Tag 4",
+      "Tag 5",
+      "Tag 6",
+      "Tag 7",
+      "Tag 8",
+      "Tag 9",
+      "Morgan Lee",
+      "Berlin, Germany | Remote",
+      "Experience",
+      "Built distributed services on-site in Munich",
+    ];
+    const candidates = extractLiteralCandidates(
+      "run_test",
+      bundle(lines.join("\n")),
+      createdAt,
+    );
+
+    expect(
+      candidates.find((candidate) => candidate.target.key === "fullName")?.value,
+    ).toBe("Morgan Lee");
+    expect(
+      candidates.find(
+        (candidate) => candidate.target.key === "currentLocation",
+      )?.value,
+    ).toBe("Berlin, Germany");
+    expect(
+      candidates.find((candidate) => candidate.target.key === "workModes")
+        ?.value,
+    ).toEqual(["remote"]);
+  });
 });

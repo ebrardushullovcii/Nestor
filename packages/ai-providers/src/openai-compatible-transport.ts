@@ -711,14 +711,31 @@ export function resolveTaskReasoningEffortsFromEnvironment(
   return efforts;
 }
 
+function stripModelVendorPrefix(model: string): string {
+  const slashIndex = model.indexOf("/");
+  return slashIndex >= 0 ? model.slice(slashIndex + 1) : model;
+}
+
 const MODEL_CONTEXT_WINDOW_TOKENS: ReadonlyArray<{
   matches: (model: string) => boolean;
   tokens: number;
 }> = [
-  { matches: (model) => model.startsWith("muse-ember-1.1"), tokens: 1_048_576 },
   {
     matches: (model) =>
-      model === "deepseek-v4.1-flash" || model === "claude-opus-5-5",
+      model.startsWith("muse-ember-1.1") ||
+      model === "muse-ember-1.0" ||
+      model === "muse-ember" ||
+      model.startsWith("muse-spark-1.") ||
+      model === "deepseek-v4.1-flash-1214",
+    tokens: 1_048_576,
+  },
+  {
+    matches: (model) =>
+      model === "deepseek-v4.1-flash" ||
+      model === "deepseek-v4.1-flash-fast" ||
+      model === "deepseek-v4.1-flash-ultra-fast" ||
+      model === "deepseek-v4-pro" ||
+      model === "claude-opus-5-5",
     tokens: 1_000_000,
   },
 ];
@@ -734,7 +751,7 @@ export function resolveModelContextWindowTokens(
   configured?: number,
 ): number {
   if (configured) return configured;
-  const normalized = (model ?? "").trim().toLowerCase();
+  const normalized = stripModelVendorPrefix((model ?? "").trim().toLowerCase());
   return (
     MODEL_CONTEXT_WINDOW_TOKENS.find((entry) => entry.matches(normalized))
       ?.tokens ?? DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS

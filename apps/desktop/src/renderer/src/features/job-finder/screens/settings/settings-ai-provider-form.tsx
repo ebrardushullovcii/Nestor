@@ -1,7 +1,9 @@
 import {
+  AI_PAID_SWITCH_OPTIONS,
   AI_PROVIDER_PRESETS,
   getAiProviderPreset,
   type AiApiMode,
+  type AiPaidSwitchOption,
   type AiProviderControlState,
   type AiProviderPresetId,
   type AiReasoningEffort,
@@ -87,6 +89,7 @@ interface SettingsAiProviderFormProps {
   errorMessage: string | null;
   testResult: TestAiConnectionResult | null;
   onProviderChange: (providerId: AiProviderPresetId) => void;
+  onQuickSwitchPaid?: (option: AiPaidSwitchOption) => void;
   onDraftChange: (patch: Partial<AiProviderDraft>) => void;
   onApiKeyInputChange: (value: string) => void;
   onSaveKeyOnly: () => void;
@@ -109,6 +112,7 @@ export function SettingsAiProviderForm({
   errorMessage,
   testResult,
   onProviderChange,
+  onQuickSwitchPaid,
   onDraftChange,
   onApiKeyInputChange,
   onSaveKeyOnly,
@@ -122,6 +126,19 @@ export function SettingsAiProviderForm({
   const activeKeyInfo = keyStatusLabel(state, draft.providerId, draft.model);
   const hasPendingApiKey = Boolean(apiKeyInput.trim());
   const hasUnsavedChanges = dirty || hasPendingApiKey;
+  const normalizedDraftModel = draft.model.trim().toLowerCase();
+  const isFreePromoModel =
+    normalizedDraftModel.endsWith("-free") ||
+    normalizedDraftModel.endsWith(":free");
+  const isRetiredRouteError = Boolean(
+    testResult &&
+      !testResult.ok &&
+      (testResult.httpStatus === 404 ||
+        /\b404\b|not found|no longer serves|retired/iu.test(testResult.message)),
+  );
+  const showPaidSwitchCard = Boolean(
+    onQuickSwitchPaid && (isRetiredRouteError || isFreePromoModel),
+  );
 
   return (
     <article
@@ -145,6 +162,49 @@ export function SettingsAiProviderForm({
           {activeKeyInfo.text}
         </StatusBadge>
       </div>
+
+      {showPaidSwitchCard && onQuickSwitchPaid ? (
+        <div
+          className={
+            isRetiredRouteError
+              ? "grid min-w-0 gap-2 rounded-(--radius-small) border border-(--warning-text)/40 bg-(--surface-well) px-3 py-3"
+              : "grid min-w-0 gap-2 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-3"
+          }
+          data-testid="settings-ai-paid-switch-banner"
+        >
+          <div className="grid min-w-0 gap-0.5">
+            <strong
+              className={
+                isRetiredRouteError
+                  ? "text-sm font-semibold text-(--warning-text)"
+                  : "text-sm font-semibold text-foreground"
+              }
+            >
+              {isRetiredRouteError
+                ? "Model or route unavailable (HTTP 404) — switch to a paid model"
+                : "One-click switch to paid Muse Ember 1.1 or DeepSeek V4.1 Flash"}
+            </strong>
+            <p className="text-xs leading-5 text-foreground-soft">
+              {isRetiredRouteError
+                ? "This model or free promo route is no longer served. Pick a paid destination below — your saved keychain keys, reasoning effort, and per-stage overrides stay intact."
+                : "Free promo routes (like muse-ember-1.1-free) return HTTP 404 once the promo ends. Switch in one click anytime without losing saved keys or stage routing."}
+            </p>
+          </div>
+          <div className="flex min-w-0 flex-wrap gap-2">
+            {AI_PAID_SWITCH_OPTIONS.map((option) => (
+              <Button
+                key={option.id}
+                size="sm"
+                title={option.detail}
+                variant={isRetiredRouteError ? "primary" : "outline"}
+                onClick={() => onQuickSwitchPaid(option)}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <div className="grid min-w-0 gap-3 sm:grid-cols-2">
         <label className="grid min-w-0 gap-1">
@@ -252,13 +312,31 @@ export function SettingsAiProviderForm({
           />
         </label>
 
+        {activePreset.pricingNote ? (
+          <p className="text-xs text-muted-foreground sm:col-span-2">
+            {activePreset.pricingNote}
+          </p>
+        ) : null}
+
         <div className="grid min-w-0 gap-1 sm:col-span-2">
-          <label
-            className="text-(length:--text-small) font-medium text-foreground"
-            htmlFor="settings-ai-api-key"
-          >
-            API key for {activePreset.label}
-          </label>
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <label
+              className="text-(length:--text-small) font-medium text-foreground"
+              htmlFor="settings-ai-api-key"
+            >
+              API key for {activePreset.label}
+            </label>
+            {activePreset.billingUrl ? (
+              <a
+                className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                href={activePreset.billingUrl}
+                rel="noreferrer"
+                target="_blank"
+              >
+                Get API key / check billing ↗
+              </a>
+            ) : null}
+          </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Input
               autoComplete="off"

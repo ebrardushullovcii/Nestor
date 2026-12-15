@@ -1,4 +1,3 @@
-import { selfLimitSlice } from "@nestor/core";
 import type {
   ResumeDocumentBundle,
   ResumeImportFieldCandidate,
@@ -255,13 +254,8 @@ function extractHeaderWorkModes(documentBundle: ResumeDocumentBundle): {
 } {
   const sectionHeadingPattern =
     /^(?:summary|profile|experience|work experience|employment|education|skills|projects?|certifications?|languages?)\s*:?$/i;
-  const headerBlocks = selfLimitSlice(
-    [...documentBundle.blocks].sort(
-      (left, right) => left.readingOrder - right.readingOrder,
-    ),
-    0,
-    12,
-    "packages/job-finder/src/internal/resume-import-literal-extraction.ts:197",
+  const headerBlocks = [...documentBundle.blocks].sort(
+    (left, right) => left.readingOrder - right.readingOrder,
   );
   const modes: Array<"remote" | "hybrid" | "onsite" | "flexible"> = [];
   const evidenceLines: string[] = [];
@@ -709,12 +703,26 @@ export function extractLiteralCandidates(
 ): ResumeImportFieldCandidate[] {
   const text = documentBundle.fullText ?? "";
   const drafts: ResumeImportFieldCandidateDraft[] = [];
-  const nameBlock = selfLimitSlice(
-    documentBundle.blocks,
-    0,
-    8,
-    "packages/job-finder/src/internal/resume-import-literal-extraction.ts:651",
-  ).find((block) => isLikelyPersonName(block.text));
+  const sortedBlocks = [...documentBundle.blocks].sort(
+    (left, right) => left.readingOrder - right.readingOrder,
+  );
+  const headerBlocks: typeof sortedBlocks = [];
+  for (const block of sortedBlocks) {
+    const firstNonEmptyLine = block.text
+      .split(/\r?\n/)
+      .map((line) => stripHeaderDecorations(line))
+      .find(Boolean);
+    if (
+      firstNonEmptyLine &&
+      literalSectionHeadingPattern.test(firstNonEmptyLine)
+    ) {
+      break;
+    }
+    headerBlocks.push(block);
+  }
+  const nameBlock = headerBlocks.find((block) =>
+    isLikelyPersonName(block.text),
+  );
   const emailMatches =
     text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
   const phoneMatches =
@@ -734,12 +742,7 @@ export function extractLiteralCandidates(
     firstSectionIndex >= 0 ? lines.slice(0, firstSectionIndex) : lines;
   const literalName =
     nameBlock?.text ??
-    selfLimitSlice(
-      headerLines,
-      0,
-      12,
-      "packages/job-finder/src/internal/resume-import-literal-extraction.ts:671",
-    )
+    headerLines
       .map((line) => extractNameFromHeaderLine(line))
       .find(Boolean) ??
     headerLines
@@ -747,12 +750,7 @@ export function extractLiteralCandidates(
       .find((line) => isLikelyPersonName(line)) ??
     null;
   const inlineLocation =
-    selfLimitSlice(
-      headerLines,
-      0,
-      12,
-      "packages/job-finder/src/internal/resume-import-literal-extraction.ts:682",
-    )
+    headerLines
       .map((line) => extractLocationFromHeaderLine(line, literalName))
       .find((line) => line && isLikelyLocationValue(line)) ?? null;
   const locationLine =

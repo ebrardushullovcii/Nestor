@@ -1,6 +1,7 @@
 import {
   UpdateAiProviderSettingsInputSchema,
   getAiProviderPreset,
+  type AiPaidSwitchOption,
   type AiProviderControlState,
   type AiProviderPresetId,
   type AiStageOverrides,
@@ -104,6 +105,8 @@ export function SettingsAiProviderSection() {
   apiKeyInputRef.current = apiKeyInput;
 
   const [usage, setUsage] = useState<AiUsageSummary | null>(null);
+  const [applicationsSubmitted30d, setApplicationsSubmitted30d] = useState(0);
+  const [applicationsStarted30d, setApplicationsStarted30d] = useState(0);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
 
@@ -112,8 +115,28 @@ export function SettingsAiProviderSection() {
     setUsageLoading(true);
     setUsageError(null);
     try {
-      const summary = await aiBridge.getUsageSummary({ windowDays: 30 });
+      const [summary, yieldMetrics] = await Promise.all([
+        aiBridge.getUsageSummary({ windowDays: 30 }),
+        typeof aiBridge.getSiteYieldMetrics === "function"
+          ? Promise.resolve(
+              aiBridge.getSiteYieldMetrics({ windowDays: 30 }),
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setUsage(summary);
+      if (yieldMetrics?.bySiteId) {
+        let submitted = 0;
+        let started = 0;
+        for (const site of Object.values(yieldMetrics.bySiteId)) {
+          submitted += site.applicationsSubmitted;
+          started += site.applicationsStarted;
+        }
+        setApplicationsSubmitted30d(submitted);
+        setApplicationsStarted30d(started);
+      } else {
+        setApplicationsSubmitted30d(0);
+        setApplicationsStarted30d(0);
+      }
     } catch (reason) {
       setUsageError(
         reason instanceof Error ? reason.message : "Could not load AI usage.",
@@ -282,6 +305,29 @@ export function SettingsAiProviderSection() {
     setApiKeyInput("");
   };
 
+  const handleQuickSwitchPaid = (option: AiPaidSwitchOption) => {
+    const providerChanged = draft?.providerId !== option.providerId;
+    updateDraft({
+      providerId: option.providerId,
+      baseUrl: option.baseUrl,
+      apiMode: option.apiMode,
+      model: option.model,
+    });
+    if (providerChanged) {
+      keyRevisionRef.current += 1;
+      setApiKeyInput("");
+    }
+    const targetKey = state?.keys.find(
+      (entry) => entry.providerId === option.providerId,
+    );
+    const needsKey = !targetKey || targetKey.source === "none";
+    setStatusMessage(
+      needsKey
+        ? `Switched draft to ${option.label}. Paste your ${getAiProviderPreset(option.providerId).label} API key below, then click Save AI settings.`
+        : `Switched draft to ${option.label} (existing key kept). Click Save AI settings to apply.`,
+    );
+  };
+
   const handleDiscardChanges = () => {
     if (!state) return;
     draftRevisionRef.current += 1;
@@ -393,6 +439,10 @@ export function SettingsAiProviderSection() {
     state?.effective.source === "default" &&
     state.effective.providerId === "opencode_go";
 
+  const activeEffectivePreset = state
+    ? getAiProviderPreset(state.effective.providerId)
+    : null;
+
   return (
     <section
       className="surface-panel-shell scroll-mt-(--settings-subnav-offset) relative grid min-w-0 content-start gap-4 overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4 outline-none"
@@ -421,7 +471,7 @@ export function SettingsAiProviderSection() {
                   : "warning"
             }
           >
-            {getAiProviderPreset(state.effective.providerId).label} ·{" "}
+            {activeEffectivePreset?.label ?? state.effective.providerId} ·{" "}
             {state.effective.model}
           </StatusBadge>
         ) : null}
@@ -432,6 +482,13 @@ export function SettingsAiProviderSection() {
         loading={usageLoading}
         error={usageError}
         onRefresh={() => void loadUsage()}
+        applicationsSubmitted30d={applicationsSubmitted30d}
+        applicationsStarted30d={applicationsStarted30d}
+        providerQuota={testResult?.providerQuota ?? null}
+        testingConnection={testing}
+        onCheckLiveQuota={draft ? () => void handleTestConnection() : undefined}
+        activeProviderLabel={activeEffectivePreset?.label}
+        billingUrl={activeEffectivePreset?.billingUrl ?? null}
       />
 
       {state && draft ? (
@@ -447,6 +504,7 @@ export function SettingsAiProviderSection() {
           errorMessage={errorMessage}
           testResult={testResult}
           onProviderChange={handleProviderChange}
+          onQuickSwitchPaid={handleQuickSwitchPaid}
           onDraftChange={updateDraft}
           onApiKeyInputChange={(value) => {
             keyRevisionRef.current += 1;

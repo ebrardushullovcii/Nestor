@@ -120,11 +120,11 @@ test("source review can finish beyond its removed sixty-second deadline", async 
   expect(limits(log)).toEqual([]);
 });
 
-test("source-review compaction reports lost transcript and every bounded summary collection", () => {
+test("source-review compaction keeps the context-window guard while preserving all confirmed facts, blockers, and workflow state", () => {
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
   const many = (name: string) =>
     Array.from({ length: 30 }, (_, i) => `${name} ${i}`);
-  compactSourceInstructionReviewPhaseContexts({
+  const result = compactSourceInstructionReviewPhaseContexts({
     phaseContexts: Array.from({ length: 20 }, (_, i) => ({
       ...phase(),
       resultSummary: `Result ${i}`,
@@ -145,10 +145,15 @@ test("source-review compaction reports lost transcript and every bounded summary
     },
     modelContextWindowTokens: 500,
   });
-  expect(limits(log).some((hit) => hit.limit === "source_review_context")).toBe(
-    true,
+  expect(limits(log).map((hit) => hit.limit)).toEqual(["source_review_context"]);
+  expect(result.phaseContexts[0]?.confirmedFacts).toHaveLength(30);
+  expect(result.phaseContexts[0]?.attemptedActions).toHaveLength(30);
+  expect(result.handoffCompaction.compaction?.confirmedFacts).toHaveLength(600);
+  expect(result.handoffCompaction.compaction?.blockerNotes).toHaveLength(20);
+  expect(result.handoffCompaction.compaction?.preservedContext).toHaveLength(
+    20,
   );
-  expect(limits(log).map((hit) => hit.value)).toEqual(
-    expect.arrayContaining([12, 10, 16, 8]),
-  );
+  expect(
+    result.handoffCompaction.compaction?.stickyWorkflowState.length,
+  ).toBeGreaterThan(20);
 });

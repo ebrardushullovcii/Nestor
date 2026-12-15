@@ -185,6 +185,7 @@ function makeUsageSummary(): AiUsageSummary {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.restoreAllMocks();
   Reflect.deleteProperty(window, "nestor");
 });
@@ -544,5 +545,266 @@ describe("SettingsAiProviderSection", () => {
     expect(updateSettings).not.toHaveBeenCalled();
     expect(keyInput.value).toBe("");
     expect(document.body.textContent).not.toContain("sk-key-7777");
+  });
+
+  it("supports 1-click paid migration on 404 without losing stage overrides, tracks informational monthly budget, provider quota, and cost per application", async () => {
+    let currentState = makeControlState({
+      settings: {
+        configuredInApp: true,
+        providerId: "opencode_go",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+        stageOverrides: {
+          writing: {
+            providerId: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            apiMode: "responses",
+            model: "gpt-6.2-sol",
+            reasoningEffort: "xhigh",
+          },
+        },
+        updatedAt: "2026-12-15T00:00:00.000Z",
+      },
+      effective: {
+        providerId: "opencode_go",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        apiMode: "responses",
+        model: "muse-ember-1.1-free",
+        reasoningEffort: "high",
+        source: "in_app",
+        hasApiKey: true,
+        keySource: "keychain",
+        maskedKey: "••••4321",
+      },
+      keys: [
+        ...makeControlState().keys,
+        {
+          providerId: "meta_ai",
+          source: "none",
+          maskedKey: null,
+          hasSavedKey: false,
+          hasEnvKey: false,
+          updatedAt: null,
+        },
+        {
+          providerId: "opencode_zen",
+          source: "none",
+          maskedKey: null,
+          hasSavedKey: false,
+          hasEnvKey: false,
+          updatedAt: null,
+        },
+        {
+          providerId: "openrouter",
+          source: "none",
+          maskedKey: null,
+          hasSavedKey: false,
+          hasEnvKey: false,
+          updatedAt: null,
+        },
+      ],
+    });
+    const updateSettings = vi.fn(
+      (input: Parameters<DesktopAiBridge["updateSettings"]>[0]) => {
+        currentState = {
+          ...currentState,
+          settings: {
+            ...currentState.settings,
+            configuredInApp:
+              input.configuredInApp ?? currentState.settings.configuredInApp,
+            providerId: input.providerId ?? currentState.settings.providerId,
+            baseUrl:
+              input.baseUrl !== undefined
+                ? input.baseUrl
+                : currentState.settings.baseUrl,
+            apiMode: input.apiMode ?? currentState.settings.apiMode,
+            model: input.model ?? currentState.settings.model,
+            reasoningEffort:
+              input.reasoningEffort ?? currentState.settings.reasoningEffort,
+            stageOverrides: input.stageOverrides
+              ? AiStageOverridesSchema.parse(input.stageOverrides)
+              : currentState.settings.stageOverrides,
+          },
+        };
+        return Promise.resolve(currentState);
+      },
+    );
+    const testConnection = vi
+      .fn<DesktopAiBridge["testConnection"]>()
+      .mockResolvedValueOnce({
+        ok: false,
+        kind: "invalid_request",
+        httpStatus: 404,
+        provider: "https://opencode.ai",
+        model: "muse-ember-1.1-free",
+        latencyMs: 95,
+        message:
+          "Model muse-ember-1.1-free not found — this model or promo route may have ended.",
+        actionUrl: null,
+        providerQuota: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: "ok",
+        httpStatus: 200,
+        provider: "https://api.meta.ai",
+        model: "muse-ember-1.1",
+        latencyMs: 140,
+        message: "Connected to muse-ember-1.1 (140 ms).",
+        actionUrl: null,
+        providerQuota: {
+          billingSource: "meta_ai",
+          remainingUsd: 18.5,
+          limitUsd: 25,
+          usedUsd: 6.5,
+          requestAllowanceUsd: 0.0004,
+          rateLimitRemainingRequests: 149,
+          rateLimitLimitRequests: 150,
+          rateLimitRemainingTokens: 2_998_000,
+          rateLimitLimitTokens: 3_000_000,
+          summary: "$18.50 remaining of $25.00",
+          observedAt: "2026-12-15T12:00:00.000Z",
+        },
+      });
+    const usage = {
+      ...makeUsageSummary(),
+      byModel: [
+        {
+          provider: "https://api.meta.ai",
+          model: "muse-ember-1.1",
+          calls: 250,
+          inputTokens: 10_000_000,
+          cachedInputTokens: 8_000_000,
+          outputTokens: 500_000,
+          reasoningTokens: 300_000,
+          estimatedCostUsd: 14.95,
+        },
+      ],
+    };
+    const bridge: DesktopAiBridge = {
+      getState: vi.fn(() => Promise.resolve(currentState)),
+      updateSettings,
+      saveApiKey: vi.fn(() => Promise.resolve(currentState)),
+      clearApiKey: vi.fn(() => Promise.resolve(currentState)),
+      testConnection,
+      getUsageSummary: vi.fn(() => Promise.resolve(usage)),
+      getSearchUsage: vi.fn(),
+      getSiteYieldMetrics: vi.fn(() =>
+        Promise.resolve({
+          windowDays: 30,
+          generatedAt: "2026-12-15T12:00:00.000Z",
+          bySiteId: {
+            "1": {
+              siteId: 1,
+              windowDays: 30,
+              spendUsd: 10,
+              aiCalls: 500,
+              jobsFound: 100,
+              fit65Found: 30,
+              costPerFit65Usd: 0.33,
+              applicationsStarted: 30,
+              applicationsSubmitted: 25,
+              submitRate: 0.83,
+            },
+            "2": {
+              siteId: 2,
+              windowDays: 30,
+              spendUsd: 4.95,
+              aiCalls: 200,
+              jobsFound: 40,
+              fit65Found: 15,
+              costPerFit65Usd: 0.33,
+              applicationsStarted: 28,
+              applicationsSubmitted: 25,
+              submitRate: 0.89,
+            },
+          },
+        }),
+      ),
+    };
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: { ai: bridge },
+    });
+
+    render(<SettingsAiProviderSection />);
+
+    // Cost per application ($14.95 / 50 submitted = $0.30) and model breakdown render.
+    await waitFor(() =>
+      expect(screen.getByTestId("ai-cost-per-application").textContent).toBe(
+        "$0.30",
+      ),
+    );
+    expect(screen.getByTestId("ai-model-breakdown").textContent).toContain(
+      "muse-ember-1.1",
+    );
+
+    // Optional informational monthly budget target shows progress & remaining dollars.
+    fireEvent.click(screen.getByRole("button", { name: "$25" }));
+    expect(screen.getByTestId("ai-budget-remaining").textContent).toBe(
+      "$10.05 left of $25.00",
+    );
+    expect(
+      screen.getByRole("progressbar", { name: "Monthly AI budget usage" }),
+    ).toBeTruthy();
+
+    // Selecting a lower target reports over-target clearly without blocking.
+    fireEvent.click(screen.getByRole("button", { name: "$10" }));
+    expect(screen.getByTestId("ai-budget-remaining").textContent).toBe(
+      "$4.95 over $10.00 target",
+    );
+
+    // Hit 404 on Test connection -> recovery banner switches in 1 click to Meta Model API muse-ember-1.1.
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(
+      (await screen.findByTestId("settings-ai-paid-switch-banner")).textContent,
+    ).toContain("HTTP 404");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Meta Model API · muse-ember-1.1" }),
+    );
+    expect(screen.getByLabelText<HTMLSelectElement>("AI provider").value).toBe(
+      "meta_ai",
+    );
+    expect(screen.getByLabelText<HTMLInputElement>("AI model").value).toBe(
+      "muse-ember-1.1",
+    );
+    expect(
+      screen.getByLabelText<HTMLInputElement>("Endpoint base URL").value,
+    ).toBe("https://api.meta.ai/v1");
+    expect(
+      screen.getByLabelText<HTMLSelectElement>("API protocol").value,
+    ).toBe("responses");
+
+    // Stage overrides survived the 1-click switch untouched.
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledOnce());
+    expect(updateSettings.mock.calls[0]?.[0]).toMatchObject({
+      providerId: "meta_ai",
+      baseUrl: "https://api.meta.ai/v1",
+      apiMode: "responses",
+      model: "muse-ember-1.1",
+      reasoningEffort: "high",
+      stageOverrides: {
+        writing: {
+          providerId: "openai",
+          model: "gpt-6.2-sol",
+          reasoningEffort: "xhigh",
+        },
+      },
+    });
+
+    // Live quota check renders provider-reported remaining balance & rate limits.
+    fireEvent.click(screen.getByRole("button", { name: "Check live quota" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("ai-provider-quota").textContent).toContain(
+        "$18.50 remaining of $25.00",
+      ),
+    );
+    expect(screen.getByTestId("ai-provider-quota").textContent).toContain(
+      "149/150 req/min left",
+    );
   });
 });

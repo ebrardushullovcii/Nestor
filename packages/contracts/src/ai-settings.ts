@@ -10,6 +10,9 @@ import type {
 
 export const AiProviderPresetIdSchema = z.enum([
   "opencode_go",
+  "opencode_zen",
+  "meta_ai",
+  "openrouter",
   "deepseek",
   "openai",
   "anthropic",
@@ -47,6 +50,7 @@ export interface AiProviderPresetModel {
   readonly id: string;
   readonly label: string;
   readonly apiMode: AiApiMode;
+  readonly pricingSummary?: string;
 }
 
 export interface AiProviderPresetDefinition {
@@ -55,7 +59,19 @@ export interface AiProviderPresetDefinition {
   readonly defaultBaseUrl: string;
   readonly defaultApiMode: AiApiMode;
   readonly defaultModel: string;
+  readonly billingUrl?: string;
+  readonly pricingNote?: string;
   readonly suggestedModels: readonly AiProviderPresetModel[];
+}
+
+export interface AiPaidSwitchOption {
+  readonly id: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly providerId: AiProviderPresetId;
+  readonly baseUrl: string;
+  readonly apiMode: AiApiMode;
+  readonly model: string;
 }
 
 export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
@@ -65,26 +81,135 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultBaseUrl: "https://opencode.ai/zen/go/v1",
     defaultApiMode: "responses",
     defaultModel: "muse-ember-1.1-free",
+    billingUrl: "https://opencode.ai/console",
+    pricingNote:
+      "Subscription allowance (DeepSeek V4.1 Flash $0.15/$0.60 per 1M list; Muse Ember 1.1 $0.07/$0.35).",
     suggestedModels: [
       {
         id: "muse-ember-1.1-free",
         label: "Muse Ember 1.1 Free",
         apiMode: "responses",
+        pricingSummary: "Free promo (ends Dec 15, 2026 11:59 PM PT)",
       },
       {
         id: "muse-ember-1.1",
         label: "Muse Ember 1.1",
         apiMode: "responses",
+        pricingSummary: "$0.07 in / $0.002 cached / $0.35 out per 1M",
       },
       {
         id: "deepseek-v4.1-flash",
         label: "DeepSeek V4.1 Flash",
         apiMode: "chat_completions",
+        pricingSummary: "$0.15 in / $0.003 cached / $0.60 out per 1M",
       },
       {
         id: "muse-spark-1.3-contributor",
         label: "Muse Spark 1.3 Contributor",
         apiMode: "responses",
+        pricingSummary: "$0.10 in / $0.002 cached / $0.20 out per 1M",
+      },
+    ],
+  },
+  {
+    id: "meta_ai",
+    label: "Meta Model API",
+    defaultBaseUrl: "https://api.meta.ai/v1",
+    defaultApiMode: "responses",
+    defaultModel: "muse-ember-1.1",
+    billingUrl: "https://dev.meta.ai/api-keys",
+    pricingNote:
+      "Direct Meta pay-as-you-go: Muse Ember 1.1 is $0.07/1M in, $0.002/1M cache read, $0.35/1M out (flat across 1M context).",
+    suggestedModels: [
+      {
+        id: "muse-ember-1.1",
+        label: "Muse Ember 1.1",
+        apiMode: "responses",
+        pricingSummary: "$0.07 in / $0.002 cached / $0.35 out per 1M",
+      },
+      {
+        id: "muse-ember-1.0",
+        label: "Muse Ember 1.0",
+        apiMode: "responses",
+        pricingSummary: "$0.10 in / $0.004 cached / $0.50 out per 1M",
+      },
+      {
+        id: "muse-spark-1.3",
+        label: "Muse Spark 1.3",
+        apiMode: "responses",
+        pricingSummary: "$1.25 in / $0.15 cached / $4.25 out per 1M",
+      },
+    ],
+  },
+  {
+    id: "opencode_zen",
+    label: "OpenCode Zen",
+    defaultBaseUrl: "https://opencode.ai/zen/v1",
+    defaultApiMode: "chat_completions",
+    defaultModel: "deepseek-v4.1-flash",
+    billingUrl: "https://opencode.ai/console",
+    pricingNote:
+      "OpenCode pay-as-you-go credits: DeepSeek V4.1 Flash $0.12/$0.48 per 1M, Fast $0.60/$2.40, Muse Ember 1.1 $0.07/$0.35.",
+    suggestedModels: [
+      {
+        id: "deepseek-v4.1-flash",
+        label: "DeepSeek V4.1 Flash",
+        apiMode: "chat_completions",
+        pricingSummary: "$0.12 in / $0.0024 cached / $0.48 out per 1M",
+      },
+      {
+        id: "deepseek-v4.1-flash-fast",
+        label: "DeepSeek V4.1 Flash Fast",
+        apiMode: "chat_completions",
+        pricingSummary: "$0.60 in / $0.012 cached / $2.40 out per 1M",
+      },
+      {
+        id: "muse-ember-1.1",
+        label: "Muse Ember 1.1",
+        apiMode: "responses",
+        pricingSummary: "$0.07 in / $0.002 cached / $0.35 out per 1M",
+      },
+      {
+        id: "muse-ember-1.0",
+        label: "Muse Ember 1.0",
+        apiMode: "responses",
+        pricingSummary: "$0.10 in / $0.004 cached / $0.50 out per 1M",
+      },
+    ],
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    defaultApiMode: "chat_completions",
+    defaultModel: "deepseek/deepseek-v4.1-flash-1214",
+    billingUrl: "https://openrouter.ai/settings/credits",
+    pricingNote:
+      "Multi-provider pay-as-you-go gateway with prepaid credits and per-request cost reporting.",
+    suggestedModels: [
+      {
+        id: "deepseek/deepseek-v4.1-flash-1214",
+        label: "DeepSeek V4.1 Flash 1214",
+        apiMode: "chat_completions",
+        pricingSummary: "$0.15 in / $0.003 cached / $0.60 out per 1M",
+      },
+      {
+        id: "meta/muse-ember-1.1",
+        label: "Muse Ember 1.1",
+        apiMode: "responses",
+        pricingSummary: "$0.07 in / $0.002 cached / $0.35 out per 1M",
+      },
+      {
+        id: "deepseek/deepseek-v4.1-flash",
+        label: "DeepSeek V4.1 Flash",
+        apiMode: "chat_completions",
+        pricingSummary: "$0.05 in / $0.018 cached / $0.48 out per 1M",
+      },
+      {
+        id: "meta/muse-ember",
+        label: "Muse Ember 1.0",
+        apiMode: "responses",
+        pricingSummary: "$0.10 in / $0.004 cached / $0.50 out per 1M",
       },
     ],
   },
@@ -94,6 +219,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultBaseUrl: "https://api.deepseek.com/v1",
     defaultApiMode: "chat_completions",
     defaultModel: "deepseek-chat",
+    billingUrl: "https://platform.deepseek.com/usage",
     suggestedModels: [
       {
         id: "deepseek-chat",
@@ -113,6 +239,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultBaseUrl: "https://api.openai.com/v1",
     defaultApiMode: "responses",
     defaultModel: "gpt-6.2-sol",
+    billingUrl: "https://platform.openai.com/settings/organization/billing/overview",
     suggestedModels: [
       { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", apiMode: "responses" },
       { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", apiMode: "responses" },
@@ -125,6 +252,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultBaseUrl: "https://api.anthropic.com/v1",
     defaultApiMode: "messages",
     defaultModel: "claude-opus-5-5",
+    billingUrl: "https://console.anthropic.com/settings/billing",
     suggestedModels: [
       {
         id: "claude-opus-5-5",
@@ -148,6 +276,46 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
   },
 ] as const;
 
+/** One-click paid destinations when migrating off retired/free promo routes (such as muse-ember-1.1-free). */
+export const AI_PAID_SWITCH_OPTIONS: readonly AiPaidSwitchOption[] = [
+  {
+    id: "meta_ai_muse_ember_1_1",
+    label: "Meta Model API · muse-ember-1.1",
+    detail: "$0.07 in / $0.002 cached / $0.35 out per 1M",
+    providerId: "meta_ai",
+    baseUrl: "https://api.meta.ai/v1",
+    apiMode: "responses",
+    model: "muse-ember-1.1",
+  },
+  {
+    id: "opencode_zen_deepseek_v4_1_flash",
+    label: "OpenCode Zen · deepseek-v4.1-flash",
+    detail: "$0.12 in / $0.0024 cached / $0.48 out per 1M",
+    providerId: "opencode_zen",
+    baseUrl: "https://opencode.ai/zen/v1",
+    apiMode: "chat_completions",
+    model: "deepseek-v4.1-flash",
+  },
+  {
+    id: "opencode_go_deepseek_v4_1_flash",
+    label: "OpenCode Go · deepseek-v4.1-flash",
+    detail: "Included in Go plan ($0.15 / $0.60 list)",
+    providerId: "opencode_go",
+    baseUrl: "https://opencode.ai/zen/go/v1",
+    apiMode: "chat_completions",
+    model: "deepseek-v4.1-flash",
+  },
+  {
+    id: "openrouter_deepseek_v4_1_flash_1214",
+    label: "OpenRouter · deepseek-v4.1-flash-1214",
+    detail: "$0.15 in / $0.003 cached / $0.60 out per 1M",
+    providerId: "openrouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    apiMode: "chat_completions",
+    model: "deepseek/deepseek-v4.1-flash-1214",
+  },
+] as const;
+
 export function getAiProviderPreset(
   providerId: AiProviderPresetId,
 ): AiProviderPresetDefinition {
@@ -163,9 +331,21 @@ export function inferAiProviderPresetFromBaseUrl(
   const raw = baseUrl?.trim();
   if (!raw) return "opencode_go";
   try {
-    const host = new URL(raw).hostname.toLowerCase();
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.toLowerCase();
     if (host === "opencode.ai" || host.endsWith(".opencode.ai")) {
-      return "opencode_go";
+      const isZenPayAsYouGo =
+        (pathname.startsWith("/zen") || pathname.startsWith("/inference")) &&
+        !pathname.includes("/go/") &&
+        !pathname.endsWith("/go");
+      return isZenPayAsYouGo ? "opencode_zen" : "opencode_go";
+    }
+    if (host === "api.meta.ai" || host === "meta.ai" || host.endsWith(".meta.ai")) {
+      return "meta_ai";
+    }
+    if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) {
+      return "openrouter";
     }
     if (host === "api.deepseek.com" || host.endsWith(".deepseek.com")) {
       return "deepseek";
@@ -329,6 +509,33 @@ export const TestAiConnectionInputSchema = z
   .strict();
 export type TestAiConnectionInput = z.input<typeof TestAiConnectionInputSchema>;
 
+export const AiProviderQuotaSnapshotSchema = z.object({
+  /** Billing or plan label reported by the provider (for example "go", "zen", "meta_ai"). */
+  billingSource: z.string().nullable().default(null),
+  /** Remaining credit/allowance balance in USD when reported by the endpoint. */
+  remainingUsd: z.number().finite().nonnegative().nullable().default(null),
+  /** Total credit/allowance limit in USD when reported by the endpoint. */
+  limitUsd: z.number().finite().nonnegative().nullable().default(null),
+  /** Used credit/allowance in USD when reported by the endpoint. */
+  usedUsd: z.number().finite().nonnegative().nullable().default(null),
+  /** Per-request allowance charge (e.g. OpenCode `usage.opencode.allowance`), when returned. */
+  requestAllowanceUsd: z.number().finite().nonnegative().nullable().default(null),
+  /** Rate-limit remaining requests from `x-ratelimit-remaining-requests`. */
+  rateLimitRemainingRequests: z.number().int().nonnegative().nullable().default(null),
+  /** Rate-limit request ceiling from `x-ratelimit-limit-requests`. */
+  rateLimitLimitRequests: z.number().int().nonnegative().nullable().default(null),
+  /** Rate-limit remaining tokens from `x-ratelimit-remaining-tokens`. */
+  rateLimitRemainingTokens: z.number().int().nonnegative().nullable().default(null),
+  /** Rate-limit token ceiling from `x-ratelimit-limit-tokens`. */
+  rateLimitLimitTokens: z.number().int().nonnegative().nullable().default(null),
+  /** Short human-readable summary of the provider-reported allowance/quota. */
+  summary: z.string().nullable().default(null),
+  observedAt: z.string(),
+});
+export type AiProviderQuotaSnapshot = z.infer<
+  typeof AiProviderQuotaSnapshotSchema
+>;
+
 export const TestAiConnectionResultSchema = z.object({
   ok: z.boolean(),
   kind: z.enum([
@@ -347,6 +554,10 @@ export const TestAiConnectionResultSchema = z.object({
   latencyMs: z.number().int().nonnegative(),
   message: z.string(),
   actionUrl: z.string().nullable().default(null),
+  /** Upstream HTTP status when a response was received (e.g. 404 for retired models). */
+  httpStatus: z.number().int().positive().nullable().optional(),
+  /** Provider-reported allowance, credit balance, or rate-limit headroom when returned. */
+  providerQuota: AiProviderQuotaSnapshotSchema.nullable().optional(),
 });
 export type TestAiConnectionResult = z.infer<
   typeof TestAiConnectionResultSchema
