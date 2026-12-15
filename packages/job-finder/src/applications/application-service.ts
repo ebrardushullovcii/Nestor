@@ -3275,18 +3275,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         )
       );
     };
+    const hasLiveSiteBlocker = (
+      blocker: ApplyExecutionResult["blocker"],
+    ): boolean =>
+      blocker !== null && blocker.code !== "missing_candidate_answer";
     const canReclaimWaitingPage = (
       executionResult: ApplyExecutionResult,
     ): boolean => {
       // Never reclaim a tab holding a post-send verification step, an
       // uncertain/submitted send, or a live site blocker / upload repair.
+      // A question-only Needs-you pause (`missing_candidate_answer`) has
+      // durable saved work and refills on resume, so it remains reclaimable.
       if (
         sentDuringPreparation !== null ||
         preparationSends.size > 0 ||
         priorWaitingSend !== undefined ||
         earlierSend.length > 0 ||
         executionResult.outcome !== null ||
-        executionResult.blocker !== null
+        hasLiveSiteBlocker(executionResult.blocker)
       ) {
         return false;
       }
@@ -3314,7 +3320,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       // waiting-form memory to close the tab.
       const savedWork = applications.getWork(row.id);
       if (!savedWork || savedWork.attempt !== row.attempt) return false;
-      if (savedWork.execution.blocker !== null) return false;
+      if (hasLiveSiteBlocker(savedWork.execution.blocker)) return false;
       if (liveRow.state === "ready") {
         return Boolean(
           savedWork.reviewCard ||
@@ -4977,6 +4983,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         effectiveUnsettledNonWaiting,
         sendFailureReason,
       );
+      await closeAllPages(row.id, row.attempt);
       return;
     }
     // The model's own finish after a send the ledger recorded as not sent:
@@ -5481,7 +5488,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           applications.block(row.id, row.attempt, ownBrowser.instructions);
       });
     }
-    if (ownBrowser) return;
+    if (ownBrowser) {
+      // Own-browser handoffs send the person to their external Chrome with the
+      // answer sheet; close the blocked embedded tab and its subframes now.
+      await closePage(row.id, row.attempt);
+      return;
+    }
     if (result.state === "paused")
       applications.needsYou.retainOpenFactQuestions(row.id, row.attempt);
     if (applications.getApplication(row.id)?.state === "needs_you") {
@@ -5680,6 +5692,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 applications.scheduleReceiptCheck(row.id, row.attempt);
               }
               waiting.delete(row.id);
+              if (!isWaitingSendOutcome(outcome.outcome))
+                await closePage(row.id, row.attempt);
             } else
               await leaveForPerson(
                 row,
@@ -6154,7 +6168,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           currentState === "submitted" ||
           currentState === "uncertain"
         ) {
-          if (sent.outcome === "submitted")
+          if (
+            sent.outcome === "submitted" ||
+            (sent.outcome === "outcome_uncertain" &&
+              !isWaitingSendOutcome(sent))
+          )
             await closePage(row.id, row.attempt).catch(onError);
           else waiting.delete(row.id);
           return;
@@ -6271,6 +6289,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           await closePage(row.id, row.attempt).catch(onError);
         else {
           waiting.delete(row.id);
+          const nonWaitingUncertain =
+            sent.outcome === "outcome_uncertain" && !isWaitingSendOutcome(sent);
           // An exception interrupted this attempt after Send. Recover as for
           // a crash, even if the machine stayed online. A completed model
           // decision, an old ledger row alone or a Stop cannot trigger it.
@@ -6278,12 +6298,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             !stopped &&
             !signal.aborted &&
             activeRunState.get(row.id)?.hasUnconfirmedSend() &&
-            sent.outcome === "outcome_uncertain" &&
-            !isWaitingSendOutcome(sent) &&
+            nonWaitingUncertain &&
             sent.resultId === applicationIdentity(row.id, row.attempt).resultId
           ) {
             applications.scheduleReceiptCheck(row.id, row.attempt);
           }
+          if (nonWaitingUncertain)
+            await closePage(row.id, row.attempt).catch(onError);
         }
         return;
       }

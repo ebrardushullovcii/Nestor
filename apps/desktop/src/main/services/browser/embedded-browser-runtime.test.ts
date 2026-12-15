@@ -1607,3 +1607,123 @@ test("reopenApplicationPage displays the exact restored native binding before re
   );
   expect(releaseOwnedTabs).toHaveBeenCalledWith("cold_9");
 });
+
+test("question-only missing_candidate_answer pauses remain reclaimable while live site blockers stay protected", async () => {
+  let registeredReclaimer:
+    | ((owner: string, canDiscard: () => boolean) => Promise<boolean>)
+    | null = null;
+  const hibernate = vi.fn(
+    (_source: string, _owner: string, canDiscard: () => boolean) =>
+      Promise.resolve(canDiscard()),
+  );
+  const executeApplicationFlow = vi
+    .fn()
+    .mockResolvedValueOnce({
+      state: "paused",
+      outcome: null,
+      blocker: {
+        code: "missing_candidate_answer",
+        summary: "Need salary expectation",
+        detail: "Need salary expectation",
+        questionIds: ["q1"],
+        sourceDebugEvidenceRefIds: [],
+        url: "https://jobs.ashbyhq.com/example/apply",
+      },
+      questions: [],
+      checkpoints: [],
+      replay: { lastUrl: null, steps: [] },
+      submittedAt: null,
+      summary: "Paused for salary question",
+      detail: "Paused for salary question",
+      visualEvidence: [],
+      visualObservationSets: [],
+      visualCheckpoints: [],
+      executionTimings: [],
+    })
+    .mockResolvedValueOnce({
+      state: "paused",
+      outcome: null,
+      blocker: {
+        code: "requires_manual_review",
+        summary: "Solve hCaptcha",
+        detail: "Solve hCaptcha",
+        questionIds: [],
+        sourceDebugEvidenceRefIds: [],
+        url: "https://jobs.lever.co/example/apply",
+      },
+      questions: [],
+      checkpoints: [],
+      replay: { lastUrl: null, steps: [] },
+      submittedAt: null,
+      summary: "Paused for CAPTCHA",
+      detail: "Paused for CAPTCHA",
+      visualEvidence: [],
+      visualObservationSets: [],
+      visualCheckpoints: [],
+      executionTimings: [],
+    });
+
+  const wrapped = withEmbeddedBrowserActivity(
+    {
+      ...createStubBrowserSessionRuntime({ sessions: [], catalog: [] }),
+      executeApplicationFlow: executeApplicationFlow as never,
+      hibernateApplicationPageBinding: hibernate as never,
+    },
+    {
+      setApplicationTabsClosedHandler: vi.fn(),
+      setPreparedFormReclaimer: vi.fn(
+        (fn: (owner: string, canDiscard: () => boolean) => Promise<boolean>) => {
+          registeredReclaimer = fn;
+        },
+      ),
+      runAutomation: vi.fn(
+        async (
+          _label: string,
+          _signal: AbortSignal | undefined,
+          work: (
+            signal: AbortSignal,
+            updateActivity: (label: string) => void,
+            claimPage: (page: unknown) => void,
+            claimedTabs: () => Promise<string[]>,
+          ) => Promise<unknown>,
+        ) =>
+          await work(
+            new AbortController().signal,
+            vi.fn(),
+            vi.fn(),
+            () => Promise.resolve(["tab-1"]),
+          ),
+      ),
+      setApplicationTabLabel: vi.fn(),
+      markFinishedTabs: vi.fn(),
+      markPreparedForm: vi.fn(() => true),
+      requestAttention: vi.fn(),
+      getState: () => ({ phase: "ready", tabs: [] }),
+    } as unknown as EmbeddedBrowser,
+  );
+
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "app_question_pause",
+    restorableByRefill: true,
+    job: { title: "Engineer", company: "WeTravel", location: "Remote" },
+  } as never);
+  await wrapped.executeApplicationFlow("target_site", {
+    applicationPageBindingKey: "app_captcha_pause",
+    restorableByRefill: true,
+    job: { title: "Architect", company: "Crosslake", location: "Remote" },
+  } as never);
+
+  expect(registeredReclaimer).not.toBeNull();
+  expect(
+    await registeredReclaimer!("app_question_pause", () => true),
+  ).toBe(true);
+  expect(
+    await registeredReclaimer!("app_captcha_pause", () => true),
+  ).toBe(false);
+  expect(hibernate).toHaveBeenCalledTimes(1);
+  expect(hibernate).toHaveBeenCalledWith(
+    "target_site",
+    "app_question_pause",
+    expect.any(Function),
+  );
+});

@@ -50,6 +50,7 @@ export function measureWaitingFormMemory(input: {
   tabs: Array<{
     tabId: string;
     processId: number;
+    subframeProcessIds?: readonly number[];
     backgroundThrottled: boolean;
   }>;
   processes: Array<{ pid: number; memory: { workingSetSize: number } }>;
@@ -62,11 +63,30 @@ export function measureWaitingFormMemory(input: {
       Math.round(memory.workingSetSize * 1024),
     ]),
   );
-  const tabs = input.tabs.map((tab) => ({
-    ...tab,
-    processBytes: bytesByPid.get(tab.processId) ?? null,
-  }));
-  const pids = new Set(tabs.map((tab) => tab.processId));
+  const pids = new Set<number>();
+  const tabs = input.tabs.map((tab) => {
+    const tabPids = new Set<number>([tab.processId]);
+    for (const subframePid of tab.subframeProcessIds ?? []) {
+      if (Number.isInteger(subframePid) && subframePid > 0) {
+        tabPids.add(subframePid);
+      }
+    }
+    for (const pid of tabPids) pids.add(pid);
+    const mainBytes = bytesByPid.get(tab.processId);
+    const tabBytes =
+      mainBytes === undefined
+        ? null
+        : [...tabPids].reduce(
+            (sum, pid) => sum + (bytesByPid.get(pid) ?? 0),
+            0,
+          );
+    return {
+      tabId: tab.tabId,
+      processId: tab.processId,
+      backgroundThrottled: tab.backgroundThrottled,
+      processBytes: tabBytes,
+    };
+  });
   const totalBytes = [...pids].reduce(
     (sum, pid) => sum + (bytesByPid.get(pid) ?? 0),
     0,

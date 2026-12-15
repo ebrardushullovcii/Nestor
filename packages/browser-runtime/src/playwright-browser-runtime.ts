@@ -2,6 +2,7 @@ import { setTimeout as waitForConnection } from "node:timers/promises";
 import { withNavigationLiveness } from "./browser-navigation";
 import {
   activeTaskPage,
+  closeTaskAuxiliaryTabs,
   configureTaskPageOwner,
   taskSendPage,
 } from "./task-page-tabs";
@@ -1465,6 +1466,8 @@ export function createBrowserAgentRuntime(
       saved?: PreparedApplicationForm;
       /** The caller can refill this form, so its page may close without a snapshot. */
       refillable?: boolean;
+      /** Paused Needs-you forms refill on resume and do not use exact snapshot reopen. */
+      refillOnly?: boolean;
       /** Live caller check: returns false if closing would lose unrecoverable or post-send state. */
       canReclaim?: () => boolean;
     }
@@ -1924,6 +1927,9 @@ export function createBrowserAgentRuntime(
       // application by email, is the final evidence when it is still open.
       const sendPage = taskSendPage(page);
       await traceFinalPage(sendPage ?? page);
+      await closeTaskAuxiliaryTabs(page, { keepSendTab: false }).catch(
+        () => undefined,
+      );
       await sendPage?.close().catch(() => undefined);
       await page.close().catch(() => undefined);
     }
@@ -3100,7 +3106,8 @@ export function createBrowserAgentRuntime(
           await page.close({ runBeforeUnload: false });
           return true;
         };
-        if (recoveryUnavailable.has(key)) return await closeForRefill();
+        if (recoveryUnavailable.has(key) || recovery.refillOnly)
+          return await closeForRefill();
         const snapshot = await capturePreparedForm(page).catch(() => null);
         // A form saved for restarts must carry its files' identities, or it
         // would come back unable to attach them; keep the live page instead.
@@ -3487,6 +3494,7 @@ export function createBrowserAgentRuntime(
           `[apply] timing application=${input.applicationPageBindingKey ?? "unbound"} stage=preparation_queue startedAt=${new Date(queuedAt).toISOString()} completedAt=${new Date().toISOString()} durationMs=${Date.now() - queuedAt}`,
         );
         let handedOff = false;
+        let applicationPageForVisuals: Page | null = null;
         try {
           const executionStartedAtMs = Date.now();
           const startedAt = new Date(executionStartedAtMs).toISOString();
@@ -3545,7 +3553,6 @@ export function createBrowserAgentRuntime(
             : false;
           let executionResult: ApplyExecutionResult;
           let applicationPageOpened = false;
-          let applicationPageForVisuals: Page | null = null;
 
           if (
             input.resumeArtifact.jobId !== input.job.id ||
@@ -3595,6 +3602,9 @@ export function createBrowserAgentRuntime(
             const closeWorkingPageOnAbort = () => {
               if (workingPage && workingPageOwnedByRun) {
                 void accountSession?.closeAccountWindow();
+                void closeTaskAuxiliaryTabs(workingPage, {
+                  keepSendTab: false,
+                }).catch(() => undefined);
                 void workingPage.close().catch(() => undefined);
               }
             };
@@ -4141,6 +4151,9 @@ export function createBrowserAgentRuntime(
                 attachments: [],
                 guard: (page) => ensurePrepareOnlyMutationGuard(page, false),
                 refillable: true,
+                ...(executionResult.state === "paused"
+                  ? { refillOnly: true }
+                  : {}),
                 ...(liveReclaimCheck ? { canReclaim: liveReclaimCheck } : {}),
               });
             }
@@ -4174,8 +4187,23 @@ export function createBrowserAgentRuntime(
             else if (
               applicationPageForVisuals &&
               !applicationPageForVisuals.isClosed()
-            )
+            ) {
+              await closeTaskAuxiliaryTabs(applicationPageForVisuals, {
+                keepSendTab: false,
+              }).catch(() => undefined);
               await applicationPageForVisuals.close().catch(() => undefined);
+            }
+          } else if (
+            applicationPageForVisuals &&
+            !applicationPageForVisuals.isClosed()
+          ) {
+            // Settled or paused application tabs keep only the main form tab
+            // (and an active send tab if any); close leftover auxiliary tabs
+            // such as verification mailbox tabs so they cannot leak renderers
+            // or block waiting-form reclamation.
+            await closeTaskAuxiliaryTabs(applicationPageForVisuals, {
+              keepSendTab: true,
+            }).catch(() => undefined);
           }
           const result = ApplyExecutionResultSchema.parse({
             ...executionResult,
@@ -4206,6 +4234,15 @@ export function createBrowserAgentRuntime(
           }
           return result;
         } finally {
+          if (
+            !handedOff &&
+            applicationPageForVisuals &&
+            !applicationPageForVisuals.isClosed()
+          ) {
+            await closeTaskAuxiliaryTabs(applicationPageForVisuals, {
+              keepSendTab: true,
+            }).catch(() => undefined);
+          }
           if (!handedOff) preparationLease.release();
         }
       })();

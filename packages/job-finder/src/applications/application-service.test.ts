@@ -15320,6 +15320,120 @@ it("canReclaimWaitingPage blocks reclamation on post-send verification, uncertai
   expect(readyCall.canReclaimWaitingPage?.(readyResult)).toBe(false);
 });
 
+it("allows reclaiming question-only missing_candidate_answer pauses and closes own-browser and settled non-waiting uncertain tabs immediately", async () => {
+  const f = await setup(3);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  const [jobQuestion, jobOwnBrowser, jobUncertain] = f.ids as [
+    number,
+    number,
+    number,
+  ];
+
+  // 1) Question-only Needs-you pause (blocker.code === "missing_candidate_answer"):
+  // reclaimable once durable reviewCard/work commits.
+  preparation.notReadyToSend = true;
+  preparation.answers = [
+    {
+      question: "Full name",
+      answer: "Alex Synthetic",
+      source: "your profile",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  f.applications.applyJobs({ selection: { ids: [jobQuestion] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const questionCall = f.execute.mock.calls[0]![1];
+  const questionRow = f.applications.forJobs([jobQuestion])[0]!;
+  const questionPausedResult = ApplyExecutionResultSchema.parse({
+    ...ready(),
+    state: "paused",
+    blocker: {
+      code: "missing_candidate_answer",
+      summary: "Need salary expectation",
+      detail: "Need salary expectation",
+      questionIds: ["q_salary"],
+      sourceDebugEvidenceRefIds: [],
+      url: "https://replica.test/jobs/0/apply",
+    },
+    questions: [
+      {
+        id: "q_salary",
+        prompt: "Annual salary expectation",
+        kind: "salary_expectation",
+        isRequired: true,
+        status: "detected",
+        answerControlType: "text",
+        answerOptions: [],
+        detectedAt: new Date().toISOString(),
+      },
+    ],
+  });
+  f.releases.shift()!(questionPausedResult);
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(questionRow.id)?.state).toBe(
+      "needs_you",
+    ),
+  );
+  expect(questionCall.canReclaimWaitingPage?.(questionPausedResult)).toBe(true);
+
+  // 2) Own-browser handoff (blocker.code === "browser_blocked"): closes dead embedded tab immediately.
+  f.browser.releaseApplicationPageBinding.mockClear();
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: "Turnstile rejected embedded browser.",
+    detail: "Finish in your own browser.",
+    nextActionLabel: "Open in my browser",
+  };
+  preparation.finalUrl = "https://replica.test/jobs/1/apply";
+  f.applications.applyJobs({ selection: { ids: [jobOwnBrowser] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const ownBrowserRow = f.applications.forJobs([jobOwnBrowser])[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(ownBrowserRow.id)?.state).toBe(
+      "blocked",
+    ),
+  );
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    `application_${ownBrowserRow.id}_attempt_${ownBrowserRow.attempt}`,
+  );
+  preparation.blocker = null;
+
+  // 3) Settled non-waiting outcome_uncertain: closes its tab immediately.
+  f.browser.releaseApplicationPageBinding.mockClear();
+  f.applications.applyJobs(
+    { selection: { ids: [jobUncertain] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const uncertainRow = f.applications.forJobs([jobUncertain])[0]!;
+  await preparation.recordSendOutcome!({
+    sendCallId: "uncertain_call_close_tab",
+    outcome: "uncertain",
+    evidence: "Application scheduled with optional video intro prompt.",
+    pageUrl: "https://replica.test/jobs/2/apply",
+  });
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(uncertainRow.id)?.state).toBe(
+      "uncertain",
+    ),
+  );
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    `application_${uncertainRow.id}_attempt_${uncertainRow.attempt}`,
+  );
+});
+
 it("reopens a confirmation that only reported scheduled delivery, checks it without sending, and keeps every record across restarts; a scheduled interview stays confirmed", async () => {
   const f = await setup(2, 1, { onDisk: true });
   const guards = createSendGuards(f.jobs);

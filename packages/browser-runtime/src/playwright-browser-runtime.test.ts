@@ -3622,6 +3622,60 @@ describe("managed context active service worker gate", () => {
     }
   });
 
+  test("hibernateApplicationPageBinding closes a paused refillable Needs-you page directly without spawning a duplicate verification tab", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-runtime-hibernate-paused-refill-"),
+    );
+    try {
+      const harness = createGateHarness({ activeServiceWorkers: () => [] });
+      const runtime = await createGatedRuntime({
+        userDataDir,
+        debugPort: await reserveFreePort(),
+        browser: harness.fakeBrowser,
+      });
+      const { approvedResumePath, prepareInput } = createPrepareInput({
+        userDataDir,
+      });
+      await writeFile(approvedResumePath, "synthetic resume", "utf8");
+      await runtime.executeApplicationFlow("target_site", {
+        ...prepareInput,
+        applicationPageBindingKey: "paused_question_page",
+        restorableByRefill: true,
+        canReclaimWaitingPage: () => true,
+        prepareApplicationForm: async (formInput) => ({
+          ...(await prepareInput.prepareApplicationForm(formInput)),
+          state: "paused" as const,
+          outcome: null,
+          blocker: {
+            code: "missing_candidate_answer" as const,
+            summary: "Need salary expectation",
+            detail: "Need salary expectation",
+            questionIds: ["q_salary"],
+            sourceDebugEvidenceRefIds: [],
+            url: "https://jobs.ashbyhq.com/example/apply",
+          },
+          submittedAt: null,
+          summary: "Paused on question",
+          detail: "Paused on question",
+        }),
+      });
+      const newPageMock = harness.fakeBrowser.contexts()[0]!.newPage;
+      const pagesCreatedBefore = newPageMock.mock.calls.length;
+      expect(
+        await runtime.hibernateApplicationPageBinding!(
+          "target_site",
+          "paused_question_page",
+          () => true,
+        ),
+      ).toBe(true);
+      expect(harness.fakePage.close).toHaveBeenCalledTimes(1);
+      // Direct refill-only close never opens a duplicate verification renderer.
+      expect(newPageMock.mock.calls.length).toBe(pagesCreatedBefore);
+    } finally {
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("reviewed Ready form with verified attachment hibernates after handoff, reopens without extra model call, and preserves post-review edits", async () => {
     const userDataDir = await mkdtemp(
       join(tmpdir(), "nestor-runtime-hibernate-reviewed-"),
